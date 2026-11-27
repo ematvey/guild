@@ -201,7 +201,9 @@ describe.skipIf(URL_ === undefined)("server-side tools in sandboxes (e2e)", () =
              WHERE t.agent_id=$1 AND t.execution_role='coordinator' AND r.status='running'`,
             [agent_id],
           );
-          return toolCallSse("read", JSON.stringify({ path: `/tmp/attachments/${run.rows[0]!.id}/evidence.dat` }));
+          const path = `/tmp/attachments/${run.rows[0]!.id}/${attachmentId}/evidence.dat`;
+          expect(JSON.stringify(stack.mock.requests.at(-1)?.body)).toContain(path);
+          return toolCallSse("read", JSON.stringify({ path }));
         },
       },
       { body: finalSse },

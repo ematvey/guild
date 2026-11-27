@@ -436,7 +436,7 @@ workspace-relative path `.guild/artifacts/<chat_id>/<filename>`, with "First
 path it wrote instead; there is no pointer.
 Filename collisions inside a chat take a deterministic id-prefix. The id is
 uuid v5 over chat_id + call_id. Filename allocation and insertion share a
-per-chat lock. Each row names its immutable storage object, and
+per-chat lock. Each row becomes visible after its object is stored, and
 the spill rides the journaled tool-execution run — a replay reuses the same
 artifact and never re-uploads a duplicate.
 

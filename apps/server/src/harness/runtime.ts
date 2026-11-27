@@ -534,7 +534,12 @@ export class GuildRuntime {
         },
       },
       toolHooks: [
-        createRunHook(this.pool, (chatId, inputs) => this.agentRuns.runStart(chatId, inputs), chatOfConversation),
+        createRunHook(
+          this.pool,
+          (chatId, inputs) => this.agentRuns.runStart(chatId, inputs),
+          chatOfConversation,
+          (chatId) => this.executors.attachmentPaths(chatId),
+        ),
         createCoordinationCompactionHook(this.pool, this.agents, chatOfConversation),
         createConflictHook(this.conflicts, chatOfConversation),
         ...(deps.trace !== undefined ? [createTraceHook(deps.trace, this.agents, chatOfConversation)] : []),

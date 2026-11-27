@@ -30,7 +30,8 @@ function fakeStores(): { stores: SpillStores; objects: Map<string, Buffer> } {
     async listForChat(_orgId: string, _chatId: string) {
       return [...rows.values()];
     },
-    async create(id: string, orgId: string, chatId: string, filename: string, contentType: string, sizeBytes: number, _objectKey: string, toolName: string, callId: string) {
+    async create(id: string, orgId: string, chatId: string, filename: string, contentType: string, sizeBytes: number, storeBytes: (key: string) => Promise<void>, toolName: string, callId: string) {
+      await storeBytes(`tool_artifacts/${orgId}/${id}/${filename}`);
       const row = { id, org_id: orgId, chat_id: chatId, filename, content_type: contentType, size_bytes: sizeBytes, tool_name: toolName, call_id: callId, created_at: "t" };
       rows.set(id, row);
       return row;

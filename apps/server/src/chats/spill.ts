@@ -11,12 +11,7 @@
 import { ApiError } from "../platform/errors.js";
 import type { ObjectStore } from "../platform/s3.js";
 import { safeFilename } from "../platform/store/attachments.js";
-import {
-  artifactUuid,
-  type ToolArtifactStore,
-  toolArtifactObjectKey,
-  type ToolArtifactRow,
-} from "../platform/store/tool-artifacts.js";
+import { artifactUuid, type ToolArtifactStore, type ToolArtifactRow } from "../platform/store/tool-artifacts.js";
 
 /** Serialized model-facing content above this size spills into an artifact
  *  (one shared threshold for every server-side tool). */
@@ -128,17 +123,18 @@ export async function spillArtifact(
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404) throw error;
   }
-  let safe = safeFilename(filename) ?? "artifact.bin";
-  // Collision rule: same filename under a different artifact in this chat
-  // gets an id-prefix.
-  const existing = await artifacts.listForChat(orgId, chatId);
-  if (existing.some((row) => row.filename === safe)) {
-    const seg = artifactId.replaceAll("-", "").slice(0, 8);
-    safe = `${seg}_${safe}`;
-  }
-  const key = toolArtifactObjectKey(orgId, artifactId, safe);
-  await objects.put(key, bytes);
-  const row = await artifacts.create(artifactId, orgId, chatId, safe, contentType, bytes.length, key, toolName, callId);
+  const safe = safeFilename(filename) ?? "artifact.bin";
+  const row = await artifacts.create(
+    artifactId,
+    orgId,
+    chatId,
+    safe,
+    contentType,
+    bytes.length,
+    (key) => objects.put(key, bytes),
+    toolName,
+    callId,
+  );
   return spilledFromRow(row);
 }
 
