@@ -1,16 +1,10 @@
 // The composer's per-chat approval mode and the account default label.
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { getApproval, getChatApproval, setChatApproval, type ChatApprovalMode } from "../../../lib/api/approvals";
 import { accountDefaultLabel } from "../approval";
 
-export function useApprovalMode({
-  chatId,
-  justCreatedApprovalRef,
-}: {
-  chatId: string | null;
-  justCreatedApprovalRef: RefObject<string | null>;
-}) {
+export function useApprovalMode(chatId: string | null) {
   // Per-chat approval mode (the composer's selector): "default" = the
   // account-level policy from Settings applies. Loaded on chat open,
   // written optimistically on pick.
@@ -34,10 +28,6 @@ export function useApprovalMode({
   useEffect(() => {
     if (!chatId) {
       setApprovalMode("default");
-      return;
-    }
-    if (justCreatedApprovalRef.current === chatId) {
-      justCreatedApprovalRef.current = null;
       return;
     }
     let dead = false;

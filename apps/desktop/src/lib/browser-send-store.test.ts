@@ -58,7 +58,7 @@ const command = () =>
   });
 const api = (): SubmissionIO => ({
   create: vi.fn(async () => "created"),
-  created: vi.fn(),
+  setApproval: vi.fn(async () => {}),
   upload: vi.fn(async (_chat, a) => ({ ...a, id: "uploaded" })),
   uploaded: vi.fn(),
   prepare: vi.fn(async (text) => ({ prompt: text })),
@@ -139,12 +139,39 @@ describe("browser file and command persistence lifecycle", () => {
     expect((await restoring).commands.size).toBe(0);
     expect(backend.records.size).toBe(0);
   });
+  it("retries the captured first-send approval after reload before uploading or submitting", async () => {
+    const store = new BrowserSendStore("scope", new Memory());
+    const send = command();
+    send.originChatId = null;
+    send.chatId = null;
+    send.pendingApprovalMode = "ask";
+    const first = api();
+    first.checkpoint = (c) => store.saveCommand(c);
+    first.setApproval = vi.fn().mockRejectedValue(new Error("offline"));
+    await expect(submitCommand(send, first)).rejects.toThrow("offline");
+    expect(first.upload).not.toHaveBeenCalled();
+    expect(first.submit).not.toHaveBeenCalled();
+
+    const restored = (await store.restore()).commands.get(send.id)!;
+    const retry = api();
+    const acknowledged = deferred<void>();
+    retry.setApproval = vi.fn(() => acknowledged.promise);
+    const pending = submitCommand(restored, retry);
+    await vi.waitFor(() => expect(retry.setApproval).toHaveBeenCalledWith("created", "ask"));
+    expect(retry.create).not.toHaveBeenCalled();
+    expect(retry.upload).not.toHaveBeenCalled();
+    expect(retry.submit).not.toHaveBeenCalled();
+    acknowledged.resolve();
+    await pending;
+    expect(retry.submit).toHaveBeenCalledTimes(1);
+  });
   it("reload mid-upload retains the command ID and resumes after each successful checkpoint", async () => {
     const backend = new Memory();
     const store = new BrowserSendStore("scope", backend);
     const send = command();
     send.chatId = null;
     send.originChatId = null;
+    send.pendingApprovalMode = "ask";
     send.attachments.push(attachment("second.txt"));
     const api1 = api();
     api1.checkpoint = (c) => store.saveCommand(c);
@@ -155,6 +182,8 @@ describe("browser file and command persistence lifecycle", () => {
     await expect(submitCommand(send, api1)).rejects.toThrow("disconnected");
     const recovered = (await new BrowserSendStore("scope", backend).restore()).commands.get(send.id)!;
     expect(recovered.chatId).toBe("created");
+    expect(api1.setApproval).toHaveBeenCalledWith("created", "ask");
+    expect(recovered.pendingApprovalMode).toBeUndefined();
     expect(await recovered.attachments[1].file?.text()).toBe("hello");
     const api2 = api();
     api2.submit = vi.fn(async () => {

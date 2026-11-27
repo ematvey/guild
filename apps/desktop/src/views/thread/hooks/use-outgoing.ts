@@ -52,26 +52,12 @@ export interface OutgoingDeps {
     pickedProjectRef: RefObject<PickedProject | null>;
     approvalMode: ChatApprovalMode | "default";
   };
-  /** Chats the first send created, whose fresh state the view must not
-   *  refetch over. */
-  justCreatedApprovalRef: RefObject<string | null>;
   justCreatedChatRef: RefObject<string | null>;
   pushRoute: (next: RoutePatch) => void;
 }
 
 export function useOutgoing(deps: OutgoingDeps) {
-  const {
-    composer,
-    thread,
-    chatId,
-    model,
-    busy,
-    outgoingScope,
-    target,
-    justCreatedApprovalRef,
-    justCreatedChatRef,
-    pushRoute,
-  } = deps;
+  const { composer, thread, chatId, model, busy, outgoingScope, target, justCreatedChatRef, pushRoute } = deps;
   const {
     filesReady,
     promptRef,
@@ -181,7 +167,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         // A first send holds the scratch composer as-is (text visible,
         // input blocked) until the create responds and the route moves —
         // clearing here would flash an emptied new-chat screen. The
-        // created() handover below empties the composer at navigation.
+        // route handover below empties the composer at navigation.
         if (target !== null && openChatIdRef.current === target) {
           promptRef.current = "";
           setPrompt("");
@@ -268,12 +254,9 @@ export function useOutgoing(deps: OutgoingDeps) {
           if (!cid) throw new Error("Chat create failed");
           return cid;
         },
-        created: (cid) => {
-          if (!mountedRef.current) return;
-          if (approvalMode !== "default" && openChatIdRef.current === command.originChatId) {
-            justCreatedApprovalRef.current = cid;
-            void setChatApproval(cid, approvalMode).catch(() => toast.error("Could not save approval mode"));
-          }
+        setApproval: (cid, mode) => {
+          if (!mountedRef.current) throw new Error("Chat session closed");
+          return setChatApproval(cid, mode);
         },
         upload: (cid, attachment) => {
           if (!mountedRef.current) throw new Error("Chat session closed");
@@ -392,6 +375,7 @@ export function useOutgoing(deps: OutgoingDeps) {
       text,
       model,
       createProjectId: pickedProjectRef.current?.id ?? null,
+      pendingApprovalMode: chatId === null && approvalMode !== "default" ? approvalMode : undefined,
       projectId: outgoingProjectId(pickedProjectRef.current),
       projectFolder: currentProject?.folder ?? selected?.folder,
       prepareLocally: prepareOnSendingMachine(

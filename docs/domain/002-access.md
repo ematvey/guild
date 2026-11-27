@@ -113,6 +113,8 @@ A shell command (`bash`, `execute`) meets exec policy first. The command is spli
 | allow | The call runs without an Approval, unless the command uses shell features that turn it into `prompt` |
 | prompt | A Machine command goes to the Approval gate. A server sandbox command follows the server shell setting. An unmatched or unparsable command is `prompt` |
 
+When a Member selects an approval mode in a new Thread's composer, the first send waits for the server to save that mode. A failed save leaves the send available for retry with the selected mode.
+
 The Approval gate then decides, in this order:
 
 1. **The Thread's approval mode,** if set: `ask` always asks, `full_access` never asks, and `approve_for_me` asks the Org's judge.

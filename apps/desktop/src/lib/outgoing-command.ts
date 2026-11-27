@@ -1,3 +1,4 @@
+import type { ChatApprovalMode } from "./api/approvals";
 import type { MessageAttachmentMeta } from "./thread-events";
 
 export type DraftAttachment = MessageAttachmentMeta & {
@@ -28,6 +29,8 @@ export type OutgoingCommand = {
   model: string;
   projectId?: string | null;
   createProjectId: string | null;
+  /** An explicit first-send policy, retained until the Thread acknowledges it. */
+  pendingApprovalMode?: ChatApprovalMode;
   projectFolder?: string;
   prepareLocally: boolean;
   sendMode?: "queue" | "steer";
@@ -78,7 +81,7 @@ export function prepareOnSendingMachine(
 
 export type SubmissionIO = {
   create: (text: string, project: string | null) => Promise<string>;
-  created: (chatId: string) => void;
+  setApproval: (chatId: string, mode: ChatApprovalMode) => Promise<void>;
   upload: (chatId: string, attachment: DraftAttachment) => Promise<MessageAttachmentMeta>;
   uploaded: (attachment: DraftAttachment, metadata: MessageAttachmentMeta) => void;
   prepare: (text: string, folder?: string) => Promise<{ prompt: string; index?: string; instructions?: string } | null>;
@@ -99,7 +102,11 @@ export async function submitCommand(command: OutgoingCommand, io: SubmissionIO):
     if (!command.chatId) {
       command.chatId = await io.create(command.text, command.createProjectId);
       await io.checkpoint?.(command);
-      io.created(command.chatId);
+    }
+    if (command.pendingApprovalMode !== undefined) {
+      await io.setApproval(command.chatId, command.pendingApprovalMode);
+      delete command.pendingApprovalMode;
+      await io.checkpoint?.(command);
     }
     for (const attachment of command.attachments) {
       if (command.uploaded.has(attachment.id)) continue;
