@@ -40,62 +40,67 @@ interface Pending {
 /** One plugin.js in one worker thread, spawned on first use and respawned
  *  after a crash or a deadline kill. */
 export class PluginHost {
-  private worker: Worker | null = null;
+  private active: { worker: Worker; pending: Map<number, Pending> } | null = null;
   private seq = 0;
-  private readonly pending = new Map<number, Pending>();
 
   constructor(
     private readonly entry: string,
     private readonly label: string,
   ) {}
 
-  private spawn(): Worker {
+  private spawn() {
+    const pending = new Map<number, Pending>();
     const worker = new Worker(new URL("./plugin-host.mjs", import.meta.url), {
       workerData: { entry: this.entry },
       env: {},
     });
     worker.unref();
     worker.on("message", (message: { id: number; ok: boolean; value?: unknown; error?: string }) => {
-      const call = this.pending.get(message.id);
+      const call = pending.get(message.id);
       if (call === undefined) return;
-      this.pending.delete(message.id);
+      pending.delete(message.id);
       clearTimeout(call.timer);
       if (message.ok) call.resolve(message.value);
       else call.reject(new Error(message.error ?? "plugin call failed"));
     });
     const fail = (error: Error) => {
-      if (this.worker === worker) this.worker = null;
-      for (const [id, call] of this.pending) {
+      if (this.active?.worker === worker) this.active = null;
+      for (const [id, call] of pending) {
         clearTimeout(call.timer);
         call.reject(new Error(`${this.label}: ${error.message}`));
-        this.pending.delete(id);
+        pending.delete(id);
       }
     };
     worker.on("error", fail);
     worker.on("exit", (code) => fail(new Error(`plugin worker exited (${code})`)));
-    return worker;
+    return { worker, pending };
   }
 
   call(op: string, args: unknown, deadlineMs = HOST_CALL_DEADLINE_MS): Promise<unknown> {
-    if (this.worker === null) this.worker = this.spawn();
-    const worker = this.worker;
+    const { worker, pending } = (this.active ??= this.spawn());
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id);
+        pending.delete(id);
         reject(new Error(`${this.label}: ${op} exceeded ${Math.round(deadlineMs / 1000)}s; the plugin was restarted`));
-        if (this.worker === worker) this.worker = null;
+        if (this.active?.worker === worker) this.active = null;
         void worker.terminate();
       }, deadlineMs);
-      this.pending.set(id, { resolve, reject, timer });
-      worker.postMessage({ id, op, args });
+      pending.set(id, { resolve, reject, timer });
+      try {
+        worker.postMessage({ id, op, args });
+      } catch (error) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(error);
+      }
     });
   }
 
   async close(): Promise<void> {
-    const worker = this.worker;
-    this.worker = null;
-    if (worker !== null) await worker.terminate();
+    const active = this.active;
+    this.active = null;
+    if (active !== null) await active.worker.terminate();
   }
 }
 
