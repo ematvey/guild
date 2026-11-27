@@ -2,7 +2,7 @@
 // their read marker.
 
 import { ApiError } from "../../platform/errors.js";
-import type { PlatformPool } from "../../platform/db.js";
+import type { PlatformPool, PoolClient } from "../../platform/db.js";
 import { jsonbText } from "../../platform/domain/text.js";
 import { uuidv7 } from "../../platform/time.js";
 import type { AgentNotice } from "../types.js";
@@ -17,7 +17,7 @@ export interface CreateNoticeInput {
 }
 
 export class AgentNoticeStore {
-  constructor(private readonly pool: PlatformPool) {}
+  constructor(private readonly pool: PlatformPool | PoolClient) {}
 
   async listNotices(userId: string, orgId: string): Promise<AgentNotice[]> {
     const res = await this.pool.query<Record<string, unknown>>(

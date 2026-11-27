@@ -14,8 +14,10 @@ import {
   runRoutineNow,
   type AgentSchedulerDeps,
 } from "../../agents/scheduler.js";
-import { createOccurrence, createRoutine, getRoutine, listOccurrences } from "../../agents/routines.js";
+import { createOccurrence, createRoutine, getRoutine, listOccurrences, updateRoutine } from "../../agents/routines.js";
 import type { Agent, AgentRoutine } from "../../agents/types.js";
+import { withTransaction } from "../../platform/db.js";
+import { claimOccurrence, linkOccurrenceRun, settleClaim } from "../../agents/store/occurrences.js";
 import { createAgentsTestEnv } from "./harness.js";
 import type { HubTestEnv } from "../support/hub-env.js";
 
@@ -114,17 +116,13 @@ dbDescribe("agent scheduler", () => {
     scheduler = makeScheduler();
     const routine = await makeRoutine("Pause during materialization");
     const pool = env!.db;
-    await pool.query("UPDATE agent_routines SET next_run_at = now() - interval '1 minute' WHERE id = $1", [
-      routine.id,
-    ]);
+    await pool.query("UPDATE agent_routines SET next_run_at = now() - interval '1 minute' WHERE id = $1", [routine.id]);
 
     const client = await pool.connect();
     let materialization: Promise<void> | undefined;
     try {
       await client.query("BEGIN");
-      await client.query("UPDATE agent_routines SET enabled = false, next_run_at = NULL WHERE id = $1", [
-        routine.id,
-      ]);
+      await client.query("UPDATE agent_routines SET enabled = false, next_run_at = NULL WHERE id = $1", [routine.id]);
       materialization = scheduler.materializeDue();
       await vi.waitFor(async () => {
         const waiting = await pool.query(
@@ -325,5 +323,121 @@ dbDescribe("agent scheduler", () => {
       runRoutineNow({ pool: env!.db, store, threads: new ThreadStore(env!.db), runtime }, agent, routine),
     ).rejects.toMatchObject({ status: 403 });
     expect(calls).toHaveLength(0);
+  });
+  it("disables a departed creator's routines without transferring execution to the agent owner", async () => {
+    scheduler = makeScheduler();
+    const creator = randomUUID();
+    await env!.db.query(
+      "INSERT INTO users (id, org_id, email, password_hash, role, identity_type) VALUES ($1, $2, 'departed@example.test', '', 'member', 'managed')",
+      [creator, orgId],
+    );
+    const routine = await createRoutine(env!.db, agent.id, {
+      created_by_user_id: creator,
+      name: "Departed",
+      kind: "cron",
+      schedule: "0 0 1 1 *",
+      prompt: "Departed creator",
+    });
+    await createOccurrence(env!.db, routine.id, new Date());
+    await env!.db.query("DELETE FROM users WHERE id = $1", [creator]);
+    expect(await getRoutine(env!.db, agent.id, routine.id)).toMatchObject({
+      created_by_user_id: null,
+      enabled: false,
+      next_run_at: null,
+    });
+    await expect(updateRoutine(env!.db, agent.id, routine.id, { enabled: true })).rejects.toMatchObject({
+      status: 400,
+    });
+    await scheduler.claimDue();
+    await expect(
+      runRoutineNow({ pool: env!.db, store, threads: new ThreadStore(env!.db), runtime }, agent, routine),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(await store.runs.listRoutineRuns(agent.id, routine.id)).toHaveLength(0);
+    expect((await listOccurrences(env!.db, routine.id)).map((item) => item.status)).toEqual(["skipped"]);
+  });
+
+  it("refuses a manual launch when the same occurrence already has a claimant", async () => {
+    scheduler = makeScheduler();
+    const routine = await makeRoutine("Same instant");
+    const when = new Date();
+    const occurrence = await createOccurrence(env!.db, routine.id, when);
+    await env!.db.query(
+      "UPDATE agent_routine_occurrences SET status='claimed', attempts=1, claimed_at=now() WHERE id=$1",
+      [occurrence.id],
+    );
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(when);
+      await expect(
+        runRoutineNow({ pool: env!.db, store, threads: new ThreadStore(env!.db), runtime }, agent, routine),
+      ).rejects.toMatchObject({ status: 409 });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("rejects an expired worker's link and failure after the occurrence has been claimed again", async () => {
+    scheduler = makeScheduler();
+    const routine = await makeRoutine("Fence");
+    const occurrence = await createOccurrence(env!.db, routine.id, new Date());
+    const old = await withTransaction(env!.db, (client) => claimOccurrence(client, occurrence.id));
+    expect(old).not.toBeNull();
+    await env!.db.query("UPDATE agent_routine_occurrences SET claimed_at = now() - interval '1 hour' WHERE id = $1", [
+      occurrence.id,
+    ]);
+    await scheduler.reconcileClaimed();
+    const next = await withTransaction(env!.db, (client) => claimOccurrence(client, occurrence.id));
+    expect(next?.attempts).toBe(2);
+    await expect(linkOccurrenceRun(env!.db, old!, randomUUID())).rejects.toThrow(/no longer claimed/);
+    expect(await settleClaim(env!.db, old!, "failed", "late failure")).toBe(false);
+    expect((await listOccurrences(env!.db, routine.id))[0]).toMatchObject({ status: "claimed", attempts: 2 });
+  });
+
+  it("settles a cancelled one-shot as skipped and retires the routine", async () => {
+    scheduler = makeScheduler();
+    const routine = await createRoutine(env!.db, agent.id, {
+      created_by_user_id: owner.id,
+      name: "Cancelled",
+      kind: "once",
+      run_at: new Date(Date.now() + 3600000).toISOString(),
+      prompt: "Cancelled run",
+    });
+    const { run } = await runRoutineNow(
+      { pool: env!.db, store, threads: new ThreadStore(env!.db), runtime },
+      agent,
+      routine,
+    );
+    await store.runs.updateRun(run.id, { status: "cancelled", finished_at: new Date().toISOString() });
+    await scheduler.reconcileClaimed();
+    expect((await listOccurrences(env!.db, routine.id))[0]?.status).toBe("skipped");
+    expect((await getRoutine(env!.db, agent.id, routine.id)).enabled).toBe(false);
+  });
+
+  it("bounds launch failures before a run exists and writes the failure notice", async () => {
+    scheduler = makeScheduler();
+    const routine = await makeRoutine("Unavailable launches");
+    await createOccurrence(env!.db, routine.id, new Date());
+    const failure = vi
+      .spyOn(store.threads, "createThread")
+      .mockRejectedValue(new Error("thread admission unavailable"));
+    try {
+      for (let i = 1; i <= 3; i++) await scheduler.claimDue(new Date(Date.now() + i * 600000));
+    } finally {
+      failure.mockRestore();
+    }
+    expect((await listOccurrences(env!.db, routine.id))[0]).toMatchObject({
+      status: "failed",
+      attempts: 3,
+      run_id: null,
+    });
+    expect(await store.notices.listNotices(owner.id, orgId)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "routine_failed",
+          payload: expect.objectContaining({ routine_id: routine.id }),
+        }),
+      ]),
+    );
   });
 });

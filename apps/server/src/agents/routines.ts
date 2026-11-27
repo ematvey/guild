@@ -238,6 +238,9 @@ export async function updateRoutine(
     if (kind !== "cron" && kind !== "once") throw ApiError.badRequest("kind must be cron or once");
     const timezone = cleanTimezone(patch.timezone ?? existing.timezone);
     const enabled = patch.enabled ?? existing.enabled;
+    if (enabled && existing.created_by_user_id === null) {
+      throw ApiError.badRequest("a routine whose creator was deleted cannot be enabled");
+    }
     const name = patch.name === undefined ? existing.name : cleanName(patch.name);
     const prompt = patch.prompt === undefined ? existing.prompt : cleanPrompt(patch.prompt);
     const schedule =

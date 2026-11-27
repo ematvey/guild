@@ -462,7 +462,8 @@ describe("agent and skill state frames", () => {
       }
       expect(textFrames(idleAdmin).some(watched)).toBe(false);
 
-      await stack.env.app.platform.agents.lifecycle.purgeById(stack.orgId, agentId);
+      await stack.env.db.query("UPDATE agents SET status = 'deleting', purge_after = now() WHERE id = $1", [agentId]);
+      expect(await stack.env.app.platform.agents.lifecycle.purgeById(stack.orgId, agentId)).toBe(true);
       const purged = await waitFrame(reconnected, (frame) => watched(frame) && frame.detail === null);
       expect(purged).toEqual(forbidden);
     } finally {

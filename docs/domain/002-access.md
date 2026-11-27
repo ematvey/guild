@@ -79,7 +79,7 @@ Every Run names the Member it acts for, and every check during the Run is made a
 | routine, manual | The Routine's creator |
 | delegation | The Member of the parent Run |
 
-Every Run starts through one path, and that path refuses before creating a Run row when the Agent is deleting or inactive, or when the Member can no longer use the Agent. A Routine therefore stops working for a creator who lost access: its Occurrence fails at once with a Notice. A Run never writes into another Member's Thread. Searching and reading conversations reaches only the acting Member's Threads, even on a shared Agent.
+Every Run starts through one path, and that path refuses before creating a Run row when the Agent is deleting or inactive, or when the Member can no longer use the Agent. A Routine therefore stops working for a creator who lost access: its Occurrence fails at once with a Notice. Deleting the creator disables their Routines and prevents manual Runs. Existing Routine history stays readable. A Run never writes into another Member's Thread. Searching and reading conversations reaches only the acting Member's Threads, even on a shared Agent.
 
 ## Tools
 

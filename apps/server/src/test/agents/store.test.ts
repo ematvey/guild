@@ -217,6 +217,14 @@ dbDescribe("AgentStore", () => {
 
     await expect(store.lifecycle.purge(member, agent.id)).rejects.toMatchObject({ status: 403 });
     const threads = (await store.threads.listThreads(agent.id, owner.id)).threads;
+    await expect(store.lifecycle.purge(owner, agent.id)).rejects.toMatchObject({ status: 400 });
+    await env!.db.query("UPDATE agents SET purge_after = now() WHERE id = $1", [agent.id]);
+    expect(await store.lifecycle.dueForPurge()).toContainEqual({ id: agent.id, org_id: owner.org_id });
+    await store.lifecycle.restore(owner, agent.id);
+    expect(await store.lifecycle.purgeById(owner.org_id, agent.id)).toBe(false);
+    expect((await store.fetchAgent(agent.id)).status).toBe("active");
+    await store.lifecycle.markDeleted(owner, agent.id);
+    await env!.db.query("UPDATE agents SET purge_after = now() WHERE id = $1", [agent.id]);
     await store.lifecycle.purge(owner, agent.id);
     await expect(store.fetchAgent(agent.id)).rejects.toMatchObject({
       status: 404,

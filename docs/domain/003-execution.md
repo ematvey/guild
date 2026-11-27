@@ -135,12 +135,13 @@ A parent never waits on a child; it ends its Turn and is woken by the delivery. 
 
 A Routine is `cron` (a five-field expression with a timezone; "every N" is written as cron, at least one minute apart) or `once`. An Agent sets a reminder with `schedule_reminder`, which creates a `once` Routine. At most 20 reminders can be pending per Agent.
 
-The scheduler ticks every 15 seconds. For each due instant it creates an Occurrence. If several instants were missed, only the latest runs and the older ones are `skipped`. Claiming an Occurrence locks it, so it runs once across processes. A claim with no Run after two minutes returns to `pending`.
+The scheduler ticks every 15 seconds. For each due instant it creates an Occurrence. If several instants were missed, only the latest runs and the older ones are `skipped`. Claiming an Occurrence locks it, so it runs once across processes. A claim with no Run after two minutes counts as a failed launch. Only the current attempt can attach its Run.
 
 | Run outcome | Occurrence |
 | --- | --- |
 | succeeded, silent, skipped | `done`; a `once` Routine retires |
-| failed | Retried after 30 s, 1 min and 5 min; after three attempts `failed`, with a `routine_failed` Notice |
+| failed Run or launch | Retried after 30 seconds and one minute. The third failed attempt records a `routine_failed` Notice. |
+| cancelled | `skipped`; a one-shot Routine retires |
 | Refused at start (lost access, inactive Agent) | `failed` at once, with a Notice |
 
 Ten failed Occurrences in a row disable the Routine and write a `routine_disabled` Notice.

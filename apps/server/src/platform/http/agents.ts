@@ -741,15 +741,8 @@ export function registerAgentRoutes(
   app.post("/api/v1/agents/:id/purge", async (req, reply) => {
     const user = await requireUser(auth, req);
     const agentId = parseUuidParam(req, "id");
-    const { agent } = await store.requireAccess(user, agentId, "manage");
-    if (agent.status !== "deleting") {
-      throw ApiError.badRequest("agent is not in the deletion grace period");
-    }
-    const force = queryParam(req, "force") === "1" && user.role === "admin";
-    const due = agent.purge_after === null || Date.parse(agent.purge_after) <= Date.now();
-    if (!due && !force) throw ApiError.badRequest("the deletion grace period has not elapsed");
-    await store.lifecycle.purge(user, agentId);
-    await rm(agentWorkspaceDir(infra.config.agentWorkspaceWriteRoot, agent.org_id, agentId), {
+    await store.lifecycle.purge(user, agentId, queryParam(req, "force") === "1");
+    await rm(agentWorkspaceDir(infra.config.agentWorkspaceWriteRoot, user.org_id, agentId), {
       recursive: true,
       force: true,
     }).catch((error: unknown) => {

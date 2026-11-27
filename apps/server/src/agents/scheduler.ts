@@ -15,24 +15,22 @@ import { ApiError } from "../platform/errors.js";
 import { agentWorkspaceDir } from "./workspace-config.js";
 import { IdentityStore, type UserRow } from "../platform/store/identity.js";
 import { startThreadRun, ThreadRunRefused, ThreadRunSubmitFailed } from "./thread-run.js";
+import { AgentNoticeStore } from "./store/notices.js";
 import { selectRoutine } from "./store/routines.js";
 import { createOccurrence, nextOccurrence, previousOccurrence } from "./routines.js";
 import {
   type ClaimedOccurrence,
   claimedOccurrences,
   claimOccurrence,
-  completeClaim,
   deleteOtherPending,
   disableRoutine,
   dueRoutines,
-  failClaim,
   linkOccurrenceRun,
   lockDuePending,
   recentOccurrenceStatuses,
-  releaseExpiredClaim,
   retireOnceRoutine,
-  retryClaim,
   setNextRunAt,
+  settleClaim,
   skipOlderPending,
 } from "./store/occurrences.js";
 
@@ -40,7 +38,7 @@ export const SCHEDULER_TICK_MS = 15_000;
 export const MAX_OCCURRENCE_ATTEMPTS = 3;
 /** How long a claim with no linked run belongs to its claimer. */
 const CLAIM_LEASE_SECONDS = 120;
-export const RETRY_DELAYS_MS = [30_000, 60_000, 300_000] as const;
+export const RETRY_DELAYS_MS = [30_000, 60_000] as const;
 export const MAX_CONSECUTIVE_FAILURES = 10;
 
 type SchedulerRuntime = Pick<GuildRuntime, "submitTurn">;
@@ -63,9 +61,10 @@ function errorText(error: unknown): string {
 }
 
 function retryReady(row: ClaimedOccurrence, now: Date): boolean {
-  if (row.attempts <= 0 || row.run_status !== "failed" || row.run_finished_at === null) return true;
+  const retryFrom = row.run_finished_at ?? row.claimed_at;
+  if (row.last_error === null || retryFrom === null || row.attempts === 0) return true;
   const delay = RETRY_DELAYS_MS[Math.min(row.attempts - 1, RETRY_DELAYS_MS.length - 1)]!;
-  return new Date(row.run_finished_at).getTime() + delay <= now.getTime();
+  return Date.parse(retryFrom) + delay <= now.getTime();
 }
 
 export class AgentScheduler {
@@ -116,7 +115,7 @@ export class AgentScheduler {
     const due = await this.deps.store.lifecycle.dueForPurge();
     for (const row of due) {
       try {
-        await this.deps.store.lifecycle.purgeById(row.org_id, row.id);
+        if (!(await this.deps.store.lifecycle.purgeById(row.org_id, row.id))) continue;
         if (this.deps.workspaceRoot !== undefined) {
           await rm(agentWorkspaceDir(this.deps.workspaceRoot, row.org_id, row.id), {
             recursive: true,
@@ -187,126 +186,34 @@ export class AgentScheduler {
         if (group.length > 1) {
           await skipOlderPending(client, latest.routine_id, latest.scheduled_for);
         }
-        if (await claimOccurrence(client, latest.id)) {
-          claimed.push({ ...latest, attempts: latest.attempts + 1 });
-        }
+        const claim = await claimOccurrence(client, latest.id);
+        if (claim !== null) claimed.push(claim);
       }
     });
-    for (const occurrence of claimed) await this.launch(occurrence);
+    for (const occurrence of claimed) {
+      try {
+        await launchClaim(this.deps, occurrence, "routine");
+      } catch (error) {
+        this.deps.log.warn({ err: error, occurrenceId: occurrence.id }, "routine launch failed");
+      }
+    }
     return claimed;
   }
 
-  /** Settles claimed occurrences whose run reached a terminal status. A
-   *  failed run either returns to pending (bounded retries) or becomes a
-   *  failed occurrence with an owner notice. A claim with no run returns to
-   *  pending only once its lease has passed: before that its claimer may
-   *  still be launching it, in this process or another. */
   async reconcileClaimed(): Promise<void> {
-    const rows = await claimedOccurrences(this.deps.pool);
-    for (const row of rows) {
-      if (row.run_id === null || row.run_status === null) {
-        await releaseExpiredClaim(this.deps.pool, row.id, CLAIM_LEASE_SECONDS);
-        continue;
-      }
-      if (row.run_status === "succeeded" || row.run_status === "silent" || row.run_status === "skipped") {
-        if ((await completeClaim(this.deps.pool, row.id)) && row.kind === "once") {
-          await retireOnceRoutine(this.deps.pool, row.routine_id);
-        }
-        continue;
-      }
-      if (row.run_status !== "failed") continue;
-      const failure = row.run_error ?? "routine run failed";
-      if (row.attempts >= MAX_OCCURRENCE_ATTEMPTS) {
-        if (await failClaim(this.deps.pool, row.id, failure)) {
-          await this.writeNotice(row, "routine_failed", {
-            routine_id: row.routine_id,
-            routine_name: row.routine_name,
-            occurrence_id: row.id,
-            run_id: row.run_id,
-            scheduled_for: row.scheduled_for,
-            error: failure,
-          });
-          await this.maybeDisable(row);
-        }
-      } else {
-        await retryClaim(this.deps.pool, row.id, failure);
+    for (const row of await claimedOccurrences(this.deps.pool, CLAIM_LEASE_SECONDS)) {
+      if (row.run_id === null) {
+        await recordFailure(this.deps.pool, row, "the routine launch lease expired");
+      } else if (row.run_status === "failed") {
+        await recordFailure(this.deps.pool, row, row.run_error ?? "routine run failed");
+      } else if (["succeeded", "silent", "skipped", "cancelled"].includes(row.run_status ?? "")) {
+        await withTransaction(this.deps.pool, async (client) => {
+          if (row.kind === "once") await selectRoutine(client, row.agent_id, row.routine_id, true);
+          const settled = await settleClaim(client, row, row.run_status === "cancelled" ? "skipped" : "done");
+          if (settled && row.kind === "once") await retireOnceRoutine(client, row.routine_id);
+        });
       }
     }
-  }
-
-  private async launch(row: ClaimedOccurrence): Promise<void> {
-    let runId: string | null = null;
-    try {
-      const title = `${row.routine_name} — ${row.scheduled_for}`;
-      const userId = row.created_by_user_id ?? row.owner_user_id;
-      const requester = await routineRequester(this.deps.pool, row.created_by_user_id);
-      const thread = await this.deps.store.threads.createThread(row.agent_id, userId, title, "routine");
-      await startThreadRun(this.deps, {
-        agentId: row.agent_id,
-        thread,
-        requester,
-        content: row.prompt,
-        failureCode: "routine_submit_failed",
-        run: {
-          user_id: userId,
-          routine_id: row.routine_id,
-          trigger: "routine",
-          summary: row.routine_name,
-        },
-        // Link the run first: from here the occurrence settles with the run.
-        onRunCreated: async (run) => {
-          runId = run.id;
-          await linkOccurrenceRun(this.deps.pool, row.id, run.id);
-        },
-      });
-    } catch (error) {
-      const message = errorText(error);
-      this.deps.log.warn({ err: error, occurrenceId: row.id, routineId: row.routine_id }, "routine launch failed");
-      if (runId === null && error instanceof ThreadRunRefused) {
-        // A refusal does not pass on retry: the occurrence fails now.
-        const failed = await failClaim(this.deps.pool, row.id, message).catch(() => false);
-        if (failed) {
-          await this.writeNotice(row, "routine_failed", {
-            routine_id: row.routine_id,
-            routine_name: row.routine_name,
-            occurrence_id: row.id,
-            run_id: null,
-            scheduled_for: row.scheduled_for,
-            error: message,
-          }).catch(() => {});
-        }
-      } else if (runId === null) {
-        await retryClaim(this.deps.pool, row.id, message).catch(() => {});
-      }
-    }
-  }
-
-  private async maybeDisable(row: ClaimedOccurrence): Promise<void> {
-    const statuses = await recentOccurrenceStatuses(this.deps.pool, row.routine_id, MAX_CONSECUTIVE_FAILURES);
-    let streak = 0;
-    for (const status of statuses) {
-      if (status !== "failed") break;
-      streak += 1;
-    }
-    if (streak < MAX_CONSECUTIVE_FAILURES) return;
-    if (!(await disableRoutine(this.deps.pool, row.routine_id))) return;
-    await this.writeNotice(row, "routine_disabled", {
-      routine_id: row.routine_id,
-      routine_name: row.routine_name,
-      consecutive_failures: streak,
-    });
-  }
-
-  private async writeNotice(row: ClaimedOccurrence, kind: string, payload: Record<string, unknown>): Promise<void> {
-    await this.deps.store.notices
-      .createNotice({
-        org_id: row.org_id,
-        agent_id: row.agent_id,
-        user_id: row.owner_user_id,
-        kind,
-        payload,
-      })
-      .catch((error) => this.deps.log.warn({ err: error, routineId: row.routine_id }, "routine notice failed"));
   }
 
   private now(): Date {
@@ -314,57 +221,103 @@ export class AgentScheduler {
   }
 }
 
-/** Runs a routine immediately, outside the tick loop. Manual runs are real
- *  occurrences, so they share the hidden thread and run-history shape. */
+/** The failure, owner notice and possible disable commit together. */
+async function recordFailure(
+  pool: PlatformPool,
+  row: ClaimedOccurrence,
+  error: string,
+  refused = false,
+): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    const terminal = refused || row.attempts >= MAX_OCCURRENCE_ATTEMPTS;
+    if (terminal) await selectRoutine(client, row.agent_id, row.routine_id, true);
+    if (!(await settleClaim(client, row, terminal ? "failed" : "pending", error)) || !terminal) return;
+    const notices = new AgentNoticeStore(client);
+    const owner = { org_id: row.org_id, agent_id: row.agent_id, user_id: row.owner_user_id };
+    await notices.createNotice({
+      ...owner,
+      kind: "routine_failed",
+      payload: {
+        routine_id: row.routine_id,
+        routine_name: row.routine_name,
+        occurrence_id: row.id,
+        run_id: row.run_id,
+        scheduled_for: row.scheduled_for,
+        error,
+      },
+    });
+    const statuses = await recentOccurrenceStatuses(client, row.routine_id, MAX_CONSECUTIVE_FAILURES);
+    if (
+      statuses.length === MAX_CONSECUTIVE_FAILURES &&
+      statuses.every((status) => status === "failed") &&
+      (await disableRoutine(client, row.routine_id))
+    ) {
+      await notices.createNotice({
+        ...owner,
+        kind: "routine_disabled",
+        payload: { routine_id: row.routine_id, routine_name: row.routine_name, consecutive_failures: statuses.length },
+      });
+    }
+  });
+}
+
+async function launchClaim(
+  deps: Pick<AgentSchedulerDeps, "pool" | "store" | "threads" | "runtime">,
+  row: ClaimedOccurrence,
+  trigger: "manual" | "routine",
+): Promise<{ run: AgentRun; chat_id: string }> {
+  try {
+    const requester = await routineRequester(deps.pool, row.created_by_user_id);
+    const title = `${row.routine_name} — ${row.scheduled_for}`;
+    const thread = await deps.store.threads.createThread(row.agent_id, requester.id, title, "routine");
+    const { run } = await startThreadRun(deps, {
+      agentId: row.agent_id,
+      thread,
+      requester,
+      content: row.prompt,
+      failureCode: "routine_submit_failed",
+      run: { user_id: requester.id, routine_id: row.routine_id, trigger, summary: row.routine_name },
+      onRunCreated: (run) => linkOccurrenceRun(deps.pool, row, run.id),
+    });
+    return { run, chat_id: thread.chat_id };
+  } catch (error) {
+    // A linked Run settles through reconciliation, including failed submissions.
+    // The guarded transition is a no-op once linked or reclaimed.
+    await recordFailure(deps.pool, row, errorText(error), error instanceof ThreadRunRefused);
+    throw error;
+  }
+}
+
+/** A manual run creates and claims its occurrence in one transaction. */
 export async function runRoutineNow(
   deps: Pick<AgentSchedulerDeps, "pool" | "store" | "threads" | "runtime">,
   agent: Agent,
   routine: AgentRoutine,
 ): Promise<{ run: AgentRun; chat_id: string }> {
   if (agent.status !== "active") throw new Error("agent is not active");
-  const now = new Date();
-  const occurrence = await createOccurrence(deps.pool, routine.id, now);
-  if (routine.kind === "once") {
-    await deleteOtherPending(deps.pool, routine.id, occurrence.id);
-  }
-  await claimOccurrence(deps.pool, occurrence.id);
-  const title = `${routine.name} — ${now.toISOString()}`;
-  const userId = routine.created_by_user_id ?? agent.owner_user_id;
-  const requester = await routineRequester(deps.pool, routine.created_by_user_id).catch((error: unknown) => {
-    if (error instanceof ThreadRunRefused) throw refusalError(error);
-    throw error;
+  const claim = await withTransaction(deps.pool, async (client) => {
+    const current = await selectRoutine(client, agent.id, routine.id, true);
+    if (current === null) throw ApiError.notFound("no such routine");
+    if (current.created_by_user_id === null) throw ApiError.forbidden("the routine's creator no longer exists");
+    const occurrence = await createOccurrence(client, routine.id, new Date());
+    const claimed = await claimOccurrence(client, occurrence.id);
+    if (claimed === null) throw ApiError.conflict("occurrence_claimed", "the routine occurrence was already claimed");
+    if (current.kind === "once") {
+      await deleteOtherPending(client, routine.id, occurrence.id);
+      await setNextRunAt(client, routine.id, null);
+    }
+    return claimed;
   });
-  const thread = await deps.store.threads.createThread(agent.id, userId, title, "routine");
   try {
-    const { run } = await startThreadRun(deps, {
-      agentId: agent.id,
-      thread,
-      requester,
-      content: routine.prompt,
-      failureCode: "routine_submit_failed",
-      run: {
-        user_id: userId,
-        routine_id: routine.id,
-        trigger: "manual",
-        summary: routine.name,
-      },
-      onRunCreated: async (run) => {
-        await linkOccurrenceRun(deps.pool, occurrence.id, run.id);
-      },
-    });
-    return { run, chat_id: thread.chat_id };
+    return await launchClaim(deps, claim, "manual");
   } catch (error) {
     if (error instanceof ThreadRunRefused) throw refusalError(error);
     throw error instanceof ThreadRunSubmitFailed ? (error.cause ?? error) : error;
   }
 }
 
-/** The user a routine runs for: its creator, who must still be able to use
- *  the agent. A routine with no recorded creator runs as the agent's owner,
- *  whose access the agent itself implies. A creator who no longer exists
- *  is refused like one who lost access. */
-async function routineRequester(pool: PlatformPool, creatorId: string | null): Promise<UserRow | undefined> {
-  if (creatorId === null) return undefined;
+async function routineRequester(pool: PlatformPool, creatorId: string | null): Promise<UserRow> {
+  if (creatorId === null) throw new ThreadRunRefused("forbidden", "the routine's creator no longer exists");
   try {
     return await new IdentityStore(pool).getUser(creatorId);
   } catch (error) {

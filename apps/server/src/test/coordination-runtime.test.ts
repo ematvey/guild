@@ -554,7 +554,8 @@ describe("configured coordinator conversation", () => {
       .toEqual([{ internal: true, thread_id: null }]);
     expect((await app.inject({ method: "GET", url: runsUrl, headers: adminHeaders })).statusCode).toBe(200);
     await assertPrivate();
-    await app.platform.agents.lifecycle.purgeById(stack.orgId, agentId);
+    await stack.env.db.query("UPDATE agents SET status = 'deleting', purge_after = now() WHERE id = $1", [agentId]);
+    expect(await app.platform.agents.lifecycle.purgeById(stack.orgId, agentId)).toBe(true);
     await assertPrivate();
 
     const requests = stack.mock.requests.map((r) => JSON.stringify(r.body)).join("\n");

@@ -29,6 +29,8 @@ export interface ClaimedOccurrence {
   scheduled_for: string;
   attempts: number;
   run_id: string | null;
+  claimed_at: string | null;
+  last_error: string | null;
   run_status: string | null;
   run_error: string | null;
   run_finished_at: string | null;
@@ -36,7 +38,8 @@ export interface ClaimedOccurrence {
 
 const OCCURRENCE_SELECT = `SELECT o.id, o.routine_id, r.agent_id, a.org_id, a.owner_user_id, r.created_by_user_id, a.model,
                 r.name AS routine_name, r.prompt, r.kind,
-                ${utcText("o.scheduled_for")} AS scheduled_for, o.attempts, o.run_id,
+                ${utcText("o.scheduled_for")} AS scheduled_for, o.attempts, o.run_id, o.last_error,
+                ${utcText("o.claimed_at")} AS claimed_at,
                 run.status AS run_status, run.error_message AS run_error,
                 ${utcText("run.finished_at")} AS run_finished_at
          FROM agent_routine_occurrences o
@@ -93,89 +96,66 @@ export async function skipOlderPending(db: Db, routineId: string, scheduledFor: 
   );
 }
 
-/** Claims one pending occurrence; false when it is no longer pending. */
-export async function claimOccurrence(db: Db, occurrenceId: string): Promise<boolean> {
+/** Returns the claim won by this transaction. A new attempt owns no earlier Run. */
+export async function claimOccurrence(db: PoolClient, occurrenceId: string): Promise<ClaimedOccurrence | null> {
   const updated = await db.query(
     `UPDATE agent_routine_occurrences
-     SET status = 'claimed', attempts = attempts + 1, claimed_at = now()
+     SET status = 'claimed', attempts = attempts + 1, claimed_at = now(), run_id = NULL
      WHERE id = $1 AND status = 'pending'`,
     [occurrenceId],
   );
-  return (updated.rowCount ?? 0) > 0;
+  if (updated.rowCount !== 1) return null;
+  const result = await db.query<ClaimedOccurrence>(`${OCCURRENCE_SELECT} WHERE o.id = $1`, [occurrenceId]);
+  return result.rows[0]!;
 }
 
-/** Every claimed occurrence with its linked run's state. */
-export async function claimedOccurrences(pool: PlatformPool): Promise<ClaimedOccurrence[]> {
-  const res = await pool.query<ClaimedOccurrence>(`${OCCURRENCE_SELECT}
-       WHERE o.status = 'claimed'`);
+/** Linked claims and expired launches, with their current attempt and Run state. */
+export async function claimedOccurrences(pool: PlatformPool, leaseSeconds: number): Promise<ClaimedOccurrence[]> {
+  const res = await pool.query<ClaimedOccurrence>(
+    `${OCCURRENCE_SELECT} WHERE o.status = 'claimed'
+       AND (o.run_id IS NOT NULL OR o.claimed_at IS NULL OR o.claimed_at <= now() - make_interval(secs => $1))`,
+    [leaseSeconds],
+  );
   return res.rows;
 }
 
-/** Returns a claim with no run to pending once its lease has passed. */
-export async function releaseExpiredClaim(
-  pool: PlatformPool,
-  occurrenceId: string,
-  leaseSeconds: number,
-): Promise<void> {
-  await pool.query(
-    `UPDATE agent_routine_occurrences SET status = 'pending'
-     WHERE id = $1 AND status = 'claimed'
-       AND (claimed_at IS NULL OR claimed_at < now() - $2::interval)`,
-    [occurrenceId, `${leaseSeconds} seconds`],
+/** Settle only the attempt and Run observed by the caller. A reclaimed attempt
+ *  cannot be completed by its former worker, even before the new Run is linked. */
+export async function settleClaim(
+  db: Db,
+  row: ClaimedOccurrence,
+  status: "pending" | "done" | "skipped" | "failed",
+  error: string | null = null,
+): Promise<boolean> {
+  const changed = await db.query(
+    `UPDATE agent_routine_occurrences SET status = $2, last_error = $3
+     WHERE id = $1 AND status = 'claimed' AND attempts = $4 AND run_id IS NOT DISTINCT FROM $5::uuid`,
+    [row.id, status, error, row.attempts, row.run_id],
   );
+  return changed.rowCount === 1;
 }
 
-/** Settles a claimed occurrence done; false when it was not claimed. */
-export async function completeClaim(pool: PlatformPool, occurrenceId: string): Promise<boolean> {
-  const updated = await pool.query(
-    `UPDATE agent_routine_occurrences SET status = 'done', last_error = NULL
-     WHERE id = $1 AND status = 'claimed'`,
-    [occurrenceId],
-  );
-  return (updated.rowCount ?? 0) > 0;
-}
-
-/** Settles a claimed occurrence failed; false when it was not claimed. */
-export async function failClaim(pool: PlatformPool, occurrenceId: string, error: string): Promise<boolean> {
-  const updated = await pool.query(
-    `UPDATE agent_routine_occurrences SET status = 'failed', last_error = $2
-     WHERE id = $1 AND status = 'claimed'`,
-    [occurrenceId, error],
-  );
-  return (updated.rowCount ?? 0) > 0;
-}
-
-/** Returns a claimed occurrence to pending with its error, for a retry. */
-export async function retryClaim(pool: PlatformPool, occurrenceId: string, error: string): Promise<void> {
-  await pool.query(
-    `UPDATE agent_routine_occurrences SET status = 'pending', last_error = $2
-     WHERE id = $1 AND status = 'claimed'`,
-    [occurrenceId, error],
-  );
-}
-
-/** A finished one-shot routine: disabled, unscheduled, and its pending
- *  occurrences dropped. */
-export async function retireOnceRoutine(pool: PlatformPool, routineId: string): Promise<void> {
-  await pool.query(
-    `UPDATE agent_routines SET enabled = false, next_run_at = NULL, updated_at = now()
-     WHERE id = $1`,
+/** A finished one-shot routine is disabled and its pending occurrences dropped. */
+export async function retireOnceRoutine(client: PoolClient, routineId: string): Promise<void> {
+  await client.query(
+    `UPDATE agent_routines SET enabled = false, next_run_at = NULL, updated_at = now() WHERE id = $1`,
     [routineId],
   );
-  await pool.query(`DELETE FROM agent_routine_occurrences WHERE routine_id = $1 AND status = 'pending'`, [routineId]);
+  await client.query(`DELETE FROM agent_routine_occurrences WHERE routine_id = $1 AND status = 'pending'`, [routineId]);
 }
 
-/** Links the occurrence to the run that executes it. */
-export async function linkOccurrenceRun(pool: PlatformPool, occurrenceId: string, runId: string): Promise<void> {
-  await pool.query("UPDATE agent_routine_occurrences SET run_id = $2 WHERE id = $1", [occurrenceId, runId]);
+/** Only the current attempt can attach a Run and proceed to submit its Turn. */
+export async function linkOccurrenceRun(pool: PlatformPool, row: ClaimedOccurrence, runId: string): Promise<void> {
+  const changed = await pool.query(
+    `UPDATE agent_routine_occurrences SET run_id = $3
+     WHERE id = $1 AND status = 'claimed' AND attempts = $2 AND run_id IS NULL`,
+    [row.id, row.attempts, runId],
+  );
+  if (changed.rowCount !== 1) throw new Error("the routine occurrence is no longer claimed by this attempt");
 }
 
 /** The routine's latest `limit` occurrence statuses, newest first. */
-export async function recentOccurrenceStatuses(
-  pool: PlatformPool,
-  routineId: string,
-  limit: number,
-): Promise<string[]> {
+export async function recentOccurrenceStatuses(pool: Db, routineId: string, limit: number): Promise<string[]> {
   const res = await pool.query<{ status: string }>(
     `SELECT status FROM agent_routine_occurrences
      WHERE routine_id = $1 ORDER BY scheduled_for DESC, id DESC LIMIT $2`,
@@ -185,7 +165,7 @@ export async function recentOccurrenceStatuses(
 }
 
 /** Disables an enabled routine; false when it was already disabled. */
-export async function disableRoutine(pool: PlatformPool, routineId: string): Promise<boolean> {
+export async function disableRoutine(pool: Db, routineId: string): Promise<boolean> {
   const disabled = await pool.query(
     `UPDATE agent_routines SET enabled = false, next_run_at = NULL, updated_at = now()
      WHERE id = $1 AND enabled
@@ -196,7 +176,7 @@ export async function disableRoutine(pool: PlatformPool, routineId: string): Pro
 }
 
 /** Drops the routine's pending occurrences other than `keepId`. */
-export async function deleteOtherPending(pool: PlatformPool, routineId: string, keepId: string): Promise<void> {
+export async function deleteOtherPending(pool: Db, routineId: string, keepId: string): Promise<void> {
   await pool.query(
     `DELETE FROM agent_routine_occurrences
      WHERE routine_id = $1 AND id <> $2 AND status = 'pending'`,

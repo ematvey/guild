@@ -89,15 +89,23 @@ export class AgentLifecycleStore {
   /** Phase two: hard-delete the agent row and its thread chats; grants,
    *  threads, runs, chunks and notices cascade. The caller removes the
    *  workspace directory. */
-  async purge(user: UserRow, agentId: string): Promise<void> {
+  async purge(user: UserRow, agentId: string, force = false): Promise<void> {
     const { agent } = await this.catalog.requireAccess(user, agentId, "manage");
-    await this.purgeById(agent.org_id, agentId);
+    if (!(await this.purgeById(agent.org_id, agentId, force && user.role === "admin"))) {
+      throw ApiError.badRequest("the agent is not due for purge");
+    }
   }
 
   /** Phase two without an access check: the deletion sweeper and the
    *  owner-initiated purge route both land here. */
-  async purgeById(orgId: string, agentId: string): Promise<void> {
-    await withTransaction(this.pool, async (client) => {
+  async purgeById(orgId: string, agentId: string, force = false): Promise<boolean> {
+    return withTransaction(this.pool, async (client) => {
+      const due = await client.query(
+        `SELECT id FROM agents WHERE org_id = $1 AND id = $2 AND status = 'deleting'
+           AND ($3::boolean OR purge_after <= now()) FOR UPDATE`,
+        [orgId, agentId, force],
+      );
+      if (due.rowCount !== 1) return false;
       const chats = await client.query<{ chat_id: string }>("SELECT chat_id FROM agent_threads WHERE agent_id = $1", [
         agentId,
       ]);
@@ -105,6 +113,7 @@ export class AgentLifecycleStore {
       for (const row of chats.rows) {
         await client.query("DELETE FROM chats WHERE id = $1", [row.chat_id]);
       }
+      return true;
     });
   }
 
