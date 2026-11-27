@@ -291,14 +291,25 @@ export function SkillsPanel({
     </div>
   );
   const publishAction = route.management ? (
-    <Button size="sm" onClick={() => onNavigate(toCatalog({ view: "catalog", slug: null, editor: "new", management: true }))}>
+    <Button
+      size="sm"
+      onClick={() => onNavigate(toCatalog({ view: "catalog", slug: null, editor: "new", management: true }))}
+    >
       <Plus />
       New skill
     </Button>
-  ) : onCreateSkill && (
-    <Button size="icon" variant="ghost" aria-label="Create skill in chat" title="Create skill in chat" onClick={onCreateSkill}>
-      <Plus />
-    </Button>
+  ) : (
+    onCreateSkill && (
+      <Button
+        size="icon"
+        variant="ghost"
+        aria-label="Create skill in chat"
+        title="Create skill in chat"
+        onClick={onCreateSkill}
+      >
+        <Plus />
+      </Button>
+    )
   );
   const catalogFilters = (
     <>
@@ -334,7 +345,16 @@ export function SkillsPanel({
       <PageHeader
         variant={route.management ? "bar" : "work"}
         title={route.management ? "Skills" : "Customize"}
-        actions={route.management ? <>{searchField}{publishAction}</> : publishAction}
+        actions={
+          route.management ? (
+            <>
+              {searchField}
+              {publishAction}
+            </>
+          ) : (
+            publishAction
+          )
+        }
         tabs={
           <>
             <div role="tablist" aria-label="Skills sections" className="flex gap-0.5">
@@ -342,24 +362,27 @@ export function SkillsPanel({
                 .filter(([value]) => value !== "activity" || route.management)
                 .map(([value, label]) => [value, !route.management && value === "catalog" ? "Skills" : label] as const)
                 .map(([value, label]) => (
-                <button
-                  key={value}
-                  role="tab"
-                  aria-selected={tab === value}
-                  aria-label={`${label} tab`}
-                  onClick={() => onNavigate({ view: value, slug: null, editor: null })}
-                  className={`-mb-px border-b-2 px-3 pb-2 pt-2 text-sm outline-none transition-colors ${
-                    tab === value
-                      ? "border-primary text-primary"
-                      : "border-transparent text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+                  <button
+                    key={value}
+                    role="tab"
+                    aria-selected={tab === value}
+                    aria-label={`${label} tab`}
+                    onClick={() => onNavigate({ view: value, slug: null, editor: null })}
+                    className={`-mb-px border-b-2 px-3 pb-2 pt-2 text-sm outline-none transition-colors ${
+                      tab === value
+                        ? "border-primary text-primary"
+                        : "border-transparent text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
             </div>
             {route.management && tab === "catalog" && (
-              <><div className="flex-1" />{catalogFilters}</>
+              <>
+                <div className="flex-1" />
+                {catalogFilters}
+              </>
             )}
           </>
         }
@@ -371,7 +394,9 @@ export function SkillsPanel({
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto" data-scrollable>
-        <div className={route.management ? "mx-auto w-full max-w-[56rem] px-5 pt-4 pb-12" : "work-page-content pb-8 pt-3"}>
+        <div
+          className={route.management ? "mx-auto w-full max-w-[56rem] px-5 pt-4 pb-12" : "work-page-content pb-8 pt-3"}
+        >
           {import.meta.env.MODE === "control" && tab === "activity" && <ActivityFeed />}
           {tab === "machine" && HAS_ENGINE && <LocalSkills />}
           {tab === "catalog" && (
@@ -395,7 +420,9 @@ export function SkillsPanel({
                         }
                       }}
                     >
-                      <div className={route.management ? "flex items-start justify-between gap-3" : "flex flex-col gap-3"}>
+                      <div
+                        className={route.management ? "flex items-start justify-between gap-3" : "flex flex-col gap-3"}
+                      >
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-sm font-semibold">{row.slug}</span>

@@ -54,9 +54,7 @@ const routes: AgentsRoute[] = [
 describe("trace view and create step addresses", () => {
   it("puts the trace view in the query, transcript being the bare URL", () => {
     expect(agentsRoutePath({ view: "run", runId: "r" })).toBe("/runs/r");
-    expect(
-      agentsRoutePath({ view: "run", runId: "r", traceView: "tree" }),
-    ).toBe("/runs/r?view=tree");
+    expect(agentsRoutePath({ view: "run", runId: "r", traceView: "tree" })).toBe("/runs/r?view=tree");
     expect(parseAgentsRoute("/traces/t?view=bogus")).toEqual({
       view: "trace",
       traceId: "t",
@@ -65,9 +63,7 @@ describe("trace view and create step addresses", () => {
 
   it("gives each wizard step its own path; unknown steps start over", () => {
     expect(agentsRoutePath({ view: "new" })).toBe("/agents/new");
-    expect(agentsRoutePath({ view: "new", step: "tools" })).toBe(
-      "/agents/new/tools",
-    );
+    expect(agentsRoutePath({ view: "new", step: "tools" })).toBe("/agents/new/tools");
     expect(parseAgentsRoute("/agents/new/bogus")).toEqual({ view: "new" });
   });
 });
@@ -86,18 +82,12 @@ describe("agents route contract", () => {
     expect(agentsRailTab({ view: "trace", traceId: "t" })).toBe("activity");
     expect(agentsRailTab({ view: "chat", chatId: "c" })).toBe("activity");
     expect(agentsRailTab({ view: "directory" })).toBe("agents");
-    expect(agentsRailTab({ view: "agent", agentId: "a", tab: "files" })).toBe(
-      "agents",
-    );
-    expect(
-      agentsRailTab({ view: "agent", agentId: "a", tab: "activity" }),
-    ).toBe("agents");
+    expect(agentsRailTab({ view: "agent", agentId: "a", tab: "files" })).toBe("agents");
+    expect(agentsRailTab({ view: "agent", agentId: "a", tab: "activity" })).toBe("agents");
   });
 
   it("keeps the agent tab from the URL", () => {
-    expect(agentsRouteTab(parseAgentsRoute("/agents/a1/settings")!)).toBe(
-      "settings",
-    );
+    expect(agentsRouteTab(parseAgentsRoute("/agents/a1/settings")!)).toBe("settings");
     expect(agentsRouteTab({ view: "directory" })).toBeNull();
   });
 
@@ -128,15 +118,11 @@ describe("agents route contract", () => {
       tab: "files",
       filePath: "my notes/a?b.md",
     });
-    expect(agentsRoutePath(route!)).toBe(
-      "/agents/a%2Fb/files/my%20notes/a%3Fb.md",
-    );
+    expect(agentsRoutePath(route!)).toBe("/agents/a%2Fb/files/my%20notes/a%3Fb.md");
   });
 
   it("keeps the canonical agent tab URL free of stale sub-page ids", () => {
-    expect(agentsRoutePath(agentTabRoute("a1", "threads"))).toBe(
-      "/agents/a1/threads",
-    );
+    expect(agentsRoutePath(agentTabRoute("a1", "threads"))).toBe("/agents/a1/threads");
     expect(agentsRoutePath(agentTabRoute("a1", "overview"))).toBe("/agents/a1");
   });
 });

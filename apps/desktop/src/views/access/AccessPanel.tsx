@@ -6,40 +6,21 @@
 import { useEffect, useState } from "react";
 import { Globe, Loader2, Trash2, User, Users } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@guild/ui/components/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
-import type {
-  AccessEntry,
-  AccessLevel,
-  AccessPerson,
-  AccessTeam,
-} from "@guild/wire/rest";
-import {
-  getAccess,
-  listAccessPeople,
-  listAccessTeams,
-  putAccess,
-  type AccessKind,
-} from "./access-api";
+import type { AccessEntry, AccessLevel, AccessPerson, AccessTeam } from "@guild/wire/rest";
+import { getAccess, listAccessPeople, listAccessTeams, putAccess, type AccessKind } from "./access-api";
 
 const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app" };
 
 function Icon({ entry }: { entry: AccessEntry }) {
-  if (entry.subject_kind === "org")
-    return <Globe className="size-4 text-muted-foreground" />;
-  if (entry.subject_kind === "team")
-    return <Users className="size-4 text-muted-foreground" />;
+  if (entry.subject_kind === "org") return <Globe className="size-4 text-muted-foreground" />;
+  if (entry.subject_kind === "team") return <Users className="size-4 text-muted-foreground" />;
   return <User className="size-4 text-muted-foreground" />;
 }
 
@@ -58,17 +39,11 @@ function EntryRow({
   return (
     <li className="flex items-center gap-2.5 rounded-md border border-border px-3 py-2.5">
       <Icon entry={entry} />
-      <span className="min-w-0 flex-1 truncate text-sm">
-        {entry.subject_label}
-      </span>
+      <span className="min-w-0 flex-1 truncate text-sm">{entry.subject_label}</span>
       {entry.subject_kind === "org" ? (
         <span className="text-xs text-muted-foreground">can read</span>
       ) : (
-        <Select
-          value={entry.level}
-          onValueChange={(value) => onLevel(value as AccessLevel)}
-          disabled={disabled}
-        >
+        <Select value={entry.level} onValueChange={(value) => onLevel(value as AccessLevel)} disabled={disabled}>
           <SelectTrigger className="h-8 w-32 shrink-0">
             <SelectValue />
           </SelectTrigger>
@@ -92,15 +67,7 @@ function EntryRow({
   );
 }
 
-export function AccessPanel({
-  kind,
-  id,
-  disabled = false,
-}: {
-  kind: AccessKind;
-  id: string;
-  disabled?: boolean;
-}) {
+export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; id: string; disabled?: boolean }) {
   const [entries, setEntries] = useState<AccessEntry[] | null>(null);
   const [canEdit, setCanEdit] = useState(false);
   const [people, setPeople] = useState<AccessPerson[]>([]);
@@ -149,9 +116,7 @@ export function AccessPanel({
       setEntries(list.entries);
     } catch (e) {
       setEntries(before);
-      setError(
-        e instanceof Error ? e.message : "Could not save the access list.",
-      );
+      setError(e instanceof Error ? e.message : "Could not save the access list.");
     } finally {
       setBusy(false);
     }
@@ -194,13 +159,8 @@ export function AccessPanel({
     ]);
   };
   const setLevel = (target: AccessEntry, level: AccessLevel) =>
-    void save(
-      (entries ?? []).map((entry) =>
-        entry === target ? { ...entry, level } : entry,
-      ),
-    );
-  const remove = (target: AccessEntry) =>
-    void save((entries ?? []).filter((entry) => entry !== target));
+    void save((entries ?? []).map((entry) => (entry === target ? { ...entry, level } : entry)));
+  const remove = (target: AccessEntry) => void save((entries ?? []).filter((entry) => entry !== target));
 
   const hasOrg = (entries ?? []).some((entry) => entry.subject_kind === "org");
   const named = new Set((entries ?? []).map((entry) => entry.subject_id));
@@ -231,32 +191,18 @@ export function AccessPanel({
       {editable && entries !== null && (
         <div className="flex flex-wrap items-center gap-1.5">
           {!hasOrg && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={addOrg}
-              disabled={busy}
-            >
+            <Button type="button" variant="outline" size="sm" onClick={addOrg} disabled={busy}>
               <Globe /> Everyone in the org
             </Button>
           )}
           {teamChoices.length > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                >
+                <Button type="button" variant="outline" size="sm" disabled={busy}>
                   <Users /> Add a team
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                className="max-h-72 overflow-y-auto"
-              >
+              <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
                 {teamChoices.map((team) => (
                   <DropdownMenuItem
                     key={team.id}
@@ -274,19 +220,11 @@ export function AccessPanel({
           {peopleChoices.length > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                >
+                <Button type="button" variant="outline" size="sm" disabled={busy}>
                   <User /> Add a person
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                className="max-h-72 overflow-y-auto"
-              >
+              <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
                 {peopleChoices.map((person) => (
                   <DropdownMenuItem
                     key={person.id}
@@ -301,9 +239,7 @@ export function AccessPanel({
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          {busy && (
-            <Loader2 className="size-4 animate-spin text-muted-foreground" />
-          )}
+          {busy && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
         </div>
       )}
       {error !== null && (

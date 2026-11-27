@@ -102,11 +102,7 @@ export type AccessLevelOf = AccessLevel | null;
 /** The predicate every visibility-filtered read applies to `alias`. An admin
  *  reads every item of the org. A personal item reaches its owner and admins
  *  only. */
-export function accessPredicate(
-  kind: AccessKind,
-  alias: string,
-  viewer: ViewerSql = VIEWER_PARAMS,
-): string {
+export function accessPredicate(kind: AccessKind, alias: string, viewer: ViewerSql = VIEWER_PARAMS): string {
   const item = ITEMS[kind];
   const reach = `(
     ${alias}.visibility = 'org'
@@ -115,9 +111,7 @@ export function accessPredicate(
         g.user_id = ${viewer.user}
         OR (g.team_id IS NOT NULL AND EXISTS (
           SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = ${viewer.user})))))`;
-  const shared = item.personal
-    ? `(${alias}.is_personal = false AND ${reach})`
-    : reach;
+  const shared = item.personal ? `(${alias}.is_personal = false AND ${reach})` : reach;
   return `(${alias}.org_id = ${viewer.org} AND (
     ${alias}.${item.owner} = ${viewer.user}
     OR ${viewer.admin}
@@ -127,11 +121,7 @@ export function accessPredicate(
 
 /** The predicate for managing one item: its owner, an admin, or an `edit`
  *  entry for the viewer or one of their Teams. */
-export function editPredicate(
-  kind: AccessKind,
-  alias: string,
-  viewer: ViewerSql = VIEWER_PARAMS,
-): string {
+export function editPredicate(kind: AccessKind, alias: string, viewer: ViewerSql = VIEWER_PARAMS): string {
   const item = ITEMS[kind];
   return `(${alias}.${item.owner} = ${viewer.user} OR ${viewer.admin} OR EXISTS (
     SELECT 1 FROM ${item.grants} g
@@ -152,11 +142,7 @@ export class AccessStore {
   constructor(private readonly pool: PlatformPool) {}
 
   /** The item's owner and org, or 404 when it does not exist. */
-  private async item(
-    orgId: string,
-    kind: AccessKind,
-    itemId: string,
-  ): Promise<{ owner: string }> {
+  private async item(orgId: string, kind: AccessKind, itemId: string): Promise<{ owner: string }> {
     const item = ITEMS[kind];
     const res = await this.pool.query(
       `SELECT ${item.owner} AS owner_user_id FROM ${item.table} WHERE org_id = $1 AND id = $2`,
@@ -169,11 +155,7 @@ export class AccessStore {
 
   /** The caller's level on one item, without the visibility filter: the
    *  caller must already be able to see it. */
-  async level(
-    kind: AccessKind,
-    itemId: string,
-    user: UserRow,
-  ): Promise<AccessLevelOf> {
+  async level(kind: AccessKind, itemId: string, user: UserRow): Promise<AccessLevelOf> {
     const item = ITEMS[kind];
     const res = await this.pool.query(
       `SELECT a.visibility, a.${item.owner} AS owner_user_id,
@@ -187,8 +169,7 @@ export class AccessStore {
     );
     const row = res.rows[0];
     if (row === undefined) return null;
-    if (user.role === "admin" || (row.owner_user_id as string) === user.id)
-      return "edit";
+    if (user.role === "admin" || (row.owner_user_id as string) === user.id) return "edit";
     const granted = strongest((row.levels as AccessLevel[] | null) ?? []);
     if (granted !== null) return granted;
     return row.visibility === "org" ? "read" : null;
@@ -196,16 +177,12 @@ export class AccessStore {
 
   /** The item's entries, labelled: the org entry first, then teams by name,
    *  then Members by name. */
-  async entries(
-    orgId: string,
-    kind: AccessKind,
-    itemId: string,
-  ): Promise<AccessEntry[]> {
+  async entries(orgId: string, kind: AccessKind, itemId: string): Promise<AccessEntry[]> {
     const item = ITEMS[kind];
-    const meta = await this.pool.query(
-      `SELECT visibility FROM ${item.table} WHERE org_id = $1 AND id = $2`,
-      [orgId, itemId],
-    );
+    const meta = await this.pool.query(`SELECT visibility FROM ${item.table} WHERE org_id = $1 AND id = $2`, [
+      orgId,
+      itemId,
+    ]);
     const row = meta.rows[0];
     if (row === undefined) throw ApiError.notFound(`no such ${kind}`);
     const grants = await this.pool.query(
@@ -233,9 +210,7 @@ export class AccessStore {
       out.push({
         subject_kind: teamId === null ? "user" : "team",
         subject_id: (teamId ?? grant.user_id) as string,
-        subject_label:
-          ((teamId === null ? grant.user_label : grant.team_label) as
-            string | null) ?? "",
+        subject_label: ((teamId === null ? grant.user_label : grant.team_label) as string | null) ?? "",
         level: grant.level as AccessLevel,
       });
     }
@@ -245,53 +220,37 @@ export class AccessStore {
   /** Replaces an item's entries. The org entry becomes the item's
    *  `visibility`; every other entry becomes a row. The caller has already
    *  been checked for manage. */
-  async replace(
-    orgId: string,
-    kind: AccessKind,
-    itemId: string,
-    entries: readonly AccessInput[],
-  ): Promise<void> {
+  async replace(orgId: string, kind: AccessKind, itemId: string, entries: readonly AccessInput[]): Promise<void> {
     const item = ITEMS[kind];
     await this.item(orgId, kind, itemId);
     const orgShared = entries.some((entry) => entry.subject_kind === "org");
     const rows = entries.filter((entry) => entry.subject_kind !== "org");
-    const userIds = rows
-      .filter((r) => r.subject_kind === "user")
-      .map((r) => r.subject_id as string);
-    const teamIds = rows
-      .filter((r) => r.subject_kind === "team")
-      .map((r) => r.subject_id as string);
-    if (
-      new Set(userIds).size !== userIds.length ||
-      new Set(teamIds).size !== teamIds.length
-    ) {
+    const userIds = rows.filter((r) => r.subject_kind === "user").map((r) => r.subject_id as string);
+    const teamIds = rows.filter((r) => r.subject_kind === "team").map((r) => r.subject_id as string);
+    if (new Set(userIds).size !== userIds.length || new Set(teamIds).size !== teamIds.length) {
       throw ApiError.badRequest("an entry appears twice");
     }
     if (userIds.length > 0) {
-      const found = await this.pool.query(
-        "SELECT id FROM users WHERE org_id = $1 AND id = ANY($2::uuid[])",
-        [orgId, userIds],
-      );
-      if (found.rowCount !== userIds.length)
-        throw ApiError.badRequest("unknown member");
+      const found = await this.pool.query("SELECT id FROM users WHERE org_id = $1 AND id = ANY($2::uuid[])", [
+        orgId,
+        userIds,
+      ]);
+      if (found.rowCount !== userIds.length) throw ApiError.badRequest("unknown member");
     }
     if (teamIds.length > 0) {
-      const found = await this.pool.query(
-        "SELECT id FROM teams WHERE org_id = $1 AND id = ANY($2::uuid[])",
-        [orgId, teamIds],
-      );
-      if (found.rowCount !== teamIds.length)
-        throw ApiError.badRequest("unknown team");
+      const found = await this.pool.query("SELECT id FROM teams WHERE org_id = $1 AND id = ANY($2::uuid[])", [
+        orgId,
+        teamIds,
+      ]);
+      if (found.rowCount !== teamIds.length) throw ApiError.badRequest("unknown team");
     }
     await withTransaction(this.pool, async (client) => {
-      await client.query(
-        `UPDATE ${item.table} SET visibility = $3, updated_at = now() WHERE org_id = $1 AND id = $2`,
-        [orgId, itemId, orgShared ? "org" : "private"],
-      );
-      await client.query(
-        `DELETE FROM ${item.grants} WHERE ${item.grantsColumn} = $1`,
-        [itemId],
-      );
+      await client.query(`UPDATE ${item.table} SET visibility = $3, updated_at = now() WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        itemId,
+        orgShared ? "org" : "private",
+      ]);
+      await client.query(`DELETE FROM ${item.grants} WHERE ${item.grantsColumn} = $1`, [itemId]);
       for (const entry of rows) {
         await client.query(
           `INSERT INTO ${item.grants} (${item.grantsColumn}, user_id, team_id, level) VALUES ($1, $2, $3, $4)`,
@@ -314,9 +273,7 @@ export class AccessStore {
     kind: AccessKind,
     userIds: readonly string[],
   ): Promise<Map<string, Map<string, AccessLevel>>> {
-    const out = new Map<string, Map<string, AccessLevel>>(
-      userIds.map((userId) => [userId, new Map()]),
-    );
+    const out = new Map<string, Map<string, AccessLevel>>(userIds.map((userId) => [userId, new Map()]));
     if (userIds.length === 0) return out;
     const item = ITEMS[kind];
     const res = await this.pool.query<{
@@ -331,17 +288,13 @@ export class AccessStore {
           AND ${accessPredicate(kind, "a", userViewer("u"))}`,
       [orgId, userIds],
     );
-    for (const row of res.rows)
-      out.get(row.user_id)?.set(row.item_id, row.level);
+    for (const row of res.rows) out.get(row.user_id)?.set(row.item_id, row.level);
     return out;
   }
 
   /** The org's teams, by name: what an access picker offers. */
   async teams(orgId: string): Promise<AccessTeam[]> {
-    const res = await this.pool.query(
-      "SELECT id, name FROM teams WHERE org_id = $1 ORDER BY name",
-      [orgId],
-    );
+    const res = await this.pool.query("SELECT id, name FROM teams WHERE org_id = $1 ORDER BY name", [orgId]);
     return (res.rows as Record<string, unknown>[]).map((row) => ({
       id: row.id as string,
       label: row.name as string,

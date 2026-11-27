@@ -35,31 +35,21 @@ describe("agent description", () => {
       name: "Researcher",
       description: "Finds primary sources and summarizes them.",
     });
-    expect(
-      createAgentPayload({ ...draft, description: "  " }).description,
-    ).toBe("");
+    expect(createAgentPayload({ ...draft, description: "  " }).description).toBe("");
   });
 
   it("rejects a description over 500 characters on the name step", () => {
-    expect(
-      validateAgentStep("name", { ...draft, description: "x".repeat(500) }),
-    ).toBeNull();
-    expect(
-      validateAgentStep("name", { ...draft, description: "x".repeat(501) }),
-    ).toBe("Use 500 characters or fewer.");
+    expect(validateAgentStep("name", { ...draft, description: "x".repeat(500) })).toBeNull();
+    expect(validateAgentStep("name", { ...draft, description: "x".repeat(501) })).toBe("Use 500 characters or fewer.");
   });
 
   it("renders the description on the directory row", () => {
-    const html = renderToStaticMarkup(
-      <AgentRow agent={agent} onNavigate={() => {}} />,
-    );
+    const html = renderToStaticMarkup(<AgentRow agent={agent} onNavigate={() => {}} />);
     expect(html).toContain("Finds primary sources and summarizes them.");
   });
 
   it("renders no description element when the description is empty", () => {
-    const html = renderToStaticMarkup(
-      <AgentRow agent={{ ...agent, description: "" }} onNavigate={() => {}} />,
-    );
+    const html = renderToStaticMarkup(<AgentRow agent={{ ...agent, description: "" }} onNavigate={() => {}} />);
     expect(html).not.toContain("line-clamp-2");
   });
 });

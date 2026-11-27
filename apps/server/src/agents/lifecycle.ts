@@ -30,7 +30,12 @@ import {
 } from "./store/run-finish.js";
 import type { AgentRunStore } from "./store/runs.js";
 import { inputRequestIds } from "../storage/postgres/queries.js";
-import { bindCoordinationFollowupRun, coordinatorAgentForChat, queueMissingCoordinationReplies, settleUnansweredCoordinationCandidates } from "./store/coordination.js";
+import {
+  bindCoordinationFollowupRun,
+  coordinatorAgentForChat,
+  queueMissingCoordinationReplies,
+  settleUnansweredCoordinationCandidates,
+} from "./store/coordination.js";
 import { isUuid } from "../platform/time.js";
 import { notifySubagentTree } from "./store/tree.js";
 

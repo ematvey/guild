@@ -11,10 +11,7 @@ import {
   LayoutGrid,
   Package,
 } from "lucide-react";
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-} from "@guild/ui/components/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@guild/ui/components/dropdown-menu";
 import { Button } from "@guild/ui/components/button";
 import { modKey } from "../components/hotkey-hint";
 import { HAS_SHELL } from "../lib/session";
@@ -38,14 +35,31 @@ export function WorkSidebarHeader({
   showDivider?: boolean;
 }) {
   return (
-    <div {...titleBarDragDeep} className={`flex shrink-0 items-center gap-1 px-1.5 ${TOP_ROW} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}>
+    <div
+      {...titleBarDragDeep}
+      className={`flex shrink-0 items-center gap-1 px-1.5 ${TOP_ROW} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
+    >
       <CollapseButton onCollapse={onToggle} expanded={expanded} />
       {onToggle && (
         <div className="flex shrink-0 items-center">
-          <Button variant="ghost" size="icon" className="size-7" aria-label="Go back" title="Go back" onClick={() => window.history.back()}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7"
+            aria-label="Go back"
+            title="Go back"
+            onClick={() => window.history.back()}
+          >
             <ArrowLeft />
           </Button>
-          <Button variant="ghost" size="icon" className="size-7" aria-label="Go forward" title="Go forward" onClick={() => window.history.forward()}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7"
+            aria-label="Go forward"
+            title="Go forward"
+            onClick={() => window.history.forward()}
+          >
             <ArrowRight />
           </Button>
         </div>
@@ -139,27 +153,48 @@ export function SidebarMenu({
               <ServerMenuItems onAddWorkspace={onAddWorkspace} onReload={() => window.location.reload()} />
               <DropdownMenuSeparator />
             </>
-          ) : workspaceName && (
-            <>
-              <div className="min-w-0 px-2 py-1.5">
-                <div className="text-base text-muted-foreground">Workspace</div>
-                <div className="truncate text-base font-medium" title={workspaceName}>{workspaceName}</div>
-              </div>
-              <DropdownMenuSeparator />
-            </>
+          ) : (
+            workspaceName && (
+              <>
+                <div className="min-w-0 px-2 py-1.5">
+                  <div className="text-base text-muted-foreground">Workspace</div>
+                  <div className="truncate text-base font-medium" title={workspaceName}>
+                    {workspaceName}
+                  </div>
+                </div>
+                <DropdownMenuSeparator />
+              </>
+            )
           )}
-          <DropdownMenuItem className="text-base" onSelect={() => onOpenSettings("account")}><Settings />Settings</DropdownMenuItem>
-          <DropdownMenuItem className="text-base" onSelect={() => onOpenSettings("machine")}><MonitorSmartphone />Devices</DropdownMenuItem>
-          {onOpenControl && <DropdownMenuItem className="text-base" onSelect={onOpenControl}><ArrowUpRight />Control Center</DropdownMenuItem>}
-          <DropdownMenuItem className="text-base" onClick={onOpenHelp}>Help</DropdownMenuItem>
+          <DropdownMenuItem className="text-base" onSelect={() => onOpenSettings("account")}>
+            <Settings />
+            Settings
+          </DropdownMenuItem>
+          <DropdownMenuItem className="text-base" onSelect={() => onOpenSettings("machine")}>
+            <MonitorSmartphone />
+            Devices
+          </DropdownMenuItem>
+          {onOpenControl && (
+            <DropdownMenuItem className="text-base" onSelect={onOpenControl}>
+              <ArrowUpRight />
+              Control Center
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem className="text-base" onClick={onOpenHelp}>
+            Help
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem className="text-base text-destructive focus:text-destructive" onClick={onSignOut}>
             Sign out
           </DropdownMenuItem>
         </UserBadge>
       </div>
-      <Button variant="ghost" size="icon"
-        aria-label="Set up a device" title="Set up a device" aria-haspopup="dialog"
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label="Set up a device"
+        title="Set up a device"
+        aria-haspopup="dialog"
         className="shrink-0 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
         onClick={onSetupDevice}
       >

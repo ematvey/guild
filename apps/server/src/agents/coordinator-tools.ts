@@ -22,7 +22,14 @@ import type { AgentStore } from "./store.js";
 import type { Agent } from "./types.js";
 import type { IdentityStore } from "../platform/store/identity.js";
 import { isUuid, uuidv5 } from "../platform/time.js";
-import { authorizeSpawn, spawn, send, createSubagentTools, MAX_CHILD_NAME_CHARS, type SubagentsToolContext } from "./subagents.js";
+import {
+  authorizeSpawn,
+  spawn,
+  send,
+  createSubagentTools,
+  MAX_CHILD_NAME_CHARS,
+  type SubagentsToolContext,
+} from "./subagents.js";
 import { coordinationAdmission, coordinationSettings } from "./coordination.js";
 import { agentMessageEntry } from "../chats/agent-message.js";
 import { readThreadTranscript } from "./thread-read.js";
@@ -75,20 +82,26 @@ export function coordinatorTools(deps: {
   const str = { type: "string" };
   const source = async (
     id: unknown,
-  ): Promise<{ id: string; user_id: string; source_thread_id: string | null; kind: string; source_name: string | null }> => {
+  ): Promise<{
+    id: string;
+    user_id: string;
+    source_thread_id: string | null;
+    kind: string;
+    source_name: string | null;
+  }> => {
     const row = (
-      await readCoordinationSource<{ id: string; user_id: string; source_thread_id: string | null; kind: string; source_name: string | null }>(
-        pool,
-        [id, agent.id],
-      )
+      await readCoordinationSource<{
+        id: string;
+        user_id: string;
+        source_thread_id: string | null;
+        kind: string;
+        source_name: string | null;
+      }>(pool, [id, agent.id])
     ).rows[0];
     if (row === undefined) throw new Error("input_id must reference an input of this Agent");
     return row;
   };
-  const activeRequestIds = async (
-    api: ToolExecutionApi,
-    context: Parameters<ToolRegistration["execute"]>[2],
-  ) => {
+  const activeRequestIds = async (api: ToolExecutionApi, context: Parameters<ToolRegistration["execute"]>[2]) => {
     const active = (await api.snapshot(LiveDoc, api.conversationId, context))?.run;
     return (await inputRequestIds(pool, active?.inputs.map(Number) ?? [])).filter(isUuid);
   };
@@ -136,12 +149,22 @@ export function coordinatorTools(deps: {
     tool(
       "evaluate_event",
       "Evaluate an active inferred source event. Use ignore or accept with a matched rule and bounded task. Observe mode records acceptance without launching.",
-      { input_id: str, decision: { type: "string", enum: ["ignore", "accept"] }, reason: str, rule: str, task: str, agent: str },
+      {
+        input_id: str,
+        decision: { type: "string", enum: ["ignore", "accept"] },
+        reason: str,
+        rule: str,
+        task: str,
+        agent: str,
+      },
       ["input_id", "decision", "reason"],
       async (args, _callId, api, context) => {
         const origin = await source(args["input_id"]);
         const requests = await activeRequestIds(api, context);
-        if (origin.kind !== "candidate" || !(await activeCoordinationInput(pool, [origin.id, agent.id, requests])).rowCount) {
+        if (
+          origin.kind !== "candidate" ||
+          !(await activeCoordinationInput(pool, [origin.id, agent.id, requests])).rowCount
+        ) {
           throw new Error("Evaluate an inferred event from the active Turn");
         }
         const requester = await deps.identity.getUser(origin.user_id);
@@ -159,14 +182,27 @@ export function coordinatorTools(deps: {
           throw new Error("Acceptance requires a current matching rule and bounded task");
         }
         const decision = !accept ? "ignored" : admission.mode === "observe" ? "would_accept" : "accepted";
-        const target = decision === "accepted" ? await authorizeSpawn({
-          pool, store, agent: current, requester,
-          targetRef: typeof args["agent"] === "string" ? args["agent"] : current.id,
-        }) : null;
+        const target =
+          decision === "accepted"
+            ? await authorizeSpawn({
+                pool,
+                store,
+                agent: current,
+                requester,
+                targetRef: typeof args["agent"] === "string" ? args["agent"] : current.id,
+              })
+            : null;
         const parentRun = target === null ? null : await deps.subagents.parentRun();
         const result = await recordCoordinationDecision<{ decision: string }>(pool, [
-          origin.id, current.id, decision, reason, rule?.[0] ?? null,
-          target === null ? null : task, target?.id ?? null, parentRun?.id ?? null, requests,
+          origin.id,
+          current.id,
+          decision,
+          reason,
+          rule?.[0] ?? null,
+          target === null ? null : task,
+          target?.id ?? null,
+          parentRun?.id ?? null,
+          requests,
         ]);
         if (result.rowCount !== 1) throw new Error("The event was already evaluated or its policy changed");
         return { input_id: origin.id, decision };
@@ -183,7 +219,8 @@ export function coordinatorTools(deps: {
           origin.kind !== "request" ||
           origin.source_thread_id === null ||
           !(await isActiveRequest(origin.id, api, context))
-        ) throw new Error("Accept work only from a direct request in the active Turn");
+        )
+          throw new Error("Accept work only from a direct request in the active Turn");
         const requester = await deps.identity.getUser(origin.user_id);
         await store.requireAccess(requester, agent.id, "use");
         const acknowledgment = String(args["acknowledgment"]).trim();
@@ -192,12 +229,21 @@ export function coordinatorTools(deps: {
         if (acknowledgment === "" || task === "") throw new Error("Acknowledgment and task must not be empty");
         if (name !== null && name.length > MAX_CHILD_NAME_CHARS) throw new Error("Worker name is too long");
         const target = await authorizeSpawn({
-          pool, store, agent, requester,
+          pool,
+          store,
+          agent,
+          requester,
           targetRef: typeof args["agent"] === "string" ? args["agent"] : agent.id,
         });
         const parentRun = await deps.subagents.parentRun();
         const accepted = await acceptCoordinationWork(pool, [
-          origin.id, agent.id, acknowledgment, task, target.id, name, parentRun.id,
+          origin.id,
+          agent.id,
+          acknowledgment,
+          task,
+          target.id,
+          name,
+          parentRun.id,
         ]);
         return { input_id: origin.id, accepted: accepted.rowCount === 1 };
       },
@@ -234,7 +280,8 @@ export function coordinatorTools(deps: {
         await store.requireAccess(requester, agent.id, "use");
         const requests = await activeRequestIds(api, context);
         const result = await attachCoordinationWork(pool, [origin.id, agent.id, chatId, acknowledgment, requests]);
-        if (result.rowCount !== 1) throw new Error("The active request does not link an open worker for this Member, or it already has a reply");
+        if (result.rowCount !== 1)
+          throw new Error("The active request does not link an open worker for this Member, or it already has a reply");
         return { input_id: origin.id, attached: true };
       },
     ),
@@ -246,7 +293,7 @@ export function coordinatorTools(deps: {
       async (args, callId, api, context) => {
         const origin = await source(args["input_id"]);
         if (origin.kind === "candidate") throw new Error("Use evaluate_event to admit inferred work");
-        if (origin.kind === "request" && await isActiveRequest(origin.id, api, context)) {
+        if (origin.kind === "request" && (await isActiveRequest(origin.id, api, context))) {
           throw new Error("Use accept_work to delegate an active direct request");
         }
         const requester = await deps.identity.getUser(origin.user_id);

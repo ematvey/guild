@@ -286,12 +286,16 @@ describe("M8: integrations chat runtime", () => {
     async (name) => {
       const chatId = await createChat("integration-write-approval", stack.adminToken);
       const headers = auth(stack.adminToken);
-      expect((await stack.env.app.inject({
-        method: "POST",
-        url: `/api/v1/threads/${chatId}/approval`,
-        headers,
-        payload: { default: "ask" },
-      })).statusCode).toBe(200);
+      expect(
+        (
+          await stack.env.app.inject({
+            method: "POST",
+            url: `/api/v1/threads/${chatId}/approval`,
+            headers,
+            payload: { default: "ask" },
+          })
+        ).statusCode,
+      ).toBe(200);
       const before = slackPosts;
       await stack.env.db.query(
         "UPDATE integrations SET config=config #- '{tools,post_message,approval}' WHERE org_id=$1 AND name='slack'",
@@ -314,12 +318,16 @@ describe("M8: integrations chat runtime", () => {
         });
         expect(callId).toBeDefined();
         expect(slackPosts).toBe(before);
-        expect((await stack.env.app.inject({
-          method: "POST",
-          url: `/api/v1/threads/${chatId}/approvals/${encodeURIComponent(callId!)}`,
-          headers,
-          payload: { approved: true },
-        })).statusCode).toBe(200);
+        expect(
+          (
+            await stack.env.app.inject({
+              method: "POST",
+              url: `/api/v1/threads/${chatId}/approvals/${encodeURIComponent(callId!)}`,
+              headers,
+              payload: { approved: true },
+            })
+          ).statusCode,
+        ).toBe(200);
         await turnSettled(chatId, stack.adminToken);
         expect(slackPosts).toBe(before + 1);
       } finally {

@@ -213,11 +213,7 @@ function applyTraceVisibility(
   }
 }
 
-function excludeInternalSessions(
-  where: string[],
-  binds: (string | number)[],
-  ids: readonly string[] = [],
-): void {
+function excludeInternalSessions(where: string[], binds: (string | number)[], ids: readonly string[] = []): void {
   if (ids.length === 0) return;
   where.push(`(session_id IS NULL OR session_id NOT IN (${ids.map(() => "toUUID(?)").join(", ")}))`);
   binds.push(...ids);
@@ -749,7 +745,13 @@ export class TraceStore {
   }
 
   /** Totals for the activity header + the daily series. */
-  async summary(filter: { orgId: string; userId?: string; from: Date; to: Date; excludeSessions?: readonly string[] }): Promise<Record<string, unknown>> {
+  async summary(filter: {
+    orgId: string;
+    userId?: string;
+    from: Date;
+    to: Date;
+    excludeSessions?: readonly string[];
+  }): Promise<Record<string, unknown>> {
     const where = ["org_id = toUUID(?)", "start_time >= toDateTime64(?, 3)", "start_time <= toDateTime64(?, 3)"];
     const binds: (string | number)[] = [
       filter.orgId,
@@ -796,13 +798,20 @@ export class TraceStore {
   }
 
   /** The stored request/response bodies for one span (admin only). */
-  async payloads(orgId: string, spanId: string, excludeSessions: readonly string[] = []): Promise<Record<string, unknown>[]> {
+  async payloads(
+    orgId: string,
+    spanId: string,
+    excludeSessions: readonly string[] = [],
+  ): Promise<Record<string, unknown>[]> {
     await this.ensureOnce();
     if (excludeSessions.length > 0) {
       const where = ["org_id = toUUID(?)", "span_id = toUUID(?)"];
       const binds: (string | number)[] = [orgId, spanId];
       excludeInternalSessions(where, binds, excludeSessions);
-      const visible = await this.client.query(`SELECT span_id FROM agent_spans WHERE ${where.join(" AND ")} LIMIT 1`, binds);
+      const visible = await this.client.query(
+        `SELECT span_id FROM agent_spans WHERE ${where.join(" AND ")} LIMIT 1`,
+        binds,
+      );
       if (visible.length === 0) return [];
     }
     const rows = await this.client.query(

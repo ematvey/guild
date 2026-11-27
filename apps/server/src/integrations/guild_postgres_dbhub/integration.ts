@@ -6,7 +6,8 @@ export default mcpIntegration({
   version: "1.0.0",
   publisher: "Guild",
   summary: "Explore PostgreSQL schemas and run read-only SQL with DBHub.",
-  description: "Connect to a DBHub MCP server configured for read-only PostgreSQL access. Use search_objects to inspect schemas and execute_sql to retrieve data.",
+  description:
+    "Connect to a DBHub MCP server configured for read-only PostgreSQL access. Use search_objects to inspect schemas and execute_sql to retrieve data.",
   docs_url: "https://github.com/bytebase/dbhub",
   categories: ["data"],
   fields: [

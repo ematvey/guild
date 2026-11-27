@@ -62,12 +62,29 @@ import {
   useActivityConversationUpdates,
   useAgentConnectionEpoch,
 } from "../../../desktop/src/views/agents/agents-store";
-import { AgentGlyph, ErrorState, InlineLoading, LoadingRows, PageBody, TabBar, ToneBadge } from "../../../desktop/src/views/agents/agent-ui";
+import {
+  AgentGlyph,
+  ErrorState,
+  InlineLoading,
+  LoadingRows,
+  PageBody,
+  TabBar,
+  ToneBadge,
+} from "../../../desktop/src/views/agents/agent-ui";
 import { PageHeader } from "../../../desktop/src/components/page-header";
 import { MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../../../desktop/src/views/markdown";
 import { count } from "../../../desktop/src/lib/format";
 import { useDebounced } from "../../../desktop/src/lib/use-debounced";
-import { compact, money, ms, time, toneOf, totalTokens, triggerLabel, statusLabel } from "../../../desktop/src/views/agents/activity-format";
+import {
+  compact,
+  money,
+  ms,
+  time,
+  toneOf,
+  totalTokens,
+  triggerLabel,
+  statusLabel,
+} from "../../../desktop/src/views/agents/activity-format";
 import { EmptyState } from "@guild/ui/components/empty-state";
 
 const PERIODS: ReadonlyArray<readonly [ActivityPeriod, string]> = [
@@ -704,12 +721,7 @@ function ConversationsTable({
 }) {
   if (rows === null) return <LoadingRows rows={6} />;
   if (rows.length === 0) {
-    return (
-      <EmptyState
-        icon={MessageSquare}
-        title="No threads in this window"
-      />
-    );
+    return <EmptyState icon={MessageSquare} title="No threads in this window" />;
   }
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">

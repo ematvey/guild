@@ -68,7 +68,13 @@ export function useSidebar() {
 }
 
 /** Keep the sidebar mounted so collapsing preserves scroll and expanded rows. */
-export function Sidebar({ collapsed, width, resizing, startDrag, children }: {
+export function Sidebar({
+  collapsed,
+  width,
+  resizing,
+  startDrag,
+  children,
+}: {
   collapsed: boolean;
   width: number;
   resizing: boolean;
@@ -85,7 +91,10 @@ export function Sidebar({ collapsed, width, resizing, startDrag, children }: {
       style={{ width: collapsed ? 0 : width }}
     >
       <div className="flex min-w-0 flex-1 overflow-hidden">
-        <div className="flex shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground" style={{ width }}>
+        <div
+          className="flex shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground"
+          style={{ width }}
+        >
           {children}
         </div>
       </div>

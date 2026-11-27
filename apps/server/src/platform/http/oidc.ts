@@ -251,9 +251,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
     const appOrigin = serverOrigin(ctx);
     const redirectUri = `${appOrigin}/api/v1/auth/oidc/callback`;
     const dest = queryParam(req, "return_to");
-    const returnTo = typeof dest === "string" && /^\/control(?:[/?]|$)/.test(dest)
-      ? dest
-      : undefined;
+    const returnTo = typeof dest === "string" && /^\/control(?:[/?]|$)/.test(dest) ? dest : undefined;
     const state = signStateJwt(ctx, {
       org: orgId,
       provider: row.id,

@@ -31,7 +31,13 @@ import { MD_CLASS, mdComponents } from "../../../desktop/src/views/markdown";
 import { diffLines, type DiffLine } from "../../../desktop/src/views/skills/skill-diff";
 import { FileTree } from "../../../desktop/src/views/skills/FileTree";
 import { buildFileTree, filePathError, isMarkdownPath } from "../../../desktop/src/views/skills/skill-files";
-import { myTeams, skillsDetail, skillsSave, skillsSource, type EditorTeam } from "../../../desktop/src/views/skills/skills-api";
+import {
+  myTeams,
+  skillsDetail,
+  skillsSave,
+  skillsSource,
+  type EditorTeam,
+} from "../../../desktop/src/views/skills/skills-api";
 
 /** Create publishes a fresh v1; edit publishes the next version of a
  *  fixed slug. */
@@ -223,7 +229,16 @@ export interface SkillEditorProps {
   onSelectFile: (path: string, options?: { replace?: boolean; pane?: EditorPane }) => void;
 }
 
-export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", onSelectFile, pane, onPaneChange }: SkillEditorProps) {
+export function SkillEditor({
+  mode,
+  slug,
+  onBack,
+  onSaved,
+  file = "SKILL.md",
+  onSelectFile,
+  pane,
+  onPaneChange,
+}: SkillEditorProps) {
   const [form, setForm] = useState<EditorForm>({
     slug: "",
     description: "",

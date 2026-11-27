@@ -5,12 +5,7 @@
 
 import { ApiError } from "../errors.js";
 import { isUuid } from "../time.js";
-import type {
-  AccessInput,
-  AccessKind,
-  AccessLevel,
-  AccessSubjectKind,
-} from "../store/access.js";
+import type { AccessInput, AccessKind, AccessLevel, AccessSubjectKind } from "../store/access.js";
 
 const KINDS = new Set<AccessKind>(["agent", "app"]);
 const SUBJECTS = new Set<AccessSubjectKind>(["org", "team", "user"]);
@@ -26,24 +21,19 @@ export function parseAccessKind(value: string | undefined): AccessKind {
 /** The `entries` body of a PUT: every entry checked before any is written. */
 export function parseAccessInput(body: unknown): AccessInput[] {
   const entries = (body as { entries?: unknown } | null)?.entries;
-  if (!Array.isArray(entries))
-    throw ApiError.badRequest("entries must be an array");
+  if (!Array.isArray(entries)) throw ApiError.badRequest("entries must be an array");
   return entries.map((raw): AccessInput => {
     const entry = (raw ?? {}) as Record<string, unknown>;
     const subjectKind = entry["subject_kind"];
     const level = entry["level"];
-    if (
-      typeof subjectKind !== "string" ||
-      !SUBJECTS.has(subjectKind as AccessSubjectKind)
-    ) {
+    if (typeof subjectKind !== "string" || !SUBJECTS.has(subjectKind as AccessSubjectKind)) {
       throw ApiError.badRequest("subject_kind must be org, team or user");
     }
     if (typeof level !== "string" || !LEVELS.has(level as AccessLevel)) {
       throw ApiError.badRequest("level must be read or edit");
     }
     if (subjectKind === "org") {
-      if (level !== "read")
-        throw ApiError.badRequest("everyone in the org may read, not edit");
+      if (level !== "read") throw ApiError.badRequest("everyone in the org may read, not edit");
       return { subject_kind: "org", subject_id: null, level: "read" };
     }
     const subjectId = entry["subject_id"];

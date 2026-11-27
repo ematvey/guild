@@ -218,7 +218,14 @@ console.log(msg.content[0].text);`,
         title="Gateway"
         description="The org's LLM gateway: call the routed models from outside the app — scripts, agents, SDKs."
         actions={
-          <Button variant="ghost" size="icon" className="size-8" aria-label="New API key" title="New API key" onClick={() => setCreating(true)}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8"
+            aria-label="New API key"
+            title="New API key"
+            onClick={() => setCreating(true)}
+          >
             <Plus />
           </Button>
         }
@@ -240,10 +247,7 @@ console.log(msg.content[0].text);`,
       ) : (
         <div className="divide-y divide-border border-y border-border">
           {keys.map((k) => (
-            <div
-              key={k.id}
-              className="flex items-center justify-between gap-2 py-2.5 text-base"
-            >
+            <div key={k.id} className="flex items-center justify-between gap-2 py-2.5 text-base">
               <div className="flex min-w-0 items-center gap-2">
                 <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
                 <div className="min-w-0">

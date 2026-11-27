@@ -20,12 +20,7 @@ describe("AgentCreate step address", () => {
   it("replaces a deep link past the empty name step with the name step", async () => {
     const onNavigate = vi.fn();
     render(<AgentCreate step="tools" onNavigate={onNavigate} />);
-    await waitFor(() =>
-      expect(onNavigate).toHaveBeenCalledWith(
-        { view: "new", step: "name" },
-        { replace: true },
-      ),
-    );
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ view: "new", step: "name" }, { replace: true }));
     expect(onNavigate).toHaveBeenCalledTimes(1);
   });
 

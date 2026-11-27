@@ -233,8 +233,7 @@ describe("conversation activity", () => {
     try {
       const activity = "/api/v1/activity/conversations?q=Coordinator";
       const detail = `/api/v1/activity/conversations/${coordinator.chatId}`;
-      const get = (url: string, token: string) =>
-        stack.env.app.inject({ method: "GET", url, headers: auth(token) });
+      const get = (url: string, token: string) => stack.env.app.inject({ method: "GET", url, headers: auth(token) });
       expect((await get(activity, stack.adminToken)).json().conversations).toEqual([]);
       expect((await get(`${activity}&background=true`, stack.memberToken)).json().conversations).toEqual([]);
       const list = await get(`${activity}&background=true`, stack.adminToken);

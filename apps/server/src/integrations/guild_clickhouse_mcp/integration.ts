@@ -6,7 +6,8 @@ export default mcpIntegration({
   version: "1.0.0",
   publisher: "Guild",
   summary: "Explore ClickHouse schemas and run read-only analytics queries.",
-  description: "Connect to the official ClickHouse MCP server. Use list_databases and list_tables to discover schemas, then run_query to retrieve data.",
+  description:
+    "Connect to the official ClickHouse MCP server. Use list_databases and list_tables to discover schemas, then run_query to retrieve data.",
   docs_url: "https://github.com/ClickHouse/mcp-clickhouse",
   categories: ["data"],
   fields: [

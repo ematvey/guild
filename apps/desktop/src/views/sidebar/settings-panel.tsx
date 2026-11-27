@@ -15,7 +15,9 @@ export function SettingsPanel({
   onSelectSection: (id: string) => void;
 }) {
   const isAdmin = role === "admin";
-  const visible = SETTINGS_SECTIONS.filter((s) => (!s.admin || isAdmin) && (s.id === "gateway" || !isControlSection(s.id)));
+  const visible = SETTINGS_SECTIONS.filter(
+    (s) => (!s.admin || isAdmin) && (s.id === "gateway" || !isControlSection(s.id)),
+  );
   return (
     <nav aria-label="Settings sections" className="min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto p-2 text-base">
       {visible.map((section) => (

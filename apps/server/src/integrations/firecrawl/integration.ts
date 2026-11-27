@@ -36,7 +36,7 @@ const plugin: IntegrationPlugin = {
         placeholder: null,
         obtain:
           "The root URL of your self-hosted Firecrawl API as the Guild server reaches it; its `/` " +
-          "page must answer with \"Firecrawl API\". The default `http://host.docker.internal:13002` " +
+          'page must answer with "Firecrawl API". The default `http://host.docker.internal:13002` ' +
           "fits a Firecrawl container on the Docker host. The tools call `/v1/scrape`, " +
           "`/v1/search` and `/v1/map`.",
       },

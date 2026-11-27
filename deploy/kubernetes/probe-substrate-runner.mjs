@@ -43,7 +43,10 @@ if (phase === "cleanup") {
   } finally {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("sandbox close timed out")), 8000);
-      wire.onClose(() => { clearTimeout(timer); resolve(); });
+      wire.onClose(() => {
+        clearTimeout(timer);
+        resolve();
+      });
       wire.close();
     });
   }

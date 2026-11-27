@@ -106,9 +106,9 @@ export function upsertRun<T extends { id: string; created_at: string }>(rows: T[
 export function applyAgentList(agents: Agent[]): void {
   const visible = new Set(agents.map((agent) => agent.id));
   agentStore.update((state) => ({
-    ...state, agents, coordination: Object.fromEntries(
-      Object.entries(state.coordination).filter(([id]) => visible.has(id)),
-    ),
+    ...state,
+    agents,
+    coordination: Object.fromEntries(Object.entries(state.coordination).filter(([id]) => visible.has(id))),
   }));
 }
 
@@ -132,15 +132,20 @@ export function applyAgentRun(run: AgentRun): void {
 
 export function applyAgentCoordination(frame: Extract<ServerFrame, { type: "agent_coordination" }>): void {
   agentStore.update((state) => ({
-    ...state, coordination: { ...state.coordination, [frame.agent_id]: frame.snapshot },
+    ...state,
+    coordination: { ...state.coordination, [frame.agent_id]: frame.snapshot },
   }));
 }
 
 export function scrubAgentCoordination(): void {
   agentStore.update((state) => ({
-    ...state, coordination: Object.fromEntries(Object.entries(state.coordination).map(([agentId, snapshot]) =>
-      [agentId, { ...snapshot, outcomes: snapshot.outcomes.filter((outcome) => outcome.owned) }],
-    )),
+    ...state,
+    coordination: Object.fromEntries(
+      Object.entries(state.coordination).map(([agentId, snapshot]) => [
+        agentId,
+        { ...snapshot, outcomes: snapshot.outcomes.filter((outcome) => outcome.owned) },
+      ]),
+    ),
   }));
 }
 
@@ -168,7 +173,15 @@ function dropSeeds(): void {
  *  connect push replaces it. */
 export function resetAgentSlices(): void {
   dropSeeds();
-  agentStore.update((state) => ({ ...state, runs: {}, threads: {}, routines: {}, coordination: {}, errors: {}, epoch: ++epochCounter }));
+  agentStore.update((state) => ({
+    ...state,
+    runs: {},
+    threads: {},
+    routines: {},
+    coordination: {},
+    errors: {},
+    epoch: ++epochCounter,
+  }));
 }
 
 /** Drops everything; sign-out runs it so one user's agents never reach

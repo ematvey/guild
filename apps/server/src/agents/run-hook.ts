@@ -78,7 +78,13 @@ export function createCoordinationCompactionHook(
         {
           systemPrompt:
             "Summarize the older context of a persistent coordinator. Preserve member identities, source/input/message/thread IDs, causal links, commitments, pending worker work, reporting preferences, current decisions and future wake-up reasons exactly. Distinguish requests from passive observations. Keep concise; do not invent completed work. Newer context remains separately available.",
-          messages: [{ role: "user", content: JSON.stringify(compaction.messages.map((message) => stripMemoryRevision(message).message)), timestamp: Date.now() }],
+          messages: [
+            {
+              role: "user",
+              content: JSON.stringify(compaction.messages.map((message) => stripMemoryRevision(message).message)),
+              timestamp: Date.now(),
+            },
+          ],
         },
         { maxTokens: 4096, signal: context.abortSignal },
       );

@@ -55,9 +55,17 @@ export function ThreadTitle({ chatId, title, loading }: { chatId: string | null;
   // stays that way until its first message, so it says so instead of
   // holding a skeleton open forever.
   if (title === "") {
-    return <span className="flex min-w-0 font-bold text-muted-foreground"><FadeTitle text="New thread" /></span>;
+    return (
+      <span className="flex min-w-0 font-bold text-muted-foreground">
+        <FadeTitle text="New thread" />
+      </span>
+    );
   }
-  return <span className="flex min-w-0 font-bold"><FadeTitle text={title} /></span>;
+  return (
+    <span className="flex min-w-0 font-bold">
+      <FadeTitle text={title} />
+    </span>
+  );
 }
 
 /// Collapsible "Thinking" frame for a reasoning block; default collapsed,
@@ -149,9 +157,7 @@ export function MessageStamp({ ts, copyText }: { ts?: string; copyText?: string 
   }, [copied]);
   if (!text && !canCopy) return null;
   return (
-    <div
-      className="flex items-center gap-2 pt-3 text-base leading-none text-muted-foreground"
-    >
+    <div className="flex items-center gap-2 pt-3 text-base leading-none text-muted-foreground">
       {canCopy && (
         <button
           type="button"

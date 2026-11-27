@@ -367,7 +367,9 @@ describe("built-in MCP plugins", () => {
     expect(item.settings.fields[0].obtain).toContain("Authorizing agent access");
 
     expect((await api("POST", "/api/v1/admin/integrations", { name: "stripe" })).status).toBe(200);
-    const row = await env.db.query("SELECT config, enabled FROM integrations WHERE org_id = $1 AND name = 'stripe'", [orgId]);
+    const row = await env.db.query("SELECT config, enabled FROM integrations WHERE org_id = $1 AND name = 'stripe'", [
+      orgId,
+    ]);
     expect(row.rows[0].enabled).toBe(false);
     expect(row.rows[0].config.mcp).toEqual({
       url: "https://mcp.stripe.com",

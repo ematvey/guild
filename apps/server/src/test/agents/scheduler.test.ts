@@ -230,7 +230,9 @@ dbDescribe("agent scheduler", () => {
     await scheduler.reconcileClaimed();
     expect((await listOccurrences(env!.db, routine.id))[0]!.status).toBe("pending");
     expect((await scheduler.claimDue(new Date())).some((row) => row.id === occurrence.id)).toBe(false);
-    expect((await scheduler.claimDue(new Date(Date.now() + 31_000))).some((row) => row.id === occurrence.id)).toBe(true);
+    expect((await scheduler.claimDue(new Date(Date.now() + 31_000))).some((row) => row.id === occurrence.id)).toBe(
+      true,
+    );
   });
 
   it("auto-disables after ten consecutive failed occurrences", async () => {

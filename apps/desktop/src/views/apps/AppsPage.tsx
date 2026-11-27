@@ -34,40 +34,18 @@ import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titl
 import { relativeTime } from "../../lib/relative-time";
 import { useApps } from "./apps-store";
 import { APPS_HOME, type AppsRoute } from "./apps-route";
-import {
-  clearAppGrants,
-  deleteApp,
-  getAppDetail,
-  type AppDetail,
-} from "./apps-api";
+import { clearAppGrants, deleteApp, getAppDetail, type AppDetail } from "./apps-api";
 import { AppFrame } from "./AppFrame";
 import { AccessPanel } from "../access/AccessPanel";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@guild/ui/components/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 
 type Navigate = (next: AppsRoute, options?: { replace?: boolean }) => void;
 
 function GroupLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="px-2.5 pb-1 pt-4 text-xs font-medium text-muted-foreground first:pt-1">
-      {children}
-    </p>
-  );
+  return <p className="px-2.5 pb-1 pt-4 text-xs font-medium text-muted-foreground first:pt-1">{children}</p>;
 }
 
-function AppRow({
-  app,
-  selected,
-  onClick,
-}: {
-  app: App;
-  selected: boolean;
-  onClick: () => void;
-}) {
+function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onClick: () => void }) {
   return (
     <li>
       <button
@@ -84,12 +62,7 @@ function AppRow({
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
             <span className="truncate text-sm font-medium">{app.name}</span>
-            {app.visibility === "org" && (
-              <Globe
-                aria-label="Shared with the org"
-                className="size-3 shrink-0"
-              />
-            )}
+            {app.visibility === "org" && <Globe aria-label="Shared with the org" className="size-3 shrink-0" />}
           </span>
           <span className="block truncate text-xs text-muted-foreground">
             {app.description !== "" ? app.description : `by ${app.owner_label}`}
@@ -122,19 +95,13 @@ function ListPane({
         <h1 className="text-lg font-semibold">Apps</h1>
         <CollapseButton onCollapse={onCollapse} />
       </div>
-      <nav
-        aria-label="Apps"
-        className="min-h-0 flex-1 overflow-y-auto px-2 pb-6"
-        data-scrollable
-      >
+      <nav aria-label="Apps" className="min-h-0 flex-1 overflow-y-auto px-2 pb-6" data-scrollable>
         {apps === null ? (
           <div className="space-y-2 px-2 pt-3">
             <SkeletonRows rows={4} />
           </div>
         ) : apps.length === 0 ? (
-          <p className="px-2.5 pt-1 text-sm text-muted-foreground">
-            No apps yet.
-          </p>
+          <p className="px-2.5 pt-1 text-sm text-muted-foreground">No apps yet.</p>
         ) : (
           (
             [
@@ -172,10 +139,9 @@ function NoApps() {
         title="Apps your agents build"
         hint={
           <>
-            Ask an agent for a page that shows live data, for example “build an
-            app with open deals by stage from HubSpot”. It publishes the page
-            here; you can share it with the org. Each person who opens it sees
-            data through their own integration access.
+            Ask an agent for a page that shows live data, for example “build an app with open deals by stage from
+            HubSpot”. It publishes the page here; you can share it with the org. Each person who opens it sees data
+            through their own integration access.
           </>
         }
       />
@@ -220,14 +186,17 @@ function AppHeader({
     }
   };
   const unavailable = (detail?.functions ?? []).filter((fn) => !fn.available);
-  const asks = (detail?.functions ?? []).some(
-    (fn) => fn.available && fn.confirm,
-  );
+  const asks = (detail?.functions ?? []).some((fn) => fn.available && fn.confirm);
   const work = import.meta.env.MODE !== "control";
   const metadata = (
-    <p className={work ? "whitespace-normal break-words text-muted-foreground" : "truncate text-xs text-muted-foreground"}>
+    <p
+      className={
+        work ? "whitespace-normal break-words text-muted-foreground" : "truncate text-xs text-muted-foreground"
+      }
+    >
       {app.visibility === "org" ? "Shared with the org" : "Private"} · by {app.owner_label}
-      {app.agent_name !== null ? ` with ${app.agent_name}` : ""} · v{app.version} · updated {relativeTime(app.updated_at)}
+      {app.agent_name !== null ? ` with ${app.agent_name}` : ""} · v{app.version} · updated{" "}
+      {relativeTime(app.updated_at)}
     </p>
   );
   const hasActions = canShare || canDelete || asks || (onOpenChat !== null && app.chat_id !== null);
@@ -254,8 +223,7 @@ function AppHeader({
         )}
         {onOpenChat !== null && app.chat_id !== null && (
           <DropdownMenuItem onSelect={() => onOpenChat(app.chat_id!)}>
-            <MessageSquare className="size-4" /> Open the chat that built
-            it
+            <MessageSquare className="size-4" /> Open the chat that built it
           </DropdownMenuItem>
         )}
         {asks && (
@@ -267,8 +235,7 @@ function AppHeader({
               })
             }
           >
-            <ShieldCheck className="size-4" /> Ask again before data
-            access
+            <ShieldCheck className="size-4" /> Ask again before data access
           </DropdownMenuItem>
         )}
         {canShare && (
@@ -282,12 +249,7 @@ function AppHeader({
             <DropdownMenuItem
               className="text-destructive focus:text-destructive"
               onSelect={() => {
-                if (
-                  !window.confirm(
-                    `Delete ${app.name}? Everyone it is shared with loses it.`,
-                  )
-                )
-                  return;
+                if (!window.confirm(`Delete ${app.name}? Everyone it is shared with loses it.`)) return;
                 void act(async () => {
                   await deleteApp(app.id);
                   onDeleted();
@@ -302,13 +264,23 @@ function AppHeader({
     </DropdownMenu>
   );
   return (
-    <div className={`shrink-0 border-b border-border bg-background ${work ? "" : `px-4 py-3 ${CAPTION_BUTTONS_INSET}`}`}>
+    <div
+      className={`shrink-0 border-b border-border bg-background ${work ? "" : `px-4 py-3 ${CAPTION_BUTTONS_INSET}`}`}
+    >
       {work ? (
-        <PageHeader variant="work" inlineActions title={app.name} back={{ label: "Apps", onClick: onBack }} actions={actions || undefined} />
+        <PageHeader
+          variant="work"
+          inlineActions
+          title={app.name}
+          back={{ label: "Apps", onClick: onBack }}
+          actions={actions || undefined}
+        />
       ) : (
         <div className="flex items-center gap-2">
           {showBack && (
-            <Button variant="ghost" size="icon" aria-label="All apps" onClick={onBack}><ArrowLeft /></Button>
+            <Button variant="ghost" size="icon" aria-label="All apps" onClick={onBack}>
+              <ArrowLeft />
+            </Button>
           )}
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-base font-bold">{app.name}</h2>
@@ -325,10 +297,7 @@ function AppHeader({
       {unavailable.length > 0 && (
         <p className={`mt-2 text-xs text-muted-foreground ${work ? "work-page-content" : ""}`}>
           Some data is not available to you:{" "}
-          {unavailable
-            .map((fn) => `${fn.name} (${fn.reason ?? "no access"})`)
-            .join(", ")}
-          .
+          {unavailable.map((fn) => `${fn.name} (${fn.reason ?? "no access"})`).join(", ")}.
         </p>
       )}
     </div>
@@ -391,10 +360,7 @@ function OpenApp({
         onEditAccess={() => setAccessOpen(true)}
       />
       <Dialog open={accessOpen} onOpenChange={setAccessOpen}>
-        <DialogContent
-          className="max-h-[85vh] max-w-2xl overflow-y-auto"
-          aria-describedby={undefined}
-        >
+        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>Sharing</DialogTitle>
           </DialogHeader>
@@ -407,9 +373,7 @@ function OpenApp({
             {error}
           </p>
         ) : current === null ? (
-          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-            Opening…
-          </div>
+          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Opening…</div>
         ) : (
           <AppFrame
             key={`${app.id}/${current.app.version}/${epoch}`}
@@ -439,10 +403,7 @@ export function AppsPage({
   const [query, setQuery] = useState("");
   const profile = useMemberProfile();
   const me = profile === null ? null : { id: profile.id, role: profile.role };
-  const open =
-    route.appId === null
-      ? null
-      : ((apps ?? []).find((app) => app.id === route.appId) ?? null);
+  const open = route.appId === null ? null : ((apps ?? []).find((app) => app.id === route.appId) ?? null);
   const missing = route.appId !== null && apps !== null && open === null;
 
   const page =
@@ -463,10 +424,7 @@ export function AppsPage({
           title="This app is gone"
           hint="It was deleted, or its owner stopped sharing it."
           action={
-            <Button
-              variant="outline"
-              onClick={() => navigate(APPS_HOME, { replace: true })}
-            >
+            <Button variant="outline" onClick={() => navigate(APPS_HOME, { replace: true })}>
               All apps
             </Button>
           }
@@ -486,31 +444,55 @@ export function AppsPage({
     ];
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <PageHeader variant="work" title="Apps" actions={onCreateApp && (
-          <Button variant="ghost" size="icon" aria-label="Create app in chat" title="Create app in chat" onClick={onCreateApp}>
-            <Plus />
-          </Button>
-        )} />
+        <PageHeader
+          variant="work"
+          title="Apps"
+          actions={
+            onCreateApp && (
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Create app in chat"
+                title="Create app in chat"
+                onClick={onCreateApp}
+              >
+                <Plus />
+              </Button>
+            )
+          }
+        />
         <div className="work-page-content pb-2">
-          <Input className="w-full sm:w-[280px]" type="search" aria-label="Search apps" placeholder="Search apps"
-            value={query} onChange={(event) => setQuery(event.target.value)} />
+          <Input
+            className="w-full sm:w-[280px]"
+            type="search"
+            aria-label="Search apps"
+            placeholder="Search apps"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
         </div>
         <div className="min-h-0 flex-1 overflow-auto">
           <div className="work-page-content space-y-6 pb-8 pt-3">
-            {visible === undefined ? <SkeletonRows rows={4} /> : apps?.length === 0 ? (
+            {visible === undefined ? (
+              <SkeletonRows rows={4} />
+            ) : apps?.length === 0 ? (
               <NoApps />
             ) : visible.length === 0 ? (
               <EmptyState icon={LayoutGrid} title="No matching apps" />
-            ) : groups.filter(({ items }) => items.length > 0).map(({ label, items }) => (
-              <section key={label} className="space-y-2">
-                <h2 className="text-base font-semibold">{label}</h2>
-                <ul className="divide-y divide-border border-y border-border">
-                  {items.map((app) => (
-                    <AppRow key={app.id} app={app} selected={false} onClick={() => navigate({ appId: app.id })} />
-                  ))}
-                </ul>
-              </section>
-            ))}
+            ) : (
+              groups
+                .filter(({ items }) => items.length > 0)
+                .map(({ label, items }) => (
+                  <section key={label} className="space-y-2">
+                    <h2 className="text-base font-semibold">{label}</h2>
+                    <ul className="divide-y divide-border border-y border-border">
+                      {items.map((app) => (
+                        <AppRow key={app.id} app={app} selected={false} onClick={() => navigate({ appId: app.id })} />
+                      ))}
+                    </ul>
+                  </section>
+                ))
+            )}
           </div>
         </div>
       </div>
@@ -518,25 +500,9 @@ export function AppsPage({
   }
 
   if (isMobile) {
-    return route.appId === null ? (
-      <ListPane
-        apps={apps}
-        route={route}
-        navigate={navigate}
-        me={me?.id ?? null}
-      />
-    ) : (
-      page
-    );
+    return route.appId === null ? <ListPane apps={apps} route={route} navigate={navigate} me={me?.id ?? null} /> : page;
   }
-  const list = (
-    <ListPane
-      apps={apps}
-      route={route}
-      navigate={navigate}
-      me={me?.id ?? null}
-    />
-  );
+  const list = <ListPane apps={apps} route={route} navigate={navigate} me={me?.id ?? null} />;
   return (
     <div className="flex h-full min-h-0">
       <aside className="w-64 shrink-0 border-r border-border bg-sidebar">{list}</aside>

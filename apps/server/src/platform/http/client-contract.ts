@@ -12,9 +12,11 @@ const workAgents = /^\/agents(?:$|\/[^/]+\/(?:routines|threads|turns)(?:\/|$))/;
 
 export function isWorkRequest(req: FastifyRequest): boolean {
   const url = req.routeOptions.url;
-  return url?.startsWith(WORK_API + "/") === true || (
-    url?.startsWith("/api/v1/") === true && !url.startsWith(CONTROL_API + "/") &&
-    req.headers["x-guild-client-surface"] === "guild"
+  return (
+    url?.startsWith(WORK_API + "/") === true ||
+    (url?.startsWith("/api/v1/") === true &&
+      !url.startsWith(CONTROL_API + "/") &&
+      req.headers["x-guild-client-surface"] === "guild")
   );
 }
 

@@ -181,7 +181,10 @@ describe.skipIf(URL_ === undefined)("server-side tools in sandboxes (e2e)", () =
     });
     expect(created.statusCode, created.body).toBe(200);
     const inbox = await app.inject({
-      method: "POST", url: "/api/v1/assistant", headers: auth(), payload: { agent_id: created.json().agent.id },
+      method: "POST",
+      url: "/api/v1/assistant",
+      headers: auth(),
+      payload: { agent_id: created.json().agent.id },
     });
     expect(inbox.statusCode, inbox.body).toBe(200);
     const { agent_id, chat_id, thread_id } = inbox.json() as { agent_id: string; chat_id: string; thread_id: string };

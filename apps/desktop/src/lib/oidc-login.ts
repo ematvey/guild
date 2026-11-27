@@ -7,9 +7,10 @@ export function beginOidcLogin(org: string, storage: LoginStorage = sessionStora
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
   storage.setItem(NONCE_KEY, nonce);
   const path = clientApiPath("/api/v1/auth/oidc/login");
-  const returnTo = import.meta.env.MODE === "control"
-    ? `&return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`
-    : "";
+  const returnTo =
+    import.meta.env.MODE === "control"
+      ? `&return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`
+      : "";
   return `${path}?org_id=${encodeURIComponent(org)}&nonce=${nonce}${returnTo}`;
 }
 

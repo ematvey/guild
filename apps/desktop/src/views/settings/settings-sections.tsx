@@ -27,9 +27,7 @@ export function SettingsSectionPane({
   };
   const section = sectionId as keyof typeof content;
   return (
-    <div className="px-4 py-3 sm:px-5">
-      {Object.hasOwn(content, section) ? content[section] : content.account}
-    </div>
+    <div className="px-4 py-3 sm:px-5">{Object.hasOwn(content, section) ? content[section] : content.account}</div>
   );
 }
 
@@ -61,11 +59,7 @@ function AppearanceSection() {
   ];
   return (
     <div className="space-y-4">
-      <PageHeader
-        inlineActions
-        title="Appearance"
-        description="Customize how Guild looks on this device."
-      />
+      <PageHeader inlineActions title="Appearance" description="Customize how Guild looks on this device." />
       <section className="space-y-2 border-b border-border pb-4">
         <h2 className="font-semibold">Color mode</h2>
         <div role="group" aria-label="Color mode" className="grid grid-cols-3 gap-2">

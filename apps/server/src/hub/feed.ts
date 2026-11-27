@@ -61,7 +61,9 @@ export interface FeedDeps extends WorkspaceReads, ThreadStateReads, ContextUsage
   readonly notify: Pick<NotifyHub, "subscribe" | "barrier">;
   readonly hub: LiveHub;
   readonly pool: PlatformPool;
-  readonly chats: WorkspaceReads["chats"] & ThreadStateReads["chats"] & Pick<ChatStore, "identityOf" | "lastEventSeq" | "approvalMode">;
+  readonly chats: WorkspaceReads["chats"] &
+    ThreadStateReads["chats"] &
+    Pick<ChatStore, "identityOf" | "lastEventSeq" | "approvalMode">;
   readonly conversations: Pick<ConversationMapStore, "chatsOf">;
   readonly threads: ThreadStateReads["threads"] & Pick<ThreadStore, "lastEventType" | "listEventsSince">;
   readonly events: Pick<EventStore, "get">;
@@ -196,7 +198,11 @@ export class FeedForwarder implements GenerationStreamSink {
       void this.agentState.connect(orgId, userId);
       for (const sink of this.ctx.hub.memberSinksOfUser(userId)) {
         if (sink.runView !== null) {
-          this.track("resync_activity_run", sink.runView, this.agentState.syncRun(orgId, userId, sink, sink.runView, false));
+          this.track(
+            "resync_activity_run",
+            sink.runView,
+            this.agentState.syncRun(orgId, userId, sink, sink.runView, false),
+          );
         }
         if (sink.activityConversation !== null) activityChats.add(sink.activityConversation);
         this.track("resync_coordination", userId, this.agentState.syncCoordination(this.ctx.pool, orgId, userId, sink));
@@ -224,14 +230,18 @@ export class FeedForwarder implements GenerationStreamSink {
     guild_chat_status: (status) => {
       if (this.stopped) return;
       // Owner-scoped: only the owner's sockets get the frame.
-      this.track("guild_chat_status", status.chat_id, this.ensureChat(status.chat_id, false).then((identity) => {
-        if (identity !== null)
-          this.sendToUser(status.user_id, {
-            type: "chat_status",
-            chat_id: status.chat_id,
-            generating: status.generating,
-          });
-      }));
+      this.track(
+        "guild_chat_status",
+        status.chat_id,
+        this.ensureChat(status.chat_id, false).then((identity) => {
+          if (identity !== null)
+            this.sendToUser(status.user_id, {
+              type: "chat_status",
+              chat_id: status.chat_id,
+              generating: status.generating,
+            });
+        }),
+      );
       // The flip moves the chat's list row (its spinner, its unread dot):
       // each socket gets that row alone.
       void this.pushWorkspace(status.org_id, status.user_id, ["chats"]);
@@ -285,9 +295,8 @@ export class FeedForwarder implements GenerationStreamSink {
     guild_agent_runs: (payload) => this.agentState.run(payload),
     guild_agent_routines: (payload) => this.agentState.routines(payload),
     guild_agent_threads: (payload) => this.agentState.threads(payload),
-    guild_agent_coordination: (payload) => this.track(
-      "guild_agent_coordination", payload.org_id, this.agentState.coordination(payload, this.ctx.pool),
-    ),
+    guild_agent_coordination: (payload) =>
+      this.track("guild_agent_coordination", payload.org_id, this.agentState.coordination(payload, this.ctx.pool)),
     guild_skills: (payload) => this.agentState.skills(payload),
     guild_apps: (payload) => this.agentState.apps(payload),
   };
@@ -468,21 +477,24 @@ export class FeedForwarder implements GenerationStreamSink {
   private pushApproval(chatId: string): void {
     void this.chains.run(`approval:${chatId}`, "guild_thread_approval", async () => {
       const readers = this.ctx.hub.memberUsers().flatMap(({ userId, orgId }) => {
-        const sinks = this.ctx.hub.memberSinksOfUser(userId)
+        const sinks = this.ctx.hub
+          .memberSinksOfUser(userId)
           .filter((sink) => sink.view === chatId && sink.features.has("thread_approval"));
         return sinks.length ? [{ userId, orgId, sinks }] : [];
       });
       if (readers.length === 0) return;
       const users = await this.ctx.identity.getUsers(readers.map(({ userId }) => userId));
-      await Promise.all(readers.map(async ({ userId, orgId, sinks }) => {
-        const user = users.find((candidate) => candidate.id === userId && candidate.org_id === orgId);
-        if (!user) return;
-        const mode = await this.ctx.chats.approvalMode(orgId, user, chatId);
-        if (mode === undefined) return;
-        for (const sink of sinks) {
-          if (sink.view === chatId) sink.send({ type: "thread_approval", chat_id: chatId, mode });
-        }
-      }));
+      await Promise.all(
+        readers.map(async ({ userId, orgId, sinks }) => {
+          const user = users.find((candidate) => candidate.id === userId && candidate.org_id === orgId);
+          if (!user) return;
+          const mode = await this.ctx.chats.approvalMode(orgId, user, chatId);
+          if (mode === undefined) return;
+          for (const sink of sinks) {
+            if (sink.view === chatId) sink.send({ type: "thread_approval", chat_id: chatId, mode });
+          }
+        }),
+      );
     });
   }
 
@@ -741,7 +753,11 @@ export class FeedForwarder implements GenerationStreamSink {
       if (models !== null) sendChanged(sink, "model_list", { type: "model_list", models });
       if (member !== null) {
         sendChanged(sink, "member_profile", { type: "member_profile", user: member });
-        this.track("coordination_member_profile", userId, this.agentState.syncCoordination(this.ctx.pool, orgId, userId, sink));
+        this.track(
+          "coordination_member_profile",
+          userId,
+          this.agentState.syncCoordination(this.ctx.pool, orgId, userId, sink),
+        );
       }
     }
   }

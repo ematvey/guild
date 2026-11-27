@@ -4,5 +4,7 @@ import ControlApp from "./ControlApp";
 import "./styles.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode><ControlApp /></React.StrictMode>,
+  <React.StrictMode>
+    <ControlApp />
+  </React.StrictMode>,
 );

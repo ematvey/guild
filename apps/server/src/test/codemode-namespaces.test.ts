@@ -25,7 +25,10 @@ describe("codemodeNamespaces", () => {
   });
 
   it("drops an entry whose prefix would capture a tool outside its group", () => {
-    const entries = codemodeNamespaces([{ name: "subagents", tools: ["send", "list"] }], ["send", "send_message", "list"]);
+    const entries = codemodeNamespaces(
+      [{ name: "subagents", tools: ["send", "list"] }],
+      ["send", "send_message", "list"],
+    );
     expect(entries.map((entry) => entry.prefix)).toEqual(["list"]);
   });
 

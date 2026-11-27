@@ -22,7 +22,13 @@ import type { UserRow } from "../store/identity.js";
 import { uuidv7, isUuid } from "../time.js";
 import type { LiveHub, LiveMember } from "../../hub/live.js";
 import { SocketSink } from "../../hub/sink.js";
-import { DEFERRED_UNTIL_SYNC, acceptsSurfaceFrame, parseClientMsg, serializeServerMsg, type WsServerMsg } from "../../hub/protocol.js";
+import {
+  DEFERRED_UNTIL_SYNC,
+  acceptsSurfaceFrame,
+  parseClientMsg,
+  serializeServerMsg,
+  type WsServerMsg,
+} from "../../hub/protocol.js";
 import { CONTROL_API, WORK_API, isWorkRequest } from "./client-contract.js";
 import type { TicketIdentity } from "../../hub/tickets.js";
 
@@ -125,7 +131,14 @@ export function attachWsUpgrade(server: Server, chats: ChatsCtx, auth: IdentityC
     }
     const identity = chats.wsTickets.consume(query.ticket);
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
-    const surface = pathname === CONTROL_API + "/ws" ? "control" : pathname === WORK_API + "/ws" ? "work" : pathname === "/api/v1/ws" && identity?.surface === "work" ? "work" : undefined;
+    const surface =
+      pathname === CONTROL_API + "/ws"
+        ? "control"
+        : pathname === WORK_API + "/ws"
+          ? "work"
+          : pathname === "/api/v1/ws" && identity?.surface === "work"
+            ? "work"
+            : undefined;
     if (identity === null || identity.surface !== surface || (!surface && pathname !== "/api/v1/ws")) {
       rejectUpgrade(socket, 401, "invalid or expired ticket");
       return;

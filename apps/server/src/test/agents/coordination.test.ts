@@ -61,7 +61,9 @@ suite("persistent coordination", () => {
       resources: { assistant: { enabled: true, coordinator_model: "vision" } },
     });
     coordination = new AgentCoordination({
-      threads, maxDepth: 4, maxChildrenPerNode: 10,
+      threads,
+      maxDepth: 4,
+      maxChildrenPerNode: 10,
       identity: { getUser: async (id) => [alice, bob].find((user) => user.id === id)! },
       databaseUrl: env!.databaseUrl,
       routeSupportsImages: async (_orgId, model) => model === "vision",
@@ -193,15 +195,16 @@ suite("persistent coordination", () => {
       "INSERT INTO users(id,org_id,email,password_hash,role,identity_type) VALUES($1,$2,$3,'','member','managed')",
       [userId, agent.org_id, "departing@example.test"],
     );
-    const { rows: [input] } = await env!.db.query<{ id: string }>(
+    const {
+      rows: [input],
+    } = await env!.db.query<{ id: string }>(
       `INSERT INTO agent_coordination_inputs(agent_id,user_id,content,delivered_at,reflected_at)
        VALUES($1,$2,'expired text',now()-interval '32 days',now()-interval '31 days') RETURNING id`,
       [agent.id, userId],
     );
     await expireReflectedInputContent(env!.db);
-    const readInput = () => env!.db.query<{ content: string }>(
-      "SELECT content FROM agent_coordination_inputs WHERE id=$1", [input!.id],
-    );
+    const readInput = () =>
+      env!.db.query<{ content: string }>("SELECT content FROM agent_coordination_inputs WHERE id=$1", [input!.id]);
     expect((await readInput()).rows).toEqual([{ content: "" }]);
     await env!.db.query("DELETE FROM users WHERE id=$1", [userId]);
     expect((await readInput()).rows).toEqual([]);
@@ -247,7 +250,9 @@ suite("persistent coordination", () => {
       const reflectedChats: string[] = [];
       const runPass = () =>
         new AgentCoordination({
-          threads, maxDepth: 4, maxChildrenPerNode: 10,
+          threads,
+          maxDepth: 4,
+          maxChildrenPerNode: 10,
           identity: { getUser: async () => alice },
           databaseUrl: env!.databaseUrl,
           pool: single,

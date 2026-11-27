@@ -160,11 +160,16 @@ function pluginDir(slug: string): URL {
 
 function builtin(plugin: IntegrationPlugin): Connector {
   const dir = pluginDir(plugin.manifest.name);
-  return connectorOf(plugin.manifest, "builtin", { logo: fileIn(dir, "logo.svg"), readme: fileIn(dir, "README.md") }, {
-    validate: (config) => plugin.validate?.(config),
-    testConnection: (config, secrets) => plugin.testConnection(config, secrets),
-    execute: (config, tool, args, secrets, actingAs) => plugin.execute(config, tool, args, secrets, actingAs),
-  });
+  return connectorOf(
+    plugin.manifest,
+    "builtin",
+    { logo: fileIn(dir, "logo.svg"), readme: fileIn(dir, "README.md") },
+    {
+      validate: (config) => plugin.validate?.(config),
+      testConnection: (config, secrets) => plugin.testConnection(config, secrets),
+      execute: (config, tool, args, secrets, actingAs) => plugin.execute(config, tool, args, secrets, actingAs),
+    },
+  );
 }
 
 function assertUniqueSlugs(plugins: GuildPlugin[]): void {
@@ -196,7 +201,8 @@ export function loadBuiltinMcp(plugins: GuildPlugin[]): BuiltinMcp[] {
   assertUniqueSlugs(plugins);
   return plugins.filter(isMcpPlugin).map((plugin) => {
     const m = plugin.manifest;
-    if (typeof m.name !== "string" || !SLUG.test(m.name)) fail(String(m.name), "slug must be [a-z0-9_-], at most 64 chars");
+    if (typeof m.name !== "string" || !SLUG.test(m.name))
+      fail(String(m.name), "slug must be [a-z0-9_-], at most 64 chars");
     const manifest = mcpRegistryManifest(m) as JsonObject;
     try {
       validateV2(manifest as unknown as Manifest);

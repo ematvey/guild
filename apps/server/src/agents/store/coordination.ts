@@ -254,7 +254,12 @@ export function reevaluateSourceCandidate(db: Database, values: unknown[]) {
   );
 }
 
-export async function coordinationSnapshot(db: Database, agentId: string, viewerId: string, admin: boolean): Promise<CoordinationSnapshot> {
+export async function coordinationSnapshot(
+  db: Database,
+  agentId: string,
+  viewerId: string,
+  admin: boolean,
+): Promise<CoordinationSnapshot> {
   const [outcomes, paused] = await Promise.all([
     listCoordinationOutcomes(db, [agentId, viewerId, admin]),
     coordinationPaused<{ paused_at: Date | null }>(db, [agentId]),
@@ -608,10 +613,10 @@ export function followCoordinationThread(db: Database, workerThreadId: string, s
 }
 
 export function unfollowCoordinationThread(db: Database, workerThreadId: string, sourceThreadId: string) {
-  return db.query(
-    `DELETE FROM agent_coordination_followed_threads WHERE worker_thread_id=$1 AND source_thread_id=$2`,
-    [workerThreadId, sourceThreadId],
-  );
+  return db.query(`DELETE FROM agent_coordination_followed_threads WHERE worker_thread_id=$1 AND source_thread_id=$2`, [
+    workerThreadId,
+    sourceThreadId,
+  ]);
 }
 
 export function listFollowedCoordinationThreads(db: Database, workerThreadId: string) {

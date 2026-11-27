@@ -97,10 +97,7 @@ export function AboutSection() {
             size="sm"
             variant="outline"
             disabled={
-              !updates ||
-              updates.phase === "checking" ||
-              updates.phase === "installing" ||
-              updates.phase === "disabled"
+              !updates || updates.phase === "checking" || updates.phase === "installing" || updates.phase === "disabled"
             }
             onClick={() => {
               void invoke("check_update_now", { force: true }).catch(() => {});

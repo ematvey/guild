@@ -5,36 +5,21 @@
 // wire shapes are pinned by the fixed capture in
 // platform/fixtures/integration-admin-capture.json.
 
-import {
-  createServer,
-  type Server,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { InjectPayload } from "light-my-request";
-import {
-  createObjectStoreStack,
-  packBundle,
-  type ObjectStoreStack,
-} from "./support/object-store-stack.js";
+import { createObjectStoreStack, packBundle, type ObjectStoreStack } from "./support/object-store-stack.js";
 import { AppStore } from "../platform/store/apps.js";
 import { APP_CSP, APP_BRIDGE } from "../platform/http/apps.js";
 import { parseAppFunctions } from "../platform/domain/app-functions.js";
 
 const PASSWORD = "hunter227";
 const CAPTURE = JSON.parse(
-  readFileSync(
-    path.join(
-      process.cwd(),
-      "src/test/platform/fixtures/integration-admin-capture.json",
-    ),
-    "utf8",
-  ),
+  readFileSync(path.join(process.cwd(), "src/test/platform/fixtures/integration-admin-capture.json"), "utf8"),
 ) as Record<string, { status: number; body: string }>;
 
 interface Env {
@@ -61,9 +46,7 @@ beforeAll(async () => {
   const memberEmail = `m7-member-${suffix}@example.test`;
   const { hashPassword } = await import("../platform/crypto.js");
   const hash = await hashPassword(PASSWORD);
-  await env.db.query("INSERT INTO orgs (id, name) VALUES ($1, 'm7 test org')", [
-    orgId,
-  ]);
+  await env.db.query("INSERT INTO orgs (id, name) VALUES ($1, 'm7 test org')", [orgId]);
   await env.db.query(
     "INSERT INTO users (id, org_id, email, password_hash, role, identity_type) VALUES " +
       "($1, $2, $3, $4, 'admin', 'managed'), ($5, $2, $6, $4, 'member', 'managed')",
@@ -87,41 +70,37 @@ beforeAll(async () => {
   };
 
   // Local fake connector backend: tests point connector configs at it.
-  connectorServer = createServer(
-    (req: IncomingMessage, res: ServerResponse) => {
-      connectorHits.push(req.url ?? "");
-      if ((req.url ?? "").includes("unauthorized")) {
-        res.writeHead(401, { "content-type": "application/json" });
-        res.end("{}");
-        return;
-      }
-      if ((req.url ?? "").startsWith("/search")) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            results: [
-              {
-                title: "First result",
-                url: "https://example.com/a",
-                content: "snippet a",
-              },
-              {
-                title: "Second result",
-                url: "https://example.com/b",
-                content: "snippet b",
-              },
-            ],
-          }),
-        );
-        return;
-      }
+  connectorServer = createServer((req: IncomingMessage, res: ServerResponse) => {
+    connectorHits.push(req.url ?? "");
+    if ((req.url ?? "").includes("unauthorized")) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end("{}");
+      return;
+    }
+    if ((req.url ?? "").startsWith("/search")) {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end('{"ok": true}');
-    },
-  );
-  await new Promise<void>((resolve) =>
-    connectorServer.listen(0, "127.0.0.1", resolve),
-  );
+      res.end(
+        JSON.stringify({
+          results: [
+            {
+              title: "First result",
+              url: "https://example.com/a",
+              content: "snippet a",
+            },
+            {
+              title: "Second result",
+              url: "https://example.com/b",
+              content: "snippet b",
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end('{"ok": true}');
+  });
+  await new Promise<void>((resolve) => connectorServer.listen(0, "127.0.0.1", resolve));
 
   // Minimal fake MCP server (streamable HTTP): initialize + tools/list.
   mcpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -133,10 +112,7 @@ beforeAll(async () => {
     mcpLastHeaders = req.headers;
     // The /auth-mcp path stands in for a third-party server: it wants a
     // bearer token in Authorization.
-    if (
-      (req.url ?? "").startsWith("/auth-mcp") &&
-      req.headers["authorization"] !== "Bearer s3cret"
-    ) {
+    if ((req.url ?? "").startsWith("/auth-mcp") && req.headers["authorization"] !== "Bearer s3cret") {
       res.writeHead(401);
       res.end();
       return;
@@ -169,9 +145,7 @@ beforeAll(async () => {
         return;
       }
       if (msg.method === "tools/call") {
-        const args =
-          (msg as { params?: { arguments?: { text?: string } } }).params
-            ?.arguments ?? {};
+        const args = (msg as { params?: { arguments?: { text?: string } } }).params?.arguments ?? {};
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
@@ -217,9 +191,7 @@ beforeAll(async () => {
       res.end("{}");
     });
   });
-  await new Promise<void>((resolve) =>
-    mcpServer.listen(0, "127.0.0.1", resolve),
-  );
+  await new Promise<void>((resolve) => mcpServer.listen(0, "127.0.0.1", resolve));
 }, 120_000);
 
 afterAll(async () => {
@@ -276,8 +248,7 @@ async function seedIntegration(
     [e.orgId, name, JSON.stringify(config ?? {}), enabled],
   );
   const id = res.rows[0]!.id as string;
-  const { masterKeyBytes, encryptSecret } =
-    await import("../platform/crypto.js");
+  const { masterKeyBytes, encryptSecret } = await import("../platform/crypto.js");
   const master = masterKeyBytes(e.env.config.masterKeyHex);
   for (const [secretName, value] of Object.entries(secrets)) {
     await e.env.db.query(
@@ -292,10 +263,7 @@ async function seedIntegration(
 /** Opens an installed Integration to every member at read: a new one is
  *  for admins only. */
 async function openToMembers(name: string): Promise<void> {
-  await e.env.db.query(
-    "UPDATE integrations SET audience = 'org' WHERE org_id = $1 AND name = $2",
-    [e.orgId, name],
-  );
+  await e.env.db.query("UPDATE integrations SET audience = 'org' WHERE org_id = $1 AND name = $2", [e.orgId, name]);
 }
 
 /** Publishes + approves a v2 MCP plugin in the registry, then installs it
@@ -317,37 +285,18 @@ async function installMcpPlugin(slug: string, url: string): Promise<void> {
   const bundle = await packBundle({
     "manifest.json": JSON.stringify(manifest),
   });
-  const pub = await call(
-    "POST",
-    `/api/v1/registry/integration?slug=${slug}&version=1.0.0`,
-    e.adminToken,
-    bundle,
-    {
-      "content-type": "application/octet-stream",
-    },
-  );
-  if (pub.statusCode !== 200)
-    throw new Error(`registry publish failed: ${pub.body}`);
-  const approve = await call(
-    "POST",
-    `/api/v1/registry/integration/${slug}/review`,
-    e.adminToken,
-    {
-      status: "approved",
-      reviewed_version: "1.0.0",
-      reviewed_bundle_sha256: createHash("sha256").update(bundle).digest("hex"),
-    },
-  );
-  if (approve.statusCode !== 200)
-    throw new Error(`registry review failed: ${approve.body}`);
-  const install = await call(
-    "POST",
-    `/api/v1/registry/integration/${slug}/install`,
-    e.memberToken,
-    {},
-  );
-  if (install.statusCode !== 200)
-    throw new Error(`registry install failed: ${install.body}`);
+  const pub = await call("POST", `/api/v1/registry/integration?slug=${slug}&version=1.0.0`, e.adminToken, bundle, {
+    "content-type": "application/octet-stream",
+  });
+  if (pub.statusCode !== 200) throw new Error(`registry publish failed: ${pub.body}`);
+  const approve = await call("POST", `/api/v1/registry/integration/${slug}/review`, e.adminToken, {
+    status: "approved",
+    reviewed_version: "1.0.0",
+    reviewed_bundle_sha256: createHash("sha256").update(bundle).digest("hex"),
+  });
+  if (approve.statusCode !== 200) throw new Error(`registry review failed: ${approve.body}`);
+  const install = await call("POST", `/api/v1/registry/integration/${slug}/install`, e.memberToken, {});
+  if (install.statusCode !== 200) throw new Error(`registry install failed: ${install.body}`);
 }
 
 // ---------- script-facing integration tool API ----------
@@ -356,9 +305,7 @@ describe("script API auth", () => {
   it("401 without a bearer token, in the Rust envelope", async () => {
     const res = await call("GET", "/api/v1/integrations");
     expect(res.statusCode).toBe(401);
-    expect(JSON.parse(res.body)).toEqual(
-      JSON.parse(CAPTURE.execute_unauthenticated.body),
-    );
+    expect(JSON.parse(res.body)).toEqual(JSON.parse(CAPTURE.execute_unauthenticated.body));
   });
 
   it("401 with an unknown token", async () => {
@@ -399,11 +346,7 @@ describe("GET /api/v1/integrations + /{slug}/tools", () => {
   });
 
   it("lists the policy-filtered tool catalog with schemas and classes — a trait tool carries the selected provider’s prefix", async () => {
-    const res = await call(
-      "GET",
-      "/api/v1/integrations/searxng/tools",
-      e.adminToken,
-    );
+    const res = await call("GET", "/api/v1/integrations/searxng/tools", e.adminToken);
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body) as {
       tools: {
@@ -420,31 +363,17 @@ describe("GET /api/v1/integrations + /{slug}/tools", () => {
   });
 
   it("404 for an unknown slug, exactly like Rust", async () => {
-    const res = await call(
-      "GET",
-      "/api/v1/integrations/nope/tools",
-      e.adminToken,
-    );
+    const res = await call("GET", "/api/v1/integrations/nope/tools", e.adminToken);
     expect(res.statusCode).toBe(404);
-    expect(JSON.parse(res.body)).toEqual(
-      JSON.parse(CAPTURE.list_tools_unknown.body),
-    );
+    expect(JSON.parse(res.body)).toEqual(JSON.parse(CAPTURE.list_tools_unknown.body));
   });
 
   it("a member sees only the tools the class rule allows", async () => {
     await seedIntegration("github", { api_url: connectorBase() }, true, {
       token: "gh-token",
     });
-    const admin = await call(
-      "GET",
-      "/api/v1/integrations/github/tools",
-      e.adminToken,
-    );
-    const member = await call(
-      "GET",
-      "/api/v1/integrations/github/tools",
-      e.memberToken,
-    );
+    const admin = await call("GET", "/api/v1/integrations/github/tools", e.adminToken);
+    const member = await call("GET", "/api/v1/integrations/github/tools", e.memberToken);
     expect(
       JSON.parse(admin.body)
         .tools.map((t: { name: string }) => t.name)
@@ -457,9 +386,7 @@ describe("GET /api/v1/integrations + /{slug}/tools", () => {
       "github_list_pulls",
       "github_search_repositories",
     ]);
-    const memberNames = JSON.parse(member.body).tools.map(
-      (t: { name: string }) => t.name,
-    );
+    const memberNames = JSON.parse(member.body).tools.map((t: { name: string }) => t.name);
     expect(memberNames).not.toContain("github_api");
     expect(memberNames).not.toContain("github_create_issue");
     expect(memberNames).toHaveLength(4);
@@ -475,14 +402,8 @@ describe("GET /api/v1/integrations + /{slug}/tools", () => {
       true,
       { token: "gl-token" },
     );
-    const member = await call(
-      "GET",
-      "/api/v1/integrations/gitlab/tools",
-      e.memberToken,
-    );
-    const names = JSON.parse(member.body).tools.map(
-      (t: { name: string }) => t.name,
-    );
+    const member = await call("GET", "/api/v1/integrations/gitlab/tools", e.memberToken);
+    const names = JSON.parse(member.body).tools.map((t: { name: string }) => t.name);
     expect(names).not.toContain("gitlab_list_mrs");
   });
 });
@@ -494,12 +415,7 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
   });
 
   it("a connector transport failure is a result (200, ok:false), never an HTTP error", async () => {
-    const res = await call(
-      "POST",
-      "/api/v1/integrations/searxng/tools/web_search",
-      e.adminToken,
-      { query: "test" },
-    );
+    const res = await call("POST", "/api/v1/integrations/searxng/tools/web_search", e.adminToken, { query: "test" });
     expect(res.statusCode).toBe(200);
     const parsed = JSON.parse(res.body) as { ok: boolean; error: string };
     expect(parsed.ok).toBe(false);
@@ -511,15 +427,10 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
     // Row names are the connector slugs (org-unique): the live-backend test
     // re-points the searxng row at the fake server.
     await seedIntegration("searxng", { base_url: connectorBase() }, true);
-    const res = await call(
-      "POST",
-      "/api/v1/integrations/searxng/tools/web_search",
-      e.adminToken,
-      {
-        query: "guild",
-        count: 1,
-      },
-    );
+    const res = await call("POST", "/api/v1/integrations/searxng/tools/web_search", e.adminToken, {
+      query: "guild",
+      count: 1,
+    });
     expect(res.statusCode).toBe(200);
     const parsed = JSON.parse(res.body) as {
       ok: boolean;
@@ -537,51 +448,24 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
     const audit = await e.env.db.query(
       "SELECT payload FROM events WHERE kind = 'integration.tool_called' AND payload->>'slug' = 'searxng' ORDER BY created_at DESC LIMIT 1",
     );
-    expect((audit.rows[0]!.payload as Record<string, unknown>)["ok"]).toBe(
-      true,
-    );
+    expect((audit.rows[0]!.payload as Record<string, unknown>)["ok"]).toBe(true);
   });
 
   it("404 shapes for unknown integration and unknown tool, exactly like Rust", async () => {
-    const unknownIntegration = await call(
-      "POST",
-      "/api/v1/integrations/nope/tools/x",
-      e.adminToken,
-      {},
-    );
-    expect(JSON.parse(unknownIntegration.body)).toEqual(
-      JSON.parse(CAPTURE.execute_wrong_integration.body),
-    );
-    const unknownTool = await call(
-      "POST",
-      "/api/v1/integrations/searxng/tools/nope",
-      e.adminToken,
-      {},
-    );
-    expect(JSON.parse(unknownTool.body)).toEqual(
-      JSON.parse(CAPTURE.execute_wrong_tool.body),
-    );
+    const unknownIntegration = await call("POST", "/api/v1/integrations/nope/tools/x", e.adminToken, {});
+    expect(JSON.parse(unknownIntegration.body)).toEqual(JSON.parse(CAPTURE.execute_wrong_integration.body));
+    const unknownTool = await call("POST", "/api/v1/integrations/searxng/tools/nope", e.adminToken, {});
+    expect(JSON.parse(unknownTool.body)).toEqual(JSON.parse(CAPTURE.execute_wrong_tool.body));
   });
 
   it("400 for a non-object body, exactly like Rust", async () => {
-    const res = await call(
-      "POST",
-      "/api/v1/integrations/searxng/tools/web_search",
-      e.adminToken,
-      '"not-json-object"',
-    );
+    const res = await call("POST", "/api/v1/integrations/searxng/tools/web_search", e.adminToken, '"not-json-object"');
     expect(res.statusCode).toBe(400);
-    expect(JSON.parse(res.body)).toEqual(
-      JSON.parse(CAPTURE.execute_bad_body.body),
-    );
+    expect(JSON.parse(res.body)).toEqual(JSON.parse(CAPTURE.execute_bad_body.body));
   });
 
   it("an empty body is an empty arguments object (validation passes; the runtime boundary still fails clean)", async () => {
-    const res = await call(
-      "POST",
-      "/api/v1/integrations/searxng/tools/web_search",
-      e.adminToken,
-    );
+    const res = await call("POST", "/api/v1/integrations/searxng/tools/web_search", e.adminToken);
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).ok).toBe(false);
   });
@@ -596,21 +480,15 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
       true,
       { bot_token: "xoxb" },
     );
-    const res = await call(
-      "POST",
-      "/api/v1/integrations/slack/tools/post_message",
-      e.adminToken,
-      {
-        channel: "C1",
-        text: "hi",
-      },
-    );
+    const res = await call("POST", "/api/v1/integrations/slack/tools/post_message", e.adminToken, {
+      channel: "C1",
+      text: "hi",
+    });
     expect(res.statusCode).toBe(403);
     expect(JSON.parse(res.body)).toEqual({
       error: {
         code: "forbidden",
-        message:
-          "this tool needs an approval and cannot be called from a script",
+        message: "this tool needs an approval and cannot be called from a script",
       },
     });
   });
@@ -619,19 +497,9 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
     await seedIntegration("github", { api_url: connectorBase() }, true, {
       token: "gh-token",
     });
-    const member = await call(
-      "POST",
-      "/api/v1/integrations/github/tools/create_issue",
-      e.memberToken,
-      {},
-    );
+    const member = await call("POST", "/api/v1/integrations/github/tools/create_issue", e.memberToken, {});
     expect(member.statusCode).toBe(403);
-    const adminRaw = await call(
-      "POST",
-      "/api/v1/integrations/github/tools/api",
-      e.adminToken,
-      { path: "/x" },
-    );
+    const adminRaw = await call("POST", "/api/v1/integrations/github/tools/api", e.adminToken, { path: "/x" });
     expect(adminRaw.statusCode).toBe(200);
     // Real dispatch: the fake backend answers GET /x with {"ok": true}.
     const adminParsed = JSON.parse(adminRaw.body) as {
@@ -648,31 +516,16 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
     await seedIntegration("google_workspace", {}, true, {
       service_account_json: "{}",
     });
-    const res = await call(
-      "POST",
-      "/api/v1/integrations/google_workspace/tools/gmail_search",
-      e.memberToken,
-      {
-        query: "x",
-      },
-    );
+    const res = await call("POST", "/api/v1/integrations/google_workspace/tools/gmail_search", e.memberToken, {
+      query: "x",
+    });
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).ok).toBe(false); // validation passed; the runtime boundary failed
   });
 
   it("journales the audit event (integration.tool_called, via=script)", async () => {
-    await seedIntegration(
-      "firecrawl",
-      { base_url: "http://127.0.0.1:1" },
-      true,
-      { api_key: "fc-key" },
-    );
-    await call(
-      "POST",
-      "/api/v1/integrations/firecrawl/tools/web_search",
-      e.adminToken,
-      { query: "journaled" },
-    );
+    await seedIntegration("firecrawl", { base_url: "http://127.0.0.1:1" }, true, { api_key: "fc-key" });
+    await call("POST", "/api/v1/integrations/firecrawl/tools/web_search", e.adminToken, { query: "journaled" });
     const res = await e.env.db.query(
       "SELECT payload FROM events WHERE kind = 'integration.tool_called' AND payload->>'slug' = 'firecrawl' ORDER BY created_at DESC LIMIT 1",
     );
@@ -704,46 +557,27 @@ describe("admin integration save path", () => {
     });
     expect(dup.statusCode).toBe(409);
     expect(JSON.parse(dup.body).error.code).toBe("already_configured");
-    const unknown = await call(
-      "POST",
-      "/api/v1/admin/integrations",
-      e.adminToken,
-      { name: "not_a_connector" },
-    );
+    const unknown = await call("POST", "/api/v1/admin/integrations", e.adminToken, { name: "not_a_connector" });
     expect(unknown.statusCode).toBe(404);
-    expect(JSON.parse(unknown.body).error.message).toBe(
-      "unknown integration not_a_connector",
-    );
+    expect(JSON.parse(unknown.body).error.message).toBe("unknown integration not_a_connector");
   });
 
   it("a valid save with connection test persists config + secrets (test passed against the fake backend)", async () => {
     await seedIntegration("gitlab", {}, false);
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
+    const rows = JSON.parse((await call("GET", "/api/v1/admin/integrations", e.adminToken)).body) as {
       items: { id: string; name: string }[];
     };
     const id = rows.items.find((r) => r.name === "gitlab")!.id;
     connectorHits = [];
-    const res = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      {
-        config: { base_url: connectorBase() },
-        enabled: true,
-        secrets: { token: "tok-1" },
-      },
-    );
+    const res = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, {
+      config: { base_url: connectorBase() },
+      enabled: true,
+      secrets: { token: "tok-1" },
+    });
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ ok: true, name: "gitlab" });
     expect(connectorHits.some((h) => h.startsWith("/api/v4/user"))).toBe(true);
-    const row = (
-      await e.env.db.query(
-        "SELECT enabled, config FROM integrations WHERE id = $1",
-        [id],
-      )
-    ).rows[0]!;
+    const row = (await e.env.db.query("SELECT enabled, config FROM integrations WHERE id = $1", [id])).rows[0]!;
     expect(row.enabled).toBe(true);
     expect(row.config.base_url).toBe(connectorBase());
     const secretRow = (
@@ -757,36 +591,18 @@ describe("admin integration save path", () => {
   });
 
   it("a failing connection test is a 400 and nothing is persisted (a broken connection is never stored)", async () => {
-    await seedIntegration(
-      "github",
-      { api_url: `${connectorBase()}/unauthorized` },
-      false,
-      { token: "old" },
-    );
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
+    await seedIntegration("github", { api_url: `${connectorBase()}/unauthorized` }, false, { token: "old" });
+    const rows = JSON.parse((await call("GET", "/api/v1/admin/integrations", e.adminToken)).body) as {
       items: { id: string; name: string }[];
     };
     const id = rows.items.find((r) => r.name === "github")!.id;
-    const res = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      {
-        enabled: true,
-        secrets: { token: "new" },
-      },
-    );
+    const res = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, {
+      enabled: true,
+      secrets: { token: "new" },
+    });
     expect(res.statusCode).toBe(400);
-    expect(JSON.parse(res.body).error.message).toBe(
-      "github rejected the connection (401 Unauthorized)",
-    );
-    const row = (
-      await e.env.db.query("SELECT enabled FROM integrations WHERE id = $1", [
-        id,
-      ])
-    ).rows[0]!;
+    expect(JSON.parse(res.body).error.message).toBe("github rejected the connection (401 Unauthorized)");
+    const row = (await e.env.db.query("SELECT enabled FROM integrations WHERE id = $1", [id])).rows[0]!;
     expect(row.enabled).toBe(false); // the enable did not persist
     const secret = (
       await e.env.db.query(
@@ -794,48 +610,28 @@ describe("admin integration save path", () => {
         [e.orgId],
       )
     ).rows[0]!;
-    const { masterKeyBytes, decryptSecret } =
-      await import("../platform/crypto.js");
-    expect(
-      decryptSecret(
-        masterKeyBytes(e.env.config.masterKeyHex),
-        secret.secret_enc,
-      ),
-    ).toBe("old"); // the new value was not written
+    const { masterKeyBytes, decryptSecret } = await import("../platform/crypto.js");
+    expect(decryptSecret(masterKeyBytes(e.env.config.masterKeyHex), secret.secret_enc)).toBe("old"); // the new value was not written
   });
 
   it("enabling without the declared secrets is a 409 missing_secrets", async () => {
     await seedIntegration("hubspot", { base_url: connectorBase() }, false);
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
+    const rows = JSON.parse((await call("GET", "/api/v1/admin/integrations", e.adminToken)).body) as {
       items: { id: string; name: string }[];
     };
     const id = rows.items.find((r) => r.name === "hubspot")!.id;
-    const res = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      { enabled: true },
-    );
+    const res = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, { enabled: true });
     expect(res.statusCode).toBe(409);
     expect(JSON.parse(res.body).error.code).toBe("missing_secrets");
   });
 
   it("a broken config is a 400 with the connector's validation text", async () => {
     await seedIntegration("slack", {}, false);
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
+    const rows = JSON.parse((await call("GET", "/api/v1/admin/integrations", e.adminToken)).body) as {
       items: { id: string; name: string }[];
     };
     const id = rows.items.find((r) => r.name === "slack")!.id;
-    const res = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      { config: { base_url: 42 } },
-    );
+    const res = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, { config: { base_url: 42 } });
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).error.message).toBe(
       "invalid integration config: slack config base_url must be a string",
@@ -844,26 +640,16 @@ describe("admin integration save path", () => {
 
   it("a required number setting is filled by a number, not only by a string", async () => {
     const id = await seedIntegration("posthog", {}, false);
-    const saved = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      {
-        config: { base_url: connectorBase(), project_id: 7 },
-        secrets: { api_key: "phx_test" },
-      },
-    );
+    const saved = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, {
+      config: { base_url: connectorBase(), project_id: 7 },
+      secrets: { api_key: "phx_test" },
+    });
     expect(saved.statusCode).toBe(200);
-    const row = (
-      await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [id])
-    ).rows[0]!;
+    const row = (await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [id])).rows[0]!;
     expect(row.config.project_id).toBe(7);
-    const missing = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      { config: { base_url: connectorBase() } },
-    );
+    const missing = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, {
+      config: { base_url: connectorBase() },
+    });
     expect(missing.statusCode).toBe(400);
     expect(JSON.parse(missing.body).error.message).toBe(
       "invalid integration config: posthog config requires a numeric project_id",
@@ -880,24 +666,15 @@ describe("admin integration save path", () => {
       false,
       { public_key: "pk", secret_key: "sk" },
     );
-    const res = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      {
-        config: {
-          base_url: connectorBase(),
-          tools: { get_trace: { enabled: true, approval: "default" } },
-        },
-        enabled: true,
+    const res = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, {
+      config: {
+        base_url: connectorBase(),
+        tools: { get_trace: { enabled: true, approval: "default" } },
       },
-    );
+      enabled: true,
+    });
     expect(res.statusCode).toBe(200);
-    const row = (
-      await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [
-        id,
-      ])
-    ).rows[0]!;
+    const row = (await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [id])).rows[0]!;
     expect(row.config.tools.get_trace).toEqual({
       enabled: false,
       approval: "always_ask",
@@ -905,23 +682,12 @@ describe("admin integration save path", () => {
   });
 
   it("the tools curation listing reads the connector declarations with classes", async () => {
-    await seedIntegration(
-      "atlassian",
-      { site: "https://x.atlassian.net", email: "a@b.c" },
-      false,
-      { token: "t" },
-    );
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
+    await seedIntegration("atlassian", { site: "https://x.atlassian.net", email: "a@b.c" }, false, { token: "t" });
+    const rows = JSON.parse((await call("GET", "/api/v1/admin/integrations", e.adminToken)).body) as {
       items: { id: string; name: string }[];
     };
     const id = rows.items.find((r) => r.name === "atlassian")!.id;
-    const res = await call(
-      "GET",
-      `/api/v1/admin/integrations/${id}/tools`,
-      e.adminToken,
-    );
+    const res = await call("GET", `/api/v1/admin/integrations/${id}/tools`, e.adminToken);
     expect(res.statusCode).toBe(200);
     const parsed = JSON.parse(res.body) as {
       resolved: boolean;
@@ -940,12 +706,8 @@ describe("admin integration save path", () => {
     expect(names).toContain("jira_search");
     expect(names).toContain("api");
     expect(parsed.tools.find((t) => t.name === "api")!.class).toBe("write");
-    expect(parsed.tools.find((t) => t.name === "jira_search")!.tool).toBe(
-      "atlassian_jira_search",
-    );
-    expect(parsed.tools.find((t) => t.name === "jira_search")!.approval).toBe(
-      "default",
-    );
+    expect(parsed.tools.find((t) => t.name === "jira_search")!.tool).toBe("atlassian_jira_search");
+    expect(parsed.tools.find((t) => t.name === "jira_search")!.approval).toBe("default");
   });
 });
 
@@ -954,18 +716,12 @@ describe("admin integration save path", () => {
 describe("MCP plugin rows", () => {
   it("installing a v2 MCP plugin creates the row; the admin tools listing connects live and merges discovered tools with the stored curation", async () => {
     await installMcpPlugin("test-mcp-m7", mcpUrl());
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
+    const rows = JSON.parse((await call("GET", "/api/v1/admin/integrations", e.adminToken)).body) as {
       items: { id: string; name: string }[];
     };
     const id = rows.items.find((r) => r.name === "test-mcp-m7")!.id;
     // Disabled (fresh install) → not resolved, no connection.
-    const disabled = await call(
-      "GET",
-      `/api/v1/admin/integrations/${id}/tools`,
-      e.adminToken,
-    );
+    const disabled = await call("GET", `/api/v1/admin/integrations/${id}/tools`, e.adminToken);
     expect(disabled.statusCode).toBe(200);
     expect(JSON.parse(disabled.body)).toEqual({
       resolved: false,
@@ -975,29 +731,16 @@ describe("MCP plugin rows", () => {
     });
     // Enable: the save gate runs the full pool connect + tools/list
     // handshake with the would-be secrets before persisting.
-    const enable = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      {
-        enabled: true,
-        secrets: { api_key: "mcp-key" },
-      },
-    );
+    const enable = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, {
+      enabled: true,
+      secrets: { api_key: "mcp-key" },
+    });
     expect(enable.statusCode).toBe(200);
-    const row = (
-      await e.env.db.query("SELECT enabled FROM integrations WHERE id = $1", [
-        id,
-      ])
-    ).rows[0]!;
+    const row = (await e.env.db.query("SELECT enabled FROM integrations WHERE id = $1", [id])).rows[0]!;
     expect(row.enabled).toBe(true);
     // Live listing: every discovered remote tool carries the stored
     // curation — absent = enabled; classes from the manifest.
-    const listing = await call(
-      "GET",
-      `/api/v1/admin/integrations/${id}/tools`,
-      e.adminToken,
-    );
+    const listing = await call("GET", `/api/v1/admin/integrations/${id}/tools`, e.adminToken);
     expect(listing.statusCode).toBe(200);
     const parsed = JSON.parse(listing.body) as {
       resolved: boolean;
@@ -1013,31 +756,16 @@ describe("MCP plugin rows", () => {
     expect(parsed.resolved).toBe(true);
     expect(parsed.kind).toBe("mcp");
     expect(parsed.tools.find((t) => t.name === "echo")!.enabled).toBe(true);
-    expect(parsed.tools.find((t) => t.name === "echo")!.tool).toBe(
-      "test-mcp-m7_echo",
-    );
+    expect(parsed.tools.find((t) => t.name === "echo")!.tool).toBe("test-mcp-m7_echo");
     const uncurated = parsed.tools.find((t) => t.name === "write_thing")!;
     expect(uncurated.enabled).toBe(true);
     expect(uncurated.class).toBe("write"); // the manifest declares it; the listing is unfiltered
     // Curation sets a discovered tool's approval.
-    await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}/tools/echo`,
-      e.adminToken,
-      {
-        enabled: true,
-        approval: "always_ask",
-      },
-    );
-    const curated = JSON.parse(
-      (
-        await call(
-          "GET",
-          `/api/v1/admin/integrations/${id}/tools`,
-          e.adminToken,
-        )
-      ).body,
-    ) as {
+    await call("PUT", `/api/v1/admin/integrations/${id}/tools/echo`, e.adminToken, {
+      enabled: true,
+      approval: "always_ask",
+    });
+    const curated = JSON.parse((await call("GET", `/api/v1/admin/integrations/${id}/tools`, e.adminToken)).body) as {
       tools: { name: string; enabled: boolean; approval: string }[];
     };
     const echoCurated = curated.tools.find((t) => t.name === "echo")!;
@@ -1047,55 +775,32 @@ describe("MCP plugin rows", () => {
 
   it("an unreachable MCP backend fails the save gate with the Rust error text", async () => {
     await installMcpPlugin("test-mcp-down", "http://127.0.0.1:1/mcp");
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
+    const rows = JSON.parse((await call("GET", "/api/v1/admin/integrations", e.adminToken)).body) as {
       items: { id: string; name: string }[];
     };
     const id = rows.items.find((r) => r.name === "test-mcp-down")!.id;
-    const res = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      {
-        enabled: true,
-        secrets: { api_key: "k" },
-      },
-    );
+    const res = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, {
+      enabled: true,
+      secrets: { api_key: "k" },
+    });
     expect(res.statusCode).toBe(400);
     const message = JSON.parse(res.body).error.message as string;
     expect(message).toContain("MCP server unreachable");
     expect(message).toContain("mcp"); // the transport/handshake cause rides along
-    const row = (
-      await e.env.db.query("SELECT enabled FROM integrations WHERE id = $1", [
-        id,
-      ])
-    ).rows[0]!;
+    const row = (await e.env.db.query("SELECT enabled FROM integrations WHERE id = $1", [id])).rows[0]!;
     expect(row.enabled).toBe(false); // a broken connection is never stored
   });
 
   it("an MCP row without an approved registry manifest answers the Rust 400 (no registry manifest)", async () => {
-    const id = await seedIntegration(
-      "rogue_mcp",
-      { mcp: { url: "http://127.0.0.1:1/mcp" } },
-      true,
-    );
-    const listing = await call(
-      "GET",
-      `/api/v1/admin/integrations/${id}/tools`,
-      e.adminToken,
-    );
+    const id = await seedIntegration("rogue_mcp", { mcp: { url: "http://127.0.0.1:1/mcp" } }, true);
+    const listing = await call("GET", `/api/v1/admin/integrations/${id}/tools`, e.adminToken);
     expect(listing.statusCode).toBe(400);
-    expect(JSON.parse(listing.body).error.message).toContain(
-      "no registry manifest",
-    );
+    expect(JSON.parse(listing.body).error.message).toContain("no registry manifest");
   });
 
   it("the script API resolves an MCP row through live discovery and serves the policy-filtered catalog", async () => {
     await installMcpPlugin("test-mcp-m7b", mcpUrl());
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
+    const rows = JSON.parse((await call("GET", "/api/v1/admin/integrations", e.adminToken)).body) as {
       items: { id: string; name: string }[];
     };
     const id = rows.items.find((r) => r.name === "test-mcp-m7b")!.id;
@@ -1104,58 +809,31 @@ describe("MCP plugin rows", () => {
       secrets: { api_key: "k" },
     });
     // Curate: echo on, write_thing (write class) admin-only by class.
-    await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}/tools/echo`,
-      e.adminToken,
-      {
-        enabled: true,
-        approval: "default",
-      },
-    );
-    const admin = await call(
-      "GET",
-      "/api/v1/integrations/test-mcp-m7b/tools",
-      e.adminToken,
-    );
+    await call("PUT", `/api/v1/admin/integrations/${id}/tools/echo`, e.adminToken, {
+      enabled: true,
+      approval: "default",
+    });
+    const admin = await call("GET", "/api/v1/integrations/test-mcp-m7b/tools", e.adminToken);
     expect(admin.statusCode).toBe(200);
     const tools = JSON.parse(admin.body).tools as {
       name: string;
       class: string;
     }[];
     // Discovered tools are on unless an admin turned them off.
-    expect(tools.map((t) => t.name)).toEqual([
-      "test-mcp-m7b_echo",
-      "test-mcp-m7b_write_thing",
-    ]);
-    const closed = await call(
-      "GET",
-      "/api/v1/integrations/test-mcp-m7b/tools",
-      e.memberToken,
-    );
+    expect(tools.map((t) => t.name)).toEqual(["test-mcp-m7b_echo", "test-mcp-m7b_write_thing"]);
+    const closed = await call("GET", "/api/v1/integrations/test-mcp-m7b/tools", e.memberToken);
     expect(JSON.parse(closed.body).tools).toEqual([]);
     await openToMembers("test-mcp-m7b");
-    const member = await call(
-      "GET",
-      "/api/v1/integrations/test-mcp-m7b/tools",
-      e.memberToken,
-    );
-    expect(
-      JSON.parse(member.body).tools.map((t: { name: string }) => t.name),
-    ).toEqual(["test-mcp-m7b_echo"]);
+    const member = await call("GET", "/api/v1/integrations/test-mcp-m7b/tools", e.memberToken);
+    expect(JSON.parse(member.body).tools.map((t: { name: string }) => t.name)).toEqual(["test-mcp-m7b_echo"]);
     const list = await call("GET", "/api/v1/integrations", e.memberToken);
-    const item = (
-      JSON.parse(list.body).items as { slug: string; tool_count: number }[]
-    ).find((i) => i.slug === "test-mcp-m7b");
+    const item = (JSON.parse(list.body).items as { slug: string; tool_count: number }[]).find(
+      (i) => i.slug === "test-mcp-m7b",
+    );
     expect(item!.tool_count).toBe(1);
     // Execute: the runtime dispatches through the MCP peer with the
     // identity envelope; the fake server echoes the arguments.
-    const exec = await call(
-      "POST",
-      "/api/v1/integrations/test-mcp-m7b/tools/echo",
-      e.adminToken,
-      { text: "hi" },
-    );
+    const exec = await call("POST", "/api/v1/integrations/test-mcp-m7b/tools/echo", e.adminToken, { text: "hi" });
     expect(exec.statusCode).toBe(200);
     const parsed = JSON.parse(exec.body) as {
       ok: boolean;
@@ -1169,63 +847,40 @@ describe("MCP plugin rows", () => {
 });
 
 describe("org MCP servers added from the admin UI", () => {
-  const authUrl = (): string =>
-    `http://127.0.0.1:${(mcpServer.address() as AddressInfo).port}/auth-mcp`;
+  const authUrl = (): string => `http://127.0.0.1:${(mcpServer.address() as AddressInfo).port}/auth-mcp`;
   const headers = [{ name: "Authorization", value: "Bearer s3cret" }];
 
   it("the probe reaches the server with the configured header and suggests a class per tool", async () => {
-    const refused = await call(
-      "POST",
-      "/api/v1/admin/integrations/mcp/probe",
-      e.adminToken,
-      { url: authUrl() },
-    );
+    const refused = await call("POST", "/api/v1/admin/integrations/mcp/probe", e.adminToken, { url: authUrl() });
     expect(refused.statusCode).toBe(400);
     expect(JSON.parse(refused.body).error.message).toMatch(/401/);
-    const res = await call(
-      "POST",
-      "/api/v1/admin/integrations/mcp/probe",
-      e.adminToken,
-      { url: authUrl(), headers },
-    );
+    const res = await call("POST", "/api/v1/admin/integrations/mcp/probe", e.adminToken, { url: authUrl(), headers });
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).tools).toEqual([
       { name: "echo", description: "Echo the input.", class: "read" },
       { name: "write_thing", description: "Write something.", class: "write" },
     ]);
-    const member = await call(
-      "POST",
-      "/api/v1/admin/integrations/mcp/probe",
-      e.memberToken,
-      {
-        url: authUrl(),
-        headers,
-      },
-    );
+    const member = await call("POST", "/api/v1/admin/integrations/mcp/probe", e.memberToken, {
+      url: authUrl(),
+      headers,
+    });
     expect(member.statusCode).toBe(403);
   });
 
   it("create publishes an approved manifest, stores the enabled row, and the runtime calls through the header", async () => {
-    const res = await call(
-      "POST",
-      "/api/v1/admin/integrations/mcp",
-      e.adminToken,
-      {
-        slug: "corp-mcp",
-        title: "Corp MCP",
-        description: "Internal tools.",
-        url: authUrl(),
-        headers,
-        envelope: false,
-        tools: [{ name: "write_thing", enabled: false }],
-      },
-    );
+    const res = await call("POST", "/api/v1/admin/integrations/mcp", e.adminToken, {
+      slug: "corp-mcp",
+      title: "Corp MCP",
+      description: "Internal tools.",
+      url: authUrl(),
+      headers,
+      envelope: false,
+      tools: [{ name: "write_thing", enabled: false }],
+    });
     expect(res.statusCode).toBe(200);
     const id = JSON.parse(res.body).id as string;
 
-    const shop = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
+    const shop = JSON.parse((await call("GET", "/api/v1/admin/integrations", e.adminToken)).body) as {
       items: {
         name: string;
         configured: boolean;
@@ -1241,14 +896,10 @@ describe("org MCP servers added from the admin UI", () => {
       secret_names: ["authorization"],
       categories: ["mcp"],
     });
-    const registry = JSON.parse(
-      (await call("GET", "/api/v1/registry/integration", e.adminToken)).body,
-    ) as {
+    const registry = JSON.parse((await call("GET", "/api/v1/registry/integration", e.adminToken)).body) as {
       items: { slug: string; review_status: string }[];
     };
-    expect(
-      registry.items.find((i) => i.slug === "corp-mcp")!.review_status,
-    ).toBe("approved");
+    expect(registry.items.find((i) => i.slug === "corp-mcp")!.review_status).toBe("approved");
     const secretRow = (
       await e.env.db.query(
         "SELECT secret_enc FROM integration_secrets WHERE org_id = $1 AND integration = 'corp-mcp' AND name = 'authorization'",
@@ -1258,57 +909,27 @@ describe("org MCP servers added from the admin UI", () => {
     expect(secretRow.secret_enc).not.toContain("s3cret");
 
     await openToMembers("corp-mcp");
-    const member = await call(
-      "GET",
-      "/api/v1/integrations/corp-mcp/tools",
-      e.memberToken,
-    );
-    expect(
-      JSON.parse(member.body).tools.map((t: { name: string }) => t.name),
-    ).toEqual(["corp-mcp_echo"]);
-    const exec = await call(
-      "POST",
-      "/api/v1/integrations/corp-mcp/tools/echo",
-      e.memberToken,
-      { text: "hi" },
-    );
+    const member = await call("GET", "/api/v1/integrations/corp-mcp/tools", e.memberToken);
+    expect(JSON.parse(member.body).tools.map((t: { name: string }) => t.name)).toEqual(["corp-mcp_echo"]);
+    const exec = await call("POST", "/api/v1/integrations/corp-mcp/tools/echo", e.memberToken, { text: "hi" });
     expect(JSON.parse(exec.body)).toMatchObject({
       ok: true,
       content: "echo:hi",
     });
     expect(mcpLastHeaders["authorization"]).toBe("Bearer s3cret");
-    expect(
-      Object.keys(mcpLastHeaders).filter((h) => h.startsWith("x-guild-")),
-    ).toEqual([]);
+    expect(Object.keys(mcpLastHeaders).filter((h) => h.startsWith("x-guild-"))).toEqual([]);
 
     // The admin reclassifies echo as write: the member's read-only default
     // no longer reaches it.
-    const put = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}/tools/echo`,
-      e.adminToken,
-      {
-        enabled: true,
-        approval: "default",
-        class: "write",
-      },
-    );
+    const put = await call("PUT", `/api/v1/admin/integrations/${id}/tools/echo`, e.adminToken, {
+      enabled: true,
+      approval: "default",
+      class: "write",
+    });
     expect(put.statusCode).toBe(200);
-    const after = await call(
-      "GET",
-      "/api/v1/integrations/corp-mcp/tools",
-      e.memberToken,
-    );
+    const after = await call("GET", "/api/v1/integrations/corp-mcp/tools", e.memberToken);
     expect(JSON.parse(after.body).tools).toEqual([]);
-    const listing = JSON.parse(
-      (
-        await call(
-          "GET",
-          `/api/v1/admin/integrations/${id}/tools`,
-          e.adminToken,
-        )
-      ).body,
-    ) as {
+    const listing = JSON.parse((await call("GET", `/api/v1/admin/integrations/${id}/tools`, e.adminToken)).body) as {
       tools: { name: string; class: string; enabled: boolean }[];
     };
     expect(listing.tools.map((t) => [t.name, t.class, t.enabled])).toEqual([
@@ -1316,72 +937,36 @@ describe("org MCP servers added from the admin UI", () => {
       ["write_thing", "write", false],
     ]);
     // A curation write without a class keeps the stored one.
-    await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}/tools/echo`,
-      e.adminToken,
-      {
-        enabled: true,
-        approval: "always_ask",
-      },
-    );
-    const kept = JSON.parse(
-      (
-        await call(
-          "GET",
-          `/api/v1/admin/integrations/${id}/tools`,
-          e.adminToken,
-        )
-      ).body,
-    ) as {
+    await call("PUT", `/api/v1/admin/integrations/${id}/tools/echo`, e.adminToken, {
+      enabled: true,
+      approval: "always_ask",
+    });
+    const kept = JSON.parse((await call("GET", `/api/v1/admin/integrations/${id}/tools`, e.adminToken)).body) as {
       tools: { name: string; class: string }[];
     };
     expect(kept.tools.find((t) => t.name === "echo")!.class).toBe("write");
   });
 
   it("refuses a taken slug and a built-in slug, and curates a built-in row's class", async () => {
-    const dup = await call(
-      "POST",
-      "/api/v1/admin/integrations/mcp",
-      e.adminToken,
-      {
-        slug: "corp-mcp",
-        url: authUrl(),
-        headers,
-      },
-    );
+    const dup = await call("POST", "/api/v1/admin/integrations/mcp", e.adminToken, {
+      slug: "corp-mcp",
+      url: authUrl(),
+      headers,
+    });
     expect(dup.statusCode).toBe(409);
-    const builtin = await call(
-      "POST",
-      "/api/v1/admin/integrations/mcp",
-      e.adminToken,
-      {
-        slug: "github",
-        url: authUrl(),
-        headers,
-      },
-    );
+    const builtin = await call("POST", "/api/v1/admin/integrations/mcp", e.adminToken, {
+      slug: "github",
+      url: authUrl(),
+      headers,
+    });
     expect(builtin.statusCode).toBe(409);
-    const id = await seedIntegration(
-      "searxng",
-      { base_url: "http://searx.test" },
-      true,
-    );
-    const cls = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}/tools/web_search`,
-      e.adminToken,
-      {
-        enabled: true,
-        class: "write",
-      },
-    );
+    const id = await seedIntegration("searxng", { base_url: "http://searx.test" }, true);
+    const cls = await call("PUT", `/api/v1/admin/integrations/${id}/tools/web_search`, e.adminToken, {
+      enabled: true,
+      class: "write",
+    });
     expect(cls.statusCode).toBe(200);
-    const listed = await call(
-      "GET",
-      `/api/v1/admin/integrations/${id}/tools`,
-      e.adminToken,
-    );
+    const listed = await call("GET", `/api/v1/admin/integrations/${id}/tools`, e.adminToken);
     const listedTools = (
       JSON.parse(listed.body as string) as {
         tools: { name: string; class: string }[];
@@ -1392,41 +977,31 @@ describe("org MCP servers added from the admin UI", () => {
 });
 
 describe("several instances of one integration kind", () => {
-  const authUrl = (): string =>
-    `http://127.0.0.1:${(mcpServer.address() as AddressInfo).port}/auth-mcp`;
+  const authUrl = (): string => `http://127.0.0.1:${(mcpServer.address() as AddressInfo).port}/auth-mcp`;
   const headers = [{ name: "Authorization", value: "Bearer s3cret" }];
 
   it("adds a second instance of an approved MCP kind, lists both, and renames one", async () => {
-    const first = await call(
-      "POST",
-      "/api/v1/admin/integrations/mcp",
-      e.adminToken,
-      { slug: "multi-mcp", title: "Multi MCP", url: authUrl(), headers },
-    );
+    const first = await call("POST", "/api/v1/admin/integrations/mcp", e.adminToken, {
+      slug: "multi-mcp",
+      title: "Multi MCP",
+      url: authUrl(),
+      headers,
+    });
     expect(first.statusCode).toBe(200);
 
-    const second = await call(
-      "POST",
-      "/api/v1/admin/integrations/mcp",
-      e.adminToken,
-      {
-        slug: "multi-mcp-eu",
-        kind: "multi-mcp",
-        label: "Multi MCP EU",
-        url: authUrl(),
-        headers,
-      },
-    );
+    const second = await call("POST", "/api/v1/admin/integrations/mcp", e.adminToken, {
+      slug: "multi-mcp-eu",
+      kind: "multi-mcp",
+      label: "Multi MCP EU",
+      url: authUrl(),
+      headers,
+    });
     expect(second.statusCode).toBe(200);
     const secondId = JSON.parse(second.body).id as string;
 
-    const listed = async (): Promise<
-      { name: string; kind: string; label: string; configured: boolean }[]
-    > =>
+    const listed = async (): Promise<{ name: string; kind: string; label: string; configured: boolean }[]> =>
       (
-        JSON.parse(
-          (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-        ) as {
+        JSON.parse((await call("GET", "/api/v1/admin/integrations", e.adminToken)).body) as {
           items: {
             name: string;
             kind: string;
@@ -1436,23 +1011,16 @@ describe("several instances of one integration kind", () => {
         }
       ).items;
     const both = (await listed()).filter((i) => i.kind === "multi-mcp");
-    expect(both.map((i) => i.name).sort()).toEqual([
-      "multi-mcp",
-      "multi-mcp-eu",
-    ]);
+    expect(both.map((i) => i.name).sort()).toEqual(["multi-mcp", "multi-mcp-eu"]);
     expect(both.every((i) => i.configured)).toBe(true);
-    expect(both.find((i) => i.name === "multi-mcp-eu")!.label).toBe(
-      "Multi MCP EU",
-    );
+    expect(both.find((i) => i.name === "multi-mcp-eu")!.label).toBe("Multi MCP EU");
 
     // The slug is the secret key and the tool namespace: renaming moves
     // both.
-    const renamed = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${secondId}`,
-      e.adminToken,
-      { name: "multi-mcp-us", label: "Multi MCP US" },
-    );
+    const renamed = await call("PUT", `/api/v1/admin/integrations/${secondId}`, e.adminToken, {
+      name: "multi-mcp-us",
+      label: "Multi MCP US",
+    });
     expect(renamed.statusCode).toBe(200);
     const after = (await listed()).find((i) => i.name === "multi-mcp-us")!;
     expect(after).toMatchObject({ kind: "multi-mcp", label: "Multi MCP US" });
@@ -1470,9 +1038,7 @@ describe("several instances of one integration kind", () => {
     // An Agent reaches an Integration by row id; its allowlist holds built-in
     // and Trait tools only, and several of those contain underscores.
     const agentId = crypto.randomUUID();
-    const owner = await e.env.db.query("SELECT id FROM users WHERE org_id = $1 AND role = 'admin' LIMIT 1", [
-      e.orgId,
-    ]);
+    const owner = await e.env.db.query("SELECT id FROM users WHERE org_id = $1 AND role = 'admin' LIMIT 1", [e.orgId]);
     const tools = ["web_search", "read_file", "multi-mcp_echo"];
     await e.env.db.query(
       "INSERT INTO agents (id, org_id, owner_user_id, name, model, tools_mode, tools) " +
@@ -1503,17 +1069,22 @@ describe("several instances of one integration kind", () => {
     expect(JSON.parse(clash.body).error.code).toBe("already_configured");
 
     const read = async () => ({
-      row: (await e.env.db.query("SELECT name, label, config, enabled FROM integrations WHERE id = $1", [
-        row.rows[0]!.id,
-      ])).rows,
-      secrets: (await e.env.db.query(
-        "SELECT name, secret_enc FROM integration_secrets WHERE org_id = $1 AND integration = $2 ORDER BY name",
-        [e.orgId, "multi-mcp-main"],
-      )).rows,
+      row: (
+        await e.env.db.query("SELECT name, label, config, enabled FROM integrations WHERE id = $1", [row.rows[0]!.id])
+      ).rows,
+      secrets: (
+        await e.env.db.query(
+          "SELECT name, secret_enc FROM integration_secrets WHERE org_id = $1 AND integration = $2 ORDER BY name",
+          [e.orgId, "multi-mcp-main"],
+        )
+      ).rows,
     });
     const before = await read();
     const combined = await call("PUT", `/api/v1/admin/integrations/${row.rows[0]!.id}`, e.adminToken, {
-      name: "multi-mcp-us", label: "Attempted rename", enabled: false, secrets: { probe: "submitted" },
+      name: "multi-mcp-us",
+      label: "Attempted rename",
+      enabled: false,
+      secrets: { probe: "submitted" },
     });
     expect(combined.statusCode).toBe(409);
     expect(await read()).toEqual(before);
@@ -1530,13 +1101,18 @@ describe("several instances of one integration kind", () => {
     try {
       expect((await bind("searx-selected")).statusCode).toBe(200);
       const renamed = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, {
-        name: "searx-renamed", label: "Selected search",
+        name: "searx-renamed",
+        label: "Selected search",
       });
       expect(renamed.statusCode).toBe(200);
       const traits = JSON.parse((await call("GET", path, e.adminToken)).body).traits;
-      expect(traits).toContainEqual(expect.objectContaining({
-        name: "web_search", provider: "searx-renamed", active: "searx-renamed",
-      }));
+      expect(traits).toContainEqual(
+        expect.objectContaining({
+          name: "web_search",
+          provider: "searx-renamed",
+          active: "searx-renamed",
+        }),
+      );
     } finally {
       await bind(null);
       await e.env.db.query("DELETE FROM integrations WHERE id = $1", [id]);
@@ -1589,24 +1165,18 @@ describe("several instances of one integration kind", () => {
   });
 
   it("refuses an instance slug another instance of the kind already holds", async () => {
-    const dup = await call(
-      "POST",
-      "/api/v1/admin/integrations/mcp",
-      e.adminToken,
-      {
-        slug: "multi-mcp-main",
-        kind: "multi-mcp",
-        url: authUrl(),
-        headers,
-      },
-    );
+    const dup = await call("POST", "/api/v1/admin/integrations/mcp", e.adminToken, {
+      slug: "multi-mcp-main",
+      kind: "multi-mcp",
+      url: authUrl(),
+      headers,
+    });
     expect(dup.statusCode).toBe(409);
   });
 });
 
 describe("a built-in MCP plugin's connection test and enable", () => {
-  const authUrl = (): string =>
-    `http://127.0.0.1:${(mcpServer.address() as AddressInfo).port}/auth-mcp`;
+  const authUrl = (): string => `http://127.0.0.1:${(mcpServer.address() as AddressInfo).port}/auth-mcp`;
 
   it("tests the form's unsaved key without storing it, and enables without the optional secret", async () => {
     expect(
@@ -1616,90 +1186,56 @@ describe("a built-in MCP plugin's connection test and enable", () => {
         })
       ).statusCode,
     ).toBe(200);
-    const row = await e.env.db.query(
-      "SELECT id, config FROM integrations WHERE org_id = $1 AND name = 'stripe'",
-      [e.orgId],
-    );
+    const row = await e.env.db.query("SELECT id, config FROM integrations WHERE org_id = $1 AND name = 'stripe'", [
+      e.orgId,
+    ]);
     const id = row.rows[0].id as string;
-    await e.env.db.query(
-      "UPDATE integrations SET config = jsonb_set(config, '{mcp,url}', $2) WHERE id = $1",
-      [id, JSON.stringify(authUrl())],
-    );
+    await e.env.db.query("UPDATE integrations SET config = jsonb_set(config, '{mcp,url}', $2) WHERE id = $1", [
+      id,
+      JSON.stringify(authUrl()),
+    ]);
 
-    const bare = await call(
-      "POST",
-      `/api/v1/admin/integrations/${id}/test`,
-      e.adminToken,
-      {},
-    );
+    const bare = await call("POST", `/api/v1/admin/integrations/${id}/test`, e.adminToken, {});
     expect(JSON.parse(bare.body)).toEqual({
       ok: false,
       error: "missing secrets: Agent API key",
     });
 
-    const wrong = await call(
-      "POST",
-      `/api/v1/admin/integrations/${id}/test`,
-      e.adminToken,
-      {
-        secrets: { stripe_key: "nope" },
-      },
-    );
+    const wrong = await call("POST", `/api/v1/admin/integrations/${id}/test`, e.adminToken, {
+      secrets: { stripe_key: "nope" },
+    });
     expect(JSON.parse(wrong.body)).toMatchObject({
       ok: false,
       error: expect.stringMatching(/401/),
     });
 
-    const draft = await call(
-      "POST",
-      `/api/v1/admin/integrations/${id}/test`,
-      e.adminToken,
-      {
-        secrets: { stripe_key: "s3cret" },
-      },
-    );
+    const draft = await call("POST", `/api/v1/admin/integrations/${id}/test`, e.adminToken, {
+      secrets: { stripe_key: "s3cret" },
+    });
     expect(JSON.parse(draft.body)).toMatchObject({ ok: true });
     expect(mcpLastHeaders["authorization"]).toBe("Bearer s3cret");
     expect(mcpLastHeaders["stripe-account"]).toBeUndefined();
-    expect(
-      Object.keys(mcpLastHeaders).filter((h) => h.startsWith("x-guild-")),
-    ).toEqual([]);
+    expect(Object.keys(mcpLastHeaders).filter((h) => h.startsWith("x-guild-"))).toEqual([]);
     const stored = await e.env.db.query(
       "SELECT name FROM integration_secrets WHERE org_id = $1 AND integration = 'stripe'",
       [e.orgId],
     );
     expect(stored.rows).toEqual([]);
 
-    const save = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      {
-        enabled: true,
-        secrets: { stripe_key: "s3cret" },
-      },
-    );
+    const save = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, {
+      enabled: true,
+      secrets: { stripe_key: "s3cret" },
+    });
     expect(save.statusCode).toBe(200);
-    const saved = await call(
-      "POST",
-      `/api/v1/admin/integrations/${id}/test`,
-      e.adminToken,
-      {},
-    );
+    const saved = await call("POST", `/api/v1/admin/integrations/${id}/test`, e.adminToken, {});
     expect(JSON.parse(saved.body)).toMatchObject({ ok: true });
 
     // The optional connected-account secret stays empty; the tools still list.
-    const tools = await call(
-      "GET",
-      `/api/v1/admin/integrations/${id}/tools`,
-      e.adminToken,
-    );
+    const tools = await call("GET", `/api/v1/admin/integrations/${id}/tools`, e.adminToken);
     expect(tools.statusCode).toBe(200);
-    expect(
-      (JSON.parse(tools.body) as { tools: { name: string }[] }).tools.map(
-        (t) => t.name,
-      ),
-    ).toEqual(expect.arrayContaining(["echo", "write_thing"]));
+    expect((JSON.parse(tools.body) as { tools: { name: string }[] }).tools.map((t) => t.name)).toEqual(
+      expect.arrayContaining(["echo", "write_thing"]),
+    );
   });
 });
 
@@ -1709,9 +1245,7 @@ describe("GET/PUT /api/v1/me/approval", () => {
   it("GET returns null before any save (the server default governs) — like the Rust capture", async () => {
     const res = await call("GET", "/api/v1/me/approval", e.memberToken);
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body)).toEqual(
-      JSON.parse(CAPTURE.approval_get_empty.body),
-    );
+    expect(JSON.parse(res.body)).toEqual(JSON.parse(CAPTURE.approval_get_empty.body));
   });
 
   it("PUT accepts the wrapped, bare and null shapes and persists per user", async () => {
@@ -1719,14 +1253,8 @@ describe("GET/PUT /api/v1/me/approval", () => {
       approval: { default: "ask", overrides: { web_search: "never" } },
     });
     expect(wrapped.statusCode).toBe(200);
-    expect(JSON.parse(wrapped.body)).toEqual(
-      JSON.parse(CAPTURE.approval_put_valid.body),
-    );
-    const stored = (
-      await e.env.db.query(
-        "SELECT approval FROM users WHERE email LIKE 'm7-member-%'",
-      )
-    ).rows[0]!;
+    expect(JSON.parse(wrapped.body)).toEqual(JSON.parse(CAPTURE.approval_put_valid.body));
+    const stored = (await e.env.db.query("SELECT approval FROM users WHERE email LIKE 'm7-member-%'")).rows[0]!;
     expect(stored.approval).toEqual({
       default: "ask",
       overrides: { web_search: "never" },
@@ -1736,22 +1264,14 @@ describe("GET/PUT /api/v1/me/approval", () => {
       default: "allow",
     });
     expect(bare.statusCode).toBe(200);
-    expect(JSON.parse(bare.body)).toEqual(
-      JSON.parse(CAPTURE.approval_put_bare.body),
-    );
+    expect(JSON.parse(bare.body)).toEqual(JSON.parse(CAPTURE.approval_put_bare.body));
 
     const clear = await call("PUT", "/api/v1/me/approval", e.memberToken, {
       approval: null,
     });
     expect(clear.statusCode).toBe(200);
-    expect(JSON.parse(clear.body)).toEqual(
-      JSON.parse(CAPTURE.approval_put_clear.body),
-    );
-    const cleared = (
-      await e.env.db.query(
-        "SELECT approval FROM users WHERE email LIKE 'm7-member-%'",
-      )
-    ).rows[0]!;
+    expect(JSON.parse(clear.body)).toEqual(JSON.parse(CAPTURE.approval_put_clear.body));
+    const cleared = (await e.env.db.query("SELECT approval FROM users WHERE email LIKE 'm7-member-%'")).rows[0]!;
     expect(cleared.approval).toBeNull();
   });
 
@@ -1760,36 +1280,24 @@ describe("GET/PUT /api/v1/me/approval", () => {
       default: "sometimes",
     });
     expect(badVariant.statusCode).toBe(400);
-    expect(JSON.parse(badVariant.body)).toEqual(
-      JSON.parse(CAPTURE.approval_put_bad_variant.body),
-    );
+    expect(JSON.parse(badVariant.body)).toEqual(JSON.parse(CAPTURE.approval_put_bad_variant.body));
 
     const badType = await call("PUT", "/api/v1/me/approval", e.memberToken, {
       default: 5,
     });
     expect(badType.statusCode).toBe(400);
-    expect(JSON.parse(badType.body)).toEqual(
-      JSON.parse(CAPTURE.approval_put_bad_type.body),
-    );
+    expect(JSON.parse(badType.body)).toEqual(JSON.parse(CAPTURE.approval_put_bad_type.body));
 
-    const badOverrides = await call(
-      "PUT",
-      "/api/v1/me/approval",
-      e.memberToken,
-      { overrides: [] },
-    );
+    const badOverrides = await call("PUT", "/api/v1/me/approval", e.memberToken, { overrides: [] });
     expect(badOverrides.statusCode).toBe(400);
-    expect(JSON.parse(badOverrides.body)).toEqual(
-      JSON.parse(CAPTURE.approval_put_bad_overrides.body),
-    );
+    expect(JSON.parse(badOverrides.body)).toEqual(JSON.parse(CAPTURE.approval_put_bad_overrides.body));
   });
 });
 
 describe("Apps: data functions run as the viewer", () => {
   let appId: string;
   let memberId: string;
-  const pageHtml =
-    "<!doctype html><html><head><title>Search</title></head><body>hi</body></html>";
+  const pageHtml = "<!doctype html><html><head><title>Search</title></head><body>hi</body></html>";
 
   beforeAll(async () => {
     await seedIntegration("searxng", { base_url: connectorBase() }, true);
@@ -1799,10 +1307,7 @@ describe("Apps: data functions run as the viewer", () => {
         "ON CONFLICT (org_id, key) DO UPDATE SET value = EXCLUDED.value",
       [e.orgId, JSON.stringify({ web_search: "searxng" })],
     );
-    const member = await e.env.db.query(
-      "SELECT id FROM users WHERE org_id = $1 AND role = 'member'",
-      [e.orgId],
-    );
+    const member = await e.env.db.query("SELECT id FROM users WHERE org_id = $1 AND role = 'member'", [e.orgId]);
     memberId = member.rows[0]!.id as string;
     const app = await new AppStore(e.env.db).publish({
       orgId: e.orgId,
@@ -1827,26 +1332,20 @@ describe("Apps: data functions run as the viewer", () => {
   });
 
   it("lists a private App for its owner and for an admin", async () => {
-    const mine = JSON.parse(
-      (await call("GET", "/api/v1/apps", e.memberToken)).body,
-    ) as {
+    const mine = JSON.parse((await call("GET", "/api/v1/apps", e.memberToken)).body) as {
       items: { id: string; can_edit: boolean }[];
     };
     expect(mine.items.find((item) => item.id === appId)).toMatchObject({
       can_edit: true,
     });
     // An admin reads every App of the org, and manages it.
-    const theirs = JSON.parse(
-      (await call("GET", "/api/v1/apps", e.adminToken)).body,
-    ) as {
+    const theirs = JSON.parse((await call("GET", "/api/v1/apps", e.adminToken)).body) as {
       items: { id: string; can_edit: boolean }[];
     };
     expect(theirs.items.find((item) => item.id === appId)).toMatchObject({
       can_edit: true,
     });
-    expect(
-      (await call("GET", `/api/v1/apps/${appId}`, e.adminToken)).statusCode,
-    ).toBe(200);
+    expect((await call("GET", `/api/v1/apps/${appId}`, e.adminToken)).statusCode).toBe(200);
   });
 
   it("shows each function as the viewer may call it", async () => {
@@ -1865,12 +1364,7 @@ describe("Apps: data functions run as the viewer", () => {
   });
 
   it("calls the tool with the bound arguments and audits the call as the App's", async () => {
-    const res = await call(
-      "POST",
-      `/api/v1/apps/${appId}/functions/search`,
-      e.memberToken,
-      { params: { q: "guild" } },
-    );
+    const res = await call("POST", `/api/v1/apps/${appId}/functions/search`, e.memberToken, { params: { q: "guild" } });
     expect(res.statusCode, res.body).toBe(200);
     const body = JSON.parse(res.body) as { ok: boolean; content: string };
     expect(body.ok).toBe(true);
@@ -1888,94 +1382,47 @@ describe("Apps: data functions run as the viewer", () => {
   });
 
   it("refuses parameters the manifest does not allow", async () => {
-    const missing = await call(
-      "POST",
-      `/api/v1/apps/${appId}/functions/search`,
-      e.memberToken,
-      { params: {} },
-    );
+    const missing = await call("POST", `/api/v1/apps/${appId}/functions/search`, e.memberToken, { params: {} });
     expect(missing.statusCode).toBe(400);
-    const extra = await call(
-      "POST",
-      `/api/v1/apps/${appId}/functions/search`,
-      e.memberToken,
-      {
-        params: { q: "x", tool: "other" },
-      },
-    );
+    const extra = await call("POST", `/api/v1/apps/${appId}/functions/search`, e.memberToken, {
+      params: { q: "x", tool: "other" },
+    });
     expect(extra.statusCode).toBe(400);
-    const unknown = await call(
-      "POST",
-      `/api/v1/apps/${appId}/functions/nope`,
-      e.memberToken,
-      { params: {} },
-    );
+    const unknown = await call("POST", `/api/v1/apps/${appId}/functions/nope`, e.memberToken, { params: {} });
     expect(unknown.statusCode).toBe(404);
   });
 
   it("serves the page from a signed link under the App policy, bridge first", async () => {
-    const link = JSON.parse(
-      (await call("GET", `/api/v1/apps/${appId}/page_link`, e.memberToken))
-        .body,
-    ) as {
+    const link = JSON.parse((await call("GET", `/api/v1/apps/${appId}/page_link`, e.memberToken)).body) as {
       path: string;
     };
     const page = await call("GET", link.path);
     expect(page.statusCode).toBe(200);
     expect(page.headers["content-security-policy"]).toBe(APP_CSP);
-    expect(
-      page.body.startsWith(`<!doctype html><html><head>${APP_BRIDGE}<title>`),
-    ).toBe(true);
-    const forged = await call(
-      "GET",
-      link.path.replace(/sig=\d+\./, "sig=9999999999."),
-    );
+    expect(page.body.startsWith(`<!doctype html><html><head>${APP_BRIDGE}<title>`)).toBe(true);
+    const forged = await call("GET", link.path.replace(/sig=\d+\./, "sig=9999999999."));
     expect(forged.statusCode).toBe(401);
   });
 
   it("a shared App reaches every member and runs as each viewer", async () => {
-    const shared = await call(
-      "PUT",
-      `/api/v1/access/app/${appId}`,
-      e.memberToken,
-      {
-        entries: [{ subject_kind: "org", subject_id: null, level: "read" }],
-      },
-    );
+    const shared = await call("PUT", `/api/v1/access/app/${appId}`, e.memberToken, {
+      entries: [{ subject_kind: "org", subject_id: null, level: "read" }],
+    });
     expect(shared.statusCode, shared.body).toBe(200);
     expect(JSON.parse(shared.body)).toMatchObject({
       can_edit: true,
-      entries: [
-        expect.objectContaining({ subject_kind: "org", level: "read" }),
-      ],
+      entries: [expect.objectContaining({ subject_kind: "org", level: "read" })],
     });
-    const theirs = JSON.parse(
-      (await call("GET", "/api/v1/apps", e.adminToken)).body,
-    ) as { items: { id: string }[] };
+    const theirs = JSON.parse((await call("GET", "/api/v1/apps", e.adminToken)).body) as { items: { id: string }[] };
     expect(theirs.items.map((item) => item.id)).toContain(appId);
-    const res = await call(
-      "POST",
-      `/api/v1/apps/${appId}/functions/search`,
-      e.adminToken,
-      { params: { q: "x" } },
-    );
+    const res = await call("POST", `/api/v1/apps/${appId}/functions/search`, e.adminToken, { params: { q: "x" } });
     expect(JSON.parse(res.body)).toMatchObject({ ok: true });
     // The org entry is read: it never hands out management.
-    const widened = await call(
-      "PUT",
-      `/api/v1/access/app/${appId}`,
-      e.memberToken,
-      {
-        entries: [{ subject_kind: "org", subject_id: null, level: "edit" }],
-      },
-    );
+    const widened = await call("PUT", `/api/v1/access/app/${appId}`, e.memberToken, {
+      entries: [{ subject_kind: "org", subject_id: null, level: "edit" }],
+    });
     expect(widened.statusCode).toBe(400);
-    const back = await call(
-      "PUT",
-      `/api/v1/access/app/${appId}`,
-      e.memberToken,
-      { entries: [] },
-    );
+    const back = await call("PUT", `/api/v1/access/app/${appId}`, e.memberToken, { entries: [] });
     expect(JSON.parse(back.body)).toMatchObject({ entries: [] });
   });
 
@@ -1999,9 +1446,7 @@ describe("Apps: data functions run as the viewer", () => {
     expect(await ask({ version: current.version })).toBe(409);
     expect(await ask({ version: current.version, confirmed: true, remember: true })).toBe(200);
     expect(await ask({ version: current.version })).toBe(200);
-    const detail = JSON.parse(
-      (await call("GET", `/api/v1/apps/${appId}`, e.memberToken)).body,
-    ) as {
+    const detail = JSON.parse((await call("GET", `/api/v1/apps/${appId}`, e.memberToken)).body) as {
       functions: { confirm: boolean; granted: boolean; args: unknown }[];
     };
     expect(detail.functions[0]).toMatchObject({
@@ -2010,9 +1455,7 @@ describe("Apps: data functions run as the viewer", () => {
       args: { count: 1 },
     });
     // Another viewer's grants are their own.
-    expect(
-      (await call("POST", fn, e.adminToken, { params: { q: "x" } })).statusCode,
-    ).toBe(409);
+    expect((await call("POST", fn, e.adminToken, { params: { q: "x" } })).statusCode).toBe(409);
     // A new version asks again.
     const updated = await store.publish({
       orgId: e.orgId,
@@ -2030,20 +1473,13 @@ describe("Apps: data functions run as the viewer", () => {
     expect(await store.grants(appId, memberId, updated.version)).toEqual(new Set());
     expect(await ask({ version: updated.version })).toBe(409);
     expect(await ask({ version: updated.version, confirmed: true, remember: true })).toBe(200);
-    expect(
-      (await call("DELETE", `/api/v1/apps/${appId}/grants`, e.memberToken))
-        .statusCode,
-    ).toBe(200);
+    expect((await call("DELETE", `/api/v1/apps/${appId}/grants`, e.memberToken)).statusCode).toBe(200);
     expect(await ask({ version: updated.version })).toBe(409);
     await seedIntegration("searxng", { base_url: connectorBase() }, true);
   });
 
   it("the owner deletes it", async () => {
-    expect(
-      (await call("DELETE", `/api/v1/apps/${appId}`, e.memberToken)).statusCode,
-    ).toBe(200);
-    expect(
-      (await call("GET", `/api/v1/apps/${appId}`, e.memberToken)).statusCode,
-    ).toBe(404);
+    expect((await call("DELETE", `/api/v1/apps/${appId}`, e.memberToken)).statusCode).toBe(200);
+    expect((await call("GET", `/api/v1/apps/${appId}`, e.memberToken)).statusCode).toBe(404);
   });
 });

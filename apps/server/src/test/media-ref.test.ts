@@ -19,7 +19,20 @@ const ARTIFACT = "01a1acfc-8391-70cd-9f6e-3a2b1c4d5e6f";
 
 function fakeStores(): { stores: SpillStores; objects: Map<string, Buffer> } {
   const objects = new Map<string, Buffer>();
-  const rows = new Map<string, { id: string; org_id: string; chat_id: string; filename: string; content_type: string; size_bytes: number; tool_name: string; call_id: string; created_at: string }>();
+  const rows = new Map<
+    string,
+    {
+      id: string;
+      org_id: string;
+      chat_id: string;
+      filename: string;
+      content_type: string;
+      size_bytes: number;
+      tool_name: string;
+      call_id: string;
+      created_at: string;
+    }
+  >();
   const artifacts = {
     async get(_orgId: string, id: string) {
       const row = rows.get(id);
@@ -30,9 +43,29 @@ function fakeStores(): { stores: SpillStores; objects: Map<string, Buffer> } {
     async listForChat(_orgId: string, _chatId: string) {
       return [...rows.values()];
     },
-    async create(id: string, orgId: string, chatId: string, filename: string, contentType: string, sizeBytes: number, storeBytes: (key: string) => Promise<void>, toolName: string, callId: string) {
+    async create(
+      id: string,
+      orgId: string,
+      chatId: string,
+      filename: string,
+      contentType: string,
+      sizeBytes: number,
+      storeBytes: (key: string) => Promise<void>,
+      toolName: string,
+      callId: string,
+    ) {
       await storeBytes(`tool_artifacts/${orgId}/${id}/${filename}`);
-      const row = { id, org_id: orgId, chat_id: chatId, filename, content_type: contentType, size_bytes: sizeBytes, tool_name: toolName, call_id: callId, created_at: "t" };
+      const row = {
+        id,
+        org_id: orgId,
+        chat_id: chatId,
+        filename,
+        content_type: contentType,
+        size_bytes: sizeBytes,
+        tool_name: toolName,
+        call_id: callId,
+        created_at: "t",
+      };
       rows.set(id, row);
       return row;
     },
@@ -108,7 +141,11 @@ describe("media references", () => {
         destroy: () => {},
       } as never,
       artifacts: stores.artifacts,
-      attachments: { get: async () => { throw new Error("no attachment"); } } as never,
+      attachments: {
+        get: async () => {
+          throw new Error("no attachment");
+        },
+      } as never,
     };
     const resolver = new MediaResolver(counted);
     const uri = `data:image/png;base64,${ref}`;

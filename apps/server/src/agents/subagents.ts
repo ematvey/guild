@@ -302,9 +302,10 @@ export async function spawn(
     throw error;
   }
   if (thread.closed_at !== null) throw new SubagentError("closed_thread", "the worker thread is closed");
-  const content = context.coordination?.runActionKey === undefined
-    ? task
-    : "Resume this accepted work using the Thread history. Preserve completed work.\n\n" + task;
+  const content =
+    context.coordination?.runActionKey === undefined
+      ? task
+      : "Resume this accepted work using the Thread history. Preserve completed work.\n\n" + task;
   const { run: childRun } = await startDelegatedRun(context, thread, target.id, content, "spawn_submit_failed");
   await context.threads.appendEvent(
     parentThread.chat_id,

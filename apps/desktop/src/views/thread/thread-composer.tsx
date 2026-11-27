@@ -2,16 +2,7 @@
 // loading placeholder, or the editable card — queued chips, retryable sends,
 // attachments, the mention picker, the prompt, and the action row (attach,
 // project chip, approval mode, context ring, send / stop).
-import {
-  ArrowUp,
-  Check,
-  CornerDownRight,
-  Loader2,
-  Plus,
-  ShieldCheck,
-  Square,
-  Trash2,
-} from "lucide-react";
+import { ArrowUp, Check, CornerDownRight, Loader2, Plus, ShieldCheck, Square, Trash2 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import {
   DropdownMenu,
@@ -275,9 +266,7 @@ export function ThreadComposer({
       className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background via-background/85 to-transparent px-3 pb-[max(1rem,calc(env(safe-area-inset-bottom)-0.25rem))] pt-6 sm:px-4"
     >
       {access.readOnly ? (
-        <div
-          className={`${COMPOSER_SURFACE} flex items-center gap-3 px-5 py-4 text-sm text-muted-foreground`}
-        >
+        <div className={`${COMPOSER_SURFACE} flex items-center gap-3 px-5 py-4 text-sm text-muted-foreground`}>
           <span className="min-w-0 flex-1">{readOnlyNotice(facts, foreign, access.deletingAgent)}</span>
           {facts.type === "user" && facts.archived && !facts.deleted && !foreign && (
             <Button variant="secondary" size="sm" onClick={access.onUnarchive}>
@@ -286,10 +275,7 @@ export function ThreadComposer({
           )}
         </div>
       ) : access.unknown ? (
-        <div
-          aria-label="Loading thread composer"
-          className={`${COMPOSER_SURFACE} p-2`}
-        >
+        <div aria-label="Loading thread composer" className={`${COMPOSER_SURFACE} p-2`}>
           <div className="min-h-14 px-3 pt-3">
             <Skeleton className="h-5 w-2/5" />
           </div>
@@ -299,9 +285,7 @@ export function ThreadComposer({
           </div>
         </div>
       ) : (
-        <div
-          className={`${COMPOSER_SURFACE} p-2 text-base`}
-        >
+        <div className={`${COMPOSER_SURFACE} p-2 text-base`}>
           <input
             ref={fileInput}
             type="file"
@@ -315,10 +299,7 @@ export function ThreadComposer({
           {queuedChips.length > 0 && (
             <div className="space-y-1.5 px-1 pb-2">
               {queuedChips.map((b) => (
-                <div
-                  key={b.key}
-                  className="flex items-center gap-2 rounded-xl bg-background/40 px-3 py-2 text-sm"
-                >
+                <div key={b.key} className="flex items-center gap-2 rounded-xl bg-background/40 px-3 py-2 text-sm">
                   <CornerDownRight className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1 truncate" title={b.text}>
                     {b.text}
@@ -399,10 +380,7 @@ export function ThreadComposer({
             </div>
           )}
           {mentionMatches.length > 0 && (
-            <div
-              data-scrollable
-              className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card shadow-md"
-            >
+            <div data-scrollable className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card shadow-md">
               {mentionMatches.map((sk, i) => (
                 <button
                   key={sk.name}
@@ -512,16 +490,17 @@ export function ThreadComposer({
               </Button>
               <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
               {!assistantInbox && <ApprovalModeMenu {...approval} disabled={holdingFirstSend || navigating} />}
-              {(models?.length === 0 || agentModelUnavailable) && (
-                onConfigureModels
-                  ? <Button type="button" variant="ghost" size="sm" onClick={onConfigureModels}>Configure models</Button>
-                  : <span className="text-muted-foreground">Ask an admin to enable a model</span>
-              )}
+              {(models?.length === 0 || agentModelUnavailable) &&
+                (onConfigureModels ? (
+                  <Button type="button" variant="ghost" size="sm" onClick={onConfigureModels}>
+                    Configure models
+                  </Button>
+                ) : (
+                  <span className="text-muted-foreground">Ask an admin to enable a model</span>
+                ))}
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
-              {!assistantInbox && (
-                <ContextRing chatId={viewChatId} model={model} />
-              )}
+              {!assistantInbox && <ContextRing chatId={viewChatId} model={model} />}
               <Button
                 size="icon"
                 className="size-8 shrink-0 rounded-full pointer-coarse:size-10"

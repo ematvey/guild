@@ -22,16 +22,59 @@ export const SOCKET_HIGH_WATER = 4096;
 
 export const SURFACE_FRAMES = {
   work: new Set<WsServerMsg["type"]>([
-    "hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "model_list",
-    "agent_list", "agent_run", "agent_threads", "agent_routines", "skill_catalog", "app_list", "org_event",
-    "thread_list", "thread_approval", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame",
-    "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree",
-    "chat_row", "context_usage",
+    "hello",
+    "pong",
+    "auth_required",
+    "displaced",
+    "error",
+    "workspace_identity",
+    "member_profile",
+    "model_list",
+    "agent_list",
+    "agent_run",
+    "agent_threads",
+    "agent_routines",
+    "skill_catalog",
+    "app_list",
+    "org_event",
+    "thread_list",
+    "thread_approval",
+    "chat_status",
+    "thread_events",
+    "sync_begin",
+    "thread_state",
+    "sync_done",
+    "live_frame",
+    "subagent_tree",
+    "machine_status",
+    "archived_thread_list",
+    "project_list",
+    "machine_list",
+    "chat_tree",
+    "chat_row",
+    "context_usage",
   ]),
   control: new Set<WsServerMsg["type"]>([
-    "hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "model_list",
-    "agent_list", "integration_access", "agent_run", "agent_threads", "agent_routines", "agent_coordination",
-    "activity_run", "activity_run_unavailable", "activity_conversation", "skill_catalog", "app_list", "org_event",
+    "hello",
+    "pong",
+    "auth_required",
+    "displaced",
+    "error",
+    "workspace_identity",
+    "member_profile",
+    "model_list",
+    "agent_list",
+    "integration_access",
+    "agent_run",
+    "agent_threads",
+    "agent_routines",
+    "agent_coordination",
+    "activity_run",
+    "activity_run_unavailable",
+    "activity_conversation",
+    "skill_catalog",
+    "app_list",
+    "org_event",
   ]),
 };
 
@@ -72,7 +115,10 @@ export class SocketSink {
   private lastPong: Buffer | null = null;
   private notifyWriter: (() => void) | null = null;
 
-  constructor(features: Iterable<string> = [], private readonly surface?: TicketIdentity["surface"]) {
+  constructor(
+    features: Iterable<string> = [],
+    private readonly surface?: TicketIdentity["surface"],
+  ) {
     this.features = new Set(features);
   }
 

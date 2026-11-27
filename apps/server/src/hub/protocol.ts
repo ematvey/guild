@@ -117,8 +117,12 @@ export function acceptsSurfaceFrame(surface: "work" | "control", frame: ParsedCl
   if (frame.type === "ping") return true;
   if (surface === "control") return frame.type === "sync" && frame.chat_id === null;
   if (frame.type === "read") return true;
-  return frame.type === "sync" && frame.run_id === undefined &&
-    frame.activity_chat_id === undefined && frame.coordination_agent_id === undefined;
+  return (
+    frame.type === "sync" &&
+    frame.run_id === undefined &&
+    frame.activity_chat_id === undefined &&
+    frame.coordination_agent_id === undefined
+  );
 }
 
 /** One client frame: the shared wire parser checks the JSON and the tag;
@@ -136,7 +140,11 @@ export function parseClientMsg(text: string): ParsedClientMsg | null {
       const runId = raw["run_id"];
       const activityChatId = raw["activity_chat_id"];
       const coordinationAgentId = raw["coordination_agent_id"];
-      if (coordinationAgentId !== undefined && (typeof coordinationAgentId !== "string" || !UUID_RE.test(coordinationAgentId))) return null;
+      if (
+        coordinationAgentId !== undefined &&
+        (typeof coordinationAgentId !== "string" || !UUID_RE.test(coordinationAgentId))
+      )
+        return null;
       if (chatId != null && (typeof chatId !== "string" || !UUID_RE.test(chatId))) return null;
       if (runId !== undefined && (typeof runId !== "string" || !UUID_RE.test(runId))) return null;
       if (activityChatId !== undefined && (typeof activityChatId !== "string" || !UUID_RE.test(activityChatId)))

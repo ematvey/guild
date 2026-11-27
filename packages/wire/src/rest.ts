@@ -153,14 +153,7 @@ export interface EventRow {
 // coherence:seam owner=@maintainer until=2027-06-01 reason="shipped clients carry the team visibility"
 export type AgentVisibility = "private" | "team" | "org";
 export type AgentStatus = "active" | "archived" | "deleting" | "deleted";
-export type AgentRunStatus =
-  | "queued"
-  | "running"
-  | "succeeded"
-  | "failed"
-  | "silent"
-  | "skipped"
-  | "cancelled";
+export type AgentRunStatus = "queued" | "running" | "succeeded" | "failed" | "silent" | "skipped" | "cancelled";
 export type AgentTrigger = "message" | "routine" | "manual" | "delegation";
 
 /** One persistent agent as its viewers see it. */

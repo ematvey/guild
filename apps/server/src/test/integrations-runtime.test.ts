@@ -589,8 +589,7 @@ describe("an instance of a connector kind", () => {
       ...NO_REGISTRY,
       integrationSecrets: {
         names: async () => [] as string[],
-        resolve: async (_org: string, _slug: string, names: string[]) =>
-          names.map((n) => [n, ""] as [string, string]),
+        resolve: async (_org: string, _slug: string, names: string[]) => names.map((n) => [n, ""] as [string, string]),
       },
       masterKey: () => Buffer.alloc(32, 7),
     };
@@ -606,12 +605,18 @@ describe("an instance of a connector kind", () => {
       identityKey: "google_workspace",
     };
     await expect(
-      callPlugin(source, turn, "gmail_search", { query: "x" }, {
-        orgId: "org-test",
-        callerId: "caller-test",
-        callId: "call-test",
-        actingAs: null,
-      }),
+      callPlugin(
+        source,
+        turn,
+        "gmail_search",
+        { query: "x" },
+        {
+          orgId: "org-test",
+          callerId: "caller-test",
+          callId: "call-test",
+          actingAs: null,
+        },
+      ),
     ).rejects.toThrow("no member identity");
   });
 });

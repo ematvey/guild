@@ -10,10 +10,31 @@ import { Button } from "@guild/ui/components/button";
 import { cn } from "@guild/ui/lib/utils";
 import { relativeTime } from "../../../desktop/src/lib/relative-time";
 import { MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../../../desktop/src/views/markdown";
-import { getRun, getTrace, type AgentRun, type RunThread, type SpanRow, type TraceRow } from "../../../desktop/src/views/agents/agents-api";
+import {
+  getRun,
+  getTrace,
+  type AgentRun,
+  type RunThread,
+  type SpanRow,
+  type TraceRow,
+} from "../../../desktop/src/views/agents/agents-api";
 import { AGENTS_ACTIVITY, type AgentsRoute, type TraceView } from "../../../desktop/src/views/agents/agents-route";
-import { runFinishes, traceFromRun, traceWithRun, useActivityRunUpdates } from "../../../desktop/src/views/agents/agents-store";
-import { compact, money, ms, statusLabel, time, toneOf, totalTokens, triggerLabel } from "../../../desktop/src/views/agents/activity-format";
+import {
+  runFinishes,
+  traceFromRun,
+  traceWithRun,
+  useActivityRunUpdates,
+} from "../../../desktop/src/views/agents/agents-store";
+import {
+  compact,
+  money,
+  ms,
+  statusLabel,
+  time,
+  toneOf,
+  totalTokens,
+  triggerLabel,
+} from "../../../desktop/src/views/agents/activity-format";
 import { ErrorState, InlineLoading, TabBar, ToneBadge } from "../../../desktop/src/views/agents/agent-ui";
 import { SpanDetail } from "./span-detail";
 import { Meta, SpanTree, TimelineView, TranscriptView } from "./trace-views";

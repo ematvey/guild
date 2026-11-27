@@ -22,15 +22,21 @@ export function UserBadge({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" title="Account" aria-label={name}
-          className="max-w-full justify-start gap-2 px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground data-[state=open]:bg-sidebar-accent focus-visible:ring-1 focus-visible:ring-ring">
+        <Button
+          variant="ghost"
+          title="Account"
+          aria-label={name}
+          className="max-w-full justify-start gap-2 px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground data-[state=open]:bg-sidebar-accent focus-visible:ring-1 focus-visible:ring-ring"
+        >
           <Avatar
             src={avatarUrl}
             fallback={avatarChip(name)}
             className="size-6 shrink-0"
             fallbackClassName="bg-primary font-semibold text-primary-foreground"
           />
-          <span className="flex min-w-0 text-left"><FadeTitle text={name} /></span>
+          <span className="flex min-w-0 text-left">
+            <FadeTitle text={name} />
+          </span>
           <ChevronDown className="text-muted-foreground" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>

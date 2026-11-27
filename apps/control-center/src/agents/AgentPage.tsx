@@ -1,20 +1,8 @@
-import {
-  ArrowRight,
-  Clock,
-  FileText,
-  MessageSquare,
-  Pencil,
-  Plus,
-  Wrench,
-} from "lucide-react";
+import { ArrowRight, Clock, FileText, MessageSquare, Pencil, Plus, Wrench } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { relativeTime } from "../../../desktop/src/lib/relative-time";
 import { count } from "../../../desktop/src/lib/format";
-import {
-  createAgentThread,
-  type Agent,
-  type AgentThread,
-} from "../../../desktop/src/views/agents/agents-api";
+import { createAgentThread, type Agent, type AgentThread } from "../../../desktop/src/views/agents/agents-api";
 import {
   AGENT_TABS,
   DEFAULT_ACTIVITY_FILTERS,
@@ -81,10 +69,7 @@ export function AgentPage({
   // member may see, so an edit, archive or visibility change repaints here.
   const agents = useAgentList();
   const agent = agents?.find((row) => row.id === agentId) ?? null;
-  const error =
-    agents !== null && agent === null
-      ? "This agent does not exist or is not shared with you."
-      : null;
+  const error = agents !== null && agent === null ? "This agent does not exist or is not shared with you." : null;
 
   const manage = agent !== null && canManageAgent(agent);
 
@@ -124,11 +109,7 @@ export function AgentPage({
           variant="bar"
           title="Agent"
           actions={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => onNavigate({ view: "directory" })}
-            >
+            <Button variant="ghost" size="sm" onClick={() => onNavigate({ view: "directory" })}>
               Agents
             </Button>
           }
@@ -156,10 +137,7 @@ export function AgentPage({
         variant="bar"
         title={
           <span className="flex min-w-0 items-center gap-2">
-            <AgentGlyph
-              name={agent.name}
-              className="size-7 rounded-md text-3xs"
-            />
+            <AgentGlyph name={agent.name} className="size-7 rounded-md text-3xs" />
             <span className="truncate">{agent.name}</span>
             <AgentStatusBadge status={agent.status} />
           </span>
@@ -188,57 +166,29 @@ export function AgentPage({
                 New thread
               </Button>
             )}
-            <AgentActions
-              agent={agent}
-              manage={manage}
-              onDeleted={() => onNavigate({ view: "directory" })}
-            />
+            <AgentActions agent={agent} manage={manage} onDeleted={() => onNavigate({ view: "directory" })} />
           </>
         }
         tabs={
           <TabBar
             label="Agent sections"
-            tabs={
-              viewer.role === "admin"
-                ? AGENT_TABS
-                : AGENT_TABS.filter(([id]) => id !== "activity")
-            }
+            tabs={viewer.role === "admin" ? AGENT_TABS : AGENT_TABS.filter(([id]) => id !== "activity")}
             value={tab}
             onChange={setTab}
           />
         }
       />
       {tab === "threads" && threadId ? (
-        <ThreadList
-          agent={agent}
-          onNavigate={onNavigate}
-          onNewThread={newThread}
-          onOpenChat={onOpenChat}
-        />
+        <ThreadList agent={agent} onNavigate={onNavigate} onNewThread={newThread} onOpenChat={onOpenChat} />
       ) : tab === "files" ? (
-        <AgentFiles
-          agentId={agent.id}
-          filePath={filePath}
-          onNavigate={onNavigate}
-          onOpenChat={onOpenChat}
-        />
+        <AgentFiles agentId={agent.id} filePath={filePath} onNavigate={onNavigate} onOpenChat={onOpenChat} />
       ) : (
         <PageBody>
           {tab === "overview" && (
-            <AgentOverview
-              agent={agent}
-              onNavigate={onNavigate}
-              onNewThread={newThread}
-              onOpenChat={onOpenChat}
-            />
+            <AgentOverview agent={agent} onNavigate={onNavigate} onNewThread={newThread} onOpenChat={onOpenChat} />
           )}
           {tab === "threads" && (
-            <ThreadList
-              agent={agent}
-              onNavigate={onNavigate}
-              onNewThread={newThread}
-              onOpenChat={onOpenChat}
-            />
+            <ThreadList agent={agent} onNavigate={onNavigate} onNewThread={newThread} onOpenChat={onOpenChat} />
           )}
           {tab === "routines" && (
             <AgentRoutinesPage
@@ -258,10 +208,7 @@ export function AgentPage({
                 agentId={agent.id}
                 filters={filters ?? DEFAULT_ACTIVITY_FILTERS}
                 onFiltersChange={(next, options) =>
-                  onNavigate(
-                    { view: "agent", agentId, tab: "activity", filters: next },
-                    options,
-                  )
+                  onNavigate({ view: "agent", agentId, tab: "activity", filters: next }, options)
                 }
                 onNavigate={onNavigate}
                 onOpenChat={onOpenChat}
@@ -300,11 +247,7 @@ function AgentOverview({
   const runs = runSlice.rows;
   const recent = (threads ?? []).slice(0, 3);
   const recentRuns = [...(runs ?? [])]
-    .sort(
-      (a, b) =>
-        Date.parse(b.started_at ?? b.created_at) -
-        Date.parse(a.started_at ?? a.created_at),
-    )
+    .sort((a, b) => Date.parse(b.started_at ?? b.created_at) - Date.parse(a.started_at ?? a.created_at))
     .slice(0, 4);
 
   return (
@@ -322,9 +265,7 @@ function AgentOverview({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() =>
-                onNavigate({ view: "agent", agentId: agent.id, tab: "files" })
-              }
+              onClick={() => onNavigate({ view: "agent", agentId: agent.id, tab: "files" })}
             >
               <Pencil />
               Edit files
@@ -332,20 +273,14 @@ function AgentOverview({
           }
         >
           <p className="text-sm leading-relaxed text-muted-foreground">
-            The agent reads these files at the start of each thread and can edit
-            them itself. Changes apply on the next turn.
+            The agent reads these files at the start of each thread and can edit them itself. Changes apply on the next
+            turn.
           </p>
         </Section>
 
-        <Section
-          title="Recent threads"
-        >
+        <Section title="Recent threads">
           {threadSlice.error !== null ? (
-            <ErrorState
-              title="Could not load threads"
-              message={threadSlice.error}
-              onRetry={threadSlice.retry}
-            />
+            <ErrorState title="Could not load threads" message={threadSlice.error} onRetry={threadSlice.retry} />
           ) : threads === null ? (
             <InlineLoading label="Loading threads" />
           ) : recent.length === 0 ? (
@@ -368,12 +303,8 @@ function AgentOverview({
                     className="flex w-full items-center gap-2 py-2 text-left text-sm hover:text-foreground"
                   >
                     <MessageSquare className="size-3.5 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">
-                      {thread.title}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {relativeTime(thread.last_activity_at)}
-                    </span>
+                    <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+                    <span className="text-xs text-muted-foreground">{relativeTime(thread.last_activity_at)}</span>
                   </button>
                 </li>
               ))}
@@ -392,9 +323,7 @@ function AgentOverview({
             <Button
               size="sm"
               variant="ghost"
-              onClick={() =>
-                onNavigate({ view: "agent", agentId: agent.id, tab: "threads" })
-              }
+              onClick={() => onNavigate({ view: "agent", agentId: agent.id, tab: "threads" })}
             >
               All threads
               <ArrowRight />
@@ -424,11 +353,7 @@ function AgentOverview({
           }
         >
           {runSlice.error !== null ? (
-            <ErrorState
-              title="Could not load activity"
-              message={runSlice.error}
-              onRetry={runSlice.retry}
-            />
+            <ErrorState title="Could not load activity" message={runSlice.error} onRetry={runSlice.retry} />
           ) : runs === null ? (
             <InlineLoading label="Loading activity" />
           ) : recentRuns.length === 0 ? (
@@ -519,9 +444,7 @@ function AgentOverview({
             <Button
               variant="outline"
               size="sm"
-              onClick={() =>
-                onNavigate({ view: "agent", agentId: agent.id, tab: "files" })
-              }
+              onClick={() => onNavigate({ view: "agent", agentId: agent.id, tab: "files" })}
             >
               <FileText />
               Browse files

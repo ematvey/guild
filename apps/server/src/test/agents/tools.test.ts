@@ -259,8 +259,9 @@ dbDescribe("agent conversation tools", () => {
       { store, deliverMessage, agent, userId: owner.id, chatId: next.chat_id },
       { text: "Disk space is available again.", title: "Disk update" },
     );
-    expect(await store.threads.scheduledTaskDeliveryChat(agent.id, owner.id, routine.id, "new_chat"))
-      .toBe(latest.url.replace("/thread/", ""));
+    expect(await store.threads.scheduledTaskDeliveryChat(agent.id, owner.id, routine.id, "new_chat")).toBe(
+      latest.url.replace("/thread/", ""),
+    );
     expect(await store.threads.scheduledTaskDeliveryChat(agent.id, randomUUID(), routine.id, "new_chat")).toBeNull();
   });
 

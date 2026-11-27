@@ -144,9 +144,14 @@ export const CONTROL_PREFIX = "/control";
 
 export function isControlRoute(route: ChatRoute): boolean {
   const agent = route.agents;
-  return (agent !== null && !(agent.view === "agent" && agent.personalRoutines)) ||
-    route.integrations !== null || route.skills?.management === true || route.apps?.management === true ||
-    (route.tab === "settings" && (route.settingsSection === "gateway" ? route.gatewayInControl === true : isControlSection(route.settingsSection)));
+  return (
+    (agent !== null && !(agent.view === "agent" && agent.personalRoutines)) ||
+    route.integrations !== null ||
+    route.skills?.management === true ||
+    route.apps?.management === true ||
+    (route.tab === "settings" &&
+      (route.settingsSection === "gateway" ? route.gatewayInControl === true : isControlSection(route.settingsSection)))
+  );
 }
 
 export function withoutControlPrefix(pathname: string): string {
@@ -409,7 +414,9 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
 export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
   const projectsPage = /^\/projects\/?$/.test(pathname);
   const route = parseBaseChatRoute(projectsPage ? "/chats" : pathname, search);
-  const gatewayInControl = route.tab === "settings" && route.settingsSection === "gateway" &&
+  const gatewayInControl =
+    route.tab === "settings" &&
+    route.settingsSection === "gateway" &&
     (pathname === CONTROL_PREFIX || pathname.startsWith(CONTROL_PREFIX + "/"));
   const query = new URLSearchParams(search);
   const filter = query.get("history");
@@ -581,13 +588,13 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           ? null
           : (route.preview ?? null);
   const previewFull = preview !== null && ("previewFull" in next ? !!next.previewFull : route.previewFull === true);
-  const projectsPage = next.projectsPage ?? (
-    route.projectsPage && !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null)
-  );
-  const searchOpen = next.searchOpen ?? (
-    route.searchOpen && Object.keys(next).every((key) => key === "historyFilter")
-  );
-  const gatewayInControl = tab === "settings" && settingsSection === "gateway" &&
+  const projectsPage =
+    next.projectsPage ??
+    (route.projectsPage && !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null));
+  const searchOpen = next.searchOpen ?? (route.searchOpen && Object.keys(next).every((key) => key === "historyFilter"));
+  const gatewayInControl =
+    tab === "settings" &&
+    settingsSection === "gateway" &&
     (next.gatewayInControl ?? (!("settingsSection" in next) && route.gatewayInControl));
   const historyFilter = "historyFilter" in next ? next.historyFilter : route.historyFilter;
   return {
