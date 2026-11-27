@@ -21,7 +21,7 @@ the same check. The byte ceiling applies to the decoded response body.
 import ipaddress
 import json
 import re
-import socket
+import subprocess
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,7 +69,7 @@ def charset_of(content_type: str) -> str:
     return "utf-8"
 
 
-def public_target(url: str) -> tuple[str, str]:
+def public_target(url: str, deadline: float) -> tuple[str, str]:
     if "\\" in url or any(ord(c) <= 32 or ord(c) == 127 for c in url):
         raise ValueError("invalid URL")
     parts = urlsplit(url)
@@ -86,8 +86,19 @@ def public_target(url: str) -> tuple[str, str]:
         if (len(host) > 253 or not all(DNS_LABEL.fullmatch(label) for label in labels)
                 or re.fullmatch(r"\d+|0x[0-9a-f]+", labels[-1])):
             raise ValueError("invalid hostname")
-        records = socket.getaddrinfo(host + ".", port, type=socket.SOCK_STREAM)
-        addresses = [ipaddress.ip_address(record[4][0]) for record in records]
+        # getent uses the image's system resolver. A subprocess lets the deadline
+        # cancel and reap even a blocked NSS lookup before releasing the permit.
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            raise TimeoutError("fetch timed out")
+        records = subprocess.run(
+            ["getent", "ahosts", host + "."], capture_output=True, text=True, timeout=timeout,
+        )
+        if records.returncode:
+            raise ValueError("host has no address")
+        addresses = [ipaddress.ip_address(value) for value in dict.fromkeys(
+            line.split()[0] for line in records.stdout.splitlines() if line.split()[1:2] == ["STREAM"]
+        )]
     if not addresses:
         raise ValueError("host has no address")
     for address in addresses:
@@ -111,7 +122,7 @@ def fetch(url: str, max_bytes: int, timeout_ms: int) -> dict:
     limit = min(max_bytes, DEFAULT_MAX_BYTES)
     deadline = time.monotonic() + min(timeout_ms, DEFAULT_TIMEOUT_MS) / 1000
     for _ in range(MAX_REDIRECTS + 1):
-        url, peer = public_target(url)
+        url, peer = public_target(url, deadline)
         remaining_ms = int((deadline - time.monotonic()) * 1000)
         if remaining_ms <= 0:
             raise TimeoutError("fetch timed out")
