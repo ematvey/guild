@@ -73,11 +73,19 @@ export class AgentLifecycleStore {
     return res.rows.map((row) => row.chat_id);
   }
 
+  private async requireDeletionAccess(user: UserRow, agentId: string): Promise<Agent> {
+    const { agent } = await this.catalog.requireAccess(user, agentId, "manage");
+    if (user.id !== agent.owner_user_id && user.role !== "admin") {
+      throw ApiError.forbidden("only the owner or an admin can delete the agent");
+    }
+    if (agent.is_personal) throw ApiError.badRequest("the personal agent cannot be deleted");
+    return agent;
+  }
+
   /** Phase one of deletion: hide the agent and start the org grace period.
    *  Rows stay until purge. */
   async markDeleted(user: UserRow, agentId: string): Promise<Agent> {
-    const { agent } = await this.catalog.requireAccess(user, agentId, "manage");
-    if (agent.is_personal) throw ApiError.badRequest("the personal agent cannot be deleted");
+    const agent = await this.requireDeletionAccess(user, agentId);
     const days = await this.graceDays(agent.org_id);
     await this.pool.query(
       `UPDATE agents
@@ -92,7 +100,7 @@ export class AgentLifecycleStore {
    *  threads, runs, chunks and notices cascade. The caller removes the
    *  workspace directory. */
   async purge(user: UserRow, agentId: string, force = false): Promise<void> {
-    const { agent } = await this.catalog.requireAccess(user, agentId, "manage");
+    const agent = await this.requireDeletionAccess(user, agentId);
     if (!(await this.purgeById(agent.org_id, agentId, force && user.role === "admin"))) {
       throw ApiError.badRequest("the agent is not due for purge");
     }

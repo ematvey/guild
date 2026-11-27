@@ -136,6 +136,10 @@ dbDescribe("AgentStore", () => {
       can_use: true,
       can_manage: true,
     });
+    await expect(store.lifecycle.markDeleted(member, agent.id)).rejects.toMatchObject({ status: 403 });
+    await store.lifecycle.markDeleted(owner, agent.id);
+    await expect(store.lifecycle.purge(member, agent.id, true)).rejects.toMatchObject({ status: 403 });
+    await store.lifecycle.purge(admin, agent.id, true);
   });
 
   it("lets an admin read every agent of the org, personal ones included", async () => {

@@ -34,7 +34,7 @@ An Agent is visible to a Member when the Member owns it, when the Member is an a
 
 | Level | Who | Allows |
 | --- | --- | --- |
-| manage | The owner, an admin, and an `edit` entry | Edit the Agent and its Access list, archive, delete and restore it; create and run its Routines |
+| manage | The owner, an admin, and an `edit` entry | Edit the Agent and its Access list, archive and restore it; create and run its Routines |
 | use | Anyone else who sees it | Start Threads with it and spawn it |
 
 A personal Agent is visible to its owner and to admins, and reaches no other Member. Its Access list stays empty.
