@@ -4,7 +4,6 @@
 // failure notices and auto-disable. The loop lives in the server process;
 // tests start it explicitly.
 
-import { rm } from "node:fs/promises";
 import type { Logger } from "pino";
 import { withTransaction, type PlatformPool } from "../platform/db.js";
 import type { GuildRuntime } from "../harness/runtime.js";
@@ -12,7 +11,6 @@ import type { Agent, AgentRoutine, AgentRun } from "./types.js";
 import type { AgentStore } from "./store.js";
 import type { ThreadStore } from "../platform/store/thread.js";
 import { ApiError } from "../platform/errors.js";
-import { agentWorkspaceDir } from "./workspace-config.js";
 import { IdentityStore, type UserRow } from "../platform/store/identity.js";
 import { startThreadRun, ThreadRunRefused, ThreadRunSubmitFailed } from "./thread-run.js";
 import { AgentNoticeStore } from "./store/notices.js";
@@ -115,15 +113,17 @@ export class AgentScheduler {
     const due = await this.deps.store.lifecycle.dueForPurge();
     for (const row of due) {
       try {
-        if (!(await this.deps.store.lifecycle.purgeById(row.org_id, row.id))) continue;
-        if (this.deps.workspaceRoot !== undefined) {
-          await rm(agentWorkspaceDir(this.deps.workspaceRoot, row.org_id, row.id), {
-            recursive: true,
-            force: true,
-          });
-        }
+        await this.deps.store.lifecycle.purgeById(row.org_id, row.id);
       } catch (error) {
         this.deps.log.warn({ err: error, agentId: row.id }, "agent purge failed");
+      }
+    }
+    if (this.deps.workspaceRoot === undefined) return;
+    for (const row of await this.deps.store.lifecycle.dueWorkspaceCleanups()) {
+      try {
+        await this.deps.store.lifecycle.removePurgedWorkspace(this.deps.workspaceRoot, row.org_id, row.agent_id);
+      } catch (error) {
+        this.deps.log.warn({ err: error, agentId: row.agent_id }, "agent workspace removal will retry");
       }
     }
   }

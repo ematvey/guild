@@ -17,7 +17,7 @@ Every credential is stamped with the Member's **auth generation** when it is iss
 | Pairing token | A one-time code that enrolls a desktop, which then holds a session | 30 minutes by default, 1–1440 |
 | Connect ticket | A single-use string spent on one socket connect | 30 seconds, in memory |
 
-Revoking a Member's credentials bumps their generation and revokes every session, API key and unused pairing token at once. It happens on an admin password reset and when the OIDC provider refuses the Member's stored refresh token. That recheck runs in the background on activity, at most once per interval. A provider outage changes nothing. A role change preserves credentials. The member socket clears a selected Activity Run when the new role no longer permits viewing it.
+Revoking a Member's credentials bumps their generation and revokes every session, API key and unused pairing token at once. It happens on an admin password reset and when the OIDC provider refuses the Member's stored refresh token. That recheck runs in the background on activity, at most once per interval. It uses the current provider's advertised token endpoint, saves a rotated refresh token encrypted, and applies a refusal only to the grant it checked. Replacing the issuer or client discards the previous provider's refresh links. A provider outage changes nothing. A role change preserves credentials. The member socket clears a selected Activity Run when the new role no longer permits viewing it.
 
 ## Roles
 
@@ -50,7 +50,7 @@ The list is the whole rule. There is no separate visibility flag: an Agent or an
 A Team entry follows the Team's membership: a Member added to the Team reaches the item at once, and one removed from it loses the item. An invisible item and a missing one answer the same 404. Changing a list needs manage, and one write replaces the whole list.
  The chat composer offers each Member only their own personal Agent and the shared Agents they can use, never another Member's personal Agent. It cannot be made non-private, archived or deleted. An invisible Agent and a missing one answer the same 404.
 
-Status limits use. Only an `active` Agent starts Runs. Archiving cancels its in-flight Runs. A `deleting` Agent keeps its Threads readable through a grace period (30 days by default), refuses new Threads and Turns with `agent_deleting`, and is purged afterwards. Restore works from `archived` or `deleting`.
+Status limits use. Only an `active` Agent starts Runs. Archiving cancels its in-flight Runs. A `deleting` Agent keeps its Threads readable through a grace period (30 days by default), refuses new Threads and Turns with `agent_deleting`, and is purged afterwards. Restore works from `archived` or `deleting`. A purge records the Workspace removal in the same transaction as the Agent deletion. The scheduler retries removal until the Workspace is gone.
 
 ## Threads
 

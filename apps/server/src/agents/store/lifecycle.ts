@@ -2,6 +2,8 @@
 // grace period, then the purge the sweeper runs), cancelling the agent's
 // in-flight runs, and the deletion export.
 
+import { rm } from "node:fs/promises";
+import { agentWorkspaceDir } from "../workspace-config.js";
 import { ApiError } from "../../platform/errors.js";
 import { withTransaction, type PlatformPool } from "../../platform/db.js";
 import type { UserRow } from "../../platform/store/identity.js";
@@ -109,12 +111,33 @@ export class AgentLifecycleStore {
       const chats = await client.query<{ chat_id: string }>("SELECT chat_id FROM agent_threads WHERE agent_id = $1", [
         agentId,
       ]);
+      await client.query("INSERT INTO agent_workspace_cleanup(agent_id, org_id) VALUES ($1, $2)", [agentId, orgId]);
       await client.query("DELETE FROM agents WHERE org_id = $1 AND id = $2", [orgId, agentId]);
       for (const row of chats.rows) {
         await client.query("DELETE FROM chats WHERE id = $1", [row.chat_id]);
       }
       return true;
     });
+  }
+
+  async dueWorkspaceCleanups(): Promise<{ agent_id: string; org_id: string }[]> {
+    const result = await this.pool.query<{ agent_id: string; org_id: string }>(
+      "SELECT agent_id, org_id FROM agent_workspace_cleanup WHERE retry_at <= now() ORDER BY retry_at LIMIT 50",
+    );
+    return result.rows;
+  }
+
+  /** A failed or interrupted removal becomes eligible again in one minute. */
+  async removePurgedWorkspace(root: string, orgId: string, agentId: string): Promise<boolean> {
+    const claim = await this.pool.query(
+      `UPDATE agent_workspace_cleanup SET retry_at = now() + interval '1 minute'
+       WHERE agent_id = $1 AND org_id = $2 AND retry_at <= now()`,
+      [agentId, orgId],
+    );
+    if (claim.rowCount !== 1) return false;
+    await rm(agentWorkspaceDir(root, orgId, agentId), { recursive: true, force: true });
+    await this.pool.query("DELETE FROM agent_workspace_cleanup WHERE agent_id = $1 AND org_id = $2", [agentId, orgId]);
+    return true;
   }
 
   /** Agents whose grace period elapsed; the scheduler purges them. */

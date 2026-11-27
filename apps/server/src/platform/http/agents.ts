@@ -18,8 +18,6 @@ import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, queryParam, requireUser } from "./error.js";
 import { submitTurn } from "../../chats/submit-turn.js";
 import type { ObjectStore } from "../s3.js";
-import { rm } from "node:fs/promises";
-import { agentWorkspaceDir } from "../../agents/workspace-config.js";
 import { AgentFiles } from "../../agents/files.js";
 import { runRoutineNow } from "../../agents/scheduler.js";
 import { createRoutine, deleteRoutine, getRoutine, updateRoutine } from "../../agents/routines.js";
@@ -742,13 +740,14 @@ export function registerAgentRoutes(
     const user = await requireUser(auth, req);
     const agentId = parseUuidParam(req, "id");
     await store.lifecycle.purge(user, agentId, queryParam(req, "force") === "1");
-    await rm(agentWorkspaceDir(infra.config.agentWorkspaceWriteRoot, user.org_id, agentId), {
-      recursive: true,
-      force: true,
-    }).catch((error: unknown) => {
-      app.log.warn({ err: error, agentId }, "agent workspace removal failed");
-    });
-    return sendJson(reply, { purged: true });
+    try {
+      if (await store.lifecycle.removePurgedWorkspace(infra.config.agentWorkspaceWriteRoot, user.org_id, agentId)) {
+        return sendJson(reply, { purged: true });
+      }
+    } catch (error) {
+      app.log.warn({ err: error, agentId }, "agent workspace removal will retry");
+    }
+    return reply.status(202).send({ purged: true, workspace_cleanup_pending: true });
   });
 
   app.get("/api/v1/agents/:id/threads", async (req, reply) => {
