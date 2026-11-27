@@ -8,6 +8,7 @@ import {
 } from "./browser-send-store";
 import {
   captureCommand,
+  changeFirstSendApproval,
   detachCommandDraft,
   selectRestoredCommand,
   submitCommand,
@@ -164,6 +165,53 @@ describe("browser file and command persistence lifecycle", () => {
     acknowledged.resolve();
     await pending;
     expect(retry.submit).toHaveBeenCalledTimes(1);
+  });
+  it("retries under the policy the Member saved after a failed full-access send", async () => {
+    const store = new BrowserSendStore("scope", new Memory());
+    const send = command();
+    send.originChatId = null;
+    send.chatId = null;
+    send.pendingApprovalMode = "full_access";
+    const io = api();
+    io.checkpoint = (c) => store.saveCommand(c);
+    io.setApproval = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    await expect(submitCommand(send, io)).rejects.toThrow("offline");
+    await changeFirstSendApproval(send, "ask", io);
+    const restored = (await store.restore()).commands.get(send.id)!;
+    await submitCommand(restored, io);
+    expect(vi.mocked(io.setApproval).mock.calls).toEqual([
+      ["created", "full_access"],
+      ["created", "ask"],
+    ]);
+    expect(io.submit).toHaveBeenCalledTimes(1);
+  });
+  it("keeps a newer explicit choice when a failed first send is retried", async () => {
+    const store = new BrowserSendStore("scope", new Memory());
+    const send = command();
+    send.originChatId = null;
+    send.chatId = null;
+    send.pendingApprovalMode = "full_access";
+    const io = api();
+    io.checkpoint = (c) => store.saveCommand(c);
+    io.setApproval = vi.fn().mockRejectedValueOnce(new Error("offline"));
+    await expect(submitCommand(send, io)).rejects.toThrow("offline");
+
+    const retry = deferred<void>();
+    io.setApproval = vi
+      .fn()
+      .mockImplementationOnce(() => retry.promise)
+      .mockResolvedValue(undefined);
+    const pending = submitCommand(send, io);
+    await vi.waitFor(() => expect(io.setApproval).toHaveBeenCalledWith("created", "full_access"));
+    const pick = changeFirstSendApproval(send, "ask", io);
+    retry.resolve();
+    await Promise.all([pick, pending]);
+    expect(vi.mocked(io.setApproval).mock.calls).toEqual([
+      ["created", "full_access"],
+      ["created", "ask"],
+    ]);
+    expect(io.submit).toHaveBeenCalledTimes(1);
+    expect((await store.restore()).commands.get(send.id)?.pendingApprovalMode).toBeUndefined();
   });
   it("reload mid-upload retains the command ID and resumes after each successful checkpoint", async () => {
     const backend = new Memory();

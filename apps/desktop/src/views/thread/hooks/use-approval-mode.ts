@@ -1,10 +1,17 @@
 // The composer's per-chat approval mode and the account default label.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { getApproval, getChatApproval, setChatApproval, type ChatApprovalMode } from "../../../lib/api/approvals";
 import { accountDefaultLabel } from "../approval";
 
-export function useApprovalMode(chatId: string | null) {
+import { changeFirstSendApproval } from "../../../lib/outgoing-command";
+import type { ComposerHandle } from "./use-composer";
+
+export function useApprovalMode(
+  chatId: string | null,
+  composer: Pick<ComposerHandle, "outgoingRef" | "persistCommand">,
+) {
+  const revision = useRef(0);
   // Per-chat approval mode (the composer's selector): "default" = the
   // account-level policy from Settings applies. Loaded on chat open,
   // written optimistically on pick.
@@ -26,6 +33,7 @@ export function useApprovalMode(chatId: string | null) {
     };
   }, []);
   useEffect(() => {
+    const atLoad = ++revision.current;
     if (!chatId) {
       setApprovalMode("default");
       return;
@@ -33,7 +41,7 @@ export function useApprovalMode(chatId: string | null) {
     let dead = false;
     void getChatApproval(chatId)
       .then((m) => {
-        if (!dead) setApprovalMode(m ?? "default");
+        if (!dead && atLoad === revision.current) setApprovalMode(m ?? "default");
       })
       .catch(() => {});
     return () => {
@@ -41,11 +49,19 @@ export function useApprovalMode(chatId: string | null) {
     };
   }, [chatId]);
   const pickApprovalMode = (m: ChatApprovalMode | "default") => {
+    const pick = ++revision.current;
     const prev = approvalMode;
     setApprovalMode(m); // optimistic
     if (!chatId) return; // new thread: the pick applies when the send creates the chat
-    void setChatApproval(chatId, m).catch(() => {
-      setApprovalMode(prev);
+    const firstSend = [...composer.outgoingRef.current.values()].find(
+      (c) => c.originChatId === null && c.chatId === chatId && !c.accepted,
+    );
+    const save = firstSend
+      ? changeFirstSendApproval(firstSend, m, { setApproval: setChatApproval, checkpoint: composer.persistCommand })
+      : setChatApproval(chatId, m);
+    void save.catch(() => {
+      if (revision.current !== pick) return;
+      if (!firstSend) setApprovalMode(prev);
       toast.error("Could not save approval mode");
     });
   };

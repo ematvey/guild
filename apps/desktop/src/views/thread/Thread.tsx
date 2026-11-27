@@ -229,7 +229,7 @@ function ThreadView(props: ThreadProps) {
   // reads as an unknown thread rather than a read-only one until the row
   // lands.
   const justCreatedChatRef = useRef<string | null>(null);
-  const approval = useApprovalMode(viewChatId);
+  const approval = useApprovalMode(viewChatId, composer);
   // The composer's project binding. The chip renders only when a project
   // is actually bound or pre-picked (project context) — a plain chat-mode
   // chat shows no project affordance at all. On a new (unsent) chat the
