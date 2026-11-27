@@ -82,10 +82,10 @@ scripts/check.sh          # all checks
 scripts/check.sh --fast   # skip cargo and server tests
 ```
 
-It needs `cargo-nextest`. It runs the test suites, clippy, fmt, biome,
-the protocol check, the coherence check and the typecheck, then prints a
-summary. Format before you commit with `cargo fmt --all` and
-`./node_modules/.bin/biome check --write .`.
+The gate needs `cargo-nextest` and Helm. It runs the test suites, Clippy,
+formatting, Biome, protocol and coherence checks, and typechecking. Helm lints
+the chart and renders both workspace storage configurations. Format before you
+commit with `cargo fmt --all` and `./node_modules/.bin/biome check --write .`.
 
 The code lives in these places:
 

@@ -10,7 +10,7 @@
 #   scripts/check.sh --fast          # skip cargo test and the server suite
 #   scripts/check.sh --only <name>   # one check
 #
-# Check names: cargo-test server-test desktop-test clippy fmt biome windows
+# Check names: cargo-test server-test desktop-test clippy fmt biome helm windows
 #              protocol coherence identifiers typecheck release
 set -u
 
@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-ALL_CHECKS="cargo-test server-test desktop-test clippy fmt biome windows protocol coherence identifiers typecheck release"
+ALL_CHECKS="cargo-test server-test desktop-test clippy fmt biome helm windows protocol coherence identifiers typecheck release"
 
 # The Windows target check uses exit 2 when the target is unavailable.
 check_cargo_test() { cargo nextest run --workspace; }
@@ -46,8 +46,18 @@ check_server_test() { npm test --workspace apps/server; }
 check_desktop_test() { cd apps/desktop && npm test; }
 check_clippy() { cargo clippy --workspace --all-targets -- -D warnings; }
 check_fmt() { cargo fmt --all -- --check; }
-# Format and lint for the TypeScript and JavaScript trees (biome.json).
+# Format and lint the source files covered by biome.json.
 check_biome() { ./node_modules/.bin/biome ci . --colors=off; }
+# Render both supported workspace storage configurations without a cluster.
+check_helm() {
+  chart=deploy/kubernetes/chart
+  set -- -f deploy/kubernetes/values.example.yaml \
+    --set-string "images.actor=registry.example.org/guild/sandbox@sha256:$(printf '%064d' 0)"
+  helm lint --strict "$chart" "$@" &&
+    helm template guild "$chart" "$@" >/dev/null &&
+    helm template guild "$chart" "$@" --is-upgrade \
+      --set-string storage.workspaceClaim= --set storage.plainWorkspacesInData=false >/dev/null
+}
 check_windows() { ./scripts/check-windows.sh; }
 check_protocol() { node protocol/check.mjs; }
 check_coherence() { npm run coherence; }
