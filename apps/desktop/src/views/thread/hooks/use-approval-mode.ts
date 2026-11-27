@@ -12,6 +12,9 @@ export function useApprovalMode(
   composer: Pick<ComposerHandle, "outgoingRef" | "persistCommand">,
 ) {
   const revision = useRef(0);
+  // The sync's policy frame can arrive before its thread_state swaps the
+  // displayed Thread. Hold that frame until the composer displays it.
+  const incoming = useRef<{ threadId: string; mode: ChatApprovalMode | "default" } | null>(null);
   // Per-chat approval mode (the composer's selector): "default" = the
   // account-level policy from Settings applies. Loaded on chat open,
   // written optimistically on pick.
@@ -34,10 +37,14 @@ export function useApprovalMode(
   }, []);
   useEffect(() => {
     const atLoad = ++revision.current;
-    if (!chatId) {
-      setApprovalMode("default");
+    const frame = incoming.current;
+    incoming.current = null;
+    if (frame?.threadId === chatId) {
+      setApprovalMode(frame.mode);
       return;
     }
+    setApprovalMode("default");
+    if (!chatId) return;
     let dead = false;
     void getChatApproval(chatId)
       .then((m) => {
@@ -48,6 +55,12 @@ export function useApprovalMode(
       dead = true;
     };
   }, [chatId]);
+  const applyThreadApproval = (threadId: string, mode: ChatApprovalMode | "default") => {
+    incoming.current = { threadId, mode };
+    if (threadId !== chatId) return;
+    ++revision.current;
+    setApprovalMode(mode);
+  };
   const pickApprovalMode = (m: ChatApprovalMode | "default") => {
     const pick = ++revision.current;
     const prev = approvalMode;
@@ -66,5 +79,5 @@ export function useApprovalMode(
     });
   };
 
-  return { approvalMode, setApprovalMode, accountDefault, pickApprovalMode };
+  return { approvalMode, setApprovalMode, accountDefault, pickApprovalMode, applyThreadApproval };
 }

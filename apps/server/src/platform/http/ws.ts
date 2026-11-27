@@ -693,6 +693,10 @@ async function runSyncStarted(chats: ChatsCtx, user: UserRow, chatId: string, si
       throw error;
     }
     sink.view = chatId;
+    if (sink.features.has("thread_approval")) {
+      const mode = await chats.chats.approvalMode(user.org_id, user, chatId);
+      if (mode !== undefined) sink.sendSync({ type: "thread_approval", chat_id: chatId, mode });
+    }
     // Both reads start together; the tree is small and is sent as soon as it
     // lands, so the running-subagent block does not wait for the full thread
     // capture. The tree is auxiliary: its failure leaves the transcript sync

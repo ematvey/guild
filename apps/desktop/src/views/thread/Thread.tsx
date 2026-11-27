@@ -273,6 +273,7 @@ function ThreadView(props: ThreadProps) {
   const genuiHost = useMemo<GenuiHost>(() => ({ send: (text) => void sendRef.current("normal", text) }), []);
   const recoverMissingChatRef = useRef<() => void>(() => {});
   const { socketRef } = useMemberSocket({
+    applyThreadApproval: approval.applyThreadApproval,
     signOut,
     thread,
     outgoing: { outgoingRef, observedUserIdsRef: composer.observedUserIdsRef, settleOutgoing: outgoing.settleOutgoing },

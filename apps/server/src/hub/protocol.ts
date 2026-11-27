@@ -29,6 +29,7 @@ export const DEFERRED_UNTIL_SYNC: { readonly [T in ServerFrame["type"]]: boolean
   error: true,
   machine_request: false,
   thread_list: false,
+  thread_approval: true,
   chat_status: true,
   thread_events: false,
   sync_begin: false,

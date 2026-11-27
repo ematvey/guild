@@ -63,6 +63,7 @@ function orgPayload(raw: string): OrgPayload | null {
 export const NOTIFY_PARSERS = {
   /** A thread event committed: the chat id. */
   guild_thread_committed: idPayload,
+  guild_thread_approval: idPayload,
   /** A chat's generating flag flipped. */
   guild_chat_status: (raw: string) => {
     const payload = jsonPayload(raw);

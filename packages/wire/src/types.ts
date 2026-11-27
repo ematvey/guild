@@ -100,6 +100,8 @@ export interface QueuedInput {
   attachments: MessageAttachment[];
 }
 
+export type ThreadApprovalMode = "default" | "ask" | "approve_for_me" | "full_access";
+
 /** Server → client. */
 export type ServerFrame =
   | { type: "hello" }
@@ -122,6 +124,7 @@ export type ServerFrame =
       payload: Json;
     }
   | { type: "thread_list"; chats: Chat[] }
+  | { type: "thread_approval"; chat_id: Uuid; mode: ThreadApprovalMode }
   | { type: "chat_status"; chat_id: Uuid; generating: boolean }
   | {
       type: "thread_events";

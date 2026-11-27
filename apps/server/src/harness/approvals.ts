@@ -530,9 +530,9 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
       let decision: "allow" | "ask" | "never";
       if (chat_mode === "approve_for_me") {
         decision = "ask";
-      } else if (chat_mode === "full_access" || chat_mode === "allow") {
+      } else if (chat_mode === "full_access") {
         decision = "allow";
-      } else if (chat_mode === "ask" || chat_mode === "never") {
+      } else if (chat_mode === "ask") {
         decision = "ask";
       } else if (user_policy !== null) {
         decision = forTool(resolvePolicy(user_policy), integration?.policyTool ?? clientToolClass(call.name));

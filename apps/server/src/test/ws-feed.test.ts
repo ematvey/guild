@@ -108,7 +108,7 @@ async function createChat(title: string): Promise<{ id: string }> {
 }
 
 /** A connected member-socket client (post-hello, post-thread_list). */
-async function memberSocket(token = stack.memberToken): Promise<ScriptedClient> {
+async function memberSocket(token = stack.memberToken, features = ""): Promise<ScriptedClient> {
   const res = await stack.env.app.inject({
     method: "POST",
     url: "/api/v1/ws/ticket",
@@ -116,7 +116,7 @@ async function memberSocket(token = stack.memberToken): Promise<ScriptedClient> 
   });
   expect(res.statusCode).toBe(200);
   const ticket = (JSON.parse(res.body) as { ticket: string }).ticket;
-  const ws = new ScriptedClient(base, `ticket=${ticket}&client_id=${crypto.randomUUID()}`);
+  const ws = new ScriptedClient(base, `ticket=${ticket}&client_id=${crypto.randomUUID()}&features=${features}`);
   await ws.open();
   await ws.until((f) => f.kind === "text" && f.data.includes("thread_list"));
   return ws;
@@ -484,6 +484,64 @@ describe("member-socket feed", () => {
       platform.identity.getUser = getUser;
       await stack.env.db.query("UPDATE users SET org_id = $1 WHERE id = $2", [stack.orgId, stack.memberId]);
       ws.end();
+    }
+  });
+
+  it("syncs and pushes the selected Thread policy across devices and authorized readers", {
+    timeout: TEST_TIMEOUT,
+  }, async () => {
+    const chat = await createChat("Approval mode");
+    await stack.env.db.query("UPDATE chats SET approval = $2 WHERE id = $1", [chat.id, { default: "never" }]);
+    const strangerTokenValue = await strangerToken("approval-reader@example.test");
+    const [first, second, admin, legacy, stranger, unselected] = await Promise.all([
+      memberSocket(stack.memberToken, "thread_approval"), memberSocket(stack.memberToken, "thread_approval"),
+      memberSocket(stack.adminToken, "thread_approval"), memberSocket(),
+      memberSocket(strangerTokenValue, "thread_approval"), memberSocket(stack.memberToken, "thread_approval"),
+    ]);
+    const policy = (mode: string) => (frame: Record<string, unknown>) =>
+      frame.type === "thread_approval" && frame.chat_id === chat.id && frame.mode === mode;
+    const sync = (ws: ScriptedClient) => ws.send(JSON.stringify({ type: "sync", chat_id: chat.id }));
+    const save = async (mode: string) => {
+      const res = await stack.env.app.inject({
+        method: "POST", url: `/api/v1/threads/${chat.id}/approval`, headers: auth(stack.memberToken),
+        payload: { default: mode },
+      });
+      expect(res.statusCode).toBe(200);
+    };
+    const originalTree = platform.sockets.subagentTree;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      for (const ws of [second, admin, legacy, stranger]) sync(ws);
+      await Promise.all([second, admin, legacy, stranger].map((ws) => waitFrame(ws, (f) => f.type === "sync_done")));
+      expect(textFrames(stranger)).toContainEqual({ type: "error", message: "no such chat" });
+      platform.sockets.subagentTree = async (args) => { await gate; return originalTree(args); };
+      sync(first);
+      await waitFrame(first, policy("ask"));
+      await save("full_access");
+      await platform.feed.idle();
+      release();
+
+      for (const ws of [first, second, admin]) {
+        await waitFrame(ws, policy("full_access"));
+        const frames = textFrames(ws);
+        const done = frames.findIndex((f) => f.type === "sync_done");
+        expect(frames.findIndex(policy("ask"))).toBeLessThan(done);
+        expect(frames.findIndex(policy("full_access"))).toBeGreaterThan(done);
+      }
+      await save("default");
+      await quiesce(first, second, admin, legacy, stranger, unselected);
+      for (const ws of [first, second, admin]) {
+        expect(textFrames(ws).filter((f) => f.type === "thread_approval").map((f) => f.mode))
+          .toEqual(["ask", "full_access", "default"]);
+      }
+      for (const ws of [legacy, stranger, unselected]) {
+        expect(textFrames(ws).some((f) => f.type === "thread_approval")).toBe(false);
+      }
+    } finally {
+      release();
+      platform.sockets.subagentTree = originalTree;
+      for (const ws of [first, second, admin, legacy, stranger, unselected]) ws.end();
     }
   });
 

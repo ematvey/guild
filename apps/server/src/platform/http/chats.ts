@@ -191,8 +191,9 @@ export function registerChatsRoutes(
   const approvalMode = async (req: FastifyRequest, reply: FastifyReply) => {
     const user = await requireUser(auth, req);
     const chatId = parseUuidParam(req, "id");
-    const approval = await chats.chats.approval(user.org_id, user, chatId);
-    return sendJson(reply, { default: approval?.default ?? null });
+    const mode = await chats.chats.approvalMode(user.org_id, user, chatId);
+    if (mode === undefined) throw ApiError.notFound("no such chat");
+    return sendJson(reply, { default: mode === "default" ? null : mode });
   };
   // Deprecated alias: GET|POST /api/v1/chats/:id/approval (the per-chat
   // approval policy). GET:

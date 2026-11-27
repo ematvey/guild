@@ -61,7 +61,7 @@ export interface FeedDeps extends WorkspaceReads, ThreadStateReads, ContextUsage
   readonly notify: Pick<NotifyHub, "subscribe" | "barrier">;
   readonly hub: LiveHub;
   readonly pool: PlatformPool;
-  readonly chats: WorkspaceReads["chats"] & ThreadStateReads["chats"] & Pick<ChatStore, "identityOf" | "lastEventSeq">;
+  readonly chats: WorkspaceReads["chats"] & ThreadStateReads["chats"] & Pick<ChatStore, "identityOf" | "lastEventSeq" | "approvalMode">;
   readonly conversations: Pick<ConversationMapStore, "chatsOf">;
   readonly threads: ThreadStateReads["threads"] & Pick<ThreadStore, "lastEventType" | "listEventsSince">;
   readonly events: Pick<EventStore, "get">;
@@ -190,6 +190,7 @@ export class FeedForwarder implements GenerationStreamSink {
   private resync = (): void => {
     if (this.stopped) return;
     const activityChats = new Set<string>();
+    const approvalChats = new Set<string>();
     for (const { userId, orgId } of this.ctx.hub.memberUsers()) {
       void this.pushWorkspace(orgId, userId, ALL_PARTS);
       void this.agentState.connect(orgId, userId);
@@ -200,10 +201,12 @@ export class FeedForwarder implements GenerationStreamSink {
         if (sink.activityConversation !== null) activityChats.add(sink.activityConversation);
         this.track("resync_coordination", userId, this.agentState.syncCoordination(this.ctx.pool, orgId, userId, sink));
         if (typeof sink.view !== "string") continue;
+        if (sink.features.has("thread_approval")) approvalChats.add(sink.view);
         this.markDirty(sink.view);
         this.subagentTree(sink.view);
       }
     }
+    for (const chatId of approvalChats) this.pushApproval(chatId);
     for (const chatId of activityChats) this.agentState.conversationChanged(chatId);
   };
 
@@ -212,6 +215,7 @@ export class FeedForwarder implements GenerationStreamSink {
   /** One handler per NOTIFY channel (platform/notify.ts parses each
    *  payload). */
   private readonly handlers: NotifyHandlers = {
+    guild_thread_approval: (chatId) => this.pushApproval(chatId),
     guild_thread_committed: (chatId) => {
       if (this.stopped) return;
       this.track("guild_thread_committed", chatId, this.committed(chatId));
@@ -459,6 +463,27 @@ export class FeedForwarder implements GenerationStreamSink {
     } finally {
       this.publishing = false;
     }
+  }
+
+  private pushApproval(chatId: string): void {
+    void this.chains.run(`approval:${chatId}`, "guild_thread_approval", async () => {
+      const readers = this.ctx.hub.memberUsers().flatMap(({ userId, orgId }) => {
+        const sinks = this.ctx.hub.memberSinksOfUser(userId)
+          .filter((sink) => sink.view === chatId && sink.features.has("thread_approval"));
+        return sinks.length ? [{ userId, orgId, sinks }] : [];
+      });
+      if (readers.length === 0) return;
+      const users = await this.ctx.identity.getUsers(readers.map(({ userId }) => userId));
+      await Promise.all(readers.map(async ({ userId, orgId, sinks }) => {
+        const user = users.find((candidate) => candidate.id === userId && candidate.org_id === orgId);
+        if (!user) return;
+        const mode = await this.ctx.chats.approvalMode(orgId, user, chatId);
+        if (mode === undefined) return;
+        for (const sink of sinks) {
+          if (sink.view === chatId) sink.send({ type: "thread_approval", chat_id: chatId, mode });
+        }
+      }));
+    });
   }
 
   /** The owner's member sockets that display a chat: those whose newest

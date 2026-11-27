@@ -11,6 +11,8 @@ import type { ThreadEventRow } from "../../../lib/thread-events";
 import { busyFrom } from "../status";
 import { useChatData } from "./use-chat-data";
 import { resetChatStores } from "../chat-stores";
+import * as approvalApi from "../../../lib/api/approvals";
+import { useApprovalMode } from "./use-approval-mode";
 import { useMemberSocket } from "./use-member-socket";
 import { useThreadStore } from "./use-thread-store";
 import { contextUsageOf } from "../../../lib/context-usage-store";
@@ -69,7 +71,9 @@ function useHarness() {
   const outgoingRef = useRef(new Map<string, OutgoingCommand>());
   const observedUserIdsRef = useRef(new Set<string>());
   const recoverMissingChatRef = useRef<() => void>(() => {});
+  const approval = useApprovalMode(CHAT, { outgoingRef, persistCommand: async () => {} });
   const { socketRef } = useMemberSocket({
+    applyThreadApproval: approval.applyThreadApproval,
     signOut: () => {},
     thread,
     outgoing: { outgoingRef, observedUserIdsRef, settleOutgoing: () => {} },
@@ -85,7 +89,7 @@ function useHarness() {
   }, []);
   const viewChatId = thread.view.displayedChatId ?? CHAT;
   const busy = busyFrom(!!data.chatStatus[viewChatId]?.generating, thread.pendingSend, viewChatId);
-  return { data, thread, busy };
+  return { data, thread, busy, approval };
 }
 
 describe("member socket → thread store (integration)", () => {
@@ -116,6 +120,44 @@ describe("member socket → thread store (integration)", () => {
     resetChatStores();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("applies the selected thread’s live approval and preserves it over a late HTTP snapshot", async () => {
+    let resolveSnapshot!: (mode: approvalApi.ChatApprovalMode) => void;
+    const snapshot = vi.spyOn(approvalApi, "getChatApproval").mockImplementation(
+      () => new Promise((resolve) => { resolveSnapshot = resolve; }),
+    );
+    const { result, unmount } = renderHook(() => useHarness());
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const ws = FakeWebSocket.all[0]!;
+    expect(new URL(ws.url).searchParams.get("features")?.split(",")).toContain("thread_approval");
+    act(() => {
+      ws.open();
+      ws.deliver({ type: "thread_approval", chat_id: CHAT, mode: "ask" });
+    });
+    await act(async () => { resolveSnapshot("full_access"); });
+    expect(result.current.approval.approvalMode).toBe("ask");
+    act(() => ws.deliver({ type: "thread_approval", chat_id: "other", mode: "full_access" }));
+    expect(result.current.approval.approvalMode).toBe("ask");
+    act(() => ws.deliver({ type: "thread_approval", chat_id: CHAT, mode: "default" }));
+    expect(result.current.approval.approvalMode).toBe("default");
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it("keeps a sync snapshot that arrives before the displayed Thread swaps", () => {
+    const snapshot = vi.spyOn(approvalApi, "getChatApproval").mockResolvedValue(null);
+    const { result, rerender, unmount } = renderHook(({ displayed }) => {
+      const outgoingRef = useRef(new Map<string, OutgoingCommand>());
+      return useApprovalMode(displayed, { outgoingRef, persistCommand: async () => {} });
+    }, { initialProps: { displayed: CHAT } });
+    act(() => result.current.applyThreadApproval("second", "ask"));
+    expect(result.current.approvalMode).toBe("default");
+    rerender({ displayed: "second" });
+    expect(result.current.approvalMode).toBe("ask");
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    unmount();
   });
 
   it("a pending send holds busy until its own state, and a reconnect resyncs without a skeleton", async () => {

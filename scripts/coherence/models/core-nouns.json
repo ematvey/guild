@@ -66,6 +66,7 @@
         "Approval",
         "ApprovalPolicy",
         "ChatApprovalMode",
+        "ThreadApprovalMode",
         "ApprovalDecision"
       ],
       "aliases": [

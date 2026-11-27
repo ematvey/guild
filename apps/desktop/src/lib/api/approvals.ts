@@ -1,5 +1,6 @@
 // Approval policy and prompts (design spec 2026-09-12 sections D + F).
 
+import type { ThreadApprovalMode } from "@guild/wire/types";
 import { request } from "./request";
 
 const threadPath = (chatId: string) => `/api/v1/threads/${encodeURIComponent(chatId)}`;
@@ -41,7 +42,7 @@ export async function postApproval(
 
 /// Per-chat approval mode (migration 0043, the composer's selector): the
 /// chat's tool-approval default; null = the account-level policy applies.
-export type ChatApprovalMode = "ask" | "approve_for_me" | "full_access";
+export type ChatApprovalMode = Exclude<ThreadApprovalMode, "default">;
 
 export async function getApprovalPolicyPrompt(): Promise<{ prompt: string | null; default: string }> {
   const v = await request<{ prompt?: string | null; default?: string } | undefined>(

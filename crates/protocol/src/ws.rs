@@ -116,6 +116,11 @@ pub enum WsServerMsg {
     ThreadList {
         chats: Vec<serde_json::Value>,
     },
+    /// Approval mode of the selected thread, for sockets advertising `thread_approval`.
+    ThreadApproval {
+        chat_id: Uuid,
+        mode: ThreadApprovalMode,
+    },
     /// Owner-scoped thread-list spinner/unread frame (from the existing
     /// chat-status NOTIFY channel).
     ChatStatus {
@@ -353,6 +358,15 @@ pub struct ModelOption {
     /// not report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadApprovalMode {
+    Default,
+    Ask,
+    ApproveForMe,
+    FullAccess,
 }
 
 #[cfg(test)]

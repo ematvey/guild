@@ -16,6 +16,7 @@ const SERVER_TAG_NAMES = [
   "error",
   "machine_request",
   "thread_list",
+  "thread_approval",
   "chat_status",
   "thread_events",
   "sync_begin",

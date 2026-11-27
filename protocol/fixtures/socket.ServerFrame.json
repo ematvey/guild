@@ -68,6 +68,11 @@
     ]
   },
   {
+    "type": "thread_approval",
+    "chat_id": "018f0b7c-0000-7000-8000-000000000001",
+    "mode": "ask"
+  },
+  {
     "type": "chat_status",
     "chat_id": "018f0b7c-0000-7000-8000-000000000001",
     "generating": true

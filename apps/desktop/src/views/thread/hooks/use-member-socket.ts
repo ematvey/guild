@@ -2,6 +2,7 @@
 // reconciliation in both browser and Tauri webview mode. The Tauri app
 // process keeps the separate machine socket.
 import { useEffect, useRef, type RefObject } from "react";
+import type { ThreadApprovalMode } from "@guild/wire/types";
 import { toast } from "sonner";
 import { startSocket } from "../../../lib/socket-client";
 import { applyMachineList, applyMachineStatus } from "../../../lib/machines-store";
@@ -47,6 +48,7 @@ export interface OutgoingSettle {
 }
 
 export interface MemberSocketDeps {
+  applyThreadApproval: (threadId: string, mode: ThreadApprovalMode) => void;
   signOut: () => void;
   /** The open view's thread store (useThreadStore). */
   thread: ThreadStoreHandle;
@@ -58,7 +60,7 @@ export interface MemberSocketDeps {
 /** Writes the chat-list stores from socket frames; the open view's thread
  *  store and send path come in as `deps`. */
 export function useMemberSocket(deps: MemberSocketDeps) {
-  const { signOut, thread, outgoing, recoverMissingChatRef } = deps;
+  const { signOut, thread, outgoing, recoverMissingChatRef, applyThreadApproval } = deps;
   const { store, retireSendPending, openChatIdRef, onThreadStateApplied, applyChatTree, cancelPending } = thread;
   const { outgoingRef, observedUserIdsRef, settleOutgoing } = outgoing;
   const socketRef = useRef<ReturnType<typeof startSocket> | null>(null);
@@ -191,8 +193,8 @@ export function useMemberSocket(deps: MemberSocketDeps) {
   // The socket's handlers are registered once for the component lifetime.
   // Each reads this render's callbacks through `latest`, so a callback that
   // changes between renders is never called stale.
-  const latest = useRef({ applyHistory, pushedRows, sendRead, signOut, applyChatTree, cancelPending, settleEchoes });
-  latest.current = { applyHistory, pushedRows, sendRead, signOut, applyChatTree, cancelPending, settleEchoes };
+  const latest = useRef({ applyHistory, pushedRows, sendRead, signOut, applyChatTree, cancelPending, settleEchoes, applyThreadApproval });
+  latest.current = { applyHistory, pushedRows, sendRead, signOut, applyChatTree, cancelPending, settleEchoes, applyThreadApproval };
   const live = () => latest.current;
 
   // One member socket serves both browser tabs and Tauri webviews. The
@@ -255,6 +257,9 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       // ThreadState: the frame carries no seq, so it never retires a pending
       // send (that would drop `busy` before the state saying the turn is live
       // arrives) and never overrides a newer state's flag.
+      onThreadApproval: ({ chat_id, mode }) => {
+        if (chat_id === openChatIdRef.current) live().applyThreadApproval(chat_id, mode);
+      },
       onChatStatus: ({ chat_id, generating }) => {
         if (chat_id === openChatIdRef.current) return;
         chatStatusStore.update((prev) => ({
