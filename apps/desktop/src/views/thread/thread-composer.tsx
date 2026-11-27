@@ -91,33 +91,38 @@ function ApprovalModeMenu({
   approvalMode,
   accountDefault,
   pickApprovalMode,
+  disabled,
 }: {
   approvalMode: ChatApprovalMode | "default";
   accountDefault: string;
+  disabled: boolean;
   pickApprovalMode: (mode: keyof typeof APPROVAL_MODES) => void;
 }) {
   // Icon-only on narrow screens: the icon must say which mode is active,
   // not always the shield.
   const ActiveIcon = approvalMode === "default" ? ShieldCheck : APPROVAL_MODES[approvalMode].icon;
+  const trigger = (
+    <Button
+      disabled={disabled}
+      size="sm"
+      variant="ghost"
+      className={`h-8 shrink-0 gap-1 rounded-full px-2 hover:bg-foreground/10 pointer-coarse:h-10 ${
+        approvalMode === "full_access"
+          ? "text-orange-500 hover:text-orange-400"
+          : "text-muted-foreground hover:text-foreground"
+      }`}
+      title="How tool actions are approved in this chat"
+    >
+      <ActiveIcon className="size-4 shrink-0" />
+      <span className="hidden sm:inline">
+        {approvalMode === "default" ? accountDefault : APPROVAL_MODES[approvalMode].label}
+      </span>
+    </Button>
+  );
+  if (disabled) return trigger;
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          size="sm"
-          variant="ghost"
-          className={`h-8 shrink-0 gap-1 rounded-full px-2 hover:bg-foreground/10 pointer-coarse:h-10 ${
-            approvalMode === "full_access"
-              ? "text-orange-500 hover:text-orange-400"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-          title="How tool actions are approved in this chat"
-        >
-          <ActiveIcon className="size-4 shrink-0" />
-          <span className="hidden sm:inline">
-            {approvalMode === "default" ? accountDefault : APPROVAL_MODES[approvalMode].label}
-          </span>
-        </Button>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72">
         <DropdownMenuLabel className="text-xs text-muted-foreground">
           How should tool actions be approved?
@@ -506,7 +511,7 @@ export function ThreadComposer({
                 <Plus className="size-4" />
               </Button>
               <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
-              {!assistantInbox && <ApprovalModeMenu {...approval} />}
+              {!assistantInbox && <ApprovalModeMenu {...approval} disabled={holdingFirstSend || navigating} />}
               {(models?.length === 0 || agentModelUnavailable) && (
                 onConfigureModels
                   ? <Button type="button" variant="ghost" size="sm" onClick={onConfigureModels}>Configure models</Button>
