@@ -80,7 +80,7 @@ interface Reply {
   statusCode: number;
   body: string;
   headers: Record<string, unknown>;
-  raw: Buffer;
+  rawPayload: Buffer;
 }
 
 const inject = (
@@ -237,6 +237,27 @@ describe("M6 registry", () => {
       review_status: string;
     }[];
     expect(items[0]!.review_status).toBe("draft");
+  });
+
+  it("keeps published bytes and approval visible when staging a replacement fails", async () => {
+    const slug = "storage-failure";
+    const manifest = { kind: "mcp", slug, version: "1.0.0", description: "Storage failure fixture" };
+    const pack = (contents: string) => packBundle({ "manifest.json": JSON.stringify(manifest), "README.md": contents });
+    const route = `/api/v1/registry/mcp?slug=${slug}&version=1.0.0`;
+    const original = await pack("first");
+    expect((await inject("POST", route, e.adminToken, original)).statusCode).toBe(200);
+    await e.env.db.query(`UPDATE registry_items i SET review_status='approved', reviewed_version=latest_version,
+      reviewed_bundle_sha256=v.bundle_sha256 FROM registry_versions v WHERE i.id=v.item_id AND i.org_id=$1 AND i.slug=$2`,
+      [e.orgId, slug]);
+    const put = vi.spyOn(e.env.app.platform.objects, "put").mockRejectedValueOnce(new Error("object store unavailable"));
+    try {
+      expect((await inject("POST", route, e.adminToken, await pack("replacement"))).statusCode).toBe(500);
+    } finally {
+      put.mockRestore();
+    }
+    const download = await inject("GET", `/api/v1/registry/mcp/${slug}/1.0.0/bundle`, e.memberToken);
+    expect(download.statusCode).toBe(200);
+    expect(download.rawPayload.equals(original)).toBe(true);
   });
 
   it("refuses republishing a superseded version", async () => {

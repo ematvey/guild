@@ -10,6 +10,13 @@ import { canonicalJson } from "../domain/json.js";
 
 const MAINTAINERS_ONLY = "only the item's maintainers can publish it";
 
+export function supersededVersion(): ApiError {
+  return ApiError.conflict(
+    "version_superseded",
+    "this version was already superseded by a newer release — publish a new version instead",
+  );
+}
+
 export interface RegistryItemRow {
   slug: string;
   description: string;
@@ -125,7 +132,7 @@ export class RegistryStore {
     bundleSha256: string,
     publisher: string,
     skill: { md_text: string; files: Array<{ path: string; size: number; sha256: string }> } | null = null,
-    gate: { userId: string; role: string; isTeamMember: boolean } | null = null,
+    gate: { userId: string; role: string } | null = null,
   ): Promise<void> {
     return withTransaction(this.pool, async (client) => {
       const itemRes = await client.query<{
@@ -151,7 +158,13 @@ export class RegistryStore {
         if (item.tombstoned_at !== null) throw ApiError.forbidden("this item was unpublished");
         if (item.maintainer_gated && gate.role !== "admin") {
           const owner = item.owner_user_id !== null && item.owner_user_id === gate.userId;
-          if (!owner && !(item.owner_team_id !== null && gate.isTeamMember)) throw ApiError.forbidden(MAINTAINERS_ONLY);
+          if (!owner) {
+            const membership = await client.query(
+              "SELECT 1 FROM team_members WHERE team_id=$1 AND user_id=$2 FOR SHARE",
+              [item.owner_team_id, gate.userId],
+            );
+            if (!membership.rowCount) throw ApiError.forbidden(MAINTAINERS_ONLY);
+          }
         }
       }
       if (item !== undefined) {
@@ -161,10 +174,7 @@ export class RegistryStore {
             [item.id, version],
           );
           if (exists.rows.length > 0) {
-            throw ApiError.conflict(
-              "version_superseded",
-              "this version was already superseded by a newer release — publish a new version instead",
-            );
+            throw supersededVersion();
           }
         }
         const prevRes = await client.query<{ manifest: unknown; bundle_sha256: string | null }>(

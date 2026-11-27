@@ -89,7 +89,8 @@ function fakeDeps(options: FakeOptions): { deps: SkillRuntimeDeps; recorded: Rec
     log: { warn: () => {} },
     registry: {
       itemControl: async () => (control as never) ?? null,
-      getVersionMeta: async (_orgId, _kind, _slug, _version) => (meta as never) ?? null,
+      getVersionMeta: async (_orgId, _kind, _slug, version) =>
+        options.versions && !options.versions.some((row) => row.version === version) ? null : (meta as never) ?? null,
       publishGate: async () => {
         if (options.gate === "forbidden") throw ApiError.forbidden("gated");
       },
