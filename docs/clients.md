@@ -529,16 +529,11 @@ Each shows a "check again" button that re-reads the surface, because the
 `standalone` flag and the media query change only on a fresh launch — the
 honest check is a re-read, not an assumption.
 
-Still missing, and deliberately so: the service worker, a VAPID key pair per
-org origin, subscription storage, and the `push` handler. Those belong to the
-push model decision (§8.6), not to the install step.
+#### Installed viewport
 
-#### Viewport: no `viewport-fit=cover`
-
-The installed app does **not** ask for full-bleed. `apps/desktop/index.html`
-carries a plain viewport (`width=device-width, initial-scale=1.0,
-maximum-scale=1, user-scalable=no`) and the status bar style is `black`, not
-`black-translucent`.
+The installed app uses a device-width viewport with an initial scale of 1.
+Readers can pinch to zoom. The keyboard resizes the content area, and the
+status bar uses the `black` style.
 
 Measured on iOS 26, iPhone 16 Pro Max (440×956, insets 62/34): with `cover`
 the first launch is correct (`innerHeight` 956), but after the Google SSO

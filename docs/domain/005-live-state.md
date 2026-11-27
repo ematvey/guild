@@ -94,7 +94,7 @@ Skills are not sent over the socket. The Machine pulls them over HTTP (see 004).
 
 ## Addresses
 
-All navigation state is URL state. The route model parses the path into a `ChatRoute` and applies changes as patches, and one function writes every history entry. A discrete pick pushes an entry; a text filter or a normalizing rewrite replaces one. A deep link, a reload and back or forward all land where the Member was. An unknown address is replaced by the page actually shown.
+All navigation state is URL state. The route model parses the path into a `ChatRoute` and applies changes as patches, and one function writes every history entry. A discrete pick pushes an entry; a text filter or a normalizing rewrite replaces one. A deep link, a reload and back or forward all land where the Member was. An unknown address is replaced by the page actually shown. A Skill editor address includes its selected file and Preview pane. The catalog places `~` before a Skill slug that matches a page name, so `/skills/~new` opens the Skill named `new`.
 
 ## The client
 

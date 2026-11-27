@@ -90,11 +90,11 @@ const TRIGGERS = ["message", "routine", "manual", "delegation"] as const;
 /** True when a run that is new to the traces table belongs in it: same
  *  agent projection, status and trigger filters, and no text search (the
  *  search runs over trace-store fields the run frame does not carry). */
-export function runMatchesFilters(run: AgentRun, filters: ActivityFilters, agentId?: string): boolean {
+export function runMatchesFilters(run: AgentRun, filters: ActivityFilters, agentId?: string, seeded = false): boolean {
   if (agentId !== undefined && run.agent_id !== agentId) return false;
   if (filters.status !== "all" && run.status !== filters.status) return false;
   if (filters.trigger !== "all" && run.trigger !== filters.trigger) return false;
-  return filters.q.trim() === "";
+  return seeded || filters.q.trim() === "";
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
@@ -172,16 +172,18 @@ export function ActivityPage({
     let summary = summarySeed;
     for (const run of pushed?.runs?.values() ?? []) {
       const before = rows.get(run.id);
-      if (before === undefined && !runMatchesFilters(run, filters, agentId)) continue;
+      const matches = runMatchesFilters(run, filters, agentId, before !== undefined);
+      if (before === undefined && !matches) continue;
       const after = before === undefined ? traceFromRun(run) : traceWithRun(before, run);
       if (before === undefined) added.push(after);
-      else rows.set(run.id, after);
+      else if (matches) rows.set(run.id, after);
+      else rows.delete(run.id);
       if (summary !== null) summary = summaryWithTrace(summary, before, after);
     }
     return {
       traces: [...added.reverse(), ...rows.values()],
       summary,
-      total: (traceSeed?.total ?? 0) + added.length,
+      total: (traceSeed?.total ?? 0) + added.length - (seed.length - rows.size),
     };
   }, [tab, traceSeed, pushed, summarySeed, total, filters, agentId]);
 

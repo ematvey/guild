@@ -89,7 +89,7 @@ function filtersFrom(search: string): ActivityFilters {
   const period = params.get("period");
   return {
     tab:
-      tab === "calls" || tab === "chats" || tab === "sessions"
+      tab === "traces" || tab === "calls" || tab === "chats" || tab === "sessions"
         ? tab === "sessions"
           ? "chats"
           : tab

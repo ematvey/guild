@@ -123,7 +123,7 @@ function HeaderEditor({
             value={row.value}
             onChange={(e) => onChange(rows.map((r, j) => (j === i ? { ...r, value: e.target.value } : r)))}
           />
-          <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, j) => j !== i))}>
+          <Button variant="ghost" size="sm" aria-label={`Remove header ${row.key || i + 1}`} onClick={() => onChange(rows.filter((_, j) => j !== i))}>
             <Trash2 className="size-4" />
           </Button>
         </div>

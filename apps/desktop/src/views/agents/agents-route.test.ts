@@ -32,6 +32,7 @@ const routes: AgentsRoute[] = [
   },
   { view: "agent", agentId: "a1", tab: "settings" },
   AGENTS_ACTIVITY,
+  { view: "activity", filters: { ...DEFAULT_ACTIVITY_FILTERS, tab: "traces" } },
   {
     view: "activity",
     filters: {

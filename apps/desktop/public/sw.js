@@ -30,10 +30,13 @@ self.addEventListener("fetch", (event) => {
     (async () => {
       try {
         const res = await fetch(req);
-        if (res.ok) await (await caches.open(SHELL)).put(req, res.clone());
+        if (res.ok) {
+          const copy = res.clone();
+          event.waitUntil(caches.open(SHELL).then((cache) => cache.put(req, copy)).catch(() => {}));
+        }
         return res;
       } catch {
-        const cached = await caches.match(req);
+        const cached = await caches.match(req).catch(() => undefined);
         if (cached) return cached;
         return new Response("offline", { status: 503, statusText: "offline" });
       }

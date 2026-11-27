@@ -161,6 +161,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
                   variant="ghost"
                   size="icon"
                   className="size-9 text-muted-foreground pointer-coarse:size-10"
+                  aria-label={`Actions for ${row.original.email}`}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <Ellipsis className="size-4" />

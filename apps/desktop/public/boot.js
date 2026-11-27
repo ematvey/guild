@@ -10,13 +10,3 @@ try {
 } catch {
   document.documentElement.classList.add("dark");
 }
-
-// iOS Safari ignores user-scalable=no: block its page-zoom pinch gestures
-// directly, or a pinch leaves the page zoomed and pannable horizontally
-// (gesturestart/change are Safari-specific events).
-document.addEventListener("gesturestart", (e) => {
-  e.preventDefault();
-});
-document.addEventListener("gesturechange", (e) => {
-  e.preventDefault();
-});

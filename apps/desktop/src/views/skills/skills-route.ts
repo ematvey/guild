@@ -4,6 +4,7 @@
 // thread or the device dialog is, so deep links, reloads and back/forward
 // land exactly where the user was.
 
+import { isMarkdownPath } from "./skill-files";
 import type { EditorMode } from "../../../../control-center/src/skills/SkillEditor";
 import type { SkillFilterKind, SkillSortKey } from "./SkillsPanel";
 
@@ -19,10 +20,10 @@ export const DEFAULT_CATALOG_QUERY: SkillsCatalogQuery = { q: "", filter: "all",
 /** The file a detail or editor shows when the route names none. */
 export const SKILL_ENTRY_FILE = "SKILL.md";
 
-/** One /skills... route. `activity`, `machine` and `new` are reserved
- *  segments: slugs are server-issued identifiers that can never collide
- *  with them, so the parser can tell a tab from a detail page without a
- *  lookup. */
+const PAGE_NAMES = new Set(["activity", "machine", "new"]);
+
+/** The `~` prefix disambiguates a detail slug matching a page name.
+ * Registry slugs contain only lowercase letters, digits, underscores and hyphens. */
 export interface SkillsRoute {
   management?: true;
   view: "catalog" | "activity" | "machine";
@@ -35,6 +36,8 @@ export interface SkillsRoute {
    *  /skills/<slug>/edit/files/<path>, /skills/new/files/<path>); absent =
    *  SKILL.md. */
   file?: string;
+  /** Preview of the current editor file; omitted for Write. */
+  pane?: "preview";
   /** The catalog's search, filter and sort; absent = the defaults. It rides
    *  on the catalog's detail and editor addresses too, so their Back
    *  returns to the list as it was. */
@@ -81,7 +84,11 @@ export function catalogQueryString(query: SkillsCatalogQuery | undefined): strin
 export function parseSkillsRoute(parts: string[], search = ""): SkillsRoute {
   const seg = parts[0];
   const catalog = parseCatalogQuery(search);
-  const withQuery = (route: SkillsRoute): SkillsRoute => (catalog === undefined ? route : { ...route, catalog });
+  const withQuery = (route: SkillsRoute): SkillsRoute => ({
+    ...route,
+    ...(catalog === undefined ? {} : { catalog }),
+    ...(route.editor !== null && isMarkdownPath(route.file ?? SKILL_ENTRY_FILE) && new URLSearchParams(search).get("pane") === "preview" ? { pane: "preview" } : {}),
+  });
   const fileAt = (i: number): Pick<SkillsRoute, "file"> => {
     const file = parts[i] === "files" ? parts.slice(i + 1).join("/") : "";
     return file !== "" && file !== SKILL_ENTRY_FILE ? { file } : {};
@@ -90,8 +97,9 @@ export function parseSkillsRoute(parts: string[], search = ""): SkillsRoute {
   if (seg === "activity") return { view: "activity", slug: null, editor: null };
   if (seg === "machine") return { view: "machine", slug: null, editor: null };
   if (seg === "new") return withQuery({ view: "catalog", slug: null, editor: "new", ...fileAt(1) });
-  if (parts[1] === "edit") return withQuery({ view: "catalog", slug: seg, editor: seg, ...fileAt(2) });
-  return withQuery({ view: "catalog", slug: seg, editor: null, ...fileAt(1) });
+  const slug = seg.startsWith("~") && PAGE_NAMES.has(seg.slice(1)) ? seg.slice(1) : seg;
+  if (parts[1] === "edit") return withQuery({ view: "catalog", slug, editor: slug, ...fileAt(2) });
+  return withQuery({ view: "catalog", slug, editor: null, ...fileAt(1) });
 }
 
 const fileSuffix = (file: string | undefined): string =>
@@ -103,10 +111,11 @@ const fileSuffix = (file: string | undefined): string =>
 export function skillsRoutePath(skills: SkillsRoute): string {
   if (skills.view === "activity") return "/skills/activity";
   if (skills.view === "machine") return "/skills/machine";
-  const query = catalogQueryString(skills.catalog);
-  if (skills.editor === "new") return `/skills/new${fileSuffix(skills.file)}${query}`;
+  let query = catalogQueryString(skills.catalog);
+  if (skills.editor !== null && skills.pane === "preview" && isMarkdownPath(skills.file ?? SKILL_ENTRY_FILE)) query += query ? "&pane=preview" : "?pane=preview";
+  if (skills.editor === "new" && skills.slug === null) return `/skills/new${fileSuffix(skills.file)}${query}`;
   if (skills.slug !== null) {
-    const base = `/skills/${encodeURIComponent(skills.slug)}`;
+    const base = `/skills/${PAGE_NAMES.has(skills.slug) ? "~" : ""}${encodeURIComponent(skills.slug)}`;
     return `${base}${skills.editor !== null ? "/edit" : ""}${fileSuffix(skills.file)}${query}`;
   }
   return `/skills${query}`;
@@ -126,7 +135,7 @@ export function skillsPageState(route: SkillsRoute): {
     tab: route.view,
     selected: route.editor === null ? route.slug : null,
     editor:
-      route.editor === null ? null : route.editor === "new" ? { mode: "create" } : { mode: "edit", slug: route.editor },
+      route.editor === null ? null : route.slug === null ? { mode: "create" } : { mode: "edit", slug: route.editor },
     file: route.file ?? SKILL_ENTRY_FILE,
     catalog: route.catalog ?? DEFAULT_CATALOG_QUERY,
   };
@@ -134,8 +143,9 @@ export function skillsPageState(route: SkillsRoute): {
 
 /** The route showing `file` on the same page; SKILL.md is the bare one. */
 export function withSkillFile(route: SkillsRoute, file: string): SkillsRoute {
-  const { file: _drop, ...rest } = route;
-  return file === SKILL_ENTRY_FILE || file === "" ? rest : { ...rest, file };
+  const { file: _drop, pane, ...rest } = route;
+  const next = file === SKILL_ENTRY_FILE || file === "" ? rest : { ...rest, file };
+  return pane && isMarkdownPath(file || SKILL_ENTRY_FILE) ? { ...next, pane } : next;
 }
 
 /** The route with a changed catalog query; the default query is the bare

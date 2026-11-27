@@ -248,7 +248,12 @@ export function SkillsPanel({
           onBack={() => onNavigate(toCatalog({ view: "catalog", slug: null, editor: null }))}
           onSaved={(slug) => onNavigate(toCatalog({ view: "catalog", slug, editor: null }))}
           file={file}
-          onSelectFile={(path, options) => onNavigate(withSkillFile(route, path), options)}
+          pane={route.pane ?? "write"}
+          onPaneChange={(pane) => onNavigate({ ...route, pane: pane === "preview" ? pane : undefined })}
+          onSelectFile={(path, options) => {
+            const next = withSkillFile(route, path);
+            onNavigate(options?.pane === "write" ? { ...next, pane: undefined } : next, { replace: options?.replace });
+          }}
         />
       </div>
     );

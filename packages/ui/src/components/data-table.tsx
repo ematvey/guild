@@ -185,6 +185,7 @@ export function DataTable<T>({
               variant="ghost"
               size="icon"
               className="size-7"
+              aria-label="Previous page"
               disabled={!table.getCanPreviousPage()}
               onClick={() => table.previousPage()}
             >
@@ -194,6 +195,7 @@ export function DataTable<T>({
               variant="ghost"
               size="icon"
               className="size-7"
+              aria-label="Next page"
               disabled={!table.getCanNextPage()}
               onClick={() => table.nextPage()}
             >

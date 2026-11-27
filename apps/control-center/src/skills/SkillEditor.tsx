@@ -217,11 +217,13 @@ export interface SkillEditorProps {
   onSaved: (slug: string) => void;
   /** The bundle file being edited (route state); SKILL.md when none. */
   file?: string;
+  pane: EditorPane;
+  onPaneChange: (pane: EditorPane) => void;
   /** `replace` when the shown file is gone (deleted), not a step back. */
-  onSelectFile?: (path: string, options?: { replace?: boolean }) => void;
+  onSelectFile: (path: string, options?: { replace?: boolean; pane?: EditorPane }) => void;
 }
 
-export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", onSelectFile }: SkillEditorProps) {
+export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", onSelectFile, pane, onPaneChange }: SkillEditorProps) {
   const [form, setForm] = useState<EditorForm>({
     slug: "",
     description: "",
@@ -230,9 +232,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
     files: [],
   });
   const [teams, setTeams] = useState<EditorTeam[] | null>(null);
-  const [pane, setPane] = useState<EditorPane>("write");
   const selectedPath = file;
-  const setSelectedPath = (path: string, options?: { replace?: boolean }) => onSelectFile?.(path, options);
   const [newPath, setNewPath] = useState("");
   const [addingFile, setAddingFile] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -329,16 +329,15 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
       return;
     }
     setForm((f) => ({ ...f, files: [...f.files, { path, content: "" }] }));
-    setSelectedPath(path);
+    onSelectFile(path, { pane: "write" });
     setNewPath("");
     setAddingFile(false);
-    setPane("write");
   };
 
   const deleteFile = () => {
     if (currentPath === "SKILL.md") return;
     setForm((f) => ({ ...f, files: f.files.filter((entry) => entry.path !== currentPath) }));
-    setSelectedPath("SKILL.md", { replace: true });
+    onSelectFile("SKILL.md", { replace: true });
   };
 
   if (loadFailed === null) {
@@ -464,7 +463,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
               className="max-h-[55vh] overflow-y-auto rounded-lg border border-border bg-card p-1.5"
               aria-label="Bundle files"
             >
-              <FileTree nodes={tree} selected={currentPath} onSelect={(path) => setSelectedPath(path)} />
+              <FileTree nodes={tree} selected={currentPath} onSelect={onSelectFile} />
             </div>
             {addingFile ? (
               <div className="flex flex-col gap-1">
@@ -538,7 +537,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
                     aria-pressed={pane === value}
                     aria-label={`${label} pane`}
                     disabled={busy}
-                    onClick={() => setPane(value)}
+                    onClick={() => onPaneChange(value)}
                   >
                     {label}
                   </Button>
