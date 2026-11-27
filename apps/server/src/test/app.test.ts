@@ -78,7 +78,7 @@ describe("web UI fallback", () => {
     const app = await makeApp();
     const res = await app.inject({ method: "GET", url: "/thread/abc123" });
     expect(res.statusCode).toBe(503);
-    expect(res.body).toContain("chat app not built");
+    expect(res.body).toContain("Work app not built");
     await app.close();
   });
 });

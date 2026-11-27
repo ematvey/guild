@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
@@ -68,8 +71,12 @@ describe("cors", () => {
 });
 
 describe("web security headers", () => {
-  it("serves the SPA shell with a CSP and nosniff", async () => {
-    const app = await buildApp(cfg());
+  it("serves the SPA shell with a CSP and nosniff", async ({ onTestFinished }) => {
+    const dist = await mkdtemp(path.join(tmpdir(), "guild-test-web-"));
+    onTestFinished(() => rm(dist, { recursive: true, force: true }));
+    await writeFile(path.join(dist, "index.html"), "<!doctype html><title>Guild</title>");
+    const app = await buildApp({ ...cfg(), webDistDir: dist });
+    onTestFinished(() => app.close());
     const res = await app.inject({ method: "GET", url: "/" });
     expect(res.statusCode).toBe(200);
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
@@ -77,6 +84,5 @@ describe("web security headers", () => {
     expect(res.headers["referrer-policy"]).toBe("no-referrer");
     expect(String(res.headers["content-security-policy"])).toContain("default-src 'self'");
     expect(String(res.headers["content-security-policy"])).toContain("frame-ancestors 'none'");
-    await app.close();
   });
 });
