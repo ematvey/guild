@@ -161,7 +161,9 @@ export function UsageTab({ id }: { id: string }) {
               <Table
                 head={["Tool", "Calls", "Failed", "Slowest 5%"]}
                 rows={usage.by_tool.map((t) => [
-                  <span className="font-mono text-xs">{t.tool}</span>,
+                  <span key={t.tool} className="font-mono text-xs">
+                    {t.tool}
+                  </span>,
                   compactCount(t.calls),
                   t.errors === 0 ? "—" : String(t.errors),
                   millis(t.p95_ms),

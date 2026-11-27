@@ -28,23 +28,25 @@ export type PushRoute = (next: RoutePatch, options?: RouteNavOptions) => void;
 
 /** The address a resolved route lives at. */
 export function routePath(resolved: ChatRoute): string {
-  const path = resolved.projectsPage ? "/projects" : chatRoutePath(
-    resolved.chatId,
-    resolved.projectId,
-    resolved.overlay,
-    resolved.skills,
-    resolved.tab,
-    resolved.settingsSection,
-    resolved.settingsDetail,
-    resolved.newChat,
-    resolved.agents,
-    resolved.usage,
-    resolved.integrations,
-    resolved.apps ?? null,
-  );
+  const path = resolved.projectsPage
+    ? "/projects"
+    : chatRoutePath(
+        resolved.chatId,
+        resolved.projectId,
+        resolved.overlay,
+        resolved.skills,
+        resolved.tab,
+        resolved.settingsSection,
+        resolved.settingsDetail,
+        resolved.newChat,
+        resolved.agents,
+        resolved.usage,
+        resolved.integrations,
+        resolved.apps ?? null,
+      );
   const [pathname, existingQuery] = path.split("?");
   const query = new URLSearchParams(existingQuery);
-  new URLSearchParams(previewQuery(resolved)).forEach((value, key) => query.set(key, value));
+  for (const [key, value] of new URLSearchParams(previewQuery(resolved))) query.set(key, value);
   if (resolved.searchOpen) query.set("search", "1");
   if (resolved.historyFilter && !isControlRoute(resolved)) query.set("history", resolved.historyFilter);
   const surfacePath = isControlRoute(resolved) ? CONTROL_PREFIX + pathname : pathname;
