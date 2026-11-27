@@ -105,7 +105,6 @@ export async function publishRegistryBundle(
     sha256,
     userId,
     skill,
-    { userId, role },
   );
   // The activity feed tells a first publish from a republish. Skill events
   // carry the publisher; best-effort.

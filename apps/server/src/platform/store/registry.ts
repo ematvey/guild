@@ -132,7 +132,6 @@ export class RegistryStore {
     bundleSha256: string,
     publisher: string,
     skill: { md_text: string; files: Array<{ path: string; size: number; sha256: string }> } | null = null,
-    gate: { userId: string; role: string } | null = null,
   ): Promise<void> {
     return withTransaction(this.pool, async (client) => {
       const itemRes = await client.query<{
@@ -154,20 +153,21 @@ export class RegistryStore {
       // Publish gate re-checked under the row lock (spec §1.2): the
       // check-then-publish race is closed by deciding here, on the same
       // snapshot the version insert commits against.
-      if (gate !== null && item !== undefined) {
+      if (item !== undefined) {
         if (item.tombstoned_at !== null) throw ApiError.forbidden("this item was unpublished");
-        if (item.maintainer_gated && gate.role !== "admin") {
-          const owner = item.owner_user_id !== null && item.owner_user_id === gate.userId;
-          if (!owner) {
+        if (item.maintainer_gated && item.owner_user_id !== publisher) {
+          const member = await client.query<{ role: string }>(
+            "SELECT role FROM users WHERE id=$1 AND org_id=$2 FOR SHARE",
+            [publisher, orgId],
+          );
+          if (member.rows[0]?.role !== "admin") {
             const membership = await client.query(
               "SELECT 1 FROM team_members WHERE team_id=$1 AND user_id=$2 FOR SHARE",
-              [item.owner_team_id, gate.userId],
+              [item.owner_team_id, publisher],
             );
             if (!membership.rowCount) throw ApiError.forbidden(MAINTAINERS_ONLY);
           }
         }
-      }
-      if (item !== undefined) {
         if (item.latest_version !== version) {
           const exists = await client.query(
             "SELECT 1::int8 FROM registry_versions WHERE item_id = $1 AND version = $2",
