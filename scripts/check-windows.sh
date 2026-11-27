@@ -10,4 +10,4 @@ if ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
   echo "      install it with: rustup target add $TARGET"
   exit 2
 fi
-cargo check -p guild-app-server --target "$TARGET" --lib
+cargo check -p guild-app-server --target "$TARGET" --lib || exit 1
