@@ -162,7 +162,6 @@ export async function dispatch(
   clientTemperature: number | null = null,
 ): Promise<RoutedCall> {
   const route = await ctx.gatewayStore.resolveRoute(orgId, model, ctx.masterKey());
-  await ctx.usage.ensureOnce();
   await enforceQuota(ctx.usage, orgId, model, route);
   const provider = forProtocol(route.protocol);
   if (provider === null) {

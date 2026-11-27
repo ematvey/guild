@@ -58,10 +58,13 @@ export class UsageSink {
     this.pool = pool;
   }
 
-  /** The table-creation DDL; runs once per sink. Callers that need the table to exist (quota reads) await this. */
-  ensureOnce(): Promise<void> {
+  /** Share initialization across accounting writes and quota reads. Retry a failed attempt. */
+  private ensureOnce(): Promise<void> {
     if (this.ready === null) {
-      this.ready = this.client.ensureUsageTable();
+      this.ready = this.client.ensureUsageTable().catch((error: unknown) => {
+        this.ready = null;
+        throw error;
+      });
     }
     return this.ready;
   }
@@ -78,6 +81,7 @@ export class UsageSink {
 
   private async write(event: UsageEvent): Promise<void> {
     try {
+      await this.ensureOnce();
       let teamId = event.team_id;
       if (teamId === null) teamId = await primaryTeamId(this.pool, event.user_id, event.org_id);
       await this.client.insert("usage_events", [
@@ -100,15 +104,18 @@ export class UsageSink {
     }
   }
 
-  /** Month-to-date spend for one (org, model) — quota enforcement
-   *  (spec §4.5). Degrades to 0.0 when the table is not initialized yet. */
+  /** Month-to-date spend for one (org, model). Quota reads fail closed. */
   async monthSpend(orgId: string, model: string): Promise<number> {
+    await this.ensureOnce();
     const startOfMonth = startOfMonthUtc();
     const rows = await this.client.query(
-      `SELECT coalesce(sum(cost_usd), 0) FROM ${dedupedUsageEvents("org_id = toUUID(?) AND model = ? AND ts >= toDateTime(?)")}`,
+      `SELECT coalesce(sum(cost_usd), 0) AS spent FROM ${dedupedUsageEvents("org_id = toUUID(?) AND model = ? AND ts >= toDateTime(?)")}`,
       [orgId, model, startOfMonth.getTime() / 1000],
     );
-    return firstNumber(rows);
+    const raw = rows[0]?.spent;
+    const spent = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : raw;
+    if (typeof spent !== "number" || !Number.isFinite(spent)) throw new Error("invalid monthly spend");
+    return spent;
   }
 }
 
@@ -143,13 +150,6 @@ export function startOfDayUtc(now = new Date()): Date {
 
 export function newRequestId(): string {
   return uuidv7();
-}
-
-function firstNumber(rows: Record<string, unknown>[]): number {
-  const value = Object.values(rows[0] ?? {})[0];
-  if (typeof value === "number") return value;
-  if (typeof value === "string") return Number(value);
-  return 0;
 }
 
 export function errorText(error: unknown): string {
