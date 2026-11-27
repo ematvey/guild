@@ -222,8 +222,14 @@ async fn ws_session(
     let hooks = crate::artifacts::registry_hooks(cloud.clone(), shared.artifacts.clone());
     // Pull the workspace's pins on connect. A change push or reconnect retries a failed pull.
     let pull_cloud = cloud.clone();
+    let root = crate::fs_bridge::skills_home();
+    let generation = crate::skill_sync::reserve(&root, &pull_cloud.base_url).await;
     tokio::spawn(async move {
-        match pull_skills(&pull_cloud).await {
+        let result = match generation {
+            Ok(generation) => sync_skills(&pull_cloud, None, &root, generation).await,
+            Err(e) => Err(e),
+        };
+        match result {
             Ok(summary) => crate::trace!(
                 "skills connect pull: updated={:?} removed={:?} failed={:?}",
                 summary["updated"],
@@ -297,11 +303,17 @@ async fn ws_session(
                         ServerFrame::MachineRequest { request_id, op, payload } => {
                             let outbound = queue_result.clone();
                             let cloud = cloud.clone();
+                            let root = crate::fs_bridge::skills_home();
+                            let generation = if op == "skills.sync_v1" {
+                                Some(crate::skill_sync::reserve(&root, &cloud.base_url).await)
+                            } else {
+                                None
+                            };
                             tokio::spawn(async move {
-                                let result = if op == "skills.sync_v1" {
-                                    sync_skills(&payload, &cloud).await
-                                } else {
-                                    machine_request_result(&op, &payload).await
+                                let result = match generation {
+                                    Some(Ok(generation)) => sync_skills(&cloud, Some(payload), &root, generation).await,
+                                    Some(Err(e)) => Err(e),
+                                    None => machine_request_result(&op, &payload).await,
                                 };
                                 let (ok, resp_payload, error) = match result {
                                     Ok(v) => (true, Some(v), None),
@@ -403,32 +415,27 @@ fn valid_version(version: &str) -> bool {
 /// scope. The bearer-auth fetch path is the machine link's own cloud
 /// client, the same one dispatched tools fetch artifacts with.
 async fn sync_skills(
-    payload: &serde_json::Value,
     cloud: &CloudClient,
+    payload: Option<serde_json::Value>,
+    root: &Path,
+    generation: uuid::Uuid,
 ) -> Result<serde_json::Value, String> {
-    let mut payload = payload.clone();
+    let mut payload = match payload {
+        Some(payload) => payload,
+        None => pull_skill_payload(cloud).await?,
+    };
     fill_sync_urls(&mut payload, cloud.base_url.trim_end_matches('/'));
-    crate::skill_sync::sync(
+    crate::skill_sync::reconcile(
         &payload,
         &cloud.base_url,
-        |url: String| {
-            let cloud = cloud.clone();
-            async move { crate::skill_sync::fetch_bundle(&cloud, &url).await }
-        },
-        &crate::fs_bridge::skills_home(),
+        generation,
+        |url| async move { crate::skill_sync::fetch_bundle(cloud, &url).await },
+        root,
     )
     .await
 }
 
-/// Fetches this workspace's current pins when the Machine connects. Both the
-/// pull and later push reconcile the pins under the authenticated workspace key.
-async fn pull_skills(cloud: &CloudClient) -> Result<serde_json::Value, String> {
-    pull_skills_at(cloud, &crate::fs_bridge::skills_home()).await
-}
-
-/// `pull_skills` with an explicit root — the test seam (the env-var root
-/// races parallel tests).
-async fn pull_skills_at(cloud: &CloudClient, root: &Path) -> Result<serde_json::Value, String> {
+async fn pull_skill_payload(cloud: &CloudClient) -> Result<serde_json::Value, String> {
     let url = format!(
         "{}/api/v1/skills/sync-payload",
         cloud.base_url.trim_end_matches('/')
@@ -443,22 +450,9 @@ async fn pull_skills_at(cloud: &CloudClient, root: &Path) -> Result<serde_json::
     let resp = CloudClient::check(resp)
         .await
         .map_err(|e| format!("sync payload fetch failed: {e}"))?;
-    let payload: serde_json::Value = resp
-        .json()
+    resp.json()
         .await
-        .map_err(|e| format!("sync payload decode failed: {e}"))?;
-    let mut payload = payload;
-    fill_sync_urls(&mut payload, cloud.base_url.trim_end_matches('/'));
-    crate::skill_sync::sync(
-        &payload,
-        &cloud.base_url,
-        |url: String| {
-            let cloud = cloud.clone();
-            async move { crate::skill_sync::fetch_bundle(&cloud, &url).await }
-        },
-        root,
-    )
-    .await
+        .map_err(|e| format!("sync payload decode failed: {e}"))
 }
 
 /// What this engine serves: the `machine_request` ops (`skills.sync_v1`,
@@ -1578,7 +1572,12 @@ mod tests {
             base_url: base,
             token: "tok".into(),
         };
-        let summary = pull_skills_at(&cloud, &skills_home).await.unwrap();
+        let generation = crate::skill_sync::reserve(&skills_home, &cloud.base_url)
+            .await
+            .unwrap();
+        let summary = sync_skills(&cloud, None, &skills_home, generation)
+            .await
+            .unwrap();
         assert_eq!(summary["updated"], serde_json::json!(["demo-skill"]));
         assert_eq!(summary["removed"], serde_json::json!([]));
         assert_eq!(summary["failed"], serde_json::json!([]));
@@ -1600,7 +1599,12 @@ mod tests {
 
         // The empty payload (every pin gone) converges the pulled dir away.
         *payload.guard() = serde_json::json!({"skills": []});
-        let summary = pull_skills_at(&cloud, &skills_home).await.unwrap();
+        let generation = crate::skill_sync::reserve(&skills_home, &cloud.base_url)
+            .await
+            .unwrap();
+        let summary = sync_skills(&cloud, None, &skills_home, generation)
+            .await
+            .unwrap();
         assert_eq!(summary["removed"], serde_json::json!(["demo-skill"]));
         assert!(!skill_dir.exists());
         assert!(user_dir.join("SKILL.md").exists());

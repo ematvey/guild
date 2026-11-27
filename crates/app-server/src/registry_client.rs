@@ -254,6 +254,15 @@ pub async fn install_bundle(
     dest: PathBuf,
     provenance: impl FnOnce(&BundleManifest) -> SkillProvenance + Send + 'static,
 ) -> Result<BundleManifest, String> {
+    install_reserved_bundle(bytes, dest, None, provenance).await
+}
+
+pub(super) async fn install_reserved_bundle(
+    bytes: Vec<u8>,
+    dest: PathBuf,
+    generation: Option<uuid::Uuid>,
+    provenance: impl FnOnce(&BundleManifest) -> SkillProvenance + Send + 'static,
+) -> Result<BundleManifest, String> {
     let slug = dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -266,12 +275,15 @@ pub async fn install_bundle(
         std::fs::create_dir_all(parent).map_err(|e| format!("{slug}: {e}"))?;
         let nonce = uuid::Uuid::now_v7().simple();
         let staging = parent.join(format!(".{slug}-staging-{nonce}"));
-        let previous = parent.join(format!(".{slug}-previous-{nonce}"));
         let result = (|| -> anyhow::Result<BundleManifest> {
             let manifest = registry::extract(&bytes, &staging).context("extract failed")?;
             anyhow::ensure!(manifest.kind == "skill" && manifest.slug == slug, "unexpected skill bundle identity");
             let mut next = provenance(&manifest);
             let _lock = lock_skills(parent)?;
+            if let Some(generation) = generation {
+                let owner = next.sync_workspaces.keys().next().context("missing workspace owner")?;
+                crate::skill_sync::ensure_current(parent, owner, generation)?;
+            }
             let moved_old = match std::fs::symlink_metadata(&dest) {
                 Ok(meta) => {
                     anyhow::ensure!(meta.is_dir(), "refusing to replace a non-directory skill");
@@ -290,7 +302,11 @@ pub async fn install_bundle(
                     old.sync_workspaces.append(&mut next.sync_workspaces);
                     let agrees = old.sync_workspaces.values().all(|hash| hash == &next.bundle_hash);
                     if !agrees || old.bundle_hash == next.bundle_hash {
+                        if !agrees && old.bundle_hash != next.bundle_hash {
+                            retain_candidate(&dest, &staging, &next)?;
+                        }
                         write_sidecar(&dest, &old)?;
+                        prune_pending(&dest, &old)?;
                         anyhow::ensure!(agrees, "workspaces request different bundles for this skill");
                         return Ok(manifest);
                     }
@@ -298,16 +314,8 @@ pub async fn install_bundle(
                 }
             }
             write_sidecar(&staging, &next).context("sidecar write failed")?;
-            if moved_old {
-                std::fs::rename(&dest, &previous).context("moving previous install failed")?;
-            }
-            if let Err(e) = std::fs::rename(&staging, &dest) {
-                if moved_old {
-                    std::fs::rename(&previous, &dest).context("restoring previous install failed")?;
-                }
-                return Err(e).context("install failed");
-            }
-            if moved_old { std::fs::remove_dir_all(&previous)?; }
+            activate_bundle(&staging, &dest, moved_old)?;
+            prune_pending(&dest, &next)?;
             Ok(manifest)
         })();
         let _ = std::fs::remove_dir_all(&staging);
@@ -315,6 +323,125 @@ pub async fn install_bundle(
     })
     .await
     .map_err(|e| format!("skill install task failed: {e}"))?
+}
+
+/// Replace an installed tree under the shared directory lock. A failed rename
+/// preserves both the current installation and the candidate.
+fn activate_bundle(candidate: &Path, dest: &Path, moved_old: bool) -> anyhow::Result<()> {
+    let previous = dest.with_file_name(format!(".guild-previous-{}", uuid::Uuid::now_v7()));
+    if moved_old {
+        std::fs::rename(dest, &previous).context("moving previous install failed")?;
+    }
+    if let Err(e) = std::fs::rename(candidate, dest) {
+        if moved_old {
+            std::fs::rename(&previous, dest).context("restoring previous install failed")?;
+        }
+        return Err(e).context("install failed");
+    }
+    if moved_old {
+        std::fs::remove_dir_all(previous)?;
+    }
+    Ok(())
+}
+
+fn pending_dir(dest: &Path) -> PathBuf {
+    dest.with_file_name(format!(
+        ".guild-pins-{}",
+        dest.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+fn pending_bundle(dest: &Path, hash: &str) -> anyhow::Result<PathBuf> {
+    let digest = hash
+        .strip_prefix("sha256:")
+        .context("invalid bundle hash")?;
+    anyhow::ensure!(
+        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid bundle hash"
+    );
+    let parent = pending_dir(dest);
+    match parent.symlink_metadata() {
+        Ok(meta) => anyhow::ensure!(meta.is_dir(), "invalid pending skill directory"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(parent.join(digest))
+}
+
+fn retain_candidate(dest: &Path, staging: &Path, next: &SkillProvenance) -> anyhow::Result<()> {
+    let pending = pending_bundle(dest, &next.bundle_hash)?;
+    if pending.try_exists()? {
+        let cached = installed_provenance(&pending, &next.slug)?;
+        anyhow::ensure!(
+            cached.bundle_hash == next.bundle_hash,
+            "unexpected pending bundle"
+        );
+    } else {
+        write_sidecar(staging, next)?;
+        std::fs::create_dir_all(pending_dir(dest))?;
+        std::fs::rename(staging, pending)?;
+    }
+    Ok(())
+}
+
+/// Retain only verified candidates still requested by a workspace.
+fn prune_pending(dest: &Path, p: &SkillProvenance) -> anyhow::Result<()> {
+    let pending = pending_dir(dest);
+    match pending.symlink_metadata() {
+        Ok(meta) if !meta.is_dir() => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
+    let slug = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("invalid skill slug")?;
+    let mut retained = false;
+    for entry in std::fs::read_dir(&pending)? {
+        let entry = entry?;
+        let hash = format!("sha256:{}", entry.file_name().to_string_lossy());
+        let ours = installed_provenance(&entry.path(), slug)
+            .is_ok_and(|cached| cached.bundle_hash == hash);
+        if !ours || (hash != p.bundle_hash && p.sync_workspaces.values().any(|pin| pin == &hash)) {
+            retained = true;
+        } else {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    if !retained {
+        std::fs::remove_dir(pending)?;
+    }
+    Ok(())
+}
+
+/// Release a claim under the shared directory lock. If the remaining owners
+/// now agree, promote their already verified candidate even when they are offline.
+pub(super) fn release_pin(dest: &Path, p: SkillProvenance) -> anyhow::Result<bool> {
+    let Some(hash) = p.sync_workspaces.values().next() else {
+        std::fs::remove_dir_all(dest)?;
+        prune_pending(dest, &p)?;
+        return Ok(false);
+    };
+    if hash == &p.bundle_hash || p.sync_workspaces.values().any(|other| other != hash) {
+        write_sidecar(dest, &p)?;
+        prune_pending(dest, &p)?;
+        return Ok(false);
+    }
+    let candidate = pending_bundle(dest, hash)?;
+    if !candidate.try_exists()? {
+        // A sidecar can predate the verified candidate. Let the remaining
+        // owner's next sync install it without waiting for another release.
+        write_sidecar(dest, &p)?;
+        anyhow::bail!("pending bundle unavailable; remaining workspace must sync");
+    }
+    let mut next = installed_provenance(&candidate, &p.slug)?;
+    anyhow::ensure!(&next.bundle_hash == hash, "pending bundle hash mismatch");
+    next.sync_workspaces = p.sync_workspaces;
+    write_sidecar(&candidate, &next)?;
+    activate_bundle(&candidate, dest, true)?;
+    prune_pending(dest, &next)?;
+    Ok(true)
 }
 
 /// Removes a previously installed skill dir. Only dirs whose provenance
@@ -329,7 +456,10 @@ pub fn uninstall_skill(
     let _lock = lock_skills(dest.parent().expect("skill directory parent"))
         .map_err(|e| CloudError::Request(e.to_string()))?;
     installed_provenance(&dest, slug).map_err(|e| CloudError::Request(e.to_string()))?;
-    std::fs::remove_dir_all(&dest).map_err(|e| CloudError::Request(format!("remove failed: {e}")))
+    std::fs::remove_dir_all(&dest)
+        .map_err(|e| CloudError::Request(format!("remove failed: {e}")))?;
+    prune_pending(&dest, &SkillProvenance::default())
+        .map_err(|e| CloudError::Request(e.to_string()))
 }
 
 /// A published source folder has a sidecar but belongs to its author.
