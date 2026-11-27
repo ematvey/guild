@@ -572,6 +572,24 @@ describe("activity-driven IdP revalidation", () => {
     expect(bound.rows[0].config_id).toBe((await ctx.oidc.get(orgId))!.id);
   });
 
+  it("clears a refused unbound grant at a shared endpoint without revoking the Member's credentials", async () => {
+    const user = await ssoUser();
+    const [, session] = await ctx.identity.createSession(user.id);
+    await ctx.pool.query(
+      "UPDATE oidc_identities SET config_id=NULL, encrypted_refresh_token=$2, checked_at=now() - interval '1 hour' WHERE user_id=$1",
+      [user.id, encryptSecret(ctx.masterKey(), "grant-issued-to-another-client")],
+    );
+    const before = refreshHits;
+    await rechecker().check(user);
+    expect(refreshHits).toBe(before + 1);
+    expect(await meStatus(session)).toBe(200);
+    expect((await ctx.pool.query("SELECT FROM oidc_identities WHERE user_id=$1", [user.id])).rowCount).toBe(0);
+    const provider = (await ctx.oidc.get(orgId))!;
+    await withTransaction(ctx.pool, (db) =>
+      ctx.oidc.saveIdentity(db, user.id, provider.id, `${idpOrigin}/token`, encryptSecret(ctx.masterKey(), expectedRefresh)),
+    );
+  });
+
   it("saves a rotated grant before the next interval and admits one concurrent refresh", async () => {
     const user = await ssoUser();
     const [, token] = await ctx.identity.createSession(user.id);

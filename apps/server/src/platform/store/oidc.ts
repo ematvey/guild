@@ -139,8 +139,8 @@ export class OidcStore {
   async forgetRefusedGrant(db: PoolClient, link: OidcConfigRow & OidcIdentityRow): Promise<boolean> {
     const res = await db.query(
       `DELETE FROM oidc_identities WHERE user_id=$1 AND encrypted_refresh_token=$2 AND checked_at=$3::timestamptz
-       AND (config_id=$4 OR config_id IS NULL) AND EXISTS (SELECT FROM oidc_configs WHERE id=$4)`,
-      [link.user_id, link.encrypted_refresh_token, link.checked_at, link.id],
+       AND config_id IS NOT DISTINCT FROM $5::uuid AND EXISTS (SELECT FROM oidc_configs WHERE id=$4)`,
+      [link.user_id, link.encrypted_refresh_token, link.checked_at, link.id, link.config_id],
     );
     return res.rowCount === 1;
   }

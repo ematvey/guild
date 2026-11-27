@@ -114,6 +114,9 @@ export class IdpRecheck {
     const revoked = await withTransaction(this.deps.oidc.pool, async (db) => {
       await db.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
       if (!(await this.deps.oidc.forgetRefusedGrant(db, link))) return false;
+      // A shared endpoint can serve several issuers or client IDs. A
+      // refusal only proves account loss for a grant bound to this client.
+      if (link.config_id === null) return false;
       await this.deps.identity.revokeCredentials(db, user.id);
       return true;
     });
