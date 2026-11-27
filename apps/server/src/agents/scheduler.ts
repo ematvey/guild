@@ -61,7 +61,7 @@ function errorText(error: unknown): string {
 }
 
 function retryReady(row: ClaimedOccurrence, now: Date): boolean {
-  const retryFrom = row.run_finished_at ?? row.claimed_at;
+  const retryFrom = row.run_finished_at ?? row.last_failed_at;
   if (row.last_error === null || retryFrom === null || row.attempts === 0) return true;
   const delay = RETRY_DELAYS_MS[Math.min(row.attempts - 1, RETRY_DELAYS_MS.length - 1)]!;
   return Date.parse(retryFrom) + delay <= now.getTime();
@@ -230,7 +230,12 @@ async function recordFailure(
 ): Promise<void> {
   await withTransaction(pool, async (client) => {
     const terminal = refused || row.attempts >= MAX_OCCURRENCE_ATTEMPTS;
-    if (terminal) await selectRoutine(client, row.agent_id, row.routine_id, true);
+    const routine = await selectRoutine(client, row.agent_id, row.routine_id, true);
+    if (routine === null) return;
+    if (routine.created_by_user_id === null) {
+      await settleClaim(client, row, "skipped", error);
+      return;
+    }
     if (!(await settleClaim(client, row, terminal ? "failed" : "pending", error)) || !terminal) return;
     const notices = new AgentNoticeStore(client);
     const owner = { org_id: row.org_id, agent_id: row.agent_id, user_id: row.owner_user_id };

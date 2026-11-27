@@ -29,7 +29,7 @@ export interface ClaimedOccurrence {
   scheduled_for: string;
   attempts: number;
   run_id: string | null;
-  claimed_at: string | null;
+  last_failed_at: string | null;
   last_error: string | null;
   run_status: string | null;
   run_error: string | null;
@@ -39,7 +39,7 @@ export interface ClaimedOccurrence {
 const OCCURRENCE_SELECT = `SELECT o.id, o.routine_id, r.agent_id, a.org_id, a.owner_user_id, r.created_by_user_id, a.model,
                 r.name AS routine_name, r.prompt, r.kind,
                 ${utcText("o.scheduled_for")} AS scheduled_for, o.attempts, o.run_id, o.last_error,
-                ${utcText("o.claimed_at")} AS claimed_at,
+                ${utcText("o.last_failed_at")} AS last_failed_at,
                 run.status AS run_status, run.error_message AS run_error,
                 ${utcText("run.finished_at")} AS run_finished_at
          FROM agent_routine_occurrences o
@@ -128,7 +128,8 @@ export async function settleClaim(
   error: string | null = null,
 ): Promise<boolean> {
   const changed = await db.query(
-    `UPDATE agent_routine_occurrences SET status = $2, last_error = $3
+    `UPDATE agent_routine_occurrences SET status = $2, last_error = $3,
+         last_failed_at = CASE WHEN $3::text IS NULL THEN NULL ELSE now() END
      WHERE id = $1 AND status = 'claimed' AND attempts = $4 AND run_id IS NOT DISTINCT FROM $5::uuid`,
     [row.id, status, error, row.attempts, row.run_id],
   );

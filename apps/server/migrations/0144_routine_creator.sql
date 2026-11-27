@@ -16,3 +16,6 @@ EXECUTE FUNCTION guild_retire_unowned_routine();
 
 UPDATE agent_routines SET enabled = false, next_run_at = NULL
  WHERE created_by_user_id IS NULL;
+
+-- Unlinked launch failures have no Run finish time for their retry delay.
+ALTER TABLE agent_routine_occurrences ADD COLUMN last_failed_at TIMESTAMPTZ;

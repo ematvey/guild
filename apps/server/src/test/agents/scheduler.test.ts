@@ -229,6 +229,8 @@ dbDescribe("agent scheduler", () => {
     ]);
     await scheduler.reconcileClaimed();
     expect((await listOccurrences(env!.db, routine.id))[0]!.status).toBe("pending");
+    expect((await scheduler.claimDue(new Date())).some((row) => row.id === occurrence.id)).toBe(false);
+    expect((await scheduler.claimDue(new Date(Date.now() + 31_000))).some((row) => row.id === occurrence.id)).toBe(true);
   });
 
   it("auto-disables after ten consecutive failed occurrences", async () => {
@@ -339,6 +341,11 @@ dbDescribe("agent scheduler", () => {
       prompt: "Departed creator",
     });
     await createOccurrence(env!.db, routine.id, new Date());
+    const leased = await createOccurrence(env!.db, routine.id, new Date(Date.now() - 60000));
+    await withTransaction(env!.db, (client) => claimOccurrence(client, leased.id));
+    await env!.db.query("UPDATE agent_routine_occurrences SET claimed_at = now() - interval '1 hour' WHERE id = $1", [
+      leased.id,
+    ]);
     await env!.db.query("DELETE FROM users WHERE id = $1", [creator]);
     expect(await getRoutine(env!.db, agent.id, routine.id)).toMatchObject({
       created_by_user_id: null,
@@ -348,12 +355,13 @@ dbDescribe("agent scheduler", () => {
     await expect(updateRoutine(env!.db, agent.id, routine.id, { enabled: true })).rejects.toMatchObject({
       status: 400,
     });
+    await scheduler.reconcileClaimed();
     await scheduler.claimDue();
     await expect(
       runRoutineNow({ pool: env!.db, store, threads: new ThreadStore(env!.db), runtime }, agent, routine),
     ).rejects.toMatchObject({ status: 403 });
     expect(await store.runs.listRoutineRuns(agent.id, routine.id)).toHaveLength(0);
-    expect((await listOccurrences(env!.db, routine.id)).map((item) => item.status)).toEqual(["skipped"]);
+    expect((await listOccurrences(env!.db, routine.id)).map((item) => item.status)).toEqual(["skipped", "skipped"]);
   });
 
   it("refuses a manual launch when the same occurrence already has a claimant", async () => {

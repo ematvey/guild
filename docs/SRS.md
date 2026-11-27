@@ -534,6 +534,8 @@ key (`apps/server/src/integrations/plugins.ts`). Tool names use the
 instance slug, `<slug>_<tool>`. Built-in code connectors run in the server
 process, approved code plugins run in a worker thread, and MCP tools run
 on the configured remote server (`apps/server/src/integrations/mcp.ts`).
+If discovery fails for one Integration, the resolver logs a warning and
+continues with the remaining Integrations.
 
 **SRS-44 — Bundle format.**
 Registry bundles carry a manifest: slug, version, description, auth
