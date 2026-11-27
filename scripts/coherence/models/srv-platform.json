@@ -481,6 +481,11 @@
  ],
  "attaches": [
   {
+   "where": "apps/server/src/platform/oidc-discovery.ts",
+   "concept": "oidc-config",
+   "role": "wire"
+  },
+  {
    "where": "apps/server/src/platform/http/admin.ts",
    "concept": "integration",
    "role": "wire"

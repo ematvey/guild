@@ -90,8 +90,8 @@ export class IdentityStore {
   }
 
   /** Finds an existing user by email within an org (any identity type). */
-  async findByEmail(orgId: string, email: string): Promise<UserRow | null> {
-    const res = await this.pool.query<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE org_id = $1 AND email = $2`, [
+  async findByEmail(orgId: string, email: string, db: PlatformPool | PoolClient = this.pool): Promise<UserRow | null> {
+    const res = await db.query<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE org_id = $1 AND email = $2`, [
       orgId,
       email,
     ]);
@@ -168,10 +168,11 @@ export class IdentityStore {
     email: string,
     displayName: string | null,
     avatarUrl: string | null,
+    db: PlatformPool | PoolClient = this.pool,
   ): Promise<UserRow> {
     const unusable = randomToken().slice(0, 48);
     const hash = await hashPassword(unusable);
-    const res = await this.pool.query<UserRow>(
+    const res = await db.query<UserRow>(
       `INSERT INTO users (id, org_id, email, password_hash, role, identity_type, display_name, avatar_url)
        VALUES ($1, $2, $3, $4, 'member', 'oidc', $5, $6)
        RETURNING ${USER_COLUMNS}`,
@@ -182,8 +183,8 @@ export class IdentityStore {
 
   /** Refreshes the OIDC-synced profile (name, avatar) after a login whose
    *  IdP claims differ from what is stored. */
-  async updateOidcProfile(userId: string, displayName: string | null, avatarUrl: string | null): Promise<void> {
-    await this.pool.query("UPDATE users SET display_name = $2, avatar_url = $3 WHERE id = $1", [
+  async updateOidcProfile(userId: string, displayName: string | null, avatarUrl: string | null, db: PlatformPool | PoolClient = this.pool): Promise<void> {
+    await db.query("UPDATE users SET display_name = $2, avatar_url = $3 WHERE id = $1", [
       userId,
       displayName,
       avatarUrl,
@@ -212,9 +213,9 @@ export class IdentityStore {
   }
 
   /** Session creation stamping the user's CURRENT auth generation. */
-  async createSession(userId: string): Promise<[string, string]> {
+  async createSession(userId: string, db: PlatformPool | PoolClient = this.pool): Promise<[string, string]> {
     const token = randomToken();
-    await this.pool.query(
+    await db.query(
       `INSERT INTO sessions (token_hash, user_id, expires_at, auth_generation)
        VALUES ($1, $2, $3, (SELECT auth_generation FROM users WHERE id = $2))`,
       [sha256Hex(token), userId, new Date(Date.now() + 30 * 24 * 3600 * 1000)],
@@ -361,7 +362,7 @@ export class IdentityStore {
   /** Revokes every credential the user holds and bumps the auth generation
    *  so anything minted from an older validation stops validating: sessions,
    *  unused pairing tokens, api keys. Runs inside the caller's transaction. */
-  private async revokeCredentials(client: PoolClient, userId: string): Promise<void> {
+  async revokeCredentials(client: PoolClient, userId: string): Promise<void> {
     await client.query("UPDATE users SET auth_generation = auth_generation + 1 WHERE id = $1", [userId]);
     await client.query("DELETE FROM pairing_tokens WHERE user_id = $1 AND used_at IS NULL", [userId]);
     await client.query(
@@ -369,12 +370,6 @@ export class IdentityStore {
       [userId],
     );
     await client.query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1", [userId]);
-  }
-
-  /** The same revocation in its own transaction, for callers that are not
-   *  already inside one (the IdP recheck). */
-  async revokeAllCredentials(userId: string): Promise<void> {
-    await withTransaction(this.pool, (client) => this.revokeCredentials(client, userId));
   }
 
   /** Deletes a user inside one transaction; refuses to remove the org's

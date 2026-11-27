@@ -10,7 +10,9 @@
 // transport failure or an IdP 5xx is not evidence against the user, so it
 // changes nothing and the next interval retries.
 
-import { decryptSecret } from "./crypto.js";
+import { withTransaction } from "./db.js";
+import { fetchDiscovery } from "./oidc-discovery.js";
+import { decryptSecret, encryptSecret } from "./crypto.js";
 import type { Config } from "../config.js";
 import type { IdentityStore, UserRow } from "./store/identity.js";
 import type { OidcStore } from "./store/oidc.js";
@@ -35,7 +37,7 @@ function grantRefused(body: string): boolean {
   } catch {
     // Not JSON — some IdPs answer form-encoded. Fall through.
   }
-  return body.includes("invalid_grant");
+  return new URLSearchParams(body).get("error") === "invalid_grant";
 }
 
 export class IdpRecheck {
@@ -64,18 +66,22 @@ export class IdpRecheck {
   async check(user: UserRow): Promise<void> {
     const interval = this.deps.config.idpRecheckSeconds;
     if (interval <= 0 || user.identity_type !== "oidc") return;
-    const link = await this.deps.oidc.identity(user.id);
+    // A second process must wait at least as long as the outstanding HTTP
+    // request, even when the configured activity interval is shorter.
+    const link = await this.deps.oidc.claimRecheck(user.id, Math.max(interval, RECHECK_TIMEOUT_MS / 1000 + 1));
     if (link === null) return;
-    const org = await this.deps.oidc.get(user.org_id);
-    if (org === null) return;
-    if (!(await this.deps.oidc.claimRecheck(user.id, interval))) return;
-
+    const signal = AbortSignal.timeout(RECHECK_TIMEOUT_MS);
+    const discovery = await fetchDiscovery(link.issuer, signal);
+    if (discovery.token_endpoint !== link.token_endpoint) {
+      this.deps.log?.("idp recheck skipped a grant whose endpoint differs from the configured provider");
+      return;
+    }
     const key = this.deps.masterKey();
     const body = new URLSearchParams({
       grant_type: "refresh_token",
       refresh_token: decryptSecret(key, link.encrypted_refresh_token),
-      client_id: org.client_id,
-      client_secret: decryptSecret(key, org.encrypted_client_secret),
+      client_id: link.client_id,
+      client_secret: decryptSecret(key, link.encrypted_client_secret),
     });
     let res: Response;
     try {
@@ -83,7 +89,8 @@ export class IdpRecheck {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: body.toString(),
-        signal: AbortSignal.timeout(RECHECK_TIMEOUT_MS),
+        redirect: "error",
+        signal,
       });
     } catch (error) {
       this.deps.log?.(
@@ -91,14 +98,28 @@ export class IdpRecheck {
       );
       return;
     }
-    if (res.ok) return;
-    const text = await res.text().catch(() => "");
-    if (!grantRefused(text)) {
-      this.deps.log?.(`idp recheck for ${user.email} failed: ${res.status} ${text.slice(0, 200)}`);
+    if (res.ok) {
+      const result = (await res.json()) as { refresh_token?: unknown };
+      const rotated =
+        typeof result?.refresh_token === "string" && result.refresh_token !== ""
+          ? encryptSecret(key, result.refresh_token)
+          : null;
+      await this.deps.oidc.acceptRefresh(link, rotated);
       return;
     }
-    await this.deps.identity.revokeAllCredentials(user.id);
-    this.nextAttempt.delete(user.id);
-    this.deps.log?.(`idp recheck: the identity provider no longer accepts ${user.email}; credentials revoked`);
+    if ((res.status !== 400 && res.status !== 401) || !grantRefused(await res.text())) {
+      this.deps.log?.(`idp recheck failed with status ${res.status}`);
+      return;
+    }
+    const revoked = await withTransaction(this.deps.oidc.pool, async (db) => {
+      await db.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
+      if (!(await this.deps.oidc.forgetRefusedGrant(db, link))) return false;
+      await this.deps.identity.revokeCredentials(db, user.id);
+      return true;
+    });
+    if (revoked) {
+      this.nextAttempt.delete(user.id);
+      this.deps.log?.(`idp recheck: the identity provider no longer accepts ${user.email}; credentials revoked`);
+    }
   }
 }
