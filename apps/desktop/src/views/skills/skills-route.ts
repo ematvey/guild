@@ -87,7 +87,11 @@ export function parseSkillsRoute(parts: string[], search = ""): SkillsRoute {
   const withQuery = (route: SkillsRoute): SkillsRoute => ({
     ...route,
     ...(catalog === undefined ? {} : { catalog }),
-    ...(route.editor !== null && isMarkdownPath(route.file ?? SKILL_ENTRY_FILE) && new URLSearchParams(search).get("pane") === "preview" ? { pane: "preview" } : {}),
+    ...(route.editor !== null &&
+    isMarkdownPath(route.file ?? SKILL_ENTRY_FILE) &&
+    new URLSearchParams(search).get("pane") === "preview"
+      ? { pane: "preview" }
+      : {}),
   });
   const fileAt = (i: number): Pick<SkillsRoute, "file"> => {
     const file = parts[i] === "files" ? parts.slice(i + 1).join("/") : "";
@@ -112,7 +116,8 @@ export function skillsRoutePath(skills: SkillsRoute): string {
   if (skills.view === "activity") return "/skills/activity";
   if (skills.view === "machine") return "/skills/machine";
   let query = catalogQueryString(skills.catalog);
-  if (skills.editor !== null && skills.pane === "preview" && isMarkdownPath(skills.file ?? SKILL_ENTRY_FILE)) query += query ? "&pane=preview" : "?pane=preview";
+  if (skills.editor !== null && skills.pane === "preview" && isMarkdownPath(skills.file ?? SKILL_ENTRY_FILE))
+    query += query ? "&pane=preview" : "?pane=preview";
   if (skills.editor === "new" && skills.slug === null) return `/skills/new${fileSuffix(skills.file)}${query}`;
   if (skills.slug !== null) {
     const base = `/skills/${PAGE_NAMES.has(skills.slug) ? "~" : ""}${encodeURIComponent(skills.slug)}`;

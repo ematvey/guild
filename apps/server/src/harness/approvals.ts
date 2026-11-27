@@ -383,7 +383,8 @@ async function waitForApproval(
 
   // Idempotent append returns the original card's time across reopen.
   const deadline = Date.parse(request.created_at) + deps.approvalTimeoutMs;
-  const timeoutReason = "approval timed out — the call was not run; do not retry it, continue without it or ask the user";
+  const timeoutReason =
+    "approval timed out — the call was not run; do not retry it, continue without it or ask the user";
   try {
     while (true) {
       let decision = await deps.threads.latestApprovalDecision(chatId, call.id);

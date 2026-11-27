@@ -93,7 +93,8 @@ export function AppFrame({
         functions: fns.map((fn) => (granted.current.has(fn.name) ? { ...fn, granted: true } : fn)),
         confirm: (fn, params) =>
           new Promise<ConfirmAnswer>((resolve) => setQueue((open) => [...open, { fn, params, resolve }])),
-        call: (name, params, confirmed, remember) => callAppFunction(current.id, current.version, name, params, confirmed, remember),
+        call: (name, params, confirmed, remember) =>
+          callAppFunction(current.id, current.version, name, params, confirmed, remember),
         granted: (name) => granted.current.add(name),
       }).then(post);
     };
@@ -107,7 +108,7 @@ export function AppFrame({
 
   const settle = (answer: ConfirmAnswer) => {
     pending?.resolve(answer);
-    setQueue((open) => open[0] === pending ? open.slice(1) : open);
+    setQueue((open) => (open[0] === pending ? open.slice(1) : open));
   };
 
   if (error !== null) {

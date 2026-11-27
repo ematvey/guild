@@ -182,11 +182,13 @@ dbDescribe("routine store", () => {
       });
     }
     const attempts = await Promise.allSettled(
-      [1, 2, 3].map((i) => scheduleReminder(env!.db, reminderAgent.id, {
-        created_by_user_id: owner.id,
-        at: new Date(base + (60 + i) * 60_000).toISOString(),
-        prompt: "Concurrent reminder",
-      })),
+      [1, 2, 3].map((i) =>
+        scheduleReminder(env!.db, reminderAgent.id, {
+          created_by_user_id: owner.id,
+          at: new Date(base + (60 + i) * 60_000).toISOString(),
+          prompt: "Concurrent reminder",
+        }),
+      ),
     );
     expect(attempts.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     for (const result of attempts) {

@@ -266,7 +266,7 @@ describe("M6 registry", () => {
       "manifest.json": JSON.stringify({ ...SKILL_MANIFEST, slug, version }), "SKILL.md": "# Instructions",
     });
     const route = `/api/v1/registry/skill?slug=${slug}&version=`;
-    expect((await inject("POST", route + "1.0.0", e.memberToken, await bundle("1.0.0"))).statusCode).toBe(200);
+    expect((await inject("POST", `${route}1.0.0`, e.memberToken, await bundle("1.0.0"))).statusCode).toBe(200);
     await e.env.db.query("UPDATE registry_items SET maintainer_gated=true WHERE org_id=$1 AND slug=$2", [e.orgId, slug]);
     const objects = e.env.app.platform.objects;
     const upload = objects.put.bind(objects);
@@ -275,7 +275,7 @@ describe("M6 registry", () => {
       await e.env.db.query("UPDATE users SET role='member' WHERE id=$1", [e.adminId]);
     });
     try {
-      const result = await inject("POST", route + "2.0.0", e.adminToken, await bundle("2.0.0"));
+      const result = await inject("POST", `${route}2.0.0`, e.adminToken, await bundle("2.0.0"));
       expect(put).toHaveBeenCalledOnce();
       expect(result.statusCode).toBe(403);
       const item = await e.env.db.query("SELECT latest_version FROM registry_items WHERE org_id=$1 AND slug=$2", [e.orgId, slug]);

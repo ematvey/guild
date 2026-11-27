@@ -193,8 +193,26 @@ export function useMemberSocket(deps: MemberSocketDeps) {
   // The socket's handlers are registered once for the component lifetime.
   // Each reads this render's callbacks through `latest`, so a callback that
   // changes between renders is never called stale.
-  const latest = useRef({ applyHistory, pushedRows, sendRead, signOut, applyChatTree, cancelPending, settleEchoes, applyThreadApproval });
-  latest.current = { applyHistory, pushedRows, sendRead, signOut, applyChatTree, cancelPending, settleEchoes, applyThreadApproval };
+  const latest = useRef({
+    applyHistory,
+    pushedRows,
+    sendRead,
+    signOut,
+    applyChatTree,
+    cancelPending,
+    settleEchoes,
+    applyThreadApproval,
+  });
+  latest.current = {
+    applyHistory,
+    pushedRows,
+    sendRead,
+    signOut,
+    applyChatTree,
+    cancelPending,
+    settleEchoes,
+    applyThreadApproval,
+  };
   const live = () => latest.current;
 
   // One member socket serves both browser tabs and Tauri webviews. The

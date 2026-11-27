@@ -28,7 +28,11 @@ export function readDraft(storage: Pick<DraftStorage, "getItem">, chatId: string
 
 /** Saves the composer text under the chat's key; failures are swallowed —
  * drafts are best-effort. */
-export function writeDraft(storage: Pick<DraftStorage, "setItem" | "removeItem">, chatId: string | null, text: string): void {
+export function writeDraft(
+  storage: Pick<DraftStorage, "setItem" | "removeItem">,
+  chatId: string | null,
+  text: string,
+): void {
   try {
     storage.setItem(draftKey(chatId), text);
   } catch {
@@ -39,7 +43,10 @@ export function writeDraft(storage: Pick<DraftStorage, "setItem" | "removeItem">
 /** Removes every `guild:draft:*` key whose chat is absent from `keep`.
  * The scratch draft (`draftKey(null)` → "new") never belongs to a chat
  * list and always survives. */
-export function gcDrafts(storage: DraftStorage | ReturnType<typeof scopedDraftStorage>, keepChatIds: ReadonlySet<string>): void {
+export function gcDrafts(
+  storage: DraftStorage | ReturnType<typeof scopedDraftStorage>,
+  keepChatIds: ReadonlySet<string>,
+): void {
   try {
     for (const key of draftKeys(storage)) {
       if (!key.startsWith("guild:draft:")) continue;
@@ -92,6 +99,9 @@ export function scopedDraftStorage(storage: DraftStorage, scope: string) {
     getItem: (key: string) => storage.getItem(prefix + key),
     setItem: (key: string, value: string) => storage.setItem(prefix + key, value),
     removeItem: (key: string) => storage.removeItem(prefix + key),
-    snapshotKeys: (): string[] => draftKeys(storage).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)),
+    snapshotKeys: (): string[] =>
+      draftKeys(storage)
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length)),
   };
 }

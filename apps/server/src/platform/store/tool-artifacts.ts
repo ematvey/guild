@@ -82,7 +82,7 @@ export class ToolArtifactStore {
       const prefix = id.replaceAll("-", "").slice(0, 8);
       const names = await client.query<{ filename: string }>(
         "SELECT filename FROM tool_artifacts WHERE chat_id = $1 AND (filename = $2 OR starts_with(filename, $3))",
-        [chatId, filename, prefix + "_"],
+        [chatId, filename, `${prefix}_`],
       );
       const used = new Set(names.rows.map((row) => row.filename));
       let name = filename;

@@ -568,7 +568,10 @@ export function AgentActions({ agent, manage, onDeleted }: { agent: Agent; manag
               {exporting ? "Preparing export…" : "Export data"}
             </DropdownMenuItem>
             {canDelete && (
-              <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setConfirmOpen(true)}>
+              <DropdownMenuItem
+                className="text-destructive focus:text-destructive"
+                onSelect={() => setConfirmOpen(true)}
+              >
                 <Trash2 className="size-4" />
                 Delete agent
               </DropdownMenuItem>

@@ -126,17 +126,24 @@ describe("member socket → thread store (integration)", () => {
   it("applies the selected thread’s live approval and preserves it over a late HTTP snapshot", async () => {
     let resolveSnapshot!: (mode: approvalApi.ChatApprovalMode) => void;
     const snapshot = vi.spyOn(approvalApi, "getChatApproval").mockImplementation(
-      () => new Promise((resolve) => { resolveSnapshot = resolve; }),
+      () =>
+        new Promise((resolve) => {
+          resolveSnapshot = resolve;
+        }),
     );
     const { result, unmount } = renderHook(() => useHarness());
-    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
     const ws = FakeWebSocket.all[0]!;
     expect(new URL(ws.url).searchParams.get("features")?.split(",")).toContain("thread_approval");
     act(() => {
       ws.open();
       ws.deliver({ type: "thread_approval", chat_id: CHAT, mode: "ask" });
     });
-    await act(async () => { resolveSnapshot("full_access"); });
+    await act(async () => {
+      resolveSnapshot("full_access");
+    });
     expect(result.current.approval.approvalMode).toBe("ask");
     act(() => ws.deliver({ type: "thread_approval", chat_id: "other", mode: "full_access" }));
     expect(result.current.approval.approvalMode).toBe("ask");
@@ -148,10 +155,13 @@ describe("member socket → thread store (integration)", () => {
 
   it("keeps a sync snapshot that arrives before the displayed Thread swaps", () => {
     const snapshot = vi.spyOn(approvalApi, "getChatApproval").mockResolvedValue(null);
-    const { result, rerender, unmount } = renderHook(({ displayed }) => {
-      const outgoingRef = useRef(new Map<string, OutgoingCommand>());
-      return useApprovalMode(displayed, { outgoingRef, persistCommand: async () => {} });
-    }, { initialProps: { displayed: CHAT } });
+    const { result, rerender, unmount } = renderHook(
+      ({ displayed }) => {
+        const outgoingRef = useRef(new Map<string, OutgoingCommand>());
+        return useApprovalMode(displayed, { outgoingRef, persistCommand: async () => {} });
+      },
+      { initialProps: { displayed: CHAT } },
+    );
     act(() => result.current.applyThreadApproval("second", "ask"));
     expect(result.current.approvalMode).toBe("default");
     rerender({ displayed: "second" });

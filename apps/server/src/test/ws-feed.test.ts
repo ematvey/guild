@@ -494,28 +494,38 @@ describe("member-socket feed", () => {
     await stack.env.db.query("UPDATE chats SET approval = $2 WHERE id = $1", [chat.id, { default: "never" }]);
     const strangerTokenValue = await strangerToken("approval-reader@example.test");
     const [first, second, admin, legacy, stranger, unselected] = await Promise.all([
-      memberSocket(stack.memberToken, "thread_approval"), memberSocket(stack.memberToken, "thread_approval"),
-      memberSocket(stack.adminToken, "thread_approval"), memberSocket(),
-      memberSocket(strangerTokenValue, "thread_approval"), memberSocket(stack.memberToken, "thread_approval"),
+      memberSocket(stack.memberToken, "thread_approval"),
+      memberSocket(stack.memberToken, "thread_approval"),
+      memberSocket(stack.adminToken, "thread_approval"),
+      memberSocket(),
+      memberSocket(strangerTokenValue, "thread_approval"),
+      memberSocket(stack.memberToken, "thread_approval"),
     ]);
     const policy = (mode: string) => (frame: Record<string, unknown>) =>
       frame.type === "thread_approval" && frame.chat_id === chat.id && frame.mode === mode;
     const sync = (ws: ScriptedClient) => ws.send(JSON.stringify({ type: "sync", chat_id: chat.id }));
     const save = async (mode: string) => {
       const res = await stack.env.app.inject({
-        method: "POST", url: `/api/v1/threads/${chat.id}/approval`, headers: auth(stack.memberToken),
+        method: "POST",
+        url: `/api/v1/threads/${chat.id}/approval`,
+        headers: auth(stack.memberToken),
         payload: { default: mode },
       });
       expect(res.statusCode).toBe(200);
     };
     const originalTree = platform.sockets.subagentTree;
     let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     try {
       for (const ws of [second, admin, legacy, stranger]) sync(ws);
       await Promise.all([second, admin, legacy, stranger].map((ws) => waitFrame(ws, (f) => f.type === "sync_done")));
       expect(textFrames(stranger)).toContainEqual({ type: "error", message: "no such chat" });
-      platform.sockets.subagentTree = async (args) => { await gate; return originalTree(args); };
+      platform.sockets.subagentTree = async (args) => {
+        await gate;
+        return originalTree(args);
+      };
       sync(first);
       await waitFrame(first, policy("ask"));
       await save("full_access");
@@ -532,8 +542,11 @@ describe("member-socket feed", () => {
       await save("default");
       await quiesce(first, second, admin, legacy, stranger, unselected);
       for (const ws of [first, second, admin]) {
-        expect(textFrames(ws).filter((f) => f.type === "thread_approval").map((f) => f.mode))
-          .toEqual(["ask", "full_access", "default"]);
+        expect(
+          textFrames(ws)
+            .filter((f) => f.type === "thread_approval")
+            .map((f) => f.mode),
+        ).toEqual(["ask", "full_access", "default"]);
       }
       for (const ws of [legacy, stranger, unselected]) {
         expect(textFrames(ws).some((f) => f.type === "thread_approval")).toBe(false);
@@ -1835,7 +1848,10 @@ describe("feed forwarder caches", () => {
     });
     feed.start();
     fake.notify("guild_thread_committed", "chat-1");
-    fake.notify("guild_chat_status", JSON.stringify({ org_id: "org", user_id: "owner-chat-4", chat_id: "chat-4", generating: true }));
+    fake.notify(
+      "guild_chat_status",
+      JSON.stringify({ org_id: "org", user_id: "owner-chat-4", chat_id: "chat-4", generating: true }),
+    );
     fake.notify("guild_subagent_tree", "chat-2");
     feed.open("chat-3", "gen-1");
     await feed.idle();

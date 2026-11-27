@@ -1,7 +1,16 @@
 // Pure-logic tests for lib/drafts (no DOM; storage is a fake over a Map).
 
 import { describe, expect, it, vi } from "vitest";
-import { canPersistDraft, clearDrafts, scopedDraftStorage, draftKey, gcDrafts, readDraft, writeDraft, type DraftStorage } from "./drafts";
+import {
+  canPersistDraft,
+  clearDrafts,
+  scopedDraftStorage,
+  draftKey,
+  gcDrafts,
+  readDraft,
+  writeDraft,
+  type DraftStorage,
+} from "./drafts";
 
 function fakeStorage(seed: Record<string, string> = {}): DraftStorage {
   const map = new Map(Object.entries(seed));

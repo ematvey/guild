@@ -183,7 +183,12 @@ export class IdentityStore {
 
   /** Refreshes the OIDC-synced profile (name, avatar) after a login whose
    *  IdP claims differ from what is stored. */
-  async updateOidcProfile(userId: string, displayName: string | null, avatarUrl: string | null, db: PlatformPool | PoolClient = this.pool): Promise<void> {
+  async updateOidcProfile(
+    userId: string,
+    displayName: string | null,
+    avatarUrl: string | null,
+    db: PlatformPool | PoolClient = this.pool,
+  ): Promise<void> {
     await db.query("UPDATE users SET display_name = $2, avatar_url = $3 WHERE id = $1", [
       userId,
       displayName,

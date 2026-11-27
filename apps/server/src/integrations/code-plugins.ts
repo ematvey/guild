@@ -77,7 +77,8 @@ export class PluginHost {
   }
 
   call(op: string, args: unknown, deadlineMs = HOST_CALL_DEADLINE_MS): Promise<unknown> {
-    const { worker, pending } = (this.active ??= this.spawn());
+    this.active ??= this.spawn();
+    const { worker, pending } = this.active;
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

@@ -317,8 +317,14 @@ it("removes a seeded running row and decrements the filtered count when it finis
   const run = makeRun({ id: "r1", summary: "Currently running", status: "running" });
   api.listTraces.mockResolvedValue({ traces: [traceFromRun(run)], total: 1 });
   api.getActivitySummary.mockResolvedValue(null);
-  render(<ActivityPage filters={{ ...AGENTS_ACTIVITY.filters, tab: "traces", status: "running", q: "Currently" }}
-    onFiltersChange={vi.fn()} onNavigate={vi.fn()} role="admin" />);
+  render(
+    <ActivityPage
+      filters={{ ...AGENTS_ACTIVITY.filters, tab: "traces", status: "running", q: "Currently" }}
+      onFiltersChange={vi.fn()}
+      onNavigate={vi.fn()}
+      role="admin"
+    />,
+  );
   await screen.findByText("Currently running");
   act(() => applyActivityRun({ type: "activity_run", run: { ...run, status: "succeeded" }, counts: null }));
   expect(screen.queryByText("Currently running")).toBeNull();
