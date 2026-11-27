@@ -5,6 +5,7 @@
 // with the turn's search chunk. Nothing else decides when a run starts or
 // ends. The update is guarded by status so a completion is written once.
 
+import { ConversationAdmissions } from "../harness/operations.js";
 import type { Logger } from "pino";
 import type { PlatformPool } from "../platform/db.js";
 import { threadEventText, type ThreadEventRow } from "../platform/domain/thread-events.js";
@@ -109,6 +110,8 @@ const sameInputs = (a: readonly number[], b: readonly number[]) => a.length === 
 const includesAll = (inputs: readonly number[], of: readonly number[]) => of.every((input) => inputs.includes(input));
 
 export class AgentRunLifecycle {
+  /** The model hook and bridge can overlap. Serialize their bookkeeping within each chat. */
+  private readonly transitions = new ConversationAdmissions();
   /** Per chat, the inputs of the run whose rows are open: later requests
    *  of the same run skip the lookup. */
   private readonly opened = new Map<string, readonly number[]>();
@@ -122,7 +125,11 @@ export class AgentRunLifecycle {
    *  `beforeRequest`), including a run resumed after a restart. The first
    *  one opens the run's rows: the queued rows created for its inputs, else
    *  a new message run. A row already running is this run's own. */
-  async runStart(chatId: string, inputs: readonly number[]): Promise<void> {
+  runStart(chatId: string, inputs: readonly number[]): Promise<void> {
+    return this.transitions.run(chatId, () => this.start(chatId, inputs));
+  }
+
+  private async start(chatId: string, inputs: readonly number[]): Promise<void> {
     const current = this.opened.get(chatId);
     if (current !== undefined && sameInputs(current, inputs)) return;
     if (current !== undefined && !includesAll(inputs, current)) {
@@ -143,7 +150,11 @@ export class AgentRunLifecycle {
   /** Called at the chat bridge's run_end: settles the run's rows from its
    *  answer. A run that ended before any request still settles the queued
    *  rows created for its inputs, and a failed one is recorded. */
-  async runEnd(chatId: string, inputs: readonly number[], failure: string | null): Promise<void> {
+  runEnd(chatId: string, inputs: readonly number[], failure: string | null): Promise<void> {
+    return this.transitions.run(chatId, () => this.end(chatId, inputs, failure));
+  }
+
+  private async end(chatId: string, inputs: readonly number[], failure: string | null): Promise<void> {
     const { pool } = this.deps;
     if (inputs.length > 0 && (await coordinatorAgentForChat(pool, [chatId])).rowCount === 1) {
       const requestIds = (await inputRequestIds(pool, inputs)).filter((id) =>

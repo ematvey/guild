@@ -92,7 +92,7 @@ describe("configured coordinator conversation", () => {
         firstReply.resolve(final("Memory fixture complete"));
       }
       await waitFor(async () => (await db.query(
-        "SELECT 1 FROM agent_runs WHERE thread_id=$1 AND status NOT IN ('pending','running')", [threadId],
+        "SELECT 1 FROM agent_runs WHERE thread_id=$1 AND status NOT IN ('queued','running')", [threadId],
       )).rowCount === (checkQueued ? 2 : 1), 10000);
       return revision;
     };
