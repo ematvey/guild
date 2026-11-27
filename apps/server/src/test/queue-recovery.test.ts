@@ -121,9 +121,9 @@ describe.each(["off", "on"])("failed-run queue recovery (worker mode %s)", (mode
       release();
       const waiting = await pending;
       expect(waiting.seq).toBeLessThan(placed.seq);
-      expect(waiting.queue.map((item) => item.id)).toContain(queued);
+      expect(waiting.queue?.some((item) => item.id === queued)).toBe(true);
       expect(waiting.events.some((row) => row.id === queued)).toBe(false);
-      expect(placed.queue.some((item) => item.id === queued)).toBe(false);
+      expect(placed.queue?.some((item) => item.id === queued)).toBe(false);
       expect(placed.events.map((row) => row.id)).toContain(queued);
     } finally {
       release();
