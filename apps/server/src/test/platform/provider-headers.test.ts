@@ -5,6 +5,7 @@
 // finish_reason" at exactly 60s.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sseDataStreams } from "../../platform/provider/sse.js";
 import { openAiProvider } from "../../platform/provider/openai.js";
 import { anthropicProvider } from "../../platform/provider/anthropic.js";
 import type { ProviderChunk, ProviderError, ProviderRequest } from "../../platform/provider/types.js";
@@ -20,7 +21,9 @@ const request: ProviderRequest = {
   temperature: null,
 };
 
-async function collect(stream: AsyncIterable<ProviderChunk | ProviderError>): Promise<(ProviderChunk | ProviderError)[]> {
+async function collect(
+  stream: AsyncIterable<ProviderChunk | ProviderError>,
+): Promise<(ProviderChunk | ProviderError)[]> {
   const items: (ProviderChunk | ProviderError)[] = [];
   for await (const item of stream) items.push(item);
   return items;
@@ -51,10 +54,12 @@ afterEach(() => {
 describe("the provider header deadline", () => {
   it("fails a provider that never sends headers, at 60s", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("fetch", (_url: string, init: { signal: AbortSignal }) =>
-      new Promise((_resolve, reject) => {
-        init.signal.addEventListener("abort", () => reject(init.signal.reason));
-      }),
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, init: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(init.signal.reason));
+        }),
     );
     const pending = openAiProvider.chatStream(request);
     const settled = expect(pending).rejects.toThrow(/did not respond within 60s/);
@@ -103,4 +108,26 @@ describe("the provider header deadline", () => {
     const items = await collect(stream);
     expect(items.some((item) => item.kind === "finished")).toBe(true);
   });
+});
+
+it("preserves multibyte text across reads and releases the idle timer after each frame", async () => {
+  vi.useFakeTimers();
+  try {
+    const bytes = new TextEncoder().encode("data: café🙂\r\n\r\ndata: fin");
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    });
+    const frames = [];
+    for await (const frame of sseDataStreams(new Response(body), "fixture")) {
+      frames.push(frame);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+    expect(frames).toEqual(["café🙂", "fin"]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
