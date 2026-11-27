@@ -8,7 +8,7 @@ import { Cron } from "croner";
 import { ApiError } from "../platform/errors.js";
 import { withTransaction, type PlatformPool, type PoolClient } from "../platform/db.js";
 import {
-  countPendingReminders,
+  lockReminderCapacity,
   deletePendingOccurrences,
   deleteRoutineRow,
   insertOccurrence,
@@ -301,8 +301,7 @@ export async function scheduleReminder(
   const at = parseRunAt(input.at);
   const prompt = cleanPrompt(input.prompt);
   return withTransaction(pool, async (client) => {
-    await client.query("SELECT id FROM agents WHERE id = $1 FOR UPDATE", [agentId]);
-    const pending = await countPendingReminders(client, agentId);
+    const pending = await lockReminderCapacity(client, agentId);
     if (pending >= MAX_PENDING_REMINDERS) {
       throw ApiError.badRequest(`reminder limit reached (${MAX_PENDING_REMINDERS})`);
     }

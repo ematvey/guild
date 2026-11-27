@@ -2,8 +2,6 @@
 // grace period, then the purge the sweeper runs), cancelling the agent's
 // in-flight runs, and the deletion export.
 
-import { rm } from "node:fs/promises";
-import { agentWorkspaceDir } from "../workspace-config.js";
 import { ApiError } from "../../platform/errors.js";
 import { withTransaction, type PlatformPool } from "../../platform/db.js";
 import type { UserRow } from "../../platform/store/identity.js";
@@ -136,16 +134,17 @@ export class AgentLifecycleStore {
   }
 
   /** A failed or interrupted removal becomes eligible again in one minute. */
-  async removePurgedWorkspace(root: string, orgId: string, agentId: string): Promise<boolean> {
+  async claimWorkspaceRemoval(orgId: string, agentId: string): Promise<boolean> {
     const claim = await this.pool.query(
       `UPDATE agent_workspace_cleanup SET retry_at = now() + interval '1 minute'
        WHERE agent_id = $1 AND org_id = $2 AND retry_at <= now()`,
       [agentId, orgId],
     );
-    if (claim.rowCount !== 1) return false;
-    await rm(agentWorkspaceDir(root, orgId, agentId), { recursive: true, force: true });
+    return claim.rowCount === 1;
+  }
+
+  async completeWorkspaceRemoval(orgId: string, agentId: string): Promise<void> {
     await this.pool.query("DELETE FROM agent_workspace_cleanup WHERE agent_id = $1 AND org_id = $2", [agentId, orgId]);
-    return true;
   }
 
   /** Agents whose grace period elapsed; the scheduler purges them. */

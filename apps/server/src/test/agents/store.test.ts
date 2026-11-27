@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { agentWorkspaceDir } from "../../agents/workspace-config.js";
+import { agentWorkspaceDir, removePurgedWorkspace } from "../../agents/workspace-config.js";
 // AgentStore: creation (first thread + chat), visibility and grant roles,
 // lifecycle transitions, thread index and run/activity/inbox rows.
 
@@ -244,12 +244,12 @@ dbDescribe("AgentStore", () => {
       await writeFile(path.join(workspace, "notes.md"), "fixture");
       const badRoot = path.join(root, "unavailable");
       await writeFile(badRoot, "root is unavailable");
-      await expect(store.lifecycle.removePurgedWorkspace(badRoot, owner.org_id, agent.id)).rejects.toThrow();
+      await expect(removePurgedWorkspace(store.lifecycle, badRoot, owner.org_id, agent.id)).rejects.toThrow();
       await env!.db.query("UPDATE agent_workspace_cleanup SET retry_at = now() WHERE agent_id = $1", [agent.id]);
       expect(await store.lifecycle.dueWorkspaceCleanups()).toContainEqual({ agent_id: agent.id, org_id: owner.org_id });
-      expect(await store.lifecycle.removePurgedWorkspace(root, owner.org_id, agent.id)).toBe(true);
+      expect(await removePurgedWorkspace(store.lifecycle, root, owner.org_id, agent.id)).toBe(true);
       await expect(stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(await store.lifecycle.removePurgedWorkspace(root, owner.org_id, agent.id)).toBe(false);
+      expect(await removePurgedWorkspace(store.lifecycle, root, owner.org_id, agent.id)).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

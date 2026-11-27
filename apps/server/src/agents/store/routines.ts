@@ -210,6 +210,11 @@ export async function listOccurrences(
   return res.rows.map(toOccurrence);
 }
 
+export async function lockReminderCapacity(client: PoolClient, agentId: string): Promise<number> {
+  await client.query("SELECT id FROM agents WHERE id = $1 FOR UPDATE", [agentId]);
+  return countPendingReminders(client, agentId);
+}
+
 export async function countPendingReminders(pool: PlatformPool | PoolClient, agentId: string): Promise<number> {
   const res = await pool.query<{ count: number }>(
     `SELECT count(*)::int AS count

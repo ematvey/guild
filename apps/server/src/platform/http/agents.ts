@@ -1,3 +1,4 @@
+import { removePurgedWorkspace } from "../../agents/workspace-config.js";
 import {
   captureCoordinationSource, coordinationSnapshot, reevaluateSourceCandidate,
   retryCoordinationWork, setCoordinationPaused,
@@ -741,7 +742,7 @@ export function registerAgentRoutes(
     const agentId = parseUuidParam(req, "id");
     await store.lifecycle.purge(user, agentId, queryParam(req, "force") === "1");
     try {
-      if (await store.lifecycle.removePurgedWorkspace(infra.config.agentWorkspaceWriteRoot, user.org_id, agentId)) {
+      if (await removePurgedWorkspace(store.lifecycle, infra.config.agentWorkspaceWriteRoot, user.org_id, agentId)) {
         return sendJson(reply, { purged: true });
       }
     } catch (error) {

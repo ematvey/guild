@@ -1,3 +1,4 @@
+import { removePurgedWorkspace } from "./workspace-config.js";
 // Routine scheduler: materializes due occurrences, claims them with
 // FOR UPDATE SKIP LOCKED, coalesces missed runs, launches an isolated agent
 // run per claimed occurrence, and turns terminal run states into retries,
@@ -121,7 +122,7 @@ export class AgentScheduler {
     if (this.deps.workspaceRoot === undefined) return;
     for (const row of await this.deps.store.lifecycle.dueWorkspaceCleanups()) {
       try {
-        await this.deps.store.lifecycle.removePurgedWorkspace(this.deps.workspaceRoot, row.org_id, row.agent_id);
+        await removePurgedWorkspace(this.deps.store.lifecycle, this.deps.workspaceRoot, row.org_id, row.agent_id);
       } catch (error) {
         this.deps.log.warn({ err: error, agentId: row.agent_id }, "agent workspace removal will retry");
       }

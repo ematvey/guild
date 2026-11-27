@@ -5,8 +5,9 @@
 // the sandbox may plant.
 
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
+import type { AgentLifecycleStore } from "./store/lifecycle.js";
 import { seedFiles } from "./templates.js";
 import { ensureWorkspaceDir, readWorkspaceFile, writeWorkspaceFile, WorkspaceFsError } from "./workspace-fs.js";
 
@@ -42,6 +43,18 @@ export function agentWorkspaceSubpath(orgId: string, agentId: string): string {
 
 export function agentWorkspaceDir(writeRoot: string, orgId: string, agentId: string): string {
   return path.resolve(writeRoot, agentWorkspaceSubpath(orgId, agentId));
+}
+
+export async function removePurgedWorkspace(
+  store: Pick<AgentLifecycleStore, "claimWorkspaceRemoval" | "completeWorkspaceRemoval">,
+  root: string,
+  orgId: string,
+  agentId: string,
+): Promise<boolean> {
+  if (!(await store.claimWorkspaceRemoval(orgId, agentId))) return false;
+  await rm(agentWorkspaceDir(root, orgId, agentId), { recursive: true, force: true });
+  await store.completeWorkspaceRemoval(orgId, agentId);
+  return true;
 }
 
 /** Seeds the workspace with the template files it does not have yet. An
