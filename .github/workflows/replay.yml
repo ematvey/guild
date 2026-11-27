@@ -61,3 +61,4 @@ jobs:
           src/test/durable-contracts.test.ts src/test/storage-resilience.test.ts
           src/test/machine-cancellation.test.ts src/test/supervisor-stop.test.ts
           src/test/media-ref.test.ts src/test/agents/send-file.test.ts src/test/thread-pages.test.ts
+          src/test/queue-recovery.test.ts

@@ -1205,8 +1205,8 @@ export class GuildRuntime {
 
   /** The inputs waiting in a chat's inbox, as the ThreadState frame shows
    *  them. Read from the durable tables, so any process can answer. */
-  chatQueue(chatId: string): Promise<QueuedInput[]> {
-    return chatQueue(this.pool, chatId);
+  chatQueue(chatId: string, db: Pick<PlatformPool, "query"> = this.pool): Promise<QueuedInput[]> {
+    return chatQueue(db, chatId);
   }
 
   /** Writes one entry into a chat's conversation: a posted agent message

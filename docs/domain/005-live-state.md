@@ -109,7 +109,7 @@ The transcript keeps the server's Turn identity on committed assistant blocks. A
 
 The Activity Run address adds its Run ID to the member socket's `sync` frame. Authorized sockets watching that Run receive its durable transcript steps on `activity_run`, on sync and when its Run or committed Thread events change. Other Activity views receive Run rows and Thread counts without the transcript steps. The Activity Conversation address adds its Chat ID to `sync`. Authorized sockets receive the newest Conversation page on sync and when Runs, committed messages, Conversation metadata or related Threads change. A missing or inaccessible Conversation receives the same empty result and clears the selected view. Refresh requests a new sync and updates the optional analytics. An HTTP read supplies analytics and earlier pages. Socket pages keep their newer messages and Run state if the initial HTTP read finishes after sync.
 
-Each Thread capture reserves a watermark before reading its event window. The window contains only events below that watermark, so an earlier capture can arrive late without replacing a newer view.
+Each Thread capture reserves its watermark and reads its queue, event window and durable status in one database snapshot. The window contains only events below that watermark, so an earlier capture can arrive late without replacing a newer view.
 
 On every reconnect the client clears its watermarks and syncs again. When it wakes or becomes visible, it checks the socket and syncs; it never calls HTTP.
 

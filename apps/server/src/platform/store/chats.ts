@@ -766,8 +766,9 @@ export class ChatStore {
   async projectOf(
     orgId: string,
     chatId: string,
+    db: Pick<PlatformPool, "query"> = this.pool,
   ): Promise<{ id: string; name: string; label: string | null } | undefined> {
-    const res = await this.pool.query<{ id: string; name: string; label: string | null }>(
+    const res = await db.query<{ id: string; name: string; label: string | null }>(
       `SELECT pr.id, pr.name, m.label
        FROM chats c
        JOIN projects pr ON pr.id = c.project_id
@@ -810,11 +811,15 @@ export class ChatStore {
   }
 
   /** The chat's generating flag in the org; null when no such chat. */
-  async generatingOf(orgId: string, chatId: string): Promise<boolean | null> {
-    const res = await this.pool.query<{ generating: boolean }>(
-      "SELECT generating FROM chats WHERE id = $1 AND org_id = $2",
-      [chatId, orgId],
-    );
+  async generatingOf(
+    orgId: string,
+    chatId: string,
+    db: Pick<PlatformPool, "query"> = this.pool,
+  ): Promise<boolean | null> {
+    const res = await db.query<{ generating: boolean }>("SELECT generating FROM chats WHERE id = $1 AND org_id = $2", [
+      chatId,
+      orgId,
+    ]);
     return res.rows[0]?.generating ?? null;
   }
 

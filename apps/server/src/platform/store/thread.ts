@@ -313,8 +313,8 @@ export class ThreadStore {
   }
 
   /** Reserves a watermark in the same sequence as the durable event rows. */
-  async watermark(): Promise<number> {
-    const res = await this.pool.query<{ nextval: string }>(
+  async watermark(db: Pick<PlatformPool, "query"> = this.pool): Promise<number> {
+    const res = await db.query<{ nextval: string }>(
       "SELECT nextval(pg_get_serial_sequence('thread_events', 'seq')) AS nextval",
     );
     return Number(res.rows[0]!.nextval);
@@ -340,9 +340,10 @@ export class ThreadStore {
     orgId: string,
     chatId: string,
     opts: { beforeSeq?: number; limit: number },
+    db: Pick<PlatformPool, "query"> = this.pool,
   ): Promise<{ rows: ThreadEventRow[]; hasMore: boolean }> {
     const before = opts.beforeSeq ?? null;
-    const res = await this.pool.query<EventRowDb>(
+    const res = await db.query<EventRowDb>(
       `SELECT e.id, e.chat_id, e.seq, e.payload,
               ${utcText("e.created_at")} AS created_at
        FROM thread_events e JOIN chats c ON c.id = e.chat_id

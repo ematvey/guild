@@ -266,10 +266,7 @@ Live tables (verify against `apps/server/src/platform/store/` +
 - Ops: `events` (org audit log), `releases`, `org_kv`/`server_kv`/`user_kv`, `tool_artifacts`,
   `schema_history`, `live_projection_repairs`.
 
-The `routines`, `routine_runs` and `routine_schedule_starts` tables are
-leftovers from the removed integration routines; no code reads them.
-The `llm_calls` table named in older notes has no live writer; the live LLM
-record is an `llm` span in `agent_spans` (SRS-27). Schema changes go through
+Each LLM call is an `llm` span in `agent_spans` (SRS-27). Schema changes use
 embedded, checksummed migrations applied under an advisory lock.
 
 **SRS-27 — ClickHouse holds usage events.**
