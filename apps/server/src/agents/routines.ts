@@ -197,7 +197,7 @@ export async function getRoutine(pool: PlatformPool, agentId: string, routineId:
 }
 
 export async function createRoutine(
-  pool: PlatformPool,
+  pool: PlatformPool | PoolClient,
   agentId: string,
   input: CreateRoutineInput,
 ): Promise<AgentRoutine> {
@@ -300,20 +300,23 @@ export async function scheduleReminder(
 ): Promise<ReminderResult> {
   const at = parseRunAt(input.at);
   const prompt = cleanPrompt(input.prompt);
-  const pending = await countPendingReminders(pool, agentId);
-  if (pending >= MAX_PENDING_REMINDERS) {
-    throw ApiError.badRequest(`reminder limit reached (${MAX_PENDING_REMINDERS})`);
-  }
-  const firstLine = prompt.split(/\r?\n/).find((line) => line.trim() !== "") ?? "Reminder";
-  const name = firstLine.length <= 60 ? firstLine : firstLine.slice(0, 60).trim();
-  const routine = await createRoutine(pool, agentId, {
-    created_by_user_id: input.created_by_user_id,
-    name,
-    kind: "once",
-    run_at: at.toISOString(),
-    prompt,
-    enabled: true,
+  return withTransaction(pool, async (client) => {
+    await client.query("SELECT id FROM agents WHERE id = $1 FOR UPDATE", [agentId]);
+    const pending = await countPendingReminders(client, agentId);
+    if (pending >= MAX_PENDING_REMINDERS) {
+      throw ApiError.badRequest(`reminder limit reached (${MAX_PENDING_REMINDERS})`);
+    }
+    const firstLine = prompt.split(/\r?\n/).find((line) => line.trim() !== "") ?? "Reminder";
+    const name = firstLine.length <= 60 ? firstLine : firstLine.slice(0, 60).trim();
+    const routine = await createRoutine(client, agentId, {
+      created_by_user_id: input.created_by_user_id,
+      name,
+      kind: "once",
+      run_at: at.toISOString(),
+      prompt,
+      enabled: true,
+    });
+    await createOccurrence(client, routine.id, at);
+    return { routine_id: routine.id, run_at: at.toISOString() };
   });
-  await createOccurrence(pool, routine.id, at);
-  return { routine_id: routine.id, run_at: at.toISOString() };
 }
