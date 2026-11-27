@@ -22,8 +22,9 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 /// Heartbeat cadence and the dead-link verdict: the server pings every
@@ -44,7 +45,25 @@ fn idle_secs() -> u64 {
     std::env::var("GUILD_LINK_IDLE_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(45)
+        .unwrap_or(20)
+}
+
+const CONTROL_SLOTS: usize = 16;
+const RESULT_SLOTS: usize = 1024 - CONTROL_SLOTS;
+const RESULT_BYTES: usize = 64 * 1024 * 1024;
+
+fn enqueue_result(
+    sender: &mpsc::Sender<(WsMessage, OwnedSemaphorePermit)>,
+    bytes: &Arc<Semaphore>,
+    overload: &CancellationToken,
+    frame: WsMessage,
+) {
+    let permit = u32::try_from(frame.len())
+        .ok()
+        .and_then(|size| bytes.clone().try_acquire_many_owned(size).ok());
+    if !permit.is_some_and(|permit| sender.try_send((frame, permit)).is_ok()) {
+        overload.cancel();
+    }
 }
 
 /// What the link needs right now; `None` = disconnected (no session or no
@@ -170,22 +189,38 @@ async fn ws_session(
         Err(_) => return LinkEnd::Failed("connect timed out after 30s".into()),
     };
     let (mut sink, mut stream) = ws.split();
-    let (outbound_tx, mut outbound_rx) = tokio::sync::mpsc::unbounded_channel::<WsMessage>();
+    let (control_tx, mut control_rx) = mpsc::channel::<WsMessage>(CONTROL_SLOTS);
+    let (result_tx, mut result_rx) = mpsc::channel(RESULT_SLOTS);
+    let bytes = Arc::new(Semaphore::new(RESULT_BYTES));
+    let disconnect = CancellationToken::new();
+    let queue_result = {
+        let disconnect = disconnect.clone();
+        move |frame| enqueue_result(&result_tx, &bytes, &disconnect, frame)
+    };
 
+    let writer_done = disconnect.clone();
     let mut writer = tokio::spawn(async move {
-        while let Some(msg) = outbound_rx.recv().await {
-            if sink.send(msg).await.is_err() {
+        loop {
+            let (frame, _permit) = tokio::select! {
+                biased;
+                Some(control) = control_rx.recv() => (control, None),
+                Some((result, permit)) = result_rx.recv() => (result, Some(permit)),
+                else => break,
+            };
+            let close = frame.is_close();
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(20), sink.send(frame)).await,
+                Ok(Ok(()))
+            ) || close
+            {
                 break;
             }
         }
+        writer_done.cancel();
     });
 
     let hooks = crate::artifacts::registry_hooks(cloud.clone(), shared.artifacts.clone());
-    // Connect-time skills pull: converge the home skill scope to the
-    // server's pinned installs — including "nothing pinned", which no
-    // change push ever spells out (a dir copied in from another machine
-    // with provenance but no pin must not live forever). Fire-and-forget:
-    // a failed pull waits for the next change push or reconnect.
+    // Pull the workspace's pins on connect. A change push or reconnect retries a failed pull.
     let pull_cloud = cloud.clone();
     tokio::spawn(async move {
         match pull_skills(&pull_cloud).await {
@@ -199,18 +234,16 @@ async fn ws_session(
         }
     });
     let mut executions = ToolExecutions::default();
+    let silence = Duration::from_secs(idle_secs());
     let mut last_inbound = tokio::time::Instant::now();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(heartbeat_secs()));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let end = loop {
         tokio::select! {
-            // Liveness: any inbound frame proves the route; silence past the
-            // idle deadline means the link is half-open — drop and reconnect.
+            _ = disconnect.cancelled() => break LinkEnd::Closed,
+            _ = tokio::time::sleep_until(last_inbound + silence) => break LinkEnd::Closed,
             _ = heartbeat.tick() => {
-                if last_inbound.elapsed() >= Duration::from_secs(idle_secs()) {
-                    break LinkEnd::Closed;
-                }
-                let _ = outbound_tx.send(WsMessage::Ping(Vec::new().into()));
+                if control_tx.try_send(WsMessage::Ping(Vec::new().into())).is_err() { break LinkEnd::Closed; }
             }
             // Config changed while connected: drop and reconnect.
             _ = cfg_rx.changed() => {
@@ -233,7 +266,7 @@ async fn ws_session(
                             // never tears the link down. Responses are
                             // matched by call_id/request_id on the server, so
                             // completion order is free to interleave.
-                            let outbound = outbound_tx.clone();
+                            let outbound = queue_result.clone();
                             let hooks = hooks.clone();
                             let cloud = cloud.clone();
                             executions.spawn(call_id.clone(), async move {
@@ -253,7 +286,7 @@ async fn ws_session(
                                     meta: result.meta,
                                     images: result.images,
                                 };
-                                let _ = outbound.send(WsMessage::Text(
+                                outbound(WsMessage::Text(
                                     serde_json::to_string(&msg)
                                         .expect("client message serializes")
                                         .into(),
@@ -262,7 +295,7 @@ async fn ws_session(
                         }
                         ServerFrame::ToolCancel { call_id } => executions.cancel(&call_id),
                         ServerFrame::MachineRequest { request_id, op, payload } => {
-                            let outbound = outbound_tx.clone();
+                            let outbound = queue_result.clone();
                             let cloud = cloud.clone();
                             tokio::spawn(async move {
                                 let result = if op == "skills.sync_v1" {
@@ -280,7 +313,7 @@ async fn ws_session(
                                     payload: resp_payload,
                                     error,
                                 };
-                                let _ = outbound.send(WsMessage::Text(
+                                outbound(WsMessage::Text(
                                     serde_json::to_string(&msg)
                                         .expect("client message serializes")
                                         .into(),
@@ -304,7 +337,7 @@ async fn ws_session(
                         ServerFrame::Other => {} // display frames and unknown variants: not ours
                     },
                     Ok(WsMessage::Ping(payload)) => {
-                        let _ = outbound_tx.send(WsMessage::Pong(payload));
+                        if control_tx.try_send(WsMessage::Pong(payload)).is_err() { break LinkEnd::Closed; }
                     }
                     Ok(WsMessage::Close(_)) | Err(_) => break LinkEnd::Closed,
                     Ok(_) => {} // binary/pong noise
@@ -313,16 +346,9 @@ async fn ws_session(
         }
     };
     executions.shutdown().await;
-    // Close cleanly, then let the writer drain: dropping the sender is what
-    // unblocks `recv` — without it the writer (and this function) hang
-    // whenever the loop broke while the socket was still healthy (config
-    // change, shutdown) and the link never reconnects.
-    let _ = outbound_tx.send(WsMessage::Close(None));
-    drop(outbound_tx);
-    // The drain writes into a socket that may already be dead: bound it, or
-    // a wedged TCP write hangs the reconnect here forever. In-flight
-    // dispatches hold sender clones, so the drain also carries results that
-    // landed between the loop break and the close.
+    let _ = control_tx.try_send(WsMessage::Close(None));
+    drop(control_tx);
+    drop(queue_result);
     let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer).await;
     // A drain that timed out leaves the writer parked in sink.send on a
     // wedged route — abort it (dropping the sink closes the socket), or
@@ -384,6 +410,7 @@ async fn sync_skills(
     fill_sync_urls(&mut payload, cloud.base_url.trim_end_matches('/'));
     crate::skill_sync::sync(
         &payload,
+        &cloud.base_url,
         |url: String| {
             let cloud = cloud.clone();
             async move { crate::skill_sync::fetch_bundle(&cloud, &url).await }
@@ -393,15 +420,8 @@ async fn sync_skills(
     .await
 }
 
-/// The connect-time skills pull (skill sync spec §4): the machine fetches
-/// its user's desired install list over HTTP (`GET
-/// /api/v1/skills/sync-payload`, user-token authed) and converges the home
-/// skill scope — the same handler the server's `skills.sync_v1` push
-/// drives, but machine-initiated so even a zero-pin user's stale copies
-/// (a dir copied in from another machine) converge away at every link
-/// connect. The server deliberately never pushes at connect — the WS
-/// golden replay pins the machine-connect frame stream byte-exactly —
-/// hence this pull.
+/// Fetches this workspace's current pins when the Machine connects. Both the
+/// pull and later push reconcile the pins under the authenticated workspace key.
 async fn pull_skills(cloud: &CloudClient) -> Result<serde_json::Value, String> {
     pull_skills_at(cloud, &crate::fs_bridge::skills_home()).await
 }
@@ -431,6 +451,7 @@ async fn pull_skills_at(cloud: &CloudClient, root: &Path) -> Result<serde_json::
     fill_sync_urls(&mut payload, cloud.base_url.trim_end_matches('/'));
     crate::skill_sync::sync(
         &payload,
+        &cloud.base_url,
         |url: String| {
             let cloud = cloud.clone();
             async move { crate::skill_sync::fetch_bundle(&cloud, &url).await }
@@ -1447,13 +1468,29 @@ mod tests {
         std::fs::remove_dir_all(temp).unwrap();
     }
 
-    /// The connect-time skills pull end-to-end against a mock server: the
-    /// payload endpoint serves the desired install list, the machine
-    /// materializes the pinned bundle (provenance sidecar included), sweeps
-    /// a stale provenance-carrying dir the list omits, and leaves plain
-    /// user dirs alone — the converge that keeps physically copied skill
-    /// dirs in step with the server's pins at every link connect, then the
-    /// empty-payload pull that converges a zero-pin user to nothing.
+    #[test]
+    fn result_queue_saturation_disconnects_and_keeps_control_capacity() {
+        let (send, mut results) = mpsc::channel(2);
+        let bytes = Arc::new(Semaphore::new(4));
+        let over = CancellationToken::new();
+        let result = || WsMessage::Text("xx".into());
+        enqueue_result(&send, &bytes, &over, result());
+        let in_flight = results.try_recv().unwrap();
+        enqueue_result(&send, &bytes, &over, result());
+        assert!(!over.is_cancelled());
+        enqueue_result(&send, &bytes, &over, result());
+        assert!(over.is_cancelled());
+        drop(in_flight);
+        assert_eq!(bytes.available_permits(), 2);
+
+        let (send, _results) = mpsc::channel(1);
+        let over = CancellationToken::new();
+        enqueue_result(&send, &bytes, &over, WsMessage::Text("".into()));
+        enqueue_result(&send, &bytes, &over, WsMessage::Text("".into()));
+        assert!(over.is_cancelled());
+    }
+
+    /// A workspace reconciles its own pins and preserves user and unattributed skills.
     #[tokio::test]
     async fn connect_pull_converges_home_scope_to_pins() {
         let temp = temp_scoped_dir("connect-pull");
@@ -1543,8 +1580,12 @@ mod tests {
         };
         let summary = pull_skills_at(&cloud, &skills_home).await.unwrap();
         assert_eq!(summary["updated"], serde_json::json!(["demo-skill"]));
-        assert_eq!(summary["removed"], serde_json::json!(["stale-skill"]));
+        assert_eq!(summary["removed"], serde_json::json!([]));
         assert_eq!(summary["failed"], serde_json::json!([]));
+        assert_eq!(
+            std::fs::read_to_string(stale.join("SKILL.md")).unwrap(),
+            "old"
+        );
         let skill_dir = skills_home.join(".agents/skills/demo-skill");
         let skill_md = std::fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
         assert!(skill_md.contains("PULLED-BODY"));

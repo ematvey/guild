@@ -1,12 +1,5 @@
-//! Machine-side `skills.sync_v1`: converges the machine user's skill scope
-//! (`~/.agents/skills`) to the server's desired install list (skills spec
-//! §4). Every payload entry is downloaded, hash-verified, and extracted;
-//! every skill dir NOT in the payload and carrying Guild's provenance
-//! sidecar is removed — an empty list means "sync to nothing". Dirs without
-//! the sidecar are user-created and never touched. Entries are isolated:
-//! a failing one lands in the summary's `failed` list while the rest still
-//! install and removals still run. The fs-heavy work (extract, swap,
-//! removals) runs on the blocking thread pool.
+//! Machine-side convergence of a workspace's installed Skills in the shared home scope.
+//! Each workspace releases only its own bundle claims.
 
 use crate::cloud::CloudClient;
 use crate::registry_client::{self, SkillProvenance};
@@ -51,6 +44,7 @@ fn same_origin(url: &str, base: &str) -> bool {
 /// returns the `{updated, removed, failed}` summary.
 pub async fn sync<F, Fut>(
     payload: &serde_json::Value,
+    workspace: &str,
     fetch: F,
     root: &Path,
 ) -> Result<serde_json::Value, String>
@@ -59,6 +53,7 @@ where
     Fut: Future<Output = Result<Vec<u8>, String>>,
 {
     let skills = payload["skills"].as_array().ok_or("missing skills array")?;
+    let workspace = crate::session_store::normalize_base(workspace);
     let skills_dir = root.join(".agents").join("skills");
     let mut updated: Vec<String> = Vec::new();
     let mut removed: Vec<String> = Vec::new();
@@ -70,7 +65,7 @@ where
     // always runs, so converge never wedges on a single skill.
     for entry in skills {
         let slug = entry["slug"].as_str().unwrap_or("?");
-        let outcome = install_entry(entry, slug, &fetch, &skills_dir).await;
+        let outcome = install_entry(entry, slug, &fetch, &skills_dir, &workspace).await;
         // A failed entry is still a desired slug: its last-known-good
         // install stays on disk and must not be swept by the removal phase.
         desired.insert(slug.to_string());
@@ -79,34 +74,42 @@ where
             Err(error) => failed.push(serde_json::json!({ "slug": slug, "error": error })),
         }
     }
-    // Converge: any remaining dir that is not in the desired list and
-    // carries Guild's provenance sidecar was pushed by an earlier sync and
-    // is removed. Dirs without the sidecar are user-created — never touched.
-    // Runs even when entries failed above; failed removals land in `failed`.
-    let desired_c = desired.clone();
-    let removals = tokio::task::spawn_blocking(move || -> Vec<Result<String, (String, String)>> {
+    let removals = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<_>> {
         let mut outcomes = Vec::new();
-        let Ok(reader) = std::fs::read_dir(&skills_dir) else {
-            return outcomes;
+        let reader = match std::fs::read_dir(&skills_dir) {
+            Ok(reader) => reader,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(outcomes),
+            Err(err) => return Err(err),
         };
-        for entry in reader.flatten() {
+        let _lock = registry_client::lock_skills(&skills_dir).map_err(std::io::Error::other)?;
+        for entry in reader {
+            let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            if !is_dir || desired_c.contains(&name) || name.starts_with('.') {
+            if desired.contains(&name) || !registry_client::valid_slug(&name) {
                 continue;
             }
-            let dir = skills_dir.join(&name);
-            if registry_client::read_sidecar(&dir).is_some() {
-                match std::fs::remove_dir_all(&dir) {
-                    Ok(()) => outcomes.push(Ok(name)),
-                    Err(e) => outcomes.push(Err((name, e.to_string()))),
-                }
+            let dir = entry.path();
+            let Ok(mut p) = registry_client::installed_provenance(&dir, &name) else {
+                continue;
+            };
+            if p.sync_workspaces.remove(&workspace).is_none() {
+                continue;
+            }
+            if p.sync_workspaces.is_empty() {
+                outcomes.push(
+                    std::fs::remove_dir_all(&dir)
+                        .map(|_| name.clone())
+                        .map_err(|e| (name, e.to_string())),
+                );
+            } else if let Err(e) = registry_client::write_sidecar(&dir, &p) {
+                outcomes.push(Err((name, e.to_string())));
             }
         }
-        outcomes
+        Ok(outcomes)
     })
     .await
-    .map_err(|e| format!("skill removal task failed: {e}"))?;
+    .map_err(|e| format!("skill removal task failed: {e}"))?
+    .map_err(|e| format!("skill removal failed: {e}"))?;
     for outcome in removals {
         match outcome {
             Ok(name) => removed.push(name),
@@ -124,6 +127,7 @@ async fn install_entry<F, Fut>(
     slug: &str,
     fetch: &F,
     skills_dir: &Path,
+    workspace: &str,
 ) -> Result<(), String>
 where
     F: Fn(String) -> Fut,
@@ -167,6 +171,7 @@ where
             .to_string(),
         installed_at: chrono::Utc::now().to_rfc3339(),
         bundle_hash: format!("sha256:{actual}"),
+        sync_workspaces: [(workspace.to_owned(), format!("sha256:{actual}"))].into(),
         ..Default::default()
     };
     registry_client::install_bundle(bytes, skills_dir.join(slug), move |_| provenance)
@@ -249,6 +254,7 @@ mod tests {
             &SkillProvenance {
                 source: "registry".into(),
                 slug: "demo-skill".into(),
+                sync_workspaces: [("https://guild.example.test".into(), "old".into())].into(),
                 ..Default::default()
             },
         )
@@ -262,6 +268,7 @@ mod tests {
             &SkillProvenance {
                 source: "registry".into(),
                 slug: "old-skill".into(),
+                sync_workspaces: [("https://guild.example.test".into(), "hash".into())].into(),
                 ..Default::default()
             },
         )
@@ -274,6 +281,7 @@ mod tests {
         let fetched_url = fetched.clone();
         let res = sync(
             &payload,
+            "https://guild.example.test",
             move |url: String| {
                 let seen = fetched_url.clone();
                 let bytes = bytes.clone();
@@ -330,6 +338,8 @@ mod tests {
             &managed,
             &SkillProvenance {
                 source: "registry".into(),
+                slug: "pushed-skill".into(),
+                sync_workspaces: [("https://guild.example.test".into(), "hash".into())].into(),
                 ..Default::default()
             },
         )
@@ -339,6 +349,7 @@ mod tests {
         std::fs::write(user.join("SKILL.md"), "mine").unwrap();
         let res = sync(
             &serde_json::json!({"skills": []}),
+            "https://guild.example.test",
             |_url: String| async { Err::<Vec<u8>, String>("nothing to fetch".into()) },
             &root,
         )
@@ -371,9 +382,14 @@ mod tests {
         let payload = serde_json::json!({"skills": [
             {"slug": "demo-skill", "version": "v2", "bundle_sha256": sha(b"other"), "url": "u"}
         ]});
-        let res = sync(&payload, |_: String| async { Ok(bytes.clone()) }, &root)
-            .await
-            .unwrap();
+        let res = sync(
+            &payload,
+            "https://guild.example.test",
+            |_: String| async { Ok(bytes.clone()) },
+            &root,
+        )
+        .await
+        .unwrap();
         let failed = res["failed"].as_array().unwrap();
         assert_eq!(failed.len(), 1, "the bad entry is isolated: {res}");
         assert_eq!(failed[0]["slug"], "demo-skill");
@@ -405,6 +421,7 @@ mod tests {
             &SkillProvenance {
                 source: "registry".into(),
                 slug: "gone-skill".into(),
+                sync_workspaces: [("https://guild.example.test".into(), "hash".into())].into(),
                 ..Default::default()
             },
         )
@@ -419,6 +436,7 @@ mod tests {
         ]});
         let res = sync(
             &payload,
+            "https://guild.example.test",
             |_: String| async { Ok(good_bytes.clone()) },
             &root,
         )
@@ -444,6 +462,103 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[tokio::test]
+    async fn sync_preserves_unmanaged_published_and_unattributed_skill_directories() {
+        let root = temp_root("local");
+        let slug = "local-skill";
+        let dir = root.join(".agents/skills").join(slug);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "local").unwrap();
+        std::fs::write(dir.join("notes.txt"), "authored").unwrap();
+        let bundle = test_bundle(slug, "registry");
+        let incoming = serde_json::json!({"skills": [{"slug": slug, "url": "fixture", "bundle_sha256": sha(&bundle)}]});
+        for sidecar in [None, Some(false), Some(true)] {
+            if let Some(published) = sidecar {
+                registry_client::write_sidecar(
+                    &dir,
+                    &SkillProvenance {
+                        source: "registry".into(),
+                        slug: slug.into(),
+                        published_by_me: published,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+            let result = sync(
+                &incoming,
+                "https://first.example.test",
+                |_| async { Ok(bundle.clone()) },
+                &root,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["failed"][0]["slug"], slug);
+            assert_eq!(
+                std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+                "authored"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("SKILL.md")).unwrap(),
+                "local"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_workspaces_share_matching_pins_and_preserve_conflicting_installs() {
+        let root = temp_root("shared");
+        let slug = "shared-skill";
+        let dir = root.join(".agents/skills").join(slug);
+        let a = "https://first.example.test";
+        let b = "https://second.example.test";
+        let first = test_bundle(slug, "first");
+        let second = test_bundle(slug, "second");
+        let pins = |bytes: &[u8]| serde_json::json!({"skills": [{"slug": slug, "url": "fixture", "bundle_sha256": sha(bytes)}]});
+        let initial = pins(&first);
+        let updated = pins(&second);
+        let clear = serde_json::json!({"skills": []});
+        let (one, two) = tokio::join!(
+            sync(&initial, a, |_| async { Ok(first.clone()) }, &root),
+            sync(&initial, b, |_| async { Ok(first.clone()) }, &root),
+        );
+        assert_eq!(one.unwrap()["updated"][0], slug);
+        assert_eq!(two.unwrap()["updated"][0], slug);
+        assert_eq!(
+            registry_client::read_sidecar(&dir)
+                .unwrap()
+                .sync_workspaces
+                .len(),
+            2
+        );
+        let conflict = sync(&updated, a, |_| async { Ok(second.clone()) }, &root)
+            .await
+            .unwrap();
+        assert_eq!(conflict["failed"][0]["slug"], slug);
+        assert!(std::fs::read_to_string(dir.join("SKILL.md"))
+            .unwrap()
+            .ends_with("first"));
+        let agreement = sync(&updated, b, |_| async { Ok(second.clone()) }, &root)
+            .await
+            .unwrap();
+        assert_eq!(agreement["updated"][0], slug);
+        assert!(std::fs::read_to_string(dir.join("SKILL.md"))
+            .unwrap()
+            .ends_with("second"));
+        sync(&clear, b, |_| async { unreachable!() }, &root)
+            .await
+            .unwrap();
+        assert!(dir.is_dir());
+        let owners = registry_client::read_sidecar(&dir).unwrap().sync_workspaces;
+        assert_eq!(owners.keys().collect::<Vec<_>>(), [a]);
+        sync(&clear, a, |_| async { unreachable!() }, &root)
+            .await
+            .unwrap();
+        assert!(!dir.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// A hostile slug (path escape, mixed case, dots) never reaches the
     /// fetcher or the filesystem — it becomes an isolated failed entry.
     #[tokio::test]
@@ -455,6 +570,7 @@ mod tests {
             ]});
             let res = sync(
                 &payload,
+                "https://guild.example.test",
                 |_: String| async { Err::<Vec<u8>, String>("fetcher must not be called".into()) },
                 &root,
             )

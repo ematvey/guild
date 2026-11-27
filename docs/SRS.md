@@ -213,7 +213,9 @@ the byte-matching pong counts; an unmatched challenge expires after 10 s and
 closes the socket. Every server write has a 1 s deadline; outbound backlog
 over 4096 frames latches overload and interrupts the writer. Desktop side:
 20 s read-silence deadline, 20 s bootstrap deadline, outbound queue 1024
-with a 16-slot priority lane for pong/close. There is no HTTP heartbeat
+with 16 slots reserved for control frames. The Machine link bounds queued and
+in-flight result payloads to 64 MiB and reconnects if either lane is full
+or its writer stalls for 20 seconds. There is no HTTP heartbeat
 endpoint.
 
 **SRS-24 — State sync on every connect.**
@@ -433,7 +435,8 @@ workspace-relative path `.guild/artifacts/<chat_id>/<filename>`, with "First
 2 KiB of N KiB" and the head excerpt. A tool that carries bytes names the real
 path it wrote instead; there is no pointer.
 Filename collisions inside a chat take a deterministic id-prefix. The id is
-uuid v5 over chat_id + call_id, the insert is `ON CONFLICT DO NOTHING`, and
+uuid v5 over chat_id + call_id. Filename allocation and insertion share a
+per-chat lock. Each row names its immutable storage object, and
 the spill rides the journaled tool-execution run — a replay reuses the same
 artifact and never re-uploads a duplicate.
 

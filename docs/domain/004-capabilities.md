@@ -130,7 +130,7 @@ Every read is recorded with Org, Member, Team and Thread. The prompt's Skills in
 
 ### Machine sync
 
-A Member's installs are also kept on each of their Machines, in `~/.agents/skills`. The server pushes the install list to online Machines when it changes. A Machine pulls the list when it connects.
+A Member's installs are also kept on each of their Machines, in `~/.agents/skills`. The server pushes the install list to online Machines when it changes. A Machine pulls the list when it connects. Each workspace owns its pins in the Machine's install sidecar. Workspaces can share a slug when their bundle digests agree. Conflicting pins keep the installed bytes and report a sync failure until the pins agree. Removing the last pin removes the managed copy. Authored folders, published sources and installations without workspace ownership stay in place. A conflicting local installation requires the Member to move or explicitly uninstall it before syncing.
 
 The Machine converges its folder to the list: it verifies each bundle's sha256, extracts it with a provenance file, and removes folders that have a provenance file but are no longer listed. A folder without a provenance file is the Member's own and is never touched.
 
