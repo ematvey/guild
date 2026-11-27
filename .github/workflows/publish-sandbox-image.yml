@@ -20,13 +20,12 @@ permissions:
 
 jobs:
   publish:
-    if: github.repository == 'ematvey/guild' && github.ref == 'refs/heads/develop'
+    # Only the canonical Guild repository publishes its Actor image.
+    if: github.repository_id == '1373597175' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    env:
-      IMAGE_REPOSITORY: ghcr.io/ematvey/guild-sandbox
     steps:
       - uses: actions/checkout@v7
         with:
@@ -34,6 +33,8 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.19.2
+      - name: Set the Actor image repository
+        run: printf 'IMAGE_REPOSITORY=ghcr.io/%s/guild-sandbox\n' "${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
       - name: Build and verify the Actor image
         run: |
           docker build -f Dockerfile.sandbox \
