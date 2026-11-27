@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { ConversationRecovery } from "../chats/recovery.js";
 import { pendingWorkQuery } from "../storage/postgres/queries.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { waitFor } from "./support/wait.js";
 import pino from "pino";
 import pg from "pg";
@@ -594,7 +594,7 @@ describe("durable integration contracts", () => {
     }
   });
 
-  it.each(["approve", "expired", "abort"] as const)(
+  it.each(["approve", "expired", "approve-at-timeout", "abort"] as const)(
     "preserves approval lifecycle across interruption (%s)",
     async (outcome) => {
       const id = await chat();
@@ -672,17 +672,23 @@ describe("durable integration contracts", () => {
         expect(
           (await threads.listEvents(stack.orgId, id)).filter((r) => r.event.type === "approval_decision"),
         ).toHaveLength(0);
-        if (outcome === "expired") {
+        if (outcome === "expired" || outcome === "approve-at-timeout") {
           await stack.env.db.query("UPDATE thread_events SET created_at=now()-interval '2 minutes' WHERE id=$1", [
             firstCard.id,
           ]);
+        }
+        if (outcome === "approve-at-timeout") {
+          vi.spyOn(threads, "latestApprovalDecision").mockImplementationOnce(async () => {
+            await threads.appendEvent(id, approvalDecisionEvent("approval-call", true, "approved by member"));
+            return null; // The earlier read finished before the competing decision committed.
+          });
         }
         h = await open(registry, models);
         h.resume();
         if (outcome === "approve")
           await threads.appendEvent(id, approvalDecisionEvent("approval-call", true, undefined));
         expect((await (await h.submission(submission.id, context))!.wait(context)).status).toBe("done");
-        expect(executions).toBe(outcome === "approve" ? 1 : 0);
+        expect(executions).toBe(outcome === "expired" ? 0 : 1);
         expect(
           (await threads.listEvents(stack.orgId, id))
             .filter((r) => r.event.type === "approval_request")
