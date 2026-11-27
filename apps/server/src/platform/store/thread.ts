@@ -312,9 +312,7 @@ export class ThreadStore {
     return res.rows[0]?.type;
   }
 
-  /** Reserves a watermark in the same order space as the durable rows
-   *  (ThreadState frame seq — "reserved from the thread-log sequence after
-   *  capture"). */
+  /** Reserves a watermark in the same sequence as the durable event rows. */
   async watermark(): Promise<number> {
     const res = await this.pool.query<{ nextval: string }>(
       "SELECT nextval(pg_get_serial_sequence('thread_events', 'seq')) AS nextval",

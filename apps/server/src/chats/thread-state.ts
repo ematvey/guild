@@ -70,9 +70,8 @@ function fitWindow(rows: ThreadEventRow[], hasMore: boolean): { rows: ThreadEven
 }
 
 /** One atomic capture: history + the unpersisted model buffers + the chat
- *  status, with the watermark reserved AFTER the event read (seq is always
- *  newer than every row it carries). `pool` reads the durable compaction
- *  state. `caller` omitted = the org-scoped path (the notify-driven
+ *  status, with the event page bounded by its reserved watermark. `pool`
+ *  reads the durable compaction state. `caller` omitted = the org-scoped path (the notify-driven
  *  republish, and the socket's sync bracket, which gates first): no
  *  per-user gate; the payload is org-gated by construction. */
 export async function captureThreadState(
@@ -86,9 +85,9 @@ export async function captureThreadState(
   // The queue is read before the events: an input placed between the two
   // reads then shows as its row, never as neither.
   const queue = await chats.runtime.chatQueue(chatId);
-  const page = await chats.threads.listEventPage(orgId, chatId, { limit: THREAD_STATE_EVENT_LIMIT });
-  const window = fitWindow(page.rows, page.hasMore);
   const seq = await chats.threads.watermark();
+  const page = await chats.threads.listEventPage(orgId, chatId, { limit: THREAD_STATE_EVENT_LIMIT, beforeSeq: seq });
+  const window = fitWindow(page.rows, page.hasMore);
   const buffers = chats.runtime.liveBuffers(chatId);
   const generating = await chats.chats.generatingOf(orgId, chatId);
   if (generating === null) throw ApiError.notFound("chat not found");

@@ -20,7 +20,9 @@ import {
   ResetEntry,
   UserEntry,
 } from "@earendil-works/pi-durable";
-import type { Conversation, ToolRegistration } from "@earendil-works/pi-durable";
+import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { MachineDispatch, MachineExecutionEnv } from "../machines/dispatch.js";
+import type { Conversation, HarnessOptions, ToolRegistration } from "@earendil-works/pi-durable";
 import { commitWrites } from "@earendil-works/pi-durable/testing";
 import { watchConversationEvents } from "../chats/conversation-events.js";
 import { ChatBridge } from "../chats/bridge.js";
@@ -56,10 +58,10 @@ afterAll(async () => {
 async function chat() {
   return (await new ChatStore(stack.env.db).createChat(stack.orgId, stack.memberId, "durable contracts", null)).id;
 }
-async function open(registry = createRegistry(), models = createModels()) {
+async function open(registry = createRegistry(), models = createModels(), env?: HarnessOptions["env"]) {
   return Harness.open(
     await PostgresDurableStorage.open(new SharedPoolDatabase(stack.env.db)),
-    { registry, models },
+    { registry, models, env },
     context,
   );
 }
@@ -660,12 +662,18 @@ describe("durable integration contracts", () => {
         const firstCard = (await threads.listEvents(stack.orgId, id))[0]!;
         if (outcome === "abort") {
           await c.abort(context);
+          const outcome = await submission.wait(context);
+          await h.close(context);
+          h = await open(registry, models);
+          h.resume();
+          const restored = await h.conversation(c.id, context);
+          await restored!.abort(context);
+          expect(await (await h.submission(submission.id, context))!.wait(context)).toEqual(outcome);
           expect(executions).toBe(0);
-          expect(
-            (await threads.listEvents(stack.orgId, id)).some(
-              (row) => row.event.type === "approval_decision" && !row.event.approved,
-            ),
-          ).toBe(true);
+          const decisions = (await threads.listEvents(stack.orgId, id)).filter(
+            (row) => row.event.type === "approval_decision",
+          );
+          expect(decisions.map((row) => row.event)).toEqual([expect.objectContaining({ approved: false })]);
           return;
         }
         await h.close(context);
@@ -867,6 +875,64 @@ describe("durable integration contracts", () => {
         [Number(c.id)],
       );
       expect(rows.rows.map((r) => r.record).join("\n")).toContain("denied: this conversation has no approval mapping");
+    } finally {
+      await h.close(context);
+    }
+  }, 15_000);
+
+  it("recovers an interrupted Machine command without dispatching it to the replacement connection", async () => {
+    const registry = createRegistry();
+    registry.install(CodingTools);
+    const faux = fauxProvider();
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("bash", { command: "pwd" }, { id: "machine-call" }), { stopReason: "toolUse" }),
+      fauxAssistantMessage("Command interrupted"),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const frames: string[] = [];
+    const openOn = (connId: string) => {
+      const dispatch = new MachineDispatch({
+        machineHolder: () => ({ conn_id: connId, org_id: stack.orgId }),
+        sendMachineToolDispatch: () => {
+          frames.push(connId);
+          return true;
+        },
+        sendMachineToolCancel: () => true,
+        machineOnline: () => true,
+        machineRequest: async () => ({ ok: true, value: null }),
+      });
+      return open(
+        registry,
+        models,
+        () =>
+          new MachineExecutionEnv({
+            machineId: "machine",
+            orgId: stack.orgId,
+            chatId: "chat",
+            workdir: "/work",
+            timeoutMs: 5000,
+            dispatch,
+            stage: async () => "artifact",
+          }),
+      );
+    };
+    let h = await openOn("first");
+    try {
+      const c = await h.createConversation(
+        {
+          ownership: { kind: "ownerless" },
+          agent: { model: { provider: "faux", modelId: "faux-1" } },
+        },
+        context,
+      );
+      const submission = await c.submit({ type: "input", content: "Show the working directory" }, context);
+      await until(async () => frames.length > 0);
+      await h.close(context);
+      h = await openOn("replacement");
+      h.resume();
+      expect((await (await h.submission(submission.id, context))!.wait(context)).status).toBe("done");
+      expect(frames).toEqual(["first"]);
     } finally {
       await h.close(context);
     }

@@ -107,7 +107,7 @@ function spilledFromRow(row: ToolArtifactRow): SpilledArtifact {
  *  same materialized name). */
 export async function spillArtifact(
   artifacts: ToolArtifactStore,
-  objects: ObjectStore,
+  objects: Pick<ObjectStore, "put">,
   orgId: string,
   chatId: string,
   callId: string,

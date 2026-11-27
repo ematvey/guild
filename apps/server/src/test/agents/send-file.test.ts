@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import type { UserRow } from "../../platform/store/identity.js";
 import { AttachmentStore, attachmentObjectKey } from "../../platform/store/attachments.js";
@@ -20,6 +20,7 @@ import { AgentRunLifecycle } from "../../agents/lifecycle.js";
 import { ToolArtifactStore } from "../../platform/store/tool-artifacts.js";
 import { ThreadStore } from "../../platform/store/thread.js";
 import { assistantMessageEvent } from "../../platform/domain/thread-events.js";
+import { spillArtifact } from "../../chats/spill.js";
 import { sendFile } from "../../agents/send-file.js";
 import { materializeTurnAttachments, pruneTurnAttachments } from "../../chats/attachment-materialize.js";
 import { createAgentsTestEnv } from "./harness.js";
@@ -90,29 +91,27 @@ dbDescribe("agent send_file and turn attachments", () => {
   it("publishes distinct paths and bytes for concurrent same-name artifacts, including replay", async () => {
     const thread = (await store.threads.listThreads(agent.id, owner.id)).threads[0]!;
     const artifacts = new ToolArtifactStore(env!.db);
-    const bytes = new Map<string, string>();
-    const put = (id: string, content: string) =>
-      artifacts.create(
-        id,
+    const objects = new FakeObjects();
+    const upload = vi.spyOn(objects, "put");
+    const put = (call: string, content: string) =>
+      spillArtifact(
+        artifacts,
+        objects,
         orgId,
         thread.chat_id,
+        call,
+        "fixture",
         "report.txt",
         "text/plain",
-        content.length,
-        async (key) => {
-          bytes.set(key, content);
-        },
-        "fixture",
-        id,
+        Buffer.from(content),
       );
-    const idA = randomUUID();
-    const idB = randomUUID();
-    const [a, b, replay] = await Promise.all([put(idA, "first"), put(idB, "other"), put(idA, "first")]);
-    expect(a.filename).toBe(replay.filename);
+    const [a, b, replay] = await Promise.all([put("call-a", "first"), put("call-b", "other"), put("call-a", "first")]);
+    expect(replay).toEqual(a);
     expect(a.filename).not.toBe(b.filename);
-    expect(bytes.get(`tool_artifacts/${orgId}/${a.id}/${a.filename}`)).toBe("first");
-    expect(bytes.get(`tool_artifacts/${orgId}/${b.id}/${b.filename}`)).toBe("other");
-    expect(bytes.size).toBe(2);
+    expect(objects.puts.get(`tool_artifacts/${orgId}/${a.artifact_id}/${a.filename}`)?.toString()).toBe("first");
+    expect(objects.puts.get(`tool_artifacts/${orgId}/${b.artifact_id}/${b.filename}`)?.toString()).toBe("other");
+    expect(await put("call-a", "first")).toEqual(a);
+    expect(upload).toHaveBeenCalledTimes(2);
   });
 
   it("uploads, records a pending agent attachment and publishes it at turn end", async () => {

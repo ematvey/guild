@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: "22"
           cache: npm
       - run: npm ci --no-audit --no-fund
       - name: Start the test object store
@@ -60,4 +60,4 @@ jobs:
           npm exec --workspace apps/server -- vitest run
           src/test/durable-contracts.test.ts src/test/storage-resilience.test.ts
           src/test/machine-cancellation.test.ts src/test/supervisor-stop.test.ts
-          src/test/media-ref.test.ts
+          src/test/media-ref.test.ts src/test/agents/send-file.test.ts src/test/thread-pages.test.ts

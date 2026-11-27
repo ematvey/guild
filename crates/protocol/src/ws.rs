@@ -143,7 +143,7 @@ pub enum WsServerMsg {
         chat_id: Uuid,
     },
     /// Atomic authoritative content, used for both initial sync and live updates.
-    /// `seq` is reserved from the thread-log sequence after capture. A client
+    /// `seq` is the exclusive upper bound of the captured event window. A client
     /// replaces its view only when this watermark is newer than its last view.
     ThreadState {
         chat_id: Uuid,

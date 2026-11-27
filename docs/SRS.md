@@ -74,13 +74,13 @@ its `ToolRegistry` (`read_file`, `write_file`, `edit_file`, `execute`) and
 returns the result over the same socket. A desktop executor is reachable
 ONLY through a project binding: the workdir is the bound project's folder.
 
-- Dispatch is journaled once (KV claim keyed by the awakeable id); a replay
-  never re-sends the frame to a new connection.
-- Machine liveness is watched while suspended: socket loss beyond a grace
-  window resolves the call as an error; a connection change resolves as
-  "outcome unknown" (side-effecting tools are never blindly re-run).
-- A durable 5-minute timeout backstops every suspended call; late and
-  duplicate completions no-op through the durable `complete_tool` handler.
+- The durable tool task records its execution checkpoint before Machine
+  dispatch. Recovery of an interrupted side-effecting tool reports the
+  interruption without sending the command to a replacement connection.
+- The server binds each pending call to its Machine connection. Socket loss
+  or replacement settles it with an unknown outcome.
+- Each pending call has a server deadline. Cancellation and timeout send a
+  cancellation request to the bound connection. Late results are ignored.
 
 **SRS-8 — Server executor.**
 The `server` executor runs the same client-tool specs in a gVisor sandbox
@@ -263,8 +263,7 @@ Live tables (verify against `apps/server/src/platform/store/` +
   `agent_delegation_artifacts`, `agent_workspace_turns`.
 - Durable: `durable_commits`, `durable_metadata`, `durable_schema`,
   `record_ids`.
-- Ops: `events` (org audit log), `releases`, `org_kv`/`server_kv`/`user_kv`
-  (incl. the `tool_dispatch:` claim keys), `tool_artifacts`,
+- Ops: `events` (org audit log), `releases`, `org_kv`/`server_kv`/`user_kv`, `tool_artifacts`,
   `schema_history`, `live_projection_repairs`.
 
 The `routines`, `routine_runs` and `routine_schedule_starts` tables are
@@ -305,7 +304,7 @@ Client → server:
 | Message | Fields | Purpose |
 |---|---|---|
 | `sync` | `chat_id: uuid\|null` | Declare the open chat; the server answers with the state-sync bracket. |
-| `tool_result` | `chat_id, call_id, content, is_error, meta?` | Deliver a machine-tool outcome (funnels into the durable `complete_tool`; late duplicates no-op). |
+| `tool_result` | `chat_id, call_id, content, is_error, meta?` | Resolve the pending call on its bound Machine connection. Late or duplicate results are ignored. |
 
 Server → client:
 
@@ -334,9 +333,8 @@ overwrite-under-watermark.
 **SRS-32 — Dispatch and results.**
 A suspended client tool dispatches to the bound machine's socket with the
 project workdir; the desktop executes locally and replies `tool_result` over
-the socket. On machine reconnect, pending dispatches reconcile against the
-per-machine claim registry: a dispatch whose connection changed resolves as
-"connection changed; outcome unknown" rather than re-executing.
+the socket. When its connection changes, the server settles the pending
+call with an unknown outcome. Recovery preserves the durable tool checkpoint.
 
 ## 8. HTTP API surface
 
@@ -623,11 +621,12 @@ codes plus an app base code, with protocol errors distinguishable from tool
 errors.
 
 **SRS-54 — Replay determinism.**
-Workflow behavior is replay-stable: side effects ride journaled runs or
-idempotent claims; dispatch identity (connection id) replays rather than
-the side effect; the artifact id derives deterministically from chat + call
-ids; forced-replay tests in CI fail on nondeterminism (dispatch
-reservation, capture atomicity, spill idempotence, stop resolution).
+Workflow side effects use durable tool checkpoints or idempotent claims.
+An interrupted side-effecting Machine command is dispatched once. The
+artifact ID derives deterministically from the chat and call IDs. PR checks
+force a restart after dispatch, interleave Thread captures, repeat artifact
+publication and recover a stopped submission. They assert a single dispatch,
+ordered captures, one upload per artifact and a stable stop outcome.
 
 **SRS-55 — Test infrastructure.**
 Tests run against the shared host services with per-run isolated
