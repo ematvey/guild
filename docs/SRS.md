@@ -161,21 +161,19 @@ its own build version (`apps/server/src/platform/http/releases.ts`). Guild metad
 manifests and sidecars, never inside SKILL.md.
 
 **SRS-17 — Auth store.**
-`crates/app-server/src/auth_state.rs` owns token.json + machine identity + link publication: one
-`transition` method per mutation (login, pair, identify, sign-out) applies
-mutate ⇒ persist ⇒ publish; the RPC verbs are thin over it. The webview
-holds its own session token for direct HTTP; the backend uses its stored
-credentials for the machine socket.
+`crates/app-server/src/auth_state.rs` owns the workspace sessions, Machine
+identity and Machine link publication. Login, pairing, identification,
+workspace switching and sign-out persist the change before publishing it.
+`workspaces.json` stores the sessions and `token.json` mirrors the active
+one. The webview uses its session token for HTTP requests.
 
 **SRS-18 — Agent turns run server-side.**
-The TS server's durable harness drives every agent turn; the engine never
-runs a model loop. The engine's part is executing the tools the server
-dispatches over the machine link, context prepare, skills sync, and the
-`fs.*` file bridge. Its one completion entry point is the CLI's
-`chat.send`: a plain (tool-less) completion over the durable gateway
-workflow, its `StreamEvent`s mapped onto `chat.delta` / `chat.done`
-(`crates/app-server/src/chat_stream.rs`). No second completion loop
-exists.
+The server's durable harness drives each Agent Turn. The engine executes
+Machine tools, synchronizes skills and serves file operations over the
+Machine link. The CLI's `chat` command reads the active session from the
+daemon, creates a Thread over HTTP and prints the completion as live frames
+arrive on the Member WebSocket (`crates/app-server/src/cli.rs` and
+`crates/app-server/src/cloud.rs`).
 
 ## 5. Machine registry + WS transport
 
@@ -294,7 +292,7 @@ the journal retires. No long-term record lives only in the durable journal.
 
 ## 7. WS protocol
 
-Per `crates/protocol/src/ws.rs` + `apps/server/src/http/ws.ts` and the
+Per `crates/protocol/src/ws.rs` + `apps/server/src/platform/http/ws.ts` and the
 `apps/server/src/hub/` feed.
 JSON text frames, internally tagged by `type` (snake_case).
 
@@ -400,15 +398,12 @@ handshake in `daemon.hello`). Dispatch table in
 
 - Auth/session: `login`, `pair`, `session.info`, `session.clear`, 
   `workspace.list`, `workspace.switch`, `machine.identify`.
-- Chat: `chat.send` (the CLI's `chat` verb).
 - Registry: `registry.publish`, `registry.install`, `registry.uninstall`.
 - File bridge: `fs.scopes`, `fs.read_text`, `fs.list_dir`, `fs.exists`, 
   `fs.write_text`.
 - Lifecycle (CLI handshake): `daemon.hello`, `daemon.shutdown`.
 
-Unknown methods return a standard RPC error. Server-push events ride the
-same connection (`chat.delta`, `chat.done` — the mapping in
-`crates/app-server/src/chat_stream.rs`).
+Unknown methods return the JSON-RPC method-not-found error.
 
 ## 10. Tool artifacts
 
@@ -529,19 +524,16 @@ workspace files alone.
 
 ## 12. Integrations
 
-Per `apps/server/src/platform/integrations/` and
-`apps/server/src/platform/http/integration_tools.ts`.
+Per `apps/server/src/integrations/` and
+`apps/server/src/platform/http/integration-tools.ts`.
 
 **SRS-43 — One resolution path.**
-Turn start resolves every enabled integration row into the same journaled
-`PluginTurn` snapshot (namespaced tool specs `int_<slug>_<tool>`, classes,
-row config, secret names, identity key) regardless of kind. Built-in
-connectors execute in-process; MCP tools execute through the pooled MCP
-connection (`apps/server/src/platform/integrations/mcp.ts`: the pool key is
-{slug, url, acting_as, secrets
-fingerprint}, 600 s TTL, 10 s connect timeout) — MCP is a special case of
-the one interface, not a parallel path. A broken integration contributes
-nothing to the turn and logs a warning.
+At Turn start, each available Integration contributes an `IntegrationTurn`
+snapshot of its tools, classes, configuration, secret names and identity
+key (`apps/server/src/integrations/plugins.ts`). Tool names use the
+instance slug, `<slug>_<tool>`. Built-in code connectors run in the server
+process, approved code plugins run in a worker thread, and MCP tools run
+on the configured remote server (`apps/server/src/integrations/mcp.ts`).
 
 **SRS-44 — Bundle format.**
 Registry bundles carry a manifest: slug, version, description, auth

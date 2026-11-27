@@ -486,7 +486,7 @@ already carries it:
 | `manifest.webmanifest` — name, `start_url`, `scope: "/"`, `display: standalone`, 192/512/maskable icons | `apps/desktop/public/` |
 | `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png` | `apps/desktop/public/` |
 | `<link rel="manifest">`, the three `apple-mobile-web-app-*` metas, `theme-color` | `apps/desktop/index.html` |
-| `application/manifest+json` and `no-cache` on non-hashed files | `apps/server/src/http/web.ts` (`MIME`, `serveFile`) |
+| `application/manifest+json` and `no-cache` on non-hashed files | `apps/server/src/platform/http/web.ts` (`MIME`, `serveFile`) |
 
 The service worker (`apps/desktop/public/sw.js`) receives Web Push and
 answers an offline launch from a shell cache. The shell is network-first, so

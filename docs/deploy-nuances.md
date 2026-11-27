@@ -71,7 +71,7 @@ For a published preview, create its pending pin before the Helm upgrade.
 
 The TS server (`apps/server`, `Dockerfile.server-ts`) builds the chat SPA
 in a `webui` stage and serves it from disk at `apps/desktop/dist` inside
-the image (`GUILD_WEB_DIST` default; `apps/server/src/http/web.ts`):
+the image (`GUILD_WEB_DIST` default; `apps/server/src/platform/http/web.ts`):
 
 - **A local `vite build` (or any edit under `apps/desktop/`) does NOT change
   what the cluster serves.** The running pod serves whatever was baked into
