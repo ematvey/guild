@@ -5,7 +5,8 @@ like Codex and Cowork, and the organization keeps control of the data and the
 models.
 
 Your chat history, skills, integration credentials, provider keys and usage
-records live on your own server. No vendor sees them.
+records live on your own server. For each model call, Guild sends the request
+context and the configured provider credential to the selected model endpoint.
 
 ## What you get
 
