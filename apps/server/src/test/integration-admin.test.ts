@@ -1989,14 +1989,16 @@ describe("Apps: data functions run as the viewer", () => {
       true,
     );
     const fn = `/api/v1/apps/${appId}/functions/search`;
+    const store = new AppStore(e.env.db);
+    const current = await store.getVisible(e.orgId, appId, { id: memberId, role: "member" });
     const ask = async (body: Record<string, unknown>) =>
-      (await call("POST", fn, e.memberToken, { params: { q: "x" }, ...body }))
-        .statusCode;
-    expect(await ask({})).toBe(409);
-    expect(await ask({ confirmed: true })).toBe(200);
-    expect(await ask({})).toBe(409);
-    expect(await ask({ confirmed: true, remember: true })).toBe(200);
-    expect(await ask({})).toBe(200);
+      (await call("POST", fn, e.memberToken, { params: { q: "x" }, ...body })).statusCode;
+    expect(await ask({ confirmed: true, remember: true })).toBe(409);
+    expect(await ask({ version: current.version })).toBe(409);
+    expect(await ask({ version: current.version, confirmed: true })).toBe(200);
+    expect(await ask({ version: current.version })).toBe(409);
+    expect(await ask({ version: current.version, confirmed: true, remember: true })).toBe(200);
+    expect(await ask({ version: current.version })).toBe(200);
     const detail = JSON.parse(
       (await call("GET", `/api/v1/apps/${appId}`, e.memberToken)).body,
     ) as {
@@ -2012,11 +2014,7 @@ describe("Apps: data functions run as the viewer", () => {
       (await call("POST", fn, e.adminToken, { params: { q: "x" } })).statusCode,
     ).toBe(409);
     // A new version asks again.
-    const current = await new AppStore(e.env.db).getVisible(e.orgId, appId, {
-      id: memberId,
-      role: "member",
-    });
-    await new AppStore(e.env.db).publish({
+    const updated = await store.publish({
       orgId: e.orgId,
       ownerUserId: memberId,
       agentId: null,
@@ -2027,13 +2025,16 @@ describe("Apps: data functions run as the viewer", () => {
       html: pageHtml,
       functions: current.functions,
     });
-    expect(await ask({})).toBe(409);
-    expect(await ask({ confirmed: true, remember: true })).toBe(200);
+    expect(await ask({ version: current.version, confirmed: true })).toBe(409);
+    expect(await ask({ version: current.version, confirmed: true, remember: true })).toBe(409);
+    expect(await store.grants(appId, memberId, updated.version)).toEqual(new Set());
+    expect(await ask({ version: updated.version })).toBe(409);
+    expect(await ask({ version: updated.version, confirmed: true, remember: true })).toBe(200);
     expect(
       (await call("DELETE", `/api/v1/apps/${appId}/grants`, e.memberToken))
         .statusCode,
     ).toBe(200);
-    expect(await ask({})).toBe(409);
+    expect(await ask({ version: updated.version })).toBe(409);
     await seedIntegration("searxng", { base_url: connectorBase() }, true);
   });
 

@@ -45,6 +45,7 @@ export const getAppPageLink = (id: string) =>
 
 export const callAppFunction = (
   id: string,
+  version: number,
   name: string,
   params: unknown,
   confirmed: boolean,
@@ -53,7 +54,7 @@ export const callAppFunction = (
   request<CallResult>(
     "POST",
     `${base(id)}/functions/${encodeURIComponent(name)}`,
-    { params, confirmed, remember },
+    { version, params, confirmed, remember },
   );
 
 export const clearAppGrants = (id: string) =>

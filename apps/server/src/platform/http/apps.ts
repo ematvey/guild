@@ -292,7 +292,7 @@ export function registerAppRoutes(app: FastifyInstance, auth: IdentityCtx, gatew
   });
 
   // `POST /api/v1/apps/{id}/functions/{name}` — one data-function call for
-  // the member. Body: `{"params": {...}, "confirmed": bool, "remember":
+  // the member. Body: `{"version": number, "params": {...}, "confirmed": bool, "remember":
   // bool}`. A function whose tool is write- or admin-class, or curated to
   // always ask, needs `confirmed: true` (sent only after the member said
   // yes) or a grant for this version; `remember: true` with the yes records
@@ -300,10 +300,14 @@ export function registerAppRoutes(app: FastifyInstance, auth: IdentityCtx, gatew
   app.post("/api/v1/apps/:id/functions/:name", async (req, reply) => {
     const user = await requireUser(auth, req);
     const row = await apps.getVisible(user.org_id, parseUuidParam(req, "id"), user);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const version = body["version"];
+    if (version !== undefined && version !== row.version) {
+      throw ApiError.conflict("app_version_changed", "This App has changed. Reopen it to use the published version.");
+    }
     const name = (req.params as Record<string, string>)["name"] ?? "";
     const fn = row.functions.find((item) => item.name === name);
     if (fn === undefined) throw ApiError.notFound("no such function");
-    const body = (req.body ?? {}) as Record<string, unknown>;
     let args;
     try {
       args = bindAppFunction(fn, body["params"]);
@@ -313,8 +317,12 @@ export function registerAppRoutes(app: FastifyInstance, auth: IdentityCtx, gatew
     }
     const caller = callerOf(user);
     const tool = await memberTool(gateway, access, caller, fn.integration, fn.tool);
-    if (appFunctionClass(fn, tool) !== "read" || tool.alwaysAsk) {
-      const confirmed = body["confirmed"] === true;
+    const needsConfirmation = appFunctionClass(fn, tool) !== "read" || tool.alwaysAsk;
+    const confirmed = body["confirmed"] === true;
+    if ((needsConfirmation || confirmed) && version === undefined) {
+      throw ApiError.conflict("app_version_required", "Update Guild to confirm calls for the displayed App version.");
+    }
+    if (needsConfirmation) {
       if (confirmed && body["remember"] === true) {
         await apps.grant(row.id, user.id, row.version, fn.name);
       } else if (!confirmed && !(await apps.grants(row.id, user.id, row.version)).has(fn.name)) {

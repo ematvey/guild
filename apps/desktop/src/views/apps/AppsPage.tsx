@@ -375,7 +375,7 @@ function OpenApp({
   const canDelete = isOwner || (management && admin);
   const canShare = isOwner || (app.can_edit && (!admin || management));
   const [accessOpen, setAccessOpen] = useState(false);
-  const current = detail !== null && detail.app.id === app.id ? detail : null;
+  const current = detail !== null && detail.app.id === app.id && detail.app.version === app.version ? detail : null;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <AppHeader
@@ -412,7 +412,7 @@ function OpenApp({
           </div>
         ) : (
           <AppFrame
-            key={epoch}
+            key={`${app.id}/${current.app.version}/${epoch}`}
             app={{ id: app.id, name: app.name, version: current.app.version }}
             functions={current.functions}
           />

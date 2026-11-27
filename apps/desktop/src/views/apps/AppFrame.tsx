@@ -17,7 +17,7 @@ import {
 import { apiUrl } from "../../lib/session";
 import { Button } from "@guild/ui/components/button";
 import { callAppFunction, getAppPageLink, type ConfirmAnswer, type ViewerFunction } from "./apps-api";
-import { answerCall, initMessage, parsePageMessage, requestLine, sharedConfirm } from "./bridge";
+import { answerCall, initMessage, parsePageMessage, requestLine } from "./bridge";
 
 type Theme = "light" | "dark";
 
@@ -50,17 +50,11 @@ export function AppFrame({
   const frame = useRef<HTMLIFrameElement>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Open questions, oldest first: one per function (sharedConfirm), shown
-  // one at a time.
+  // Each call has its own question and parameters. Show them in arrival order.
   const [queue, setQueue] = useState<PendingConfirm[]>([]);
   const pending = queue[0] ?? null;
   // Functions the viewer chose "always allow" for while this frame is open.
   const granted = useRef(new Set<string>());
-  const confirm = useRef(
-    sharedConfirm(
-      (fn, params) => new Promise<ConfirmAnswer>((resolve) => setQueue((open) => [...open, { fn, params, resolve }])),
-    ),
-  );
   const theme = useDocumentTheme();
   const latest = useRef({ app, functions, theme });
   latest.current = { app, functions, theme };
@@ -71,7 +65,9 @@ export function AppFrame({
     setError(null);
     getAppPageLink(app.id)
       .then((link) => {
-        if (!dead) setSrc(apiUrl(link.path));
+        if (dead) return;
+        if (link.version === app.version) setSrc(apiUrl(link.path));
+        else setError("This App has changed. Reopen it to use the published version.");
       })
       .catch((e: unknown) => {
         if (!dead) setError(e instanceof Error ? e.message : String(e));
@@ -95,8 +91,9 @@ export function AppFrame({
       }
       void answerCall(message, {
         functions: fns.map((fn) => (granted.current.has(fn.name) ? { ...fn, granted: true } : fn)),
-        confirm: confirm.current,
-        call: (name, params, confirmed, remember) => callAppFunction(current.id, name, params, confirmed, remember),
+        confirm: (fn, params) =>
+          new Promise<ConfirmAnswer>((resolve) => setQueue((open) => [...open, { fn, params, resolve }])),
+        call: (name, params, confirmed, remember) => callAppFunction(current.id, current.version, name, params, confirmed, remember),
         granted: (name) => granted.current.add(name),
       }).then(post);
     };
@@ -110,7 +107,7 @@ export function AppFrame({
 
   const settle = (answer: ConfirmAnswer) => {
     pending?.resolve(answer);
-    setQueue((open) => open.slice(1));
+    setQueue((open) => open[0] === pending ? open.slice(1) : open);
   };
 
   if (error !== null) {

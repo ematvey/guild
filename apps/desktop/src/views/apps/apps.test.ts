@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { appsRoutePath, parseAppsRoute } from "./apps-route";
-import { answerCall, pageResult, parsePageMessage, requestLine, sharedConfirm } from "./bridge";
+import { answerCall, pageResult, parsePageMessage, requestLine } from "./bridge";
 import type { ConfirmAnswer, ViewerFunction } from "./apps-api";
 import { applyRoutePatch, parseChatRoute, SURFACE_BASE } from "../thread/route";
 import { routePath } from "../thread/hooks/use-thread-route";
@@ -118,26 +118,6 @@ describe("bridge", () => {
     expect(await answerCall(call("nope"), d)).toMatchObject({ ok: false });
     expect(await answerCall(call("off"), d)).toMatchObject({ ok: false, error: "no access" });
     expect(seen.calls).toEqual([]);
-  });
-
-  it("concurrent calls of one function share one question", async () => {
-    const answers = new Map<string, (a: ConfirmAnswer) => void>();
-    const ask = sharedConfirm(
-      (f) =>
-        new Promise<ConfirmAnswer>((resolve) => {
-          answers.set(f.name, resolve);
-        }),
-    );
-    const a = ask(fn(), {});
-    const b = ask(fn(), {});
-    const other = ask(fn({ name: "other" }), {});
-    expect([...answers.keys()]).toEqual(["deals", "other"]);
-    answers.get("deals")!("once");
-    answers.get("other")!("decline");
-    expect(await Promise.all([a, b, other])).toEqual(["once", "once", "decline"]);
-    const again = ask(fn(), {});
-    answers.get("deals")!("always");
-    expect(await again).toBe("always");
   });
 
   it("shows a raw API function as its method and path", () => {
