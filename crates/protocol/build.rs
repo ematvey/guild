@@ -56,8 +56,14 @@ fn main() {
     .flatten()
     {
         if let Some(path) = git(&["rev-parse", "--git-path", &reference]) {
-            if Path::new(&path).exists() {
-                println!("cargo:rerun-if-changed={path}");
+            let path = Path::new(&path);
+            if path.exists() {
+                println!("cargo:rerun-if-changed={}", path.display());
+            } else if reference.starts_with("refs/") {
+                // A packed branch becomes a loose ref on its next commit.
+                if let Some(parent) = path.ancestors().find(|ancestor| ancestor.is_dir()) {
+                    println!("cargo:rerun-if-changed={}", parent.display());
+                }
             }
         }
     }
