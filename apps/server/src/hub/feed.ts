@@ -220,14 +220,14 @@ export class FeedForwarder implements GenerationStreamSink {
     guild_chat_status: (status) => {
       if (this.stopped) return;
       // Owner-scoped: only the owner's sockets get the frame.
-      void this.ensureChat(status.chat_id, false).then((identity) => {
+      this.track("guild_chat_status", status.chat_id, this.ensureChat(status.chat_id, false).then((identity) => {
         if (identity !== null)
           this.sendToUser(status.user_id, {
             type: "chat_status",
             chat_id: status.chat_id,
             generating: status.generating,
           });
-      });
+      }));
       // The flip moves the chat's list row (its spinner, its unread dot):
       // each socket gets that row alone.
       void this.pushWorkspace(status.org_id, status.user_id, ["chats"]);

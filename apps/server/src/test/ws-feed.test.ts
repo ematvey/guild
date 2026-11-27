@@ -1777,6 +1777,7 @@ describe("feed forwarder caches", () => {
     });
     feed.start();
     fake.notify("guild_thread_committed", "chat-1");
+    fake.notify("guild_chat_status", JSON.stringify({ org_id: "org", user_id: "owner-chat-4", chat_id: "chat-4", generating: true }));
     fake.notify("guild_subagent_tree", "chat-2");
     feed.open("chat-3", "gen-1");
     await feed.idle();
@@ -1785,6 +1786,7 @@ describe("feed forwarder caches", () => {
         { channel: "guild_thread_committed", key: "chat-1" },
         { channel: "guild_subagent_tree", key: "chat-2" },
         { channel: "open", key: "chat-3" },
+        { channel: "guild_chat_status", key: "chat-4" },
       ]),
     );
     feed.stop();
