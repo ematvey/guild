@@ -60,13 +60,13 @@ async function curlFetch(base: string, url: string, maxChars: number): Promise<T
   const contentType = typeof parsed["content_type"] === "string" ? parsed["content_type"] : "";
   if (parsed["binary"] === true) {
     const bytes = typeof parsed["bytes"] === "number" ? parsed["bytes"] : 0;
-    throw new Error(`curl-fetch: ${finalUrl} is ${contentType || "a binary file"} (${bytes} bytes), not text`);
+    throw new Error(`curl-fetch: ${finalUrl} is ${contentType || "a binary file"} (${parsed["truncated"] === true ? "at least " : ""}${bytes} bytes), not text`);
   }
   const text = typeof parsed["text"] === "string" ? parsed["text"] : "";
   const [content, truncated] = truncateWithMarker(text, maxChars);
   return {
     content,
-    meta: { card: "web", kind: "fetch", url: finalUrl, status_code: statusCode, truncated, engine: "curl" },
+    meta: { card: "web", kind: "fetch", url: finalUrl, status_code: statusCode, truncated: truncated || parsed["truncated"] === true, engine: "curl" },
   };
 }
 
