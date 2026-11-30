@@ -173,11 +173,14 @@ describe("member socket → thread store (integration)", () => {
     );
     await act(async () => {});
     expect(result.current.approvalMode).toBe("full_access");
-    const save = Promise.withResolvers<void>();
-    vi.spyOn(approvalApi, "setChatApproval").mockReturnValue(save.promise);
+    let resolveSave!: () => void;
+    const save = new Promise<void>((resolve) => {
+      resolveSave = resolve;
+    });
+    vi.spyOn(approvalApi, "setChatApproval").mockReturnValue(save);
     act(() => result.current.pickApprovalMode("ask"));
     expect(result.current.approvalMode).toBe("ask");
-    await act(async () => save.resolve());
+    await act(async () => resolveSave());
     outgoingRef.current.delete(command.id);
     rerender();
     expect(result.current.approvalMode).toBe("ask");
