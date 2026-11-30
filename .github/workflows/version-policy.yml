@@ -2,7 +2,7 @@ name: Version policy
 on:
   pull_request:
   push:
-    branches: ['**']
+    branches: ["**"]
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: "22"
       - name: Test release policy
         run: node --test scripts/release.test.mjs
       - name: Enforce committed product versions

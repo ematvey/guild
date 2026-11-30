@@ -305,8 +305,11 @@ export function createAgentTools(deps: AgentToolDeps): ToolRegistration[] {
           "ready when the result is available, and waiting when you are waiting for an input or event.",
         parameters: Type.Object({
           state: Type.Union([
-            Type.Literal("progress"), Type.Literal("ready"), Type.Literal("waiting"),
-            Type.Literal("blocked"), Type.Literal("failed"),
+            Type.Literal("progress"),
+            Type.Literal("ready"),
+            Type.Literal("waiting"),
+            Type.Literal("blocked"),
+            Type.Literal("failed"),
           ]),
           summary: Type.String({ minLength: 1, maxLength: 2000 }),
           question: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
@@ -321,7 +324,11 @@ export function createAgentTools(deps: AgentToolDeps): ToolRegistration[] {
           }
           const run = await worker.parentRun();
           const saved = await recordCoordinationWorkReport(deps.pool, [
-            worker.threadId, run.id, state, text, question?.trim() ?? null,
+            worker.threadId,
+            run.id,
+            state,
+            text,
+            question?.trim() ?? null,
           ]);
           return saved.rowCount === 1
             ? { output: [{ type: "text", text: "Work report recorded." }] }
@@ -341,21 +348,39 @@ export function createAgentTools(deps: AgentToolDeps): ToolRegistration[] {
           const run = (await api.snapshot(LiveDoc, api.conversationId, context))?.run;
           const requestIds = await inputRequestIds(deps.pool, run?.inputs.map(Number) ?? []);
           const { rows } = await readWorkFollowups<{ source_event_id: string }>(deps.pool, [
-            worker.threadId, requestIds.filter(isUuid),
+            worker.threadId,
+            requestIds.filter(isUuid),
           ]);
-          const selected = message_id === undefined
-            ? (rows.length === 1 ? rows[0] : undefined)
-            : rows.find((row) => row.source_event_id === message_id);
+          const selected =
+            message_id === undefined
+              ? rows.length === 1
+                ? rows[0]
+                : undefined
+              : rows.find((row) => row.source_event_id === message_id);
           if (selected === undefined) {
-            return textErr(rows.length === 0
-              ? "No active Member follow-up can be handed back"
-              : "Choose an active message_id: " + rows.map((row) => row.source_event_id).join(", "));
+            return textErr(
+              rows.length === 0
+                ? "No active Member follow-up can be handed back"
+                : "Choose an active message_id: " + rows.map((row) => row.source_event_id).join(", "),
+            );
           }
           if (reason.trim() === "") return textErr("A handback requires a reason");
           const handedBack = await handBackWorkFollowup(deps.pool, [
-            worker.threadId, selected.source_event_id, reason.trim(),
+            worker.threadId,
+            selected.source_event_id,
+            reason.trim(),
           ]);
-          return { output: [{ type: "text", text: handedBack.rowCount === 1 ? "Follow-up returned to the coordinator." : "Follow-up already handed back." }] };
+          return {
+            output: [
+              {
+                type: "text",
+                text:
+                  handedBack.rowCount === 1
+                    ? "Follow-up returned to the coordinator."
+                    : "Follow-up already handed back.",
+              },
+            ],
+          };
         },
       }),
     );
@@ -363,38 +388,43 @@ export function createAgentTools(deps: AgentToolDeps): ToolRegistration[] {
 
   if (allowed.has("conversation_read") && deps.acceptedWork && deps.subagents !== undefined) {
     const workerThreadId = deps.subagents.threadId;
-    tools.push(defineTool({
-      name: "followed_threads",
-      description: "List, follow or unfollow this worker's related Member Threads for context. " +
-        "Use conversation_read to read a followed Thread. Following a Thread grants no authority and does not start a Run.",
-      parameters: Type.Object({
-        action: Type.Union([Type.Literal("list"), Type.Literal("follow"), Type.Literal("unfollow")]),
-        thread_id: Type.Optional(Type.String()),
-      }),
-      structuredOutputSchema: Type.Object({
-        threads: Type.Array(Type.Object({ thread_id: Type.String(), title: Type.Union([Type.String(), Type.Null()]) })),
-      }),
-      replay: "safe",
-      callers: ["tools"],
-      outputLimits: { maxBytes: 16 * 1024 },
-      execute: async ({ action, thread_id }) => {
-        const requester = await deps.identity.getUser(deps.userId);
-        await deps.store.requireAccess(requester, deps.agent.id, "use");
-        if (action !== "list") {
-          if (thread_id === undefined || !isUuid(thread_id)) return textErr("A valid thread_id is required");
-          if (action === "follow") {
-            await followCoordinationThread(deps.pool, workerThreadId, thread_id);
-          } else {
-            await unfollowCoordinationThread(deps.pool, workerThreadId, thread_id);
+    tools.push(
+      defineTool({
+        name: "followed_threads",
+        description:
+          "List, follow or unfollow this worker's related Member Threads for context. " +
+          "Use conversation_read to read a followed Thread. Following a Thread grants no authority and does not start a Run.",
+        parameters: Type.Object({
+          action: Type.Union([Type.Literal("list"), Type.Literal("follow"), Type.Literal("unfollow")]),
+          thread_id: Type.Optional(Type.String()),
+        }),
+        structuredOutputSchema: Type.Object({
+          threads: Type.Array(
+            Type.Object({ thread_id: Type.String(), title: Type.Union([Type.String(), Type.Null()]) }),
+          ),
+        }),
+        replay: "safe",
+        callers: ["tools"],
+        outputLimits: { maxBytes: 16 * 1024 },
+        execute: async ({ action, thread_id }) => {
+          const requester = await deps.identity.getUser(deps.userId);
+          await deps.store.requireAccess(requester, deps.agent.id, "use");
+          if (action !== "list") {
+            if (thread_id === undefined || !isUuid(thread_id)) return textErr("A valid thread_id is required");
+            if (action === "follow") {
+              await followCoordinationThread(deps.pool, workerThreadId, thread_id);
+            } else {
+              await unfollowCoordinationThread(deps.pool, workerThreadId, thread_id);
+            }
           }
-        }
-        const { rows } = await listFollowedCoordinationThreads(deps.pool, workerThreadId);
-        if (action === "follow" && !rows.some((row) => row.thread_id === thread_id)) {
-          return textErr("This Thread is unavailable for following");
-        }
-        return { structuredOutput: structured({ threads: rows }) };
-      },
-    }));
+          const { rows } = await listFollowedCoordinationThreads(deps.pool, workerThreadId);
+          if (action === "follow" && !rows.some((row) => row.thread_id === thread_id)) {
+            return textErr("This Thread is unavailable for following");
+          }
+          return { structuredOutput: structured({ threads: rows }) };
+        },
+      }),
+    );
   }
 
   if (allowed.has("send_message")) {

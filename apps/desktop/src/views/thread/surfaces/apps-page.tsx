@@ -26,13 +26,16 @@ export function AppsSurface({
         onOpenChat={onOpenChat}
         onCreateApp={onCreateApp}
         navigate={(next, options) =>
-          pushRoute({
-            ...SURFACE_BASE,
-            skills: null,
-            agents: null,
-            integrations: null,
-            apps: route.management ? { ...next, management: true } : next,
-          }, options)
+          pushRoute(
+            {
+              ...SURFACE_BASE,
+              skills: null,
+              agents: null,
+              integrations: null,
+              apps: route.management ? { ...next, management: true } : next,
+            },
+            options,
+          )
         }
       />
     </div>

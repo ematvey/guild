@@ -91,7 +91,9 @@ describe("ProjectHeader", () => {
   };
 
   it("carries the machine name and its online dot", () => {
-    const html = renderToStaticMarkup(<ProjectHeader {...base} open={undefined} machine={{ name: "dev-1", online: true }} />);
+    const html = renderToStaticMarkup(
+      <ProjectHeader {...base} open={undefined} machine={{ name: "dev-1", online: true }} />,
+    );
     expect(html).toContain("dev-1");
     expect(html).toContain("bg-emerald-500");
     expect(html.indexOf('aria-label="Online"')).toBeLessThan(html.indexOf(">dev-1<"));
@@ -99,7 +101,9 @@ describe("ProjectHeader", () => {
   });
 
   it("hides the dot while the machine state is unknown", () => {
-    const html = renderToStaticMarkup(<ProjectHeader {...base} open={undefined} machine={{ name: "dev-1", online: undefined }} />);
+    const html = renderToStaticMarkup(
+      <ProjectHeader {...base} open={undefined} machine={{ name: "dev-1", online: undefined }} />,
+    );
     expect(html).toContain("dev-1");
     expect(html).not.toContain("bg-emerald-500");
     expect(html).not.toContain("bg-muted-foreground/40");
@@ -175,8 +179,13 @@ describe("panels", () => {
     const projects = renderToStaticMarkup(<ChatsPanel {...props} mode="projects" />);
     const search = renderToStaticMarkup(<ChatsPanel {...props} mode="search" />);
     const navigation = renderToStaticMarkup(
-      <WorkNavigation active="projects" onNewChat={() => {}} onSearch={() => {}}
-        onProjects={() => {}} onTabChange={() => {}} />,
+      <WorkNavigation
+        active="projects"
+        onNewChat={() => {}}
+        onSearch={() => {}}
+        onProjects={() => {}}
+        onTabChange={() => {}}
+      />,
     );
     expect(navigation).toContain(">New<");
     expect(navigation).toContain('aria-haspopup="dialog"');

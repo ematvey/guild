@@ -227,7 +227,7 @@ test("manual stable releases default to the next patch and validation trusts onl
 test("master push uses the matching release PR title and validates a stable increase", () => {
   const workflow = readFileSync(new URL("../.github/workflows/release-clients.yml", import.meta.url), "utf8");
   const start = workflow.indexOf('            if [ "$GITHUB_EVENT_NAME" = push ]; then');
-  const end = workflow.indexOf('            git config user.name', start);
+  const end = workflow.indexOf("            git config user.name", start);
   assert(start >= 0 && end > start);
   const selection = workflow.slice(start, end);
   const commit = "a".repeat(40);
@@ -238,27 +238,36 @@ test("master push uses the matching release PR title and validates a stable incr
   };
   const target = `${Number(baseline.split(".")[0]) + 1}.0.0`;
   const select = (prs, head = commit) =>
-    execFileSync("bash", ["-euo", "pipefail", "-c", [
-      'git() { printf "%s\\n" "$MASTER_HEAD"; }',
-      'gh() { printf "%s\\n" "$ASSOCIATED_PRS"; }',
-      selection,
-      'printf "%s\\n" "$RELEASE_VERSION"',
-    ].join("\n")], {
-      cwd: new URL("..", import.meta.url),
-      env: {
-        ...process.env,
-        GITHUB_WORKFLOW: "Release clients",
-        GITHUB_REF: "refs/heads/master",
-        GITHUB_EVENT_NAME: "push",
-        GITHUB_SHA: commit,
-        GITHUB_REPOSITORY: "alice/guild",
-        MASTER_HEAD: head,
-        ASSOCIATED_PRS: JSON.stringify(prs),
-        RELEASE_VERSION: "",
+    execFileSync(
+      "bash",
+      [
+        "-euo",
+        "pipefail",
+        "-c",
+        [
+          'git() { printf "%s\\n" "$MASTER_HEAD"; }',
+          'gh() { printf "%s\\n" "$ASSOCIATED_PRS"; }',
+          selection,
+          'printf "%s\\n" "$RELEASE_VERSION"',
+        ].join("\n"),
+      ],
+      {
+        cwd: new URL("..", import.meta.url),
+        env: {
+          ...process.env,
+          GITHUB_WORKFLOW: "Release clients",
+          GITHUB_REF: "refs/heads/master",
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_SHA: commit,
+          GITHUB_REPOSITORY: "alice/guild",
+          MASTER_HEAD: head,
+          ASSOCIATED_PRS: JSON.stringify(prs),
+          RELEASE_VERSION: "",
+        },
+        encoding: "utf8",
+        stdio: "pipe",
       },
-      encoding: "utf8",
-      stdio: "pipe",
-    }).trim();
+    ).trim();
 
   const valid = { ...matching, title: `Release ${target}` };
   assert.equal(select([[{ ...valid, merged_at: null }], [valid]]), target);
@@ -270,7 +279,6 @@ test("master push uses the matching release PR title and validates a stable incr
   assert.throws(() => select([[{ ...matching, title: `Release ${baseline}` }]]), /must be greater/);
   assert.throws(() => select([[{ ...matching, title: "Release 0.0.0" }]]), /must not decrease/);
 });
-
 
 test("develop cleanup keeps newest ten, anything under fourteen days, and installation pins", () => {
   const now = Date.UTC(2026, 10, 20);

@@ -142,7 +142,10 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
 
   useEffect(() => {
     if (!isControlRoute(route)) {
-      pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: admin ? "general" : "gateway", gatewayInControl: !admin }, { replace: true });
+      pushRoute(
+        { ...CHAT_ROOT, tab: "settings", settingsSection: admin ? "general" : "gateway", gatewayInControl: !admin },
+        { replace: true },
+      );
     }
   }, [admin, pushRoute, route]);
 

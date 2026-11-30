@@ -38,6 +38,21 @@ describe("skills route: files and catalog query", () => {
     });
   });
 
+  it.each(["new", "machine", "activity"])("opens the detail and editor for the reserved slug %s", (slug) => {
+    const detail = { ...SKILLS_CATALOG, slug };
+    expect(skillsRoutePath(detail)).toBe(`/skills/~${slug}`);
+    expect(roundTrip(`/skills/~${slug}`)).toBe(`/skills/~${slug}`);
+    const editor = parseSkillsRoute([`~${slug}`, "edit", "files", "guide.md"], "?pane=preview");
+    expect(skillsPageState(editor).editor).toEqual({ mode: "edit", slug });
+    expect(editor).toMatchObject({ file: "guide.md", pane: "preview" });
+    const path = `/control/skills/~${slug}/edit/files/guide.md?pane=preview`;
+    expect(roundTrip(path)).toBe(path);
+  });
+
+  it("round-trips Preview for a new skill with catalog filters", () => {
+    expect(roundTrip("/control/skills/new?q=notes&pane=preview")).toBe("/control/skills/new?q=notes&pane=preview");
+  });
+
   it("names SKILL.md by the bare address", () => {
     expect(parseSkillsRoute(["code-review", "files", "SKILL.md"]).file).toBeUndefined();
     const detail: SkillsRoute = { view: "catalog", slug: "x", editor: null };

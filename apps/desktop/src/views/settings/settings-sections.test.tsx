@@ -36,13 +36,7 @@ function adminRequests(): string[] {
 }
 
 function pane(sectionId: string, role: string) {
-  return render(
-    <SettingsSectionPane
-      sectionId={sectionId}
-      email="m@example.com"
-      role={role}
-    />,
-  );
+  return render(<SettingsSectionPane sectionId={sectionId} email="m@example.com" role={role} />);
 }
 
 describe("SettingsSectionPane", () => {

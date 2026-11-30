@@ -33,7 +33,7 @@ const command = (files: DraftAttachment[] = []) =>
   });
 const io = (): SubmissionIO => ({
   create: vi.fn(async () => "created-chat"),
-  created: vi.fn(),
+  setApproval: vi.fn(async () => {}),
   upload: vi.fn(async (_chat, a) => ({ ...a, id: `uploaded-${a.id}` })),
   uploaded: vi.fn(),
   prepare: vi.fn(async (text) => ({ prompt: `${text} expanded`, instructions: "original instructions" })),
@@ -64,7 +64,7 @@ describe("outgoing command lifecycle used by WebChat", () => {
     await delivery;
     expect(api.upload).toHaveBeenCalledWith("original-chat", expect.objectContaining({ id: "a" }));
     expect(send.prepared?.attachmentIds).toEqual(["uploaded-a"]);
-    expect(api.created).toHaveBeenCalledWith("original-chat");
+    expect(api.setApproval).not.toHaveBeenCalled();
   });
 
   it("lost submit response retries the exact identity/body without new uploads or context", async () => {

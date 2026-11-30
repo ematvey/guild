@@ -29,6 +29,7 @@ Two kinds of data stay as reads, because they are not live state:
 | Scope | Frames |
 | --- | --- |
 | Sockets showing the Thread | `thread_state`, `thread_events`, `live_frame`, `context_usage` |
+| Authorized Work sockets showing the Thread with `features=thread_approval` | `thread_approval` carries its saved approval mode inside Sync and pushes subsequent changes and resets after the bracket |
 | Every socket of the Thread's Member | `chat_status`, `chat_row`, `thread_list`, `archived_thread_list`, `subagent_tree`, `chat_tree`, `project_list`, `machine_list` |
 | The Member's member sockets | `machine_status`, `member_profile`, `integration_access` (the Integrations they may add to an Agent, re-sent when an audience, a grant or a team membership moves) |
 | Members who may see the Agent or Skill | `agent_list`, `agent_routines`, `skill_catalog`; `agent_threads` contains only that Member's visible Threads, and `agent_run` reaches only the requesting Member |
@@ -48,7 +49,7 @@ On connect the server sends `hello`, then the Member's workspace (Threads, Proje
 2. Sends the Thread's tree and context usage.
 3. Sends `thread_state`: the newest 120 events, whether older ones exist, the unsaved text and thinking of a running Step, `generating`, `compacting`, and the Project.
 
-Frames that would race the view are held until the bracket closes: `error`, `chat_status`, `live_frame`, `org_event`, `subagent_tree`, `chat_tree` and `context_usage`. Every other frame goes out at once. Each new frame tag takes its place in this classification (`DEFERRED_UNTIL_SYNC`).
+Frames that would race the view are held until the bracket closes: `error`, `chat_status`, `live_frame`, `org_event`, `subagent_tree`, `chat_tree`, `context_usage` and `thread_approval`. Every other frame goes out at once. Each new frame tag takes its place in this classification (`DEFERRED_UNTIL_SYNC`).
 
 ### The durable log and the live stream
 
@@ -94,7 +95,7 @@ Skills are not sent over the socket. The Machine pulls them over HTTP (see 004).
 
 ## Addresses
 
-All navigation state is URL state. The route model parses the path into a `ChatRoute` and applies changes as patches, and one function writes every history entry. A discrete pick pushes an entry; a text filter or a normalizing rewrite replaces one. A deep link, a reload and back or forward all land where the Member was. An unknown address is replaced by the page actually shown.
+All navigation state is URL state. The route model parses the path into a `ChatRoute` and applies changes as patches, and one function writes every history entry. A discrete pick pushes an entry; a text filter or a normalizing rewrite replaces one. A deep link, a reload and back or forward all land where the Member was. An unknown address is replaced by the page actually shown. A Skill editor address includes its selected file and Preview pane. The catalog places `~` before a Skill slug that matches a page name, so `/skills/~new` opens the Skill named `new`.
 
 ## The client
 
@@ -107,6 +108,8 @@ The chat header and transcript do not show a generic Working label. Actual Run d
 The transcript keeps the server's Turn identity on committed assistant blocks. A settled Turn keeps its final message visible and folds its intermediate messages into the work row. A steer does not split a Turn, and a child result waking an idle parent does not fold the preceding Turn's final message. Posted messages remain visible outside that grouping.
 
 The Activity Run address adds its Run ID to the member socket's `sync` frame. Authorized sockets watching that Run receive its durable transcript steps on `activity_run`, on sync and when its Run or committed Thread events change. Other Activity views receive Run rows and Thread counts without the transcript steps. The Activity Conversation address adds its Chat ID to `sync`. Authorized sockets receive the newest Conversation page on sync and when Runs, committed messages, Conversation metadata or related Threads change. A missing or inaccessible Conversation receives the same empty result and clears the selected view. Refresh requests a new sync and updates the optional analytics. An HTTP read supplies analytics and earlier pages. Socket pages keep their newer messages and Run state if the initial HTTP read finishes after sync.
+
+Each Thread capture reserves its watermark and reads its queue, event window and durable status in one database snapshot. The window contains only events below that watermark, so an earlier capture can arrive late without replacing a newer view.
 
 On every reconnect the client clears its watermarks and syncs again. When it wakes or becomes visible, it checks the socket and syncs; it never calls HTTP.
 

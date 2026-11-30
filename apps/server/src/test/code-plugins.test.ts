@@ -2,8 +2,11 @@
 // own manifest must match the bundle, tools execute, and a hung or crashed
 // plugin fails its call and comes back on the next one.
 
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadCodePlugin } from "../integrations/code-plugins.js";
+import { loadCodePlugin, PluginHost } from "../integrations/code-plugins.js";
 import { fixtureBundle, fixtureManifest, fixtureSource } from "./support/code-plugin-fixture.js";
 
 const SECRETS: [string, string][] = [["token", "good"]];
@@ -50,6 +53,33 @@ describe("code plugins", () => {
     await expect(connector.execute({}, "crash", {}, SECRETS, null)).rejects.toThrow(/exited/);
     const out = await connector.execute({}, "search", { query: "q" }, SECRETS, null);
     expect(out.content).toBe("results for q");
+  });
+
+  it("delivers pending calls on a replacement worker when its predecessor exits", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "guild-worker-test-"));
+    const entry = path.join(dir, "plugin.mjs");
+    const release = path.join(dir, "continue");
+    await writeFile(
+      entry,
+      `import { existsSync } from 'node:fs';
+      import { setTimeout } from 'node:timers/promises';
+      export default {manifest:{}, testConnection(){}, async execute(_, name, args){
+        while (!existsSync(args.release)) await setTimeout(5);
+        return name;
+      }};`,
+    );
+    const host = new PluginHost(entry, "fixture");
+    try {
+      await host.call("manifest", {});
+      const exiting = host.close();
+      const replacement = expect(host.call("execute", { tool: "fresh", args: { release } })).resolves.toBe("fresh");
+      await exiting;
+      await writeFile(release, "");
+      await replacement;
+    } finally {
+      await host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("do not start when plugin.js throws at import", async () => {

@@ -8,7 +8,11 @@ import { useSkillActivityEvents } from "../../../desktop/src/views/skills/skills
 import { Download, EyeOff, GitFork, Pin, RefreshCw, Upload, type LucideIcon } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
-import { skillsActivity, type SkillActivityEvent, type SkillActivityFilter } from "../../../desktop/src/views/skills/skills-api";
+import {
+  skillsActivity,
+  type SkillActivityEvent,
+  type SkillActivityFilter,
+} from "../../../desktop/src/views/skills/skills-api";
 
 /** Which row shape an event kind renders as; null for kinds the feed
  *  does not show. */

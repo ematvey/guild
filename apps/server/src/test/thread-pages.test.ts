@@ -2,7 +2,7 @@
 // returns one window of the durable log before a cursor, and the ThreadState
 // frame carries only the newest window with has_more_events set.
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
 import type { PlatformContext } from "../composition.js";
 import { captureThreadState, THREAD_STATE_EVENT_LIMIT } from "../chats/thread-state.js";
@@ -149,6 +149,41 @@ describe("thread event pages", () => {
     expect(capture.hasMoreEvents).toBe(true);
     const frame = Buffer.byteLength(JSON.stringify(capture.events), "utf8");
     expect(frame).toBeLessThan(400 * 1024);
+  });
+
+  it("keeps a delayed capture older than the recapture containing a newly committed event", async () => {
+    const chatId = await createChat("interleaved captures");
+    await appendUserMessages(chatId, 1);
+    const readPage = platform.threads.listEventPage.bind(platform.threads);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let read!: () => void;
+    const pageRead = new Promise<void>((resolve) => {
+      read = resolve;
+    });
+    const spy = vi.spyOn(platform.threads, "listEventPage").mockImplementationOnce(async (...args) => {
+      const page = await readPage(...args);
+      read();
+      await hold;
+      return page;
+    });
+    try {
+      const delayed = captureThreadState(platform, platform.pool, stack.orgId, chatId);
+      await pageRead;
+      await appendUserMessages(chatId, 1);
+      const current = await captureThreadState(platform, platform.pool, stack.orgId, chatId);
+      release();
+      const stale = await delayed;
+      expect(stale.events).toHaveLength(1);
+      expect(current.events).toHaveLength(2);
+      expect(stale.seq).toBeLessThan(current.events[1]!.seq);
+      expect(current.events[1]!.seq).toBeLessThan(current.seq);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
   });
 
   it("captures only the newest window in a ThreadState", async () => {

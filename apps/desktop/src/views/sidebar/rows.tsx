@@ -55,8 +55,7 @@ function RenameInput({ initial, onDone }: { initial: string; onDone: (value: str
   );
 }
 
-const ROW_FOCUS =
-  "has-[>button:focus-visible]:bg-sidebar-accent";
+const ROW_FOCUS = "has-[>button:focus-visible]:bg-sidebar-accent";
 const PIN_INDICATOR =
   "size-3 shrink-0 text-muted-foreground group-hover/row:hidden group-focus-within/row:hidden group-has-[[data-state=open]]/row:hidden pointer-coarse:hidden";
 
@@ -69,7 +68,13 @@ function PinButton({ pinned, onPin }: { pinned?: boolean; onPin?: () => void }) 
   if (!onPin) return null;
   const label = pinned ? "Unpin" : "Pin";
   return (
-    <button type="button" className={`${ROW_BUTTON}${pinned ? "" : " max-md:hidden pointer-coarse:hidden"}`} aria-label={label} title={label} onClick={onPin}>
+    <button
+      type="button"
+      className={`${ROW_BUTTON}${pinned ? "" : " max-md:hidden pointer-coarse:hidden"}`}
+      aria-label={label}
+      title={label}
+      onClick={onPin}
+    >
       <Pin aria-hidden="true" className="size-3.5 fill-current" />
     </button>
   );
@@ -256,18 +261,28 @@ export function ChatListItem({
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
           <span className="flex min-w-0">
             {title === "" ? (
-              <span data-title-placeholder className="truncate text-muted-foreground">New thread</span>
-            ) : <FadeTitle text={title} fadeWidth={10} />}
+              <span data-title-placeholder className="truncate text-muted-foreground">
+                New thread
+              </span>
+            ) : (
+              <FadeTitle text={title} fadeWidth={10} />
+            )}
           </span>
         </span>
         <RowStatus status={status} />
         {project && <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />}
         {routine !== undefined ? (
-          <Repeat data-routine-mark aria-label={`Scheduled task: ${routine}`} className="size-3.5 shrink-0 text-muted-foreground">
+          <Repeat
+            data-routine-mark
+            aria-label={`Scheduled task: ${routine}`}
+            className="size-3.5 shrink-0 text-muted-foreground"
+          >
             <title>{`Scheduled task: ${routine}`}</title>
           </Repeat>
-        ) : scheduledTask && (
-          <CalendarClock aria-label="Scheduled task run" className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          scheduledTask && (
+            <CalendarClock aria-label="Scheduled task run" className="size-3.5 shrink-0 text-muted-foreground" />
+          )
         )}
         {onPin && pinned && <Pin aria-label="Pinned" className={`${PIN_INDICATOR} fill-current`} />}
         {lastActivity && (
@@ -390,7 +405,9 @@ export function ProjectHeader({
         title={folder}
         className="flex h-9 min-w-0 flex-1 items-center gap-2 pl-2 text-left outline-none"
       >
-        {standalone ? machineLabel : open ? (
+        {standalone ? (
+          machineLabel
+        ) : open ? (
           <FolderOpen aria-hidden="true" className="size-4 shrink-0" />
         ) : (
           <Folder aria-hidden="true" className="size-4 shrink-0" />

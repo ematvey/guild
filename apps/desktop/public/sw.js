@@ -25,15 +25,28 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   // API routes and streams pass through untouched.
-  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/") || /^\/control(?:\/|$)/.test(url.pathname)) return;
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/api/") ||
+    /^\/control(?:\/|$)/.test(url.pathname)
+  )
+    return;
   event.respondWith(
     (async () => {
       try {
         const res = await fetch(req);
-        if (res.ok) await (await caches.open(SHELL)).put(req, res.clone());
+        if (res.ok) {
+          const copy = res.clone();
+          event.waitUntil(
+            caches
+              .open(SHELL)
+              .then((cache) => cache.put(req, copy))
+              .catch(() => {}),
+          );
+        }
         return res;
       } catch {
-        const cached = await caches.match(req);
+        const cached = await caches.match(req).catch(() => undefined);
         if (cached) return cached;
         return new Response("offline", { status: 503, statusText: "offline" });
       }

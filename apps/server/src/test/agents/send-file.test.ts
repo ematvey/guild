@@ -10,15 +10,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import type { UserRow } from "../../platform/store/identity.js";
 import { AttachmentStore, attachmentObjectKey } from "../../platform/store/attachments.js";
 import { AgentStore } from "../../agents/store.js";
 import { ChatStore } from "../../platform/store/chats.js";
 import { AgentRunLifecycle } from "../../agents/lifecycle.js";
+import { ToolArtifactStore } from "../../platform/store/tool-artifacts.js";
 import { ThreadStore } from "../../platform/store/thread.js";
 import { assistantMessageEvent } from "../../platform/domain/thread-events.js";
+import { spillArtifact } from "../../chats/spill.js";
 import { sendFile } from "../../agents/send-file.js";
 import { materializeTurnAttachments, pruneTurnAttachments } from "../../chats/attachment-materialize.js";
 import { createAgentsTestEnv } from "./harness.js";
@@ -34,6 +36,11 @@ class FakeObjects {
   async put(key: string, bytes: Buffer): Promise<void> {
     this.puts.set(key, bytes);
     this.gets.set(key, bytes);
+  }
+
+  async delete(key: string): Promise<void> {
+    this.puts.delete(key);
+    this.gets.delete(key);
   }
 
   async get(key: string): Promise<Buffer> {
@@ -84,6 +91,53 @@ dbDescribe("agent send_file and turn attachments", () => {
   afterAll(async () => {
     await rm(root, { recursive: true, force: true }).catch(() => {});
     await env?.cleanup();
+  });
+
+  it("publishes distinct paths and bytes for concurrent same-name artifacts, including replay", async () => {
+    const thread = (await store.threads.listThreads(agent.id, owner.id)).threads[0]!;
+    const artifacts = new ToolArtifactStore(env!.db);
+    const objects = new FakeObjects();
+    const storeBytes = objects.put.bind(objects);
+    const upload = vi.spyOn(objects, "put");
+    const put = (call: string, content: string) =>
+      spillArtifact(
+        artifacts,
+        objects,
+        orgId,
+        thread.chat_id,
+        call,
+        "fixture",
+        "report.txt",
+        "text/plain",
+        Buffer.from(content),
+      );
+    const writes = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    upload.mockImplementationOnce(async (key, bytes) => {
+      writes[0]!.resolve();
+      await writes[1]!.promise;
+      await storeBytes(key, bytes);
+    });
+    const first = put("call-a", "first");
+    await writes[0]!.promise;
+    try {
+      // Both publications must finish while the first upload is still paused,
+      // including a different payload for the same durable call identity.
+      const b = await put("call-b", "other");
+      const replay = await put("call-a", "replayed");
+      writes[1]!.resolve();
+      const a = await first;
+      expect(replay).toEqual(a);
+      expect(a.filename).not.toBe(b.filename);
+      expect(await artifacts.get(orgId, a.artifact_id)).toMatchObject({ size_bytes: 8 });
+      const stored = await artifacts.listForChat(orgId, thread.chat_id);
+      expect(stored.map((row) => objects.puts.get(row.object_key)?.toString()).sort()).toEqual(["other", "replayed"]);
+      expect(objects.puts.size).toBe(2);
+      expect(await put("call-a", "first")).toEqual(a);
+      expect(upload).toHaveBeenCalledTimes(3);
+    } finally {
+      writes[1]!.resolve();
+      await first;
+    }
   });
 
   it("uploads, records a pending agent attachment and publishes it at turn end", async () => {
@@ -218,12 +272,14 @@ dbDescribe("agent send_file and turn attachments", () => {
         context: BACKGROUND_CONTEXT,
         root: base,
       });
-    await write(first.id, [row("report.txt", "first Run")]);
+    const firstInput = row("report.txt", "first Run");
+    const secondInput = row("report.txt", "second Run");
+    await write(first.id, [firstInput]);
     expect(await write(second.id, [])).toBeNull();
-    await write(second.id, [row("report.txt", "second Run")]);
+    await write(second.id, [secondInput]);
 
-    const firstFile = path.join(base, first.id, "report.txt");
-    const secondFile = path.join(base, second.id, "report.txt");
+    const firstFile = path.join(base, first.id, firstInput.id, "report.txt");
+    const secondFile = path.join(base, second.id, secondInput.id, "report.txt");
     const restartedSandbox = new NodeExecutionEnv({ cwd: sandbox.cwd });
     const prune = () =>
       pruneTurnAttachments(
@@ -369,10 +425,12 @@ dbDescribe("agent send_file and turn attachments", () => {
       };
     };
     const args = { env: turnEnv, objects, orgId, runId: "run-a", context: BACKGROUND_CONTEXT, root: base };
-    await materializeTurnAttachments({ ...args, rows: [row("first.txt", "one")] });
-    await materializeTurnAttachments({ ...args, rows: [row("later.txt", "two")] });
-    expect(await readFile(path.join(base, "run-a", "first.txt"), "utf8")).toBe("one");
-    expect(await readFile(path.join(base, "run-a", "later.txt"), "utf8")).toBe("two");
+    const first = row("report.txt", "one");
+    const later = row("report.txt", "two");
+    await materializeTurnAttachments({ ...args, rows: [first] });
+    await materializeTurnAttachments({ ...args, rows: [later] });
+    expect(await readFile(path.join(base, "run-a", first.id, "report.txt"), "utf8")).toBe("one");
+    expect(await readFile(path.join(base, "run-a", later.id, "report.txt"), "utf8")).toBe("two");
   });
 
   it("lets a parent reach the files its child results carry, and no others", async () => {

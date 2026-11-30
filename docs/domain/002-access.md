@@ -17,7 +17,7 @@ Every credential is stamped with the Member's **auth generation** when it is iss
 | Pairing token | A one-time code that enrolls a desktop, which then holds a session | 30 minutes by default, 1–1440 |
 | Connect ticket | A single-use string spent on one socket connect | 30 seconds, in memory |
 
-Revoking a Member's credentials bumps their generation and revokes every session, API key and unused pairing token at once. It happens on an admin password reset and when the OIDC provider refuses the Member's stored refresh token. That recheck runs in the background on activity, at most once per interval. A provider outage changes nothing. A role change preserves credentials. The member socket clears a selected Activity Run when the new role no longer permits viewing it.
+Revoking a Member's credentials bumps their generation and revokes every session, API key and unused pairing token at once. It happens on an admin password reset and when the OIDC provider refuses the Member's stored refresh token. That recheck runs in the background on activity, at most once per interval. It uses the current provider's advertised token endpoint, saves a rotated refresh token encrypted, and applies a refusal only to the grant it checked. An unbound grant acquires its provider identity on the first successful refresh. A refusal before binding clears that grant and preserves the Member's Guild credentials. Replacing the issuer or client discards the previous provider's refresh links. A provider outage changes nothing. A role change preserves credentials. The member socket clears a selected Activity Run when the new role no longer permits viewing it.
 
 ## Roles
 
@@ -34,7 +34,7 @@ An Agent is visible to a Member when the Member owns it, when the Member is an a
 
 | Level | Who | Allows |
 | --- | --- | --- |
-| manage | The owner, an admin, and an `edit` entry | Edit the Agent and its Access list, archive, delete and restore it; create and run its Routines |
+| manage | The owner, an admin, and an `edit` entry | Edit the Agent and its Access list, archive and restore it; create and run its Routines |
 | use | Anyone else who sees it | Start Threads with it and spawn it |
 
 A personal Agent is visible to its owner and to admins, and reaches no other Member. Its Access list stays empty.
@@ -50,7 +50,7 @@ The list is the whole rule. There is no separate visibility flag: an Agent or an
 A Team entry follows the Team's membership: a Member added to the Team reaches the item at once, and one removed from it loses the item. An invisible item and a missing one answer the same 404. Changing a list needs manage, and one write replaces the whole list.
  The chat composer offers each Member only their own personal Agent and the shared Agents they can use, never another Member's personal Agent. It cannot be made non-private, archived or deleted. An invisible Agent and a missing one answer the same 404.
 
-Status limits use. Only an `active` Agent starts Runs. Archiving cancels its in-flight Runs. A `deleting` Agent keeps its Threads readable through a grace period (30 days by default), refuses new Threads and Turns with `agent_deleting`, and is purged afterwards. Restore works from `archived` or `deleting`.
+Status limits use. Only an `active` Agent starts Runs. Archiving cancels its in-flight Runs. A `deleting` Agent keeps its Threads readable through a grace period (30 days by default), refuses new Threads and Turns with `agent_deleting`, and is purged afterwards. Restore works from `archived` or `deleting`. A purge records the Workspace removal in the same transaction as the Agent deletion. The scheduler retries removal until the Workspace is gone.
 
 ## Threads
 
@@ -79,7 +79,7 @@ Every Run names the Member it acts for, and every check during the Run is made a
 | routine, manual | The Routine's creator |
 | delegation | The Member of the parent Run |
 
-Every Run starts through one path, and that path refuses before creating a Run row when the Agent is deleting or inactive, or when the Member can no longer use the Agent. A Routine therefore stops working for a creator who lost access: its Occurrence fails at once with a Notice. A Run never writes into another Member's Thread. Searching and reading conversations reaches only the acting Member's Threads, even on a shared Agent.
+Every Run starts through one path, and that path refuses before creating a Run row when the Agent is deleting or inactive, or when the Member can no longer use the Agent. A Routine therefore stops working for a creator who lost access: its Occurrence fails at once with a Notice. Deleting the creator disables their Routines and prevents manual Runs. Existing Routine history stays readable. A Run never writes into another Member's Thread. Searching and reading conversations reaches only the acting Member's Threads, even on a shared Agent.
 
 ## Tools
 
@@ -112,6 +112,8 @@ A shell command (`bash`, `execute`) meets exec policy first. The command is spli
 | forbidden | The call is refused. No Approval is offered |
 | allow | The call runs without an Approval, unless the command uses shell features that turn it into `prompt` |
 | prompt | A Machine command goes to the Approval gate. A server sandbox command follows the server shell setting. An unmatched or unparsable command is `prompt` |
+
+When a Member selects an approval mode in a new Thread's composer, the first send waits for the server to save that mode. A failed save leaves the send available for retry. Selecting a new mode on that Thread supersedes the pending choice before the send is submitted.
 
 The Approval gate then decides, in this order:
 

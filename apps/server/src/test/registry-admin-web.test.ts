@@ -28,11 +28,7 @@ interface Env {
 let e: Env;
 
 beforeAll(async () => {
-  const env = await createObjectStoreStack(
-    "error",
-    { GUILD_RELEASE_REPOSITORY: "alice/guild" },
-    "m6",
-  );
+  const env = await createObjectStoreStack("error", { GUILD_RELEASE_REPOSITORY: "alice/guild" }, "m6");
   const orgId = crypto.randomUUID();
   const adminId = crypto.randomUUID();
   const memberId = crypto.randomUUID();
@@ -80,7 +76,7 @@ interface Reply {
   statusCode: number;
   body: string;
   headers: Record<string, unknown>;
-  raw: Buffer;
+  rawPayload: Buffer;
 }
 
 const inject = (
@@ -239,6 +235,65 @@ describe("M6 registry", () => {
     expect(items[0]!.review_status).toBe("draft");
   });
 
+  it("keeps published bytes and approval visible when staging a replacement fails", async () => {
+    const slug = "storage-failure";
+    const manifest = { kind: "mcp", slug, version: "1.0.0", description: "Storage failure fixture" };
+    const pack = (contents: string) => packBundle({ "manifest.json": JSON.stringify(manifest), "README.md": contents });
+    const route = `/api/v1/registry/mcp?slug=${slug}&version=1.0.0`;
+    const original = await pack("first");
+    expect((await inject("POST", route, e.adminToken, original)).statusCode).toBe(200);
+    await e.env.db.query(
+      `UPDATE registry_items i SET review_status='approved', reviewed_version=latest_version,
+      reviewed_bundle_sha256=v.bundle_sha256 FROM registry_versions v WHERE i.id=v.item_id AND i.org_id=$1 AND i.slug=$2`,
+      [e.orgId, slug],
+    );
+    const put = vi
+      .spyOn(e.env.app.platform.objects, "put")
+      .mockRejectedValueOnce(new Error("object store unavailable"));
+    try {
+      expect((await inject("POST", route, e.adminToken, await pack("replacement"))).statusCode).toBe(500);
+    } finally {
+      put.mockRestore();
+    }
+    const download = await inject("GET", `/api/v1/registry/mcp/${slug}/1.0.0/bundle`, e.memberToken);
+    expect(download.statusCode).toBe(200);
+    expect(download.rawPayload.equals(original)).toBe(true);
+  });
+
+  it("rechecks the publisher's role after staging the bundle", async () => {
+    const slug = "publisher-role";
+    const bundle = (version: string) =>
+      packBundle({
+        "manifest.json": JSON.stringify({ ...SKILL_MANIFEST, slug, version }),
+        "SKILL.md": "# Instructions",
+      });
+    const route = `/api/v1/registry/skill?slug=${slug}&version=`;
+    expect((await inject("POST", `${route}1.0.0`, e.memberToken, await bundle("1.0.0"))).statusCode).toBe(200);
+    await e.env.db.query("UPDATE registry_items SET maintainer_gated=true WHERE org_id=$1 AND slug=$2", [
+      e.orgId,
+      slug,
+    ]);
+    const objects = e.env.app.platform.objects;
+    const upload = objects.put.bind(objects);
+    const put = vi.spyOn(objects, "put").mockImplementationOnce(async (key, bytes) => {
+      await upload(key, bytes);
+      await e.env.db.query("UPDATE users SET role='member' WHERE id=$1", [e.adminId]);
+    });
+    try {
+      const result = await inject("POST", `${route}2.0.0`, e.adminToken, await bundle("2.0.0"));
+      expect(put).toHaveBeenCalledOnce();
+      expect(result.statusCode).toBe(403);
+      const item = await e.env.db.query("SELECT latest_version FROM registry_items WHERE org_id=$1 AND slug=$2", [
+        e.orgId,
+        slug,
+      ]);
+      expect(item.rows[0].latest_version).toBe("1.0.0");
+    } finally {
+      put.mockRestore();
+      await e.env.db.query("UPDATE users SET role='admin' WHERE id=$1", [e.adminId]);
+    }
+  });
+
   it("refuses republishing a superseded version", async () => {
     const again = await packBundle({
       "manifest.json": JSON.stringify({ ...SKILL_MANIFEST, version: "1.0.0" }),
@@ -383,9 +438,11 @@ describe("GitHub releases", () => {
       expect(responses[0]!.headers["cache-control"]).toBe("no-store");
       expect(manifest.version).toBe(version);
       expect(Object.keys(manifest.platforms)).toHaveLength(4);
-      expect(Object.values(manifest.platforms).every((p) =>
-        p.url.startsWith(`${base}/`) && p.signature === "signed-artifact"
-      )).toBe(true);
+      expect(
+        Object.values(manifest.platforms).every(
+          (p) => p.url.startsWith(`${base}/`) && p.signature === "signed-artifact",
+        ),
+      ).toBe(true);
 
       const rows = json(await inject("GET", "/api/v1/releases", e.memberToken)).releases as {
         id: string;

@@ -16,6 +16,7 @@ import { prepareTurn } from "../../../lib/api/skills";
 import { setChatApproval, type ChatApprovalMode } from "../../../lib/api/approvals";
 import { readDraft, writeDraft } from "../../../lib/drafts";
 import {
+  applyFirstSendApproval,
   captureCommand,
   detachCommandDraft,
   forgetCommand,
@@ -52,26 +53,12 @@ export interface OutgoingDeps {
     pickedProjectRef: RefObject<PickedProject | null>;
     approvalMode: ChatApprovalMode | "default";
   };
-  /** Chats the first send created, whose fresh state the view must not
-   *  refetch over. */
-  justCreatedApprovalRef: RefObject<string | null>;
   justCreatedChatRef: RefObject<string | null>;
   pushRoute: (next: RoutePatch) => void;
 }
 
 export function useOutgoing(deps: OutgoingDeps) {
-  const {
-    composer,
-    thread,
-    chatId,
-    model,
-    busy,
-    outgoingScope,
-    target,
-    justCreatedApprovalRef,
-    justCreatedChatRef,
-    pushRoute,
-  } = deps;
+  const { composer, thread, chatId, model, busy, outgoingScope, target, justCreatedChatRef, pushRoute } = deps;
   const {
     filesReady,
     promptRef,
@@ -154,46 +141,18 @@ export function useOutgoing(deps: OutgoingDeps) {
     refreshOutgoing((n) => n + 1);
   };
 
+  const holdingScratchSend = () =>
+    [...outgoingRef.current.values()].some(
+      (command) => command.originChatId === null && deliveringRef.current.has(command.id),
+    );
+
   const deliverOutgoing = async (command: OutgoingCommand) => {
     if (!mountedRef.current) return;
     if (command.running || command.accepted || deliveringRef.current.has(command.id)) return;
-    deliveringRef.current.add(command.id);
-    try {
-      await persistCommand(command);
-    } catch {
-      deliveringRef.current.delete(command.id);
-      return;
-    }
-    if (!mountedRef.current) {
-      deliveringRef.current.delete(command.id);
-      return;
-    }
     const target = command.chatId ?? command.originChatId;
-    detachCommandDraft(command, {
-      read: (target) => ({
-        text: openChatIdRef.current === target ? promptRef.current : readDraft(draftStorage, target),
-        files: pendingDraftsRef.current.get(target) ?? [],
-      }),
-      clear: (target) => {
-        writeDraft(draftStorage, target, "");
-        pendingDraftsRef.current.set(target, []);
-        persistFiles(target, []);
-        // A first send holds the scratch composer as-is (text visible,
-        // input blocked) until the create responds and the route moves —
-        // clearing here would flash an emptied new-chat screen. The
-        // created() handover below empties the composer at navigation.
-        if (target !== null && openChatIdRef.current === target) {
-          promptRef.current = "";
-          setPrompt("");
-          setPending([]);
-          requestAnimationFrame(autoGrow);
-        }
-      },
-    });
-    if (command.accepted) {
-      deliveringRef.current.delete(command.id);
-      return;
-    }
+    if (target === null && holdingScratchSend()) return;
+    deliveringRef.current.add(command.id);
+    if (target === null) setPendingSubmitId(command.id);
     const mySeq = loadSeq.current;
     // A first send moves the route only once the server holds the send: the
     // scratch composer stays frozen (text visible, spinner) through create,
@@ -237,29 +196,48 @@ export function useOutgoing(deps: OutgoingDeps) {
       if (accepted) setSendPending(cid, "created", command.id);
       pushRoute({ chatId: cid, projectId: command.projectId, overlay: null });
     };
-    if (target === null) {
-      // First send: the chat does not exist yet, so nothing renders
-      // optimistically — the composer's pending-submit spinner carries the
-      // state until the server accepts the send and the route moves.
-      setPendingSubmitId(command.id);
-    } else if (openChatIdRef.current === target) {
-      setSendPending(target, "optimistic_send", command.id);
-      store.mutate((r) =>
-        r.optimisticSend({
-          chatId: target,
-          text: command.text,
-          key: command.id,
-          sentAt: command.sentAt,
-          ...(command.sendMode ? { queued: true, queuedMode: command.sendMode } : {}),
-          attachments: command.attachments.map((a) => ({
-            ...a,
-            file: undefined,
-            id: command.uploaded.get(a.id)?.id ?? `pending-${a.id}`,
-          })),
-        }),
-      );
-    }
     try {
+      await persistCommand(command);
+      if (!mountedRef.current) return;
+      detachCommandDraft(command, {
+        read: (target) => ({
+          text: openChatIdRef.current === target ? promptRef.current : readDraft(draftStorage, target),
+          files: pendingDraftsRef.current.get(target) ?? [],
+        }),
+        clear: (target) => {
+          writeDraft(draftStorage, target, "");
+          pendingDraftsRef.current.set(target, []);
+          persistFiles(target, []);
+          // A first send holds the scratch composer as-is (text visible,
+          // input blocked) until the create responds and the route moves —
+          // clearing here would flash an emptied new-chat screen. The
+          // route handover below empties the composer at navigation.
+          if (target !== null && openChatIdRef.current === target) {
+            promptRef.current = "";
+            setPrompt("");
+            setPending([]);
+            requestAnimationFrame(autoGrow);
+          }
+        },
+      });
+      if (command.accepted) return;
+      if (target !== null && openChatIdRef.current === target) {
+        setSendPending(target, "optimistic_send", command.id);
+        store.mutate((r) =>
+          r.optimisticSend({
+            chatId: target,
+            text: command.text,
+            key: command.id,
+            sentAt: command.sentAt,
+            ...(command.sendMode ? { queued: true, queuedMode: command.sendMode } : {}),
+            attachments: command.attachments.map((a) => ({
+              ...a,
+              file: undefined,
+              id: command.uploaded.get(a.id)?.id ?? `pending-${a.id}`,
+            })),
+          }),
+        );
+      }
       await submitCommand(command, {
         checkpoint: persistCommand,
         create: async (_text, project) => {
@@ -268,12 +246,9 @@ export function useOutgoing(deps: OutgoingDeps) {
           if (!cid) throw new Error("Chat create failed");
           return cid;
         },
-        created: (cid) => {
-          if (!mountedRef.current) return;
-          if (approvalMode !== "default" && openChatIdRef.current === command.originChatId) {
-            justCreatedApprovalRef.current = cid;
-            void setChatApproval(cid, approvalMode).catch(() => toast.error("Could not save approval mode"));
-          }
+        setApproval: (cid, mode) => {
+          if (!mountedRef.current) throw new Error("Chat session closed");
+          return setChatApproval(cid, mode);
         },
         upload: (cid, attachment) => {
           if (!mountedRef.current) throw new Error("Chat session closed");
@@ -293,6 +268,20 @@ export function useOutgoing(deps: OutgoingDeps) {
         },
         submit: async (cid, id, body) => {
           if (!mountedRef.current) throw new Error("Chat session closed");
+          // An edited draft is a new command, but the first Thread policy
+          // can still be pending on the recovered command.
+          const firstSend = [...outgoingRef.current.values()].find(
+            (candidate) =>
+              candidate !== command &&
+              candidate.originChatId === null &&
+              candidate.chatId === cid &&
+              !candidate.accepted,
+          );
+          if (firstSend) {
+            await applyFirstSendApproval(firstSend, { setApproval: setChatApproval, checkpoint: persistCommand });
+          }
+          if (!mountedRef.current) throw new Error("Chat session closed");
+          if (command.accepted) return;
           rememberCommand(localStorage, outgoingScope, command);
           await sendChatNoStream(
             cid,
@@ -310,10 +299,12 @@ export function useOutgoing(deps: OutgoingDeps) {
       openCreated(true);
       settleOutgoing(command);
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || command.accepted) return;
+      const reason = e instanceof Error ? e.message : String(e);
+      command.error = reason;
       openCreated(false);
       const cid = command.chatId ?? command.originChatId;
-      store.mutate((r) => r.failSend(cid, command.id, e instanceof Error ? e.message : String(e)));
+      store.mutate((r) => r.failSend(cid, command.id, reason));
       if (openChatIdRef.current === cid) setSendPending(null, "send_failed");
       recoverOutgoing(command);
     } finally {
@@ -368,6 +359,7 @@ export function useOutgoing(deps: OutgoingDeps) {
       }
       return;
     }
+    if (chatId === null && holdingScratchSend()) return;
     const retry = [...outgoingRef.current.values()].find(
       (c) => c.error && (c.chatId ?? c.originChatId) === chatId && matchesCommandDraft(c, text, attachments),
     );
@@ -382,7 +374,6 @@ export function useOutgoing(deps: OutgoingDeps) {
       )
     )
       return;
-    if (!chatId && [...outgoingRef.current.values()].some((c) => c.running && c.originChatId === null)) return;
     const selected = currentProject ? projectsStore.get()?.find((p) => p.id === currentProject.id) : undefined;
     const executor = selected?.machine_id ?? (currentProject ? (openRow?.machine_id ?? undefined) : undefined);
     const command = captureCommand({
@@ -392,6 +383,7 @@ export function useOutgoing(deps: OutgoingDeps) {
       text,
       model,
       createProjectId: pickedProjectRef.current?.id ?? null,
+      pendingApprovalMode: chatId === null && approvalMode !== "default" ? approvalMode : undefined,
       projectId: outgoingProjectId(pickedProjectRef.current),
       projectFolder: currentProject?.folder ?? selected?.folder,
       prepareLocally: prepareOnSendingMachine(

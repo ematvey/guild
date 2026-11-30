@@ -22,6 +22,7 @@ import {
   materializeTurnAttachments,
   pruneTurnAttachments,
   turnAttachmentDir,
+  turnAttachmentPath,
 } from "../chats/attachment-materialize.js";
 import type { SkillRuntime } from "./skills.js";
 
@@ -179,6 +180,19 @@ export class ConversationExecutors {
     } catch (error) {
       this.deps.log.warn({ err: error, chatId }, "skill materialization failed");
     }
+  }
+
+  /** Model-facing sandbox paths for this Run, including late-arriving inputs. */
+  async attachmentPaths(chatId: string): Promise<string[]> {
+    if (this.deps.objects === undefined || this.sandboxes === null) return [];
+    const run = await this.deps.agents.runs.runningRunForChat(chatId);
+    if (run === null) return [];
+    const ids = await this.deps.threads.turnAttachmentIds(chatId, run.started_at ?? run.created_at);
+    if (ids.length === 0) return [];
+    const chat = await this.deps.chats.identityOf(chatId);
+    if (chat === null) return [];
+    const rows = await this.deps.attachments.byIds(chat.org_id, ids);
+    return rows.map((row) => turnAttachmentPath(turnAttachmentDir(run.id), row));
   }
 
   /** Materializes only this Run's inputs. Concurrent tools wait for each

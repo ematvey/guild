@@ -1,3 +1,4 @@
+import type { ChatApprovalMode } from "./api/approvals";
 import type { MessageAttachmentMeta } from "./thread-events";
 
 export type DraftAttachment = MessageAttachmentMeta & {
@@ -28,6 +29,8 @@ export type OutgoingCommand = {
   model: string;
   projectId?: string | null;
   createProjectId: string | null;
+  /** An explicit first-send policy, retained until the Thread acknowledges it. */
+  pendingApprovalMode?: ChatApprovalMode | "default";
   projectFolder?: string;
   prepareLocally: boolean;
   sendMode?: "queue" | "steer";
@@ -78,13 +81,53 @@ export function prepareOnSendingMachine(
 
 export type SubmissionIO = {
   create: (text: string, project: string | null) => Promise<string>;
-  created: (chatId: string) => void;
+  setApproval: (chatId: string, mode: ChatApprovalMode | "default") => Promise<void>;
   upload: (chatId: string, attachment: DraftAttachment) => Promise<MessageAttachmentMeta>;
   uploaded: (attachment: DraftAttachment, metadata: MessageAttachmentMeta) => void;
   prepare: (text: string, folder?: string) => Promise<{ prompt: string; index?: string; instructions?: string } | null>;
   submit: (chatId: string, id: string, payload: PreparedCommand) => Promise<void>;
   checkpoint?: (command: OutgoingCommand) => Promise<void>;
 };
+
+// The picker and a retry can both be saving the same first send. Keep their
+// writes in order, including a change made while the previous POST is in flight.
+const approvalWrites = new WeakMap<OutgoingCommand, Promise<void>>();
+
+export async function applyFirstSendApproval(
+  command: OutgoingCommand,
+  io: Pick<SubmissionIO, "setApproval" | "checkpoint">,
+) {
+  while (command.chatId && command.pendingApprovalMode !== undefined) {
+    let saving = approvalWrites.get(command);
+    if (!saving) {
+      const mode = command.pendingApprovalMode;
+      saving = io
+        .setApproval(command.chatId, mode)
+        .then(
+          async () => {
+            if (command.pendingApprovalMode === mode) delete command.pendingApprovalMode;
+            await io.checkpoint?.(command);
+          },
+          (error: unknown) => {
+            if (command.pendingApprovalMode === mode) throw error;
+          },
+        )
+        .finally(() => approvalWrites.delete(command));
+      approvalWrites.set(command, saving);
+    }
+    await saving;
+  }
+}
+
+export async function changeFirstSendApproval(
+  command: OutgoingCommand,
+  mode: ChatApprovalMode | "default",
+  io: Pick<SubmissionIO, "setApproval" | "checkpoint">,
+): Promise<void> {
+  command.pendingApprovalMode = mode;
+  await io.checkpoint?.(command);
+  await applyFirstSendApproval(command, io);
+}
 
 /** Retries reuse successful uploads, expanded context, payload and command ID.
  * A thrown submit may already have committed; only a durable echo/acceptance
@@ -99,8 +142,8 @@ export async function submitCommand(command: OutgoingCommand, io: SubmissionIO):
     if (!command.chatId) {
       command.chatId = await io.create(command.text, command.createProjectId);
       await io.checkpoint?.(command);
-      io.created(command.chatId);
     }
+    await applyFirstSendApproval(command, io);
     for (const attachment of command.attachments) {
       if (command.uploaded.has(attachment.id)) continue;
       // A file-less entry (restored from storage) is only reusable when its
@@ -134,6 +177,7 @@ export async function submitCommand(command: OutgoingCommand, io: SubmissionIO):
       };
     }
     await io.checkpoint?.(command);
+    await applyFirstSendApproval(command, io);
     if (!command.accepted) await io.submit(command.chatId, command.id, command.prepared);
     command.accepted = true;
   } catch (error) {

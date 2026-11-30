@@ -33,8 +33,7 @@ export interface AppDetail {
   functions: ViewerFunction[];
 }
 
-export type CallResult =
-  { ok: true; content: string; meta: unknown } | { ok: false; error: string };
+export type CallResult = { ok: true; content: string; meta: unknown } | { ok: false; error: string };
 
 const base = (id: string) => `/api/v1/apps/${encodeURIComponent(id)}`;
 
@@ -45,19 +44,19 @@ export const getAppPageLink = (id: string) =>
 
 export const callAppFunction = (
   id: string,
+  version: number,
   name: string,
   params: unknown,
   confirmed: boolean,
   remember: boolean,
 ) =>
-  request<CallResult>(
-    "POST",
-    `${base(id)}/functions/${encodeURIComponent(name)}`,
-    { params, confirmed, remember },
-  );
+  request<CallResult>("POST", `${base(id)}/functions/${encodeURIComponent(name)}`, {
+    version,
+    params,
+    confirmed,
+    remember,
+  });
 
-export const clearAppGrants = (id: string) =>
-  request<{ cleared: boolean }>("DELETE", `${base(id)}/grants`);
+export const clearAppGrants = (id: string) => request<{ cleared: boolean }>("DELETE", `${base(id)}/grants`);
 
-export const deleteApp = (id: string) =>
-  request<{ deleted: boolean }>("DELETE", base(id));
+export const deleteApp = (id: string) => request<{ deleted: boolean }>("DELETE", base(id));

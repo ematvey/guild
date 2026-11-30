@@ -47,10 +47,14 @@ export async function withPlatformSession<T>(
 /** Runs `fn` inside one transaction on a dedicated pooled client: COMMIT
  *  when it resolves, ROLLBACK (best effort; the original error wins) when it
  *  throws. */
-export async function withTransaction<T>(pool: PlatformPool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+export async function withTransaction<T>(
+  pool: PlatformPool,
+  fn: (client: PoolClient) => Promise<T>,
+  isolation?: "repeatable read",
+): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query("BEGIN");
+    await client.query(isolation === "repeatable read" ? "BEGIN ISOLATION LEVEL REPEATABLE READ" : "BEGIN");
     const result = await fn(client);
     await client.query("COMMIT");
     return result;

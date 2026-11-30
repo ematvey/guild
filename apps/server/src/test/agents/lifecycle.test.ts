@@ -4,11 +4,12 @@
 // the turn, and a run with no text and no send_message is silent.
 
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import type { UserRow } from "../../platform/store/identity.js";
 import { AgentStore } from "../../agents/store.js";
 import { ChatStore } from "../../platform/store/chats.js";
+import * as runStore from "../../agents/store/run-finish.js";
 import { AgentRunLifecycle } from "../../agents/lifecycle.js";
 import { ThreadStore } from "../../platform/store/thread.js";
 import { assistantMessageEvent } from "../../platform/domain/thread-events.js";
@@ -223,6 +224,37 @@ dbDescribe("agent run lifecycle", () => {
       summary: "Both helpers are running.",
     });
     expect(await store.runs.getRun(second.id)).toMatchObject({ status: "succeeded", summary: "ALPHA 391, BETA 551" });
+  });
+
+  it("opens the next input's Run after the previous Run finishes settling", async () => {
+    await lifecycle.runStart(chatId, [1011]);
+    const first = (await openRuns())[0]!;
+    const finishing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const settle = runStore.settleRun;
+    const settling = vi.spyOn(runStore, "settleRun").mockImplementationOnce(async (...args) => {
+      finishing.resolve();
+      await release.promise;
+      return settle(...args);
+    });
+    const endFirst = lifecycle.runEnd(chatId, [1011], null);
+    await finishing.promise;
+    const openThread = vi.spyOn(runStore, "runThread");
+    const startNext = lifecycle.runStart(chatId, [1012]);
+    try {
+      expect(openThread.mock.calls.length).toBe(0);
+    } finally {
+      release.resolve();
+      await Promise.all([endFirst, startNext]);
+      openThread.mockRestore();
+      settling.mockRestore();
+    }
+    const open = await openRuns();
+    expect(open).toHaveLength(1);
+    expect(open[0]!.id).not.toBe(first.id);
+    await lifecycle.runEnd(chatId, [1012], null);
+    expect(await store.runs.getRun(first.id)).toMatchObject({ status: "silent" });
+    expect(await store.runs.getRun(open[0]!.id)).toMatchObject({ status: "silent" });
   });
 
   it("records the failure a late run_end reports for a run already settled", async () => {

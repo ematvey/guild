@@ -71,11 +71,19 @@ export class AgentLifecycleStore {
     return res.rows.map((row) => row.chat_id);
   }
 
+  private async requireDeletionAccess(user: UserRow, agentId: string): Promise<Agent> {
+    const { agent } = await this.catalog.requireAccess(user, agentId, "manage");
+    if (user.id !== agent.owner_user_id && user.role !== "admin") {
+      throw ApiError.forbidden("only the owner or an admin can delete the agent");
+    }
+    if (agent.is_personal) throw ApiError.badRequest("the personal agent cannot be deleted");
+    return agent;
+  }
+
   /** Phase one of deletion: hide the agent and start the org grace period.
    *  Rows stay until purge. */
   async markDeleted(user: UserRow, agentId: string): Promise<Agent> {
-    const { agent } = await this.catalog.requireAccess(user, agentId, "manage");
-    if (agent.is_personal) throw ApiError.badRequest("the personal agent cannot be deleted");
+    const agent = await this.requireDeletionAccess(user, agentId);
     const days = await this.graceDays(agent.org_id);
     await this.pool.query(
       `UPDATE agents
@@ -89,23 +97,54 @@ export class AgentLifecycleStore {
   /** Phase two: hard-delete the agent row and its thread chats; grants,
    *  threads, runs, chunks and notices cascade. The caller removes the
    *  workspace directory. */
-  async purge(user: UserRow, agentId: string): Promise<void> {
-    const { agent } = await this.catalog.requireAccess(user, agentId, "manage");
-    await this.purgeById(agent.org_id, agentId);
+  async purge(user: UserRow, agentId: string, force = false): Promise<void> {
+    const agent = await this.requireDeletionAccess(user, agentId);
+    if (!(await this.purgeById(agent.org_id, agentId, force && user.role === "admin"))) {
+      throw ApiError.badRequest("the agent is not due for purge");
+    }
   }
 
   /** Phase two without an access check: the deletion sweeper and the
    *  owner-initiated purge route both land here. */
-  async purgeById(orgId: string, agentId: string): Promise<void> {
-    await withTransaction(this.pool, async (client) => {
+  async purgeById(orgId: string, agentId: string, force = false): Promise<boolean> {
+    return withTransaction(this.pool, async (client) => {
+      const due = await client.query(
+        `SELECT id FROM agents WHERE org_id = $1 AND id = $2 AND status = 'deleting'
+           AND ($3::boolean OR purge_after <= now()) FOR UPDATE`,
+        [orgId, agentId, force],
+      );
+      if (due.rowCount !== 1) return false;
       const chats = await client.query<{ chat_id: string }>("SELECT chat_id FROM agent_threads WHERE agent_id = $1", [
         agentId,
       ]);
+      await client.query("INSERT INTO agent_workspace_cleanup(agent_id, org_id) VALUES ($1, $2)", [agentId, orgId]);
       await client.query("DELETE FROM agents WHERE org_id = $1 AND id = $2", [orgId, agentId]);
       for (const row of chats.rows) {
         await client.query("DELETE FROM chats WHERE id = $1", [row.chat_id]);
       }
+      return true;
     });
+  }
+
+  async dueWorkspaceCleanups(): Promise<{ agent_id: string; org_id: string }[]> {
+    const result = await this.pool.query<{ agent_id: string; org_id: string }>(
+      "SELECT agent_id, org_id FROM agent_workspace_cleanup WHERE retry_at <= now() ORDER BY retry_at LIMIT 50",
+    );
+    return result.rows;
+  }
+
+  /** A failed or interrupted removal becomes eligible again in one minute. */
+  async claimWorkspaceRemoval(orgId: string, agentId: string): Promise<boolean> {
+    const claim = await this.pool.query(
+      `UPDATE agent_workspace_cleanup SET retry_at = now() + interval '1 minute'
+       WHERE agent_id = $1 AND org_id = $2 AND retry_at <= now()`,
+      [agentId, orgId],
+    );
+    return claim.rowCount === 1;
+  }
+
+  async completeWorkspaceRemoval(orgId: string, agentId: string): Promise<void> {
+    await this.pool.query("DELETE FROM agent_workspace_cleanup WHERE agent_id = $1 AND org_id = $2", [agentId, orgId]);
   }
 
   /** Agents whose grace period elapsed; the scheduler purges them. */

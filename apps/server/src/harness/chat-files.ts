@@ -15,7 +15,7 @@ import {
 import type { Context } from "@earendil-works/chord";
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { attachmentObjectKey, type AttachmentStore } from "../platform/store/attachments.js";
-import { toolArtifactObjectKey, type ToolArtifactStore } from "../platform/store/tool-artifacts.js";
+import type { ToolArtifactStore } from "../platform/store/tool-artifacts.js";
 import { relativeDestination, isProtectedMemoryPath } from "../platform/domain/paths.js";
 import type { ObjectStore } from "../platform/s3.js";
 import { withMachineTarget, isMachineToolCall } from "./agent-tools.js";
@@ -69,7 +69,7 @@ async function chatFiles(deps: DownloadDeps, orgId: string, chatId: string): Pro
       filename: row.filename,
       content_type: row.content_type,
       size_bytes: row.size_bytes,
-      key: toolArtifactObjectKey(orgId, row.id, row.filename),
+      key: row.object_key,
     })),
   ];
 }

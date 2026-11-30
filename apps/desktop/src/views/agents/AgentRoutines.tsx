@@ -6,11 +6,25 @@ import { PageHeader } from "../../components/page-header";
 import { Button } from "@guild/ui/components/button";
 import { nextRunLabel } from "../../lib/relative-time";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
-import { createAgentThread, sendAgentTurn, getScheduledTaskDeliveryChat, listRoutineRuns, runRoutine, updateRoutine, type AgentRoutine, type AgentRun } from "./agents-api";
+import {
+  createAgentThread,
+  sendAgentTurn,
+  getScheduledTaskDeliveryChat,
+  listRoutineRuns,
+  runRoutine,
+  updateRoutine,
+  type AgentRoutine,
+  type AgentRun,
+} from "./agents-api";
 import { upsertRun, useAgentRoutines, useAgentRunUpdates } from "./agents-store";
 import type { AgentsRoute } from "./agents-route";
 import { ErrorState, LoadingRows, RunStatusBadge, ToneBadge } from "./agent-ui";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@guild/ui/components/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@guild/ui/components/dropdown-menu";
 import { EmptyState } from "@guild/ui/components/empty-state";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -67,7 +81,14 @@ export function scheduleLabel(routine: AgentRoutine): string {
   return `${humanSchedule(routine.schedule ?? "")} · ${routine.timezone}`;
 }
 
-export function AgentRoutinesPage({ agentId, routineId, routineRunId, canManage, onNavigate, onOpenChat }: {
+export function AgentRoutinesPage({
+  agentId,
+  routineId,
+  routineRunId,
+  canManage,
+  onNavigate,
+  onOpenChat,
+}: {
   agentId: string;
   routineId?: string;
   routineRunId?: string;
@@ -105,8 +126,18 @@ export function AgentRoutinesPage({ agentId, routineId, routineRunId, canManage,
     );
   };
 
-  return <AgentRoutines agentId={agentId} routineId={routineId} routineRunId={routineRunId} canManage={canManage}
-    onNavigate={onNavigate} onNewRoutine={newRoutine} onEditRoutine={editRoutine} onOpenChat={onOpenChat} />;
+  return (
+    <AgentRoutines
+      agentId={agentId}
+      routineId={routineId}
+      routineRunId={routineRunId}
+      canManage={canManage}
+      onNavigate={onNavigate}
+      onNewRoutine={newRoutine}
+      onEditRoutine={editRoutine}
+      onOpenChat={onOpenChat}
+    />
+  );
 }
 
 export function AgentRoutines({
@@ -130,7 +161,15 @@ export function AgentRoutines({
 }) {
   if (routineId && routineId !== "new") {
     return (
-      <RoutineDetail agentId={agentId} routineId={routineId} routineRunId={routineRunId} canManage={canManage} onNavigate={onNavigate} onEditRoutine={onEditRoutine} onOpenChat={onOpenChat} />
+      <RoutineDetail
+        agentId={agentId}
+        routineId={routineId}
+        routineRunId={routineRunId}
+        canManage={canManage}
+        onNavigate={onNavigate}
+        onEditRoutine={onEditRoutine}
+        onOpenChat={onOpenChat}
+      />
     );
   }
   return <RoutineList agentId={agentId} canManage={canManage} onNavigate={onNavigate} onNewRoutine={onNewRoutine} />;
@@ -167,9 +206,14 @@ function RoutineList({
 
   const work = import.meta.env.MODE !== "control";
   const create = canManage && (
-    <Button variant={work ? "ghost" : "default"} size={work ? "icon" : "sm"}
-      aria-label="New scheduled task" title={work ? "New scheduled task" : undefined}
-      onClick={() => void start()} disabled={starting}>
+    <Button
+      variant={work ? "ghost" : "default"}
+      size={work ? "icon" : "sm"}
+      aria-label="New scheduled task"
+      title={work ? "New scheduled task" : undefined}
+      onClick={() => void start()}
+      disabled={starting}
+    >
       {starting ? <Loader2 className="animate-spin" /> : <Plus />}
       {!work && "New scheduled task"}
     </Button>
@@ -180,19 +224,23 @@ function RoutineList({
       {work && <PageHeader variant="work" title="Scheduled tasks" actions={create || undefined} />}
       <div className={work ? "work-page-content space-y-4 pb-8" : "space-y-4"}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm text-muted-foreground">
-            Create or change scheduled tasks in chat.
-          </p>
+          <p className="text-sm text-muted-foreground">Create or change scheduled tasks in chat.</p>
           {!work && create}
         </div>
         {error !== null && <ErrorState title="Could not open a chat for this scheduled task" message={error} />}
-        {loadError !== null && <ErrorState title="Could not load scheduled tasks" message={loadError} onRetry={retry} />}
+        {loadError !== null && (
+          <ErrorState title="Could not load scheduled tasks" message={loadError} onRetry={retry} />
+        )}
         {routines === null && loadError === null && <LoadingRows rows={3} />}
         {routines !== null && routines.length === 0 && (
           <EmptyState
             icon={Clock}
             title="No scheduled tasks yet"
-            hint={canManage ? "Start a chat with the agent and describe what should run, when, and in which timezone." : undefined}
+            hint={
+              canManage
+                ? "Start a chat with the agent and describe what should run, when, and in which timezone."
+                : undefined
+            }
           />
         )}
         {routines !== null && routines.length > 0 && (
@@ -226,7 +274,9 @@ function RoutineList({
                     {routine.next_run_at ? ` · next ${nextRunLabel(routine.next_run_at)}` : ""}
                   </span>
                 </span>
-                {routine.last_run && routine.last_run.status !== "succeeded" && <RunStatusBadge status={routine.last_run.status} />}
+                {routine.last_run && routine.last_run.status !== "succeeded" && (
+                  <RunStatusBadge status={routine.last_run.status} />
+                )}
               </button>
             ))}
           </div>
@@ -350,7 +400,10 @@ function RoutineDetail({
   };
 
   const work = import.meta.env.MODE !== "control";
-  const destinations = { label: "Scheduled tasks", onClick: () => onNavigate({ view: "agent", agentId, tab: "routines" }) } as const;
+  const destinations = {
+    label: "Scheduled tasks",
+    onClick: () => onNavigate({ view: "agent", agentId, tab: "routines" }),
+  } as const;
   const header = (
     <PageHeader variant={work ? "work" : "bar"} title={routine?.name ?? destinations.label} back={destinations} />
   );
@@ -360,34 +413,49 @@ function RoutineDetail({
       <>
         {header}
         <div className={work ? "work-page-content pt-3" : "pt-3"}>
-          {error !== null
-            ? <ErrorState message={error} onRetry={loadError !== null ? retry : undefined} />
-            : <LoadingRows rows={3} />}
+          {error !== null ? (
+            <ErrorState message={error} onRetry={loadError !== null ? retry : undefined} />
+          ) : (
+            <LoadingRows rows={3} />
+          )}
         </div>
       </>
     );
   }
 
-  const formatDate = (date: string) => new Date(date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const formatDate = (date: string) =>
+    new Date(date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
   if (routineRunId) {
     const run = runs?.find((item) => item.id === routineRunId);
     const date = run?.started_at ?? run?.created_at;
     return (
       <>
-        <PageHeader variant="work" title={date ? formatDate(date) : "Run"}
-          back={{ label: routine.name, onClick: () => onNavigate({ view: "agent", agentId, tab: "routines", routineId }) }} />
+        <PageHeader
+          variant="work"
+          title={date ? formatDate(date) : "Run"}
+          back={{
+            label: routine.name,
+            onClick: () => onNavigate({ view: "agent", agentId, tab: "routines", routineId }),
+          }}
+        />
         <div className="work-page-content space-y-3 pb-8 pt-3">
-          {runs === null ? <LoadingRows rows={2} /> : run ? (
+          {runs === null ? (
+            <LoadingRows rows={2} />
+          ) : run ? (
             <>
               {run.status !== "succeeded" && <RunStatusBadge status={run.status} />}
               {(run.error_message || run.summary) && (
                 <div className={`${MD_CLASS} ${MD_TABLE_CLASS} ${WRAP_ANYWHERE}`}>
-                  <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>{run.error_message || run.summary || ""}</Markdown>
+                  <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
+                    {run.error_message || run.summary || ""}
+                  </Markdown>
                 </div>
               )}
             </>
-          ) : <ErrorState message="This run is unavailable." />}
+          ) : (
+            <ErrorState message="This run is unavailable." />
+          )}
         </div>
       </>
     );
@@ -419,7 +487,12 @@ function RoutineDetail({
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label="Scheduled task actions" title="Scheduled task actions">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Scheduled task actions"
+                    title="Scheduled task actions"
+                  >
                     <Ellipsis />
                   </Button>
                 </DropdownMenuTrigger>
@@ -439,9 +512,14 @@ function RoutineDetail({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <label htmlFor="routine-delivery" className="text-muted-foreground">Messages go to</label>
-          <Select value={routine.delivery} disabled={!canManage}
-            onValueChange={(value) => void changeDelivery(value as AgentRoutine["delivery"])}>
+          <label htmlFor="routine-delivery" className="text-muted-foreground">
+            Messages go to
+          </label>
+          <Select
+            value={routine.delivery}
+            disabled={!canManage}
+            onValueChange={(value) => void changeDelivery(value as AgentRoutine["delivery"])}
+          >
             <SelectTrigger id="routine-delivery" className="w-fit max-w-full">
               <SelectValue />
             </SelectTrigger>
@@ -454,17 +532,27 @@ function RoutineDetail({
             {openingDelivery && <Loader2 className="animate-spin" />}
             Open
           </Button>
-          {deliveryMessage && <p role="status" className="basis-full text-muted-foreground">{deliveryMessage}</p>}
+          {deliveryMessage && (
+            <p role="status" className="basis-full text-muted-foreground">
+              {deliveryMessage}
+            </p>
+          )}
         </div>
 
         <div className="space-y-2">
           <h2 className="text-muted-foreground">Prompt</h2>
           <div className={`space-y-3 leading-relaxed ${MD_CLASS} ${MD_TABLE_CLASS} ${WRAP_ANYWHERE}`}>
-            <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>{routine.prompt}</Markdown>
+            <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
+              {routine.prompt}
+            </Markdown>
           </div>
         </div>
 
-        {actionError !== null && <p role="alert" className="text-destructive">{actionError}</p>}
+        {actionError !== null && (
+          <p role="alert" className="text-destructive">
+            {actionError}
+          </p>
+        )}
 
         <section aria-label="Run history" className="space-y-2 border-t border-border pt-4">
           <h2 className="font-semibold">Run history</h2>
@@ -478,11 +566,17 @@ function RoutineDetail({
                 const date = run.started_at ?? run.created_at;
                 return (
                   <li key={run.id}>
-                    <button type="button"
+                    <button
+                      type="button"
                       className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring"
-                      onClick={() => onNavigate(work
-                        ? { view: "agent", agentId, tab: "routines", routineId, routineRunId: run.id }
-                        : { view: "run", runId: run.id })}>
+                      onClick={() =>
+                        onNavigate(
+                          work
+                            ? { view: "agent", agentId, tab: "routines", routineId, routineRunId: run.id }
+                            : { view: "run", runId: run.id },
+                        )
+                      }
+                    >
                       <time dateTime={date}>{formatDate(date)}</time>
                       {run.status !== "succeeded" && <RunStatusBadge status={run.status} />}
                     </button>

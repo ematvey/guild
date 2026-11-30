@@ -17,6 +17,7 @@ export function createRunHook(
   pool: PlatformPool,
   runStart: (chatId: string, inputs: readonly number[]) => Promise<void>,
   chatOfConversation: (conversationId: number) => Promise<string | null>,
+  attachmentPaths: (chatId: string) => Promise<string[]>,
 ): HookRegistration {
   return hook(GenerationTask, {
     async beforeRequest(request, api, context) {
@@ -43,6 +44,15 @@ export function createRunHook(
         const thread = await agentThreadForChat(pool, chatId);
         if (thread !== null) await recordMemoryRevision(pool, [thread.thread_id, "MEMORY.md", revision]);
       }
+      const paths = await attachmentPaths(chatId);
+      if (paths.length > 0) {
+        messages.push({
+          role: "system",
+          content: `Current Run attachment paths:\n${paths.join("\n")}`,
+          timestamp: request.messages.at(-1)?.timestamp ?? 0,
+        });
+        return { messages };
+      }
       return stripped ? { messages } : undefined;
     },
   });
@@ -68,7 +78,13 @@ export function createCoordinationCompactionHook(
         {
           systemPrompt:
             "Summarize the older context of a persistent coordinator. Preserve member identities, source/input/message/thread IDs, causal links, commitments, pending worker work, reporting preferences, current decisions and future wake-up reasons exactly. Distinguish requests from passive observations. Keep concise; do not invent completed work. Newer context remains separately available.",
-          messages: [{ role: "user", content: JSON.stringify(compaction.messages.map((message) => stripMemoryRevision(message).message)), timestamp: Date.now() }],
+          messages: [
+            {
+              role: "user",
+              content: JSON.stringify(compaction.messages.map((message) => stripMemoryRevision(message).message)),
+              timestamp: Date.now(),
+            },
+          ],
         },
         { maxTokens: 4096, signal: context.abortSignal },
       );

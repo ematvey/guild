@@ -1,3 +1,7 @@
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { agentWorkspaceDir, removePurgedWorkspace } from "../../agents/workspace-config.js";
 // AgentStore: creation (first thread + chat), visibility and grant roles,
 // lifecycle transitions, thread index and run/activity/inbox rows.
 
@@ -132,6 +136,10 @@ dbDescribe("AgentStore", () => {
       can_use: true,
       can_manage: true,
     });
+    await expect(store.lifecycle.markDeleted(member, agent.id)).rejects.toMatchObject({ status: 403 });
+    await store.lifecycle.markDeleted(owner, agent.id);
+    await expect(store.lifecycle.purge(member, agent.id, true)).rejects.toMatchObject({ status: 403 });
+    await store.lifecycle.purge(admin, agent.id, true);
   });
 
   it("lets an admin read every agent of the org, personal ones included", async () => {
@@ -217,10 +225,34 @@ dbDescribe("AgentStore", () => {
 
     await expect(store.lifecycle.purge(member, agent.id)).rejects.toMatchObject({ status: 403 });
     const threads = (await store.threads.listThreads(agent.id, owner.id)).threads;
+    await expect(store.lifecycle.purge(owner, agent.id)).rejects.toMatchObject({ status: 400 });
+    await env!.db.query("UPDATE agents SET purge_after = now() WHERE id = $1", [agent.id]);
+    expect(await store.lifecycle.dueForPurge()).toContainEqual({ id: agent.id, org_id: owner.org_id });
+    await store.lifecycle.restore(owner, agent.id);
+    expect(await store.lifecycle.purgeById(owner.org_id, agent.id)).toBe(false);
+    expect((await store.fetchAgent(agent.id)).status).toBe("active");
+    await store.lifecycle.markDeleted(owner, agent.id);
+    await env!.db.query("UPDATE agents SET purge_after = now() WHERE id = $1", [agent.id]);
     await store.lifecycle.purge(owner, agent.id);
     await expect(store.fetchAgent(agent.id)).rejects.toMatchObject({
       status: 404,
     });
+    const root = await mkdtemp(path.join(tmpdir(), "guild-purge-"));
+    try {
+      const workspace = agentWorkspaceDir(root, owner.org_id, agent.id);
+      await mkdir(workspace, { recursive: true });
+      await writeFile(path.join(workspace, "notes.md"), "fixture");
+      const badRoot = path.join(root, "unavailable");
+      await writeFile(badRoot, "root is unavailable");
+      await expect(removePurgedWorkspace(store.lifecycle, badRoot, owner.org_id, agent.id)).rejects.toThrow();
+      await env!.db.query("UPDATE agent_workspace_cleanup SET retry_at = now() WHERE agent_id = $1", [agent.id]);
+      expect(await store.lifecycle.dueWorkspaceCleanups()).toContainEqual({ agent_id: agent.id, org_id: owner.org_id });
+      expect(await removePurgedWorkspace(store.lifecycle, root, owner.org_id, agent.id)).toBe(true);
+      await expect(stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await removePurgedWorkspace(store.lifecycle, root, owner.org_id, agent.id)).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
     const leftover = await env!.db.query("SELECT id FROM chats WHERE id = $1", [threads[0]!.chat_id]);
     expect(leftover.rowCount).toBe(0);
   });

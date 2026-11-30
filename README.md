@@ -1,6 +1,6 @@
 # Guild
 
-Guild is a self-hosted alternative to Codex and Cowork for teams. Choose your models and connect agents to your files and tools. Chat history and provider keys stay on your server.
+Guild is a self-hosted alternative to Codex and Cowork for teams. Choose your models and connect agents to your files and tools. Guild stores chat history and provider keys on your server. Model calls send the request context and the configured provider credential to the selected model endpoint.
 
 ![A Guild chat uses a ticket export to identify password resets as the most common support issue.](docs/screenshots/support-brief.png)
 
@@ -31,7 +31,7 @@ npm ci
 npm run tauri --workspace apps/desktop -- dev
 ```
 
-Run `scripts/check.sh` for the full checks (requires `cargo-nextest`) or `scripts/check.sh --fast` to skip the Rust and server test suites.
+Run `scripts/check.sh` for the full checks (requires `cargo-nextest` and Helm) or `scripts/check.sh --fast` to skip the Rust and server test suites.
 
 The clients and server live in `apps/`, the Rust engine in `crates/`, shared TypeScript libraries in `packages/`, and wire contracts in `protocol/`.
 

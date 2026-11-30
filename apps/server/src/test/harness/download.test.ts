@@ -8,7 +8,7 @@ import path from "node:path";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { attachmentObjectKey, type AttachmentRow } from "../../platform/store/attachments.js";
-import { toolArtifactObjectKey, type ToolArtifactRow } from "../../platform/store/tool-artifacts.js";
+import type { ToolArtifactRow } from "../../platform/store/tool-artifacts.js";
 import { createDownloadTool } from "../../harness/chat-files.js";
 
 const CHAT = "11111111-1111-7111-8111-111111111111";
@@ -44,6 +44,7 @@ const spilled: ToolArtifactRow = {
   chat_id: CHAT,
   filename: "Acme_Patent_Pipeline.csv",
   content_type: "text/csv",
+  object_key: "tool_artifacts/stored-key",
   size_bytes: 12,
   tool_name: "drive_get_file",
   call_id: "call-1",
@@ -58,7 +59,7 @@ class FakeObjects {
   }
 
   seedArtifact(row: ToolArtifactRow, content: string): void {
-    this.bytes.set(toolArtifactObjectKey(ORG, row.id, row.filename), Buffer.from(content));
+    this.bytes.set(row.object_key, Buffer.from(content));
   }
 
   async get(key: string): Promise<Buffer> {

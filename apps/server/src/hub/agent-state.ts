@@ -13,20 +13,11 @@
 // only when it differs from the one that socket holds: a write another member
 // cannot see sends that member nothing.
 
-import type {
-  AgentGrants,
-  AgentRunStore,
-  AgentStore,
-  AgentThreadStore,
-} from "../agents/store.js";
+import type { AgentGrants, AgentRunStore, AgentStore, AgentThreadStore } from "../agents/store.js";
 import { coordinationSnapshot } from "../agents/store/coordination.js";
 import type { PlatformPool } from "../platform/db.js";
 import { wireThread } from "../agents/store.js";
-import type {
-  Agent as StoreAgent,
-  AgentRoutine as StoreRoutine,
-  AgentRun as StoreRun,
-} from "../agents/types.js";
+import type { Agent as StoreAgent, AgentRoutine as StoreRoutine, AgentRun as StoreRun } from "../agents/types.js";
 import { ACTIVITY_CONVERSATION_PAGE, type Agent, type AgentRoutine, type AgentRun } from "@guild/wire/rest";
 import { ApiError } from "../platform/errors.js";
 import type { OrgPayload } from "../platform/notify.js";
@@ -61,17 +52,17 @@ export interface AgentStateDeps {
     readonly threads: Pick<AgentThreadStore, "displayThreads">;
   };
   readonly identity: Pick<IdentityStore, "getUsers">;
-  readonly conversationHistory: Pick<ConversationHistoryStore, "detail" | "runCounts" | "threadOfRun" | "watchedChatsOwnedBy">;
+  readonly conversationHistory: Pick<
+    ConversationHistoryStore,
+    "detail" | "runCounts" | "threadOfRun" | "watchedChatsOwnedBy"
+  >;
   readonly skills: Pick<SkillStore, "catalog" | "installsForUsers">;
   /** The Apps each member sees. */
   readonly apps: Pick<AppStore, "listVisible">;
   readonly trace: Pick<TraceStore, "callCounts">;
   /** Integration audiences: each Agent's warnings and each member's
    *  attachable Integrations. */
-  readonly integrationAccess: Pick<
-    IntegrationAccessStore,
-    "context" | "attachable"
-  >;
+  readonly integrationAccess: Pick<IntegrationAccessStore, "context" | "attachable">;
   /** Installed Integrations' titles and summaries, keyed by slug. */
   integrationDisplay(orgId: string): Promise<Map<string, IntegrationDisplay>>;
 }
@@ -121,10 +112,7 @@ function routineWire(routine: StoreRoutine): AgentRoutine {
 
 export class AgentStateFeed {
   private readonly chains: KeyedChain;
-  private readonly bursts = new Map<
-    string,
-    { first: number; timer: NodeJS.Timeout }
-  >();
+  private readonly bursts = new Map<string, { first: number; timer: NodeJS.Timeout }>();
   private stopped = false;
 
   constructor(
@@ -168,10 +156,7 @@ export class AgentStateFeed {
     const burst = this.bursts.get(key);
     const first = burst?.first ?? now;
     if (burst !== undefined) clearTimeout(burst.timer);
-    const delay = Math.max(
-      0,
-      Math.min(BURST_QUIET_MS, first + BURST_MAX_MS - now),
-    );
+    const delay = Math.max(0, Math.min(BURST_QUIET_MS, first + BURST_MAX_MS - now));
     const timer = setTimeout(() => {
       this.bursts.delete(key);
       void push();
@@ -210,36 +195,41 @@ export class AgentStateFeed {
   /** `guild_agent_runs`: one run row moved. */
   run({ org_id: orgId, agent_id: agentId, run_id: runId }: OrgPayload): void {
     if (agentId === null || runId === null) return;
-    void this.chains.run(`agent:${agentId}`, "guild_agent_runs", () =>
-      this.sendRun(orgId, agentId, runId),
-    );
+    void this.chains.run(`agent:${agentId}`, "guild_agent_runs", () => this.sendRun(orgId, agentId, runId));
   }
 
   /** `guild_agent_routines`: one agent's routines moved. */
   routines({ org_id: orgId, agent_id: agentId }: OrgPayload): void {
     if (agentId === null) return;
-    void this.chains.run(`agent:${agentId}`, "guild_agent_routines", () =>
-      this.sendRoutines(orgId, agentId),
-    );
+    void this.chains.run(`agent:${agentId}`, "guild_agent_routines", () => this.sendRoutines(orgId, agentId));
   }
 
   /** `guild_agent_threads`: one user's threads with one agent moved. */
   threads({ agent_id: agentId, user_id: userId }: OrgPayload): void {
     if (agentId === null || userId === null) return;
-    void this.chains.run(
-      `threads:${userId}:${agentId}`,
-      "guild_agent_threads",
-      () => this.sendThreads(userId, agentId),
+    void this.chains.run(`threads:${userId}:${agentId}`, "guild_agent_threads", () =>
+      this.sendThreads(userId, agentId),
     );
   }
 
-  async syncCoordination(pool: PlatformPool, orgId: string, userId: string, sink: SocketSink, seed = false): Promise<void> {
+  async syncCoordination(
+    pool: PlatformPool,
+    orgId: string,
+    userId: string,
+    sink: SocketSink,
+    seed = false,
+  ): Promise<void> {
     const agents = sink.coordinationAgent === null ? sink.legacyCoordinationAgents : [sink.coordinationAgent];
     await Promise.all([...agents].map((agentId) => this.sendCoordination(pool, orgId, userId, sink, agentId, seed)));
   }
 
   private async sendCoordination(
-    pool: PlatformPool, orgId: string, userId: string, sink: SocketSink, agentId: string, seed = false,
+    pool: PlatformPool,
+    orgId: string,
+    userId: string,
+    sink: SocketSink,
+    agentId: string,
+    seed = false,
   ): Promise<void> {
     return this.chains.run(`coordination:${agentId}`, "sync_coordination", async () => {
       const watching = sink.coordinationAgent === agentId;
@@ -250,51 +240,66 @@ export class AgentStateFeed {
         const member = (await this.ctx.identity.getUsers([userId]))[0];
         const viewers = member?.org_id === orgId ? await this.store.grants.visibleUserIds(agentId, [userId]) : [];
         if (viewers.length === 0 && legacy && !sink.legacyCoordinationAgents.has(agentId)) return;
-        const snapshot = viewers.length === 0 || !member
-          ? { paused: false, outcomes: [] }
-          : await coordinationSnapshot(pool, agentId, userId, readsWholeOrg(member));
+        const snapshot =
+          viewers.length === 0 || !member
+            ? { paused: false, outcomes: [] }
+            : await coordinationSnapshot(pool, agentId, userId, readsWholeOrg(member));
         if (watching && sink.coordinationAgent !== agentId) return;
         if (legacy) sink.legacyCoordinationAgents.add(agentId);
         sendChanged(sink, key, { type: "agent_coordination", agent_id: agentId, snapshot }, seed);
       } catch (error) {
         if (sink.coordinationAgent === agentId) {
-          sendChanged(sink, key, {
-            type: "agent_coordination", agent_id: agentId,
-            snapshot: { paused: false, outcomes: [], unavailable: true },
-          }, seed);
+          sendChanged(
+            sink,
+            key,
+            {
+              type: "agent_coordination",
+              agent_id: agentId,
+              snapshot: { paused: false, outcomes: [], unavailable: true },
+            },
+            seed,
+          );
         }
         throw error;
       }
     });
   }
 
-  async coordination({ org_id: orgId, agent_id: agentId, user_id: ownerId }: OrgPayload, pool: PlatformPool): Promise<void> {
+  async coordination(
+    { org_id: orgId, agent_id: agentId, user_id: ownerId }: OrgPayload,
+    pool: PlatformPool,
+  ): Promise<void> {
     if (agentId === null) return;
-    const users = this.ctx.hub.memberUsersOfOrg(orgId).filter((id) =>
-      this.ctx.hub.memberSinksOfUser(id).some((sink) =>
-        sink.coordinationAgent === agentId || (sink.coordinationAgent === null && !sink.features.has("coordination_watch")),
-      ),
-    );
+    const users = this.ctx.hub
+      .memberUsersOfOrg(orgId)
+      .filter((id) =>
+        this.ctx.hub
+          .memberSinksOfUser(id)
+          .some(
+            (sink) =>
+              sink.coordinationAgent === agentId ||
+              (sink.coordinationAgent === null && !sink.features.has("coordination_watch")),
+          ),
+      );
     const members = await this.ctx.identity.getUsers(users);
-    await Promise.all(members
-      .filter((user) => ownerId === null || user.id === ownerId || readsWholeOrg(user))
-      .flatMap((user) => this.ctx.hub.memberSinksOfUser(user.id)
-        .map((sink) => this.sendCoordination(pool, orgId, user.id, sink, agentId))));
+    await Promise.all(
+      members
+        .filter((user) => ownerId === null || user.id === ownerId || readsWholeOrg(user))
+        .flatMap((user) =>
+          this.ctx.hub
+            .memberSinksOfUser(user.id)
+            .map((sink) => this.sendCoordination(pool, orgId, user.id, sink, agentId)),
+        ),
+    );
   }
 
   /** A new member socket's first paint: the member's agent list (their
    *  personal agent exists from here on), the skill catalog and the Apps. */
   connect(orgId: string, userId: string): Promise<void> {
     return Promise.all([
-      this.chains.run(`agents:${orgId}`, "connect", () =>
-        this.sendAgentLists(orgId, [userId], true),
-      ),
-      this.chains.run(`skills:${orgId}`, "connect", () =>
-        this.sendSkillCatalogs(orgId, [userId]),
-      ),
-      this.chains.run(`apps:${orgId}`, "connect", () =>
-        this.sendAppLists(orgId, [userId]),
-      ),
+      this.chains.run(`agents:${orgId}`, "connect", () => this.sendAgentLists(orgId, [userId], true)),
+      this.chains.run(`skills:${orgId}`, "connect", () => this.sendSkillCatalogs(orgId, [userId])),
+      this.chains.run(`apps:${orgId}`, "connect", () => this.sendAppLists(orgId, [userId])),
     ]).then(() => {});
   }
 
@@ -302,16 +307,10 @@ export class AgentStateFeed {
    *  members' visible agent ids and the org's agent rows load in one read
    *  each, whatever the member count; each list keeps the org rows' order.
    *  A member who left the org or was deleted gets nothing. */
-  private async sendAgentLists(
-    orgId: string,
-    userIds: string[],
-    ensurePersonal: boolean,
-  ): Promise<void> {
+  private async sendAgentLists(orgId: string, userIds: string[], ensurePersonal: boolean): Promise<void> {
     const connected = userIds.filter((userId) => this.connected(userId));
     if (connected.length === 0) return;
-    const members = (await this.ctx.identity.getUsers(connected)).filter(
-      (user) => user.org_id === orgId,
-    );
+    const members = (await this.ctx.identity.getUsers(connected)).filter((user) => user.org_id === orgId);
     if (members.length === 0) return;
     if (ensurePersonal) {
       for (const user of members) await this.store.ensurePersonalAgent(user);
@@ -323,11 +322,7 @@ export class AgentStateFeed {
       this.ctx.integrationAccess.context(orgId),
       this.ctx.integrationDisplay(orgId),
     ]);
-    const attachable = await this.ctx.integrationAccess.attachable(
-      orgId,
-      memberIds,
-      (slug) => display.get(slug),
-    );
+    const attachable = await this.ctx.integrationAccess.attachable(orgId, memberIds, (slug) => display.get(slug));
     const wire = rows.map((row) => agentWire(row, access));
     for (const user of members) {
       if (!this.connected(user.id)) continue;
@@ -411,12 +406,15 @@ export class AgentStateFeed {
         {
           type: "activity_conversation",
           chat_id: chatId,
-          detail: page === null ? null : {
-            conversation: page.header,
-            related_threads: page.relatedThreads,
-            items: groupConversation(page.messages, page.runs, () => ({ call_count: 0, tool_count: 0 })),
-            has_more: page.hasMore,
-          },
+          detail:
+            page === null
+              ? null
+              : {
+                  conversation: page.header,
+                  related_threads: page.relatedThreads,
+                  items: groupConversation(page.messages, page.runs, () => ({ call_count: 0, tool_count: 0 })),
+                  has_more: page.hasMore,
+                },
         },
         seed,
       );
@@ -424,9 +422,11 @@ export class AgentStateFeed {
   }
 
   async memberProfileChanged(orgId: string, userId: string): Promise<void> {
-    await Promise.all(this.ctx.hub.memberSinksOfUser(userId).flatMap((sink) =>
-      sink.runView === null ? [] : [this.syncRun(orgId, userId, sink, sink.runView, false)],
-    ));
+    await Promise.all(
+      this.ctx.hub
+        .memberSinksOfUser(userId)
+        .flatMap((sink) => (sink.runView === null ? [] : [this.syncRun(orgId, userId, sink, sink.runView, false)])),
+    );
     const chats = new Set<string>();
     for (const viewerId of this.ctx.hub.memberUsersOfOrg(orgId)) {
       for (const sink of this.ctx.hub.memberSinksOfUser(viewerId)) {
@@ -535,21 +535,13 @@ export class AgentStateFeed {
   /** A finished run's model and tool call counts, from the same spans the
    *  trace list counts. Unreachable analytics leave the counts out: the
    *  frame still goes, and the client keeps the counts it has. */
-  private async callCounts(
-    orgId: string,
-    runId: string,
-  ): Promise<{ call_count?: number; tool_count?: number }> {
+  private async callCounts(orgId: string, runId: string): Promise<{ call_count?: number; tool_count?: number }> {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), COUNTS_TIMEOUT_MS);
     });
     try {
-      return (
-        (await Promise.race([
-          this.ctx.trace.callCounts(orgId, runId),
-          timeout,
-        ])) ?? {}
-      );
+      return (await Promise.race([this.ctx.trace.callCounts(orgId, runId), timeout])) ?? {};
     } catch {
       return {};
     } finally {
@@ -562,16 +554,13 @@ export class AgentStateFeed {
     if (users.length === 0) return;
     const viewers = await this.store.grants.visibleUserIds(agentId, users);
     if (viewers.length === 0) return;
-    const routines = (await this.store.runs.listRoutines(agentId)).map(
-      routineWire,
-    );
+    const routines = (await this.store.runs.listRoutines(agentId)).map(routineWire);
     const frame: WsServerMsg = {
       type: "agent_routines",
       agent_id: agentId,
       routines,
     };
-    for (const userId of viewers)
-      this.sendKeyed(userId, `agent_routines:${agentId}`, frame);
+    for (const userId of viewers) this.sendKeyed(userId, `agent_routines:${agentId}`, frame);
   }
 
   private async sendThreads(userId: string, agentId: string): Promise<void> {
@@ -586,10 +575,7 @@ export class AgentStateFeed {
     });
   }
 
-  private async sendSkillCatalogs(
-    orgId: string,
-    userIds: string[],
-  ): Promise<void> {
+  private async sendSkillCatalogs(orgId: string, userIds: string[]): Promise<void> {
     const members = userIds.filter((userId) => this.connected(userId));
     if (members.length === 0) return;
     const [items, installs] = await Promise.all([
@@ -628,7 +614,6 @@ export class AgentStateFeed {
   /** Sends a whole-value frame to each of the user's sockets that does not
    *  already hold it. */
   private sendKeyed(userId: string, key: string, frame: WsServerMsg): void {
-    for (const sink of this.ctx.hub.memberSinksOfUser(userId))
-      sendChanged(sink, key, frame);
+    for (const sink of this.ctx.hub.memberSinksOfUser(userId)) sendChanged(sink, key, frame);
   }
 }

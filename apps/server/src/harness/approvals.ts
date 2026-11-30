@@ -383,31 +383,25 @@ async function waitForApproval(
 
   // Idempotent append returns the original card's time across reopen.
   const deadline = Date.parse(request.created_at) + deps.approvalTimeoutMs;
+  const timeoutReason =
+    "approval timed out — the call was not run; do not retry it, continue without it or ask the user";
   try {
     while (true) {
-      const decision = await deps.threads.latestApprovalDecision(chatId, call.id);
-      if (decision !== null) {
-        if (decision.approved) return undefined;
-        return { block: decision.reason ? `denied by user: ${decision.reason}` : "denied by user" };
-      }
-      if (Date.now() >= deadline) {
-        // The 5-minute auto-deny: journaled like a
-        // decision, then the denied tool result. The text tells the model
-        // the call is dead — a plain "denied" invites an immediate retry,
-        // which gated again and burned another 5-minute cycle.
+      let decision = await deps.threads.latestApprovalDecision(chatId, call.id);
+      if (decision === null && Date.now() >= deadline) {
         const decisionId = uuidv5(JUDGE_NAMESPACE, `guild-approval-decision:${chatId}:${call.id}`);
-        await deps.threads.appendEvent(
+        const winner = await deps.threads.appendEvent(
           chatId,
-          approvalDecisionEvent(
-            call.id,
-            false,
-            "approval timed out — the call was not run; do not retry it, continue without it or ask the user",
-          ),
+          approvalDecisionEvent(call.id, false, timeoutReason),
           decisionId,
         );
-        return {
-          block: "approval timed out — the call was not run; do not retry it, continue without it or ask the user",
-        };
+        if (winner.event.type !== "approval_decision") throw new Error("Expected a recorded approval decision");
+        decision = { approved: winner.event.approved, reason: winner.event.reason ?? null };
+      }
+      if (decision !== null) {
+        if (decision.approved) return undefined;
+        if (decision.reason === timeoutReason) return { block: timeoutReason };
+        return { block: decision.reason ? `denied by user: ${decision.reason}` : "denied by user" };
       }
       // Stop responsiveness: the stop path aborts the conversation's tasks;
       // an aborted run cancels this hook's context (the sleep rejects).
@@ -537,9 +531,9 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
       let decision: "allow" | "ask" | "never";
       if (chat_mode === "approve_for_me") {
         decision = "ask";
-      } else if (chat_mode === "full_access" || chat_mode === "allow") {
+      } else if (chat_mode === "full_access") {
         decision = "allow";
-      } else if (chat_mode === "ask" || chat_mode === "never") {
+      } else if (chat_mode === "ask") {
         decision = "ask";
       } else if (user_policy !== null) {
         decision = forTool(resolvePolicy(user_policy), integration?.policyTool ?? clientToolClass(call.name));

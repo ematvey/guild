@@ -3,7 +3,9 @@
 // the disposable ClickHouse, upstream request-body contracts, and the
 // client-disconnect billing path.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { dispatch } from "../../platform/llm-gateway.js";
+import { UsageSink } from "../../platform/usage.js";
 import { startMockUpstream, setupGatewayStack, type GatewayStack } from "../support/gateway-stack.js";
 
 describe("LLM gateway endpoints", () => {
@@ -640,6 +642,60 @@ describe("LLM gateway endpoints", () => {
     // The rejected request never reached the upstream.
     expect(upstream.requests).toHaveLength(0);
     await upstream.stop();
+  });
+
+  it("keeps uncapped routes available and retries quota initialization after an outage", async () => {
+    await stack.routeModel("unlimited");
+    await stack.routeModel("limited", { quotaMonthlyUsd: 1 });
+    const platform = stack.env.app.platform;
+    const client = platform.usage.client;
+    const usage = new UsageSink(client);
+    const ctx = {
+      usage,
+      masterKey: () => platform.masterKey(),
+      gatewayStore: platform.gatewayStore,
+      trace: platform.trace,
+      media: platform.media,
+    };
+    const call = (model: string) => dispatch(ctx, stack.orgId, model, null, [], null, null);
+    const setup = vi.spyOn(client, "ensureUsageTable").mockRejectedValue(new Error("offline"));
+    try {
+      const uncapped = await call("unlimited");
+      for await (const _chunk of uncapped.stream) {
+        /* drain the provider */
+      }
+      expect(setup).not.toHaveBeenCalled();
+      const event = {
+        ts: new Date(),
+        org_id: stack.orgId,
+        user_id: stack.memberId,
+        team_id: null,
+        session_id: stack.apiKeyId,
+        model: "unlimited",
+        provider: "mock-openai",
+        tokens_in: 3,
+        tokens_out: 2,
+        cost_usd: 0.01,
+        request_id: crypto.randomUUID(),
+      };
+      await expect(usage.record(event)).resolves.toBeUndefined();
+      expect(setup).toHaveBeenCalledTimes(1);
+      const requests = stack.mock.requests.length;
+      await Promise.all([
+        expect(call("limited")).rejects.toThrow("quota check failed"),
+        expect(call("limited")).rejects.toThrow("quota check failed"),
+      ]);
+      expect(stack.mock.requests).toHaveLength(requests);
+
+      setup.mockResolvedValue(undefined);
+      await usage.record(event);
+      expect(await stack.usageRows()).toContainEqual(expect.objectContaining({ request_id: event.request_id }));
+      await stack.seedUsage({ model: "limited", costUsd: 1 });
+      await expect(call("limited")).rejects.toThrow("monthly quota");
+      expect(stack.mock.requests).toHaveLength(requests);
+    } finally {
+      setup.mockRestore();
+    }
   });
 
   it("cleanup", async () => {

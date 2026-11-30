@@ -10,7 +10,6 @@ import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, queryParam, requireUser, sendJson } from "./error.js";
 import { contentDisposition } from "../domain/mime.js";
 import { previewReply, verifyPreviewLink } from "./preview-link.js";
-import { toolArtifactObjectKey } from "../store/tool-artifacts.js";
 import type { UserRow } from "../store/identity.js";
 
 export function registerToolArtifactRoutes(
@@ -30,7 +29,7 @@ export function registerToolArtifactRoutes(
     // Rows render with sorted keys at every level.
     return sendJson(
       reply,
-      rows.map((r) => sortedJson(r)),
+      rows.map(({ object_key: _objectKey, ...metadata }) => sortedJson(metadata)),
     );
   });
 
@@ -40,8 +39,7 @@ export function registerToolArtifactRoutes(
     if (signed !== undefined) {
       verifyPreviewLink(auth.config.jwtSecret, "artifact", id, signed);
       const row = await chats.toolArtifacts.getById(id);
-      const key = toolArtifactObjectKey(row.org_id, row.id, row.filename);
-      return previewReply(reply, await infra.objects.getStream(key), row);
+      return previewReply(reply, await infra.objects.getStream(row.object_key), row);
     }
     const user = await requireUser(auth, req);
     // Org-scoped: a foreign org's artifact 404s here.
@@ -50,10 +48,9 @@ export function registerToolArtifactRoutes(
     // same check as the attachments download); the chat's executor machine
     // also reads — spill prefetch and first-touch fetch.
     await readableByExecutor(chats, user.org_id, row.chat_id, user);
-    const key = toolArtifactObjectKey(row.org_id, row.id, row.filename);
     let bytes: Readable;
     try {
-      bytes = await infra.objects.getStream(key);
+      bytes = await infra.objects.getStream(row.object_key);
     } catch (error) {
       throw ApiError.internal(`object store read failed: ${String(error)}`);
     }

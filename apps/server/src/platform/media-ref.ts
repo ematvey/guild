@@ -16,7 +16,6 @@ import type { ObjectStore } from "./s3.js";
 import type { AttachmentStore } from "./store/attachments.js";
 import { attachmentObjectKey } from "./store/attachments.js";
 import type { ToolArtifactStore } from "./store/tool-artifacts.js";
-import { toolArtifactObjectKey } from "./store/tool-artifacts.js";
 
 /** Prefix of every media reference, inside the image part's `data`. */
 export const MEDIA_REF_PREFIX = "guild-media:";
@@ -133,7 +132,7 @@ export class MediaResolver {
   private async read(orgId: string, ref: MediaRef): Promise<string> {
     if (ref.store === "artifact") {
       const row = await this.stores.artifacts.get(orgId, ref.id);
-      const bytes = await this.stores.objects.get(toolArtifactObjectKey(row.org_id, row.id, row.filename));
+      const bytes = await this.stores.objects.get(row.object_key);
       return dataUri(row.content_type, bytes);
     }
     const row = await this.stores.attachments.get(orgId, ref.id);

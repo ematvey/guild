@@ -92,12 +92,14 @@ describe("run page", () => {
     api.getTrace.mockRejectedValue(new Error("analytics unavailable"));
     render(<RunDetailPage runId="r1" view="transcript" role="member" onNavigate={() => {}} />);
     expect(await screen.findByText("Running")).toBeTruthy();
-    act(() => applyActivityRun({
-      type: "activity_run",
-      run: { ...running, status: "succeeded" },
-      counts: null,
-      steps: [{ kind: "assistant", detail: "The new durable response." }],
-    }));
+    act(() =>
+      applyActivityRun({
+        type: "activity_run",
+        run: { ...running, status: "succeeded" },
+        counts: null,
+        steps: [{ kind: "assistant", detail: "The new durable response." }],
+      }),
+    );
     expect(await screen.findByText("The new durable response.")).toBeTruthy();
     expect(api.getRun).toHaveBeenCalledTimes(1);
   });
@@ -162,7 +164,11 @@ describe("run page", () => {
 
   it("renders the saved run while telemetry is pending and keeps it after a trace failure", async () => {
     let rejectTrace!: (reason: Error) => void;
-    api.getTrace.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectTrace = reject; }));
+    api.getTrace.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectTrace = reject;
+      }),
+    );
     api.getRun.mockResolvedValueOnce({ run: { ...running, status: "succeeded" }, thread: null });
     render(<RunDetailPage runId="r1" view="transcript" role="member" onNavigate={() => {}} />);
     expect(await screen.findByText("Succeeded")).toBeTruthy();

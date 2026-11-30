@@ -176,9 +176,13 @@ describe("integration read effects", () => {
           { path: "shared-file" },
         ),
       ).toBe(false);
-    expect(independentIntegrationRead({ slug: "hubspot", kind: "hubspot", executor: "mcp" }, { raw: "api", class: "write" }, {})).toBe(
-      false,
-    );
+    expect(
+      independentIntegrationRead(
+        { slug: "hubspot", kind: "hubspot", executor: "mcp" },
+        { raw: "api", class: "write" },
+        {},
+      ),
+    ).toBe(false);
     expect(
       independentIntegrationRead(
         { slug: "hubspot", kind: "hubspot", executor: "connector" },

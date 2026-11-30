@@ -33,6 +33,11 @@ export function turnAttachmentDir(runId: string, root = ATTACHMENTS_ROOT): strin
   return path.posix.join(root, runId);
 }
 
+/** Attachment IDs keep repeat filenames distinct across every input of a Run. */
+export function turnAttachmentPath(dir: string, row: Pick<AttachmentRow, "id" | "filename">): string {
+  return path.posix.join(dir, row.id, safeFilename(row.filename) ?? "attachment");
+}
+
 /** Writes a new batch into this Run's directory, preserving earlier inputs. */
 export async function materializeTurnAttachments(args: MaterializeAttachmentsArgs): Promise<string | null> {
   if (args.rows.length === 0) return null;
@@ -120,8 +125,13 @@ async function directoryExists(env: ExecutionEnv, dir: string, context: Context)
 async function writeRows(args: MaterializeAttachmentsArgs, dir: string): Promise<void> {
   for (const row of args.rows) {
     const bytes = await args.objects.get(attachmentObjectKey(args.orgId, row.id, row.filename));
-    const name = safeFilename(row.filename) ?? row.id;
-    const written = await args.env.writeFile(path.posix.join(dir, name), bytes, args.context);
+    const file = turnAttachmentPath(dir, row);
+    const parent = path.posix.dirname(file);
+    if (!(await directoryExists(args.env, parent, args.context))) {
+      const created = await args.env.createDir(parent, { recursive: true }, args.context);
+      if (!created.ok) throw created.error;
+    }
+    const written = await args.env.writeFile(file, bytes, args.context);
     if (!written.ok) throw written.error;
   }
 }

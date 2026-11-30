@@ -62,12 +62,29 @@ import {
   useActivityConversationUpdates,
   useAgentConnectionEpoch,
 } from "../../../desktop/src/views/agents/agents-store";
-import { AgentGlyph, ErrorState, InlineLoading, LoadingRows, PageBody, TabBar, ToneBadge } from "../../../desktop/src/views/agents/agent-ui";
+import {
+  AgentGlyph,
+  ErrorState,
+  InlineLoading,
+  LoadingRows,
+  PageBody,
+  TabBar,
+  ToneBadge,
+} from "../../../desktop/src/views/agents/agent-ui";
 import { PageHeader } from "../../../desktop/src/components/page-header";
 import { MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../../../desktop/src/views/markdown";
 import { count } from "../../../desktop/src/lib/format";
 import { useDebounced } from "../../../desktop/src/lib/use-debounced";
-import { compact, money, ms, time, toneOf, totalTokens, triggerLabel, statusLabel } from "../../../desktop/src/views/agents/activity-format";
+import {
+  compact,
+  money,
+  ms,
+  time,
+  toneOf,
+  totalTokens,
+  triggerLabel,
+  statusLabel,
+} from "../../../desktop/src/views/agents/activity-format";
 import { EmptyState } from "@guild/ui/components/empty-state";
 
 const PERIODS: ReadonlyArray<readonly [ActivityPeriod, string]> = [
@@ -90,11 +107,11 @@ const TRIGGERS = ["message", "routine", "manual", "delegation"] as const;
 /** True when a run that is new to the traces table belongs in it: same
  *  agent projection, status and trigger filters, and no text search (the
  *  search runs over trace-store fields the run frame does not carry). */
-export function runMatchesFilters(run: AgentRun, filters: ActivityFilters, agentId?: string): boolean {
+export function runMatchesFilters(run: AgentRun, filters: ActivityFilters, agentId?: string, seeded = false): boolean {
   if (agentId !== undefined && run.agent_id !== agentId) return false;
   if (filters.status !== "all" && run.status !== filters.status) return false;
   if (filters.trigger !== "all" && run.trigger !== filters.trigger) return false;
-  return filters.q.trim() === "";
+  return seeded || filters.q.trim() === "";
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
@@ -172,16 +189,18 @@ export function ActivityPage({
     let summary = summarySeed;
     for (const run of pushed?.runs?.values() ?? []) {
       const before = rows.get(run.id);
-      if (before === undefined && !runMatchesFilters(run, filters, agentId)) continue;
+      const matches = runMatchesFilters(run, filters, agentId, before !== undefined);
+      if (before === undefined && !matches) continue;
       const after = before === undefined ? traceFromRun(run) : traceWithRun(before, run);
       if (before === undefined) added.push(after);
-      else rows.set(run.id, after);
+      else if (matches) rows.set(run.id, after);
+      else rows.delete(run.id);
       if (summary !== null) summary = summaryWithTrace(summary, before, after);
     }
     return {
       traces: [...added.reverse(), ...rows.values()],
       summary,
-      total: (traceSeed?.total ?? 0) + added.length,
+      total: (traceSeed?.total ?? 0) + added.length - (seed.length - rows.size),
     };
   }, [tab, traceSeed, pushed, summarySeed, total, filters, agentId]);
 
@@ -702,12 +721,7 @@ function ConversationsTable({
 }) {
   if (rows === null) return <LoadingRows rows={6} />;
   if (rows.length === 0) {
-    return (
-      <EmptyState
-        icon={MessageSquare}
-        title="No threads in this window"
-      />
-    );
+    return <EmptyState icon={MessageSquare} title="No threads in this window" />;
   }
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">

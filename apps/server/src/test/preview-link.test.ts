@@ -2,12 +2,7 @@
 // URL carries a signature that covers the file and an expiry.
 
 import { describe, expect, it } from "vitest";
-import {
-  PREVIEW_CSP,
-  previewLinkPath,
-  previewReply,
-  verifyPreviewLink,
-} from "../platform/http/preview-link.js";
+import { PREVIEW_CSP, previewLinkPath, previewReply, verifyPreviewLink } from "../platform/http/preview-link.js";
 
 const SECRET = "test-secret";
 const ID = "018f2c4e-0000-7000-8000-000000000001";

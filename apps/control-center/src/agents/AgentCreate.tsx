@@ -42,25 +42,19 @@ export function validateAgentStep(
     case "name":
       if (value.name.trim() === "") return "Enter a name.";
       if (value.name.trim().length > 80) return "Use 80 characters or fewer.";
-      if (value.description.trim().length > 500)
-        return "Use 500 characters or fewer.";
+      if (value.description.trim().length > 500) return "Use 500 characters or fewer.";
       return null;
     case "model":
       return value.model === "" ? "Pick a model." : null;
     case "tools":
-      return value.toolsMode === "selected" && value.tools.length === 0
-        ? "Select at least one tool."
-        : null;
+      return value.toolsMode === "selected" && value.tools.length === 0 ? "Select at least one tool." : null;
   }
 }
 
 /** The step the wizard shows for a requested step: a deep link or reload
  *  past an unfinished step (the form lives only in this page) lands on the
  *  first step that still needs input. */
-export function reachableStep(
-  requested: Step,
-  value: Parameters<typeof validateAgentStep>[1],
-): Step {
+export function reachableStep(requested: Step, value: Parameters<typeof validateAgentStep>[1]): Step {
   for (const [id] of STEPS) {
     if (id === requested) return id;
     if (validateAgentStep(id, value) !== null) return id;
@@ -115,14 +109,10 @@ export function AgentCreate({
   }, []);
 
   useEffect(() => {
-    if (models !== null && models.length > 0)
-      setModel((current) => current || models[0]!.id);
+    if (models !== null && models.length > 0) setModel((current) => current || models[0]!.id);
   }, [models]);
 
-  const groups = useMemo(
-    () => groupTools(catalog ?? SAFE_BASELINE_TOOLS),
-    [catalog],
-  );
+  const groups = useMemo(() => groupTools(catalog ?? SAFE_BASELINE_TOOLS), [catalog]);
   const form = { name, description, model, tools, toolsMode };
   const step = reachableStep(requestedStep, form);
   const stepIndex = STEPS.findIndex(([id]) => id === step);
@@ -132,8 +122,7 @@ export function AgentCreate({
   // still needs input; the URL is replaced to name it, so the address, the
   // page and back/forward agree.
   useEffect(() => {
-    if (step !== requestedStep)
-      onNavigate({ view: "new", step }, { replace: true });
+    if (step !== requestedStep) onNavigate({ view: "new", step }, { replace: true });
   }, [step, requestedStep, onNavigate]);
 
   const go = (next: Step) => {
@@ -163,25 +152,19 @@ export function AgentCreate({
     setSubmitting(true);
     setError(null);
     try {
-      const agent = await createAgent(
-        createAgentPayload({ name, description, model, tools, toolsMode }),
-      );
+      const agent = await createAgent(createAgentPayload({ name, description, model, tools, toolsMode }));
       onCreated?.(agent);
       onNavigate({ view: "agent", agentId: agent.id, tab: "overview" });
     } catch (err) {
       setCatalogError(null);
-      setError(
-        err instanceof Error ? err.message : "Could not create the agent.",
-      );
+      setError(err instanceof Error ? err.message : "Could not create the agent.");
       setSubmitting(false);
     }
   };
 
   const toggleTool = (toolName: string) => {
     setTools((current) =>
-      current.includes(toolName)
-        ? current.filter((n) => n !== toolName)
-        : [...current, toolName],
+      current.includes(toolName) ? current.filter((n) => n !== toolName) : [...current, toolName],
     );
   };
   const allTools = catalog ?? SAFE_BASELINE_TOOLS;
@@ -193,11 +176,7 @@ export function AgentCreate({
         title="Create agent"
         description={`Step ${stepIndex + 1} of ${STEPS.length} · ${STEPS[stepIndex]![1]}`}
         actions={
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => onNavigate({ view: "directory" })}
-          >
+          <Button variant="ghost" size="sm" onClick={() => onNavigate({ view: "directory" })}>
             Cancel
           </Button>
         }
@@ -223,25 +202,17 @@ export function AgentCreate({
                         : "border-border text-muted-foreground"
                   } ${i <= stepIndex ? "" : "opacity-60"}`}
                 >
-                  {done ? (
-                    <Check className="size-3" />
-                  ) : (
-                    <span className="font-mono">{i + 1}</span>
-                  )}
+                  {done ? <Check className="size-3" /> : <span className="font-mono">{i + 1}</span>}
                   {label}
                 </button>
-                {i < STEPS.length - 1 && (
-                  <span className="text-muted-foreground">·</span>
-                )}
+                {i < STEPS.length - 1 && <span className="text-muted-foreground">·</span>}
               </li>
             );
           })}
         </ol>
 
         <div className="rounded-xl border border-border bg-card p-4 sm:p-6">
-          <p className="mb-4 text-sm text-muted-foreground">
-            {STEPS[stepIndex]![2]}
-          </p>
+          <p className="mb-4 text-sm text-muted-foreground">{STEPS[stepIndex]![2]}</p>
 
           {step === "name" && (
             <div className="max-w-lg space-y-2">
@@ -259,13 +230,8 @@ export function AgentCreate({
                   if (e.key === "Enter") next();
                 }}
               />
-              <p className="text-xs text-muted-foreground">
-                Agents are user-named and never renamed automatically.
-              </p>
-              <label
-                htmlFor="agent-description"
-                className="pt-2 text-sm font-medium"
-              >
+              <p className="text-xs text-muted-foreground">Agents are user-named and never renamed automatically.</p>
+              <label htmlFor="agent-description" className="pt-2 text-sm font-medium">
                 Description
               </label>
               <Textarea
@@ -277,8 +243,7 @@ export function AgentCreate({
                 onChange={(e) => setDescription(e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                Other agents read this to decide whom to spawn. Optional, 500
-                characters max.
+                Other agents read this to decide whom to spawn. Optional, 500 characters max.
               </p>
             </div>
           )}
@@ -301,30 +266,20 @@ export function AgentCreate({
                       type="button"
                       onClick={() => setModel(option.id)}
                       className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-left text-sm outline-none transition-colors ${
-                        model === option.id
-                          ? "border-foreground bg-accent"
-                          : "border-border hover:bg-accent/50"
+                        model === option.id ? "border-foreground bg-accent" : "border-border hover:bg-accent/50"
                       }`}
                     >
                       <span
                         className={`flex size-4 shrink-0 items-center justify-center rounded-full border ${
-                          model === option.id
-                            ? "border-foreground bg-foreground"
-                            : "border-border"
+                          model === option.id ? "border-foreground bg-foreground" : "border-border"
                         }`}
                       >
-                        {model === option.id && (
-                          <Check className="size-3 text-background" />
-                        )}
+                        {model === option.id && <Check className="size-3 text-background" />}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium">
-                          {modelLabel(option)}
-                        </span>
+                        <span className="block truncate font-medium">{modelLabel(option)}</span>
                         {option.alias !== "" && (
-                          <span className="block truncate font-mono text-2xs text-muted-foreground">
-                            {option.id}
-                          </span>
+                          <span className="block truncate font-mono text-2xs text-muted-foreground">{option.id}</span>
                         )}
                       </span>
                     </button>
@@ -346,12 +301,9 @@ export function AgentCreate({
                     onChange={() => setToolsMode("all")}
                   />
                   <span className="min-w-0">
-                    <span className="block text-sm font-medium">
-                      All available tools
-                    </span>
+                    <span className="block text-sm font-medium">All available tools</span>
                     <span className="block text-xs text-muted-foreground">
-                      Every built-in tool and every integration an admin makes
-                      available.
+                      Every built-in tool and every integration an admin makes available.
                     </span>
                   </span>
                 </label>
@@ -364,44 +316,28 @@ export function AgentCreate({
                     onChange={() => setToolsMode("selected")}
                   />
                   <span className="min-w-0">
-                    <span className="block text-sm font-medium">
-                      Choose tools
-                    </span>
-                    <span className="block text-xs text-muted-foreground">
-                      Only the tools selected below.
-                    </span>
+                    <span className="block text-sm font-medium">Choose tools</span>
+                    <span className="block text-xs text-muted-foreground">Only the tools selected below.</span>
                   </span>
                 </label>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-sm font-medium">Tools</p>
                 <span className="text-xs text-muted-foreground">
-                  {toolsMode === "all"
-                    ? "All available"
-                    : `${tools.length} selected`}
+                  {toolsMode === "all" ? "All available" : `${tools.length} selected`}
                 </span>
                 <div className="flex-1" />
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setTools(allTools.map((t) => t.name))}
-                >
+                <Button variant="outline" size="sm" onClick={() => setTools(allTools.map((t) => t.name))}>
                   Select all tools
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setTools([...SAFE_BASELINE_NAMES])}
-                >
+                <Button variant="ghost" size="sm" onClick={() => setTools([...SAFE_BASELINE_NAMES])}>
                   Safe baseline
                 </Button>
               </div>
               {catalogError !== null && <ErrorState message={catalogError} />}
               {groups.map((group) => (
                 <div key={group.group} className="space-y-1.5">
-                  <p className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    {group.group}
-                  </p>
+                  <p className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{group.group}</p>
                   <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                     {group.tools.map((tool) => {
                       const checked = tools.includes(tool.name);
@@ -409,9 +345,7 @@ export function AgentCreate({
                         <label
                           key={tool.name}
                           className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 transition-colors ${
-                            checked
-                              ? "border-ring bg-accent/60"
-                              : "border-border hover:bg-accent/30"
+                            checked ? "border-ring bg-accent/60" : "border-border hover:bg-accent/30"
                           }`}
                         >
                           <input
@@ -421,12 +355,8 @@ export function AgentCreate({
                             onChange={() => toggleTool(tool.name)}
                           />
                           <span className="min-w-0">
-                            <span className="block text-sm font-medium">
-                              {tool.label || tool.name}
-                            </span>
-                            <span className="block text-xs text-muted-foreground">
-                              {tool.description}
-                            </span>
+                            <span className="block text-sm font-medium">{tool.label || tool.name}</span>
+                            <span className="block text-xs text-muted-foreground">{tool.description}</span>
                           </span>
                         </label>
                       );
@@ -444,22 +374,14 @@ export function AgentCreate({
           )}
 
           <div className="mt-6 flex items-center justify-between gap-3">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={back}
-              disabled={submitting}
-            >
+            <Button variant="ghost" size="sm" onClick={back} disabled={submitting}>
               <ArrowLeft />
               {stepIndex === 0 ? "Cancel" : "Back"}
             </Button>
             <Button
               size="sm"
               onClick={next}
-              disabled={
-                submitting ||
-                (step === "model" && models !== null && models.length === 0)
-              }
+              disabled={submitting || (step === "model" && models !== null && models.length === 0)}
             >
               {submitting && <Loader2 className="animate-spin" />}
               {stepIndex === STEPS.length - 1 ? (

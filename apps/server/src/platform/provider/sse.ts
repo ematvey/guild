@@ -33,6 +33,7 @@ export interface SseDecoder {
 }
 
 export function createSseDecoder(): SseDecoder {
+  const utf8 = new TextDecoder();
   let buffer = "";
   let dataLines: string[] = [];
   const frames: string[] = [];
@@ -59,7 +60,7 @@ export function createSseDecoder(): SseDecoder {
 
   return {
     push(chunk: Uint8Array): string[] {
-      buffer += new TextDecoder().decode(chunk);
+      buffer += utf8.decode(chunk, { stream: true });
       for (;;) {
         const nl = buffer.indexOf("\n");
         if (nl === -1) break;
@@ -71,6 +72,7 @@ export function createSseDecoder(): SseDecoder {
       return out;
     },
     end(): string[] {
+      buffer += utf8.decode();
       if (buffer !== "") {
         consumeLine(buffer.replace(/\r$/, ""));
         buffer = "";
@@ -92,12 +94,16 @@ export async function* sseDataStreams(res: Response, providerLabel: string): Asy
   }
   const decoder = createSseDecoder();
   const reader = body.getReader();
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     for (;;) {
       const chunk = await Promise.race([
         reader.read(),
-        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 120_000)),
+        new Promise<"timeout">((resolve) => {
+          idleTimer = setTimeout(() => resolve("timeout"), 120_000);
+        }),
       ]);
+      clearTimeout(idleTimer);
       if (chunk === "timeout") {
         yield ProviderError.stream("provider did not respond within 120s");
         return;
@@ -107,6 +113,7 @@ export async function* sseDataStreams(res: Response, providerLabel: string): Asy
     }
     for (const frame of decoder.end()) yield frame;
   } finally {
+    clearTimeout(idleTimer);
     reader.releaseLock();
     // Best-effort cancel so the upstream connection is not left hanging.
     try {

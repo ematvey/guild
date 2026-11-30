@@ -14,6 +14,7 @@
       "!apps/desktop/src-tauri/gen",
       "!**/*.schema.json",
       "!protocol/fixtures",
+      "!deploy/kubernetes/chart/templates",
       "!**/*.md",
       "!apps/server/src/test/fixtures",
       "!apps/server/src/test/platform/fixtures"

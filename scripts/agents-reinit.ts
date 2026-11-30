@@ -1,7 +1,5 @@
-// Resets every agent's AGENTS.md from the template. The file is deleted
-// first, so a run gives each agent the pristine rules. Everything else in
-// the workspace (MEMORY.md, memories/, skills/, project files) is left
-// alone.
+// Resets every agent's AGENTS.md from its template. Member-authored
+// overrides, memory, skills and other workspace files are preserved.
 //
 //   npx tsx scripts/agents-reinit.ts                 # every org
 //   npx tsx scripts/agents-reinit.ts --org <uuid>    # one org
@@ -10,12 +8,14 @@
 // Env: GUILD_PG_URL (default postgres://guild:guild@127.0.0.1:5432/guild),
 // GUILD_AGENT_WORKSPACE_ROOT (default /workspaces).
 
-import { rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import pg from "pg";
-import { CONFIG_FILES, agentWorkspaceDir, seedAgentWorkspace } from "../apps/server/src/agents/workspace-config.js";
-
-const SEEDED = CONFIG_FILES.map((file) => file.name);
+import { isUuid } from "../apps/server/src/platform/time.js";
+import { AGENTS_TEMPLATE } from "../apps/server/src/agents/templates.js";
+import { agentWorkspaceDir } from "../apps/server/src/agents/workspace-config.js";
+import { writeWorkspaceFile } from "../apps/server/src/agents/workspace-fs.js";
 
 interface AgentRow {
   id: string;
@@ -26,9 +26,21 @@ interface AgentRow {
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  const dryRun = args.includes("--dry-run");
-  const orgIndex = args.indexOf("--org");
-  const orgId = orgIndex === -1 ? null : args[orgIndex + 1];
+  let dryRun = false;
+  let orgId: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--dry-run") {
+      dryRun = true;
+    } else if (arg === "--org") {
+      const value = args[++i];
+      if (!value || !isUuid(value)) throw new Error("--org requires an organization UUID");
+      if (orgId !== null) throw new Error("--org can be supplied only once");
+      orgId = value;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
   const url = process.env.GUILD_PG_URL ?? "postgres://guild:guild@127.0.0.1:5432/guild";
   const root = process.env.GUILD_AGENT_WORKSPACE_ROOT ?? "/workspaces";
 
@@ -49,12 +61,17 @@ async function main(): Promise<void> {
         console.log(`  would reset ${label} at ${dir}`);
         continue;
       }
-      // Remove only the seeded file; MEMORY.md and memories/ stay.
-      for (const name of SEEDED) {
-        await rm(path.join(dir, name), { recursive: true, force: true });
+      await mkdir(dir, { recursive: true });
+      const temporary = `.agents-reinit-${randomUUID()}`;
+      if (!(await writeWorkspaceFile(dir, temporary, AGENTS_TEMPLATE, { exclusive: true }))) {
+        throw new Error("Could not stage the Agent instructions");
       }
-      const written = await seedAgentWorkspace(dir);
-      console.log(`  reset ${label} at ${dir}: ${written.join(", ")}`);
+      try {
+        await rename(path.join(dir, temporary), path.join(dir, "AGENTS.md"));
+      } finally {
+        await rm(path.join(dir, temporary), { force: true });
+      }
+      console.log(`  reset ${label} at ${dir}: AGENTS.md`);
     }
   } finally {
     await client.end();

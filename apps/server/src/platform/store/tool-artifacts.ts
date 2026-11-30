@@ -3,9 +3,8 @@
 // storage, org-scoped reads.
 
 import { ApiError } from "../errors.js";
-import type { PlatformPool } from "../db.js";
-import { utcText, uuidv5 } from "../time.js";
-import { pgTimestampToRfc3339 } from "../time.js";
+import { withTransaction, type PlatformPool } from "../db.js";
+import { pgTimestampToRfc3339, utcText, uuidv5 } from "../time.js";
 
 export interface ToolArtifactRow {
   id: string;
@@ -13,6 +12,7 @@ export interface ToolArtifactRow {
   chat_id: string;
   filename: string;
   content_type: string;
+  object_key: string;
   size_bytes: number;
   tool_name: string;
   call_id: string;
@@ -25,6 +25,7 @@ interface ToolArtifactDbRow {
   chat_id: string;
   filename: string;
   content_type: string;
+  object_key: string;
   size_bytes: string | number;
   tool_name: string;
   call_id: string;
@@ -35,9 +36,9 @@ function toRow(r: ToolArtifactDbRow): ToolArtifactRow {
   return { ...r, size_bytes: Number(r.size_bytes), created_at: pgTimestampToRfc3339(r.created_at) };
 }
 
-/** Object-storage key for a tool artifact (mirrors the attachments layout). */
-export function toolArtifactObjectKey(orgId: string, id: string, filename: string): string {
-  return `tool_artifacts/${orgId}/${id}/${filename}`;
+/** The stored object key is independent of the model-facing filename. */
+export function toolArtifactObjectKey(orgId: string, id: string, objectName: string): string {
+  return `tool_artifacts/${orgId}/${id}/${objectName}`;
 }
 
 const NAMESPACE_DNS = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
@@ -50,7 +51,7 @@ export function artifactUuid(chatId: string, callId: string): string {
 }
 
 const ROW_COLUMNS =
-  "id, org_id, chat_id, filename, content_type, size_bytes, tool_name, call_id, " +
+  "id, org_id, chat_id, filename, content_type, size_bytes, object_key, tool_name, call_id, " +
   utcText("created_at") +
   " AS created_at";
 
@@ -70,12 +71,31 @@ export class ToolArtifactStore {
     toolName: string,
     callId: string,
   ): Promise<ToolArtifactRow> {
-    await this.pool.query(
-      `INSERT INTO tool_artifacts (id, org_id, chat_id, filename, content_type, size_bytes, object_key, tool_name, call_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING`,
-      [id, orgId, chatId, filename, contentType, sizeBytes, objectKey, toolName, callId],
-    );
-    return this.get(orgId, id);
+    return withTransaction(this.pool, async (client) => {
+      // Serialize filename allocation after the caller has uploaded the bytes.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`tool-artifacts:${chatId}`]);
+      const existing = await client.query<ToolArtifactDbRow>(
+        `SELECT ${ROW_COLUMNS} FROM tool_artifacts WHERE org_id = $1 AND id = $2`,
+        [orgId, id],
+      );
+      if (existing.rows[0]) return toRow(existing.rows[0]);
+      const prefix = id.replaceAll("-", "").slice(0, 8);
+      const names = await client.query<{ filename: string }>(
+        "SELECT filename FROM tool_artifacts WHERE chat_id = $1 AND (filename = $2 OR starts_with(filename, $3))",
+        [chatId, filename, `${prefix}_`],
+      );
+      const used = new Set(names.rows.map((row) => row.filename));
+      let name = filename;
+      for (let suffix = 0; used.has(name); suffix++) {
+        name = suffix === 0 ? `${prefix}_${filename}` : `${prefix}_${suffix}_${filename}`;
+      }
+      const result = await client.query<ToolArtifactDbRow>(
+        `INSERT INTO tool_artifacts (id, org_id, chat_id, filename, content_type, size_bytes, object_key, tool_name, call_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${ROW_COLUMNS}`,
+        [id, orgId, chatId, name, contentType, sizeBytes, objectKey, toolName, callId],
+      );
+      return toRow(result.rows[0]!);
+    });
   }
 
   async get(orgId: string, id: string): Promise<ToolArtifactRow> {
@@ -90,7 +110,9 @@ export class ToolArtifactStore {
 
   /** By id alone, for the signed preview link: the row carries its org. */
   async getById(id: string): Promise<ToolArtifactRow> {
-    const res = await this.pool.query<ToolArtifactDbRow>(`SELECT ${ROW_COLUMNS} FROM tool_artifacts WHERE id = $1`, [id]);
+    const res = await this.pool.query<ToolArtifactDbRow>(`SELECT ${ROW_COLUMNS} FROM tool_artifacts WHERE id = $1`, [
+      id,
+    ]);
     const row = res.rows[0];
     if (!row) throw ApiError.notFound("no such tool artifact");
     return toRow(row);

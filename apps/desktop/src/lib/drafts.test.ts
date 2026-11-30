@@ -1,7 +1,16 @@
 // Pure-logic tests for lib/drafts (no DOM; storage is a fake over a Map).
 
-import { describe, expect, it } from "vitest";
-import { canPersistDraft, clearDrafts, draftKey, gcDrafts, readDraft, writeDraft, type DraftStorage } from "./drafts";
+import { describe, expect, it, vi } from "vitest";
+import {
+  canPersistDraft,
+  clearDrafts,
+  scopedDraftStorage,
+  draftKey,
+  gcDrafts,
+  readDraft,
+  writeDraft,
+  type DraftStorage,
+} from "./drafts";
 
 function fakeStorage(seed: Record<string, string> = {}): DraftStorage {
   const map = new Map(Object.entries(seed));
@@ -148,4 +157,18 @@ it("signout clears persisted outgoing commands with composer drafts", () => {
   });
   clearDrafts(storage);
   expect(keys(storage)).toEqual(["unrelated"]);
+});
+
+it("enumerates the underlying storage once per scoped cleanup", () => {
+  const raw = fakeStorage();
+  const storage = scopedDraftStorage(raw, "current");
+  const other = scopedDraftStorage(raw, "other");
+  for (let i = 0; i < 100; i++) writeDraft(storage, String(i), "current draft");
+  writeDraft(other, "other", "other draft");
+  const enumerate = vi.spyOn(raw, "key");
+  gcDrafts(storage, new Set(["99"]));
+  expect(enumerate).toHaveBeenCalledTimes(101);
+  expect(readDraft(storage, "99")).toBe("current draft");
+  expect(readDraft(other, "other")).toBe("other draft");
+  expect(raw.length).toBe(2);
 });

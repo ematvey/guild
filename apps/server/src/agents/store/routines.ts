@@ -94,7 +94,7 @@ export async function selectRoutine(
 }
 
 export async function insertRoutine(
-  pool: PlatformPool,
+  pool: PlatformPool | PoolClient,
   agentId: string,
   fields: RoutineFields & { created_by_user_id: string; id?: string },
 ): Promise<AgentRoutine> {
@@ -210,7 +210,12 @@ export async function listOccurrences(
   return res.rows.map(toOccurrence);
 }
 
-export async function countPendingReminders(pool: PlatformPool, agentId: string): Promise<number> {
+export async function lockReminderCapacity(client: PoolClient, agentId: string): Promise<number> {
+  await client.query("SELECT id FROM agents WHERE id = $1 FOR UPDATE", [agentId]);
+  return countPendingReminders(client, agentId);
+}
+
+export async function countPendingReminders(pool: PlatformPool | PoolClient, agentId: string): Promise<number> {
   const res = await pool.query<{ count: number }>(
     `SELECT count(*)::int AS count
      FROM agent_routine_occurrences o

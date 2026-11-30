@@ -10,20 +10,9 @@ import { jsonbText } from "../../platform/domain/text.js";
 import { isUuid, uuidv7 } from "../../platform/time.js";
 import type { ChatStore } from "../../platform/store/chats.js";
 import type { UserRow } from "../../platform/store/identity.js";
-import type {
-  Agent,
-  AgentAccess,
-  AgentStatus,
-  AgentToolRef,
-  AgentToolsMode,
-  AgentVisibility,
-} from "../types.js";
+import type { Agent, AgentAccess, AgentStatus, AgentToolRef, AgentToolsMode, AgentVisibility } from "../types.js";
 import { DEFAULT_AGENT_TOOLS } from "../types.js";
-import {
-  editablePredicate,
-  visiblePredicate,
-  type AgentGrants,
-} from "./access.js";
+import { editablePredicate, visiblePredicate, type AgentGrants } from "./access.js";
 import { AGENT_COLUMNS, toAgent } from "./rows.js";
 
 export interface CreateAgentInput {
@@ -69,9 +58,7 @@ function statusClause(options: AgentListOptions, params: unknown[]): string {
     params.push(options.status);
     return `a.status = $${params.length}`;
   }
-  return options.includeArchived === true
-    ? "a.status IN ('active', 'archived', 'deleting')"
-    : "a.status = 'active'";
+  return options.includeArchived === true ? "a.status IN ('active', 'archived', 'deleting')" : "a.status = 'active'";
 }
 
 /** The order every agent list returns: newest first. */
@@ -83,19 +70,12 @@ export class AgentCatalog {
     private readonly chats: Pick<ChatStore, "createChatOn">,
     private readonly agentGrants: AgentGrants,
     /** Seeds a new agent's workspace config files; absent: none seeded. */
-    private readonly seedFiles?: (agent: {
-      id: string;
-      org_id: string;
-    }) => Promise<unknown>,
+    private readonly seedFiles?: (agent: { id: string; org_id: string }) => Promise<unknown>,
   ) {}
 
   /** Seeds the workspace config files for a new agent. Best-effort: a
    *  missing volume or a permission error must not fail the create. */
-  private async seedWorkspace(agent: {
-    id: string;
-    org_id: string;
-    name: string;
-  }): Promise<void> {
+  private async seedWorkspace(agent: { id: string; org_id: string; name: string }): Promise<void> {
     if (this.seedFiles === undefined) return;
     try {
       await this.seedFiles(agent);
@@ -124,8 +104,7 @@ export class AgentCatalog {
             input.tools_mode ?? "selected",
             input.visibility ?? "private",
             jsonbText(
-              input.resources === undefined ||
-                Object.keys(input.resources).length === 0
+              input.resources === undefined || Object.keys(input.resources).length === 0
                 ? DEFAULT_AGENT_RESOURCES
                 : input.resources,
             ),
@@ -141,10 +120,7 @@ export class AgentCatalog {
       });
     } catch (error) {
       if ((error as { code?: string }).code === "23505") {
-        throw ApiError.conflict(
-          "name_taken",
-          "you already have an agent with this name",
-        );
+        throw ApiError.conflict("name_taken", "you already have an agent with this name");
       }
       throw error;
     }
@@ -172,10 +148,7 @@ export class AgentCatalog {
 
   /** Same, addressed by ids: the chat turn path adopts a plain chat without
    *  loading the full user row. */
-  async ensurePersonalAgentFor(
-    orgId: string,
-    userId: string,
-  ): Promise<Agent | null> {
+  async ensurePersonalAgentFor(orgId: string, userId: string): Promise<Agent | null> {
     const find = async (): Promise<Agent | null> => {
       const res = await this.pool.query<Record<string, unknown>>(
         `SELECT ${AGENT_COLUMNS} FROM agents a
@@ -194,14 +167,7 @@ export class AgentCatalog {
       await this.pool.query(
         `INSERT INTO agents (id, org_id, owner_user_id, name, model, tools, tools_mode, visibility, resources, is_personal)
          VALUES ($1, $2, $3, 'Assistant', $4, $5::jsonb, 'all', 'private', $6::jsonb, true)`,
-        [
-          uuidv7(),
-          orgId,
-          userId,
-          model,
-          jsonbText(DEFAULT_AGENT_TOOLS),
-          jsonbText(DEFAULT_AGENT_RESOURCES),
-        ],
+        [uuidv7(), orgId, userId, model, jsonbText(DEFAULT_AGENT_TOOLS), jsonbText(DEFAULT_AGENT_RESOURCES)],
       );
     } catch (error) {
       if ((error as { code?: string }).code !== "23505") throw error;
@@ -224,10 +190,7 @@ export class AgentCatalog {
 
   /** Every agent of the org, unfiltered by viewer, in the list's order: the
    *  member socket narrows it per member with `AgentGrants.visibleAgentIds`. */
-  async listForOrg(
-    orgId: string,
-    options: AgentListOptions = {},
-  ): Promise<Agent[]> {
+  async listForOrg(orgId: string, options: AgentListOptions = {}): Promise<Agent[]> {
     const params: unknown[] = [orgId];
     const res = await this.pool.query<Record<string, unknown>>(
       `SELECT ${AGENT_COLUMNS} FROM agents a WHERE a.org_id = $1 AND ${statusClause(options, params)} ${LIST_ORDER}`,
@@ -276,20 +239,12 @@ export class AgentCatalog {
     const agent = await this.get(user, agentId);
     const access = await this.access(user, agent);
     if (mode === "manage" ? !access.can_manage : !access.can_use) {
-      throw ApiError.forbidden(
-        mode === "manage"
-          ? "you cannot manage this agent"
-          : "you cannot use this agent",
-      );
+      throw ApiError.forbidden(mode === "manage" ? "you cannot manage this agent" : "you cannot use this agent");
     }
     return { agent, access };
   }
 
-  async update(
-    user: UserRow,
-    agentId: string,
-    patch: UpdateAgentInput,
-  ): Promise<Agent> {
+  async update(user: UserRow, agentId: string, patch: UpdateAgentInput): Promise<Agent> {
     const { agent } = await this.requireAccess(user, agentId, "manage");
     const sets: string[] = [];
     const params: unknown[] = [agent.org_id, agentId];
@@ -300,32 +255,23 @@ export class AgentCatalog {
     if (patch.name !== undefined) add("name", patch.name);
     if (patch.description !== undefined) add("description", patch.description);
     if (patch.tools_mode !== undefined) add("tools_mode", patch.tools_mode);
-    if (patch.generative_ui !== undefined)
-      add("generative_ui", patch.generative_ui);
+    if (patch.generative_ui !== undefined) add("generative_ui", patch.generative_ui);
     if (patch.model !== undefined) add("model", patch.model);
-    if (patch.tools !== undefined)
-      add("tools", jsonbText(patch.tools), "::jsonb");
+    if (patch.tools !== undefined) add("tools", jsonbText(patch.tools), "::jsonb");
     if (patch.visibility !== undefined) {
       if (agent.is_personal && patch.visibility !== "private") {
         throw ApiError.badRequest("the personal agent is always private");
       }
       add("visibility", patch.visibility);
     }
-    if (patch.resources !== undefined)
-      add("resources", jsonbText(patch.resources), "::jsonb");
+    if (patch.resources !== undefined) add("resources", jsonbText(patch.resources), "::jsonb");
     if (sets.length === 0) return agent;
     sets.push("updated_at = now()");
     try {
-      await this.pool.query(
-        `UPDATE agents SET ${sets.join(", ")} WHERE org_id = $1 AND id = $2`,
-        params,
-      );
+      await this.pool.query(`UPDATE agents SET ${sets.join(", ")} WHERE org_id = $1 AND id = $2`, params);
     } catch (error) {
       if ((error as { code?: string }).code === "23505") {
-        throw ApiError.conflict(
-          "name_taken",
-          "you already have an agent with this name",
-        );
+        throw ApiError.conflict("name_taken", "you already have an agent with this name");
       }
       throw error;
     }
@@ -344,10 +290,7 @@ export class AgentCatalog {
     return row.description;
   }
 
-  private async fetchById(
-    orgId: string,
-    agentId: string,
-  ): Promise<Agent | null> {
+  private async fetchById(orgId: string, agentId: string): Promise<Agent | null> {
     const res = await this.pool.query<Record<string, unknown>>(
       `SELECT ${AGENT_COLUMNS} FROM agents a WHERE a.org_id = $1 AND a.id = $2`,
       [orgId, agentId],

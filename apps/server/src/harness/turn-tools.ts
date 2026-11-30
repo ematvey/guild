@@ -118,9 +118,10 @@ export class TurnTools {
     const agentRef = await agentThreadForChat(deps.pool, chatId);
     const agent = agentRef === null ? null : await deps.agents.fetchAgent(agentRef.agent_id);
     const role = await coordinationRole(deps.pool, chatId);
-    const work = role?.source_input_id && agentRef
-      ? (await acceptedWorkForThread<{ accepted_scope: string }>(deps.pool, [agentRef.thread_id])).rows[0]
-      : undefined;
+    const work =
+      role?.source_input_id && agentRef
+        ? (await acceptedWorkForThread<{ accepted_scope: string }>(deps.pool, [agentRef.thread_id])).rows[0]
+        : undefined;
     const coordinationOnly = role?.execution_role === "coordinator" || role?.execution_role === "reflection";
     const prepared = coordinationOnly
       ? { extensions: [], tools: [] }
@@ -143,7 +144,8 @@ export class TurnTools {
       : directBaseTools(base.tools, agent);
     const coding = (tool: ToolRegistration): boolean => (CODING_TOOL_NAMES as readonly string[]).includes(tool.name);
     const baseTools = allowed.filter((tool) => !coding(tool));
-    const agentTools = role?.execution_role === "reflection" ? [] : await this.agentTools(chatId, conversationId, work !== undefined);
+    const agentTools =
+      role?.execution_role === "reflection" ? [] : await this.agentTools(chatId, conversationId, work !== undefined);
     // The file tools carry a per-call `machine` target; without it they act
     // on the conversation's own environment, the agent's workspace.
     const owner = await deps.chats.ownerOf(chatId);
@@ -245,11 +247,21 @@ export class TurnTools {
       spawnedBy === undefined ? agent.tools_mode === "all" || agent.tools.includes("subagents") : spawnedBy.can_spawn;
     let memoryRevision: string | undefined;
     let instructions = composeAgentInstructions(
-      agent, config, projectInstructions, machine, spawnedBy, canDelegate, thread,
-      (hash) => { memoryRevision = hash; },
+      agent,
+      config,
+      projectInstructions,
+      machine,
+      spawnedBy,
+      canDelegate,
+      thread,
+      (hash) => {
+        memoryRevision = hash;
+      },
     );
     if (acceptedScope !== undefined) {
-      instructions += "\n\nAccepted work scope: " + JSON.stringify(acceptedScope) +
+      instructions +=
+        "\n\nAccepted work scope: " +
+        JSON.stringify(acceptedScope) +
         "\nStay within this scope and use the Member’s request and its constraints as your evidence. " +
         "For a lookup, discover and try the authorized tools before judging access. Distinguish an unavailable tool, denied access or approval, a provider error, and a successful lookup with no results. " +
         "Use report_work with ready when you have checked and can deliver the requested result, waiting when an external dependency is pending, or failed with the specific failure after feasible attempts. Include what you checked and any material limitation. Keep routine progress internal. In messages visible to the Member, describe the work, its result, or a decision the Member needs to make. Keep execution and routing details in the internal report. " +

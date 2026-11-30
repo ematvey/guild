@@ -8,7 +8,7 @@ import type { ThreadEventRow } from "../platform/domain/thread-events.js";
 import type { ChatStore } from "../platform/store/chats.js";
 import type { ThreadStore } from "../platform/store/thread.js";
 import type { LiveBuffers } from "./bridge.js";
-import type { DurableQueryable } from "../storage/postgres/queries.js";
+import { withTransaction, type PlatformPool, type PoolClient } from "../platform/db.js";
 import { compactionInFlight } from "./compaction.js";
 import { serializeServerMsg, type WsServerMsg } from "../hub/protocol.js";
 import type { QueuedInput } from "@guild/wire/types";
@@ -20,7 +20,10 @@ import type { UserRow } from "../platform/store/identity.js";
 export interface ThreadStateReads {
   readonly chats: Pick<ChatStore, "getChat" | "projectOf" | "generatingOf">;
   readonly threads: Pick<ThreadStore, "listEventPage" | "watermark">;
-  readonly runtime: { liveBuffers(chatId: string): LiveBuffers; chatQueue(chatId: string): Promise<QueuedInput[]> };
+  readonly runtime: {
+    liveBuffers(chatId: string): LiveBuffers;
+    chatQueue(chatId: string, db: PoolClient): Promise<QueuedInput[]>;
+  };
 }
 
 export interface ThreadStateCapture {
@@ -70,44 +73,52 @@ function fitWindow(rows: ThreadEventRow[], hasMore: boolean): { rows: ThreadEven
 }
 
 /** One atomic capture: history + the unpersisted model buffers + the chat
- *  status, with the watermark reserved AFTER the event read (seq is always
- *  newer than every row it carries). `pool` reads the durable compaction
- *  state. `caller` omitted = the org-scoped path (the notify-driven
+ *  status, with the event page bounded by its reserved watermark. `pool`
+ *  reads the durable compaction state. `caller` omitted = the org-scoped path (the notify-driven
  *  republish, and the socket's sync bracket, which gates first): no
  *  per-user gate; the payload is org-gated by construction. */
 export async function captureThreadState(
   chats: ThreadStateReads,
-  pool: DurableQueryable,
+  pool: PlatformPool,
   orgId: string,
   chatId: string,
   caller?: UserRow,
 ): Promise<ThreadStateCapture> {
   if (caller !== undefined) await chats.chats.getChat(orgId, chatId, caller);
-  // The queue is read before the events: an input placed between the two
-  // reads then shows as its row, never as neither.
-  const queue = await chats.runtime.chatQueue(chatId);
-  const page = await chats.threads.listEventPage(orgId, chatId, { limit: THREAD_STATE_EVENT_LIMIT });
-  const window = fitWindow(page.rows, page.hasMore);
-  const seq = await chats.threads.watermark();
-  const buffers = chats.runtime.liveBuffers(chatId);
-  const generating = await chats.chats.generatingOf(orgId, chatId);
-  if (generating === null) throw ApiError.notFound("chat not found");
-  const project = await chats.chats.projectOf(orgId, chatId);
-  const compacting = await compactionInFlight(pool, chatId);
-  return {
-    chatId,
-    seq,
-    events: window.rows,
-    text: buffers.text,
-    thinking: buffers.thinking,
-    generating,
-    projectId: project?.id,
-    projectName: project?.name,
-    projectMachineLabel: project?.label ?? undefined,
-    hasMoreEvents: window.hasMore,
-    compacting,
-    queue,
-  };
+  return withTransaction(
+    pool,
+    async (db) => {
+      const seq = await chats.threads.watermark(db);
+      const queue = await chats.runtime.chatQueue(chatId, db);
+      const page = await chats.threads.listEventPage(
+        orgId,
+        chatId,
+        { limit: THREAD_STATE_EVENT_LIMIT, beforeSeq: seq },
+        db,
+      );
+      const window = fitWindow(page.rows, page.hasMore);
+      const buffers = chats.runtime.liveBuffers(chatId);
+      const generating = await chats.chats.generatingOf(orgId, chatId, db);
+      if (generating === null) throw ApiError.notFound("chat not found");
+      const project = await chats.chats.projectOf(orgId, chatId, db);
+      const compacting = await compactionInFlight(db, chatId);
+      return {
+        chatId,
+        seq,
+        events: window.rows,
+        text: buffers.text,
+        thinking: buffers.thinking,
+        generating,
+        projectId: project?.id,
+        projectName: project?.name,
+        projectMachineLabel: project?.label ?? undefined,
+        hasMoreEvents: window.hasMore,
+        compacting,
+        queue,
+      };
+    },
+    "repeatable read",
+  );
 }
 
 /** Byte-exact ThreadState frame (`{"type":"thread_state",…}`). */

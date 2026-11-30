@@ -30,10 +30,11 @@ beforeAll(async () => {
   member = await stores.identity.getUser(stack.memberId);
   const chat = await stores.chats.createChat(member.org_id, member.id, "member thread", null);
   memberChatId = chat.id;
-  await stack.env.db.query(
-    "INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1,$2,'user_message',$3)",
-    [randomUUID(), chat.id, JSON.stringify({ type: "user_message", content: "how do I use guild", attachments: [] })],
-  );
+  await stack.env.db.query("INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1,$2,'user_message',$3)", [
+    randomUUID(),
+    chat.id,
+    JSON.stringify({ type: "user_message", content: "how do I use guild", attachments: [] }),
+  ]);
 }, 60_000);
 
 afterAll(async () => {

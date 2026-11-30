@@ -117,7 +117,14 @@ export function registerWebRoutes(app: FastifyInstance, cfg: Pick<Config, "webDi
       return;
     }
     applySecurityHeaders(reply);
-    await reply.status(503).type("text/plain; charset=utf-8").send(controlPath ? "Control Center not built — run npm run build:control" : "Work app not built — run npm --workspace apps/desktop run build");
+    await reply
+      .status(503)
+      .type("text/plain; charset=utf-8")
+      .send(
+        controlPath
+          ? "Control Center not built — run npm run build:control"
+          : "Work app not built — run npm --workspace apps/desktop run build",
+      );
   };
   app.addHook("onRequest", fallback);
 }

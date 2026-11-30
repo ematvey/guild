@@ -1113,11 +1113,13 @@ describe("remoteMachine (one rule for the header and composer)", () => {
     );
   });
   it("reports a disconnected machine as offline", () => {
-    expect(remoteMachine({
-      machineId: "m1",
-      machines: [{ ...machines[0], connected: false }],
-      localMachineId: undefined,
-    })).toMatchObject({ label: "BOX", online: false });
+    expect(
+      remoteMachine({
+        machineId: "m1",
+        machines: [{ ...machines[0], connected: false }],
+        localMachineId: undefined,
+      }),
+    ).toMatchObject({ label: "BOX", online: false });
   });
   it("is null for no machine or this client's own engine; presence unknown stays undefined", () => {
     expect(remoteMachine({ machineId: null, machines, localMachineId: "local" })).toBeNull();

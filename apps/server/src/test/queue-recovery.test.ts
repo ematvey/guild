@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
+import { captureThreadState, type ThreadStateReads } from "../chats/thread-state.js";
 import { waitFor } from "./support/wait.js";
 
 const failure = { status: 404, contentType: "application/json", body: '{"detail":"Not Found"}' };
@@ -89,6 +90,45 @@ describe.each(["off", "on"])("failed-run queue recovery (worker mode %s)", (mode
     // The chat's queue (read from the inbox) shows the promoted mode.
     const chip = (await stack.env.app.platform.runtime.chatQueue(chatId)).find((item) => item.id === queued);
     expect(chip).toMatchObject({ kind: "message", mode: "steer", text: "steering correction" });
+    const platform = stack.env.app.platform;
+    let entered!: () => void;
+    let release!: () => void;
+    const readingQueue = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reads: ThreadStateReads = {
+      chats: platform.chats,
+      threads: platform.threads,
+      runtime: {
+        liveBuffers: (id) => platform.runtime.liveBuffers(id),
+        async chatQueue(id, db) {
+          entered();
+          await gate;
+          return platform.runtime.chatQueue(id, db);
+        },
+      },
+    };
+    const pending = captureThreadState(reads, platform.pool, stack.orgId, chatId);
+    try {
+      await readingQueue;
+      await until(async () =>
+        (await platform.threads.listEvents(stack.orgId, chatId)).some((row) => row.id === queued),
+      );
+      const placed = await captureThreadState(platform, platform.pool, stack.orgId, chatId);
+      release();
+      const waiting = await pending;
+      expect(waiting.seq).toBeLessThan(placed.seq);
+      expect(waiting.queue?.some((item) => item.id === queued)).toBe(true);
+      expect(waiting.events.some((row) => row.id === queued)).toBe(false);
+      expect(placed.queue?.some((item) => item.id === queued)).toBe(false);
+      expect(placed.events.map((row) => row.id)).toContain(queued);
+    } finally {
+      release();
+      await pending;
+    }
     await until(async () => (await record()).status === "done");
     const firstRecord = (
       await stack.env.db.query<{ record: string }>("SELECT record FROM submissions WHERE request_id=$1", [

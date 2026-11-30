@@ -33,7 +33,8 @@ describe("application API contracts", () => {
         (await app.inject({ method, url: "/api/v1/" + url })).statusCode;
 
       const guildStatus = async (method: "GET" | "POST" | "HEAD" | "PATCH", path: string) =>
-        (await app.inject({ method, url: "/api/v1/" + path, headers: { "x-guild-client-surface": "guild" } })).statusCode;
+        (await app.inject({ method, url: "/api/v1/" + path, headers: { "x-guild-client-surface": "guild" } }))
+          .statusCode;
       expect(await guildStatus("HEAD", "auth/me")).toBe(200);
       expect(await guildStatus("POST", "chats/chat/turns")).toBe(200);
       expect(await guildStatus("PATCH", "agents/agent/routines/task")).toBe(200);
@@ -80,12 +81,17 @@ describe("application API contracts", () => {
         clientFrames.push({
           type: "sync",
           ...(chatId === undefined ? {} : { chat_id: chatId }),
-          ...Object.fromEntries(optionalFields.filter((_, bit) => (mask & (1 << bit)) !== 0).map((field) => [field, id])),
+          ...Object.fromEntries(
+            optionalFields.filter((_, bit) => (mask & (1 << bit)) !== 0).map((field) => [field, id]),
+          ),
         });
       }
     }
 
-    for (const [surface, prefix] of [["work", "Work"], ["control", "Control"]] as const) {
+    for (const [surface, prefix] of [
+      ["work", "Work"],
+      ["control", "Control"],
+    ] as const) {
       const clientRoot = `${prefix}ClientFrame`;
       const serverRoot = `${prefix}ServerFrame`;
       expect(schema.$defs[clientRoot].allOf[0]).toEqual({ $ref: "#/$defs/ClientFrame" });
@@ -95,7 +101,9 @@ describe("application API contracts", () => {
       const allowedServerTags = schema.$defs[serverRoot].allOf[1].properties.type.enum;
       expect([...SURFACE_FRAMES[surface]]).toEqual(allowedServerTags);
       for (const frame of serverFrames) {
-        expect(validateServer(frame), `${surface} server frame ${frame.type}`).toBe(allowedServerTags.includes(frame.type));
+        expect(validateServer(frame), `${surface} server frame ${frame.type}`).toBe(
+          allowedServerTags.includes(frame.type),
+        );
       }
       for (const frame of clientFrames) {
         const text = JSON.stringify(frame);

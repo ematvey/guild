@@ -1,15 +1,11 @@
 // Move stored image blobs out of the database.
 //
-// Before media references existed, a tool result's images were base64 in
-// `entries.record` (the durable log) and in `thread_events.payload` (the
-// derived socket copy). This walks every entry that still carries image
-// bytes, stores them as tool artifacts, and rewrites the entry with the
-// reference. Then it rewrites the thread events of the same chats so the
-// socket copy names the references too.
+// Rewrites inline images in durable entries as artifact references. A thread
+// event is updated only when a single durable message owns its call and all
+// its image values match. Ambiguous entries and unmatched events keep their
+// bytes. A retry can verify a converted entry against the stored objects.
 //
-// Idempotent: an entry or event that already names references is skipped, and
-// the artifact ids are deterministic (uuid v5 over chat id and call id), so a
-// rerun re-derives the same rows.
+// --dry-run reads the source data and reports the plan without writing it.
 //
 //   bun scripts/spill-entry-images.mjs --database-url postgres://… [--dry-run]
 //
@@ -38,8 +34,8 @@ const databaseUrl =
 const { ObjectStore } = await import("../apps/server/src/platform/s3.ts");
 const { ToolArtifactStore } = await import("../apps/server/src/platform/store/tool-artifacts.ts");
 const { spillImageParts } = await import("../apps/server/src/chats/media-spill.ts");
-const { isImagePart, mediaRefOf, parseMediaRef } = await import("../apps/server/src/platform/media-ref.ts");
-const { artifactUuid } = await import("../apps/server/src/platform/store/tool-artifacts.ts");
+const { AttachmentStore } = await import("../apps/server/src/platform/store/attachments.ts");
+const { MediaResolver, isImagePart, parseMediaRef } = await import("../apps/server/src/platform/media-ref.ts");
 
 const objects = new ObjectStore({
   s3Url: process.env.GUILD_S3_URL ?? "http://127.0.0.1:9000",
@@ -50,10 +46,47 @@ const objects = new ObjectStore({
 const pool = new pg.Pool({ connectionString: databaseUrl, max: 2 });
 const artifacts = new ToolArtifactStore(pool);
 
+const resolver = new MediaResolver({ artifacts, objects, attachments: new AttachmentStore(pool) });
+const imageUri = (part) => `data:${part.mimeType};base64,${part.data}`;
+
+function* imageMessages(record, entryId) {
+  for (const [index, message] of (record.model ?? []).entries()) {
+    if (!Array.isArray(message.content)) continue;
+    const images = message.content.filter(isImagePart);
+    if (images.length === 0) continue;
+    const inlineCount = images.filter((part) => parseMediaRef(part.data) === null).length;
+    // Keep the legacy spill key for ordinary calls and single member
+    // messages. A mixed message's remaining bytes need a separate key.
+    const memberKey = index === 0 ? `entry-${entryId}` : `entry-${entryId}/message-${index}`;
+    const spillKey =
+      inlineCount > 0 && inlineCount < images.length
+        ? `entry-${entryId}/message-${index}/inline`
+        : (message.toolCallId ?? memberKey);
+    const keys = new Set([spillKey]);
+    if (typeof message.toolCallId === "string") keys.add(message.toolCallId);
+    yield { message, images, inlineCount, spillKey, keys };
+  }
+}
+
+// Compare the actual source bytes on a retry, when one side is now a
+// reference. A different MIME type, order, value or number of images leaves
+// the original display copy in place.
+async function matchingImages(orgId, original, replacements) {
+  if (original.length !== replacements?.length) return false;
+  for (const [index, uri] of original.entries()) {
+    const next = replacements[index];
+    if (uri === next) continue;
+    if (parseMediaRef(uri) !== null || parseMediaRef(next) === null) return false;
+    if ((await resolver.resolve(orgId, next)) !== uri) return false;
+  }
+  return true;
+}
+
 let movedEntries = 0;
 let movedImages = 0;
 let movedEvents = 0;
-let droppedImages = 0;
+let unmatchedImages = 0;
+let ambiguousEntryImages = 0;
 /** chat + call → the references its event's images now name. */
 const refsByCall = new Map();
 try {
@@ -62,40 +95,60 @@ try {
        FROM entries e
        JOIN chat_conversations cc ON cc.conversation_id = e.conversation_id
        JOIN chats c ON c.id = cc.chat_id
-      WHERE e.record LIKE '%"type":"image"%'
+      WHERE e.record LIKE '%"image"%'
       ORDER BY e.id`,
   );
+  // An artifact id depends on the chat and call. Find reused keys before
+  // either owner spills, including owners whose entries already hold refs.
+  const seen = new Set();
+  const ambiguous = new Set();
+  for (const row of rows.rows) {
+    for (const { keys } of imageMessages(JSON.parse(row.record), row.id)) {
+      for (const key of keys) {
+        const scoped = `${row.chat_id}:${key}`;
+        if (seen.has(scoped)) ambiguous.add(scoped);
+        seen.add(scoped);
+      }
+    }
+  }
   for (const row of rows.rows) {
     const record = JSON.parse(row.record);
     let changed = false;
-    for (const message of record.model ?? []) {
-      if (!Array.isArray(message.content)) continue;
-      const parts = message.content;
-      if (!parts.some((part) => isImagePart(part) && parseMediaRef(part.data) === null)) continue;
-      const spilled = await spillImageParts(
-        { artifacts, objects },
-        {
-          orgId: row.org_id,
-          chatId: row.chat_id,
-          // A tool result names its call; any other entry (a member message
-          // with attachments) names the entry, so the ids stay deterministic.
-          callId: message.toolCallId ?? `entry-${row.id}`,
-          toolName: message.toolName ?? "member",
-        },
-        parts,
-      );
-      if (spilled.spilled.length === 0) continue;
-      message.content = spilled.parts;
-      if (message.toolCallId !== undefined) {
-        refsByCall.set(`${row.chat_id}:${message.toolCallId}`, spilled.parts.filter(isImagePart).map((part) => part.data));
+    for (const { message, images, inlineCount, spillKey, keys } of imageMessages(record, row.id)) {
+      if ([...keys].some((key) => ambiguous.has(`${row.chat_id}:${key}`))) {
+        ambiguousEntryImages += inlineCount;
+        continue;
       }
-      movedImages += spilled.spilled.length;
-      changed = true;
+      if (inlineCount > 0) {
+        movedImages += inlineCount;
+        changed = true;
+        if (!dryRun) {
+          const spilled = await spillImageParts(
+            { artifacts, objects },
+            { orgId: row.org_id, chatId: row.chat_id, callId: spillKey, toolName: message.toolName ?? "member" },
+            message.content,
+          );
+          if (
+            !(await matchingImages(row.org_id, images.map(imageUri), spilled.parts.filter(isImagePart).map(imageUri)))
+          ) {
+            throw new Error(`Artifact bytes differ from entry ${row.id}. Kept the inline entry.`);
+          }
+          message.content = spilled.parts;
+        }
+      }
+      if (typeof message.toolCallId === "string") {
+        refsByCall.set(`${row.chat_id}:${message.toolCallId}`, message.content.filter(isImagePart).map(imageUri));
+      }
     }
     if (!changed) continue;
     movedEntries += 1;
     if (dryRun) continue;
-    await pool.query("UPDATE entries SET record = $2 WHERE id = $1", [row.id, JSON.stringify(record)]);
+    const updated = await pool.query("UPDATE entries SET record = $2 WHERE id = $1 AND record = $3", [
+      row.id,
+      JSON.stringify(record),
+      row.record,
+    ]);
+    if (updated.rowCount !== 1) throw new Error(`Entry ${row.id} changed during conversion. Rerun to reconcile.`);
   }
 
   const events = await pool.query(
@@ -109,24 +162,29 @@ try {
   for (const row of events.rows) {
     const payload = row.payload;
     const images = payload.images;
+    if (!images.every((uri) => typeof uri === "string")) {
+      unmatchedImages += images.length;
+      continue;
+    }
     if (images.every((uri) => parseMediaRef(uri) !== null)) continue;
-    // The event is the socket copy of its entry: the entry's references are
-    // what it names now. An event whose entry no longer exists keeps none of
-    // its bytes — nothing can read them back.
+    // Only replace the display copy when its durable source is known. An
+    // unmatched event may hold the last copy of the image.
     const refs = refsByCall.get(`${row.chat_id}:${payload.call_id}`);
-    if (refs === undefined) {
-      droppedImages += images.length;
-      delete payload.images;
-    } else {
-      payload.images = refs.map((ref) => `data:image/png;base64,${ref}`);
+    if (!(await matchingImages(row.org_id, images, refs))) {
+      unmatchedImages += images.length;
+      continue;
     }
     movedEvents += 1;
     if (dryRun) continue;
-    await pool.query("UPDATE thread_events SET payload = $2 WHERE id = $1", [row.id, JSON.stringify(payload)]);
+    const updated = await pool.query(
+      "UPDATE thread_events SET payload = jsonb_set(payload, '{images}', $2::jsonb) WHERE id = $1 AND payload->'images' = $3::jsonb",
+      [row.id, JSON.stringify(refs), JSON.stringify(images)],
+    );
+    if (updated.rowCount !== 1) throw new Error(`Event ${row.id} changed during conversion. Rerun to reconcile.`);
   }
   console.log(
     `${dryRun ? "[dry run] " : ""}entries ${movedEntries} (images ${movedImages}), ` +
-      `events ${movedEvents} (dropped ${droppedImages} orphaned images)`,
+      `events ${movedEvents} (preserved ${unmatchedImages} unmatched event images, ${ambiguousEntryImages} ambiguous inline entry images)`,
   );
 } finally {
   await pool.end();

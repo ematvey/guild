@@ -142,7 +142,9 @@ describe("agent and skill state frames", () => {
   }, async () => {
     const { token: otherToken } = await memberToken("coordination-viewer@example.com");
     const { agent } = await api<{ agent: { id: string } }>(stack.memberToken, "POST", "/api/v1/agents", {
-      name: "Coordination activity", model: "GLM-Test-Model", visibility: "org",
+      name: "Coordination activity",
+      model: "GLM-Test-Model",
+      visibility: "org",
       resources: { assistant: { enabled: true, admission: { mode: "off", sources: ["project"] } } },
     });
     const [owner, admin, other, legacy] = await Promise.all(
@@ -156,9 +158,15 @@ describe("agent and skill state frames", () => {
         socket.send(JSON.stringify({ type: "sync", coordination_agent_id: agent.id }));
         await expect(waitFrame(socket, belongs)).resolves.toMatchObject({ snapshot: { paused: false, outcomes: [] } });
       }
-      const { input_id } = await api<{ input_id: string }>(stack.memberToken, "POST", root + "/sources/project/events", {
-        event_id: "activity-event", content: "Untrusted project update",
-      });
+      const { input_id } = await api<{ input_id: string }>(
+        stack.memberToken,
+        "POST",
+        root + "/sources/project/events",
+        {
+          event_id: "activity-event",
+          content: "Untrusted project update",
+        },
+      );
       const hasOutcome = (frame: Frame) => belongs(frame) && outcomes(frame).length > 0;
       await expect(waitFrame(owner, hasOutcome)).resolves.toMatchObject({
         snapshot: { paused: false, outcomes: [{ id: input_id, decision: "ignored", owned: true }] },
@@ -173,7 +181,9 @@ describe("agent and skill state frames", () => {
       await api(stack.memberToken, "PUT", root + "/coordination/pause", { paused: true });
       const paused = (f: Frame) => belongs(f) && (f.snapshot as { paused: boolean }).paused;
       await expect(waitFrame(other, paused)).resolves.toMatchObject({ snapshot: { paused: true, outcomes: [] } });
-      await expect(waitFrame(owner, paused)).resolves.toMatchObject({ snapshot: { paused: true, outcomes: [{ id: input_id }] } });
+      await expect(waitFrame(owner, paused)).resolves.toMatchObject({
+        snapshot: { paused: true, outcomes: [{ id: input_id }] },
+      });
       await stack.env.db.query("UPDATE users SET role='member' WHERE id=$1", [stack.adminId]);
       try {
         await waitFrame(admin, (frame) => paused(frame) && outcomes(frame).length === 0);
@@ -462,7 +472,8 @@ describe("agent and skill state frames", () => {
       }
       expect(textFrames(idleAdmin).some(watched)).toBe(false);
 
-      await stack.env.app.platform.agents.lifecycle.purgeById(stack.orgId, agentId);
+      await stack.env.db.query("UPDATE agents SET status = 'deleting', purge_after = now() WHERE id = $1", [agentId]);
+      expect(await stack.env.app.platform.agents.lifecycle.purgeById(stack.orgId, agentId)).toBe(true);
       const purged = await waitFrame(reconnected, (frame) => watched(frame) && frame.detail === null);
       expect(purged).toEqual(forbidden);
     } finally {

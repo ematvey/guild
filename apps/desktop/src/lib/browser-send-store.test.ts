@@ -8,6 +8,7 @@ import {
 } from "./browser-send-store";
 import {
   captureCommand,
+  changeFirstSendApproval,
   detachCommandDraft,
   selectRestoredCommand,
   submitCommand,
@@ -58,7 +59,7 @@ const command = () =>
   });
 const api = (): SubmissionIO => ({
   create: vi.fn(async () => "created"),
-  created: vi.fn(),
+  setApproval: vi.fn(async () => {}),
   upload: vi.fn(async (_chat, a) => ({ ...a, id: "uploaded" })),
   uploaded: vi.fn(),
   prepare: vi.fn(async (text) => ({ prompt: text })),
@@ -139,12 +140,86 @@ describe("browser file and command persistence lifecycle", () => {
     expect((await restoring).commands.size).toBe(0);
     expect(backend.records.size).toBe(0);
   });
+  it("retries the captured first-send approval after reload before uploading or submitting", async () => {
+    const store = new BrowserSendStore("scope", new Memory());
+    const send = command();
+    send.originChatId = null;
+    send.chatId = null;
+    send.pendingApprovalMode = "ask";
+    const first = api();
+    first.checkpoint = (c) => store.saveCommand(c);
+    first.setApproval = vi.fn().mockRejectedValue(new Error("offline"));
+    await expect(submitCommand(send, first)).rejects.toThrow("offline");
+    expect(first.upload).not.toHaveBeenCalled();
+    expect(first.submit).not.toHaveBeenCalled();
+
+    const restored = (await store.restore()).commands.get(send.id)!;
+    const retry = api();
+    const acknowledged = deferred<void>();
+    retry.setApproval = vi.fn(() => acknowledged.promise);
+    const pending = submitCommand(restored, retry);
+    await vi.waitFor(() => expect(retry.setApproval).toHaveBeenCalledWith("created", "ask"));
+    expect(retry.create).not.toHaveBeenCalled();
+    expect(retry.upload).not.toHaveBeenCalled();
+    expect(retry.submit).not.toHaveBeenCalled();
+    acknowledged.resolve();
+    await pending;
+    expect(retry.submit).toHaveBeenCalledTimes(1);
+  });
+  it("retries under the policy the Member saved after a failed full-access send", async () => {
+    const store = new BrowserSendStore("scope", new Memory());
+    const send = command();
+    send.originChatId = null;
+    send.chatId = null;
+    send.pendingApprovalMode = "full_access";
+    const io = api();
+    io.checkpoint = (c) => store.saveCommand(c);
+    io.setApproval = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    await expect(submitCommand(send, io)).rejects.toThrow("offline");
+    await changeFirstSendApproval(send, "ask", io);
+    const restored = (await store.restore()).commands.get(send.id)!;
+    await submitCommand(restored, io);
+    expect(vi.mocked(io.setApproval).mock.calls).toEqual([
+      ["created", "full_access"],
+      ["created", "ask"],
+    ]);
+    expect(io.submit).toHaveBeenCalledTimes(1);
+  });
+  it("keeps a newer explicit choice when a failed first send is retried", async () => {
+    const store = new BrowserSendStore("scope", new Memory());
+    const send = command();
+    send.originChatId = null;
+    send.chatId = null;
+    send.pendingApprovalMode = "full_access";
+    const io = api();
+    io.checkpoint = (c) => store.saveCommand(c);
+    io.setApproval = vi.fn().mockRejectedValueOnce(new Error("offline"));
+    await expect(submitCommand(send, io)).rejects.toThrow("offline");
+
+    const retry = deferred<void>();
+    io.setApproval = vi
+      .fn()
+      .mockImplementationOnce(() => retry.promise)
+      .mockResolvedValue(undefined);
+    const pending = submitCommand(send, io);
+    await vi.waitFor(() => expect(io.setApproval).toHaveBeenCalledWith("created", "full_access"));
+    const pick = changeFirstSendApproval(send, "ask", io);
+    retry.resolve();
+    await Promise.all([pick, pending]);
+    expect(vi.mocked(io.setApproval).mock.calls).toEqual([
+      ["created", "full_access"],
+      ["created", "ask"],
+    ]);
+    expect(io.submit).toHaveBeenCalledTimes(1);
+    expect((await store.restore()).commands.get(send.id)?.pendingApprovalMode).toBeUndefined();
+  });
   it("reload mid-upload retains the command ID and resumes after each successful checkpoint", async () => {
     const backend = new Memory();
     const store = new BrowserSendStore("scope", backend);
     const send = command();
     send.chatId = null;
     send.originChatId = null;
+    send.pendingApprovalMode = "ask";
     send.attachments.push(attachment("second.txt"));
     const api1 = api();
     api1.checkpoint = (c) => store.saveCommand(c);
@@ -155,6 +230,8 @@ describe("browser file and command persistence lifecycle", () => {
     await expect(submitCommand(send, api1)).rejects.toThrow("disconnected");
     const recovered = (await new BrowserSendStore("scope", backend).restore()).commands.get(send.id)!;
     expect(recovered.chatId).toBe("created");
+    expect(api1.setApproval).toHaveBeenCalledWith("created", "ask");
+    expect(recovered.pendingApprovalMode).toBeUndefined();
     expect(await recovered.attachments[1].file?.text()).toBe("hello");
     const api2 = api();
     api2.submit = vi.fn(async () => {

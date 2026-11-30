@@ -9,6 +9,8 @@ import { decryptSecret, encryptSecret, maskSecretLen } from "../crypto.js";
 import { ApiError } from "../errors.js";
 import { sortedJson } from "../domain/json.js";
 import { requireJsonBody, requireAdminUser, queryParam } from "./error.js";
+import { fetchDiscovery } from "../oidc-discovery.js";
+import { withTransaction, type PoolClient } from "../db.js";
 import { isUuid } from "../time.js";
 import type { UserRow } from "../store/identity.js";
 
@@ -17,6 +19,7 @@ const NONCE_COOKIE = "guild_oidc_nonce";
 
 interface OidcStateClaims {
   org: string;
+  provider: string;
   /** Origin the login was started from; the callback redirects the browser
    *  back here with the session token in the URL fragment. */
   app: string;
@@ -78,36 +81,6 @@ function verifyStateJwt(ctx: IdentityCtx, token: string): OidcStateClaims {
  *  security-relevant URLs. */
 function serverOrigin(ctx: IdentityCtx): string {
   return ctx.config.apiUrl.replace(/\/+$/, "");
-}
-
-interface Discovery {
-  authorization_endpoint: string;
-  token_endpoint: string;
-  userinfo_endpoint?: string;
-}
-
-async function fetchDiscovery(issuer: string): Promise<Discovery> {
-  const url = `${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
-  let res: Response;
-  try {
-    res = await fetch(url);
-  } catch (error) {
-    throw ApiError.internal(`oidc discovery failed: ${(error as Error).message}`);
-  }
-  if (!res.ok) throw ApiError.internal(`oidc discovery failed: ${res.status} ${res.statusText}`);
-  try {
-    const body = (await res.json()) as Partial<Discovery>;
-    if (typeof body.authorization_endpoint !== "string" || typeof body.token_endpoint !== "string") {
-      throw new Error("missing endpoints");
-    }
-    return {
-      authorization_endpoint: body.authorization_endpoint,
-      token_endpoint: body.token_endpoint,
-      userinfo_endpoint: body.userinfo_endpoint,
-    };
-  } catch (error) {
-    throw ApiError.internal(`oidc discovery parse failed: ${(error as Error).message}`);
-  }
 }
 
 function validNonce(nonce: string): boolean {
@@ -174,14 +147,15 @@ export async function resolveOidcUser(
   emailVerified: boolean,
   displayName: string | null,
   avatarUrl: string | null,
+  db?: PoolClient,
 ): Promise<UserRow> {
   if (!emailVerified) {
     throw ApiError.unauthorized("idp did not verify the email claim");
   }
-  const existing = await ctx.identity.findByEmail(org, email);
+  const existing = await ctx.identity.findByEmail(org, email, db);
   if (existing !== null && existing.identity_type === "oidc") {
     if (existing.display_name !== displayName || existing.avatar_url !== avatarUrl) {
-      await ctx.identity.updateOidcProfile(existing.id, displayName, avatarUrl);
+      await ctx.identity.updateOidcProfile(existing.id, displayName, avatarUrl, db);
       return { ...existing, display_name: displayName, avatar_url: avatarUrl };
     }
     return existing;
@@ -192,7 +166,7 @@ export async function resolveOidcUser(
       "this email belongs to a password account; oidc linking is a separate admin flow",
     );
   }
-  return ctx.identity.createOidcUser(org, email, displayName, avatarUrl);
+  return ctx.identity.createOidcUser(org, email, displayName, avatarUrl, db);
 }
 
 export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void {
@@ -277,11 +251,10 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
     const appOrigin = serverOrigin(ctx);
     const redirectUri = `${appOrigin}/api/v1/auth/oidc/callback`;
     const dest = queryParam(req, "return_to");
-    const returnTo = typeof dest === "string" && /^\/control(?:[/?]|$)/.test(dest)
-      ? dest
-      : undefined;
+    const returnTo = typeof dest === "string" && /^\/control(?:[/?]|$)/.test(dest) ? dest : undefined;
     const state = signStateJwt(ctx, {
       org: orgId,
+      provider: row.id,
       app: appOrigin,
       returnTo,
       exp: Math.floor(Date.now() / 1000) + STATE_TTL_SECONDS,
@@ -320,6 +293,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
 
     const row = await ctx.oidc.get(org);
     if (row === null) throw ApiError.notFound("no oidc config for org");
+    if (oidcState.provider !== row.id) throw ApiError.unauthorized("SSO provider changed. Sign in again.");
     let clientSecret: string;
     try {
       clientSecret = decryptSecret(ctx.masterKey(), row.encrypted_client_secret);
@@ -334,6 +308,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
       const res = await fetch(discovery.token_endpoint, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
+        redirect: "error",
         body: new URLSearchParams({
           grant_type: "authorization_code",
           code,
@@ -382,18 +357,19 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
 
     // Provision on first login with the IdP profile, refresh it when the
     // claims change, then hand out a session.
-    const user = await resolveOidcUser(ctx, org, email, emailVerified, displayName, avatarUrl);
-    // The refresh token is the user's IdP link: stored so activity can
-    // revalidate the account later. A provider that issues none leaves the
-    // user without a link, and the recheck skips them.
-    if (typeof tokenResp.refresh_token === "string" && tokenResp.refresh_token !== "") {
+    const [, token] = await withTransaction(ctx.oidc.pool, async (db) => {
+      await ctx.oidc.requireProvider(db, org, row.id);
+      const user = await resolveOidcUser(ctx, org, email, emailVerified, displayName, avatarUrl, db);
+      const refresh = tokenResp.refresh_token;
       await ctx.oidc.saveIdentity(
+        db,
         user.id,
+        row.id,
         discovery.token_endpoint,
-        encryptSecret(ctx.masterKey(), tokenResp.refresh_token),
+        typeof refresh === "string" && refresh !== "" ? encryptSecret(ctx.masterKey(), refresh) : null,
       );
-    }
-    const [, token] = await ctx.identity.createSession(user.id);
+      return ctx.identity.createSession(user.id, db);
+    });
 
     // Back to the web app; the token rides in the URL fragment so it never
     // reaches the server again, and the app picks it up on load.

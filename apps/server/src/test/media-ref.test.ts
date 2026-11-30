@@ -19,7 +19,21 @@ const ARTIFACT = "01a1acfc-8391-70cd-9f6e-3a2b1c4d5e6f";
 
 function fakeStores(): { stores: SpillStores; objects: Map<string, Buffer> } {
   const objects = new Map<string, Buffer>();
-  const rows = new Map<string, { id: string; org_id: string; chat_id: string; filename: string; content_type: string; size_bytes: number; tool_name: string; call_id: string; created_at: string }>();
+  const rows = new Map<
+    string,
+    {
+      id: string;
+      org_id: string;
+      chat_id: string;
+      filename: string;
+      content_type: string;
+      size_bytes: number;
+      object_key: string;
+      tool_name: string;
+      call_id: string;
+      created_at: string;
+    }
+  >();
   const artifacts = {
     async get(_orgId: string, id: string) {
       const row = rows.get(id);
@@ -30,8 +44,29 @@ function fakeStores(): { stores: SpillStores; objects: Map<string, Buffer> } {
     async listForChat(_orgId: string, _chatId: string) {
       return [...rows.values()];
     },
-    async create(id: string, orgId: string, chatId: string, filename: string, contentType: string, sizeBytes: number, _objectKey: string, toolName: string, callId: string) {
-      const row = { id, org_id: orgId, chat_id: chatId, filename, content_type: contentType, size_bytes: sizeBytes, tool_name: toolName, call_id: callId, created_at: "t" };
+    async create(
+      id: string,
+      orgId: string,
+      chatId: string,
+      filename: string,
+      contentType: string,
+      sizeBytes: number,
+      objectKey: string,
+      toolName: string,
+      callId: string,
+    ) {
+      const row = {
+        id,
+        org_id: orgId,
+        chat_id: chatId,
+        filename,
+        content_type: contentType,
+        size_bytes: sizeBytes,
+        object_key: objectKey,
+        tool_name: toolName,
+        call_id: callId,
+        created_at: "t",
+      };
       rows.set(id, row);
       return row;
     },
@@ -39,6 +74,9 @@ function fakeStores(): { stores: SpillStores; objects: Map<string, Buffer> } {
   const objectStore = {
     async put(key: string, bytes: Buffer) {
       objects.set(key, bytes);
+    },
+    async delete(key: string) {
+      objects.delete(key);
     },
     async get(key: string) {
       const bytes = objects.get(key);
@@ -107,7 +145,11 @@ describe("media references", () => {
         destroy: () => {},
       } as never,
       artifacts: stores.artifacts,
-      attachments: { get: async () => { throw new Error("no attachment"); } } as never,
+      attachments: {
+        get: async () => {
+          throw new Error("no attachment");
+        },
+      } as never,
     };
     const resolver = new MediaResolver(counted);
     const uri = `data:image/png;base64,${ref}`;

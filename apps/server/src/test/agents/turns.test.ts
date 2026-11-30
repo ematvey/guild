@@ -186,8 +186,10 @@ describe("manual routine runs", () => {
     });
     expect(created.statusCode).toBe(200);
     const agentId = created.json().agent.id as string;
-    await stack.env.db.query("INSERT INTO agent_access (agent_id, user_id, level) VALUES ($1, $2, 'edit')",
-      [agentId, stack.memberId]);
+    await stack.env.db.query("INSERT INTO agent_access (agent_id, user_id, level) VALUES ($1, $2, 'edit')", [
+      agentId,
+      stack.memberId,
+    ]);
     const routines = `/api/v1/control/agents/${agentId}/routines`;
     const scheduled = await stack.env.app.inject({
       method: "POST",
@@ -198,11 +200,17 @@ describe("manual routine runs", () => {
     expect(scheduled.statusCode).toBe(200);
     const url = `${routines}/${scheduled.json().routine.id}/run`;
 
-    const editorRun = await stack.env.app.inject({ method: "POST", url, headers: { authorization: auth().authorization! } });
+    const editorRun = await stack.env.app.inject({
+      method: "POST",
+      url,
+      headers: { authorization: auth().authorization! },
+    });
     expect(editorRun.statusCode).toBe(200);
     expect(editorRun.json()).toMatchObject({ run: { user_id: stack.adminId }, chat_id: null });
     const ownerRun = await stack.env.app.inject({
-      method: "POST", url, headers: { authorization: adminHeaders.authorization },
+      method: "POST",
+      url,
+      headers: { authorization: adminHeaders.authorization },
     });
     expect(ownerRun.statusCode).toBe(200);
     const ownerChatId = ownerRun.json().chat_id;

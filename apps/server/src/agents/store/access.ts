@@ -6,22 +6,15 @@
 import type { PlatformPool } from "../../platform/db.js";
 import type { UserRow } from "../../platform/store/identity.js";
 import type { AccessLevel, AccessStore } from "../../platform/store/access.js";
-import {
-  accessPredicate,
-  editPredicate,
-  userViewer,
-  type ViewerSql,
-} from "../../platform/store/access.js";
+import { accessPredicate, editPredicate, userViewer, type ViewerSql } from "../../platform/store/access.js";
 import type { Agent, AgentAccess, AgentRole } from "../types.js";
 
 /** Visibility-filtered agent reads bind the viewer as $1 = org id,
  *  $2 = caller is admin, $3 = caller user id. */
-export const visiblePredicate = (alias: string, viewer?: ViewerSql): string =>
-  accessPredicate("agent", alias, viewer);
+export const visiblePredicate = (alias: string, viewer?: ViewerSql): string => accessPredicate("agent", alias, viewer);
 
 /** The managing viewer's agent reads also bind the edit entry. */
-export const editablePredicate = (alias: string): string =>
-  editPredicate("agent", alias);
+export const editablePredicate = (alias: string): string => editPredicate("agent", alias);
 
 function accessForLevel(level: AccessLevel | null): AgentAccess {
   if (level === "edit") {
@@ -50,17 +43,12 @@ export class AgentGrants {
         can_use: true,
       };
     }
-    return accessForLevel(
-      await this.accessStore.level("agent", agent.id, user),
-    );
+    return accessForLevel(await this.accessStore.level("agent", agent.id, user));
   }
 
   /** The users among `userIds` who may see the agent: the list's predicate,
    *  evaluated per user. */
-  async visibleUserIds(
-    agentId: string,
-    userIds: readonly string[],
-  ): Promise<string[]> {
+  async visibleUserIds(agentId: string, userIds: readonly string[]): Promise<string[]> {
     if (userIds.length === 0) return [];
     const res = await this.pool.query<{ id: string }>(
       `SELECT u.id FROM users u JOIN agents a ON a.id = $1
@@ -74,10 +62,7 @@ export class AgentGrants {
   /** For each of `userIds` in the org, the ids of the org's agents that user
    *  may see and their level on each, in one read. A user outside the org, or
    *  one who sees nothing, maps to an empty map. */
-  async visibleAgentIds(
-    orgId: string,
-    userIds: readonly string[],
-  ): Promise<Map<string, Map<string, AccessLevel>>> {
+  async visibleAgentIds(orgId: string, userIds: readonly string[]): Promise<Map<string, Map<string, AccessLevel>>> {
     return this.accessStore.visibleIds(orgId, "agent", userIds);
   }
 }

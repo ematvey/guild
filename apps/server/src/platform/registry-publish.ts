@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import type { ObjectStore } from "./s3.js";
-import type { RegistryStore } from "./store/registry.js";
+import { supersededVersion, type RegistryStore } from "./store/registry.js";
 import type { TeamStore } from "./store/teams.js";
 import type { EventStore } from "./store/events.js";
 import { parseBundle, readBundleFile } from "./bundle.js";
@@ -23,7 +23,7 @@ export function bundleSha256(data: Buffer): string {
 }
 
 export interface RegistryPublishDeps {
-  registry: Pick<RegistryStore, "itemControl" | "upsertVersion">;
+  registry: Pick<RegistryStore, "itemControl" | "upsertVersion" | "publishGate" | "getVersionMeta">;
   teams: Pick<TeamStore, "isMember">;
   events: Pick<EventStore, "emit">;
   objects: Pick<ObjectStore, "put">;
@@ -38,8 +38,7 @@ export interface Publisher {
   label: string;
 }
 
-/** The object store refused the bundle bytes after the version row was
- *  accepted; a retry re-writes the same content-addressed key. */
+/** The object store refused the bytes before the version was published. */
 export class BundleWriteError extends Error {
   constructor(cause: unknown) {
     super(`object store write failed: ${(cause as Error).message}`);
@@ -67,6 +66,14 @@ export async function publishRegistryBundle(
   const isTeamMember =
     control?.owner_team_id != null ? await deps.teams.isMember(orgId, control.owner_team_id, userId) : false;
 
+  await deps.registry.publishGate(orgId, kind, slug, userId, role, isTeamMember);
+  if (
+    control?.latest_version != null &&
+    control.latest_version !== version &&
+    (await deps.registry.getVersionMeta(orgId, kind, slug, version))
+  )
+    throw supersededVersion();
+
   // Skill projection: SKILL.md text and the file list with per-file
   // hashes, stored on the version row for the panel and the editor.
   let skill: { md_text: string; files: Array<{ path: string; size: number; sha256: string }> } | null = null;
@@ -80,9 +87,13 @@ export async function publishRegistryBundle(
     };
   }
 
-  // Metadata first: only an accepted upsert (new version, unchanged
-  // republish) commits a row; a superseded publish is refused before any
-  // bundle bytes land, so the old release's object stays intact.
+  // Content-addressed bytes can be staged independently. Only the locked
+  // metadata commit publishes the version or changes its approval.
+  try {
+    await deps.objects.put(key, bytes);
+  } catch (error) {
+    throw new BundleWriteError(error);
+  }
   await deps.registry.upsertVersion(
     orgId,
     kind,
@@ -94,13 +105,7 @@ export async function publishRegistryBundle(
     sha256,
     userId,
     skill,
-    { userId, role, isTeamMember },
   );
-  try {
-    await deps.objects.put(key, bytes);
-  } catch (error) {
-    throw new BundleWriteError(error);
-  }
   // The activity feed tells a first publish from a republish. Skill events
   // carry the publisher; best-effort.
   const actor = kind === "skill" ? { user_id: userId, actor: publisher.label } : {};

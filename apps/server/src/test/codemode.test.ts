@@ -250,7 +250,9 @@ describe("codemode over the chat loop", () => {
         expect(output.content).toMatch(/\["firecrawl_map",\s*"firecrawl_web_fetch",\s*"firecrawl_web_search"\]/);
         expect(output.content).toContain("Example result");
       } finally {
-        await stack.env.db.query("DELETE FROM integration_secrets WHERE org_id = $1 AND integration = 'firecrawl'", [stack.orgId]);
+        await stack.env.db.query("DELETE FROM integration_secrets WHERE org_id = $1 AND integration = 'firecrawl'", [
+          stack.orgId,
+        ]);
         await stack.env.db.query("DELETE FROM integrations WHERE org_id = $1 AND name = 'firecrawl'", [stack.orgId]);
         firecrawl.closeAllConnections();
         await new Promise<void>((resolve) => firecrawl.close(() => resolve()));

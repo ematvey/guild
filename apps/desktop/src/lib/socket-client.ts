@@ -62,6 +62,7 @@ export interface SocketHandlers {
   onMachineList?: (machines: MachineInfo[]) => void;
   /** One machine's socket presence flip (claimed or released). */
   onMachineStatus?: (machine_id: string, online: boolean) => void;
+  onThreadApproval?: (frame: Extract<ServerFrame, { type: "thread_approval" }>) => void;
   onChatStatus: (frame: { chat_id: string; generating: boolean }) => void;
   onFrame: (frame: { chat_id: string; machine_id: string | null; event: StreamEvent }) => void;
   onSync: (chat_id: string, phase: "begin" | "done") => void;
@@ -100,11 +101,8 @@ export interface SocketHandlers {
   onMemberProfile?: (user: UserInfo) => void;
 }
 
-/** Optional server frames this client applies: one changed chat-list row
- *  instead of the whole list. */
-export const SOCKET_FEATURES = import.meta.env.MODE === "control" ? "coordination_watch" : "chat_row";
-
-/** Converts the current HTTP origin into the WebSocket origin. */
+/** Optional server features this surface applies. */
+export const SOCKET_FEATURES = import.meta.env.MODE === "control" ? "coordination_watch" : "chat_row,thread_approval";
 
 /** The wait before redial number `failures` (0-based): exponential from
  *  1 s to a 30 s cap with full jitter, so tabs that lost the same server do
@@ -168,6 +166,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "subagent_tree":
       handlers.onSubagentTree?.(message.chat_id, message.nodes);
+      return;
+    case "thread_approval":
+      handlers.onThreadApproval?.(message);
       return;
     case "chat_status":
       handlers.onChatStatus({ chat_id: message.chat_id, generating: message.generating });

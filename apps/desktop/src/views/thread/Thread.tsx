@@ -225,15 +225,11 @@ function ThreadView(props: ThreadProps) {
   // own frame has not arrived yet. A reconnect cannot leave it stuck: the
   // resync's frame retires the pending send and `generating` takes over.
   const busy = busyFrom(openGenerating, pendingSend, viewChatId);
-  // The chat a pre-send pick belongs to: the first send creates the chat and
-  // persists the picked mode; the load effect below skips that chat once so
-  // the pick survives instead of being refetched back to "default".
-  const justCreatedApprovalRef = useRef<string | null>(null);
   // The chat this client just created: it has no sidebar row yet, so it
   // reads as an unknown thread rather than a read-only one until the row
   // lands.
   const justCreatedChatRef = useRef<string | null>(null);
-  const approval = useApprovalMode({ chatId: viewChatId, justCreatedApprovalRef });
+  const approval = useApprovalMode(viewChatId, composer);
   // The composer's project binding. The chip renders only when a project
   // is actually bound or pre-picked (project context) — a plain chat-mode
   // chat shows no project affordance at all. On a new (unsent) chat the
@@ -244,7 +240,7 @@ function ThreadView(props: ThreadProps) {
   pickedProjectRef.current = pickedProject;
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const openRow = viewChatId
-    ? chats?.find((c) => c.id === viewChatId) ?? archivedChats?.find((c) => c.id === viewChatId)
+    ? (chats?.find((c) => c.id === viewChatId) ?? archivedChats?.find((c) => c.id === viewChatId))
     : undefined;
   // The visible chat's subtree, from the per-chat map the socket fills. It
   // survives navigation, so returning to a chat renders its tree at once.
@@ -266,7 +262,6 @@ function ThreadView(props: ThreadProps) {
       pickedProjectRef,
       approvalMode: approval.approvalMode,
     },
-    justCreatedApprovalRef,
     justCreatedChatRef,
     pushRoute,
   });
@@ -278,6 +273,7 @@ function ThreadView(props: ThreadProps) {
   const genuiHost = useMemo<GenuiHost>(() => ({ send: (text) => void sendRef.current("normal", text) }), []);
   const recoverMissingChatRef = useRef<() => void>(() => {});
   const { socketRef } = useMemberSocket({
+    applyThreadApproval: approval.applyThreadApproval,
     signOut,
     thread,
     outgoing: { outgoingRef, observedUserIdsRef: composer.observedUserIdsRef, settleOutgoing: outgoing.settleOutgoing },
@@ -585,9 +581,9 @@ function ThreadView(props: ThreadProps) {
   const controlRoute = isControlRoute(route);
   const paneLayout = tabPaneLayout(route, isMobile);
   const settingsSection = route.settingsSection;
-  const projectsDestination = route.projectsPage || (
-    route.projectId !== null && route.chatId === null && !route.newChat && paneLayout.mainPane === "chat"
-  );
+  const projectsDestination =
+    route.projectsPage ||
+    (route.projectId !== null && route.chatId === null && !route.newChat && paneLayout.mainPane === "chat");
   const lastChat = useRef<{ chatId: string | null; projectId: string | null }>({ chatId: null, projectId: null });
   useEffect(() => {
     if (paneLayout.mainPane === "chat" && !projectsDestination && route.overlay === null) {
@@ -597,7 +593,14 @@ function ThreadView(props: ThreadProps) {
   const switchTab = (tab: RailTab) => {
     if (tab === "chats") {
       if (paneLayout.mainPane !== "chat" || projectsDestination) {
-        pushRoute({ ...CHAT_ROOT, ...lastChat.current, tab: "chats", agents: null, settingsSection: null, settingsDetail: null });
+        pushRoute({
+          ...CHAT_ROOT,
+          ...lastChat.current,
+          tab: "chats",
+          agents: null,
+          settingsSection: null,
+          settingsDetail: null,
+        });
         sidebarState.setCollapsed(false);
       }
       return;
@@ -710,77 +713,100 @@ function ThreadView(props: ThreadProps) {
 
   const openCreationChat = (request: string) => {
     const draft = readDraft(draftStorage, null);
-    const prompt = draft === request || draft?.startsWith(`${request}\n\n`)
-      ? draft
-      : draft ? `${request}\n\n${draft}` : request;
+    const prompt =
+      draft === request || draft?.startsWith(`${request}\n\n`) ? draft : draft ? `${request}\n\n${draft}` : request;
     writeDraft(draftStorage, null, prompt);
     composer.setPrompt(prompt);
     newChat();
   };
   // A route page takes the column right of the rail until the member returns to chat.
-  const routePage =
-    controlRoute ? (
-      <RoutePage isMobile={isMobile} onOpenDrawer={openDrawer}>
-        <div className="m-auto flex flex-col items-center gap-4 p-4">
-          <Button onClick={() => openExternal(serverUrl() + routePath(route), { link: true })}>Open Guild Control Center</Button>
-          <Button variant="ghost" onClick={() => switchTab("chats")}>Back to chats</Button>
-        </div>
-      </RoutePage>
-    ) : projectsDestination ? (
-      <RoutePage isMobile={isMobile} title="Projects" onOpenDrawer={openDrawer}>
-        {renderSidebar("projects")}
-      </RoutePage>
-    ) : route.agents?.view === "agent" && route.agents.personalRoutines ? (
-      <RoutePage isMobile={isMobile} title="Scheduled tasks" onOpenDrawer={openDrawer}>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {personalAgent?.id === route.agents.agentId ? (
-            <div>
-              <AgentRoutinesPage agentId={route.agents.agentId} routineId={route.agents.routineId}
-                routineRunId={route.agents.routineRunId}
-                canManage={personalAgent.can_manage} onOpenChat={openChat}
-                onNavigate={(next) => {
-                  if (next.view === "agent" && next.tab === "routines") {
-                    pushRoute({ ...CHAT_ROOT, agents: { ...next, personalRoutines: true } });
-                  }
-                }} />
+  const routePage = controlRoute ? (
+    <RoutePage isMobile={isMobile} onOpenDrawer={openDrawer}>
+      <div className="m-auto flex flex-col items-center gap-4 p-4">
+        <Button onClick={() => openExternal(serverUrl() + routePath(route), { link: true })}>
+          Open Guild Control Center
+        </Button>
+        <Button variant="ghost" onClick={() => switchTab("chats")}>
+          Back to chats
+        </Button>
+      </div>
+    </RoutePage>
+  ) : projectsDestination ? (
+    <RoutePage isMobile={isMobile} title="Projects" onOpenDrawer={openDrawer}>
+      {renderSidebar("projects")}
+    </RoutePage>
+  ) : route.agents?.view === "agent" && route.agents.personalRoutines ? (
+    <RoutePage isMobile={isMobile} title="Scheduled tasks" onOpenDrawer={openDrawer}>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {personalAgent?.id === route.agents.agentId ? (
+          <div>
+            <AgentRoutinesPage
+              agentId={route.agents.agentId}
+              routineId={route.agents.routineId}
+              routineRunId={route.agents.routineRunId}
+              canManage={personalAgent.can_manage}
+              onOpenChat={openChat}
+              onNavigate={(next) => {
+                if (next.view === "agent" && next.tab === "routines") {
+                  pushRoute({ ...CHAT_ROOT, agents: { ...next, personalRoutines: true } });
+                }
+              }}
+            />
+          </div>
+        ) : (
+          <>
+            <PageHeader variant="work" title="Scheduled tasks" />
+            <div className="work-page-content">
+              {allAgents === null || pushed === null ? (
+                <LoadingRows rows={3} />
+              ) : (
+                <p className="text-muted-foreground">Scheduled tasks are unavailable.</p>
+              )}
             </div>
-          ) : (
-            <>
-              <PageHeader variant="work" title="Scheduled tasks" />
-              <div className="work-page-content">
-                {allAgents === null || pushed === null
-                  ? <LoadingRows rows={3} />
-                  : <p className="text-muted-foreground">Scheduled tasks are unavailable.</p>}
-              </div>
-            </>
-          )}
-        </div>
-      </RoutePage>
-    ) : paneLayout.mainPane === "appsPage" && route.apps !== undefined && route.apps !== null ? (
-      <RoutePage isMobile={isMobile} title="Apps" onOpenDrawer={openDrawer}>
-        <AppsSurface
-          route={route.apps}
-          isMobile={isMobile}
-          pushRoute={pushRoute}
-          onOpenChat={openChat}
-          onCreateApp={() => openCreationChat("Help me build an app. Ask what it should do, who will use it, and what data it needs.")}
-        />
-      </RoutePage>
-    ) : paneLayout.mainPane === "skillsPage" && route.skills !== null ? (
-      <RoutePage isMobile={isMobile} title="Customize" onOpenDrawer={openDrawer}>
-        <SkillsPage
-          route={route.skills}
-          me={{ email, displayName: displayName ?? undefined, role }}
-          onCreateSkill={() => openCreationChat("Help me create a reusable skill. Ask what it should do, when to use it, and what examples or files it needs.")}
-          pushRoute={pushRoute}
-        />
-      </RoutePage>
-    ) : null;
+          </>
+        )}
+      </div>
+    </RoutePage>
+  ) : paneLayout.mainPane === "appsPage" && route.apps !== undefined && route.apps !== null ? (
+    <RoutePage isMobile={isMobile} title="Apps" onOpenDrawer={openDrawer}>
+      <AppsSurface
+        route={route.apps}
+        isMobile={isMobile}
+        pushRoute={pushRoute}
+        onOpenChat={openChat}
+        onCreateApp={() =>
+          openCreationChat("Help me build an app. Ask what it should do, who will use it, and what data it needs.")
+        }
+      />
+    </RoutePage>
+  ) : paneLayout.mainPane === "skillsPage" && route.skills !== null ? (
+    <RoutePage isMobile={isMobile} title="Customize" onOpenDrawer={openDrawer}>
+      <SkillsPage
+        route={route.skills}
+        me={{ email, displayName: displayName ?? undefined, role }}
+        onCreateSkill={() =>
+          openCreationChat(
+            "Help me create a reusable skill. Ask what it should do, when to use it, and what examples or files it needs.",
+          )
+        }
+        pushRoute={pushRoute}
+      />
+    </RoutePage>
+  ) : null;
 
   const composerEnabled = models === null || Boolean(model);
   const composerVisible = routePage === null && route.tab === "chats" && !route.previewFull;
   useEffect(() => {
-    if (isMobile || !composerVisible || !composerEnabled || access === "readonly" || navigating || overlay || route.searchOpen) return;
+    if (
+      isMobile ||
+      !composerVisible ||
+      !composerEnabled ||
+      access === "readonly" ||
+      navigating ||
+      overlay ||
+      route.searchOpen
+    )
+      return;
     const frame = requestAnimationFrame(() => {
       const textarea = ta.current;
       if (!textarea) return;
@@ -789,15 +815,35 @@ function ThreadView(props: ThreadProps) {
       textarea.setSelectionRange(end, end);
     });
     return () => cancelAnimationFrame(frame);
-  }, [isMobile, composerVisible, composerEnabled, chatId, route.projectId, route.newChat, access, navigating, overlay, route.searchOpen, ta]);
+  }, [
+    isMobile,
+    composerVisible,
+    composerEnabled,
+    chatId,
+    route.projectId,
+    route.newChat,
+    access,
+    navigating,
+    overlay,
+    route.searchOpen,
+    ta,
+  ]);
 
-  const openRoutines = personalAgent ? () => {
-    if (!personalAgent) return;
-    if (isMobile) setOpen(false);
-    pushRoute({ ...CHAT_ROOT, agents: {
-      view: "agent", agentId: personalAgent.id, tab: "routines", personalRoutines: true,
-    } });
-  } : undefined;
+  const openRoutines = personalAgent
+    ? () => {
+        if (!personalAgent) return;
+        if (isMobile) setOpen(false);
+        pushRoute({
+          ...CHAT_ROOT,
+          agents: {
+            view: "agent",
+            agentId: personalAgent.id,
+            tab: "routines",
+            personalRoutines: true,
+          },
+        });
+      }
+    : undefined;
   const openSearch = () => {
     if (isMobile) setOpen(false);
     pushRoute({ searchOpen: true });
@@ -808,7 +854,13 @@ function ThreadView(props: ThreadProps) {
   };
   const workNavigation = (
     <WorkNavigation
-      active={projectsDestination ? "projects" : route.agents?.view === "agent" && route.agents.personalRoutines ? "routines" : railTab}
+      active={
+        projectsDestination
+          ? "projects"
+          : route.agents?.view === "agent" && route.agents.personalRoutines
+            ? "routines"
+            : railTab
+      }
       onNewChat={newChat}
       showNewChatShortcut={!isMobile}
       onSearch={openSearch}
@@ -836,7 +888,8 @@ function ThreadView(props: ThreadProps) {
           className="absolute right-2 top-2 z-20 size-8 rounded-full border border-border bg-sidebar text-muted-foreground shadow-sm hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-foreground"
           onClick={(event) => {
             const scroller = sidebarScroller.current;
-            if (event.detail === 0) scroller?.querySelector<HTMLButtonElement>("nav button")?.focus({ preventScroll: true });
+            if (event.detail === 0)
+              scroller?.querySelector<HTMLButtonElement>("nav button")?.focus({ preventScroll: true });
             scroller?.scrollTo({
               top: 0,
               behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
@@ -857,7 +910,12 @@ function ThreadView(props: ThreadProps) {
       }}
       onOpenControl={() => {
         if (isMobile) setOpen(false);
-        pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: role === "admin" ? "general" : "gateway", gatewayInControl: role !== "admin" });
+        pushRoute({
+          ...CHAT_ROOT,
+          tab: "settings",
+          settingsSection: role === "admin" ? "general" : "gateway",
+          gatewayInControl: role !== "admin",
+        });
       }}
       onOpenHelp={() => {
         if (isMobile) setOpen(false);
@@ -873,7 +931,11 @@ function ThreadView(props: ThreadProps) {
   );
 
   return (
-    <div ref={shell} data-shell className="guild-sidebar-theme fixed inset-0 flex flex-col bg-background text-foreground">
+    <div
+      ref={shell}
+      data-shell
+      className="guild-sidebar-theme fixed inset-0 flex flex-col bg-background text-foreground"
+    >
       {!isMobile && (
         <header {...titleBarDragDeep} className={`relative shrink-0 ${TITLE_BAR_INSET}`}>
           <div
@@ -941,17 +1003,21 @@ function ThreadView(props: ThreadProps) {
                   of its own; the preview pane carries the minimum width. It is
                   the positioning box for the composer, so the card stays under
                   the chat and not under the pane. */}
-              <div className={`guild-chat-surface relative flex min-h-0 min-w-0 flex-1 flex-col bg-background ${!isMobile && !sidebarState.collapsed ? "[--chat-column-width:58rem]" : ""}`}>
+              <div
+                className={`guild-chat-surface relative flex min-h-0 min-w-0 flex-1 flex-col bg-background ${!isMobile && !sidebarState.collapsed ? "[--chat-column-width:58rem]" : ""}`}
+              >
                 <ThreadHeader
                   isMobile={isMobile}
                   onOpenDrawer={openDrawer}
                   chatId={viewChatId}
                   title={activeTitle}
-                  project={viewChatId !== null
-                    ? currentProject
-                    : route.newChat && pickedProject?.name && pickedProject.id === route.projectId
-                      ? pickedProject
-                      : null}
+                  project={
+                    viewChatId !== null
+                      ? currentProject
+                      : route.newChat && pickedProject?.name && pickedProject.id === route.projectId
+                        ? pickedProject
+                        : null
+                  }
                   machineLabel={projectMachineLabel}
                   machineOnline={machine?.online}
                   onOpenDevices={() => openSettingsSection("machine")}
@@ -963,8 +1029,11 @@ function ThreadView(props: ThreadProps) {
                   childTree={childTree}
                   isSubagent={facts.type === "subagent"}
                   showMenu={
-                    !!viewChatId && (listedChat !== undefined || foreignChat) &&
-                    facts.type === "user" && !facts.deleted && !assistantInbox
+                    !!viewChatId &&
+                    (listedChat !== undefined || foreignChat) &&
+                    facts.type === "user" &&
+                    !facts.deleted &&
+                    !assistantInbox
                   }
                   foreign={foreignChat}
                   archived={chatArchived}
@@ -973,13 +1042,18 @@ function ThreadView(props: ThreadProps) {
                   onRename={renameOpenChat}
                   onArchiveToggle={headerArchive}
                   onMakeRecurring={
-                    viewChatId !== null && access === "writable" && facts.type === "user" && chatAgent?.id === personalAgent?.id && personalAgent
+                    viewChatId !== null &&
+                    access === "writable" &&
+                    facts.type === "user" &&
+                    chatAgent?.id === personalAgent?.id &&
+                    personalAgent
                       ? () => {
-                        const request = "Help me turn the work in this conversation into a scheduled task. Ask me to confirm what it should do, when it should run, and the timezone before creating it.";
-                        const draft = composer.promptRef.current;
-                        composer.setPrompt(draft ? `${draft}\n\n${request}` : request);
-                        ta.current?.focus();
-                      }
+                          const request =
+                            "Help me turn the work in this conversation into a scheduled task. Ask me to confirm what it should do, when it should run, and the timezone before creating it.";
+                          const draft = composer.promptRef.current;
+                          composer.setPrompt(draft ? `${draft}\n\n${request}` : request);
+                          ta.current?.focus();
+                        }
                       : undefined
                   }
                   onDelete={headerDelete}
@@ -1063,28 +1137,44 @@ function ThreadView(props: ThreadProps) {
             </div>
           )}
         </div>
-
       </div>
 
-      <Dialog open={route.searchOpen === true} onOpenChange={(open) => {
-        if (!open) pushRoute({ searchOpen: false });
-      }}>
+      <Dialog
+        open={route.searchOpen === true}
+        onOpenChange={(open) => {
+          if (!open) pushRoute({ searchOpen: false });
+        }}
+      >
         <DialogContent className="max-w-xl" aria-describedby={undefined}>
           <DialogTitle className="text-base">Search</DialogTitle>
           {renderSidebar("search")}
         </DialogContent>
       </Dialog>
-      <Dialog open={route.tab === "settings" && !controlRoute && settingsSection !== null} onOpenChange={(open) => {
-        if (!open && route.overlay === null) switchTab("chats");
-      }}>
-        <DialogContent className="guild-sidebar-theme flex h-[min(42rem,90dvh)] w-[calc(100%-1rem)] max-w-4xl flex-col gap-0 overflow-hidden p-0" aria-describedby={undefined}>
-          <DialogTitle className="border-b border-border px-5 py-3 text-base">{settingsSection === "machine" ? "Devices" : "Settings"}</DialogTitle>
+      <Dialog
+        open={route.tab === "settings" && !controlRoute && settingsSection !== null}
+        onOpenChange={(open) => {
+          if (!open && route.overlay === null) switchTab("chats");
+        }}
+      >
+        <DialogContent
+          className="guild-sidebar-theme flex h-[min(42rem,90dvh)] w-[calc(100%-1rem)] max-w-4xl flex-col gap-0 overflow-hidden p-0"
+          aria-describedby={undefined}
+        >
+          <DialogTitle className="border-b border-border px-5 py-3 text-base">
+            {settingsSection === "machine" ? "Devices" : "Settings"}
+          </DialogTitle>
           <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
             <div className="max-h-[30dvh] shrink-0 overflow-y-auto border-b border-border sm:max-h-none sm:w-44 sm:border-b-0 sm:border-r">
               <SettingsPanel role={role} activeSection={settingsSection} onSelectSection={openSettingsSection} />
             </div>
-            {settingsSection !== null && <SettingsPage section={settingsSection} email={email} role={role}
-              onSetupDevice={() => pushRoute({ overlay: { kind: "device" } })} />}
+            {settingsSection !== null && (
+              <SettingsPage
+                section={settingsSection}
+                email={email}
+                role={role}
+                onSetupDevice={() => pushRoute({ overlay: { kind: "device" } })}
+              />
+            )}
           </div>
         </DialogContent>
       </Dialog>

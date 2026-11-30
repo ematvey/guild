@@ -64,6 +64,11 @@ Health, WebSocket identity, and release eligibility use the version baked into
 the image. When deploying a paired desktop release, use the
 [release pairing procedure](clients.md#pairing-a-deployment-with-a-desktop-release).
 For a published preview, create its pending pin before the Helm upgrade.
+Tool artifact readers use the recorded object key. The Guild Deployment uses
+Recreate to replace the server and its workers together. Installations that
+roll replicas independently deploy recorded-key readers before enabling
+digest-keyed writes. After those writes begin, select a rollback image that
+reads the recorded key so those artifacts remain downloadable.
 
 ---
 
@@ -71,7 +76,7 @@ For a published preview, create its pending pin before the Helm upgrade.
 
 The TS server (`apps/server`, `Dockerfile.server-ts`) builds the chat SPA
 in a `webui` stage and serves it from disk at `apps/desktop/dist` inside
-the image (`GUILD_WEB_DIST` default; `apps/server/src/http/web.ts`):
+the image (`GUILD_WEB_DIST` default; `apps/server/src/platform/http/web.ts`):
 
 - **A local `vite build` (or any edit under `apps/desktop/`) does NOT change
   what the cluster serves.** The running pod serves whatever was baked into

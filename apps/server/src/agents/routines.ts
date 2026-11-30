@@ -8,7 +8,7 @@ import { Cron } from "croner";
 import { ApiError } from "../platform/errors.js";
 import { withTransaction, type PlatformPool, type PoolClient } from "../platform/db.js";
 import {
-  countPendingReminders,
+  lockReminderCapacity,
   deletePendingOccurrences,
   deleteRoutineRow,
   insertOccurrence,
@@ -197,7 +197,7 @@ export async function getRoutine(pool: PlatformPool, agentId: string, routineId:
 }
 
 export async function createRoutine(
-  pool: PlatformPool,
+  pool: PlatformPool | PoolClient,
   agentId: string,
   input: CreateRoutineInput,
 ): Promise<AgentRoutine> {
@@ -238,6 +238,9 @@ export async function updateRoutine(
     if (kind !== "cron" && kind !== "once") throw ApiError.badRequest("kind must be cron or once");
     const timezone = cleanTimezone(patch.timezone ?? existing.timezone);
     const enabled = patch.enabled ?? existing.enabled;
+    if (enabled && existing.created_by_user_id === null) {
+      throw ApiError.badRequest("a routine whose creator was deleted cannot be enabled");
+    }
     const name = patch.name === undefined ? existing.name : cleanName(patch.name);
     const prompt = patch.prompt === undefined ? existing.prompt : cleanPrompt(patch.prompt);
     const schedule =
@@ -297,20 +300,22 @@ export async function scheduleReminder(
 ): Promise<ReminderResult> {
   const at = parseRunAt(input.at);
   const prompt = cleanPrompt(input.prompt);
-  const pending = await countPendingReminders(pool, agentId);
-  if (pending >= MAX_PENDING_REMINDERS) {
-    throw ApiError.badRequest(`reminder limit reached (${MAX_PENDING_REMINDERS})`);
-  }
-  const firstLine = prompt.split(/\r?\n/).find((line) => line.trim() !== "") ?? "Reminder";
-  const name = firstLine.length <= 60 ? firstLine : firstLine.slice(0, 60).trim();
-  const routine = await createRoutine(pool, agentId, {
-    created_by_user_id: input.created_by_user_id,
-    name,
-    kind: "once",
-    run_at: at.toISOString(),
-    prompt,
-    enabled: true,
+  return withTransaction(pool, async (client) => {
+    const pending = await lockReminderCapacity(client, agentId);
+    if (pending >= MAX_PENDING_REMINDERS) {
+      throw ApiError.badRequest(`reminder limit reached (${MAX_PENDING_REMINDERS})`);
+    }
+    const firstLine = prompt.split(/\r?\n/).find((line) => line.trim() !== "") ?? "Reminder";
+    const name = firstLine.length <= 60 ? firstLine : firstLine.slice(0, 60).trim();
+    const routine = await createRoutine(client, agentId, {
+      created_by_user_id: input.created_by_user_id,
+      name,
+      kind: "once",
+      run_at: at.toISOString(),
+      prompt,
+      enabled: true,
+    });
+    await createOccurrence(client, routine.id, at);
+    return { routine_id: routine.id, run_at: at.toISOString() };
   });
-  await createOccurrence(pool, routine.id, at);
-  return { routine_id: routine.id, run_at: at.toISOString() };
 }

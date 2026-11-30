@@ -25,7 +25,7 @@ await new Promise((resolve, reject) => {
 const runner = new RunnerClient(process.env.GUILD_SANDBOX_RUNNER_URL, process.env.GUILD_SANDBOX_RUNNER_TOKEN);
 assert.equal((await runner.health()).runtime, "substrate");
 async function check(key, subpath, path) {
-  const name = await runner.ensure({key,subpath});
+  const name = await runner.ensure({ key, subpath });
   let wire;
   try {
     wire = await runner.connect(name);
@@ -37,22 +37,27 @@ async function check(key, subpath, path) {
       if (frame.t === "result") waiting.get(frame.id)?.(frame.r);
     });
     wire.onClose((error) => {
-      for (const done of waiting.values()) done({ok:false,error:String(error)});
+      for (const done of waiting.values()) done({ ok: false, error: String(error) });
     });
     async function call(id, method, args) {
-      const result = await new Promise((resolve,reject) => {
+      const result = await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(method + " timed out")), 12000);
-        waiting.set(id, (result) => {clearTimeout(timer); waiting.delete(id); resolve(result);});
-        wire.send(JSON.stringify({t:"call",id,m:method,a:args}));
+        waiting.set(id, (result) => {
+          clearTimeout(timer);
+          waiting.delete(id);
+          resolve(result);
+        });
+        wire.send(JSON.stringify({ t: "call", id, m: method, a: args }));
       });
       assert.ok(result.ok, JSON.stringify(result));
       return result.value;
     }
-    await call(1,"writeFile",["runner-probe.txt","guild-default-cluster"]);
-    assert.equal(await readFile(path + "/runner-probe.txt","utf8"), "guild-default-cluster");
-    const command = "const net = require('node:net'); const socket = net.connect(Number(process.argv[2]), process.argv[1]); socket.on('connect', () => socket.write(Buffer.from([0,0,0,8,4,210,22,47]))); socket.on('data', () => process.exit(42)); socket.on('end', blocked); socket.on('error', blocked); socket.setTimeout(2000, blocked); function blocked() { socket.destroy(); console.log('postgres-blocked'); }";
-    const result = await call(2,"exec",[["node","-e",command,host,port],{onOutput:true}]);
-    assert.ok(result.exitCode === 0 && output.includes("postgres-blocked"), JSON.stringify({result,output}));
+    await call(1, "writeFile", ["runner-probe.txt", "guild-default-cluster"]);
+    assert.equal(await readFile(path + "/runner-probe.txt", "utf8"), "guild-default-cluster");
+    const command =
+      "const net = require('node:net'); const socket = net.connect(Number(process.argv[2]), process.argv[1]); socket.on('connect', () => socket.write(Buffer.from([0,0,0,8,4,210,22,47]))); socket.on('data', () => process.exit(42)); socket.on('end', blocked); socket.on('error', blocked); socket.setTimeout(2000, blocked); function blocked() { socket.destroy(); console.log('postgres-blocked'); }";
+    const result = await call(2, "exec", [["node", "-e", command, host, port], { onOutput: true }]);
+    assert.ok(result.exitCode === 0 && output.includes("postgres-blocked"), JSON.stringify({ result, output }));
     console.log(`Substrate verified ${name}, shared workspace write and blocked dev PostgreSQL`);
   } finally {
     wire?.close();

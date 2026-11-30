@@ -6,7 +6,13 @@ import type { ColumnDef } from "@tanstack/react-table";
 import type { SectionDetailProps } from "../../../desktop/src/views/settings/section-nav";
 import { entityDetailCodec } from "../../../desktop/src/views/settings/section-nav";
 import { quantizeIso, useCachedGet } from "../../../desktop/src/views/settings/use-cached-api";
-import { createUser, deleteUser, SETTINGS_PATHS, updateUser, userUsageSeriesPath } from "../../../desktop/src/lib/api/settings";
+import {
+  createUser,
+  deleteUser,
+  SETTINGS_PATHS,
+  updateUser,
+  userUsageSeriesPath,
+} from "../../../desktop/src/lib/api/settings";
 import { Area, AreaChart } from "recharts";
 import { Ellipsis, Trash2, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
@@ -161,6 +167,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
                   variant="ghost"
                   size="icon"
                   className="size-9 text-muted-foreground pointer-coarse:size-10"
+                  aria-label={`Actions for ${row.original.email}`}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <Ellipsis className="size-4" />

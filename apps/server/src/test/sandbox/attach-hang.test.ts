@@ -72,7 +72,8 @@ describe("sandbox attach", () => {
 
 describe("sandbox removal", () => {
   it("retries while a closing connection is still attached", async () => {
-    const request = vi.spyOn(globalThis, "fetch")
+    const request = vi
+      .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(null, { status: 409 }))
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
     try {

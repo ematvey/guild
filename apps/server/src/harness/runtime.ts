@@ -534,7 +534,12 @@ export class GuildRuntime {
         },
       },
       toolHooks: [
-        createRunHook(this.pool, (chatId, inputs) => this.agentRuns.runStart(chatId, inputs), chatOfConversation),
+        createRunHook(
+          this.pool,
+          (chatId, inputs) => this.agentRuns.runStart(chatId, inputs),
+          chatOfConversation,
+          (chatId) => this.executors.attachmentPaths(chatId),
+        ),
         createCoordinationCompactionHook(this.pool, this.agents, chatOfConversation),
         createConflictHook(this.conflicts, chatOfConversation),
         ...(deps.trace !== undefined ? [createTraceHook(deps.trace, this.agents, chatOfConversation)] : []),
@@ -1201,8 +1206,8 @@ export class GuildRuntime {
 
   /** The inputs waiting in a chat's inbox, as the ThreadState frame shows
    *  them. Read from the durable tables, so any process can answer. */
-  chatQueue(chatId: string): Promise<QueuedInput[]> {
-    return chatQueue(this.pool, chatId);
+  chatQueue(chatId: string, db: Pick<PlatformPool, "query"> = this.pool): Promise<QueuedInput[]> {
+    return chatQueue(db, chatId);
   }
 
   /** Writes one entry into a chat's conversation: a posted agent message

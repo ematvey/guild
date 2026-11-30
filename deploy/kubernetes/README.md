@@ -26,7 +26,7 @@ exact name to preserve its StorageClasses and Actors.
    (`deploy/curl-fetch`), adapter (`deploy/kubernetes/substrate-adapter`), and
    CSI (`deploy/kubernetes/workspace-csi`) images. GitHub Actions builds and
    smoke-tests the Actor image from `Dockerfile.sandbox`, pushes it to
-   `ghcr.io/ematvey/guild-sandbox`, and attaches a `guild-helm-<commit>` artifact
+   `ghcr.io/<repository-owner>/guild-sandbox`, and attaches a `guild-helm-<commit>` artifact
    with the matching digest already set as the chart default. The package owner
    sets the GHCR package to Public for anonymous pulls.
 3. Copy `values.example.yaml`, set the four workload image references,

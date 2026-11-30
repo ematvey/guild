@@ -74,13 +74,13 @@ its `ToolRegistry` (`read_file`, `write_file`, `edit_file`, `execute`) and
 returns the result over the same socket. A desktop executor is reachable
 ONLY through a project binding: the workdir is the bound project's folder.
 
-- Dispatch is journaled once (KV claim keyed by the awakeable id); a replay
-  never re-sends the frame to a new connection.
-- Machine liveness is watched while suspended: socket loss beyond a grace
-  window resolves the call as an error; a connection change resolves as
-  "outcome unknown" (side-effecting tools are never blindly re-run).
-- A durable 5-minute timeout backstops every suspended call; late and
-  duplicate completions no-op through the durable `complete_tool` handler.
+- The durable tool task records its execution checkpoint before Machine
+  dispatch. Recovery of an interrupted side-effecting tool reports the
+  interruption without sending the command to a replacement connection.
+- The server binds each pending call to its Machine connection. Socket loss
+  or replacement settles it with an unknown outcome.
+- Each pending call has a server deadline. Cancellation and timeout send a
+  cancellation request to the bound connection. Late results are ignored.
 
 **SRS-8 — Server executor.**
 The `server` executor runs the same client-tool specs in a gVisor sandbox
@@ -161,21 +161,19 @@ its own build version (`apps/server/src/platform/http/releases.ts`). Guild metad
 manifests and sidecars, never inside SKILL.md.
 
 **SRS-17 — Auth store.**
-`crates/app-server/src/auth_state.rs` owns token.json + machine identity + link publication: one
-`transition` method per mutation (login, pair, identify, sign-out) applies
-mutate ⇒ persist ⇒ publish; the RPC verbs are thin over it. The webview
-holds its own session token for direct HTTP; the backend uses its stored
-credentials for the machine socket.
+`crates/app-server/src/auth_state.rs` owns the workspace sessions, Machine
+identity and Machine link publication. Login, pairing, identification,
+workspace switching and sign-out persist the change before publishing it.
+`workspaces.json` stores the sessions and `token.json` mirrors the active
+one. The webview uses its session token for HTTP requests.
 
 **SRS-18 — Agent turns run server-side.**
-The TS server's durable harness drives every agent turn; the engine never
-runs a model loop. The engine's part is executing the tools the server
-dispatches over the machine link, context prepare, skills sync, and the
-`fs.*` file bridge. Its one completion entry point is the CLI's
-`chat.send`: a plain (tool-less) completion over the durable gateway
-workflow, its `StreamEvent`s mapped onto `chat.delta` / `chat.done`
-(`crates/app-server/src/chat_stream.rs`). No second completion loop
-exists.
+The server's durable harness drives each Agent Turn. The engine executes
+Machine tools, synchronizes skills and serves file operations over the
+Machine link. The CLI's `chat` command reads the active session from the
+daemon, creates a Thread over HTTP and prints the completion as live frames
+arrive on the Member WebSocket (`crates/app-server/src/cli.rs` and
+`crates/app-server/src/cloud.rs`).
 
 ## 5. Machine registry + WS transport
 
@@ -215,7 +213,9 @@ the byte-matching pong counts; an unmatched challenge expires after 10 s and
 closes the socket. Every server write has a 1 s deadline; outbound backlog
 over 4096 frames latches overload and interrupts the writer. Desktop side:
 20 s read-silence deadline, 20 s bootstrap deadline, outbound queue 1024
-with a 16-slot priority lane for pong/close. There is no HTTP heartbeat
+with 16 slots reserved for control frames. The Machine link bounds queued and
+in-flight result payloads to 64 MiB and reconnects if either lane is full
+or its writer stalls for 20 seconds. There is no HTTP heartbeat
 endpoint.
 
 **SRS-24 — State sync on every connect.**
@@ -263,14 +263,10 @@ Live tables (verify against `apps/server/src/platform/store/` +
   `agent_delegation_artifacts`, `agent_workspace_turns`.
 - Durable: `durable_commits`, `durable_metadata`, `durable_schema`,
   `record_ids`.
-- Ops: `events` (org audit log), `releases`, `org_kv`/`server_kv`/`user_kv`
-  (incl. the `tool_dispatch:` claim keys), `tool_artifacts`,
+- Ops: `events` (org audit log), `releases`, `org_kv`/`server_kv`/`user_kv`, `tool_artifacts`,
   `schema_history`, `live_projection_repairs`.
 
-The `routines`, `routine_runs` and `routine_schedule_starts` tables are
-leftovers from the removed integration routines; no code reads them.
-The `llm_calls` table named in older notes has no live writer; the live LLM
-record is an `llm` span in `agent_spans` (SRS-27). Schema changes go through
+Each LLM call is an `llm` span in `agent_spans` (SRS-27). Schema changes use
 embedded, checksummed migrations applied under an advisory lock.
 
 **SRS-27 — ClickHouse holds usage events.**
@@ -294,7 +290,7 @@ the journal retires. No long-term record lives only in the durable journal.
 
 ## 7. WS protocol
 
-Per `crates/protocol/src/ws.rs` + `apps/server/src/http/ws.ts` and the
+Per `crates/protocol/src/ws.rs` + `apps/server/src/platform/http/ws.ts` and the
 `apps/server/src/hub/` feed.
 JSON text frames, internally tagged by `type` (snake_case).
 
@@ -305,7 +301,7 @@ Client → server:
 | Message | Fields | Purpose |
 |---|---|---|
 | `sync` | `chat_id: uuid\|null` | Declare the open chat; the server answers with the state-sync bracket. |
-| `tool_result` | `chat_id, call_id, content, is_error, meta?` | Deliver a machine-tool outcome (funnels into the durable `complete_tool`; late duplicates no-op). |
+| `tool_result` | `chat_id, call_id, content, is_error, meta?` | Resolve the pending call on its bound Machine connection. Late or duplicate results are ignored. |
 
 Server → client:
 
@@ -334,9 +330,8 @@ overwrite-under-watermark.
 **SRS-32 — Dispatch and results.**
 A suspended client tool dispatches to the bound machine's socket with the
 project workdir; the desktop executes locally and replies `tool_result` over
-the socket. On machine reconnect, pending dispatches reconcile against the
-per-machine claim registry: a dispatch whose connection changed resolves as
-"connection changed; outcome unknown" rather than re-executing.
+the socket. When its connection changes, the server settles the pending
+call with an unknown outcome. Recovery preserves the durable tool checkpoint.
 
 ## 8. HTTP API surface
 
@@ -400,15 +395,12 @@ handshake in `daemon.hello`). Dispatch table in
 
 - Auth/session: `login`, `pair`, `session.info`, `session.clear`, 
   `workspace.list`, `workspace.switch`, `machine.identify`.
-- Chat: `chat.send` (the CLI's `chat` verb).
 - Registry: `registry.publish`, `registry.install`, `registry.uninstall`.
 - File bridge: `fs.scopes`, `fs.read_text`, `fs.list_dir`, `fs.exists`, 
   `fs.write_text`.
 - Lifecycle (CLI handshake): `daemon.hello`, `daemon.shutdown`.
 
-Unknown methods return a standard RPC error. Server-push events ride the
-same connection (`chat.delta`, `chat.done` — the mapping in
-`crates/app-server/src/chat_stream.rs`).
+Unknown methods return the JSON-RPC method-not-found error.
 
 ## 10. Tool artifacts
 
@@ -438,9 +430,11 @@ workspace-relative path `.guild/artifacts/<chat_id>/<filename>`, with "First
 2 KiB of N KiB" and the head excerpt. A tool that carries bytes names the real
 path it wrote instead; there is no pointer.
 Filename collisions inside a chat take a deterministic id-prefix. The id is
-uuid v5 over chat_id + call_id, the insert is `ON CONFLICT DO NOTHING`, and
-the spill rides the journaled tool-execution run — a replay reuses the same
-artifact and never re-uploads a duplicate.
+uuid v5 over chat_id + call_id. Filename allocation and insertion share a
+per-chat lock. Bytes upload before that transaction to a key derived from
+the artifact ID and the content digest. Each row becomes visible after its object
+is stored. A replay reuses the published row. Concurrent uploads can overlap,
+but only the winning row determines the visible bytes.
 
 **SRS-38 — Materialization.**
 The desktop engine fetches artifact bytes from
@@ -529,19 +523,18 @@ workspace files alone.
 
 ## 12. Integrations
 
-Per `apps/server/src/platform/integrations/` and
-`apps/server/src/platform/http/integration_tools.ts`.
+Per `apps/server/src/integrations/` and
+`apps/server/src/platform/http/integration-tools.ts`.
 
 **SRS-43 — One resolution path.**
-Turn start resolves every enabled integration row into the same journaled
-`PluginTurn` snapshot (namespaced tool specs `int_<slug>_<tool>`, classes,
-row config, secret names, identity key) regardless of kind. Built-in
-connectors execute in-process; MCP tools execute through the pooled MCP
-connection (`apps/server/src/platform/integrations/mcp.ts`: the pool key is
-{slug, url, acting_as, secrets
-fingerprint}, 600 s TTL, 10 s connect timeout) — MCP is a special case of
-the one interface, not a parallel path. A broken integration contributes
-nothing to the turn and logs a warning.
+At Turn start, each available Integration contributes an `IntegrationTurn`
+snapshot of its tools, classes, configuration, secret names and identity
+key (`apps/server/src/integrations/plugins.ts`). Tool names use the
+instance slug, `<slug>_<tool>`. Built-in code connectors run in the server
+process, approved code plugins run in a worker thread, and MCP tools run
+on the configured remote server (`apps/server/src/integrations/mcp.ts`).
+If discovery fails for one Integration, the resolver logs a warning and
+continues with the remaining Integrations.
 
 **SRS-44 — Bundle format.**
 Registry bundles carry a manifest: slug, version, description, auth
@@ -626,11 +619,12 @@ codes plus an app base code, with protocol errors distinguishable from tool
 errors.
 
 **SRS-54 — Replay determinism.**
-Workflow behavior is replay-stable: side effects ride journaled runs or
-idempotent claims; dispatch identity (connection id) replays rather than
-the side effect; the artifact id derives deterministically from chat + call
-ids; forced-replay tests in CI fail on nondeterminism (dispatch
-reservation, capture atomicity, spill idempotence, stop resolution).
+Workflow side effects use durable tool checkpoints or idempotent claims.
+An interrupted side-effecting Machine command is dispatched once. The
+artifact ID derives deterministically from the chat and call IDs. PR checks
+force a restart after dispatch, interleave Thread captures, repeat artifact
+publication and recover a stopped submission. They assert a single dispatch,
+ordered captures, one upload per artifact and a stable stop outcome.
 
 **SRS-55 — Test infrastructure.**
 Tests run against the shared host services with per-run isolated

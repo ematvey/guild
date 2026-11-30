@@ -13,7 +13,12 @@ import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
-import { addPluginCatalog, installPluginUrl, removePluginCatalog, uploadPluginBundle } from "../../../desktop/src/lib/api/settings";
+import {
+  addPluginCatalog,
+  installPluginUrl,
+  removePluginCatalog,
+  uploadPluginBundle,
+} from "../../../desktop/src/lib/api/settings";
 import { Field } from "../../../desktop/src/views/settings/components/field";
 import type { CatalogRow } from "./integrations-api";
 

@@ -80,21 +80,27 @@ export function coordinationSettings(agent: Pick<Agent, "resources" | "is_person
 
 export function coordinationAdmission(agent: Pick<Agent, "resources">) {
   const assistant = agent.resources["assistant"];
-  const policy = assistant && typeof assistant === "object" && !Array.isArray(assistant)
-    ? (assistant as Record<string, unknown>)["admission"]
-    : undefined;
-  const record = policy && typeof policy === "object" && !Array.isArray(policy)
-    ? policy as Record<string, unknown>
-    : {};
+  const policy =
+    assistant && typeof assistant === "object" && !Array.isArray(assistant)
+      ? (assistant as Record<string, unknown>)["admission"]
+      : undefined;
+  const record =
+    policy && typeof policy === "object" && !Array.isArray(policy) ? (policy as Record<string, unknown>) : {};
   const mode = record["mode"] === "auto" || record["mode"] === "observe" ? record["mode"] : "off";
   const sources = Array.isArray(record["sources"])
-    ? record["sources"].filter((name): name is string => typeof name === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(name))
+    ? record["sources"].filter(
+        (name): name is string => typeof name === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(name),
+      )
     : [];
   const rules = Object.entries(
-    record["rules"] && typeof record["rules"] === "object" && !Array.isArray(record["rules"])
-      ? record["rules"] : {},
-  ).filter((entry): entry is [string, string] => /^[a-z][a-z0-9_-]{0,63}$/.test(entry[0])
-    && typeof entry[1] === "string" && entry[1].trim().length > 0 && entry[1].length <= 4000);
+    record["rules"] && typeof record["rules"] === "object" && !Array.isArray(record["rules"]) ? record["rules"] : {},
+  ).filter(
+    (entry): entry is [string, string] =>
+      /^[a-z][a-z0-9_-]{0,63}$/.test(entry[0]) &&
+      typeof entry[1] === "string" &&
+      entry[1].trim().length > 0 &&
+      entry[1].length <= 4000,
+  );
   return { mode, sources, rules, policy: record };
 }
 
@@ -250,13 +256,17 @@ export class AgentCoordination {
       try {
         const thread = reply.source_thread_id === null ? null : await store.threads.threadById(reply.source_thread_id);
         const role = thread === null ? null : await coordinationRole(pool, thread.chat_id);
-        const work = thread?.type === "subagent"
-          ? (await acceptedWorkForThread<{ agent_id: string }>(pool, [thread.id])).rows[0]
-          : undefined;
+        const work =
+          thread?.type === "subagent"
+            ? (await acceptedWorkForThread<{ agent_id: string }>(pool, [thread.id])).rows[0]
+            : undefined;
         if (
           thread === null ||
           thread.user_id !== reply.user_id ||
-          !((role?.execution_role === "inbox" && thread.agent_id === reply.agent_id) || work?.agent_id === reply.agent_id)
+          !(
+            (role?.execution_role === "inbox" && thread.agent_id === reply.agent_id) ||
+            work?.agent_id === reply.agent_id
+          )
         ) {
           await settleCoordinationReply(pool, [reply.id, false]);
           continue;
@@ -311,48 +321,74 @@ export class AgentCoordination {
         }
         if (work.attached_thread_id !== null) {
           const child = await store.threads.findThread(work.accepted_agent_id, requester.id, work.attached_thread_id);
-          if (child === null || child.closed_at !== null || child.deleted || child.parent_thread_id !== parent.thread_id) {
+          if (
+            child === null ||
+            child.closed_at !== null ||
+            child.deleted ||
+            child.parent_thread_id !== parent.thread_id
+          ) {
             await settleCoordinationLaunch(pool, [work.id, null, "worker_unavailable", work.launch_attempt]);
             continue;
           }
-          const { run } = await startThreadRun({ runtime, store }, {
-            agentId: child.agent_id,
-            thread: child,
-            requester,
-            content: "Follow-up from the Member in the originating Assistant inbox. " +
-              "Stay within the accepted scope. Use hand_back if this follow-up falls outside it.\n\n" + work.content,
-            failureCode: "attach_submit_failed",
-            run: {
-              id: work.attached_request_id ?? work.id,
-              user_id: requester.id,
-              parent_run_id: parent.id,
-              delegate_agent_id: child.agent_id,
-              depth: child.depth,
-              trigger: "delegation",
+          const { run } = await startThreadRun(
+            { runtime, store },
+            {
+              agentId: child.agent_id,
+              thread: child,
+              requester,
+              content:
+                "Follow-up from the Member in the originating Assistant inbox. " +
+                "Stay within the accepted scope. Use hand_back if this follow-up falls outside it.\n\n" +
+                work.content,
+              failureCode: "attach_submit_failed",
+              run: {
+                id: work.attached_request_id ?? work.id,
+                user_id: requester.id,
+                parent_run_id: parent.id,
+                delegate_agent_id: child.agent_id,
+                depth: child.depth,
+                trigger: "delegation",
+              },
             },
-          });
+          );
           await settleCoordinationLaunch(pool, [work.id, run.id, null, work.launch_attempt]);
           continue;
         }
-        const launched = await spawn({
-          pool, store, threads, agent, requester, runtime, maxDepth, maxChildrenPerNode,
-          threadId: parent.thread_id,
-          parentRun: async () => ({ ...parent, user_id: requester.id }),
-          coordination: {
-            managed: true, sourceInputId: work.id, actionKey: `accept:${work.id}`,
-            ...(work.launch_attempt === 1 ? {} : { runActionKey: `accept:${work.id}:retry:${work.launch_attempt}` }),
+        const launched = await spawn(
+          {
+            pool,
+            store,
+            threads,
+            agent,
+            requester,
+            runtime,
+            maxDepth,
+            maxChildrenPerNode,
+            threadId: parent.thread_id,
+            parentRun: async () => ({ ...parent, user_id: requester.id }),
+            coordination: {
+              managed: true,
+              sourceInputId: work.id,
+              actionKey: `accept:${work.id}`,
+              ...(work.launch_attempt === 1 ? {} : { runActionKey: `accept:${work.id}:retry:${work.launch_attempt}` }),
+            },
           },
-        }, {
-          agent: work.accepted_agent_id,
-          task: work.accepted_scope ?? "",
-          ...(work.accepted_name === null ? {} : { name: work.accepted_name }),
-        });
+          {
+            agent: work.accepted_agent_id,
+            task: work.accepted_scope ?? "",
+            ...(work.accepted_name === null ? {} : { name: work.accepted_name }),
+          },
+        );
         await settleCoordinationLaunch(pool, [work.id, launched.run_id, null, work.launch_attempt]);
       } catch (error) {
         if (error instanceof SubagentError && error.code === "child_limit") continue;
         if (error instanceof ThreadRunSubmitFailed) {
           await settleCoordinationLaunch(pool, [work.id, error.run.id, null, work.launch_attempt]);
-        } else if (error instanceof SubagentError || error instanceof ThreadRunRefused || (error instanceof ApiError && (error.status === 403 || error.status === 404))) {
+        } else if (
+          error instanceof SubagentError ||
+          error instanceof ThreadRunRefused ||
+          (error instanceof ApiError && (error.status === 403 || error.status === 404))
+        ) {
           await settleCoordinationLaunch(pool, [work.id, null, error.code, work.launch_attempt]);
         } else {
           log.warn({ err: error, inputId: work.id }, "accepted work launch deferred");

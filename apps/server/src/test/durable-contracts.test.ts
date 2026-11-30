@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { ConversationRecovery } from "../chats/recovery.js";
 import { pendingWorkQuery } from "../storage/postgres/queries.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { waitFor } from "./support/wait.js";
 import pino from "pino";
 import pg from "pg";
@@ -21,7 +21,9 @@ import {
   ResetEntry,
   UserEntry,
 } from "@earendil-works/pi-durable";
-import type { Conversation, ToolRegistration } from "@earendil-works/pi-durable";
+import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { MachineDispatch, MachineExecutionEnv } from "../machines/dispatch.js";
+import type { Conversation, HarnessOptions, ToolRegistration } from "@earendil-works/pi-durable";
 import { commitWrites } from "@earendil-works/pi-durable/testing";
 import { watchConversationEvents } from "../chats/conversation-events.js";
 import { ChatBridge } from "../chats/bridge.js";
@@ -57,10 +59,10 @@ afterAll(async () => {
 async function chat() {
   return (await new ChatStore(stack.env.db).createChat(stack.orgId, stack.memberId, "durable contracts", null)).id;
 }
-async function open(registry = createRegistry(), models = createModels()) {
+async function open(registry = createRegistry(), models = createModels(), env?: HarnessOptions["env"]) {
   return Harness.open(
     await PostgresDurableStorage.open(new SharedPoolDatabase(stack.env.db)),
-    { registry, models },
+    { registry, models, env },
     context,
   );
 }
@@ -606,7 +608,7 @@ describe("durable integration contracts", () => {
     }
   });
 
-  it.each(["approve", "expired", "abort"] as const)(
+  it.each(["approve", "expired", "approve-at-timeout", "abort"] as const)(
     "preserves approval lifecycle across interruption (%s)",
     async (outcome) => {
       const id = await chat();
@@ -672,29 +674,41 @@ describe("durable integration contracts", () => {
         const firstCard = (await threads.listEvents(stack.orgId, id))[0]!;
         if (outcome === "abort") {
           await c.abort(context);
+          const outcome = await submission.wait(context);
+          await h.close(context);
+          h = await open(registry, models);
+          h.resume();
+          const restored = await h.conversation(c.id, context);
+          await restored!.abort(context);
+          expect(await (await h.submission(submission.id, context))!.wait(context)).toEqual(outcome);
           expect(executions).toBe(0);
-          expect(
-            (await threads.listEvents(stack.orgId, id)).some(
-              (row) => row.event.type === "approval_decision" && !row.event.approved,
-            ),
-          ).toBe(true);
+          const decisions = (await threads.listEvents(stack.orgId, id)).filter(
+            (row) => row.event.type === "approval_decision",
+          );
+          expect(decisions.map((row) => row.event)).toEqual([expect.objectContaining({ approved: false })]);
           return;
         }
         await h.close(context);
         expect(
           (await threads.listEvents(stack.orgId, id)).filter((r) => r.event.type === "approval_decision"),
         ).toHaveLength(0);
-        if (outcome === "expired") {
+        if (outcome === "expired" || outcome === "approve-at-timeout") {
           await stack.env.db.query("UPDATE thread_events SET created_at=now()-interval '2 minutes' WHERE id=$1", [
             firstCard.id,
           ]);
+        }
+        if (outcome === "approve-at-timeout") {
+          vi.spyOn(threads, "latestApprovalDecision").mockImplementationOnce(async () => {
+            await threads.appendEvent(id, approvalDecisionEvent("approval-call", true, "approved by member"));
+            return null; // The earlier read finished before the competing decision committed.
+          });
         }
         h = await open(registry, models);
         h.resume();
         if (outcome === "approve")
           await threads.appendEvent(id, approvalDecisionEvent("approval-call", true, undefined));
         expect((await (await h.submission(submission.id, context))!.wait(context)).status).toBe("done");
-        expect(executions).toBe(outcome === "approve" ? 1 : 0);
+        expect(executions).toBe(outcome === "expired" ? 0 : 1);
         expect(
           (await threads.listEvents(stack.orgId, id))
             .filter((r) => r.event.type === "approval_request")
@@ -873,6 +887,64 @@ describe("durable integration contracts", () => {
         [Number(c.id)],
       );
       expect(rows.rows.map((r) => r.record).join("\n")).toContain("denied: this conversation has no approval mapping");
+    } finally {
+      await h.close(context);
+    }
+  }, 15_000);
+
+  it("recovers an interrupted Machine command without dispatching it to the replacement connection", async () => {
+    const registry = createRegistry();
+    registry.install(CodingTools);
+    const faux = fauxProvider();
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("bash", { command: "pwd" }, { id: "machine-call" }), { stopReason: "toolUse" }),
+      fauxAssistantMessage("Command interrupted"),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const frames: string[] = [];
+    const openOn = (connId: string) => {
+      const dispatch = new MachineDispatch({
+        machineHolder: () => ({ conn_id: connId, org_id: stack.orgId }),
+        sendMachineToolDispatch: () => {
+          frames.push(connId);
+          return true;
+        },
+        sendMachineToolCancel: () => true,
+        machineOnline: () => true,
+        machineRequest: async () => ({ ok: true, value: null }),
+      });
+      return open(
+        registry,
+        models,
+        () =>
+          new MachineExecutionEnv({
+            machineId: "machine",
+            orgId: stack.orgId,
+            chatId: "chat",
+            workdir: "/work",
+            timeoutMs: 5000,
+            dispatch,
+            stage: async () => "artifact",
+          }),
+      );
+    };
+    let h = await openOn("first");
+    try {
+      const c = await h.createConversation(
+        {
+          ownership: { kind: "ownerless" },
+          agent: { model: { provider: "faux", modelId: "faux-1" } },
+        },
+        context,
+      );
+      const submission = await c.submit({ type: "input", content: "Show the working directory" }, context);
+      await until(async () => frames.length > 0);
+      await h.close(context);
+      h = await openOn("replacement");
+      h.resume();
+      expect((await (await h.submission(submission.id, context))!.wait(context)).status).toBe("done");
+      expect(frames).toEqual(["first"]);
     } finally {
       await h.close(context);
     }

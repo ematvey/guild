@@ -1,6 +1,7 @@
 // The agent's Settings tab: the editable configuration for managers, the
 // read-only configuration for everyone else.
 
+import { useMemberProfile } from "../../../desktop/src/lib/profile-store";
 import { useEffect, useMemo, useState } from "react";
 import type { Viewer } from "./AgentPage";
 import { Archive, ArchiveRestore, Download, Loader2, MoreHorizontal, Trash2 } from "lucide-react";
@@ -402,7 +403,7 @@ export function AgentSettings({
       >
         <div className="flex flex-wrap items-center gap-2">
           <AgentActions agent={agent} manage={manage} onDeleted={onDeleted} />
-          <span className="text-xs text-muted-foreground">Archive, restore, export or delete this agent.</span>
+          <span className="text-xs text-muted-foreground">Manage the Agent lifecycle and download its data.</span>
         </div>
         {agent.status === "deleting" && agent.purge_after && (
           <p className="mt-2 text-xs text-muted-foreground">
@@ -503,6 +504,8 @@ export function ReadOnlyConfig({ agent }: { agent: Agent }) {
 }
 
 export function AgentActions({ agent, manage, onDeleted }: { agent: Agent; manage: boolean; onDeleted: () => void }) {
+  const member = useMemberProfile();
+  const canDelete = manage && !agent.is_personal && (member?.id === agent.owner_user_id || member?.role === "admin");
   const [busy, setBusy] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -564,15 +567,20 @@ export function AgentActions({ agent, manage, onDeleted }: { agent: Agent; manag
               <Download className="size-4" />
               {exporting ? "Preparing export…" : "Export data"}
             </DropdownMenuItem>
-            <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setConfirmOpen(true)}>
-              <Trash2 className="size-4" />
-              Delete agent
-            </DropdownMenuItem>
+            {canDelete && (
+              <DropdownMenuItem
+                className="text-destructive focus:text-destructive"
+                onSelect={() => setConfirmOpen(true)}
+              >
+                <Trash2 className="size-4" />
+                Delete agent
+              </DropdownMenuItem>
+            )}
           </>
         )}
         {!manage && <DropdownMenuItem disabled>Owner or admin only</DropdownMenuItem>}
       </DropdownMenuContent>
-      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <AlertDialog open={canDelete && confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {agent.name}?</AlertDialogTitle>

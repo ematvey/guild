@@ -80,7 +80,7 @@ The system prompt of a Turn has two parts:
 
 The Workspace files are read again at every admission and resume, so an Agent that edits them changes its next Turn. They are capped at 32 KiB together. Project instructions come from the Member's Machine: `AGENTS.md` files from the git root to the working directory, plus `MEMORY.md`. They are stored with the Thread so that a resumed Turn keeps them.
 
-Attachments become part of the message, including when an inbox request becomes a coordinator Input. Document text is inlined, images go as image parts when the model accepts them, and other media get a note. The bytes are also materialized at `/tmp/attachments/<run>/`, for every Input the Turn takes: an Input placed mid-Turn (a steer, a child result) adds its files before the next Tool call. The `read` tool can open files in the current Run’s attachment directory. Parallel Turns keep separate directories. Starting a Turn or writing new attachments scans the next page of Run directories before writing files. Finished Runs’ directories can be reclaimed immediately. Directories without a saved Run are reclaimed after five minutes. Active Runs keep their files. `download` fetches any file of the Thread, and any file its child results carry, into a working folder at a path the call names; `send_file` takes a file of a working folder back into the Thread as an Attachment.
+Attachments become part of the message, including when an inbox request becomes a coordinator Input. Document text is inlined, images go as image parts when the model accepts them, and other media get a note. The bytes are also materialized at `/tmp/attachments/<run>/<attachment-id>/<filename>`. The model request lists the current Run’s attachment paths for every Input the Turn takes: an Input placed mid-Turn (a steer, a child result) adds its files before the next Tool call. The `read` tool can open files in the current Run’s attachment directory. Parallel Turns keep separate directories. Starting a Turn or writing new attachments scans the next page of Run directories before writing files. Finished Runs’ directories can be reclaimed immediately. Directories without a saved Run are reclaimed after five minutes. Active Runs keep their files. `download` fetches any file of the Thread, and any file its child results carry, into a working folder at a path the call names; `send_file` takes a file of a working folder back into the Thread as an Attachment.
 
 Compaction replaces the older context with a summary. It runs automatically, or on request, and its summary waits for the running Turn to end. Context usage is the token count of the last completed model call since the last compaction.
 
@@ -135,12 +135,13 @@ A parent never waits on a child; it ends its Turn and is woken by the delivery. 
 
 A Routine is `cron` (a five-field expression with a timezone; "every N" is written as cron, at least one minute apart) or `once`. An Agent sets a reminder with `schedule_reminder`, which creates a `once` Routine. At most 20 reminders can be pending per Agent.
 
-The scheduler ticks every 15 seconds. For each due instant it creates an Occurrence. If several instants were missed, only the latest runs and the older ones are `skipped`. Claiming an Occurrence locks it, so it runs once across processes. A claim with no Run after two minutes returns to `pending`.
+The scheduler ticks every 15 seconds. For each due instant it creates an Occurrence. If several instants were missed, only the latest unattempted Occurrence runs and the older unattempted ones are `skipped`. Eligible retries take priority over new Occurrences. Claiming an Occurrence locks it, so it runs once across processes. A claim with no Run after two minutes counts as a failed launch. Only the current attempt can attach its Run.
 
 | Run outcome | Occurrence |
 | --- | --- |
 | succeeded, silent, skipped | `done`; a `once` Routine retires |
-| failed | Retried after 30 s, 1 min and 5 min; after three attempts `failed`, with a `routine_failed` Notice |
+| failed Run or launch | Retried after 30 seconds and one minute. The third failed attempt records a `routine_failed` Notice. |
+| cancelled | `skipped`; a one-shot Routine retires |
 | Refused at start (lost access, inactive Agent) | `failed` at once, with a Notice |
 
 Ten failed Occurrences in a row disable the Routine and write a `routine_disabled` Notice.

@@ -240,7 +240,7 @@ describe("skills syncUser", () => {
       skillReads: undefined,
       chatOfConversation: async () => null,
       chatOwner: async () => null,
-        conversationEnv: async () => new NodeExecutionEnv({ cwd: "/nonexistent" }),
+      conversationEnv: async () => new NodeExecutionEnv({ cwd: "/nonexistent" }),
     });
 
     await runtime.syncUser(ORG, USER);
@@ -280,7 +280,7 @@ describe("skills syncUser", () => {
       skillReads: undefined,
       chatOfConversation: async () => null,
       chatOwner: async () => null,
-        conversationEnv: async () => new NodeExecutionEnv({ cwd: "/nonexistent" }),
+      conversationEnv: async () => new NodeExecutionEnv({ cwd: "/nonexistent" }),
       machines: {
         listForUser: async () => {
           throw new Error("db down");

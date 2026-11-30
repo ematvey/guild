@@ -10,7 +10,7 @@
 #   scripts/check.sh --fast          # skip cargo test and the server suite
 #   scripts/check.sh --only <name>   # one check
 #
-# Check names: cargo-test server-test desktop-test clippy fmt biome windows
+# Check names: cargo-test server-test desktop-test clippy fmt biome helm windows
 #              protocol coherence identifiers typecheck release
 set -u
 
@@ -38,16 +38,26 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-ALL_CHECKS="cargo-test server-test desktop-test clippy fmt biome windows protocol coherence identifiers typecheck release"
+ALL_CHECKS="cargo-test server-test desktop-test clippy fmt biome helm windows protocol coherence identifiers typecheck release"
 
-# 2 means SKIP: the check could not run on this host, which is not a failure.
+# The Windows target check uses exit 2 when the target is unavailable.
 check_cargo_test() { cargo nextest run --workspace; }
 check_server_test() { npm test --workspace apps/server; }
 check_desktop_test() { cd apps/desktop && npm test; }
 check_clippy() { cargo clippy --workspace --all-targets -- -D warnings; }
 check_fmt() { cargo fmt --all -- --check; }
-# Format and lint for the TypeScript and JavaScript trees (biome.json).
+# Format and lint the source files covered by biome.json.
 check_biome() { ./node_modules/.bin/biome ci . --colors=off; }
+# Render both supported workspace storage configurations without a cluster.
+check_helm() {
+  chart=deploy/kubernetes/chart
+  set -- -f deploy/kubernetes/values.example.yaml \
+    --set-string "images.actor=registry.example.org/guild/sandbox@sha256:$(printf '%064d' 0)"
+  helm lint --strict "$chart" "$@" &&
+    helm template guild "$chart" "$@" >/dev/null &&
+    helm template guild "$chart" "$@" --is-upgrade \
+      --set-string storage.workspaceClaim= --set storage.plainWorkspacesInData=false >/dev/null
+}
 check_windows() { ./scripts/check-windows.sh; }
 check_protocol() { node protocol/check.mjs; }
 check_coherence() { npm run coherence; }
@@ -112,29 +122,19 @@ case " $ALL_CHECKS " in
     ;;
 esac
 
-if [ -n "$ONLY" ]; then
-  start_job "$ONLY"
-  wait_job "$ONLY"
-  RAN=$ONLY
-else
-  for name in $ALL_CHECKS; do
-    case "$name" in
-      cargo-test) [ "$FAST" -eq 1 ] && continue ;;
-      server-test) [ "$FAST" -eq 1 ] && continue ;;
-    esac
-    start_job "$name"
-  done
+for name in $ALL_CHECKS; do
+  if [ -n "$ONLY" ]; then
+    [ "$name" = "$ONLY" ] || continue
+  elif [ "$FAST" -eq 1 ]; then
+    case "$name" in cargo-test|server-test) continue ;; esac
+  fi
+  RAN="$RAN $name"
+  start_job "$name"
+done
 
-  for name in $ALL_CHECKS; do
-    case "$name" in
-      cargo-test|server-test) [ "$FAST" -eq 1 ] && continue ;;
-    esac
-    wait_job "$name"
-  done
-
-  RAN=$ALL_CHECKS
-  [ "$FAST" -eq 1 ] && RAN="desktop-test clippy fmt windows protocol coherence identifiers typecheck release"
-fi
+for name in $RAN; do
+  wait_job "$name"
+done
 
 for name in $RAN; do
   res="$TMP/$name.res"
@@ -147,7 +147,7 @@ for name in $RAN; do
   secs=$(elapsed "$start" "$end")
   if [ "$rc" -eq 0 ]; then
     printf '%-14s PASS  %ss\n' "$name" "$secs"
-  elif [ "$rc" -eq 2 ]; then
+  elif [ "$name" = windows ] && [ "$rc" -eq 2 ]; then
     printf '%-14s SKIP  %ss\n' "$name" "$secs"
     SKIPPED=$((SKIPPED + 1))
   else

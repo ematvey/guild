@@ -22,7 +22,13 @@ import type { UserRow } from "../store/identity.js";
 import { uuidv7, isUuid } from "../time.js";
 import type { LiveHub, LiveMember } from "../../hub/live.js";
 import { SocketSink } from "../../hub/sink.js";
-import { DEFERRED_UNTIL_SYNC, acceptsSurfaceFrame, parseClientMsg, serializeServerMsg, type WsServerMsg } from "../../hub/protocol.js";
+import {
+  DEFERRED_UNTIL_SYNC,
+  acceptsSurfaceFrame,
+  parseClientMsg,
+  serializeServerMsg,
+  type WsServerMsg,
+} from "../../hub/protocol.js";
 import { CONTROL_API, WORK_API, isWorkRequest } from "./client-contract.js";
 import type { TicketIdentity } from "../../hub/tickets.js";
 
@@ -125,7 +131,14 @@ export function attachWsUpgrade(server: Server, chats: ChatsCtx, auth: IdentityC
     }
     const identity = chats.wsTickets.consume(query.ticket);
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
-    const surface = pathname === CONTROL_API + "/ws" ? "control" : pathname === WORK_API + "/ws" ? "work" : pathname === "/api/v1/ws" && identity?.surface === "work" ? "work" : undefined;
+    const surface =
+      pathname === CONTROL_API + "/ws"
+        ? "control"
+        : pathname === WORK_API + "/ws"
+          ? "work"
+          : pathname === "/api/v1/ws" && identity?.surface === "work"
+            ? "work"
+            : undefined;
     if (identity === null || identity.surface !== surface || (!surface && pathname !== "/api/v1/ws")) {
       rejectUpgrade(socket, 401, "invalid or expired ticket");
       return;
@@ -685,6 +698,7 @@ async function pongMatch(sink: SocketSink, challenge: Buffer): Promise<boolean> 
  *  caller cannot read leaves the socket displaying none. */
 async function runSyncStarted(chats: ChatsCtx, user: UserRow, chatId: string, sink: SocketSink): Promise<void> {
   sink.sendSync({ type: "sync_begin", chat_id: chatId });
+  let approvalRead: Promise<void> | undefined;
   try {
     try {
       await chats.chats.getChat(user.org_id, chatId, user);
@@ -693,6 +707,14 @@ async function runSyncStarted(chats: ChatsCtx, user: UserRow, chatId: string, si
       throw error;
     }
     sink.view = chatId;
+    if (sink.features.has("thread_approval")) {
+      approvalRead = chats.chats.approvalMode(user.org_id, user, chatId).then(
+        (mode) => {
+          if (mode !== undefined) sink.sendSync({ type: "thread_approval", chat_id: chatId, mode });
+        },
+        (error: unknown) => chats.sockets.log(`thread approval read failed for ${chatId}: ${String(error)}`),
+      );
+    }
     // Both reads start together; the tree is small and is sent as soon as it
     // lands, so the running-subagent block does not wait for the full thread
     // capture. The tree is auxiliary: its failure leaves the transcript sync
@@ -712,6 +734,7 @@ async function runSyncStarted(chats: ChatsCtx, user: UserRow, chatId: string, si
   } catch (error) {
     sink.sendSync(errorFrame(error));
   }
+  await approvalRead;
   sink.sendSync({ type: "sync_done", chat_id: chatId });
 }
 

@@ -28,7 +28,13 @@ import {
   type AgentFileContent,
   type AgentFileEntry,
 } from "../../../desktop/src/views/agents/agents-api";
-import { fileBreadcrumbs, joinPath, parentPath, previewKindOf, type AgentsRoute } from "../../../desktop/src/views/agents/agents-route";
+import {
+  fileBreadcrumbs,
+  joinPath,
+  parentPath,
+  previewKindOf,
+  type AgentsRoute,
+} from "../../../desktop/src/views/agents/agents-route";
 import { formatBytes } from "../../../desktop/src/lib/format";
 import { ErrorState, InlineLoading, Mono, Section } from "../../../desktop/src/views/agents/agent-ui";
 import { EmptyState } from "@guild/ui/components/empty-state";

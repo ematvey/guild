@@ -99,9 +99,7 @@ export function composeAgentInstructions(
   if (agent.generative_ui === true && spawnedBy === undefined) {
     parts.push(`<generated_ui>\n${genuiPrompt()}\n</generated_ui>`);
   }
-  const workspace: string[] = [
-    "Your own files. Edit them with write/edit; a change applies on your next turn.",
-  ];
+  const workspace: string[] = ["Your own files. Edit them with write/edit; a change applies on your next turn."];
   let budget = TOTAL_MAX_CHARS;
   for (const entry of CONFIG_FILES) {
     const text = config.files.get(entry.name);

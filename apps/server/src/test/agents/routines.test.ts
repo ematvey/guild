@@ -174,19 +174,25 @@ dbDescribe("routine store", () => {
   it("caps pending reminders per agent", async () => {
     const reminderAgent = await store.create(owner, { name: "Reminders", model: "GLM-Test" });
     const base = Date.now() + 60_000;
-    for (let index = 0; index < MAX_PENDING_REMINDERS; index++) {
+    for (let index = 0; index < MAX_PENDING_REMINDERS - 1; index++) {
       await scheduleReminder(env!.db, reminderAgent.id, {
         created_by_user_id: owner.id,
         at: new Date(base + index * 60_000).toISOString(),
         prompt: `Reminder ${index}`,
       });
     }
-    await expect(
-      scheduleReminder(env!.db, reminderAgent.id, {
-        created_by_user_id: owner.id,
-        at: new Date(base + 60 * 60_000).toISOString(),
-        prompt: "One too many",
-      }),
-    ).rejects.toMatchObject({ status: 400 });
+    const attempts = await Promise.allSettled(
+      [1, 2, 3].map((i) =>
+        scheduleReminder(env!.db, reminderAgent.id, {
+          created_by_user_id: owner.id,
+          at: new Date(base + (60 + i) * 60_000).toISOString(),
+          prompt: "Concurrent reminder",
+        }),
+      ),
+    );
+    expect(attempts.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    for (const result of attempts) {
+      if (result.status === "rejected") expect(result.reason).toMatchObject({ status: 400 });
+    }
   });
 });

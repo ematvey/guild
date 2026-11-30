@@ -213,8 +213,14 @@ export function createGuildTools(deps: GuildToolDeps): ToolRegistration[] {
           const agents = await deps.agents.listForOrg(orgId, { includeArchived: true });
           const threads = await deps.chats.orgChatCounts(orgId, since);
           const usage = deps.usage;
-          const today = usage === undefined ? { cost: 0, tokens: 0 } : await usage.spendSince({ orgId, userId: null }, startOfDayUtc());
-          const month = usage === undefined ? { cost: 0, tokens: 0 } : await usage.spendSince({ orgId, userId: null }, startOfMonthUtc());
+          const today =
+            usage === undefined
+              ? { cost: 0, tokens: 0 }
+              : await usage.spendSince({ orgId, userId: null }, startOfDayUtc());
+          const month =
+            usage === undefined
+              ? { cost: 0, tokens: 0 }
+              : await usage.spendSince({ orgId, userId: null }, startOfMonthUtc());
           return {
             structuredOutput: structured({
               window_days: days,

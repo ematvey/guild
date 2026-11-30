@@ -28,12 +28,16 @@ function spillingTool(tool: ToolRegistration, deps: MediaSpillDeps): ToolRegistr
     if (output === undefined || !output.some((part) => part.type === "image")) return result;
     const scope = await deps.scopeOf(api.conversationId);
     if (scope === null) return result;
-    const { parts } = await spillImageParts(deps.stores, {
-      orgId: scope.orgId,
-      chatId: scope.chatId,
-      callId: api.callId,
-      toolName: tool.name,
-    }, output);
+    const { parts } = await spillImageParts(
+      deps.stores,
+      {
+        orgId: scope.orgId,
+        chatId: scope.chatId,
+        callId: api.callId,
+        toolName: tool.name,
+      },
+      output,
+    );
     return { ...result, output: parts as typeof result.output };
   };
   return { ...tool, execute } as ToolRegistration;

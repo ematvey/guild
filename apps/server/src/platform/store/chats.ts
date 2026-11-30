@@ -7,6 +7,7 @@
 
 import { generationWorkSql } from "../../storage/postgres/queries.js";
 import { ApiError } from "../errors.js";
+import type { ThreadApprovalMode } from "@guild/wire/types";
 import { readsWholeOrg } from "../domain/access.js";
 import { withTransaction, type PlatformPool } from "../db.js";
 import { jsonbText } from "../domain/text.js";
@@ -14,6 +15,14 @@ import { pgTimestampToRfc3339, utcText } from "../time.js";
 import { uuidv7 } from "../time.js";
 import type { UserRow } from "./identity.js";
 import type { AgentThreadType } from "../domain/thread-type.js";
+
+/** The persisted spellings of an explicit Thread override resolve the same
+ *  way for the composer and the tool approval gate. */
+function storedApprovalMode(mode: string | null): string | null {
+  if (mode === "allow") return "full_access";
+  if (mode === "never") return "ask";
+  return mode;
+}
 
 export interface ChatRow {
   id: string;
@@ -757,8 +766,9 @@ export class ChatStore {
   async projectOf(
     orgId: string,
     chatId: string,
+    db: Pick<PlatformPool, "query"> = this.pool,
   ): Promise<{ id: string; name: string; label: string | null } | undefined> {
-    const res = await this.pool.query<{ id: string; name: string; label: string | null }>(
+    const res = await db.query<{ id: string; name: string; label: string | null }>(
       `SELECT pr.id, pr.name, m.label
        FROM chats c
        JOIN projects pr ON pr.id = c.project_id
@@ -778,29 +788,38 @@ export class ChatStore {
     policy: Record<string, unknown> | null,
   ): Promise<void> {
     const res = await this.pool.query(
-      "UPDATE chats SET approval = $4::jsonb WHERE org_id = $1 AND id = $2 AND user_id = $3 AND deleted_at IS NULL",
+      `WITH updated AS (
+         UPDATE chats SET approval = $4::jsonb
+         WHERE org_id = $1 AND id = $2 AND user_id = $3 AND NOT internal AND deleted_at IS NULL RETURNING id
+       ) SELECT pg_notify('guild_thread_approval', id::text) FROM updated`,
       [orgId, chatId, caller.id, policy === null ? null : jsonbText(policy)],
     );
     if (res.rowCount === 0) throw ApiError.notFound("no such chat");
   }
 
-  /** The chat's approval-mode override behind the read gate (null = the
-   *  account default applies). */
-  async approval(orgId: string, caller: UserRow, chatId: string): Promise<{ default?: string } | null> {
-    const res = await this.pool.query<{ approval: { default?: string } | null }>(
-      "SELECT approval FROM chats WHERE org_id = $1 AND id = $2 AND (user_id = $3 OR $4)",
-      [orgId, chatId, caller.id, caller.role === "admin"],
+  /** The selected Thread's policy, or undefined when the caller cannot read it. */
+  async approvalMode(orgId: string, caller: UserRow, chatId: string): Promise<ThreadApprovalMode | undefined> {
+    const res = await this.pool.query<{ mode: string | null }>(
+      `SELECT approval->>'default' AS mode FROM chats
+       WHERE org_id = $1 AND id = $2 AND NOT internal AND (user_id = $3 OR $4)`,
+      [orgId, chatId, caller.id, readsWholeOrg(caller)],
     );
-    if (res.rows.length === 0) throw ApiError.notFound("no such chat");
-    return res.rows[0]!.approval ?? null;
+    const row = res.rows[0];
+    if (!row) return undefined;
+    const mode = storedApprovalMode(row.mode);
+    return mode === "ask" || mode === "approve_for_me" || mode === "full_access" ? mode : "default";
   }
 
   /** The chat's generating flag in the org; null when no such chat. */
-  async generatingOf(orgId: string, chatId: string): Promise<boolean | null> {
-    const res = await this.pool.query<{ generating: boolean }>(
-      "SELECT generating FROM chats WHERE id = $1 AND org_id = $2",
-      [chatId, orgId],
-    );
+  async generatingOf(
+    orgId: string,
+    chatId: string,
+    db: Pick<PlatformPool, "query"> = this.pool,
+  ): Promise<boolean | null> {
+    const res = await db.query<{ generating: boolean }>("SELECT generating FROM chats WHERE id = $1 AND org_id = $2", [
+      chatId,
+      orgId,
+    ]);
     return res.rows[0]?.generating ?? null;
   }
 
@@ -1048,7 +1067,8 @@ export class ChatStore {
       "SELECT c.approval->>'default' AS chat_mode, u.approval AS user_policy FROM chats c JOIN users u ON u.id = c.user_id WHERE c.id = $1",
       [chatId],
     );
-    return res.rows[0] ?? null;
+    const row = res.rows[0];
+    return row ? { ...row, chat_mode: storedApprovalMode(row.chat_mode) } : null;
   }
 
   /** The oldest queued or running agent run on the chat's thread; null

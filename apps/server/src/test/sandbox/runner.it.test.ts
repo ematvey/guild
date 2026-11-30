@@ -251,12 +251,20 @@ describe.skipIf(URL_ === undefined)("sandbox runner (integration)", () => {
       envs.push(e);
       expect((await sh(e, "echo persisted > stop-test.txt")).code).toBe(0);
       e.disconnect();
-      await waitFor(async () => {
-        const stopped = await fetch(`${URL_}/v1/sandboxes/${a}/stop`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}` } });
-        if (stopped.status === 409 && substrate) return false;
-        expect(stopped.ok).toBe(true);
-        return true;
-      }, 5_000, 100, "sandbox connection did not close before stop");
+      await waitFor(
+        async () => {
+          const stopped = await fetch(`${URL_}/v1/sandboxes/${a}/stop`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${TOKEN}` },
+          });
+          if (stopped.status === 409 && substrate) return false;
+          expect(stopped.ok).toBe(true);
+          return true;
+        },
+        5_000,
+        100,
+        "sandbox connection did not close before stop",
+      );
       expect((await sh(e, "cat stop-test.txt")).out.trim()).toBe("persisted");
       const { out } = await sh(e, "echo alive");
       expect(out.trim()).toBe("alive");

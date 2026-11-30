@@ -12,6 +12,7 @@ import { hashPassword, verifyPassword, encryptSecret } from "../../platform/cryp
 import { pgTimestampToRfc3339, uuidv7, isUuid } from "../../platform/time.js";
 import { safeFilename } from "../../platform/store/attachments.js";
 import { resolveOidcUser } from "../../platform/http/oidc.js";
+import { withTransaction } from "../../platform/db.js";
 import { IdpRecheck } from "../../platform/idp-recheck.js";
 import { ApiError } from "../../platform/errors.js";
 import { waitFor } from "../support/wait.js";
@@ -478,6 +479,10 @@ describe("activity-driven IdP revalidation", () => {
   let idpOrigin = "";
   let refreshHits = 0;
   let refuse = false;
+  let expectedRefresh = "idp-refresh-token";
+  let pause: (() => Promise<void>) | undefined;
+  let statusOverride: number | undefined;
+  let idp: Server;
 
   /** The recheck policy over the shared stores, on a one-minute interval. */
   const rechecker = (): IdpRecheck =>
@@ -497,24 +502,40 @@ describe("activity-driven IdP revalidation", () => {
   };
 
   beforeAll(async () => {
-    const idp = createServer((req: IncomingMessage, res: ServerResponse) => {
+    idp = createServer((req: IncomingMessage, res: ServerResponse) => {
+      if (req.url?.includes("openid-configuration")) {
+        res.end(JSON.stringify({ authorization_endpoint: `${idpOrigin}/auth`, token_endpoint: `${idpOrigin}/token` }));
+        return;
+      }
       let body = "";
       req.on("data", (c: Buffer) => (body += c.toString()));
-      req.on("end", () => {
+      req.on("end", async () => {
         refreshHits += 1;
-        if (refuse) {
-          res.writeHead(400, { "content-type": "application/json" });
+        if (pause) await pause();
+        if (refuse || statusOverride || new URLSearchParams(body).get("refresh_token") !== expectedRefresh) {
+          res.writeHead(statusOverride ?? 400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "invalid_grant" }));
           return;
         }
+        expectedRefresh += "-rotated";
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ access_token: "idp-access-token" }));
+        res.end(JSON.stringify({ access_token: "idp-access-token", refresh_token: expectedRefresh }));
       });
     });
     await new Promise<void>((resolve) => idp.listen(0, "127.0.0.1", resolve));
     idpOrigin = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
     const user = await ssoUser();
-    await ctx.oidc.saveIdentity(user.id, `${idpOrigin}/token`, encryptSecret(ctx.masterKey(), "idp-refresh-token"));
+    await ctx.oidc.upsert(orgId, idpOrigin, "mock-client", "mock-secret", ctx.masterKey());
+    const provider = (await ctx.oidc.get(orgId))!;
+    await withTransaction(ctx.pool, (db) =>
+      ctx.oidc.saveIdentity(
+        db,
+        user.id,
+        provider.id,
+        `${idpOrigin}/token`,
+        encryptSecret(ctx.masterKey(), expectedRefresh),
+      ),
+    );
   });
 
   it("the login stores the IdP link encrypted", async () => {
@@ -541,6 +562,114 @@ describe("activity-driven IdP revalidation", () => {
     expect(refreshHits).toBe(before + 1);
   });
 
+  it("binds an existing grant only after checking its endpoint against provider discovery", async () => {
+    const user = await ssoUser();
+    await ctx.pool.query("UPDATE oidc_identities SET config_id=NULL, token_endpoint=$2 WHERE user_id=$1", [
+      user.id,
+      `${idpOrigin}/old-token`,
+    ]);
+    const before = refreshHits;
+    await ageLink();
+    await rechecker().check(user);
+    expect(refreshHits).toBe(before);
+    await ctx.pool.query("UPDATE oidc_identities SET token_endpoint=$2 WHERE user_id=$1", [
+      user.id,
+      `${idpOrigin}/token`,
+    ]);
+    await ageLink();
+    await rechecker().check(user);
+    expect(refreshHits).toBe(before + 1);
+    const bound = await ctx.pool.query("SELECT config_id FROM oidc_identities WHERE user_id=$1", [user.id]);
+    expect(bound.rows[0].config_id).toBe((await ctx.oidc.get(orgId))!.id);
+  });
+
+  it("clears a refused unbound grant at a shared endpoint without revoking the Member's credentials", async () => {
+    const user = await ssoUser();
+    const [, session] = await ctx.identity.createSession(user.id);
+    await ctx.pool.query(
+      "UPDATE oidc_identities SET config_id=NULL, encrypted_refresh_token=$2, checked_at=now() - interval '1 hour' WHERE user_id=$1",
+      [user.id, encryptSecret(ctx.masterKey(), "grant-issued-to-another-client")],
+    );
+    const before = refreshHits;
+    await rechecker().check(user);
+    expect(refreshHits).toBe(before + 1);
+    expect(await meStatus(session)).toBe(200);
+    expect((await ctx.pool.query("SELECT FROM oidc_identities WHERE user_id=$1", [user.id])).rowCount).toBe(0);
+    const provider = (await ctx.oidc.get(orgId))!;
+    await withTransaction(ctx.pool, (db) =>
+      ctx.oidc.saveIdentity(
+        db,
+        user.id,
+        provider.id,
+        `${idpOrigin}/token`,
+        encryptSecret(ctx.masterKey(), expectedRefresh),
+      ),
+    );
+  });
+
+  it("saves a rotated grant before the next interval and admits one concurrent refresh", async () => {
+    const user = await ssoUser();
+    const [, token] = await ctx.identity.createSession(user.id);
+    const before = refreshHits;
+    await ageLink();
+    await Promise.all([rechecker().check(user), rechecker().check(user)]);
+    await ageLink();
+    await rechecker().check(user);
+    expect(refreshHits).toBe(before + 2);
+    expect(await meStatus(token)).toBe(200);
+    expect(
+      (await ctx.pool.query("SELECT encrypted_refresh_token FROM oidc_identities WHERE user_id=$1", [user.id])).rows[0],
+    ).toHaveProperty("encrypted_refresh_token");
+  });
+
+  it("preserves credentials on an IdP outage that mentions invalid_grant", async () => {
+    const user = await ssoUser();
+    const [, token] = await ctx.identity.createSession(user.id);
+    await ageLink();
+    statusOverride = 503;
+    try {
+      await rechecker().check(user);
+    } finally {
+      statusOverride = undefined;
+    }
+    expect(await meStatus(token)).toBe(200);
+  });
+
+  it("an earlier refusal cannot revoke a login that replaced its grant", async () => {
+    const user = await ssoUser();
+    const provider = (await ctx.oidc.get(orgId))!;
+    const arrived = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    pause = () => {
+      arrived.resolve();
+      return release.promise;
+    };
+    refuse = true;
+    await ageLink();
+    const pending = rechecker().check(user);
+    try {
+      await arrived.promise;
+      expectedRefresh = "new-login-grant";
+      const [, session] = await withTransaction(ctx.pool, async (db) => {
+        await ctx.oidc.saveIdentity(
+          db,
+          user.id,
+          provider.id,
+          `${idpOrigin}/token`,
+          encryptSecret(ctx.masterKey(), expectedRefresh),
+        );
+        return ctx.identity.createSession(user.id, db);
+      });
+      release.resolve();
+      await pending;
+      expect(await meStatus(session)).toBe(200);
+    } finally {
+      release.resolve();
+      refuse = false;
+      pause = undefined;
+    }
+  });
+
   it("revokes sessions, pairing tokens and api keys when the IdP refuses the grant", async () => {
     await ageLink();
     const user = await ssoUser();
@@ -558,6 +687,40 @@ describe("activity-driven IdP revalidation", () => {
       [user.id],
     );
     expect(Number(live.rows[0]!.count)).toBe(0);
+  });
+
+  it("leaves obsolete endpoints detached after replacing or removing a provider", async () => {
+    const user = await ssoUser();
+    const provider = (await ctx.oidc.get(orgId))!;
+    await withTransaction(ctx.pool, (db) =>
+      ctx.oidc.saveIdentity(
+        db,
+        user.id,
+        provider.id,
+        `${idpOrigin}/token`,
+        encryptSecret(ctx.masterKey(), expectedRefresh),
+      ),
+    );
+    await expect(ctx.oidc.upsert(orgId, idpOrigin, "another-client", null, ctx.masterKey())).rejects.toMatchObject({
+      status: 400,
+    });
+    expect((await ctx.oidc.get(orgId))!.id).toBe(provider.id);
+    await ctx.oidc.upsert(orgId, idpOrigin, "another-client", "another-secret", ctx.masterKey());
+    const before = refreshHits;
+    await ageLink();
+    await rechecker().check(user);
+    expect(refreshHits).toBe(before);
+    await expect(
+      withTransaction(ctx.pool, (db) => ctx.oidc.requireProvider(db, orgId, provider.id)),
+    ).rejects.toMatchObject({ status: 401 });
+    await ctx.oidc.remove(orgId);
+    await ctx.oidc.upsert(orgId, idpOrigin, "mock-client", "mock-secret", ctx.masterKey());
+    await rechecker().check(user);
+    expect(refreshHits).toBe(before);
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => idp.close(() => resolve()));
   });
 
   it("skips a managed account", async () => {
