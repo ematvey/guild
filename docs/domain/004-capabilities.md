@@ -226,4 +226,4 @@ fourteen days, and installation pins; stable releases are retained.
 
 ## Coordinator capability surface
 
-Coordinator and reflection roles are provisioned before Integration or MCP resolution. No external capability is registered for either role. Coordinator Workspace tools reject a Machine target. Its `spawn` defaults to the same Agent and requires a trusted Input ID; a different accessible Agent can be selected. Workers discover their available tools progressively using the existing Integration catalog and disclosure tools, without a coordinator-selected schema whitelist. Reflection receives read/edit/write only, with an enforced operation budget.
+Coordinator and reflection roles are provisioned before Integration or MCP resolution. No external capability is registered for either role. Coordinator Workspace tools reject a Machine target. Its `spawn` starts a worker on the same Agent and requires a trusted Input ID. Workers discover their available tools progressively using the existing Integration catalog and disclosure tools, without a coordinator-selected schema whitelist. Reflection receives read/edit/write only, with an enforced operation budget.

@@ -6,8 +6,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CONFIG_FILES, readAgentConfig, seedAgentWorkspace } from "../../agents/workspace-config.js";
+import { SUPERSEDED_TEXT } from "../../agents/templates.js";
 
 const dirs: string[] = [];
+
 function workspace(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "guild-agent-config-"));
   dirs.push(dir);
@@ -34,6 +36,32 @@ describe("seedAgentWorkspace", () => {
     const written = await seedAgentWorkspace(dir);
     expect(written).toEqual([]);
     expect(readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toBe("# my own rules\n");
+  });
+
+  it("replaces every superseded section with its current form", async () => {
+    expect(SUPERSEDED_TEXT.length).toBeGreaterThan(0);
+    for (const [previous, current] of SUPERSEDED_TEXT) {
+      const dir = workspace();
+      writeFileSync(
+        path.join(dir, "AGENTS.md"),
+        `# AGENTS.md - Your Workspace\n\n${previous}\n\n## Red Lines\n\n- mine\n`,
+      );
+      const written = await seedAgentWorkspace(dir);
+      const text = readFileSync(path.join(dir, "AGENTS.md"), "utf8");
+      expect(written).toEqual(["AGENTS.md"]);
+      expect(text).toContain(current.trim());
+      expect(text).not.toContain(previous.trim());
+      expect(text).toContain("- mine");
+    }
+  });
+
+  it("leaves a Delegation section the agent rewrote alone", async () => {
+    const dir = workspace();
+    const own = `# AGENTS.md - Your Workspace\n\n## Delegation\n\nAsk Source directly.\n`;
+    writeFileSync(path.join(dir, "AGENTS.md"), own);
+    const written = await seedAgentWorkspace(dir);
+    expect(written).toEqual([]);
+    expect(readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toBe(own);
   });
 });
 

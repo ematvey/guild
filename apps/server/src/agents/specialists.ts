@@ -8,26 +8,8 @@ import type { IntegrationAccessStore } from "../platform/store/integration-acces
 import type { AgentIntegrationEntry } from "../platform/domain/integration-access.js";
 import type { UserRow } from "../platform/store/identity.js";
 import { agentWorkspaceDir, seedAgentWorkspace } from "./workspace-config.js";
+import { SPECIALIST_DELEGATION } from "./templates.js";
 import { writeWorkspaceFile } from "./workspace-fs.js";
-
-const DELEGATION = `## Delegation
-
-You are one of a small set of specialists in this org. \`list_agents\` shows
-them; spawn the matching one with \`subagents.spawn\` instead of guessing
-outside your domain:
-
-- Source — code questions (GitHub, GitLab)
-- Ops — production health, traces, incidents
-- Clients — accounts, deals, customer history
-
-Answer inside your domain yourself. Hand the rest off with a short task and
-the context the other agent needs.
-
-A spawn is asynchronous. After \`subagents.spawn\`, end your turn with one
-line that says what you handed off. Do not poll \`read_thread\` and do not
-wait: the child's result arrives as a new message in this thread, and you
-answer then. Polling burns a turn and delays the answer.
-`;
 
 const ECONOMY = `
 ## Stop rule
@@ -100,7 +82,7 @@ line per note: its path and what it answers.
   unless the user asked for them.
 - Say when an API result is missing, truncated or stale instead of guessing.
 
-${DELEGATION}`;
+${SPECIALIST_DELEGATION}`;
 
 const SOURCE_NOTES = `# Notes — Source
 
@@ -167,7 +149,7 @@ line per note: its path and what it answers.
 - Keep secrets, customer data and personal data out of notes.
 - Separate confirmed facts from hypotheses; cite trace ids and times.
 
-${DELEGATION}`;
+${SPECIALIST_DELEGATION}`;
 
 const OPS_NOTES = `# Notes — Ops
 
@@ -219,8 +201,9 @@ workspace.
   \`conversation_read\` to recover what was discussed or promised.
 - Search the web for public company facts, and use \`search_skills\` /
   \`read_skill\` for org procedures.
-- Use \`send_message\` for an update to the user, and \`subagents\` with a short
-  task and the full context when another specialist helps.
+- Use \`send_message\` for an update to the user, and \`subagents.spawn\` with a
+  short task and the full context for bounded work a general worker can
+  carry.
 - Change a CRM record only with explicit approval: state the record, the
   field, the old value and the new value, then use \`hubspot_update_object\`
   (or \`hubspot_create_object\` / \`hubspot_delete_object\`).
@@ -245,7 +228,7 @@ line per note: its path and what it answers.
   the user asked for them.
 - Cite record ids; do not guess a stage, amount or owner.
 
-${DELEGATION}`;
+${SPECIALIST_DELEGATION}`;
 
 const CLIENTS_NOTES = `# Notes — Clients
 
