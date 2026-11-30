@@ -358,6 +358,9 @@ suite("persistent coordination", () => {
     const one = await store.threads.createThread(agent.id, alice.id, "Memory writer");
     const two = await store.threads.createThread(agent.id, bob.id, "Reflection writer");
     await writeFile(path.join(root, "MEMORY.md"), "initial");
+    await writeFile(path.join(root, "AGENTS.md"), "instructions");
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const tools = (threadId: string) =>
       Object.fromEntries(
         ["read", "write", "bash"].map((name) => {
@@ -368,6 +371,13 @@ suite("persistent coordination", () => {
             parameters: { type: "object" },
             execute: async (args) => {
               const a = args as Record<string, string>;
+              if (a["path"] === "AGENTS.md" || a["path"] === "./AGENTS.md") {
+                if (threadId === one.id) {
+                  entered.resolve();
+                  await release.promise;
+                }
+                return { output: [{ type: "text", text: "instructions" }] };
+              }
               if (name === "write") await writeFile(path.join(root, "MEMORY.md"), a["content"]!);
               if (name === "bash" && a["command"] === "update memory")
                 await writeFile(path.join(root, "MEMORY.md"), "shell revision");
@@ -380,7 +390,10 @@ suite("persistent coordination", () => {
     const a = tools(one.id),
       b = tools(two.id);
     const run = (tool: ToolRegistration, args: Record<string, string>) => tool.execute(args, {} as never, {} as never);
+    const stalled = run(a["read"]!, { path: "AGENTS.md" });
     try {
+      await Promise.race([entered.promise, stalled]);
+      expect((await run(b["read"]!, { path: "./AGENTS.md" })).isError).toBeFalsy();
       expect((await run(b["bash"]!, { command: "pwd" })).isError).toBeFalsy();
       await run(a["read"]!, { path: "MEMORY.md" });
       await run(b["read"]!, { path: "./MEMORY.md" });
@@ -391,6 +404,8 @@ suite("persistent coordination", () => {
       expect((await run(a["write"]!, { path: "MEMORY.md", content: "stale native" })).isError).toBe(true);
       expect(await readFile(path.join(root, "MEMORY.md"), "utf8")).toBe("shell revision");
     } finally {
+      release.resolve();
+      await stalled;
       await rm(root, { recursive: true, force: true });
     }
   });

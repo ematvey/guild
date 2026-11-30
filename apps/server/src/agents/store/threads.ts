@@ -140,11 +140,10 @@ export class AgentThreadStore {
     } = {},
   ): Promise<AgentThread> {
     const agent = await this.fetchAgent(agentId);
+    const role = options.executionRole;
+    const coordination = role === "coordinator" || role === "inbox";
     const id = await withTransaction(this.pool, async (client) => {
-      const role = options.executionRole;
-      if (role === "coordinator" || role === "inbox") {
-        const key = `coordinator:${agentId}:${role}:${role === "inbox" ? userId : ""}`;
-        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [key]);
+      if (coordination) {
         const { rows } = await findCoordinationThread<{ id: string }>(client, [agentId, role, userId]);
         if (rows[0] !== undefined) return rows[0].id;
       }
@@ -179,6 +178,15 @@ export class AgentThreadStore {
         if (options.internal) await client.query("UPDATE chats SET internal=true WHERE id=$1", [chat.id]);
       }
       return id;
+    }).catch(async (error: unknown) => {
+      if (!coordination) throw error;
+      const { code, constraint } = (error ?? {}) as { code?: string; constraint?: string };
+      const index = role === "coordinator" ? "agent_coordinator_unique" : "agent_inbox_unique";
+      if (code !== "23505" || constraint !== index) throw error;
+      // The failed transaction also rolls back the new Chat.
+      const { rows } = await findCoordinationThread<{ id: string }>(this.pool, [agentId, role, userId]);
+      if (!rows[0]) throw error;
+      return rows[0].id;
     });
     return (await this.threadById(id))!;
   }
