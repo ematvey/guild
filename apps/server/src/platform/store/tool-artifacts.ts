@@ -4,8 +4,7 @@
 
 import { ApiError } from "../errors.js";
 import { withTransaction, type PlatformPool } from "../db.js";
-import { utcText, uuidv5 } from "../time.js";
-import { pgTimestampToRfc3339 } from "../time.js";
+import { pgTimestampToRfc3339, utcText, uuidv5 } from "../time.js";
 
 export interface ToolArtifactRow {
   id: string;
@@ -13,6 +12,7 @@ export interface ToolArtifactRow {
   chat_id: string;
   filename: string;
   content_type: string;
+  object_key: string;
   size_bytes: number;
   tool_name: string;
   call_id: string;
@@ -25,6 +25,7 @@ interface ToolArtifactDbRow {
   chat_id: string;
   filename: string;
   content_type: string;
+  object_key: string;
   size_bytes: string | number;
   tool_name: string;
   call_id: string;
@@ -35,9 +36,9 @@ function toRow(r: ToolArtifactDbRow): ToolArtifactRow {
   return { ...r, size_bytes: Number(r.size_bytes), created_at: pgTimestampToRfc3339(r.created_at) };
 }
 
-/** Object-storage key for a tool artifact (mirrors the attachments layout). */
-export function toolArtifactObjectKey(orgId: string, id: string, filename: string): string {
-  return `tool_artifacts/${orgId}/${id}/${filename}`;
+/** The stored object key is independent of the model-facing filename. */
+export function toolArtifactObjectKey(orgId: string, id: string, objectName: string): string {
+  return `tool_artifacts/${orgId}/${id}/${objectName}`;
 }
 
 const NAMESPACE_DNS = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
@@ -50,7 +51,7 @@ export function artifactUuid(chatId: string, callId: string): string {
 }
 
 const ROW_COLUMNS =
-  "id, org_id, chat_id, filename, content_type, size_bytes, tool_name, call_id, " +
+  "id, org_id, chat_id, filename, content_type, size_bytes, object_key, tool_name, call_id, " +
   utcText("created_at") +
   " AS created_at";
 
@@ -66,13 +67,12 @@ export class ToolArtifactStore {
     filename: string,
     contentType: string,
     sizeBytes: number,
-    storeBytes: (key: string) => Promise<void>,
+    objectKey: string,
     toolName: string,
     callId: string,
   ): Promise<ToolArtifactRow> {
     return withTransaction(this.pool, async (client) => {
-      // Serialize allocation and publication, including same-call retries. A row
-      // becomes readable only after its object exists at the advertised filename.
+      // Serialize filename allocation after the caller has uploaded the bytes.
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`tool-artifacts:${chatId}`]);
       const existing = await client.query<ToolArtifactDbRow>(
         `SELECT ${ROW_COLUMNS} FROM tool_artifacts WHERE org_id = $1 AND id = $2`,
@@ -89,8 +89,6 @@ export class ToolArtifactStore {
       for (let suffix = 0; used.has(name); suffix++) {
         name = suffix === 0 ? `${prefix}_${filename}` : `${prefix}_${suffix}_${filename}`;
       }
-      const objectKey = toolArtifactObjectKey(orgId, id, name);
-      await storeBytes(objectKey);
       const result = await client.query<ToolArtifactDbRow>(
         `INSERT INTO tool_artifacts (id, org_id, chat_id, filename, content_type, size_bytes, object_key, tool_name, call_id)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${ROW_COLUMNS}`,

@@ -49,7 +49,7 @@ On connect the server sends `hello`, then the Member's workspace (Threads, Proje
 2. Sends the Thread's tree and context usage.
 3. Sends `thread_state`: the newest 120 events, whether older ones exist, the unsaved text and thinking of a running Step, `generating`, `compacting`, and the Project.
 
-Frames that would race the view are held until the bracket closes: `error`, `chat_status`, `live_frame`, `org_event`, `subagent_tree`, `chat_tree` and `context_usage`. Every other frame goes out at once. Each new frame tag takes its place in this classification (`DEFERRED_UNTIL_SYNC`).
+Frames that would race the view are held until the bracket closes: `error`, `chat_status`, `live_frame`, `org_event`, `subagent_tree`, `chat_tree`, `context_usage` and `thread_approval`. Every other frame goes out at once. Each new frame tag takes its place in this classification (`DEFERRED_UNTIL_SYNC`).
 
 ### The durable log and the live stream
 

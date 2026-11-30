@@ -698,6 +698,7 @@ async function pongMatch(sink: SocketSink, challenge: Buffer): Promise<boolean> 
  *  caller cannot read leaves the socket displaying none. */
 async function runSyncStarted(chats: ChatsCtx, user: UserRow, chatId: string, sink: SocketSink): Promise<void> {
   sink.sendSync({ type: "sync_begin", chat_id: chatId });
+  let approvalRead: Promise<void> | undefined;
   try {
     try {
       await chats.chats.getChat(user.org_id, chatId, user);
@@ -707,8 +708,12 @@ async function runSyncStarted(chats: ChatsCtx, user: UserRow, chatId: string, si
     }
     sink.view = chatId;
     if (sink.features.has("thread_approval")) {
-      const mode = await chats.chats.approvalMode(user.org_id, user, chatId);
-      if (mode !== undefined) sink.sendSync({ type: "thread_approval", chat_id: chatId, mode });
+      approvalRead = chats.chats.approvalMode(user.org_id, user, chatId).then(
+        (mode) => {
+          if (mode !== undefined) sink.sendSync({ type: "thread_approval", chat_id: chatId, mode });
+        },
+        (error: unknown) => chats.sockets.log(`thread approval read failed for ${chatId}: ${String(error)}`),
+      );
     }
     // Both reads start together; the tree is small and is sent as soon as it
     // lands, so the running-subagent block does not wait for the full thread
@@ -729,6 +734,7 @@ async function runSyncStarted(chats: ChatsCtx, user: UserRow, chatId: string, si
   } catch (error) {
     sink.sendSync(errorFrame(error));
   }
+  await approvalRead;
   sink.sendSync({ type: "sync_done", chat_id: chatId });
 }
 

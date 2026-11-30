@@ -182,12 +182,13 @@ export class AgentScheduler {
         groups.set(row.routine_id, list);
       }
       for (const group of groups.values()) {
-        const latest = group[0]!;
-        if (!retryReady(latest, now)) continue;
-        if (group.length > 1) {
-          await skipOlderPending(client, latest.routine_id, latest.scheduled_for);
+        const retry = group.findLast((row) => row.attempts > 0 && retryReady(row, now));
+        const next = retry ?? group.find((row) => row.attempts === 0);
+        if (next === undefined) continue;
+        if (retry === undefined && group.length > 1) {
+          await skipOlderPending(client, next.routine_id, next.scheduled_for);
         }
-        const claim = await claimOccurrence(client, latest.id);
+        const claim = await claimOccurrence(client, next.id);
         if (claim !== null) claimed.push(claim);
       }
     });

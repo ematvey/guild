@@ -4,14 +4,20 @@
 // materialized path `.guild/artifacts/<chat>/<filename>` instead of the full
 // content. The spill rides the bridge's event-append boundary
 // (thread_events derive from durable entries) and is
-// idempotent — deterministic uuid v5 + ON CONFLICT DO NOTHING, so replays
+// idempotent — the deterministic artifact ID lets replays
 // and re-executions reuse the row. A spill failure keeps the inline result:
 // the outcome is never lost.
 
+import { createHash } from "node:crypto";
 import { ApiError } from "../platform/errors.js";
 import type { ObjectStore } from "../platform/s3.js";
 import { safeFilename } from "../platform/store/attachments.js";
-import { artifactUuid, type ToolArtifactStore, type ToolArtifactRow } from "../platform/store/tool-artifacts.js";
+import {
+  artifactUuid,
+  toolArtifactObjectKey,
+  type ToolArtifactStore,
+  type ToolArtifactRow,
+} from "../platform/store/tool-artifacts.js";
 
 /** Serialized model-facing content above this size spills into an artifact
  *  (one shared threshold for every server-side tool). */
@@ -107,7 +113,7 @@ function spilledFromRow(row: ToolArtifactRow): SpilledArtifact {
  *  same materialized name). */
 export async function spillArtifact(
   artifacts: ToolArtifactStore,
-  objects: Pick<ObjectStore, "put">,
+  objects: Pick<ObjectStore, "put" | "delete">,
   orgId: string,
   chatId: string,
   callId: string,
@@ -124,17 +130,13 @@ export async function spillArtifact(
     if (!(error instanceof ApiError) || error.status !== 404) throw error;
   }
   const safe = safeFilename(filename) ?? "artifact.bin";
-  const row = await artifacts.create(
-    artifactId,
-    orgId,
-    chatId,
-    safe,
-    contentType,
-    bytes.length,
-    (key) => objects.put(key, bytes),
-    toolName,
-    callId,
-  );
+  // Upload before reserving a database connection. Competing replays with
+  // different bytes cannot overwrite the object referenced by the winning row.
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const key = toolArtifactObjectKey(orgId, artifactId, `sha256/${digest}`);
+  await objects.put(key, bytes);
+  const row = await artifacts.create(artifactId, orgId, chatId, safe, contentType, bytes.length, key, toolName, callId);
+  if (row.object_key !== key) await objects.delete(key).catch(() => {});
   return spilledFromRow(row);
 }
 

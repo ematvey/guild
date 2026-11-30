@@ -1,5 +1,5 @@
 // The composer's per-chat approval mode and the account default label.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { getApproval, getChatApproval, setChatApproval, type ChatApprovalMode } from "../../../lib/api/approvals";
 import { accountDefaultLabel } from "../approval";
@@ -12,6 +12,7 @@ export function useApprovalMode(
   composer: Pick<ComposerHandle, "outgoingRef" | "persistCommand">,
 ) {
   const revision = useRef(0);
+  const [, refreshPendingMode] = useReducer((version: number) => version + 1, 0);
   // The sync's policy frame can arrive before its thread_state swaps the
   // displayed Thread. Hold that frame until the composer displays it.
   const incoming = useRef<{ threadId: string; mode: ChatApprovalMode | "default" } | null>(null);
@@ -72,12 +73,26 @@ export function useApprovalMode(
     const save = firstSend
       ? changeFirstSendApproval(firstSend, m, { setApproval: setChatApproval, checkpoint: composer.persistCommand })
       : setChatApproval(chatId, m);
-    void save.catch(() => {
-      if (revision.current !== pick) return;
-      if (!firstSend) setApprovalMode(prev);
-      toast.error("Could not save approval mode");
-    });
+    if (firstSend) refreshPendingMode();
+    void save
+      .catch(() => {
+        if (revision.current !== pick) return;
+        if (!firstSend) setApprovalMode(prev);
+        toast.error("Could not save approval mode");
+      })
+      .finally(() => {
+        if (firstSend) refreshPendingMode();
+      });
   };
 
-  return { approvalMode, setApprovalMode, accountDefault, pickApprovalMode, applyThreadApproval };
+  const pendingMode = [...composer.outgoingRef.current.values()].find(
+    (command) => command.originChatId === null && command.chatId === chatId && !command.accepted,
+  )?.pendingApprovalMode;
+  return {
+    approvalMode: pendingMode ?? approvalMode,
+    setApprovalMode,
+    accountDefault,
+    pickApprovalMode,
+    applyThreadApproval,
+  };
 }

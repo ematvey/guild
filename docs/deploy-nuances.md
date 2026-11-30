@@ -64,6 +64,11 @@ Health, WebSocket identity, and release eligibility use the version baked into
 the image. When deploying a paired desktop release, use the
 [release pairing procedure](clients.md#pairing-a-deployment-with-a-desktop-release).
 For a published preview, create its pending pin before the Helm upgrade.
+Tool artifact readers use the recorded object key. The Guild Deployment uses
+Recreate to replace the server and its workers together. Installations that
+roll replicas independently deploy recorded-key readers before enabling
+digest-keyed writes. After those writes begin, select a rollback image that
+reads the recorded key so those artifacts remain downloadable.
 
 ---
 

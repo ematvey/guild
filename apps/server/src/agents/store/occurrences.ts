@@ -87,11 +87,11 @@ export async function lockDuePending(client: PoolClient, now: string): Promise<C
   return res.rows;
 }
 
-/** Marks the routine's pending occurrences before `scheduledFor` skipped. */
+/** Marks the routine's unattempted pending occurrences before `scheduledFor` skipped. */
 export async function skipOlderPending(db: Db, routineId: string, scheduledFor: string): Promise<void> {
   await db.query(
     `UPDATE agent_routine_occurrences SET status = 'skipped'
-     WHERE routine_id = $1 AND status = 'pending' AND scheduled_for < $2::timestamptz`,
+     WHERE routine_id = $1 AND status = 'pending' AND attempts = 0 AND scheduled_for < $2::timestamptz`,
     [routineId, scheduledFor],
   );
 }

@@ -212,6 +212,22 @@ dbDescribe("agent scheduler", () => {
     expect(notices.some((notice) => notice.kind === "routine_failed" && notice.agent_id === agent.id)).toBe(true);
   });
 
+  it("preserves a pending retry when a newer scheduled occurrence runs first", async () => {
+    scheduler = makeScheduler();
+    const routine = await makeRoutine("Overlapping retry");
+    const now = new Date();
+    const failed = await createOccurrence(env!.db, routine.id, new Date(now.getTime() - 60_000));
+    const fresh = await createOccurrence(env!.db, routine.id, now);
+    await env!.db.query(
+      "UPDATE agent_routine_occurrences SET attempts = 2, last_error = 'boom', last_failed_at = $2 WHERE id = $1",
+      [failed.id, new Date(now.getTime() - 30_000)],
+    );
+    const first = await scheduler.claimDue(now);
+    expect(first.map((row) => row.id)).toContain(fresh.id);
+    const retry = await scheduler.claimDue(new Date(now.getTime() + 30_000));
+    expect(retry).toEqual(expect.arrayContaining([expect.objectContaining({ id: failed.id, attempts: 3 })]));
+  });
+
   it("leaves a fresh claim with no run to its claimer, and reclaims it after the lease", async () => {
     scheduler = makeScheduler();
     const routine = await makeRoutine("Lease");

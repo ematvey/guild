@@ -241,6 +241,7 @@ export function SkillsPanel({
     return (
       <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col">
         <SkillEditor
+          key={`${editor.mode}:${editor.slug ?? ""}`}
           mode={editor.mode}
           slug={editor.slug}
           // Cancel returns to the owning catalog URL; the save below is the

@@ -321,6 +321,11 @@ export function SkillEditor({
   const paths = useMemo(() => ["SKILL.md", ...form.files.map((f) => f.path)], [form.files]);
   const tree = useMemo(() => buildFileTree(paths), [paths]);
   const currentPath = paths.includes(selectedPath) ? selectedPath : "SKILL.md";
+  useEffect(() => {
+    if (loadFailed === false && currentPath !== selectedPath) {
+      onSelectFile(currentPath, { replace: true });
+    }
+  }, [currentPath, loadFailed, onSelectFile, selectedPath]);
   const currentFile = form.files.find((f) => f.path === currentPath);
   const currentContent = currentPath === "SKILL.md" ? form.body : (currentFile?.content ?? "");
   const markdown = isMarkdownPath(currentPath);

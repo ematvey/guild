@@ -16,6 +16,7 @@ import { prepareTurn } from "../../../lib/api/skills";
 import { setChatApproval, type ChatApprovalMode } from "../../../lib/api/approvals";
 import { readDraft, writeDraft } from "../../../lib/drafts";
 import {
+  applyFirstSendApproval,
   captureCommand,
   detachCommandDraft,
   forgetCommand,
@@ -267,6 +268,20 @@ export function useOutgoing(deps: OutgoingDeps) {
         },
         submit: async (cid, id, body) => {
           if (!mountedRef.current) throw new Error("Chat session closed");
+          // An edited draft is a new command, but the first Thread policy
+          // can still be pending on the recovered command.
+          const firstSend = [...outgoingRef.current.values()].find(
+            (candidate) =>
+              candidate !== command &&
+              candidate.originChatId === null &&
+              candidate.chatId === cid &&
+              !candidate.accepted,
+          );
+          if (firstSend) {
+            await applyFirstSendApproval(firstSend, { setApproval: setChatApproval, checkpoint: persistCommand });
+          }
+          if (!mountedRef.current) throw new Error("Chat session closed");
+          if (command.accepted) return;
           rememberCommand(localStorage, outgoingScope, command);
           await sendChatNoStream(
             cid,

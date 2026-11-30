@@ -487,6 +487,23 @@ describe("member-socket feed", () => {
     }
   });
 
+  it("still sends the transcript when the approval snapshot fails", { timeout: TEST_TIMEOUT }, async () => {
+    const chat = await createChat("Approval lookup failure");
+    const ws = await memberSocket(stack.memberToken, "thread_approval");
+    const original = platform.chats.approvalMode;
+    platform.chats.approvalMode = async () => {
+      throw new Error("approval snapshot unavailable");
+    };
+    try {
+      ws.send(JSON.stringify({ type: "sync", chat_id: chat.id }));
+      await waitFrame(ws, (frame) => frame.type === "sync_done");
+      expect(textFrames(ws).map((frame) => frame.type)).toContain("thread_state");
+    } finally {
+      platform.chats.approvalMode = original;
+      ws.end();
+    }
+  });
+
   it("syncs and pushes the selected Thread policy across devices and authorized readers", {
     timeout: TEST_TIMEOUT,
   }, async () => {

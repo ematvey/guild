@@ -6,7 +6,7 @@
 import { useEffect, useRef } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { OutgoingCommand } from "../../../lib/outgoing-command";
+import { captureCommand, type OutgoingCommand } from "../../../lib/outgoing-command";
 import type { ThreadEventRow } from "../../../lib/thread-events";
 import { busyFrom } from "../status";
 import { useChatData } from "./use-chat-data";
@@ -150,6 +150,37 @@ describe("member socket → thread store (integration)", () => {
     act(() => ws.deliver({ type: "thread_approval", chat_id: CHAT, mode: "default" }));
     expect(result.current.approval.approvalMode).toBe("default");
     expect(snapshot).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it("shows the pending first-send choice over the server policy after a save failure", async () => {
+    vi.spyOn(approvalApi, "getChatApproval").mockResolvedValue("ask");
+    const command = captureCommand({
+      id: "send-1",
+      originChatId: null,
+      chatId: CHAT,
+      text: "retry this",
+      model: "fixture",
+      createProjectId: null,
+      pendingApprovalMode: "full_access",
+      prepareLocally: false,
+      attachments: [],
+    });
+    command.error = "Could not save approval mode";
+    const outgoingRef = { current: new Map([[command.id, command]]) };
+    const { result, rerender, unmount } = renderHook(() =>
+      useApprovalMode(CHAT, { outgoingRef, persistCommand: async () => {} }),
+    );
+    await act(async () => {});
+    expect(result.current.approvalMode).toBe("full_access");
+    const save = Promise.withResolvers<void>();
+    vi.spyOn(approvalApi, "setChatApproval").mockReturnValue(save.promise);
+    act(() => result.current.pickApprovalMode("ask"));
+    expect(result.current.approvalMode).toBe("ask");
+    await act(async () => save.resolve());
+    outgoingRef.current.delete(command.id);
+    rerender();
+    expect(result.current.approvalMode).toBe("ask");
     unmount();
   });
 

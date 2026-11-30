@@ -38,6 +38,11 @@ class FakeObjects {
     this.gets.set(key, bytes);
   }
 
+  async delete(key: string): Promise<void> {
+    this.puts.delete(key);
+    this.gets.delete(key);
+  }
+
   async get(key: string): Promise<Buffer> {
     const bytes = this.gets.get(key);
     if (bytes === undefined) throw new Error(`no such object: ${key}`);
@@ -92,6 +97,7 @@ dbDescribe("agent send_file and turn attachments", () => {
     const thread = (await store.threads.listThreads(agent.id, owner.id)).threads[0]!;
     const artifacts = new ToolArtifactStore(env!.db);
     const objects = new FakeObjects();
+    const storeBytes = objects.put.bind(objects);
     const upload = vi.spyOn(objects, "put");
     const put = (call: string, content: string) =>
       spillArtifact(
@@ -105,13 +111,33 @@ dbDescribe("agent send_file and turn attachments", () => {
         "text/plain",
         Buffer.from(content),
       );
-    const [a, b, replay] = await Promise.all([put("call-a", "first"), put("call-b", "other"), put("call-a", "first")]);
-    expect(replay).toEqual(a);
-    expect(a.filename).not.toBe(b.filename);
-    expect(objects.puts.get(`tool_artifacts/${orgId}/${a.artifact_id}/${a.filename}`)?.toString()).toBe("first");
-    expect(objects.puts.get(`tool_artifacts/${orgId}/${b.artifact_id}/${b.filename}`)?.toString()).toBe("other");
-    expect(await put("call-a", "first")).toEqual(a);
-    expect(upload).toHaveBeenCalledTimes(2);
+    const writes = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    upload.mockImplementationOnce(async (key, bytes) => {
+      writes[0]!.resolve();
+      await writes[1]!.promise;
+      await storeBytes(key, bytes);
+    });
+    const first = put("call-a", "first");
+    await writes[0]!.promise;
+    try {
+      // Both publications must finish while the first upload is still paused,
+      // including a different payload for the same durable call identity.
+      const b = await put("call-b", "other");
+      const replay = await put("call-a", "replayed");
+      writes[1]!.resolve();
+      const a = await first;
+      expect(replay).toEqual(a);
+      expect(a.filename).not.toBe(b.filename);
+      expect(await artifacts.get(orgId, a.artifact_id)).toMatchObject({ size_bytes: 8 });
+      const stored = await artifacts.listForChat(orgId, thread.chat_id);
+      expect(stored.map((row) => objects.puts.get(row.object_key)?.toString()).sort()).toEqual(["other", "replayed"]);
+      expect(objects.puts.size).toBe(2);
+      expect(await put("call-a", "first")).toEqual(a);
+      expect(upload).toHaveBeenCalledTimes(3);
+    } finally {
+      writes[1]!.resolve();
+      await first;
+    }
   });
 
   it("uploads, records a pending agent attachment and publishes it at turn end", async () => {

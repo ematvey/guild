@@ -93,7 +93,10 @@ export type SubmissionIO = {
 // writes in order, including a change made while the previous POST is in flight.
 const approvalWrites = new WeakMap<OutgoingCommand, Promise<void>>();
 
-async function applyFirstSendApproval(command: OutgoingCommand, io: Pick<SubmissionIO, "setApproval" | "checkpoint">) {
+export async function applyFirstSendApproval(
+  command: OutgoingCommand,
+  io: Pick<SubmissionIO, "setApproval" | "checkpoint">,
+) {
   while (command.chatId && command.pendingApprovalMode !== undefined) {
     let saving = approvalWrites.get(command);
     if (!saving) {

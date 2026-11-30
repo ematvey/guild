@@ -28,6 +28,7 @@ function fakeStores(): { stores: SpillStores; objects: Map<string, Buffer> } {
       filename: string;
       content_type: string;
       size_bytes: number;
+      object_key: string;
       tool_name: string;
       call_id: string;
       created_at: string;
@@ -50,11 +51,10 @@ function fakeStores(): { stores: SpillStores; objects: Map<string, Buffer> } {
       filename: string,
       contentType: string,
       sizeBytes: number,
-      storeBytes: (key: string) => Promise<void>,
+      objectKey: string,
       toolName: string,
       callId: string,
     ) {
-      await storeBytes(`tool_artifacts/${orgId}/${id}/${filename}`);
       const row = {
         id,
         org_id: orgId,
@@ -62,6 +62,7 @@ function fakeStores(): { stores: SpillStores; objects: Map<string, Buffer> } {
         filename,
         content_type: contentType,
         size_bytes: sizeBytes,
+        object_key: objectKey,
         tool_name: toolName,
         call_id: callId,
         created_at: "t",
@@ -73,6 +74,9 @@ function fakeStores(): { stores: SpillStores; objects: Map<string, Buffer> } {
   const objectStore = {
     async put(key: string, bytes: Buffer) {
       objects.set(key, bytes);
+    },
+    async delete(key: string) {
+      objects.delete(key);
     },
     async get(key: string) {
       const bytes = objects.get(key);
