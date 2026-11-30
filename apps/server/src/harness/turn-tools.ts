@@ -233,7 +233,7 @@ export class TurnTools {
     const dir = agentWorkspaceDir(this.deps.config.agentWorkspaceWriteRoot, agent.org_id, agent.id);
     let config: AgentConfigFiles;
     try {
-      await seedAgentWorkspace(dir, { pool: this.deps.pool });
+      await seedAgentWorkspace(dir);
       config = await readAgentConfig(dir);
     } catch (error) {
       this.deps.log.warn({ err: error, agentId: agent.id }, "agent config files unavailable");

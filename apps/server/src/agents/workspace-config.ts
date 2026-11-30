@@ -9,7 +9,6 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { seedFiles, supersedeSeededFile } from "./templates.js";
 import { ensureWorkspaceDir, readWorkspaceFile, writeWorkspaceFile, WorkspaceFsError } from "./workspace-fs.js";
-import { withTransaction, type PlatformPool } from "../platform/db.js";
 
 /** Total prompt budget across every config file: the same 32 KiB rule the
  *  desktop applies to its project chain. */
@@ -22,12 +21,6 @@ export const CONFIG_MAX_BYTES = TOTAL_MAX_CHARS * 4;
 /** Byte cap on the read that precedes a superseded-section replacement. A
  *  larger file is left alone. */
 const SUPERSEDE_MAX_BYTES = 4 * 1024 * 1024;
-
-/** Serializes a workspace write with the memory tools that hold the same
- *  `memory:` advisory lock. */
-export interface WorkspaceSeedLock {
-  pool: PlatformPool;
-}
 
 /** The config files, in prompt order, with whether a missing one is noted.
  *  The override shadows the plain AGENTS.md. */
@@ -60,12 +53,12 @@ export function agentWorkspaceDir(writeRoot: string, orgId: string, agentId: str
  *  one the sandbox replaced with a symlink is left alone. A file that still
  *  holds a superseded template section verbatim is rewritten. The
  *  `memories/` directory is created empty. Returns the names it wrote. */
-export async function seedAgentWorkspace(dir: string, lock?: WorkspaceSeedLock): Promise<string[]> {
+export async function seedAgentWorkspace(dir: string): Promise<string[]> {
   await mkdir(dir, { recursive: true });
   await ensureWorkspaceDir(dir, "memories").catch(ignoreRefusal);
   const written: string[] = [];
   for (const file of seedFiles()) {
-    if (await supersedeWorkspaceFile(dir, file.path, lock)) {
+    if (await supersedeWorkspaceFile(dir, file.path)) {
       written.push(file.path);
       continue;
     }
@@ -80,15 +73,17 @@ export async function seedAgentWorkspace(dir: string, lock?: WorkspaceSeedLock):
 
 /** Rewrites one existing file whose text still holds a superseded section.
  *  A missing file, a symlink, a non-regular file or a failed write is a
- *  refusal and leaves the file alone. The lock holds the read and the write
- *  together with any concurrent memory-tool edit. */
-async function supersedeWorkspaceFile(dir: string, name: string, lock?: WorkspaceSeedLock): Promise<boolean> {
+ *  refusal and leaves the file alone. A concurrent edit between the two
+ *  reads also leaves it alone; the next turn tries again. */
+async function supersedeWorkspaceFile(dir: string, name: string): Promise<boolean> {
   const current = await readText(dir, name);
-  if (current === null || supersedeSeededFile(name, current) === null) return false;
-  if (lock === undefined) return rewriteSuperseded(dir, name);
-  return withTransaction(lock.pool, async (client) => {
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`memory:${dir}`]);
-    return rewriteSuperseded(dir, name);
+  if (current === null) return false;
+  const next = supersedeSeededFile(name, current);
+  if (next === null) return false;
+  if ((await readText(dir, name)) !== current) return false;
+  return writeWorkspaceFile(dir, name, next).catch((error: unknown) => {
+    ignoreRefusal(error);
+    return false;
   });
 }
 
@@ -104,17 +99,6 @@ async function readText(dir: string, name: string): Promise<string | null> {
     ignoreRefusal(error);
     return null;
   }
-}
-
-async function rewriteSuperseded(dir: string, name: string): Promise<boolean> {
-  const text = await readText(dir, name);
-  if (text === null) return false;
-  const next = supersedeSeededFile(name, text);
-  if (next === null) return false;
-  return writeWorkspaceFile(dir, name, next).catch((error: unknown) => {
-    ignoreRefusal(error);
-    return false;
-  });
 }
 
 function ignoreRefusal(error: unknown): void {
