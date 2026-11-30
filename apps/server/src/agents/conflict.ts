@@ -39,11 +39,9 @@ import type { AgentStore } from "./store.js";
 import type { AgentRun } from "./types.js";
 import { createHash } from "node:crypto";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
-import { withTransaction } from "../platform/db.js";
 import { readWorkspaceFile, WorkspaceFsError } from "./workspace-fs.js";
 
-/** Memory edits use the revision actually read by this Thread. A rejected
- *  stale edit asks the Agent to reconcile; it never overwrites newer notes. */
+/** Check the last known revision before editing. Concurrent edits can still overlap. */
 export function guardMemoryTool(
   tool: ToolRegistration,
   pool: PlatformPool,
@@ -78,25 +76,24 @@ export function guardMemoryTool(
           throw error;
         }
       };
-      return withTransaction(pool, async (client) => {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`memory:${root}`]);
-        const before = await hash();
-        const expected = (await readMemoryRevision<{ hash: string }>(client, [threadId, rel])).rows[0]?.hash;
-        if (tool.name !== "read" && before !== "absent" && expected !== before) {
+      const before = await hash();
+      if (tool.name !== "read" && before !== "absent") {
+        const expected = (await readMemoryRevision<{ hash: string }>(pool, [threadId, rel])).rows[0]?.hash;
+        if (expected !== before) {
           return {
             isError: true,
             output: [
-              {
-                type: "text" as const,
-                text: "Memory changed or has not been read in this thread. Read the latest file and reconcile your edit; newer notes were preserved.",
-              },
+              { type: "text", text: "Memory changed or has not been read in this thread. Read it before editing." },
             ],
           };
         }
-        const result = await tool.execute(args, api, context);
-        if (!result.isError) await recordMemoryRevision(client, [threadId, rel, await hash()]);
-        return result;
-      });
+      }
+      const result = await tool.execute(args, api, context);
+      if (!result.isError) {
+        const after = await hash();
+        if (tool.name !== "read" || before === after) await recordMemoryRevision(pool, [threadId, rel, after]);
+      }
+      return result;
     },
   };
 }
