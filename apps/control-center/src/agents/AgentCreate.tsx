@@ -273,12 +273,12 @@ export function AgentCreate({
                 value={description}
                 maxLength={500}
                 rows={3}
-                placeholder="What this agent does and when to spawn it."
+                placeholder="What this agent does and who it is for."
                 onChange={(e) => setDescription(e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                Other agents read this to decide whom to spawn. Optional, 500
-                characters max.
+                Members and admins read this when they pick an agent.
+                Optional, 500 characters max.
               </p>
             </div>
           )}

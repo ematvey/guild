@@ -269,7 +269,7 @@ export function createAgentTools(deps: AgentToolDeps): ToolRegistration[] {
     defineTool({
       name: "set_description",
       description:
-        "Rewrite your own description: the short text other agents read to know what you are for. " +
+        "Rewrite your own description: the short text members and admins read to know what you are for. " +
         `At most ${MAX_AGENT_DESCRIPTION_CHARS} characters; an empty string clears it. This never changes another agent.`,
       parameters: Type.Object({
         description: Type.String({
