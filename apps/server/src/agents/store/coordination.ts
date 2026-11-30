@@ -443,6 +443,16 @@ export function recentCoordinationWork(db: Database, agentId: string, memberId: 
   );
 }
 
+/** Points accepted work at the Agent that launches its worker, so the first
+ *  turn provisions with the accepted scope and the work-report tools. */
+export function retargetAcceptedWork(db: Database, values: unknown[]) {
+  return db.query(
+    `UPDATE agent_coordination_inputs SET accepted_agent_id=$2
+     WHERE id=$1 AND launched_run_id IS NULL AND accepted_agent_id IS DISTINCT FROM $2`,
+    values,
+  );
+}
+
 export function acceptedWorkForThread<T extends QueryResultRow>(db: Database, values: unknown[]) {
   return db.query<T>(
     `SELECT i.id,i.agent_id,i.accepted_scope FROM agent_threads t JOIN agent_coordination_inputs i ON i.id=t.source_input_id

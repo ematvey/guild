@@ -3,13 +3,26 @@
 // (docs.openclaw.ai/reference/templates) adapted to Guild: one workspace per
 // agent, /workspace as the cwd, skills through read_skill, no channels.
 
+/** The Delegation section every workspace starts with. */
+const DELEGATION = `## Delegation
+
+Delegate bounded tasks with \`subagents.spawn\`. Give each general worker the context and expected result for its task.`;
+
+/** The Delegation section an existing workspace may still hold verbatim. It
+ *  names the removed \`list_agents\` tool, so seeding rewrites that section to
+ *  the current one and leaves the rest of the file untouched. */
+const PREVIOUS_DELEGATION = `## Delegation
+
+Specialists exist in this org — code (Source), production (Ops), customers
+(Clients). \`list_agents\` lists them. Delegate work that sits in their domain
+instead of doing it half-way yourself, and give the specialist the context it
+needs.`;
+
 export const AGENTS_TEMPLATE = `# AGENTS.md - Your Workspace
 
 Keep workspace conventions here.
 
-## Delegation
-
-Delegate bounded tasks with \`subagents.spawn\`. Give each general worker the context and expected result for its task.
+${DELEGATION}
 
 ## Red Lines
 
@@ -96,4 +109,12 @@ Add conventions, style and rules as you learn what works for this workspace.
 /** Files seeded into a new agent workspace, in prompt order. */
 export function seedFiles(): Array<{ path: string; text: string }> {
   return [{ path: "AGENTS.md", text: AGENTS_TEMPLATE }];
+}
+
+/** Returns the upgraded text of a seeded file that still holds a superseded
+ *  section verbatim, or null when the file needs no change. Everything else
+ *  in the file stays as the agent wrote it. */
+export function supersedeSeededFile(name: string, text: string): string | null {
+  if (name !== "AGENTS.md" || !text.includes(PREVIOUS_DELEGATION)) return null;
+  return text.replace(PREVIOUS_DELEGATION, DELEGATION);
 }

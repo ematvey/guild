@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { seedFiles } from "./templates.js";
+import { seedFiles, supersedeSeededFile } from "./templates.js";
 import { ensureWorkspaceDir, readWorkspaceFile, writeWorkspaceFile, WorkspaceFsError } from "./workspace-fs.js";
 
 /** Total prompt budget across every config file: the same 32 KiB rule the
@@ -46,13 +46,18 @@ export function agentWorkspaceDir(writeRoot: string, orgId: string, agentId: str
 
 /** Seeds the workspace with the template files it does not have yet. An
  *  existing entry is never overwritten — the agent may have edited it — and
- *  one the sandbox replaced with a symlink is left alone. The `memories/`
- *  directory is created empty. Returns the names it wrote. */
+ *  one the sandbox replaced with a symlink is left alone. A file that still
+ *  holds a superseded template section verbatim is rewritten. The
+ *  `memories/` directory is created empty. Returns the names it wrote. */
 export async function seedAgentWorkspace(dir: string): Promise<string[]> {
   await mkdir(dir, { recursive: true });
   await ensureWorkspaceDir(dir, "memories").catch(ignoreRefusal);
   const written: string[] = [];
   for (const file of seedFiles()) {
+    if (await supersedeWorkspaceFile(dir, file.path)) {
+      written.push(file.path);
+      continue;
+    }
     const wrote = await writeWorkspaceFile(dir, file.path, file.text, { exclusive: true }).catch((error: unknown) => {
       ignoreRefusal(error);
       return false;
@@ -60,6 +65,25 @@ export async function seedAgentWorkspace(dir: string): Promise<string[]> {
     if (wrote) written.push(file.path);
   }
   return written;
+}
+
+/** Rewrites one existing file whose text still holds a superseded section.
+ *  A missing file, a symlink, a non-regular file or a failed write is a
+ *  refusal and leaves the file alone. */
+async function supersedeWorkspaceFile(dir: string, name: string): Promise<boolean> {
+  try {
+    const { bytes, truncated } = await readWorkspaceFile(dir, name, {
+      maxBytes: CONFIG_MAX_BYTES,
+      overflow: "truncate",
+    });
+    if (truncated) return false;
+    const text = supersedeSeededFile(name, bytes.toString("utf8"));
+    if (text === null) return false;
+    return await writeWorkspaceFile(dir, name, text);
+  } catch (error) {
+    ignoreRefusal(error);
+    return false;
+  }
 }
 
 function ignoreRefusal(error: unknown): void {

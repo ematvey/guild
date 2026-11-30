@@ -15,7 +15,7 @@ These terms describe roles and behavior within existing concepts. They do not es
 | Term | Meaning |
 | --- | --- |
 | Coordinator | The one persistent coordination role per Agent, receiving attributed inputs across Members and events, delegating work and deciding what deserves attention |
-| Worker | A delegated execution role operating in a task Thread; a general worker uses the same Agent, while a predefined worker uses an accessible configured Agent |
+| Worker | A delegated execution role operating in a task Thread as an instance of the spawning Agent |
 | Responsibility | A standing instruction in the Agent Workspace defining an outcome or area of attention and its scope |
 | Initiative | Choosing useful work within configured responsibilities and authority without a Member naming each task |
 | Reflection | Background learning from activity and corrections that updates durable memory and working guidance |
@@ -31,8 +31,8 @@ These terms describe roles and behavior within existing concepts. They do not es
 - The coordinator handles conversation, memory and coordination. Its tools permit reading, writing and execution within its own Workspace, together with the coordination operations it needs. Integration calls and Machine execution belong to workers.
 - Coordinator capabilities include Workspace access, subagent coordination, its own history and inspection of its Agent's Threads. It does not receive the substantive-work tools offered to workers, including read-only Integration tools or Machine execution. Workspace execution serves memory and coordination rather than substituting for worker execution.
 - Tool provisioning enforces this role boundary; prompt guidance alone is insufficient.
-- Dynamic general workers are the default. Accessible predefined Agents, including team- or org-published Agents, can also serve as workers.
-- General workers are instances of the same Agent with separate Thread context and access to its writable Workspace. A different predefined Agent retains its own Workspace.
+- Dynamic general workers are the default. A worker is always an instance of the Agent that spawned it.
+- General workers are instances of the same Agent with separate Thread context and access to its writable Workspace.
 - A spawned worker shares its parent Agent’s current Integration grants and acts for the same Member.
 
 ### Asynchronous coordination
@@ -79,7 +79,7 @@ These terms describe roles and behavior within existing concepts. They do not es
 - External account identity and credentials are distinct from the access scope. Shared Agents cannot use account impersonation, including when configured for Member scope. They cannot impersonate a requester, the Agent owner or a dedicated account. Personal Agents retain their existing personal-account behavior.
 - Integrations and operations that require account impersonation are unavailable to shared Agents. Other granted integrations use their supported existing credential mechanism; this design does not introduce per-Agent accounts.
 - The originating user, message, Thread or event remains in the causal record regardless of acting scope. Source attribution and execution identity are separate facts.
-- Attribution of usage, changes during active work, and scope across delegation to a different predefined Agent remain open implementation details.
+- Attribution of usage and changes during active work remain open implementation details.
 
 ### Unattended tool decisions
 
@@ -101,7 +101,7 @@ These terms describe roles and behavior within existing concepts. They do not es
 ### Role models
 
 - Coordinator, general worker, reflection and compaction roles have optional separate model settings. Each defaults to the Agent's model when no override is configured.
-- A different predefined worker retains its own Agent configuration, including model settings.
+- A worker uses the spawning Agent's model settings unless a role override is configured.
 - Role model selection is configuration, not permission for an arbitrary Thread to override its model. Overrides live in `resources.assistant` and are selected on admission/provisioning for the configured role.
 
 ### Memory and reflection

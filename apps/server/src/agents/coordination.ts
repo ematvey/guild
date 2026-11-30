@@ -7,6 +7,7 @@ import {
   settleCoordinationReply,
   claimCoordinationLaunches,
   coordinationLaunchPolicy,
+  retargetAcceptedWork,
   acceptedWorkForThread,
   settleCoordinationLaunch,
   initializeCoordinationState,
@@ -315,6 +316,7 @@ export class AgentCoordination {
             await settleCoordinationLaunch(pool, [work.id, null, "worker_unavailable", work.launch_attempt]);
             continue;
           }
+          await retargetAcceptedWork(pool, [work.id, child.agent_id]);
           const { run } = await startThreadRun({ runtime, store }, {
             agentId: child.agent_id,
             thread: child,
@@ -334,6 +336,7 @@ export class AgentCoordination {
           await settleCoordinationLaunch(pool, [work.id, run.id, null, work.launch_attempt]);
           continue;
         }
+        await retargetAcceptedWork(pool, [work.id, agent.id]);
         const launched = await spawn({
           pool, store, threads, agent, requester, runtime, maxDepth, maxChildrenPerNode,
           threadId: parent.thread_id,

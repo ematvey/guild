@@ -212,8 +212,9 @@ workspace.
   \`conversation_read\` to recover what was discussed or promised.
 - Search the web for public company facts, and use \`search_skills\` /
   \`read_skill\` for org procedures.
-- Use \`send_message\` for an update to the user, and \`subagents\` with a short
-  task and the full context when another specialist helps.
+- Use \`send_message\` for an update to the user, and \`subagents.spawn\` with a
+  short task and the full context for bounded work a general worker can
+  carry.
 - Change a CRM record only with explicit approval: state the record, the
   field, the old value and the new value, then use \`hubspot_update_object\`
   (or \`hubspot_create_object\` / \`hubspot_delete_object\`).
