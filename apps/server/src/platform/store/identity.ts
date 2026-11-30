@@ -54,8 +54,7 @@ export class IdentityStore {
 
   /** Creates the first org + admin user. No-op if the email already has a
    *  user (reconnect flow); refuses new emails once users exist. The
-   *  check-and-insert runs under an advisory lock inside one transaction:
-   *  two concurrent bootstraps must not both pass the "no users yet" check. */
+   *  setup transaction checks for users after it reserves the setup row. */
   /** How many user rows exist (across orgs). */
   async userCount(): Promise<number> {
     const res = await this.pool.query<{ count: string }>("SELECT COUNT(*) AS count FROM users");
@@ -63,8 +62,10 @@ export class IdentityStore {
   }
 
   async ensureBootstrapAdmin(email: string, password: string): Promise<string> {
+    const hash = [...password].length < 8 ? null : await hashPassword(password);
     return withTransaction(this.pool, async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext('guild:bootstrap'))");
+      await client.query("INSERT INTO server_kv (key, value) VALUES ('bootstrap_admin', '') ON CONFLICT DO NOTHING");
+      await client.query("SELECT key FROM server_kv WHERE key = 'bootstrap_admin' FOR UPDATE");
       const existing = await client.query<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE email = $1`, [email]);
       if (existing.rows.length > 0) {
         return existing.rows[0]!.id;
@@ -73,12 +74,11 @@ export class IdentityStore {
       if (count.rows[0]!.count !== 0) {
         throw new Error("org already has users");
       }
-      if ([...password].length < 8) {
+      if (hash === null) {
         throw new Error("password must be at least 8 characters");
       }
       const orgId = uuidv7();
       const userId = uuidv7();
-      const hash = await hashPassword(password);
       await client.query("INSERT INTO orgs (id, name) VALUES ($1, $2)", [orgId, "org"]);
       await client.query(
         "INSERT INTO users (id, org_id, email, password_hash, role, identity_type) " +

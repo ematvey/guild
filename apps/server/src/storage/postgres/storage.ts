@@ -277,19 +277,23 @@ export class PostgresDurableStorage implements Storage {
   private constructor(
     private readonly db: PostgresDatabase,
     nextId: number,
+    private readonly bootstrapChatId?: string,
   ) {
     this.nextId = nextId;
   }
 
   /** Apply pending migrations, then open storage over an owned Postgres facade. */
-  static async open(db: PostgresDatabase, options: { migrate?: boolean } = {}): Promise<PostgresDurableStorage> {
+  static async open(
+    db: PostgresDatabase,
+    options: { migrate?: boolean; bootstrapChatId?: string } = {},
+  ): Promise<PostgresDurableStorage> {
     try {
       if (options.migrate !== false) await applyPostgresMigrations(db);
       const rows = await db.query<{ next_id: number; next_seq: number }>(
         "SELECT next_id, next_seq FROM durable_metadata WHERE singleton = 1",
       );
       if (rows.length === 0) throw new Error("Durable Postgres metadata is missing");
-      return new PostgresDurableStorage(db, rows[0]!.next_id);
+      return new PostgresDurableStorage(db, rows[0]!.next_id, options.bootstrapChatId);
     } catch (error) {
       try {
         await db.close();
@@ -1086,6 +1090,12 @@ export class PostgresDurableStorage implements Storage {
             recordJsonText(write.value),
           ],
         );
+        if (this.bootstrapChatId !== undefined) {
+          await tx.query("INSERT INTO chat_conversations(chat_id, conversation_id) VALUES ($1, $2)", [
+            this.bootstrapChatId,
+            write.value.id,
+          ]);
+        }
         break;
       case "entry":
         await this.claimId(tx, write.value.id, "entry");

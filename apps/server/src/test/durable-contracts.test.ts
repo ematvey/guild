@@ -14,6 +14,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import {
   AssistantEntry,
   createRegistry,
+  createSession,
   defineExtension,
   defineTool,
   Harness,
@@ -81,25 +82,36 @@ function bridge(chatId: string, conversation: Conversation, store = threads) {
 describe("durable integration contracts", () => {
   it("creates distinct chats without exhausting the shared connection pool", async () => {
     const pool = new pg.Pool({ connectionString: stack.env.config.databaseUrl, max: 2, connectionTimeoutMillis: 1500 });
-    const h = await Harness.open(
-      await PostgresDurableStorage.open(new SharedPoolDatabase(pool)),
-      { registry: createRegistry(), models: createModels() },
-      context,
-    );
     try {
-      const directory = new ConversationDirectory(new ConversationMapStore(pool));
+      const map = new ConversationMapStore(pool);
       const ids = await Promise.all(Array.from({ length: 4 }, () => chat()));
-      const conversations = await Promise.all(
-        ids.map((id) =>
-          directory.ensure(
-            id,
-            async () => (await h.createConversation({ ownership: { kind: "ownerless" } }, context)).id,
-          ),
-        ),
-      );
+      const create = (id: string) =>
+        new ConversationDirectory(map).ensure(id, async () => {
+          const storage = await PostgresDurableStorage.open(new SharedPoolDatabase(pool), {
+            migrate: false,
+            bootstrapChatId: id,
+          });
+          const session = createSession(storage);
+          try {
+            const record = await session.commit(
+              (tx) => tx.createConversation({ ownership: { kind: "ownerless" } }),
+              context,
+            );
+            return Number(record.id);
+          } finally {
+            await session.close(context);
+          }
+        });
+      const count = async () => Number((await pool.query("SELECT count(*) AS n FROM conversations")).rows[0].n);
+      const before = await count();
+      const conversations = await Promise.all(ids.flatMap((id) => [create(id), create(id)]));
       expect(new Set(conversations).size).toBe(4);
+      for (let i = 0; i < conversations.length; i += 2) {
+        expect(conversations[i]).toBe(conversations[i + 1]);
+      }
+      await expect(create(crypto.randomUUID())).rejects.toThrow();
+      expect(await count()).toBe(before + 4);
     } finally {
-      await h.close(context);
       await pool.end();
     }
   });
