@@ -98,7 +98,7 @@ describe("configured coordinator conversation", () => {
             () =>
               stack.mock.requests
                 .slice(before + 1)
-                .some((r) => JSON.stringify(r.body).includes("newer notes were preserved")),
+                .some((r) => JSON.stringify(r.body).includes("Memory changed or has not been read in this thread")),
             10000,
             100,
             "The stale edit did not return a reconciliation error",
