@@ -8,15 +8,54 @@ const DELEGATION = `## Delegation
 
 Delegate bounded tasks with \`subagents.spawn\`. Give each general worker the context and expected result for its task.`;
 
-/** The Delegation section an existing workspace may still hold verbatim. It
- *  names the removed \`list_agents\` tool, so seeding rewrites that section to
- *  the current one and leaves the rest of the file untouched. */
-const PREVIOUS_DELEGATION = `## Delegation
+/** The Delegation section a specialist playbook starts with. */
+export const SPECIALIST_DELEGATION = `## Delegation
+
+Delegate bounded work to a general worker using \`subagents.spawn\`. Give it the task and relevant context.
+
+Answer inside your domain yourself.
+
+A spawn is asynchronous. After \`subagents.spawn\`, end your turn with one
+line that says what you handed off. Do not poll \`read_thread\` and do not
+wait: the child's result arrives as a new message in this thread, and you
+answer then. Polling burns a turn and delays the answer.
+`;
+
+/** Text a workspace file may still hold verbatim, paired with its current
+ *  form. Seeding replaces each pair it finds and leaves the rest of the file
+ *  as the Agent wrote it. */
+export const SUPERSEDED_TEXT: ReadonlyArray<readonly [previous: string, current: string]> = [
+  [
+    `## Delegation
 
 Specialists exist in this org — code (Source), production (Ops), customers
 (Clients). \`list_agents\` lists them. Delegate work that sits in their domain
 instead of doing it half-way yourself, and give the specialist the context it
-needs.`;
+needs.`,
+    DELEGATION,
+  ],
+  [
+    `## Delegation
+
+You are one of a small set of specialists in this org. \`list_agents\` shows
+them; spawn the matching one with \`subagents.spawn\` instead of guessing
+outside your domain:
+
+- Source — code questions (GitHub, GitLab)
+- Ops — production health, traces, incidents
+- Clients — accounts, deals, customer history
+
+Answer inside your domain yourself. Hand the rest off with a short task and
+the context the other agent needs.
+
+A spawn is asynchronous. After \`subagents.spawn\`, end your turn with one
+line that says what you handed off. Do not poll \`read_thread\` and do not
+wait: the child's result arrives as a new message in this thread, and you
+answer then. Polling burns a turn and delays the answer.
+`,
+    SPECIALIST_DELEGATION,
+  ],
+];
 
 export const AGENTS_TEMPLATE = `# AGENTS.md - Your Workspace
 
@@ -111,10 +150,13 @@ export function seedFiles(): Array<{ path: string; text: string }> {
   return [{ path: "AGENTS.md", text: AGENTS_TEMPLATE }];
 }
 
-/** Returns the upgraded text of a seeded file that still holds a superseded
- *  section verbatim, or null when the file needs no change. Everything else
- *  in the file stays as the agent wrote it. */
+/** The text a seeded file takes when it still holds a superseded section
+ *  verbatim, or null when the file needs no change. */
 export function supersedeSeededFile(name: string, text: string): string | null {
-  if (name !== "AGENTS.md" || !text.includes(PREVIOUS_DELEGATION)) return null;
-  return text.replace(PREVIOUS_DELEGATION, DELEGATION);
+  if (name !== "AGENTS.md") return null;
+  let next = text;
+  for (const [previous, current] of SUPERSEDED_TEXT) {
+    if (next.includes(previous)) next = next.replace(previous, current);
+  }
+  return next === text ? null : next;
 }

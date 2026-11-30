@@ -8,19 +8,8 @@ import type { IntegrationAccessStore } from "../platform/store/integration-acces
 import type { AgentIntegrationEntry } from "../platform/domain/integration-access.js";
 import type { UserRow } from "../platform/store/identity.js";
 import { agentWorkspaceDir, seedAgentWorkspace } from "./workspace-config.js";
+import { SPECIALIST_DELEGATION } from "./templates.js";
 import { writeWorkspaceFile } from "./workspace-fs.js";
-
-const DELEGATION = `## Delegation
-
-Delegate bounded work to a general worker using \`subagents.spawn\`. Give it the task and relevant context.
-
-Answer inside your domain yourself.
-
-A spawn is asynchronous. After \`subagents.spawn\`, end your turn with one
-line that says what you handed off. Do not poll \`read_thread\` and do not
-wait: the child's result arrives as a new message in this thread, and you
-answer then. Polling burns a turn and delays the answer.
-`;
 
 const ECONOMY = `
 ## Stop rule
@@ -93,7 +82,7 @@ line per note: its path and what it answers.
   unless the user asked for them.
 - Say when an API result is missing, truncated or stale instead of guessing.
 
-${DELEGATION}`;
+${SPECIALIST_DELEGATION}`;
 
 const SOURCE_NOTES = `# Notes — Source
 
@@ -160,7 +149,7 @@ line per note: its path and what it answers.
 - Keep secrets, customer data and personal data out of notes.
 - Separate confirmed facts from hypotheses; cite trace ids and times.
 
-${DELEGATION}`;
+${SPECIALIST_DELEGATION}`;
 
 const OPS_NOTES = `# Notes — Ops
 
@@ -239,7 +228,7 @@ line per note: its path and what it answers.
   the user asked for them.
 - Cite record ids; do not guess a stage, amount or owner.
 
-${DELEGATION}`;
+${SPECIALIST_DELEGATION}`;
 
 const CLIENTS_NOTES = `# Notes — Clients
 

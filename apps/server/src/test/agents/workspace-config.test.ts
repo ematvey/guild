@@ -6,16 +6,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CONFIG_FILES, readAgentConfig, seedAgentWorkspace } from "../../agents/workspace-config.js";
+import { SUPERSEDED_TEXT } from "../../agents/templates.js";
 
 const dirs: string[] = [];
-
-/** The Delegation section an existing workspace may still hold verbatim. */
-const PREVIOUS_DELEGATION = `## Delegation
-
-Specialists exist in this org — code (Source), production (Ops), customers
-(Clients). \`list_agents\` lists them. Delegate work that sits in their domain
-instead of doing it half-way yourself, and give the specialist the context it
-needs.`;
 
 function workspace(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "guild-agent-config-"));
@@ -45,18 +38,21 @@ describe("seedAgentWorkspace", () => {
     expect(readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toBe("# my own rules\n");
   });
 
-  it("upgrades a workspace that still holds the previous Delegation section", async () => {
-    const dir = workspace();
-    writeFileSync(
-      path.join(dir, "AGENTS.md"),
-      `# AGENTS.md - Your Workspace\n\n${PREVIOUS_DELEGATION}\n\n## Red Lines\n\n- mine\n`,
-    );
-    const written = await seedAgentWorkspace(dir);
-    const text = readFileSync(path.join(dir, "AGENTS.md"), "utf8");
-    expect(written).toEqual(["AGENTS.md"]);
-    expect(text).toContain("subagents.spawn");
-    expect(text).not.toContain("list_agents");
-    expect(text).toContain("- mine");
+  it("replaces every superseded section with its current form", async () => {
+    expect(SUPERSEDED_TEXT.length).toBeGreaterThan(0);
+    for (const [previous, current] of SUPERSEDED_TEXT) {
+      const dir = workspace();
+      writeFileSync(
+        path.join(dir, "AGENTS.md"),
+        `# AGENTS.md - Your Workspace\n\n${previous}\n\n## Red Lines\n\n- mine\n`,
+      );
+      const written = await seedAgentWorkspace(dir);
+      const text = readFileSync(path.join(dir, "AGENTS.md"), "utf8");
+      expect(written).toEqual(["AGENTS.md"]);
+      expect(text).toContain(current.trim());
+      expect(text).not.toContain(previous.trim());
+      expect(text).toContain("- mine");
+    }
   });
 
   it("leaves a Delegation section the agent rewrote alone", async () => {
