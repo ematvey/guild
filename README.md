@@ -1,37 +1,37 @@
 # Guild
 
-Guild is a self-hosted alternative to Codex and Cowork for teams. Run AI agents on your files, connect them to your tools, and choose which models they use. Chat history and provider keys stay on your server.
+Guild is a self-hosted alternative to Codex and Cowork for teams. Choose your models and connect agents to your files and tools. Chat history and provider keys stay on your server.
 
-![Guild chat analyzing an attached spreadsheet and recommending which support issue to fix first.](docs/screenshots/support-brief.png)
+![A Guild chat uses a ticket export to identify password resets as the most common support issue.](docs/screenshots/support-brief.png)
 
 ## What you can do
 
-- **Work with your files.** Attach a document in chat or pair the desktop app to work directly in a local project folder.
-- **Share agents and skills.** Give teammates an agent with the same instructions and tools. Package a repeatable task as a skill anyone on the team can call with `/name`.
-- **Schedule recurring work.** Tell an agent what to do and when. Get the result in chat and review past runs.
-- **Control access and spend.** Choose which integrations agents can use, require approval for sensitive actions, and track costs by team, member, or model.
+- **Work with your files.** Attach a document in chat or pair the desktop app to let an agent work in a local project folder.
+- **Share agents and skills.** Give teammates access to an agent with its own instructions and tools. Turn a procedure into a skill they can use in chat with `/name`.
+- **Schedule recurring work.** Have an agent deliver a brief every Monday. Open **Scheduled tasks** to review its instructions and past runs.
+- **Manage access and costs.** Choose which integrations agents can use, require approval for sensitive actions, and track costs by team, member, or model.
 
 | Skill catalog | Scheduled tasks |
 | --- | --- |
-| ![Team skills for support, release notes, and shift handoffs.](docs/screenshots/skill-catalog.png) | ![A weekly task with its prompt, delivery chat, and run history.](docs/screenshots/scheduled-task.png) |
+| ![The skill catalog lists support briefs, release notes, and shift handoffs.](docs/screenshots/skill-catalog.png) | ![A Monday task shows its instructions, delivery chat, and three previous runs.](docs/screenshots/scheduled-task.png) |
 
 ## Get started
 
-**Members** can sign in at their organization’s Guild address and select **New** to start a chat. Select **Set up a device** to pair a Mac, Windows, or Linux computer.
+**Join a workspace.** Sign in at your organization’s Guild address and select **New**. To use local files, pair your computer through **Set up a device**.
 
-**Admins** can [install Guild on Kubernetes](deploy/kubernetes/README.md), then [create the first account and connect a model](deploy/README.md#first-run-bootstrap).
+**Host a workspace.** Follow the [Kubernetes installation guide](deploy/kubernetes/README.md), then [create the first admin account and connect a model](deploy/README.md#first-run-bootstrap).
 
 <details>
 <summary>Developer quick reference</summary>
 
-Run these commands from the repository root.
+From the repository root, install dependencies and start the desktop app.
 
 ```sh
 npm ci
 npm run tauri --workspace apps/desktop -- dev
-scripts/check.sh          # full checks, requires cargo-nextest
-scripts/check.sh --fast   # skip Rust and server test suites
 ```
+
+Run `scripts/check.sh` for the full checks (requires `cargo-nextest`) or `scripts/check.sh --fast` to skip the Rust and server test suites.
 
 The clients and server live in `apps/`, the Rust engine in `crates/`, shared TypeScript libraries in `packages/`, and wire contracts in `protocol/`.
 
