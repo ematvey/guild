@@ -698,15 +698,17 @@ export class GuildRuntime {
     }
     // A worker bootstraps its chat's conversation mapping (create on first
     // touch), then opens the scoped harness for exactly that conversation.
-    if (this.turns.scope !== undefined) await this.bootstrapWorkerConversation(this.turns.scope);
+    if (this.turns.scope !== undefined) await this.ensureChatConversation(this.turns.scope);
     await this.openHarness();
   }
 
   /** Create a chat's initial records through the Session kernel, without
    * opening a scheduler or adopting any other worker's live tasks. */
-  private async bootstrapWorkerConversation(chatId: string): Promise<void> {
+  private async ensureChatConversation(chatId: string): Promise<number> {
     const id = await this.directory.ensure(chatId, async () => {
-      const bootstrap = createSession(await PostgresDurableStorage.open(this.durableDb, { migrate: false }));
+      const bootstrap = createSession(
+        await PostgresDurableStorage.open(this.durableDb, { migrate: false, bootstrapChatId: chatId }),
+      );
       try {
         const conversation = await bootstrap.commit(async (tx) => {
           const record = await tx.createConversation({ ownership: { kind: "ownerless" } });
@@ -723,6 +725,7 @@ export class GuildRuntime {
       }
     });
     this.mapConversation(chatId, id);
+    return id;
   }
 
   private mapConversation(chatId: string, conversationId: number): void {
@@ -1107,9 +1110,7 @@ export class GuildRuntime {
         "chat's durable conversation is gone; resetting to an empty conversation (thread history is not replayed)",
       );
     }
-    const id = await this.directory.ensure(chatId, async () =>
-      Number((await this.harness!.createConversation({ ownership: { kind: "ownerless" } }, BACKGROUND_CONTEXT)).id),
-    );
+    const id = await this.ensureChatConversation(chatId);
     this.mapConversation(chatId, id);
     if (!this.watches.has(chatId)) await this.attachWatch(chatId, id);
     const conversation = await this.harness!.conversation(id as ConversationId, BACKGROUND_CONTEXT);
