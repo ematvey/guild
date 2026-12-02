@@ -25,14 +25,12 @@ export function MobileNavBar({ onOpenDrawer, title }: { onOpenDrawer: () => void
 
 /** A route page under the mobile bar. */
 export function RoutePage({
-  isMobile,
   title,
   onOpenDrawer,
   children,
 }: {
-  isMobile: boolean;
   title?: string;
-  onOpenDrawer: () => void;
+  onOpenDrawer?: () => void;
   children: ReactNode;
 }) {
   return (
@@ -40,7 +38,7 @@ export function RoutePage({
       aria-label={title}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background text-base"
     >
-      {isMobile && <MobileNavBar onOpenDrawer={onOpenDrawer} />}
+      {onOpenDrawer && <MobileNavBar onOpenDrawer={onOpenDrawer} />}
       {children}
     </section>
   );

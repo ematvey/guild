@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { seedFiles } from "./templates.js";
+import { seedFiles, supersedeSeededFile } from "./templates.js";
 import { ensureWorkspaceDir, readWorkspaceFile, writeWorkspaceFile, WorkspaceFsError } from "./workspace-fs.js";
 
 /** Total prompt budget across every config file: the same 32 KiB rule the
@@ -93,7 +93,7 @@ export async function readAgentConfig(dir: string): Promise<AgentConfigFiles> {
   for (const name of ["AGENTS.override.md", "AGENTS.md"]) {
     agents = await read(name);
     if (agents !== null) {
-      files.set(name, agents);
+      files.set(name, supersedeSeededFile(name, agents) ?? agents);
       break;
     }
   }

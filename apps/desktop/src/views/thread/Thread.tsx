@@ -24,7 +24,7 @@ import { chatProjectOf, type PickedProject } from "../projects/projects";
 import { SKILLS_CATALOG } from "../skills/skills-route";
 import { agentTabRoute } from "../agents/agents-route";
 import { SidebarMenu, WorkNavigation, WorkSidebarHeader, type RailTab } from "../sidebar-rail";
-import { TITLE_BAR_INSET, titleBarDrag, titleBarDragDeep } from "../../lib/titlebar";
+import { OVERLAY_TITLE_BAR, titleBarDrag, titleBarDragDeep } from "../../lib/titlebar";
 import { ThreadOverlays } from "./ThreadOverlays";
 import {
   agentDeleting,
@@ -299,6 +299,7 @@ function ThreadView(props: ThreadProps) {
   const sidebarState = useSidebar();
   const shell = useRef<HTMLDivElement>(null);
   const openDrawer = useCallback(() => setOpen(true), []);
+  const openDrawerFromContent = isMobile && !OVERLAY_TITLE_BAR ? openDrawer : undefined;
   useMobileGestures({ isMobile, shell, onEdgeSwipe: openDrawer });
 
   // A browser tab reloads into the bundle the server serves, once nothing
@@ -463,12 +464,13 @@ function ThreadView(props: ThreadProps) {
   // browsers hear only Ctrl+Alt+N — Chrome and friends reserve plain
   // Ctrl+N at the browser level and never deliver it to the page.
   useEffect(() => {
-    if (isMobile) return;
+    if (isMobile && !OVERLAY_TITLE_BAR) return;
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.shiftKey) return;
       if (e.code === "KeyB" && !e.altKey) {
         e.preventDefault();
-        sidebarState.toggleCollapsed();
+        if (isMobile) setOpen((value) => !value);
+        else sidebarState.toggleCollapsed();
       } else if (e.code === "KeyN" && (HAS_SHELL ? true : e.altKey)) {
         e.preventDefault();
         newChatRef.current();
@@ -720,18 +722,18 @@ function ThreadView(props: ThreadProps) {
   // A route page takes the column right of the rail until the member returns to chat.
   const routePage =
     controlRoute ? (
-      <RoutePage isMobile={isMobile} onOpenDrawer={openDrawer}>
+      <RoutePage onOpenDrawer={openDrawerFromContent}>
         <div className="m-auto flex flex-col items-center gap-4 p-4">
           <Button onClick={() => openExternal(serverUrl() + routePath(route), { link: true })}>Open Guild Control Center</Button>
           <Button variant="ghost" onClick={() => switchTab("chats")}>Back to chats</Button>
         </div>
       </RoutePage>
     ) : projectsDestination ? (
-      <RoutePage isMobile={isMobile} title="Projects" onOpenDrawer={openDrawer}>
+      <RoutePage title="Projects" onOpenDrawer={openDrawerFromContent}>
         {renderSidebar("projects")}
       </RoutePage>
     ) : route.agents?.view === "agent" && route.agents.personalRoutines ? (
-      <RoutePage isMobile={isMobile} title="Scheduled tasks" onOpenDrawer={openDrawer}>
+      <RoutePage title="Scheduled tasks" onOpenDrawer={openDrawerFromContent}>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {personalAgent?.id === route.agents.agentId ? (
             <div>
@@ -757,7 +759,7 @@ function ThreadView(props: ThreadProps) {
         </div>
       </RoutePage>
     ) : paneLayout.mainPane === "appsPage" && route.apps !== undefined && route.apps !== null ? (
-      <RoutePage isMobile={isMobile} title="Apps" onOpenDrawer={openDrawer}>
+      <RoutePage title="Apps" onOpenDrawer={openDrawerFromContent}>
         <AppsSurface
           route={route.apps}
           isMobile={isMobile}
@@ -767,7 +769,7 @@ function ThreadView(props: ThreadProps) {
         />
       </RoutePage>
     ) : paneLayout.mainPane === "skillsPage" && route.skills !== null ? (
-      <RoutePage isMobile={isMobile} title="Customize" onOpenDrawer={openDrawer}>
+      <RoutePage title="Customize" onOpenDrawer={openDrawerFromContent}>
         <SkillsPage
           route={route.skills}
           me={{ email, displayName: displayName ?? undefined, role }}
@@ -874,15 +876,20 @@ function ThreadView(props: ThreadProps) {
 
   return (
     <div ref={shell} data-shell className="guild-sidebar-theme fixed inset-0 flex flex-col bg-background text-foreground">
-      {!isMobile && (
-        <header {...titleBarDragDeep} className={`relative shrink-0 ${TITLE_BAR_INSET}`}>
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-y-0 left-0 bg-sidebar shadow-[inset_-1px_0_var(--border)] ${sidebarScrolled && !sidebarState.collapsed ? "border-b border-border/60" : ""} ${sidebarState.resizing ? "" : "transition-[width] duration-150 motion-reduce:transition-none"}`}
-            style={{ width: sidebarState.collapsed ? 0 : sidebarState.width }}
-          />
+      {(!isMobile || OVERLAY_TITLE_BAR) && (
+        <header {...titleBarDragDeep} className="relative shrink-0">
+          {!isMobile && (
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0 left-0 bg-sidebar shadow-[inset_-1px_0_var(--border)] ${sidebarScrolled && !sidebarState.collapsed ? "border-b border-border/60" : ""} ${sidebarState.resizing ? "" : "transition-[width] duration-150 motion-reduce:transition-none"}`}
+              style={{ width: sidebarState.collapsed ? 0 : sidebarState.width }}
+            />
+          )}
           <div className="relative">
-            <WorkSidebarHeader onToggle={sidebarState.toggleCollapsed} expanded={!sidebarState.collapsed} />
+            <WorkSidebarHeader
+              onToggle={isMobile ? openDrawer : sidebarState.toggleCollapsed}
+              expanded={isMobile ? open : !sidebarState.collapsed}
+            />
           </div>
         </header>
       )}
@@ -890,6 +897,7 @@ function ThreadView(props: ThreadProps) {
         {isMobile ? (
           <Sheet open={open} onOpenChange={setOpen}>
             <SheetContent
+              id="work-sidebar"
               side="left"
               className="guild-sidebar-theme w-72 gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
               hideClose
@@ -943,8 +951,7 @@ function ThreadView(props: ThreadProps) {
                   the chat and not under the pane. */}
               <div className={`guild-chat-surface relative flex min-h-0 min-w-0 flex-1 flex-col bg-background ${!isMobile && !sidebarState.collapsed ? "[--chat-column-width:58rem]" : ""}`}>
                 <ThreadHeader
-                  isMobile={isMobile}
-                  onOpenDrawer={openDrawer}
+                  onOpenDrawer={openDrawerFromContent}
                   chatId={viewChatId}
                   title={activeTitle}
                   project={viewChatId !== null

@@ -6,8 +6,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CONFIG_FILES, readAgentConfig, seedAgentWorkspace } from "../../agents/workspace-config.js";
+import { SUPERSEDED_TEXT } from "../../agents/templates.js";
 
 const dirs: string[] = [];
+
 function workspace(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "guild-agent-config-"));
   dirs.push(dir);
@@ -35,6 +37,16 @@ describe("seedAgentWorkspace", () => {
     expect(written).toEqual([]);
     expect(readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toBe("# my own rules\n");
   });
+
+  it("leaves a Delegation section the agent rewrote alone", async () => {
+    const dir = workspace();
+    const own = `# AGENTS.md - Your Workspace\n\n## Delegation\n\nAsk Source directly.\n`;
+    writeFileSync(path.join(dir, "AGENTS.md"), own);
+    const written = await seedAgentWorkspace(dir);
+    expect(written).toEqual([]);
+    expect(readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toBe(own);
+    expect((await readAgentConfig(dir)).files.get("AGENTS.md")).toBe(own);
+  });
 });
 
 describe("readAgentConfig", () => {
@@ -44,6 +56,21 @@ describe("readAgentConfig", () => {
     const config = await readAgentConfig(dir);
     expect(config.missing).toEqual([]);
     expect([...config.files.keys()]).toEqual(CONFIG_FILES.filter((f) => f.required).map((f) => f.name));
+  });
+
+  it("uses the current delegation instructions without rewriting existing files", async () => {
+    expect(SUPERSEDED_TEXT.length).toBeGreaterThan(0);
+    for (const [previous, current] of SUPERSEDED_TEXT) {
+      const dir = workspace();
+      const file = path.join(dir, "AGENTS.md");
+      const original = `# AGENTS.md - Your Workspace\n\n${previous}\n\n## Red Lines\n- mine\n`;
+      writeFileSync(file, original);
+
+      expect(await seedAgentWorkspace(dir)).toEqual([]);
+      const config = await readAgentConfig(dir);
+      expect(config.files.get("AGENTS.md")).toBe(original.replace(previous, current));
+      expect(readFileSync(file, "utf8")).toBe(original);
+    }
   });
 
   it("lets AGENTS.override.md shadow AGENTS.md", async () => {

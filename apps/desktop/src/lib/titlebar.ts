@@ -1,8 +1,7 @@
 // The macOS desktop window has no native title bar: tauri.conf.json sets
 // titleBarStyle Overlay with a hidden title, so the traffic lights float over
-// the page and the whole window is content. Every column therefore starts
-// below the band the lights occupy, and that band drags the window (a double
-// click zooms it, as the native bar would).
+// the first row. The row reserves space at its left edge for the native
+// controls and drags the window.
 //
 // The Windows window is undecorated instead (tauri.windows.conf.json) and
 // draws only the three caption buttons. They sit in the first row of the
@@ -23,11 +22,12 @@ export const OVERLAY_TITLE_BAR = HAS_SHELL && /Mac/.test(PLATFORM);
 /** Windows: the window has no frame and the app draws the caption buttons. */
 export const CUSTOM_TITLE_BAR = HAS_SHELL && /Win/.test(PLATFORM);
 
-/** Top padding of a column: the band the caption controls float over. On
- *  macOS it is the height of the native title bar, so the lights keep the
- *  placement the system gives them; on Windows the columns start at the
- *  window edge and the drawn buttons sit in the first row. */
-export const TITLE_BAR_INSET = OVERLAY_TITLE_BAR ? "pt-7" : "";
+/** Top clearance for surfaces without a header row. */
+export const TITLE_BAR_INSET = OVERLAY_TITLE_BAR ? "pt-11" : "";
+
+/** Left clearance for the native controls positioned in tauri.conf.json.
+ *  Apply only to a first row that starts at the window's left edge. */
+export const TRAFFIC_LIGHTS_INSET = OVERLAY_TITLE_BAR ? "pl-[84px]!" : "";
 
 /** The first row of every column — the rail's logo, a list header, the thread
  *  header. One height, so the three columns and the caption buttons share a

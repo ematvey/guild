@@ -234,10 +234,10 @@ export function AgentSettings({
               value={description}
               maxLength={500}
               rows={3}
-              placeholder="What this agent does and when to spawn it."
+              placeholder="What this agent does and who it is for."
               onChange={(e) => setDescription(e.target.value)}
             />
-            <span className="text-xs text-muted-foreground">Other agents read this to decide whom to spawn.</span>
+            <span className="text-xs text-muted-foreground">Members and admins read this when they pick an agent.</span>
           </label>
         </div>
         <div className="mt-4 space-y-2">

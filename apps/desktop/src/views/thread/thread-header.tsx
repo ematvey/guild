@@ -32,7 +32,6 @@ import { ThreadTitle } from "./blocks";
 import type { PickedProject } from "../projects/projects";
 
 export function ThreadHeader({
-  isMobile,
   onOpenDrawer,
   chatId,
   title,
@@ -54,8 +53,7 @@ export function ThreadHeader({
   onMakeRecurring,
   onDelete,
 }: {
-  isMobile: boolean;
-  onOpenDrawer: () => void;
+  onOpenDrawer?: () => void;
   chatId: string | null;
   title: string;
   titleLoading: boolean;
@@ -95,7 +93,7 @@ export function ThreadHeader({
       {...titleBarDragDeep}
       className={`flex items-center gap-2 border-b border-border px-3 ${TOP_ROW} pt-[env(safe-area-inset-top)] text-base ${CAPTION_BUTTONS_INSET}`}
     >
-      {isMobile && (
+      {onOpenDrawer && (
         <Button
           variant="ghost"
           size="icon"

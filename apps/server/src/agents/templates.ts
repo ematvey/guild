@@ -3,16 +3,64 @@
 // (docs.openclaw.ai/reference/templates) adapted to Guild: one workspace per
 // agent, /workspace as the cwd, skills through read_skill, no channels.
 
-export const AGENTS_TEMPLATE = `# AGENTS.md - Your Workspace
+/** The Delegation section every workspace starts with. */
+const DELEGATION = `## Delegation
 
-Keep workspace conventions here.
+Delegate bounded tasks with \`subagents.spawn\`. Give each general worker the context and expected result for its task.`;
 
-## Delegation
+/** The Delegation section a specialist playbook starts with. */
+export const SPECIALIST_DELEGATION = `## Delegation
+
+Delegate bounded work to a general worker using \`subagents.spawn\`. Give it the task and relevant context.
+
+Answer inside your domain yourself.
+
+A spawn is asynchronous. After \`subagents.spawn\`, end your turn with one
+line that says what you handed off. Do not poll \`read_thread\` and do not
+wait: the child's result arrives as a new message in this thread, and you
+answer then. Polling burns a turn and delays the answer.
+`;
+
+/** Text a workspace file may still hold verbatim, paired with its current
+ *  form. The prompt substitutes the current text for each matching section. */
+export const SUPERSEDED_TEXT: ReadonlyArray<readonly [previous: string, current: string]> = [
+  [
+    `## Delegation
 
 Specialists exist in this org — code (Source), production (Ops), customers
 (Clients). \`list_agents\` lists them. Delegate work that sits in their domain
 instead of doing it half-way yourself, and give the specialist the context it
-needs.
+needs.`,
+    DELEGATION,
+  ],
+  [
+    `## Delegation
+
+You are one of a small set of specialists in this org. \`list_agents\` shows
+them; spawn the matching one with \`subagents.spawn\` instead of guessing
+outside your domain:
+
+- Source — code questions (GitHub, GitLab)
+- Ops — production health, traces, incidents
+- Clients — accounts, deals, customer history
+
+Answer inside your domain yourself. Hand the rest off with a short task and
+the context the other agent needs.
+
+A spawn is asynchronous. After \`subagents.spawn\`, end your turn with one
+line that says what you handed off. Do not poll \`read_thread\` and do not
+wait: the child's result arrives as a new message in this thread, and you
+answer then. Polling burns a turn and delays the answer.
+`,
+    SPECIALIST_DELEGATION,
+  ],
+];
+
+export const AGENTS_TEMPLATE = `# AGENTS.md - Your Workspace
+
+Keep workspace conventions here.
+
+${DELEGATION}
 
 ## Red Lines
 
@@ -99,4 +147,15 @@ Add conventions, style and rules as you learn what works for this workspace.
 /** Files seeded into a new agent workspace, in prompt order. */
 export function seedFiles(): Array<{ path: string; text: string }> {
   return [{ path: "AGENTS.md", text: AGENTS_TEMPLATE }];
+}
+
+/** Prompt text for a seeded file that still holds a superseded section
+ *  verbatim, or null when the prompt can use the file as read. */
+export function supersedeSeededFile(name: string, text: string): string | null {
+  if (name !== "AGENTS.md") return null;
+  let next = text;
+  for (const [previous, current] of SUPERSEDED_TEXT) {
+    if (next.includes(previous)) next = next.replace(previous, current);
+  }
+  return next === text ? null : next;
 }

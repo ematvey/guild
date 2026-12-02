@@ -25,7 +25,7 @@ export function parseTraitBindings(raw: string | null): Record<string, string> {
 }
 
 export async function lockTraitBindings(client: PoolClient, orgId: string): Promise<void> {
-  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`${TRAIT_BINDINGS_KEY}:${orgId}`]);
+  await client.query("SELECT id FROM orgs WHERE id = $1 FOR NO KEY UPDATE", [orgId]);
 }
 
 /** Org KV key holding the admin-configured assistant persona prompt. */

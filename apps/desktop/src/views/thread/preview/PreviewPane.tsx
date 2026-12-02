@@ -8,7 +8,7 @@ import { Download, ExternalLink, FileText, Maximize2, Minimize2, X } from "lucid
 import { Button } from "@guild/ui/components/button";
 import { openExternal } from "../../../lib/open-external";
 import { HAS_SHELL } from "../../../lib/session";
-import { CAPTION_BUTTONS_INSET, TITLE_BAR_INSET, TOP_ROW, titleBarDrag, titleBarDragDeep } from "../../../lib/titlebar";
+import { CAPTION_BUTTONS_INSET, TOP_ROW, TRAFFIC_LIGHTS_INSET, titleBarDrag, titleBarDragDeep } from "../../../lib/titlebar";
 import type { PreviewRef } from "../route";
 import { usePreviewWidth } from "./use-preview-width";
 import { previewViewOf, usePreviewSource, type PreviewMeta } from "./use-preview-source";
@@ -204,7 +204,7 @@ export function PreviewPane(props: PreviewPaneProps) {
           cannot be read as the window's. */}
       <div
         {...titleBarDragDeep}
-        className={`flex ${TOP_ROW} shrink-0 items-center gap-2 border-b border-border px-3 ${CAPTION_BUTTONS_INSET}`}
+        className={`flex ${TOP_ROW} shrink-0 items-center gap-2 border-b border-border px-3 ${CAPTION_BUTTONS_INSET} ${full || isMobile ? TRAFFIC_LIGHTS_INSET : ""}`}
       >
         <FileText className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate text-sm font-medium" title={source?.filename}>
@@ -250,7 +250,7 @@ export function PreviewPane(props: PreviewPaneProps) {
 
   if (full) {
     return (
-      <div {...titleBarDrag} className={`fixed inset-0 z-50 bg-background ${TITLE_BAR_INSET}`}>
+      <div {...titleBarDrag} className="fixed inset-0 z-50 bg-background">
         {body}
       </div>
     );

@@ -357,7 +357,8 @@ export function claimCoordinationLaunches<T extends QueryResultRow>(db: Database
 
 export function settleCoordinationLaunch(db: Database, values: unknown[]) {
   return db.query(
-    `UPDATE agent_coordination_inputs SET launched_run_id=$2, launch_error=$3
+    `UPDATE agent_coordination_inputs SET launched_run_id=$2, launch_error=$3,
+       accepted_agent_id=COALESCE((SELECT agent_id FROM agent_runs WHERE id=$2), accepted_agent_id)
      WHERE id=$1 AND launched_run_id IS NULL AND launch_error IS NULL AND launch_attempt=$4`,
     values,
   );
@@ -439,6 +440,16 @@ export function recentCoordinationWork(db: Database, agentId: string, memberId: 
        AND ${visiblePredicate("target", userViewer("member"))}
      ORDER BY latest.created_at DESC NULLS LAST,work.seq DESC LIMIT 5`,
     [agentId, memberId],
+  );
+}
+
+/** Points accepted work at the Agent that launches its worker, so the first
+ *  turn provisions with the accepted scope and the work-report tools. */
+export function retargetAcceptedWork(db: Database, values: unknown[]) {
+  return db.query(
+    `UPDATE agent_coordination_inputs SET accepted_agent_id=$2
+     WHERE id=$1 AND launched_run_id IS NULL AND accepted_agent_id IS DISTINCT FROM $2`,
+    values,
   );
 }
 
