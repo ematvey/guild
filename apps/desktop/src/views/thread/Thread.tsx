@@ -24,7 +24,7 @@ import { chatProjectOf, type PickedProject } from "../projects/projects";
 import { SKILLS_CATALOG } from "../skills/skills-route";
 import { agentTabRoute } from "../agents/agents-route";
 import { SidebarMenu, WorkNavigation, WorkSidebarHeader, type RailTab } from "../sidebar-rail";
-import { TITLE_BAR_INSET, titleBarDrag, titleBarDragDeep } from "../../lib/titlebar";
+import { OVERLAY_TITLE_BAR, titleBarDrag, titleBarDragDeep } from "../../lib/titlebar";
 import { ThreadOverlays } from "./ThreadOverlays";
 import {
   agentDeleting,
@@ -286,7 +286,8 @@ function ThreadView(props: ThreadProps) {
   // A thread open that outlives the first wait asks the socket for one more
   // sync (see use-thread-store's state wait).
   thread.resyncRef.current = () => socketRef.current?.resync();
-  const isMobile = useIsMobile();
+  const isNarrow = useIsMobile();
+  const isMobile = isNarrow && !OVERLAY_TITLE_BAR;
   const [open, setOpen] = useState(false); // mobile drawer
   const [sidebarScrolled, setSidebarScrolled] = useState(false);
   const sidebarScroller = useRef<HTMLDivElement | null>(null);
@@ -875,7 +876,7 @@ function ThreadView(props: ThreadProps) {
   return (
     <div ref={shell} data-shell className="guild-sidebar-theme fixed inset-0 flex flex-col bg-background text-foreground">
       {!isMobile && (
-        <header {...titleBarDragDeep} className={`relative shrink-0 ${TITLE_BAR_INSET}`}>
+        <header {...titleBarDragDeep} className="relative shrink-0">
           <div
             aria-hidden="true"
             className={`pointer-events-none absolute inset-y-0 left-0 bg-sidebar shadow-[inset_-1px_0_var(--border)] ${sidebarScrolled && !sidebarState.collapsed ? "border-b border-border/60" : ""} ${sidebarState.resizing ? "" : "transition-[width] duration-150 motion-reduce:transition-none"}`}
