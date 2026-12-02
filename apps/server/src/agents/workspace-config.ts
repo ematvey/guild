@@ -18,10 +18,6 @@ export const TOTAL_MAX_CHARS = 32 * 1024;
  *  bytes, so the cap never cuts text the prompt budget would show. */
 export const CONFIG_MAX_BYTES = TOTAL_MAX_CHARS * 4;
 
-/** Byte cap on the read that precedes a superseded-section replacement. A
- *  larger file is left alone. */
-const SUPERSEDE_MAX_BYTES = 4 * 1024 * 1024;
-
 /** The config files, in prompt order, with whether a missing one is noted.
  *  The override shadows the plain AGENTS.md. */
 export const CONFIG_FILES: ReadonlyArray<{ name: string; required: boolean }> = [
@@ -50,18 +46,13 @@ export function agentWorkspaceDir(writeRoot: string, orgId: string, agentId: str
 
 /** Seeds the workspace with the template files it does not have yet. An
  *  existing entry is never overwritten — the agent may have edited it — and
- *  one the sandbox replaced with a symlink is left alone. A file that still
- *  holds a superseded template section verbatim is rewritten. The
- *  `memories/` directory is created empty. Returns the names it wrote. */
+ *  one the sandbox replaced with a symlink is left alone. The `memories/`
+ *  directory is created empty. Returns the names it wrote. */
 export async function seedAgentWorkspace(dir: string): Promise<string[]> {
   await mkdir(dir, { recursive: true });
   await ensureWorkspaceDir(dir, "memories").catch(ignoreRefusal);
   const written: string[] = [];
   for (const file of seedFiles()) {
-    if (await supersedeWorkspaceFile(dir, file.path)) {
-      written.push(file.path);
-      continue;
-    }
     const wrote = await writeWorkspaceFile(dir, file.path, file.text, { exclusive: true }).catch((error: unknown) => {
       ignoreRefusal(error);
       return false;
@@ -69,36 +60,6 @@ export async function seedAgentWorkspace(dir: string): Promise<string[]> {
     if (wrote) written.push(file.path);
   }
   return written;
-}
-
-/** Rewrites one existing file whose text still holds a superseded section.
- *  A missing file, a symlink, a non-regular file or a failed write is a
- *  refusal and leaves the file alone. A concurrent edit between the two
- *  reads also leaves it alone; the next turn tries again. */
-async function supersedeWorkspaceFile(dir: string, name: string): Promise<boolean> {
-  const current = await readText(dir, name);
-  if (current === null) return false;
-  const next = supersedeSeededFile(name, current);
-  if (next === null) return false;
-  if ((await readText(dir, name)) !== current) return false;
-  return writeWorkspaceFile(dir, name, next).catch((error: unknown) => {
-    ignoreRefusal(error);
-    return false;
-  });
-}
-
-/** The file's text, or null when it cannot be read in full. */
-async function readText(dir: string, name: string): Promise<string | null> {
-  try {
-    const { bytes, truncated } = await readWorkspaceFile(dir, name, {
-      maxBytes: SUPERSEDE_MAX_BYTES,
-      overflow: "truncate",
-    });
-    return truncated ? null : bytes.toString("utf8");
-  } catch (error) {
-    ignoreRefusal(error);
-    return null;
-  }
 }
 
 function ignoreRefusal(error: unknown): void {
@@ -132,7 +93,7 @@ export async function readAgentConfig(dir: string): Promise<AgentConfigFiles> {
   for (const name of ["AGENTS.override.md", "AGENTS.md"]) {
     agents = await read(name);
     if (agents !== null) {
-      files.set(name, agents);
+      files.set(name, supersedeSeededFile(name, agents) ?? agents);
       break;
     }
   }
