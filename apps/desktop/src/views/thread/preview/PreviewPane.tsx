@@ -204,7 +204,7 @@ export function PreviewPane(props: PreviewPaneProps) {
           cannot be read as the window's. */}
       <div
         {...titleBarDragDeep}
-        className={`flex ${TOP_ROW} shrink-0 items-center gap-2 border-b border-border px-3 ${CAPTION_BUTTONS_INSET} ${full ? TRAFFIC_LIGHTS_INSET : ""}`}
+        className={`flex ${TOP_ROW} shrink-0 items-center gap-2 border-b border-border px-3 ${CAPTION_BUTTONS_INSET} ${full || isMobile ? TRAFFIC_LIGHTS_INSET : ""}`}
       >
         <FileText className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate text-sm font-medium" title={source?.filename}>

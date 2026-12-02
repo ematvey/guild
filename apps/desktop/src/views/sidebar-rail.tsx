@@ -38,7 +38,7 @@ export function WorkSidebarHeader({
   showDivider?: boolean;
 }) {
   return (
-    <div {...titleBarDragDeep} className={`flex shrink-0 items-center gap-1 px-1.5 ${TOP_ROW} ${onToggle ? TRAFFIC_LIGHTS_INSET : ""} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}>
+    <div {...titleBarDragDeep} className={`flex shrink-0 items-center gap-1 px-1.5 ${TOP_ROW} ${TRAFFIC_LIGHTS_INSET} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}>
       <CollapseButton onCollapse={onToggle} expanded={expanded} />
       {onToggle && (
         <div className="flex shrink-0 items-center">
