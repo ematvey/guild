@@ -93,6 +93,17 @@ describe("PreviewPane", () => {
     expect(row.className).toContain("pr-[138px]!");
   });
 
+  it("clears the macOS window buttons in a narrow-window preview", async () => {
+    shell.has = true;
+    Object.defineProperty(window.navigator, "platform", { value: "MacIntel", configurable: true });
+    vi.resetModules();
+    const { PreviewPane: MacPane } = await import("./PreviewPane");
+    const html = renderToStaticMarkup(<MacPane {...PROPS} isMobile />);
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    expect(doc.querySelector('[data-tauri-drag-region="deep"]')?.className).toContain("pl-[84px]!");
+    expect(doc.querySelector("aside")).toBeNull();
+  });
+
   it("draws no drag region in the web build", async () => {
     shell.has = false;
     vi.resetModules();
