@@ -1,9 +1,3 @@
-// The provider header deadline: it bounds the wait for response headers and
-// nothing else. An abort signal stays armed on the response body, so a
-// signal left ticking after the headers arrive cuts every long stream at the
-// same second — the bug that ended agent turns with "Stream ended without
-// finish_reason" at exactly 60s.
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openAiProvider } from "../../platform/provider/openai.js";
 import { anthropicProvider } from "../../platform/provider/anthropic.js";
@@ -48,42 +42,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("the provider header deadline", () => {
-  it("fails a provider that never sends headers, at 60s", async () => {
-    vi.useFakeTimers();
-    vi.stubGlobal("fetch", (_url: string, init: { signal: AbortSignal }) =>
-      new Promise((_resolve, reject) => {
-        init.signal.addEventListener("abort", () => reject(init.signal.reason));
-      }),
-    );
-    const pending = openAiProvider.chatStream(request);
-    const settled = expect(pending).rejects.toThrow(/did not respond within 60s/);
-    await vi.advanceTimersByTimeAsync(60_000);
-    await settled;
-  });
-
-  it("leaves the body alive past 60s once the headers arrive", async () => {
+describe("provider responses", () => {
+  it("accepts OpenAI response headers after 60 seconds", async () => {
     vi.useFakeTimers();
     const gate = gatedStream([
       'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}\n\n',
       'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
       "data: [DONE]\n\n",
     ]);
-    let seen: AbortSignal | null = null;
-    vi.stubGlobal("fetch", (_url: string, init: { signal: AbortSignal }) => {
-      seen = init.signal;
-      return Promise.resolve(new Response(gate.body, { status: 200 }));
-    });
-    const stream = await openAiProvider.chatStream(request);
-    await vi.advanceTimersByTimeAsync(61_000);
-    expect(seen!.aborted).toBe(false);
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(new Response(gate.body)), 61_000);
+        init.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(init.signal?.reason);
+        }, { once: true });
+      }),
+    );
+    const pending = openAiProvider.chatStream(request);
+    const [stream] = await Promise.all([pending, vi.advanceTimersByTimeAsync(61_000)]);
     gate.release();
     const items = await collect(stream);
     expect(items.some((item) => item.kind === "text")).toBe(true);
     expect(items.some((item) => item.kind === "finished")).toBe(true);
   });
 
-  it("does the same on the Anthropic shape", async () => {
+  it("accepts Anthropic response headers after 60 seconds", async () => {
     vi.useFakeTimers();
     const gate = gatedStream([
       'data: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
@@ -91,14 +75,17 @@ describe("the provider header deadline", () => {
       'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n',
       'data: {"type":"message_stop"}\n\n',
     ]);
-    let seen: AbortSignal | null = null;
-    vi.stubGlobal("fetch", (_url: string, init: { signal: AbortSignal }) => {
-      seen = init.signal;
-      return Promise.resolve(new Response(gate.body, { status: 200 }));
-    });
-    const stream = await anthropicProvider.chatStream(request);
-    await vi.advanceTimersByTimeAsync(61_000);
-    expect(seen!.aborted).toBe(false);
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(new Response(gate.body)), 61_000);
+        init.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(init.signal?.reason);
+        }, { once: true });
+      }),
+    );
+    const pending = anthropicProvider.chatStream(request);
+    const [stream] = await Promise.all([pending, vi.advanceTimersByTimeAsync(61_000)]);
     gate.release();
     const items = await collect(stream);
     expect(items.some((item) => item.kind === "finished")).toBe(true);
