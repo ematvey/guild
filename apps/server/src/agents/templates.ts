@@ -22,8 +22,7 @@ answer then. Polling burns a turn and delays the answer.
 `;
 
 /** Text a workspace file may still hold verbatim, paired with its current
- *  form. Seeding replaces each pair it finds and leaves the rest of the file
- *  as the Agent wrote it. */
+ *  form. The prompt substitutes the current text for each matching section. */
 export const SUPERSEDED_TEXT: ReadonlyArray<readonly [previous: string, current: string]> = [
   [
     `## Delegation
@@ -150,8 +149,8 @@ export function seedFiles(): Array<{ path: string; text: string }> {
   return [{ path: "AGENTS.md", text: AGENTS_TEMPLATE }];
 }
 
-/** The text a seeded file takes when it still holds a superseded section
- *  verbatim, or null when the file needs no change. */
+/** Prompt text for a seeded file that still holds a superseded section
+ *  verbatim, or null when the prompt can use the file as read. */
 export function supersedeSeededFile(name: string, text: string): string | null {
   if (name !== "AGENTS.md") return null;
   let next = text;
