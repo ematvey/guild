@@ -40,6 +40,7 @@ const FULL_OUTPUT_DIR: &str = ".guild/full-output";
 static SPILL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The caller's spill thresholds: past either one, the call writes its file.
+#[derive(Clone, Copy)]
 struct SpillLimits {
     bytes: usize,
     lines: usize,
@@ -752,24 +753,29 @@ impl Tool for RunCommand {
         // the command (its session bootstrap died before exec), so a retry
         // has no double-execution risk.
         #[cfg(windows)]
-        let (out, healed) = match &wsl_ctx {
+        let (out, healed, sink) = match &wsl_ctx {
             Some((distro, cd))
                 if is_interop_enoexec(out.status.code(), &String::from_utf8_lossy(&out.stderr)) =>
             {
                 if wsl_heal_interop(distro).await {
+                    // The failed bootstrap wrote its own error into the sink.
+                    // The retried command starts with a clean one, or a log
+                    // would open on the bootstrap error alone.
+                    sink.abandon().await;
+                    let sink = FullOutput::new(workdir, limits);
                     let argv = wsl_timed_shell_argv(distro, cd, &command, timeout_ms);
                     match run_bounded(&mut wsl_child(&argv), timeout_ms, &sink).await {
-                        Ok(retried) => (retried, true),
+                        Ok(retried) => (retried, true, sink),
                         Err(error) => {
                             sink.abandon().await;
                             return Err(error);
                         }
                     }
                 } else {
-                    (out, false)
+                    (out, false, sink)
                 }
             }
-            _ => (out, false),
+            _ => (out, false, sink),
         };
         #[cfg(not(windows))]
         let healed = false;
