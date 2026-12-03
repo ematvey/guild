@@ -383,6 +383,12 @@ export class TraceStore {
           caller: span.caller ?? "",
         },
       ]);
+      if (span.session_id) {
+        await this.pool?.query(
+          "SELECT pg_notify('guild_activity_list', json_build_object('org_id', $1::text)::text)",
+          [span.org_id],
+        ).catch((error: unknown) => console.warn(`activity analytics notification dropped: ${errorText(error)}`));
+      }
     } catch (error) {
       console.warn(`agent span row dropped: ${errorText(error)}`);
     }

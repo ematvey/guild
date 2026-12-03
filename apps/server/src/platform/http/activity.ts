@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { ApiError } from "../errors.js";
 import { queryParam, requireUser } from "./error.js";
 import { isUuid } from "../time.js";
-import type { ConversationRow } from "../store/conversation-history.js";
+import { withConversationTotals } from "../store/conversation-history.js";
 import type { IdentityCtx, InfraContext } from "../route-contexts.js";
 
 const MAX_LIMIT = 500;
@@ -61,30 +61,6 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: IdentityCtx, i
   /** The same access policy governs the transcript and its analytics. */
   const viewer = async (req: FastifyRequest) => requireUser(ctx, req);
 
-  /** The page's token, cost and error totals, keyed by chat id. An
-   *  unreachable ClickHouse degrades to no totals, like every activity
-   *  read. */
-  const chatTotals = async (orgId: string, chatIds: string[]) => {
-    try {
-      return await infra.trace.sessionTotals(orgId, chatIds);
-    } catch {
-      return new Map<string, { tokens_in: number; tokens_out: number; cost_usd: number; errors: number; calls: number; tool_calls: number }>();
-    }
-  };
-
-  const renderConversation = (
-    row: ConversationRow,
-    totals: { tokens_in: number; tokens_out: number; cost_usd: number; errors: number; calls: number; tool_calls: number } | undefined,
-  ) => ({
-    ...row,
-    tokens_in: totals?.tokens_in ?? 0,
-    tokens_out: totals?.tokens_out ?? 0,
-    cost_usd: totals?.cost_usd ?? 0,
-    errors: totals?.errors ?? 0,
-    calls: totals?.calls ?? 0,
-    tool_calls: totals?.tool_calls ?? 0,
-  });
-
   /** The org's conversations, newest activity first. A member reads only
    *  their own rows; an admin reads the whole org and may narrow it to one
    *  owner with `user`. */
@@ -105,12 +81,8 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: IdentityCtx, i
       limit: limitOf(req),
       offset: offsetOf(req),
     });
-    const totals = await chatTotals(
-      user.org_id,
-      result.rows.map((row) => row.id),
-    );
     return JSON.stringify({
-      conversations: result.rows.map((row) => renderConversation(row, totals.get(row.id))),
+      conversations: await withConversationTotals(infra.trace, user.org_id, result.rows),
       total: result.total,
     });
   });
@@ -130,11 +102,11 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: IdentityCtx, i
       limit: limitOf(req),
     });
     if (detail === null) throw ApiError.notFound("no such conversation");
-    const totals = await chatTotals(user.org_id, [id]);
+    const [conversation] = await withConversationTotals(infra.trace, user.org_id, [detail.header]);
     return JSON.stringify({
-      conversation: renderConversation(detail.header, totals.get(id)),
+      conversation,
       related_threads: detail.relatedThreads,
-      items: [],
+      items: detail.items,
       events: detail.events,
       has_more: detail.hasMore,
     });

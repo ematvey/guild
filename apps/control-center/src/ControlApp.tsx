@@ -1,3 +1,4 @@
+import { activityListQuery } from "../../desktop/src/views/agents/agents-route";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { Button } from "@guild/ui/components/button";
@@ -39,6 +40,7 @@ import { APPS_HOME } from "../../desktop/src/views/apps/apps-route";
 import { AGENTS_ACTIVITY, AGENTS_DIRECTORY } from "../../desktop/src/views/agents/agents-route";
 import {
   applyActivityConversation,
+  applyActivityList,
   applyActivityRun,
   applyAgentCoordination,
   applyAgentList,
@@ -94,6 +96,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       onConnect: resetAgentSlices,
       getOpenChatId: () => null,
       getOpenRunId: () => null,
+      getOpenActivityList: () => activityListQuery(routeRef.current.agents, roleRef.current),
       getOpenActivityChatId: () => (routeRef.current.agents?.view === "chat" ? routeRef.current.agents.chatId : null),
       getOpenCoordinationAgentId: () => {
         const agent = routeRef.current.agents;
@@ -102,6 +105,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       onAuthRequired: signOut,
       onWorkspaceIdentity: applyWorkspaceIdentity,
       onMemberProfile: (user) => {
+        if (roleRef.current !== user.role) applyActivityList(null);
         roleRef.current = user.role;
         if (user.role !== "admin") scrubAgentCoordination();
         applyMemberProfile(user);
@@ -121,6 +125,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       onAgentRoutines: applyAgentRoutines,
       onAgentRun: applyAgentRun,
       onIntegrationAccess: applyIntegrationAccess,
+      onActivityList: applyActivityList,
       onActivityConversation: applyActivityConversation,
       onActivityRun: applyActivityRun,
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
@@ -138,7 +143,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
     };
   }, [signOut]);
 
-  useEffect(refresh, [route.agents, refresh]);
+  useEffect(refresh, [route.agents, role, refresh]);
 
   useEffect(() => {
     if (!isControlRoute(route)) {

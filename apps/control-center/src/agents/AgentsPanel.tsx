@@ -58,6 +58,7 @@ export function AgentsPanel({
           key={route.chatId}
           onResync={onRefreshConversation}
           chatId={route.chatId}
+          activityReturn={route.activityReturn}
           preview={route.preview}
           previewFull={route.previewFull}
           role={viewer.role}

@@ -289,11 +289,40 @@ export interface ConversationRow {
   deleted: boolean;
 }
 
+export type ActivityPeriod = "24h" | "7d" | "30d";
+export const ACTIVITY_LIST_PAGE = 50;
+export const ACTIVITY_LIST_MAX = 5000;
+
+export interface ActivityListQuery {
+  period: ActivityPeriod;
+  query: string;
+  background: boolean;
+  agent_id?: string;
+  limit: number;
+}
+
+export interface ActivityConversationRow extends ConversationRow {
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+  errors: number;
+  calls: number;
+  tool_calls: number;
+}
+
+export interface ConversationMessageItem {
+  kind: "message";
+  seq: number;
+  role: "user" | "assistant" | "system" | "error" | "compaction";
+  text: string;
+  ts: string;
+}
+
 export interface ConversationSnapshot {
   related_threads?: { id: string; title: string | null; internal: boolean }[];
   conversation: ConversationRow;
-  /** Empty for older Control Center bundles expecting the legacy list. */
-  items?: [];
+  /** Plain messages for Control Center bundles that read this field. */
+  items?: ConversationMessageItem[];
   events: ThreadEventRow[];
   /** True when an older page of messages exists. */
   has_more: boolean;

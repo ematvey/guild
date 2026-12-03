@@ -14,6 +14,8 @@ import type {
   AgentRoutine,
   AgentRun,
   ConversationSnapshot,
+  ActivityListQuery,
+  ActivityConversationRow,
   CoordinationSnapshot,
   AgentRunStep,
   AgentThread,
@@ -199,6 +201,7 @@ export type ServerFrame =
       counts: { runs: number; open_runs: number; failed_runs: number } | null;
     }
   | { type: "activity_run_unavailable"; run_id: Uuid }
+  | { type: "activity_list"; query: ActivityListQuery; conversations: ActivityConversationRow[]; total: number }
   | { type: "activity_conversation"; chat_id: Uuid; detail: ConversationSnapshot | null }
   | { type: "agent_coordination"; agent_id: Uuid; snapshot: CoordinationSnapshot }
   | { type: "agent_threads"; agent_id: Uuid; threads: AgentThread[] }
@@ -233,7 +236,7 @@ export interface ModelOption {
 /** Client → server. */
 export type ClientFrame =
   | { type: "ping" }
-  | { type: "sync"; chat_id?: string | null; run_id?: Uuid; activity_chat_id?: Uuid; coordination_agent_id?: Uuid }
+  | { type: "sync"; chat_id?: string | null; run_id?: Uuid; activity_chat_id?: Uuid; activity_list?: ActivityListQuery; coordination_agent_id?: Uuid }
   | { type: "read"; chat_id: Uuid }
   | {
       type: "machine_response";

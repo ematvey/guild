@@ -14,6 +14,7 @@ vi.mock("./agents-api", async (importOriginal) => ({
 
 import { ConversationPage } from "../../../../control-center/src/agents/ActivityPage";
 import { applyActivityConversation } from "./agents-store";
+import { agentsRoutePath, parseAgentsRoute, type AgentsRoute } from "./agents-route";
 
 const detail: ConversationDetail = {
   conversation: {
@@ -67,6 +68,23 @@ describe("Activity conversation", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
     fireEvent.click(screen.getByText("Parent thread"));
     expect(onNavigate).toHaveBeenCalledWith({ view: "chat", chatId: "c0" });
+  });
+
+  it("returns to the originating agent Activity filters after a reload", async () => {
+    api.getConversation.mockResolvedValue(detail);
+    const route = {
+      view: "agent", agentId: "a1", tab: "activity",
+      filters: { period: "30d", background: true, q: "Quarterly numbers", limit: 100 },
+    } satisfies AgentsRoute;
+    const reloaded = parseAgentsRoute(agentsRoutePath({ view: "chat", chatId: "c1", activityReturn: agentsRoutePath(route) }));
+    expect(reloaded?.view).toBe("chat");
+    if (reloaded?.view !== "chat") throw new Error("Expected a conversation route");
+
+    const onNavigate = vi.fn();
+    render(<ConversationPage chatId="c1" role="admin" onNavigate={onNavigate} activityReturn={reloaded.activityReturn} />);
+    await screen.findByText("Summarize the quarter");
+    fireEvent.click(screen.getByRole("button", { name: "Back to Activity" }));
+    expect(onNavigate).toHaveBeenCalledWith(route);
   });
 
   it("keeps socket events over a late HTTP seed", async () => {

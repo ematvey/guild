@@ -10,7 +10,7 @@
 
 import { useEffect } from "react";
 import type { Agent, AgentRoutine, AgentRun, AgentThread } from "./agents-api";
-import type { AttachableIntegration, CoordinationSnapshot } from "@guild/wire/rest";
+import type { ActivityListQuery, AttachableIntegration, CoordinationSnapshot } from "@guild/wire/rest";
 import type { ServerFrame } from "@guild/wire/types";
 import { listAgentRuns, listAgentThreads, listRoutines } from "./agents-api";
 import { registerSessionReset } from "../../lib/session-reset";
@@ -69,6 +69,14 @@ export function useActivityRunUpdates(listener: (frame: ActivityRunFrame, epoch:
       activityRunListeners.delete(listener);
     };
   });
+}
+
+const activityList = createStore<Extract<ServerFrame, { type: "activity_list" }> | null>(null);
+
+export const applyActivityList = activityList.set;
+
+export function useActivityList(query: ActivityListQuery) {
+  return activityList.use((frame) => JSON.stringify(frame?.query) === JSON.stringify(query) ? frame : null);
 }
 
 type ActivityConversationFrame = Extract<ServerFrame, { type: "activity_conversation" }>;
@@ -167,6 +175,7 @@ function dropSeeds(): void {
  *  socket was down, so they seed again. The agent list stays until the
  *  connect push replaces it. */
 export function resetAgentSlices(): void {
+  activityList.set(null);
   dropSeeds();
   agentStore.update((state) => ({ ...state, runs: {}, threads: {}, routines: {}, coordination: {}, errors: {}, epoch: ++epochCounter }));
 }

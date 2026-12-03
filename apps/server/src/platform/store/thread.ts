@@ -341,7 +341,7 @@ export class ThreadStore {
   async listEventPage(
     orgId: string,
     chatId: string,
-    opts: { beforeSeq?: number; limit: number },
+    opts: { beforeSeq?: number; limit: number; types?: string[] },
   ): Promise<{ rows: ThreadEventRow[]; hasMore: boolean }> {
     const before = opts.beforeSeq ?? null;
     const res = await this.pool.query<EventRowDb>(
@@ -349,8 +349,9 @@ export class ThreadStore {
               ${utcText("e.created_at")} AS created_at
        FROM thread_events e JOIN chats c ON c.id = e.chat_id
        WHERE c.org_id = $1 AND e.chat_id = $2 AND ($3::bigint IS NULL OR e.seq < $3::bigint)
+         AND ($5::text[] IS NULL OR e.type = ANY($5))
        ORDER BY e.seq DESC LIMIT $4`,
-      [orgId, chatId, before, opts.limit + 1],
+      [orgId, chatId, before, opts.limit + 1, opts.types ?? null],
     );
     const hasMore = res.rows.length > opts.limit;
     const page = hasMore ? res.rows.slice(0, opts.limit) : res.rows;

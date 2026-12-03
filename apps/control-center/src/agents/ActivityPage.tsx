@@ -2,15 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Search } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
-import { ACTIVITY_CONVERSATION_PAGE, type ConversationSnapshot } from "@guild/wire/rest";
+import { ACTIVITY_CONVERSATION_PAGE, ACTIVITY_LIST_MAX, ACTIVITY_LIST_PAGE, type ConversationSnapshot } from "@guild/wire/rest";
 import {
-  AGENTS_ACTIVITY, type ActivityFilters, type ActivityPeriod, type AgentsRoute,
+  AGENTS_ACTIVITY, activityListQuery, agentsRoutePath, parseAgentsRoute, type ActivityFilters, type ActivityPeriod, type AgentsRoute,
 } from "../../../desktop/src/views/agents/agents-route";
-import { getConversation, getRun, listConversations, type ConversationRow } from "../../../desktop/src/views/agents/agents-api";
-import { useActivityConversationUpdates, useAgentConnectionEpoch } from "../../../desktop/src/views/agents/agents-store";
+import { getConversation, getRun } from "../../../desktop/src/views/agents/agents-api";
+import { useActivityConversationUpdates, useActivityList } from "../../../desktop/src/views/agents/agents-store";
 import { ErrorState, InlineLoading, PageBody } from "../../../desktop/src/views/agents/agent-ui";
 import { PageHeader } from "../../../desktop/src/components/page-header";
-import { useDebounced } from "../../../desktop/src/lib/use-debounced";
 import { count } from "../../../desktop/src/lib/format";
 import { money, time } from "../../../desktop/src/views/agents/activity-format";
 import { eventsToBlocks } from "../../../desktop/src/lib/thread-reducer";
@@ -21,8 +20,7 @@ import { PreviewPane } from "../../../desktop/src/views/thread/preview/PreviewPa
 import { PreviewProvider } from "../../../desktop/src/views/thread/preview/PreviewContext";
 import type { PreviewRef } from "../../../desktop/src/views/thread/route";
 
-const PERIOD_DAYS: Record<ActivityPeriod, number> = { "24h": 1, "7d": 7, "30d": 30 };
-const LIST_PAGE_SIZE = 50;
+const PERIODS: ActivityPeriod[] = ["24h", "7d", "30d"];
 
 export function ActivityPage({
   filters, onFiltersChange, onNavigate, agentId, embedded = false, role,
@@ -35,46 +33,14 @@ export function ActivityPage({
   embedded?: boolean;
   role: string;
 }) {
-  const [result, setResult] = useState<{ conversations: ConversationRow[]; total: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [refresh, setRefresh] = useState(0);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const scope = useRef(0);
-  const range = useRef<{ from: string; to: string } | null>(null);
-  const query = useDebounced(filters.q.trim(), 300);
-  const background = role === "admin" && filters.background;
-  const epoch = useAgentConnectionEpoch();
-  useEffect(() => {
-    const request = ++scope.current;
-    const now = Date.now();
-    const from = new Date(now - PERIOD_DAYS[filters.period] * 86_400_000).toISOString();
-    const to = new Date(now + 60_000).toISOString();
-    range.current = { from, to };
-    setResult(null);
-    setError(null);
-    setLoadingMore(false);
-    void listConversations({ from, to, agent: agentId, q: query, background, limit: LIST_PAGE_SIZE })
-      .then((value) => { if (scope.current === request) setResult(value); })
-      .catch((cause: unknown) => {
-        if (scope.current === request) setError(cause instanceof Error ? cause.message : String(cause));
-      });
-    return () => { scope.current++; };
-  }, [agentId, query, background, filters.period, epoch, refresh]);
-
-  function loadMore() {
-    if (result === null || loadingMore || range.current === null) return;
-    const request = scope.current;
-    setLoadingMore(true);
-    void listConversations({
-      ...range.current, agent: agentId, q: query, background,
-      limit: LIST_PAGE_SIZE, offset: result.conversations.length,
-    }).then((value) => {
-      if (scope.current !== request) return;
-      setResult({ conversations: [...result.conversations, ...value.conversations], total: value.total });
-    }).catch((cause: unknown) => {
-      if (scope.current === request) setError(cause instanceof Error ? cause.message : String(cause));
-    }).finally(() => { if (scope.current === request) setLoadingMore(false); });
-  }
+  const listRoute: AgentsRoute = agentId === undefined
+    ? { view: "activity", filters }
+    : { view: "agent", agentId, tab: "activity", filters };
+  const query = activityListQuery(listRoute, role)!;
+  const result = useActivityList(query);
+  const activityReturn = agentsRoutePath(listRoute);
+  const changeFilters = (next: ActivityFilters, options?: { replace?: boolean }) =>
+    onFiltersChange({ ...next, limit: undefined }, options);
 
   const content = (
     <div className="space-y-4">
@@ -86,31 +52,29 @@ export function ActivityPage({
             aria-label="Search conversations"
             placeholder="Search conversations"
             className="h-9 min-w-0 bg-transparent text-sm outline-none"
+            maxLength={256}
             value={filters.q}
-            onChange={(event) => onFiltersChange({ ...filters, q: event.target.value }, { replace: true })}
+            onChange={(event) => changeFilters({ ...filters, q: event.target.value }, { replace: true })}
           />
         </label>
-        <Select value={filters.period} onValueChange={(period) => onFiltersChange({ ...filters, period: period as ActivityPeriod })}>
+        <Select value={filters.period} onValueChange={(period) => changeFilters({ ...filters, period: period as ActivityPeriod })}>
           <SelectTrigger aria-label="Activity period" className="w-24"><SelectValue /></SelectTrigger>
           <SelectContent>
-            {Object.keys(PERIOD_DAYS).map((period) => <SelectItem key={period} value={period}>{period}</SelectItem>)}
+            {PERIODS.map((period) => <SelectItem key={period} value={period}>{period}</SelectItem>)}
           </SelectContent>
         </Select>
         {role === "admin" && (
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
-              checked={background}
-              onChange={(event) => onFiltersChange({ ...filters, background: event.target.checked })}
+              checked={query.background}
+              onChange={(event) => changeFilters({ ...filters, background: event.target.checked })}
             />
             Include background threads
           </label>
         )}
-        <Button variant="ghost" size="sm" onClick={() => setRefresh((value) => value + 1)}>Refresh</Button>
       </div>
-      {error !== null ? (
-        <ErrorState title="Could not load conversations" message={error} onRetry={() => setRefresh((value) => value + 1)} />
-      ) : result === null ? (
+      {result === null ? (
         <InlineLoading label="Loading conversations" />
       ) : result.conversations.length === 0 ? (
         <p className="text-sm text-muted-foreground">No conversations found.</p>
@@ -122,7 +86,7 @@ export function ActivityPage({
                 <button
                   type="button"
                   className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-accent focus-visible:bg-accent"
-                  onClick={() => onNavigate({ view: "chat", chatId: row.id })}
+                  onClick={() => onNavigate({ view: "chat", chatId: row.id, activityReturn })}
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{row.title || "Untitled thread"}</span>
@@ -142,9 +106,11 @@ export function ActivityPage({
               </li>
             ))}
           </ul>
-          {result.conversations.length < result.total && (
-            <Button variant="ghost" disabled={loadingMore} onClick={loadMore}>Load more conversations</Button>
-          )}
+          {result.conversations.length < result.total && (query.limit < ACTIVITY_LIST_MAX ? (
+            <Button variant="ghost" onClick={() => onFiltersChange({
+              ...filters, limit: Math.min(ACTIVITY_LIST_MAX, query.limit + ACTIVITY_LIST_PAGE),
+            })}>Load more conversations</Button>
+          ) : <p className="text-sm text-muted-foreground">Narrow the filters to see more conversations.</p>)}
         </>
       )}
     </div>
@@ -154,9 +120,10 @@ export function ActivityPage({
 }
 
 export function ConversationPage({
-  chatId, onNavigate, preview, previewFull,
+  chatId, onNavigate, preview, previewFull, activityReturn,
 }: {
   chatId: string;
+  activityReturn?: string;
   preview?: PreviewRef;
   previewFull?: true;
   role: string;
@@ -226,12 +193,16 @@ export function ConversationPage({
       .finally(() => setLoadingEarlier(false));
   }
 
-  const open = (id: string) => onNavigate({ view: "chat", chatId: id });
   const row = detail?.conversation;
+  const origin = activityReturn ?? (row?.internal
+    ? agentsRoutePath({ ...AGENTS_ACTIVITY, filters: { ...AGENTS_ACTIVITY.filters, background: true } })
+    : undefined);
+  const open = (id: string, ref?: PreviewRef, full?: true) =>
+    onNavigate({ view: "chat", chatId: id, activityReturn: origin, preview: ref, previewFull: full });
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
-        <Button variant="ghost" size="icon" aria-label="Back to Activity" onClick={() => onNavigate(AGENTS_ACTIVITY)}>
+        <Button variant="ghost" size="icon" aria-label="Back to Activity" onClick={() => onNavigate((origin && parseAgentsRoute(origin)) || AGENTS_ACTIVITY)}>
           <ArrowLeft />
         </Button>
         <div className="min-w-0">
@@ -241,7 +212,7 @@ export function ConversationPage({
           </p>}
         </div>
         {!!detail?.related_threads?.length && (
-          <Select onValueChange={open}>
+          <Select onValueChange={(id) => open(id)}>
             <SelectTrigger aria-label="Related conversations" className="w-40"><SelectValue placeholder="Related threads" /></SelectTrigger>
             <SelectContent>
               {detail.related_threads.map((thread) => (
@@ -259,7 +230,7 @@ export function ConversationPage({
       ) : (
         <div className="flex min-h-0 flex-1">
           <div className={previewFull ? "hidden" : "flex min-w-0 flex-1 flex-col"}>
-            <PreviewProvider value={(ref) => onNavigate({ view: "chat", chatId, preview: ref })}>
+            <PreviewProvider value={(ref) => open(chatId, ref)}>
               <ThreadPane
                 readOnly
                 blocks={blocks}
@@ -286,10 +257,10 @@ export function ConversationPage({
             active={preview}
             full={previewFull === true}
             isMobile={false}
-            onSelect={(ref) => onNavigate({ view: "chat", chatId, preview: ref })}
+            onSelect={(ref) => open(chatId, ref)}
             onClose={() => open(chatId)}
             onCloseAll={() => open(chatId)}
-            onToggleFull={() => onNavigate({ view: "chat", chatId, preview, ...(previewFull ? {} : { previewFull: true }) })}
+            onToggleFull={() => open(chatId, preview, previewFull ? undefined : true)}
           />}
         </div>
       )}

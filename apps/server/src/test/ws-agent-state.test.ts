@@ -347,6 +347,50 @@ describe("agent and skill state frames", () => {
     }
   });
 
+  it("pushes an authorized Activity list and replaces the visible window as conversations move", async () => {
+    const admin = await memberSocket(stack.adminToken);
+    const owner = await memberSocket(stack.memberToken);
+    const query = { period: "7d", query: `activity-list-${crypto.randomUUID()}`, background: true };
+    const rows = (frame: Frame) => frame.conversations as { id: string; messages: number; calls: number; errors: number; cost_usd: number }[];
+    const isList = (frame: Frame) => frame.type === "activity_list";
+    const sync = (socket: ScriptedClient, limit: number) =>
+      socket.send(JSON.stringify({ type: "sync", activity_list: { ...query, limit } }));
+    try {
+      sync(admin, 1);
+      sync(owner, 1);
+      await waitFrame(admin, (frame) => isList(frame) && frame.total === 0);
+      await waitFrame(owner, (frame) => isList(frame) && frame.total === 0);
+
+      const first = await api<{ id: string }>(stack.memberToken, "POST", "/api/v1/chats", { title: query.query });
+      await waitFrame(owner, (frame) => isList(frame) && rows(frame)[0]?.id === first.id);
+      const second = await api<{ id: string }>(stack.adminToken, "POST", "/api/v1/chats", { title: query.query });
+      await waitFrame(admin, (frame) => isList(frame) && frame.total === 2 && rows(frame)[0]?.id === second.id);
+
+      await stack.env.app.platform.threads.appendEvent(first.id, {
+        type: "user_message", content: "New work", attachments: [],
+      });
+      await waitFrame(admin, (frame) => isList(frame) && rows(frame)[0]?.id === first.id && rows(frame)[0]?.messages === 1);
+
+      sync(admin, 2);
+      const expanded = await waitFrame(admin, (frame) => isList(frame) && rows(frame).length === 2);
+      expect(rows(expanded).map((row) => row.id)).toEqual([first.id, second.id]);
+
+      await stack.env.app.platform.trace.recordSpan({
+        span_id: crypto.randomUUID(), trace_id: crypto.randomUUID(), org_id: stack.orgId,
+        session_id: first.id, name: "Model call", span_type: "llm", status: "error",
+        start_time: new Date(), cost_usd: 0.01,
+      });
+      const updated = await waitFrame(admin, (frame) => isList(frame) && rows(frame)[0]?.calls === 1);
+      expect(rows(updated)[0]).toMatchObject({ id: first.id, errors: 1, cost_usd: 0.01 });
+
+      await owner.pingBarrier();
+      expect(textFrames(owner).filter(isList).flatMap(rows).some((row) => row.id === second.id)).toBe(false);
+    } finally {
+      admin.end();
+      owner.end();
+    }
+  });
+
   it("watches authorized background Conversations and seeds missed changes on a new socket", async () => {
     const admin = await memberSocket(stack.adminToken);
     const owner = await memberSocket(stack.memberToken);
@@ -383,6 +427,9 @@ describe("agent and skill state frames", () => {
       expect(changed.detail).toMatchObject({
         events: expect.arrayContaining([
           expect.objectContaining({ event: expect.objectContaining({ type: "user_message", content: "A saved background message" }) }),
+        ]),
+        items: expect.arrayContaining([
+          expect.objectContaining({ kind: "message", role: "user", text: "A saved background message" }),
         ]),
       });
       await owner.pingBarrier();

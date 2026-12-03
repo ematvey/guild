@@ -439,6 +439,7 @@
     }
   },
   { "type": "activity_run_unavailable", "run_id": "018f0b7c-0000-7000-8000-000000000001" },
+  { "type": "activity_list", "query": { "period": "7d", "query": "", "background": false, "limit": 50 }, "conversations": [], "total": 0 },
   { "type": "activity_conversation", "chat_id": "018f0b7c-0000-7000-8000-000000000001", "detail": null },
   {
     "type": "agent_coordination",

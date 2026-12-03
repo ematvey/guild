@@ -189,6 +189,7 @@ export class FeedForwarder implements GenerationStreamSink {
    *  subtree; the captures compare against the last value sent. */
   private resync = (): void => {
     if (this.stopped) return;
+    this.agentState.activityListChanged();
     const activityChats = new Set<string>();
     for (const { userId, orgId } of this.ctx.hub.memberUsers()) {
       void this.pushWorkspace(orgId, userId, ALL_PARTS);
@@ -246,6 +247,7 @@ export class FeedForwarder implements GenerationStreamSink {
           ? ALL_PARTS
           : change.parts.filter((part): part is WorkspacePart => ALL_PARTS.includes(part as WorkspacePart));
       void this.pushWorkspace(change.org_id, change.user_id, parts.length > 0 ? parts : ALL_PARTS);
+      if (parts.includes("chats") || parts.includes("member")) this.agentState.activityListChanged(change.org_id);
       if (change.parts?.includes("member")) {
         this.track(
           "guild_workspace",
@@ -271,14 +273,22 @@ export class FeedForwarder implements GenerationStreamSink {
       this.track("guild_compaction", conversationId, this.compaction(conversationId));
     },
     guild_activity_conversation: (chatId) => {
-      if (!this.stopped) this.agentState.conversationChanged(chatId);
+      if (this.stopped) return;
+      this.agentState.conversationChanged(chatId);
+      this.agentState.activityListChanged();
+    },
+    guild_activity_list: ({ org_id }) => {
+      if (!this.stopped) this.agentState.activityListChanged(org_id);
     },
     guild_subagent_tree: (chatId) => {
       if (this.stopped) return;
       this.subagentTree(chatId);
     },
     guild_agents: (payload) => this.agentState.agents(payload),
-    guild_agent_runs: (payload) => this.agentState.run(payload),
+    guild_agent_runs: (payload) => {
+      this.agentState.run(payload);
+      this.agentState.activityListChanged(payload.org_id);
+    },
     guild_agent_routines: (payload) => this.agentState.routines(payload),
     guild_agent_threads: (payload) => this.agentState.threads(payload),
     guild_agent_coordination: (payload) => this.track(
@@ -334,6 +344,7 @@ export class FeedForwarder implements GenerationStreamSink {
   }
 
   async syncActivity(user: UserRow, sink: SocketSink): Promise<void> {
+    await this.agentState.syncActivityList(user, sink, true);
     await this.agentState.syncCoordination(this.ctx.pool, user.org_id, user.id, sink, true);
     if (sink.runView !== null) await this.agentState.syncRun(user.org_id, user.id, sink, sink.runView);
     if (sink.activityConversation !== null)
@@ -373,6 +384,7 @@ export class FeedForwarder implements GenerationStreamSink {
   private async committed(chatId: string): Promise<void> {
     const chat = await this.ensureChat(chatId, true);
     if (chat === null) return;
+    this.agentState.activityListChanged(chat.orgId);
     // Nobody is listening: drop the chat's cached state so the next
     // connection re-captures from scratch.
     if (this.ctx.hub.sinksOfUser(chat.userId).length === 0) {

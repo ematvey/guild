@@ -1043,6 +1043,8 @@
         "deleted": {"type": "boolean"}
       }
     },
+    "ActivityConversationRow": {"type": "object", "required": ["id", "title", "owner", "agent", "thread", "created_at", "last_activity_at", "messages", "runs", "open_runs", "failed_runs", "archived", "deleted", "tokens_in", "tokens_out", "cost_usd", "errors", "calls", "tool_calls"], "additionalProperties": false, "properties": {"internal": {"type": "boolean"}, "id": {"$ref": "#/$defs/Uuid"}, "title": {"type": ["string", "null"]}, "owner": {"$ref": "#/$defs/ConversationOwner"}, "agent": {"oneOf": [{"$ref": "#/$defs/ConversationAgent"}, {"type": "null"}]}, "thread": {"oneOf": [{"$ref": "#/$defs/ConversationThread"}, {"type": "null"}]}, "created_at": {"$ref": "#/$defs/DateTime"}, "last_activity_at": {"$ref": "#/$defs/DateTime"}, "messages": {"type": "integer"}, "runs": {"type": "integer"}, "open_runs": {"type": "integer"}, "failed_runs": {"type": "integer"}, "archived": {"type": "boolean"}, "deleted": {"type": "boolean"}, "tokens_in": {"type": "number"}, "tokens_out": {"type": "number"}, "cost_usd": {"type": "number"}, "errors": {"type": "number"}, "calls": {"type": "number"}, "tool_calls": {"type": "number"}}},
+    "ConversationMessageItem": {"type": "object", "required": ["kind", "seq", "role", "text", "ts"], "additionalProperties": false, "properties": {"kind": {"const": "message"}, "seq": {"type": "integer"}, "role": {"enum": ["user", "assistant", "system", "error", "compaction"]}, "text": {"type": "string"}, "ts": {"type": "string", "format": "date-time"}}},
     "ConversationSnapshot": {
       "type": "object",
       "required": ["conversation", "events", "has_more"],
@@ -1050,7 +1052,7 @@
       "properties": {
         "conversation": {"$ref": "#/$defs/ConversationRow"},
         "related_threads": {"type": "array", "items": {"type": "object", "required": ["id", "title", "internal"], "additionalProperties": false, "properties": {"id": {"$ref": "#/$defs/Uuid"}, "title": {"type": ["string", "null"]}, "internal": {"type": "boolean"}}}},
-        "items": {"type": "array", "maxItems": 0},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/ConversationMessageItem"}},
         "events": {"type": "array", "items": {"$ref": "#/$defs/ThreadEventRow"}},
         "has_more": {"type": "boolean"}
       }

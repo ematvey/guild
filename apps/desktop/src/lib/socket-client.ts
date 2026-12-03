@@ -4,6 +4,7 @@
 import type { ServerFrame } from "@guild/wire/types";
 import type {
   Agent,
+  ActivityListQuery,
   App,
   AgentRoutine,
   AttachableIntegration,
@@ -76,6 +77,7 @@ export interface SocketHandlers {
   onIntegrationAccess?: (integrations: AttachableIntegration[]) => void;
   /** One run, created or changed. */
   onAgentRun?: (run: AgentRun) => void;
+  onActivityList?: (message: Extract<ServerFrame, { type: "activity_list" }>) => void;
   onActivityConversation?: (message: Extract<ServerFrame, { type: "activity_conversation" }>) => void;
   onActivityRun?: (message: Extract<ServerFrame, { type: "activity_run" | "activity_run_unavailable" }>) => void;
   /** The member's open threads with one agent. */
@@ -202,6 +204,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
     case "agent_run":
       handlers.onAgentRun?.(message.run);
       return;
+    case "activity_list":
+      handlers.onActivityList?.(message);
+      return;
     case "activity_conversation":
       handlers.onActivityConversation?.(message);
       return;
@@ -263,6 +268,7 @@ export function startSocket(
     getOpenChatId: () => string | null;
     getOpenRunId?: () => string | null;
     getOpenActivityChatId?: () => string | null;
+    getOpenActivityList?: () => ActivityListQuery | null;
     getOpenCoordinationAgentId?: () => string | null;
     socketFactory?: SocketFactory;
   },
@@ -343,6 +349,7 @@ export function startSocket(
     traceEvent("socket.sync_sent", { attempt, chat: chatId ?? "-" });
     const runId = opts.getOpenRunId?.();
     const activityChatId = opts.getOpenActivityChatId?.();
+    const activityList = opts.getOpenActivityList?.();
     const coordinationAgentId = opts.getOpenCoordinationAgentId?.();
     socket.send(
       serializeClientFrame({
@@ -350,6 +357,7 @@ export function startSocket(
         chat_id: chatId,
         ...(runId == null ? {} : { run_id: runId }),
         ...(activityChatId == null ? {} : { activity_chat_id: activityChatId }),
+        ...(activityList == null ? {} : { activity_list: activityList }),
         ...(coordinationAgentId == null ? {} : { coordination_agent_id: coordinationAgentId }),
       }),
     );

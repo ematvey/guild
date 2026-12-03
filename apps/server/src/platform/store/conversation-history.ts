@@ -2,9 +2,14 @@
 
 import type {
   ConversationRow,
+  ActivityConversationRow,
+  ConversationMessageItem,
+  ThreadEventRow,
   ConversationThread,
 } from "@guild/wire/rest";
 import { canReadOwned, ownerScope, readsWholeOrg } from "../domain/access.js";
+import type { TraceStore } from "../trace.js";
+import { threadEventText } from "../domain/thread-events.js";
 import type { ThreadStore } from "./thread.js";
 import type { UserRow } from "./identity.js";
 import type { PlatformPool } from "../db.js";
@@ -28,6 +33,40 @@ export interface ConversationFilters {
   query?: string;
   limit: number;
   offset: number;
+}
+
+const legacyRoles: Partial<Record<ThreadEventRow["event"]["type"], ConversationMessageItem["role"]>> = {
+  user_message: "user", assistant_message: "assistant", system_message: "system",
+  turn_error: "error", compaction: "compaction",
+  child_spawned: "system", child_result: "system", child_closed: "system",
+};
+
+function legacyMessages(events: ThreadEventRow[]): ConversationMessageItem[] {
+  return events.flatMap(({ seq, event, created_at }) => {
+    const role = legacyRoles[event.type];
+    if (role === undefined) return [];
+    const text = event.type === "turn_error" ? event.message : threadEventText(event.type, event);
+    if (role === "assistant" && text.trim() === "") return [];
+    return [{ kind: "message", seq, role, text: text.length <= 8000 ? text : `${text.slice(0, 8000)}…`, ts: created_at }];
+  });
+}
+
+export async function withConversationTotals(
+  trace: Pick<TraceStore, "sessionTotals">, orgId: string, rows: ConversationRow[],
+): Promise<ActivityConversationRow[]> {
+  const totalsByChat = await trace.sessionTotals(orgId, rows.map((row) => row.id)).catch(() => null);
+  return rows.map((row) => {
+    const totals = totalsByChat?.get(row.id);
+    return {
+      ...row,
+      tokens_in: totals?.tokens_in ?? 0,
+      tokens_out: totals?.tokens_out ?? 0,
+      cost_usd: totals?.cost_usd ?? 0,
+      errors: totals?.errors ?? 0,
+      calls: totals?.calls ?? 0,
+      tool_calls: totals?.tool_calls ?? 0,
+    };
+  });
 }
 
 export class ConversationHistoryStore {
@@ -177,7 +216,12 @@ export class ConversationHistoryStore {
     const page = await this.threads.listEventPage(user.org_id, chatId, opts);
     const relatedThreads =
       opts.beforeSeq === undefined ? await this.relatedThreads(user.org_id, chatId, ownerScope(user)) : [];
-    return { header, events: page.rows, hasMore: page.hasMore, relatedThreads };
+    let items = legacyMessages(page.rows);
+    if (items.length === 0 && page.hasMore) {
+      const textPage = await this.threads.listEventPage(user.org_id, chatId, { ...opts, types: Object.keys(legacyRoles) });
+      items = legacyMessages(textPage.rows);
+    }
+    return { header, events: page.rows, items, hasMore: page.hasMore, relatedThreads };
   }
 
   async relatedThreads(orgId: string, chatId: string, owner: string | undefined) {

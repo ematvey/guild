@@ -30,8 +30,8 @@ import type {
 import { ACTIVITY_CONVERSATION_PAGE, type Agent, type AgentRoutine, type AgentRun } from "@guild/wire/rest";
 import { ApiError } from "../platform/errors.js";
 import type { OrgPayload } from "../platform/notify.js";
-import { canReadOwned, readsWholeOrg } from "../platform/domain/access.js";
-import type { ConversationHistoryStore } from "../platform/store/conversation-history.js";
+import { canReadOwned, ownerScope, readsWholeOrg } from "../platform/domain/access.js";
+import { withConversationTotals, type ConversationHistoryStore } from "../platform/store/conversation-history.js";
 import type { IdentityStore } from "../platform/store/identity.js";
 import type { SkillStore } from "../platform/store/skills.js";
 import type { AppStore } from "../platform/store/apps.js";
@@ -61,11 +61,11 @@ export interface AgentStateDeps {
     readonly threads: Pick<AgentThreadStore, "displayThreads">;
   };
   readonly identity: Pick<IdentityStore, "getUsers">;
-  readonly conversationHistory: Pick<ConversationHistoryStore, "detail" | "runCounts" | "threadOfRun" | "watchedChatsOwnedBy">;
+  readonly conversationHistory: Pick<ConversationHistoryStore, "list" | "detail" | "runCounts" | "threadOfRun" | "watchedChatsOwnedBy">;
   readonly skills: Pick<SkillStore, "catalog" | "installsForUsers">;
   /** The Apps each member sees. */
   readonly apps: Pick<AppStore, "listVisible">;
-  readonly trace: Pick<TraceStore, "callCounts">;
+  readonly trace: Pick<TraceStore, "callCounts" | "sessionTotals">;
   /** Integration audiences: each Agent's warnings and each member's
    *  attachable Integrations. */
   readonly integrationAccess: Pick<
@@ -416,7 +416,7 @@ export class AgentStateFeed {
           detail: page === null ? null : {
             conversation: page.header,
             related_threads: page.relatedThreads,
-            items: [],
+            items: page.items,
             events: page.events,
             has_more: page.hasMore,
           },
@@ -444,6 +444,40 @@ export class AgentStateFeed {
     for (const id of await this.ctx.conversationHistory.watchedChatsOwnedBy(orgId, userId, [...chats])) {
       this.conversationChanged(id);
     }
+  }
+
+  async syncActivityList(user: UserRow, sink: SocketSink, seed = false): Promise<void> {
+    const query = sink.activityList;
+    if (query === null) return;
+    await this.chains.run(`activity-list:${user.id}`, "activity_list", async () => {
+      if (sink.activityList !== query) return;
+      const viewer = seed ? (await this.ctx.identity.getUsers([user.id]))[0] : user;
+      if (viewer?.org_id !== user.org_id) return;
+      const days = query.period === "24h" ? 1 : query.period === "7d" ? 7 : 30;
+      const result = await this.ctx.conversationHistory.list({
+        orgId: viewer.org_id, userId: ownerScope(viewer), from: new Date(Date.now() - days * 86_400_000),
+        includeBackground: query.background && readsWholeOrg(viewer),
+        agentId: query.agent_id, query: query.query, limit: query.limit, offset: 0,
+      });
+      const conversations = await withConversationTotals(this.ctx.trace, user.org_id, result.rows);
+      if (sink.activityList !== query) return;
+      sendChanged(sink, "activity_list", { type: "activity_list", query, conversations, total: result.total }, seed);
+    });
+  }
+
+  activityListChanged(orgId?: string): void {
+    const readers = this.ctx.hub.memberUsers().filter((member) => (orgId === undefined || member.orgId === orgId) &&
+      this.ctx.hub.memberSinksOfUser(member.userId).some((sink) => sink.activityList !== null));
+    if (readers.length === 0) return;
+    this.coalesce(`activity-list-refresh:${orgId ?? "all"}`, async () => {
+      const users = await this.ctx.identity.getUsers(readers.map((member) => member.userId));
+      const orgByUser = new Map(readers.map(({ userId, orgId }) => [userId, orgId]));
+      await Promise.all(users.flatMap((user) =>
+        orgByUser.get(user.id) === user.org_id
+          ? this.ctx.hub.memberSinksOfUser(user.id).map((sink) => this.syncActivityList(user, sink))
+          : [],
+      ));
+    });
   }
 
   conversationChanged(chatId: string): void {

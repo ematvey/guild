@@ -46,6 +46,7 @@
     "ActivityRunFrame": { "$ref": "#/$defs/ActivityRunFrame" },
     "ActivityRunUnavailableFrame": { "$ref": "#/$defs/ActivityRunUnavailableFrame" },
     "ActivityConversationFrame": { "$ref": "#/$defs/ActivityConversationFrame" },
+    "ActivityListFrame": { "$ref": "#/$defs/ActivityListFrame" },
     "AgentCoordination": { "$ref": "#/$defs/AgentCoordination" },
     "CoordinationSnapshot": { "$ref": "#/$defs/CoordinationSnapshot" },
     "CoordinationOutcome": { "$ref": "#/$defs/CoordinationOutcome" },
@@ -87,13 +88,13 @@
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "model_list", "agent_list", "integration_access", "agent_run", "agent_threads", "agent_routines", "agent_coordination", "activity_run", "activity_run_unavailable", "activity_conversation", "skill_catalog", "app_list", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "model_list", "agent_list", "integration_access", "agent_run", "agent_threads", "agent_routines", "agent_coordination", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "skill_catalog", "app_list", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
       "allOf": [
         {"$ref": "#/$defs/ClientFrame"},
-        {"properties": {"type": {"enum": ["ping", "sync", "read"]}, "run_id": false, "activity_chat_id": false, "coordination_agent_id": false}}
+        {"properties": {"type": {"enum": ["ping", "sync", "read"]}, "run_id": false, "activity_chat_id": false, "activity_list": false, "coordination_agent_id": false}}
       ]
     },
     "ControlClientFrame": {
@@ -134,6 +135,7 @@
         { "$ref": "#/$defs/ActivityRunFrame" },
         { "$ref": "#/$defs/ActivityRunUnavailableFrame" },
         { "$ref": "#/$defs/ActivityConversationFrame" },
+        { "$ref": "#/$defs/ActivityListFrame" },
         { "$ref": "#/$defs/AgentThreads" },
         { "$ref": "#/$defs/AgentCoordination" },
         { "$ref": "#/$defs/AgentRoutines" },
@@ -555,6 +557,32 @@
         "run_id": { "$ref": "#/$defs/Uuid" }
       }
     },
+    "ActivityListQuery": {
+      "type": "object",
+      "required": ["period", "query", "background", "limit"],
+      "additionalProperties": false,
+      "properties": {
+        "period": { "enum": ["24h", "7d", "30d"] },
+        "query": { "type": "string", "maxLength": 256 },
+        "background": { "type": "boolean" },
+        "agent_id": { "$ref": "#/$defs/Uuid" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 5000 }
+      }
+    },
+    "ActivityListFrame": {
+      "type": "object",
+      "required": ["type", "query", "conversations", "total"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "activity_list" },
+        "query": { "$ref": "#/$defs/ActivityListQuery" },
+        "conversations": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/ActivityConversationRow" }
+        },
+        "total": { "type": "integer", "minimum": 0 }
+      }
+    },
     "ActivityConversationFrame": {
       "description": "The newest durable page of the selected Activity Conversation, or null if it is unavailable.",
       "type": "object",
@@ -878,6 +906,7 @@
           "$ref": "#/$defs/Uuid",
           "description": "Optional. The Activity Conversation this socket is watching."
         },
+        "activity_list": { "$ref": "#/$defs/ActivityListQuery" },
         "coordination_agent_id": { "$ref": "#/$defs/Uuid" }
       }
     },
