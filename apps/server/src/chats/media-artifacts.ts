@@ -5,18 +5,17 @@
 import type { ObjectStore } from "../platform/s3.js";
 import type { ToolArtifactStore } from "../platform/store/tool-artifacts.js";
 import { isImagePart, mediaRefOf, parseMediaRef, type ImagePart } from "../platform/media-ref.js";
-import { spillArtifact, type SpilledArtifact } from "./spill.js";
+import { storeArtifact, type StoredArtifact } from "./artifacts.js";
 
-/** Where a spill writes and what it names the rows: one tool call in one
- *  chat. */
-export interface SpillScope {
+/** Where an artifact row is named from: one tool call in one chat. */
+export interface ArtifactScope {
   orgId: string;
   chatId: string;
   callId: string;
   toolName: string;
 }
 
-export interface SpillStores {
+export interface MediaArtifactStores {
   artifacts: ToolArtifactStore;
   objects: ObjectStore;
 }
@@ -32,14 +31,14 @@ const EXTENSIONS: Record<string, string> = {
 /** Stores one image part's bytes and returns the part that stands in for it.
  *  The call id gains an index so several images of one call get distinct,
  *  deterministic rows: a replay re-derives the same references. */
-async function spillOne(
-  stores: SpillStores,
-  scope: SpillScope,
+async function storeOne(
+  stores: MediaArtifactStores,
+  scope: ArtifactScope,
   part: ImagePart,
   index: number,
-): Promise<ImagePart & { spilled: SpilledArtifact }> {
+): Promise<ImagePart & { stored: StoredArtifact }> {
   const ext = EXTENSIONS[part.mimeType] ?? "bin";
-  const spilled = await spillArtifact(
+  const stored = await storeArtifact(
     stores.artifacts,
     stores.objects,
     scope.orgId,
@@ -50,28 +49,28 @@ async function spillOne(
     part.mimeType,
     Buffer.from(part.data, "base64"),
   );
-  return { ...part, data: mediaRefOf("artifact", spilled.artifact_id), spilled };
+  return { ...part, data: mediaRefOf("artifact", stored.artifact_id), stored };
 }
 
 /** Replaces every image part of one tool result with its reference. Parts
  *  that already carry a reference pass through untouched (a replayed result
  *  re-derives the same rows), and text parts are returned as they are. */
-export async function spillImageParts<T extends { type: string }>(
-  stores: SpillStores,
-  scope: SpillScope,
+export async function storeImageParts<T extends { type: string }>(
+  stores: MediaArtifactStores,
+  scope: ArtifactScope,
   parts: readonly T[],
-): Promise<{ parts: T[]; spilled: SpilledArtifact[] }> {
+): Promise<{ parts: T[]; stored: StoredArtifact[] }> {
   const out: T[] = [];
-  const spilled: SpilledArtifact[] = [];
+  const stored: StoredArtifact[] = [];
   let index = 0;
   for (const part of parts) {
     if (!isImagePart(part) || parseMediaRef(part.data) !== null) {
       out.push(part);
       continue;
     }
-    const stored = await spillOne(stores, scope, part, index++);
-    spilled.push(stored.spilled);
-    out.push(stored as unknown as T);
+    const one = await storeOne(stores, scope, part, index++);
+    stored.push(one.stored);
+    out.push(one as unknown as T);
   }
-  return { parts: out, spilled };
+  return { parts: out, stored };
 }

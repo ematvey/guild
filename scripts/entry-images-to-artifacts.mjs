@@ -11,7 +11,7 @@
 // the artifact ids are deterministic (uuid v5 over chat id and call id), so a
 // rerun re-derives the same rows.
 //
-//   bun scripts/spill-entry-images.mjs --database-url postgres://… [--dry-run]
+//   bun scripts/entry-images-to-artifacts.mjs --database-url postgres://… [--dry-run]
 //
 // Needs the same S3 settings as the server (GUILD_S3_*), because the bytes
 // move into that bucket.
@@ -37,7 +37,7 @@ const databaseUrl =
 
 const { ObjectStore } = await import("../apps/server/src/platform/s3.ts");
 const { ToolArtifactStore } = await import("../apps/server/src/platform/store/tool-artifacts.ts");
-const { spillImageParts } = await import("../apps/server/src/chats/media-spill.ts");
+const { storeImageParts } = await import("../apps/server/src/chats/media-artifacts.ts");
 const { isImagePart, mediaRefOf, parseMediaRef } = await import("../apps/server/src/platform/media-ref.ts");
 const { artifactUuid } = await import("../apps/server/src/platform/store/tool-artifacts.ts");
 
@@ -72,7 +72,7 @@ try {
       if (!Array.isArray(message.content)) continue;
       const parts = message.content;
       if (!parts.some((part) => isImagePart(part) && parseMediaRef(part.data) === null)) continue;
-      const spilled = await spillImageParts(
+      const stored = await storeImageParts(
         { artifacts, objects },
         {
           orgId: row.org_id,
@@ -84,12 +84,12 @@ try {
         },
         parts,
       );
-      if (spilled.spilled.length === 0) continue;
-      message.content = spilled.parts;
+      if (stored.stored.length === 0) continue;
+      message.content = stored.parts;
       if (message.toolCallId !== undefined) {
-        refsByCall.set(`${row.chat_id}:${message.toolCallId}`, spilled.parts.filter(isImagePart).map((part) => part.data));
+        refsByCall.set(`${row.chat_id}:${message.toolCallId}`, stored.parts.filter(isImagePart).map((part) => part.data));
       }
-      movedImages += spilled.spilled.length;
+      movedImages += stored.stored.length;
       changed = true;
     }
     if (!changed) continue;

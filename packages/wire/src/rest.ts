@@ -57,7 +57,6 @@ export type ThreadEvent =
       meta?: Json | null;
       images?: string[];
       kind?: ToolKind;
-      artifact_id?: string;
     }
   | {
       type: "compaction";

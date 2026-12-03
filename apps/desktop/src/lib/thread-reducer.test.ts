@@ -1,7 +1,7 @@
 // Thread-reducer tests. Each transition class is seeded from the shipped
 // bug it guards against (PLAN-suggestions §7a): replay-during-generating,
 // approval upsert mid-stream, optimistic-vs-sync, compacting guard
-// (null === null), artifact card on spilled tool_result frames.
+// (null === null), artifact card on stored tool_result frames.
 
 import { describe, expect, it } from "vitest";
 import {
@@ -63,8 +63,8 @@ const artifactMeta = {
   },
 };
 
-/** The server's spilled ToolResult writes the card keys FLAT on meta —
- * the exact shape spill::artifact_meta produces (same keys/values). */
+/** A stored ToolResult writes the card keys FLAT on meta — the exact shape
+ * the server's artifact card writes (same keys/values). */
 const artifactMetaFlat = {
   card: "artifact",
   id: "11111111-1111-1111-1111-111111111111",
@@ -727,7 +727,7 @@ describe("compacting flag from the server", () => {
   });
 });
 
-describe("artifact card on spilled tool_result frames", () => {
+describe("artifact card on stored tool_result frames", () => {
   const callEvent = {
     type: "assistant_message" as const,
     turn: 1,
@@ -736,7 +736,7 @@ describe("artifact card on spilled tool_result frames", () => {
     usage,
     blocks: [{ type: "tool_call" as const, id: "c9", name: "api", arguments: "{}" }],
   };
-  const spilled = {
+  const stored = {
     type: "tool_result" as const,
     turn: 1,
     step: 1,
@@ -744,7 +744,6 @@ describe("artifact card on spilled tool_result frames", () => {
     name: "api",
     content: "full result at .guild/artifacts/chat-1/report.xlsx",
     is_error: false,
-    artifact_id: "11111111-1111-1111-1111-111111111111",
     meta: artifactMeta,
   };
 
@@ -752,7 +751,7 @@ describe("artifact card on spilled tool_result frames", () => {
     const r = createThreadReducer();
     r.open("c1");
     r.applyState(state("c1", 2, [row(1, { type: "user_message", content: "go", attachments: [] }), row(2, callEvent)]));
-    const all = [row(1, { type: "user_message", content: "go", attachments: [] }), row(2, callEvent), row(3, spilled)];
+    const all = [row(1, { type: "user_message", content: "go", attachments: [] }), row(2, callEvent), row(3, stored)];
     const filled = r.applyState(state("c1", 3, all));
     expect(filled.blocks).toHaveLength(2);
     const card = artifactCardOf(filled.blocks[1].tool!);
@@ -761,17 +760,17 @@ describe("artifact card on spilled tool_result frames", () => {
     expect(filled.blocks).toEqual(eventsToBlocks(all));
   });
 
-  it("renders the spilled frame even when the call block never arrived", () => {
+  it("renders the stored frame even when the call block never arrived", () => {
     const r = createThreadReducer();
     r.open("c1");
     r.applyState(state("c1", 1, []));
-    const orphan = r.applyState(state("c1", 2, [row(2, spilled)]));
+    const orphan = r.applyState(state("c1", 2, [row(2, stored)]));
     expect(orphan.blocks).toHaveLength(1);
     expect(orphan.blocks[0].tool!.status).toBe("done");
     expect(artifactCardOf(orphan.blocks[0].tool!)?.filename).toBe("report.xlsx");
   });
 
-  it("renders the server's flat card shape (spill::artifact_meta output)", () => {
+  it("renders the server's flat card shape", () => {
     expect(artifactCardOf({ meta: artifactMetaFlat })?.filename).toBe("report.xlsx");
     expect(artifactCardOf({ meta: artifactMetaFlat })?.id).toBe("11111111-1111-1111-1111-111111111111");
     // A nested card still renders (compatibility).

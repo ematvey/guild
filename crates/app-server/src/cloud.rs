@@ -284,7 +284,7 @@ impl CloudClient {
         })
     }
 
-    /// Downloads one spilled tool-result artifact's bytes
+    /// Downloads one tool artifact's bytes
     /// (GET /api/v1/tool_artifacts/{id} — the artifact download endpoint,
     /// symmetric to attachments). Member-auth, org-scoped server-side.
     pub async fn fetch_tool_artifact(&self, artifact_id: Uuid) -> Result<Vec<u8>, CloudError> {
@@ -598,16 +598,12 @@ mod artifact_endpoints_tests {
 
     #[tokio::test]
     async fn thread_events_parses_rows_and_skips_malformed() {
-        let card = json!({ "card": {
-            "card": "artifact", "id": ART, "filename": "report.xlsx",
-            "content_type": "application/x", "size_bytes": 8,
-            "path": format!(".guild/artifacts/{CHAT}/report.xlsx"),
-        }});
+        let card = json!({ "bytes": 2, "widget": "search" });
         let body = json!({
             "events": [
                 { "id": Uuid::now_v7(), "chat_id": CHAT, "seq": 1, "created_at": "2026-09-18T00:00:00Z",
                   "event": { "type": "tool_result", "turn": 1, "step": 1, "call_id": "c1",
-                             "name": "api", "content": "ptr", "artifact_id": ART, "meta": card } },
+                             "name": "api", "content": "results", "meta": card } },
                 { "id": Uuid::now_v7(), "chat_id": CHAT, "seq": 2, "created_at": "2026-09-18T00:00:01Z",
                   "event": { "type": "user_message", "content": "hi" } },
                 // malformed row: skipped, not fatal
@@ -632,7 +628,7 @@ mod artifact_endpoints_tests {
         assert_eq!(events.len(), 2);
         assert!(matches!(
             &events[0],
-            ThreadEvent::ToolResult { artifact_id: Some(id), .. } if *id == ART
+            ThreadEvent::ToolResult { content, .. } if content == "results"
         ));
         assert!(matches!(events[1], ThreadEvent::UserMessage { .. }));
     }

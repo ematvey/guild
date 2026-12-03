@@ -11,7 +11,7 @@
 //! non-login exec (which works precisely because it skips the broken
 //! bootstrap), and retries the command once.
 
-use super::{resolve_scoped, truncate, Tool, ToolFailure, ToolOutcome};
+use super::{resolve_scoped, truncate, Tool, ToolFailure, ToolOutcome, MAX_MODEL_OUTPUT};
 #[cfg(windows)]
 use crate::sync::LockExt;
 use async_trait::async_trait;
@@ -28,22 +28,326 @@ const MAX_TIMEOUT_MS: u64 = 300_000;
 // Retain at most this much per pipe while continuing to drain the child.
 const MAX_PIPE_BYTES: usize = 64 * 1024;
 
-async fn collect_pipe(mut pipe: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+// Where the complete output of a call lands once it passes the retained
+// window. Inside the working folder, so `read_file` can open it: the file
+// tools are scoped to the workspace, and a path outside it would be a
+// pointer nothing can follow.
+const FULL_OUTPUT_DIR: &str = ".guild/full-output";
+
+/// Names one full-output file per call. The machine runs tool calls
+/// concurrently, so the name needs a component that two calls in the same
+/// millisecond never share.
+static SPILL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The caller's spill thresholds: past either one, the call writes its file.
+struct SpillLimits {
+    bytes: usize,
+    lines: usize,
+}
+
+impl SpillLimits {
+    /// No file at any size — a caller that asked for none.
+    const NONE: Self = Self {
+        bytes: usize::MAX,
+        lines: usize::MAX,
+    };
+}
+
+const STREAM_NAMES: [&str; 2] = ["stdout", "stderr"];
+
+/// The complete output of one call, written while the command runs.
+///
+/// Inside the thresholds nothing is written: each pipe keeps its own head,
+/// which is all the model sees. Past them the call opens one file in the
+/// working folder and both pipes append to it, with a section marker each
+/// time the writer switches stream. Nothing is copied at the end, so a
+/// command that finishes near its timeout still returns its result.
+struct FullOutput {
+    /// The folder, when it is inside the workspace. A path that escapes it is
+    /// never written: the file tools could not read it anyway.
+    dir: Option<PathBuf>,
+    /// The path the result names, relative to the workspace so a Windows or
+    /// WSL machine resolves it the same way a POSIX one does.
+    path: PathBuf,
+    limits: SpillLimits,
+    state: tokio::sync::Mutex<FullOutputState>,
+}
+
+/// The bytes the result adds around the pipes: the exit-code line and up to
+/// two section headers. The harness counts the formatted content, so the
+/// spill decision counts it too.
+const ENVELOPE_BYTES: usize = 64;
+const ENVELOPE_LINES: usize = 3;
+
+/// Turns the pipe's bytes into the text the result shows, keeping a partial
+/// character until its remaining bytes arrive. The file then holds valid
+/// UTF-8, which is what `read_file` opens.
+#[derive(Default)]
+struct Utf8Stream {
+    carry: Vec<u8>,
+}
+
+impl Utf8Stream {
+    fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        let mut buffer = std::mem::take(&mut self.carry);
+        buffer.extend_from_slice(chunk);
+        let mut out = Vec::with_capacity(buffer.len());
+        let mut rest: &[u8] = &buffer;
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(text) => {
+                    out.extend_from_slice(text.as_bytes());
+                    break;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    out.extend_from_slice(&rest[..valid]);
+                    match error.error_len() {
+                        Some(len) => {
+                            out.extend_from_slice("\u{FFFD}".as_bytes());
+                            rest = &rest[valid + len..];
+                        }
+                        None => {
+                            self.carry = rest[valid..].to_vec();
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The tail of an incomplete character, as the result shows it: one
+    /// replacement character, however many bytes the sequence left over.
+    fn flush(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        if !self.carry.is_empty() {
+            out.extend_from_slice("\u{FFFD}".as_bytes());
+        }
+        self.carry.clear();
+        out
+    }
+}
+
+#[derive(Default)]
+struct FullOutputState {
+    bytes: usize,
+    newlines: usize,
+    /// A pipe whose last chunk ended mid-line holds one open line.
+    open_line: [bool; 2],
+    /// The head, in arrival order: the stream and its bytes, held until the
+    /// file opens so the file starts with what the model already saw.
+    prefix: Vec<(usize, Vec<u8>)>,
+    prefix_bytes: usize,
+    file: Option<tokio::fs::File>,
+    /// A failed write stops the file; the result is unaffected.
+    broken: bool,
+    /// One decoder per pipe: the result decodes each stream on its own, so a
+    /// partial character in one is never completed by the other's bytes.
+    decoders: [Utf8Stream; 2],
+    /// The stream and the byte that last went into the file.
+    last: Option<(usize, u8)>,
+}
+
+impl FullOutput {
+    fn new(workdir: &Path, limits: SpillLimits) -> Self {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let seq = SPILL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("execute-{millis}-{}-{seq}.log", std::process::id());
+        Self {
+            dir: resolve_scoped(workdir, FULL_OUTPUT_DIR).ok(),
+            path: Path::new(FULL_OUTPUT_DIR).join(name),
+            limits,
+            state: tokio::sync::Mutex::new(FullOutputState::default()),
+        }
+    }
+
+    /// Adds one chunk of a stream. Writing the file is best effort: a
+    /// failure leaves no pointer, and the call still answers.
+    async fn push(&self, stream: usize, chunk: &[u8]) {
+        let mut state = self.state.lock().await;
+        state
+            .push(stream, chunk, &self.limits, self.dir.as_deref(), &self.path)
+            .await;
+    }
+
+    /// The path of the file, when one was written whole. A partial file is
+    /// removed: a pointer to a corrupt log is worse than no pointer.
+    async fn finish(&self) -> Option<String> {
+        use tokio::io::AsyncWriteExt;
+        let mut state = self.state.lock().await;
+        let mut whole = !state.broken;
+        // A tail is part of the result: it counts toward the thresholds and
+        // can be what opens the file.
+        for stream in 0..2 {
+            let tail = state.decoders[stream].flush();
+            if !tail.is_empty() {
+                state
+                    .push(stream, &tail, &self.limits, self.dir.as_deref(), &self.path)
+                    .await;
+            }
+        }
+        whole &= !state.broken;
+        if let Some(file) = &mut state.file {
+            whole &= file.flush().await.is_ok();
+        }
+        if !whole {
+            state.file = None;
+            if let Some(dir) = &self.dir {
+                tokio::fs::remove_file(dir.join(&self.path)).await.ok();
+            }
+            return None;
+        }
+        state.file.as_ref().map(|_| self.path.display().to_string())
+    }
+}
+
+impl FullOutputState {
+    /// Adds one chunk of a stream: decodes it, counts the rendered text
+    /// toward the thresholds, and writes it once the file is open.
+    async fn push(
+        &mut self,
+        stream: usize,
+        chunk: &[u8],
+        limits: &SpillLimits,
+        dir: Option<&Path>,
+        path: &Path,
+    ) {
+        if self.broken {
+            return;
+        }
+        // The result is text: an invalid byte becomes a replacement
+        // character, three bytes wide. Count and write what the model will
+        // receive, not what the pipe carried, or binary output passes the
+        // threshold and arrives cut with no file to recover it.
+        let text = self.decoders[stream].push(chunk);
+        let chunk = text.as_slice();
+        self.bytes += chunk.len();
+        let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
+        self.newlines += newlines;
+        if !chunk.is_empty() {
+            self.open_line[stream] = chunk.last() != Some(&b'\n');
+        }
+        // The result counts whole lines, and a pipe that stopped mid-line
+        // still holds one: the caller cuts at a line boundary.
+        let lines = self.newlines + self.open_line.iter().filter(|open| **open).count();
+        let past =
+            self.bytes + ENVELOPE_BYTES > limits.bytes || lines + ENVELOPE_LINES > limits.lines;
+        // A head that would outgrow its window opens the file early: the
+        // bytes past the window are exactly what the file is for.
+        let overflow = self.prefix_bytes + chunk.len() > MAX_PIPE_BYTES;
+        if self.file.is_none() && (past || overflow) {
+            match dir {
+                Some(dir) => {
+                    if self.open(dir, path).await.is_err() {
+                        self.broken = true;
+                        return;
+                    }
+                }
+                None => {
+                    self.broken = true;
+                    return;
+                }
+            }
+        }
+        match self.file.is_some() {
+            true => {
+                if self.append(stream, chunk).await.is_err() {
+                    self.broken = true;
+                }
+            }
+            false => {
+                self.prefix.push((stream, chunk.to_vec()));
+                self.prefix_bytes += chunk.len();
+            }
+        }
+    }
+
+    /// `dir` is the folder inside the workspace; `path` is the file name
+    /// relative to the workspace root.
+    async fn open(&mut self, dir: &Path, path: &Path) -> std::io::Result<()> {
+        tokio::fs::create_dir_all(dir).await?;
+        // Keep the log out of `git status` in a project that is a repository,
+        // without touching the user's own ignore rules. `create_new` refuses
+        // an existing name, so a repository that ships this path as a symlink
+        // cannot make the tool write through it.
+        if let Ok(mut ignore) = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(".gitignore"))
+            .await
+        {
+            tokio::io::AsyncWriteExt::write_all(&mut ignore, b"*\n")
+                .await
+                .ok();
+        }
+        let name = path.file_name().unwrap_or_default();
+        self.file = Some(
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.join(name))
+                .await?,
+        );
+        self.last = None;
+        let prefix = std::mem::take(&mut self.prefix);
+        self.prefix_bytes = 0;
+        for (stream, bytes) in &prefix {
+            self.append(*stream, bytes).await?;
+        }
+        Ok(())
+    }
+
+    async fn append(&mut self, stream: usize, chunk: &[u8]) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let Some(file) = &mut self.file else {
+            return Ok(());
+        };
+        if chunk.is_empty() {
+            // A section with nothing in it is noise: a decoder holding a
+            // partial character produces no text yet.
+            return Ok(());
+        }
+        let switched = self.last.map(|(last, _)| last) != Some(stream);
+        if switched {
+            let ends_line = self.last.map(|(_, byte)| byte == b'\n').unwrap_or(true);
+            if !ends_line {
+                file.write_all(b"\n").await?;
+            }
+            file.write_all(format!("--- {} ---\n", STREAM_NAMES[stream]).as_bytes())
+                .await?;
+        }
+        file.write_all(chunk).await?;
+        self.last = Some((stream, *chunk.last().unwrap_or(&b'\n')));
+        Ok(())
+    }
+}
+
+/// Drains one pipe to the end, feeding the full-output file and keeping the
+/// head the model sees.
+async fn collect_pipe(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+    stream: usize,
+    output: &FullOutput,
+) -> std::io::Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     let mut kept = Vec::new();
     let mut buffer = [0u8; 8192];
-    let mut truncated = false;
     loop {
         let n = pipe.read(&mut buffer).await?;
         if n == 0 {
             break;
         }
-        let retain = n.min(MAX_PIPE_BYTES.saturating_sub(kept.len()));
-        kept.extend_from_slice(&buffer[..retain]);
-        truncated |= retain < n;
-    }
-    if truncated {
-        kept.extend_from_slice(b"\n[output truncated]\n");
+        let chunk = &buffer[..n];
+        output.push(stream, chunk).await;
+        if kept.len() < MAX_PIPE_BYTES {
+            let room = MAX_PIPE_BYTES - kept.len();
+            kept.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        }
     }
     Ok(kept)
 }
@@ -137,6 +441,7 @@ fn process_tree(child: &tokio::process::Child) -> std::io::Result<ProcessTree> {
 async fn run_bounded(
     cmd: &mut tokio::process::Command,
     timeout_ms: u64,
+    output: &FullOutput,
 ) -> Result<std::process::Output, ToolFailure> {
     #[cfg(unix)]
     cmd.process_group(0);
@@ -160,7 +465,10 @@ async fn run_bounded(
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let result = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-        tokio::try_join!(child.wait(), collect_pipe(stdout), collect_pipe(stderr))
+        let out = collect_pipe(stdout, 0, output);
+        let err = collect_pipe(stderr, 1, output);
+        let (status, stdout, stderr) = tokio::join!(child.wait(), out, err);
+        Ok::<_, std::io::Error>((status?, stdout?, stderr?))
     })
     .await;
     drop(tree);
@@ -395,23 +703,38 @@ impl Tool for RunCommand {
             c.creation_flags(CREATE_NO_WINDOW);
             c
         };
-        let out = run_bounded(&mut cmd, timeout_ms).await?;
+        // The caller names the spill thresholds (`spill_after_bytes`,
+        // `spill_after_lines`): the harness asks for values below its own
+        // retained window, so the file exists whenever the window would cut
+        // the output. A caller that names neither gets the model ceiling.
+        let limits = SpillLimits {
+            bytes: args["spill_after_bytes"]
+                .as_u64()
+                .map(|n| n as usize)
+                .unwrap_or(MAX_MODEL_OUTPUT),
+            lines: args["spill_after_lines"]
+                .as_u64()
+                .map(|n| n as usize)
+                .unwrap_or(usize::MAX),
+        };
+        let sink = FullOutput::new(workdir, limits);
+        let out = run_bounded(&mut cmd, timeout_ms, &sink).await?;
 
         // WSL self-heal: on the interop-ENOEXEC signature, repair the binfmt
         // entry and run the command once more. The first attempt never ran
         // the command (its session bootstrap died before exec), so a retry
         // has no double-execution risk.
         #[cfg(windows)]
-        let (out, healed) = match &wsl_ctx {
+        let ((out, parts), healed) = match &wsl_ctx {
             Some((distro, cd))
                 if is_interop_enoexec(out.status.code(), &String::from_utf8_lossy(&out.stderr)) =>
             {
                 if wsl_heal_interop(distro).await {
                     let argv = wsl_timed_shell_argv(distro, cd, &command, timeout_ms);
-                    let retried = run_bounded(&mut wsl_child(&argv), timeout_ms).await?;
+                    let retried = run_bounded(&mut wsl_child(&argv), timeout_ms, &sink).await?;
                     (retried, true)
                 } else {
-                    (out, false)
+                    ((out, parts), false)
                 }
             }
             _ => (out, false),
@@ -430,6 +753,7 @@ impl Tool for RunCommand {
             output.push_str("--- stderr ---\n");
             output.push_str(&stderr);
         }
+        let full_output = sink.finish().await;
         Ok(ToolOutcome {
             images: Vec::new(),
             output_for_model: truncate(output),
@@ -440,6 +764,9 @@ impl Tool for RunCommand {
                 });
                 if healed {
                     m["wsl_interop_healed"] = serde_json::json!(true);
+                }
+                if let Some(path) = &full_output {
+                    m["full_output_path"] = serde_json::json!(path);
                 }
                 m
             }),
@@ -459,19 +786,360 @@ mod tests {
             "-c",
             "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2",
         ]);
-        let out = run_bounded(&mut noisy, 5000).await.unwrap();
-        assert!(out.stdout.len() <= MAX_PIPE_BYTES + 32);
-        assert!(out.stderr.len() <= MAX_PIPE_BYTES + 32);
-        assert!(out.stdout.ends_with(b"[output truncated]\n"));
+        let dir = std::env::temp_dir().join(format!("guild-spill-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: MAX_PIPE_BYTES,
+                lines: usize::MAX,
+            },
+        );
+        let out = run_bounded(&mut noisy, 5000, &sink).await.unwrap();
+        assert!(out.stdout.len() <= MAX_PIPE_BYTES);
+        assert!(out.stderr.len() <= MAX_PIPE_BYTES);
+        let path = sink.finish().await.expect("a full-output file");
+        let body = std::fs::read_to_string(dir.join(&path)).unwrap();
+        assert!(body.starts_with("--- stdout ---\n"));
+        assert!(
+            body.contains("\n--- stderr ---\n"),
+            "each stream is delimited"
+        );
+        assert!(
+            body.len() > 600_000,
+            "both streams are complete: {}",
+            body.len()
+        );
+        std::fs::remove_dir_all(&dir).ok();
         let marker = std::env::temp_dir().join(format!("guild-timeout-{}", uuid::Uuid::now_v7()));
         let mut cmd = tokio::process::Command::new("sh");
         cmd.arg("-c").arg(format!(
             "(sleep 0.3; echo survived > '{}') & wait",
             marker.display()
         ));
-        assert!(run_bounded(&mut cmd, 80).await.is_err());
+        let quiet = FullOutput::new(&dir, SpillLimits::NONE);
+        assert!(run_bounded(&mut cmd, 80, &quiet).await.is_err());
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(!marker.exists(), "descendant survived timeout");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_writes_the_full_output_inside_the_workspace() {
+        let dir = std::env::temp_dir().join(format!("guild-full-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = serde_json::json!({
+            "command": "yes hello | head -n 20000",
+            "spill_after_bytes": 4096,
+        });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        let path = outcome.meta.as_ref().unwrap()["full_output_path"]
+            .as_str()
+            .expect("full_output_path in the meta")
+            .to_string();
+        // Relative to the workspace, so a Windows or WSL machine resolves it.
+        assert!(
+            path.starts_with(".guild/full-output/"),
+            "unexpected path: {path}"
+        );
+        let file = dir.join(&path);
+        assert!(file.exists(), "the file is in the workspace: {path}");
+        // The log stays out of a project's `git status`.
+        let ignore = std::fs::read_to_string(dir.join(FULL_OUTPUT_DIR).join(".gitignore")).unwrap();
+        assert_eq!(ignore, "*\n");
+        let body = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            body.starts_with("--- stdout ---\n"),
+            "the file opens with the first stream"
+        );
+        assert!(
+            body.len() > 100_000,
+            "the file holds every byte: {}",
+            body.len()
+        );
+        // The model's own view stays inside the window.
+        assert!(outcome.output_for_model.len() <= MAX_MODEL_OUTPUT + 16);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A tail is part of the result: it counts, and it can be what opens the
+    /// file.
+    #[tokio::test]
+    async fn a_tail_counts_toward_the_threshold() {
+        let dir = std::env::temp_dir().join(format!("guild-tail-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: usize::MAX,
+                lines: 3,
+            },
+        );
+        // No text yet, so nothing counts during the pushes. Each pipe's tail
+        // becomes one replacement character and one open line.
+        sink.push(0, b"\xe4\xb8").await;
+        sink.push(1, b"\xe4\xb8").await;
+        let path = sink.finish().await.expect("the tails open the file");
+        let body = std::fs::read_to_string(dir.join(path)).unwrap();
+        assert_eq!(body.matches('\u{FFFD}').count(), 2, "{body:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Each pipe decodes on its own: a partial character in one is never
+    /// completed by the other's bytes, and its tail flushes under its own
+    /// stream as one replacement character.
+    #[tokio::test]
+    async fn each_pipe_decodes_on_its_own() {
+        let dir = std::env::temp_dir().join(format!("guild-two-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: 1,
+                lines: usize::MAX,
+            },
+        );
+        sink.push(0, b"\xe4\xb8").await;
+        sink.push(1, b"\xad").await;
+        let path = sink.finish().await.expect("a file");
+        let body = std::fs::read_to_string(dir.join(path)).unwrap();
+        assert!(
+            !body.contains('\u{4e2d}'),
+            "the streams are not joined: {body:?}"
+        );
+        assert_eq!(body.matches('\u{FFFD}').count(), 2, "{body:?}");
+        assert!(body.contains("--- stderr ---\n\u{FFFD}"), "{body:?}");
+        assert!(body.contains("--- stdout ---\n\u{FFFD}"), "{body:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The file holds the text the result shows, so `read_file` opens it —
+    /// binary bytes and all — and a character split across chunks survives.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_file_holds_valid_utf8() {
+        let dir = std::env::temp_dir().join(format!("guild-utf8-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = serde_json::json!({
+            "command": "head -c 100 /dev/zero | tr '\\0' '\\377'",
+            "spill_after_bytes": 10,
+        });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        let path = outcome.meta.as_ref().unwrap()["full_output_path"]
+            .as_str()
+            .expect("a file");
+        let body = std::fs::read_to_string(dir.join(path)).expect("valid UTF-8");
+        assert!(body.contains('\u{FFFD}'));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A three-byte character split across chunks is written whole, not as
+    /// replacement characters.
+    #[tokio::test]
+    async fn a_split_character_survives_the_file() {
+        let dir = std::env::temp_dir().join(format!("guild-split-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: 1,
+                lines: usize::MAX,
+            },
+        );
+        sink.push(0, b"\xe4\xb8").await;
+        sink.push(0, b"\xad").await;
+        let path = sink.finish().await.expect("a file");
+        let body = std::fs::read_to_string(dir.join(path)).unwrap();
+        assert!(
+            body.ends_with('\u{4e2d}'),
+            "the character is whole: {body:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Binary output is text once rendered: every invalid byte becomes a
+    /// three-byte replacement character. The threshold counts that.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_counts_the_rendered_size_of_binary_output() {
+        let dir = std::env::temp_dir().join(format!("guild-bin-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 1000 raw bytes, 3000 rendered bytes.
+        let args = serde_json::json!({
+            "command": "head -c 1000 /dev/zero | tr '\\0' '\\377'",
+            "spill_after_bytes": 2000,
+        });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        assert!(
+            outcome
+                .meta
+                .as_ref()
+                .unwrap()
+                .get("full_output_path")
+                .is_some(),
+            "3000 rendered bytes pass a 2000-byte threshold"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A pipe that stopped mid-line still holds that line, whichever pipe
+    /// writes next.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_counts_an_open_line_across_streams() {
+        let dir = std::env::temp_dir().join(format!("guild-open-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = serde_json::json!({
+            "command": "printf oops >&2; printf 'ok\\n'",
+            "spill_after_lines": 4,
+        });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        assert!(
+            outcome
+                .meta
+                .as_ref()
+                .unwrap()
+                .get("full_output_path")
+                .is_some(),
+            "five lines pass a four-line threshold"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A repository can ship `.guild/full-output/.gitignore` as a symlink.
+    /// The tool must not write through it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlinked_ignore_file_is_left_alone() {
+        let base = std::env::temp_dir().join(format!("guild-link-{}", uuid::Uuid::now_v7()));
+        let dir = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(dir.join(FULL_OUTPUT_DIR)).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("notes.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join(FULL_OUTPUT_DIR).join(".gitignore")).unwrap();
+        let args = serde_json::json!({ "command": "echo hi", "spill_after_bytes": 4 });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        assert!(outcome
+            .meta
+            .as_ref()
+            .unwrap()
+            .get("full_output_path")
+            .is_some());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// The result adds an exit-code line and section headers around the
+    /// pipes, and the harness counts the whole thing. A call whose pipes sit
+    /// just under the threshold must still write its file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_counts_the_envelope_in_the_threshold() {
+        let dir = std::env::temp_dir().join(format!("guild-env-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // "exit code: 0\n--- stdout ---\nhi\n" is 30 bytes; the pipe holds 3.
+        let args = serde_json::json!({ "command": "echo hi", "spill_after_bytes": 10 });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        let path = outcome.meta.as_ref().unwrap()["full_output_path"]
+            .as_str()
+            .expect("the formatted result passes the threshold");
+        assert!(std::fs::read_to_string(dir.join(path))
+            .unwrap()
+            .contains("hi"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The head keeps arrival order: a log that groups the streams is not the
+    /// output the command produced.
+    #[tokio::test]
+    async fn the_head_keeps_arrival_order_across_streams() {
+        let dir = std::env::temp_dir().join(format!("guild-order-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: 6,
+                lines: usize::MAX,
+            },
+        );
+        // Two chunks before the threshold crosses, one after.
+        sink.push(0, b"one").await;
+        sink.push(1, b"two").await;
+        sink.push(0, b"three").await;
+        let path = sink.finish().await.expect("a file");
+        let body = std::fs::read_to_string(dir.join(&path)).unwrap();
+        assert_eq!(
+            body,
+            "--- stdout ---\none\n--- stderr ---\ntwo\n--- stdout ---\nthree"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A log that failed to write whole is not advertised.
+    #[tokio::test]
+    async fn a_broken_file_leaves_no_pointer() {
+        let dir = std::env::temp_dir().join(format!("guild-broken-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: 1,
+                lines: usize::MAX,
+            },
+        );
+        sink.push(0, b"x").await;
+        let path = sink.finish().await.expect("a file");
+        {
+            let mut state = sink.state.lock().await;
+            state.broken = true;
+        }
+        assert!(sink.finish().await.is_none(), "no pointer to a partial log");
+        assert!(
+            !std::fs::exists(path).unwrap(),
+            "the partial file is removed"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_spills_on_lines_below_the_byte_threshold() {
+        let dir = std::env::temp_dir().join(format!("guild-lines-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 5000 short lines: far under the byte threshold, past the line one.
+        let args = serde_json::json!({
+            "command": "seq 1 5000",
+            "spill_after_bytes": 1_000_000,
+            "spill_after_lines": 100,
+        });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        let path = outcome.meta.as_ref().unwrap()["full_output_path"]
+            .as_str()
+            .expect("full_output_path in the meta");
+        let body = std::fs::read_to_string(dir.join(path)).unwrap();
+        assert!(body.contains("\n5000\n"), "every line is in the file");
+        assert!(body.len() < 1_000_000);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_keeps_a_small_output_inline_with_no_file() {
+        let dir = std::env::temp_dir().join(format!("guild-small-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = serde_json::json!({ "command": "echo hi" });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        assert!(outcome.output_for_model.contains("hi"));
+        assert!(outcome
+            .meta
+            .as_ref()
+            .unwrap()
+            .get("full_output_path")
+            .is_none());
+        assert!(!dir.join(FULL_OUTPUT_DIR).exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

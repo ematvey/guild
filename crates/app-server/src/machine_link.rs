@@ -135,7 +135,6 @@ enum LinkEnd {
 }
 
 async fn ws_session(
-    shared: &Shared,
     cfg: &MachineLinkConfig,
     meta: &MachineMeta,
     instance_id: uuid::Uuid,
@@ -180,7 +179,6 @@ async fn ws_session(
         }
     });
 
-    let hooks = crate::artifacts::registry_hooks(cloud.clone(), shared.artifacts.clone());
     // Connect-time skills pull: converge the home skill scope to the
     // server's pinned installs — including "nothing pinned", which no
     // change push ever spells out (a dir copied in from another machine
@@ -234,14 +232,12 @@ async fn ws_session(
                             // matched by call_id/request_id on the server, so
                             // completion order is free to interleave.
                             let outbound = outbound_tx.clone();
-                            let hooks = hooks.clone();
                             let cloud = cloud.clone();
                             executions.spawn(call_id.clone(), async move {
                                 let result = execute_client_tool(
                                     &name,
                                     &arguments,
                                     workdir.as_deref(),
-                                    Some(hooks),
                                     Some(&cloud),
                                 )
                                 .await;
@@ -614,7 +610,6 @@ async fn execute_client_tool(
     name: &str,
     arguments: &str,
     workdir: Option<&str>,
-    hooks: Option<Arc<guild_core::tools::artifacts::ArtifactHooks>>,
     cloud: Option<&CloudClient>,
 ) -> ExecOutcome {
     if matches!(name, RAW_READ_OP | RAW_STAT_OP | RAW_FETCH_OP) {
@@ -632,10 +627,8 @@ async fn execute_client_tool(
         } else {
             builtin_registry()
         };
-        // Artifact fetch uses the authenticated cloud session for this link,
-        // including results spilled earlier in this same turn.
         registry
-            .run(name, Path::new(dir), args, hooks.as_deref())
+            .run(name, Path::new(dir), args)
             .await
             .map_err(|e| e.to_string())
     }
@@ -702,15 +695,7 @@ pub async fn run(shared: Shared, mut cfg_rx: watch::Receiver<Option<MachineLinkC
         };
         crate::trace!("machine-link connecting as {}", cfg.machine_id);
         let started = tokio::time::Instant::now();
-        let end = ws_session(
-            &shared,
-            &cfg,
-            &meta,
-            instance_id,
-            &mut cfg_rx,
-            &mut shutdown_rx,
-        )
-        .await;
+        let end = ws_session(&cfg, &meta, instance_id, &mut cfg_rx, &mut shutdown_rx).await;
         if started.elapsed() >= STABLE_SESSION {
             attempt = 0;
         }
@@ -1170,7 +1155,7 @@ mod tests {
             .to_string();
             let mut executions = ToolExecutions::default();
             executions.spawn("call-1".into(), async move {
-                let _ = execute_client_tool("execute", &args, Some(&workdir), None, None).await;
+                let _ = execute_client_tool("execute", &args, Some(&workdir), None).await;
             });
             tokio::time::timeout(Duration::from_secs(5), async {
                 while !started.exists() {
@@ -1322,7 +1307,6 @@ mod tests {
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let session = tokio::spawn(async move {
             ws_session(
-                &Shared::new(crate::jsonrpc_loop::EngineState::default()),
                 &config,
                 &MachineMeta::default(),
                 Uuid::now_v7(),
@@ -1370,7 +1354,6 @@ mod tests {
             &serde_json::json!({"path": ancestor_skill}).to_string(),
             Some(&child.to_string_lossy()),
             None,
-            None,
         )
         .await;
         assert!(!read.is_error);
@@ -1380,7 +1363,6 @@ mod tests {
             &serde_json::json!({"path": ancestor_skill, "content":"overwrite"}).to_string(),
             Some(&child.to_string_lossy()),
             None,
-            None,
         )
         .await;
         assert!(write.is_error);
@@ -1388,7 +1370,6 @@ mod tests {
             "read_file",
             &serde_json::json!({"path": temp.join("AGENTS.md")}).to_string(),
             Some(&child.to_string_lossy()),
-            None,
             None,
         )
         .await;
@@ -1642,7 +1623,7 @@ mod tests {
         std::fs::write(dir.join("big.txt"), &text).unwrap();
         let workdir = dir.to_string_lossy().to_string();
         let args = serde_json::json!({"path": "big.txt"}).to_string();
-        let read = execute_client_tool(RAW_READ_OP, &args, Some(&workdir), None, None).await;
+        let read = execute_client_tool(RAW_READ_OP, &args, Some(&workdir), None).await;
         assert!(!read.is_error, "{}", read.content);
         let value: serde_json::Value = serde_json::from_str(&read.content).unwrap();
         let bytes = base64::engine::general_purpose::STANDARD
@@ -1650,21 +1631,21 @@ mod tests {
             .unwrap();
         assert_eq!(bytes, text.as_bytes());
 
-        let stat = execute_client_tool(RAW_STAT_OP, &args, Some(&workdir), None, None).await;
+        let stat = execute_client_tool(RAW_STAT_OP, &args, Some(&workdir), None).await;
         let value: serde_json::Value = serde_json::from_str(&stat.content).unwrap();
         assert_eq!(value["kind"], "file");
         assert_eq!(value["size"], text.len());
 
         let missing = serde_json::json!({"path": "nope.txt"}).to_string();
-        let read = execute_client_tool(RAW_READ_OP, &missing, Some(&workdir), None, None).await;
+        let read = execute_client_tool(RAW_READ_OP, &missing, Some(&workdir), None).await;
         assert!(read.is_error);
         let value: serde_json::Value = serde_json::from_str(&read.content).unwrap();
         assert_eq!(value["code"], "not_found");
-        let stat = execute_client_tool(RAW_STAT_OP, &missing, Some(&workdir), None, None).await;
+        let stat = execute_client_tool(RAW_STAT_OP, &missing, Some(&workdir), None).await;
         assert!(!stat.is_error);
         assert_eq!(stat.content, r#"{"exists":false}"#);
 
-        let none = execute_client_tool(RAW_READ_OP, &args, None, None, None).await;
+        let none = execute_client_tool(RAW_READ_OP, &args, None, None).await;
         assert!(none.is_error);
 
         // A fetch needs the link's cloud session and a real artifact id:
@@ -1672,8 +1653,7 @@ mod tests {
         let fetch =
             serde_json::json!({"path": "out/report.pdf", "artifact_id": uuid::Uuid::now_v7()})
                 .to_string();
-        let unsessioned =
-            execute_client_tool(RAW_FETCH_OP, &fetch, Some(&workdir), None, None).await;
+        let unsessioned = execute_client_tool(RAW_FETCH_OP, &fetch, Some(&workdir), None).await;
         assert!(unsessioned.is_error);
         assert!(
             unsessioned.content.contains("cloud session"),
@@ -1681,7 +1661,7 @@ mod tests {
             unsessioned.content
         );
         let bad = serde_json::json!({"path": "out/report.pdf", "artifact_id": "nope"}).to_string();
-        let unparsed = execute_client_tool(RAW_FETCH_OP, &bad, Some(&workdir), None, None).await;
+        let unparsed = execute_client_tool(RAW_FETCH_OP, &bad, Some(&workdir), None).await;
         assert!(unparsed.is_error);
         assert!(
             unparsed.content.contains("not a uuid"),
@@ -1724,7 +1704,6 @@ mod tests {
         let (_shutdown, mut stop) = watch::channel(false);
         let session = tokio::spawn(async move {
             ws_session(
-                &Shared::new(crate::jsonrpc_loop::EngineState::default()),
                 &config,
                 &MachineMeta::default(),
                 Uuid::now_v7(),
@@ -1870,7 +1849,7 @@ mod tests {
     #[test]
     fn execute_client_tool_requires_a_workdir() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let out = rt.block_on(execute_client_tool("read_file", "{}", None, None, None));
+        let out = rt.block_on(execute_client_tool("read_file", "{}", None, None));
         assert!(out.is_error);
         assert!(out.content.contains("no workspace folder"));
     }
@@ -1883,66 +1862,20 @@ mod tests {
             "{}",
             Some(std::env::temp_dir().to_str().unwrap()),
             None,
-            None,
         ));
         assert!(out.is_error);
         assert!(out.content.contains("unknown tool"));
     }
 
     #[tokio::test]
-    async fn executor_preserves_images_and_materializes_missing_artifacts() {
-        let dir = temp_scoped_dir("tool-media-artifact");
+    async fn executor_preserves_images() {
+        let dir = temp_scoped_dir("tool-media");
         std::fs::write(dir.join("picture.png"), b"png-fixture").unwrap();
-        let image = execute_client_tool(
-            "read_file",
-            r#"{"path":"picture.png"}"#,
-            dir.to_str(),
-            None,
-            None,
-        )
-        .await;
+        let image =
+            execute_client_tool("read_file", r#"{"path":"picture.png"}"#, dir.to_str(), None).await;
         assert!(!image.is_error, "{}", image.content);
         assert_eq!(image.images.len(), 1);
         assert!(image.images[0].starts_with("data:image/png;base64,"));
-
-        let server = wiremock::MockServer::start().await;
-        let chat = Uuid::now_v7();
-        let artifact = Uuid::now_v7();
-        wiremock::Mock::given(wiremock::matchers::path(format!("/api/v1/chats/{chat}/thread")))
-            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({"events":[{"event":{
-                "type":"tool_result", "turn":1,"step":1,"call_id":"call","name":"api","content":"pointer",
-                "artifact_id":artifact,"meta":{"card":{"card":"artifact","filename":"report.txt"}}
-            }}]}))).mount(&server).await;
-        wiremock::Mock::given(wiremock::matchers::path(format!(
-            "/api/v1/tool_artifacts/{artifact}"
-        )))
-        .and(wiremock::matchers::header(
-            "authorization",
-            "Bearer fixture",
-        ))
-        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("artifact body"))
-        .expect(1)
-        .mount(&server)
-        .await;
-        let hooks = crate::artifacts::registry_hooks(
-            CloudClient {
-                base_url: server.uri(),
-                token: "fixture".into(),
-            },
-            Arc::new(guild_core::tools::artifacts::ArtifactIndex::new()),
-        );
-        let path = format!(".guild/artifacts/{chat}/report.txt");
-        let args = serde_json::json!({"path":path}).to_string();
-        let read =
-            execute_client_tool("read_file", &args, dir.to_str(), Some(hooks.clone()), None).await;
-        assert!(!read.is_error, "{}", read.content);
-        assert_eq!(read.content, "artifact body");
-        assert_eq!(
-            std::fs::read_to_string(dir.join(&path)).unwrap(),
-            "artifact body"
-        );
-        let cached = execute_client_tool("read_file", &args, dir.to_str(), Some(hooks), None).await;
-        assert!(!cached.is_error);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2315,7 +2248,6 @@ mod error_frame_tests {
         let (_shutdown, mut stop) = watch::channel(false);
         let session = tokio::spawn(async move {
             ws_session(
-                &Shared::new(crate::jsonrpc_loop::EngineState::default()),
                 &config,
                 &MachineMeta::default(),
                 Uuid::now_v7(),

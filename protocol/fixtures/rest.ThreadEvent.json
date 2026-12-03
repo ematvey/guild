@@ -99,8 +99,7 @@
     "images": [
       "data:image/png;base64,eA=="
     ],
-    "kind": "web_search",
-    "artifact_id": "018f0b7c-0000-7000-8000-000000000002"
+    "kind": "web_search"
   },
   {
     "type": "compaction",

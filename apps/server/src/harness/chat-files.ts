@@ -1,7 +1,9 @@
-// download: writes one file of this chat into a working folder. A chat file is
-// an attachment or a tool result the server spilled; both are rows in object
-// storage, and both are reachable by id or by filename. The destination is the
-// call's environment — the chat's own, or a machine the call names.
+// download: writes one attachment of this chat into a working folder. The
+// attachment is a row in object storage, reachable by id or by filename. The
+// destination is the call's environment — the chat's own, or a machine the
+// call names. A tool result is not a chat file: it stays in the event, and
+// its complete output is the file the harness names in the call's own
+// environment.
 
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
@@ -15,14 +17,12 @@ import {
 import type { Context } from "@earendil-works/chord";
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { attachmentObjectKey, type AttachmentStore } from "../platform/store/attachments.js";
-import { toolArtifactObjectKey, type ToolArtifactStore } from "../platform/store/tool-artifacts.js";
 import { relativeDestination, isProtectedMemoryPath } from "../platform/domain/paths.js";
 import type { ObjectStore } from "../platform/s3.js";
 import { withMachineTarget, isMachineToolCall } from "./agent-tools.js";
 
 export interface DownloadDeps {
   attachments: Pick<AttachmentStore, "reachableFromChat">;
-  artifacts: Pick<ToolArtifactStore, "listForChat">;
   objects: Pick<ObjectStore, "get">;
   chatOfConversation(conversationId: ConversationId): Promise<string | null>;
   orgOfConversation(conversationId: ConversationId): Promise<string | null>;
@@ -32,7 +32,7 @@ export interface DownloadDeps {
   machineEnv(conversationId: ConversationId, request: { machine: string; cwd?: string }): Promise<ExecutionEnv>;
 }
 
-/** One file this chat can download: an attachment or a spilled tool result. */
+/** One file this chat can download: an attachment. */
 interface ChatFile {
   id: string;
   filename: string;
@@ -49,29 +49,18 @@ function describe(files: readonly ChatFile[]): string {
     .join("\n");
 }
 
-/** Every file of the chat, in one list: the user's and agents' attachments,
- *  then the tool results the server spilled. */
+/** Every attachment of the chat: what the user sent, and what an agent
+ *  attached. A tool result is not here — it never was a chat file after the
+ *  switch to one full-output file. */
 async function chatFiles(deps: DownloadDeps, orgId: string, chatId: string): Promise<ChatFile[]> {
-  const [attachments, artifacts] = await Promise.all([
-    deps.attachments.reachableFromChat(orgId, chatId),
-    deps.artifacts.listForChat(orgId, chatId),
-  ]);
-  return [
-    ...attachments.map((row) => ({
-      id: row.id,
-      filename: row.filename,
-      content_type: row.content_type,
-      size_bytes: row.size_bytes,
-      key: attachmentObjectKey(orgId, row.id, row.filename),
-    })),
-    ...artifacts.map((row) => ({
-      id: row.id,
-      filename: row.filename,
-      content_type: row.content_type,
-      size_bytes: row.size_bytes,
-      key: toolArtifactObjectKey(orgId, row.id, row.filename),
-    })),
-  ];
+  const attachments = await deps.attachments.reachableFromChat(orgId, chatId);
+  return attachments.map((row) => ({
+    id: row.id,
+    filename: row.filename,
+    content_type: row.content_type,
+    size_bytes: row.size_bytes,
+    key: attachmentObjectKey(orgId, row.id, row.filename),
+  }));
 }
 
 /** The file the call names, or the text that explains why none was chosen.
@@ -133,8 +122,8 @@ export function createDownloadTool(deps: DownloadDeps): ToolRegistration {
     defineTool({
       name: "download",
       description:
-        "Download one file of this chat into a working folder. A file is an attachment the user sent, or a large " +
-        "tool result the server saved. `file` names it by id or by filename, and `path` is where it goes. Without " +
+        "Download one attachment of this chat into a working folder. `file` names it by id or by filename, and " +
+        "`path` is where it goes. Without " +
         "`machine` the file lands in the chat's own environment: the sandbox, or the project folder when the chat runs " +
         "on a machine. `machine` names a paired machine and `cwd` the folder on it.",
       parameters: Type.Object({
