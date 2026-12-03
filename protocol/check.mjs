@@ -10,6 +10,7 @@
 
 import { execFileSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -85,6 +86,7 @@ async function main() {
     if (process.env.CI) fail("CI is set and the compatibility baseline is missing");
     compat.note = `compatibility check skipped: ${compat.missing}`;
   }
+  for (const item of compat.allowed ?? []) console.log(item);
   if (compat.problems.length > 0) {
     for (const item of compat.problems) console.error(item);
     fail(`${compat.problems.length} change(s) break a client shipped as ${compat.tag}`);
@@ -751,6 +753,71 @@ const COMPAT_SCHEMAS = ["socket", "rest"];
 const TO_CLIENT = "server->client";
 const TO_SERVER = "client->server";
 
+// A deprecated shape may be removed once its cooldown ends. `deprecations.json`
+// names each one, the stable release that deprecated it, and the first day the
+// removal is allowed. The cooldown is at least this many days after that
+// release's commit, so a shape cannot be declared and dropped in one release.
+const DEPRECATIONS_PATH = join(DIR, "deprecations.json");
+const DEPRECATION_COOLDOWN_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function loadDeprecations() {
+  let raw;
+  try {
+    raw = readFileSync(DEPRECATIONS_PATH, "utf8");
+  } catch {
+    return [];
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    fail(`deprecations.json is not JSON: ${error.message}`);
+  }
+  const entries = parsed.entries ?? [];
+  if (!Array.isArray(entries)) fail("deprecations.json: entries is not an array");
+  return entries;
+}
+
+/// Whether a compatibility break is a deprecation whose cooldown has ended.
+/// A malformed entry, or one whose cooldown is still running, leaves the break
+/// in place and says why.
+function deprecationVerdict(problem, entries) {
+  const target = `${problem.dir} ${problem.where}`;
+  const entry = entries.find((candidate) => candidate?.target === target);
+  if (entry === undefined) return { allowed: false };
+  const invalid = (why) => ({ allowed: false, note: `deprecated in ${entry.deprecated_in}: ${why}` });
+  if (typeof entry.deprecated_in !== "string" || !/^\d+\.\d+\.\d+$/.test(entry.deprecated_in)) {
+    return invalid("deprecated_in is not a stable version");
+  }
+  if (typeof entry.remove_after !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(entry.remove_after)) {
+    return invalid("remove_after is not YYYY-MM-DD");
+  }
+  const tag = `client-v${entry.deprecated_in}`;
+  let committedAt;
+  try {
+    committedAt = runGit(["log", "-1", "--format=%cI", tag]).trim();
+  } catch {
+    return invalid(`${tag} is not a tag`);
+  }
+  const cooldownEnd = new Date(Date.parse(committedAt) + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
+  const removeAfter = new Date(`${entry.remove_after}T00:00:00Z`);
+  if (Number.isNaN(removeAfter.getTime())) return invalid("remove_after is not a date");
+  if (removeAfter < cooldownEnd) {
+    return invalid(
+      `remove_after is before ${cooldownEnd.toISOString().slice(0, 10)} ` +
+        `(${DEPRECATION_COOLDOWN_DAYS} days after ${tag})`,
+    );
+  }
+  if (Date.now() < removeAfter.getTime()) {
+    return {
+      allowed: false,
+      note: `deprecated in ${entry.deprecated_in}; removal allowed after ${entry.remove_after}`,
+    };
+  }
+  return { allowed: true, reason: `deprecated in ${entry.deprecated_in}` };
+}
+
 function runGit(args) {
   return execFileSync("git", args, { cwd: DIR, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 }
@@ -828,7 +895,7 @@ function compatibility(current) {
   const toClient = reach(["socket.ServerFrame", ...restDefs.map((n) => `rest.${n}`).filter((k) => !requests.has(k))]);
 
   const problems = [];
-  const report = (dir, where, message) => problems.push(`compat ${dir} ${where}: ${message}`);
+  const report = (dir, where, message) => problems.push({ dir, where, message });
   const typeSet = (node) => [node.type ?? []].flat().sort().join("|");
 
   const compareNode = (dirs, where, oldFile, o, newFile, n) => {
@@ -938,10 +1005,26 @@ function compatibility(current) {
     compareNode(dirs, key, file, defOf(old, key), file, after);
   }
 
+  const entries = loadDeprecations();
+  const allowed = [];
+  const remaining = [];
+  for (const problem of problems) {
+    const verdict = deprecationVerdict(problem, entries);
+    if (verdict.allowed) {
+      allowed.push(`compat ${problem.dir} ${problem.where}: ${problem.message} (${verdict.reason})`);
+    } else {
+      const note = verdict.note === undefined ? "" : ` [${verdict.note}]`;
+      remaining.push(`compat ${problem.dir} ${problem.where}: ${problem.message}${note}`);
+    }
+  }
+
   return {
     tag,
-    problems,
-    note: `compatible with ${tag} (${compared} definition(s) compared)`,
+    problems: remaining,
+    allowed,
+    note:
+      `compatible with ${tag} (${compared} definition(s) compared)` +
+      (allowed.length === 0 ? "" : `, ${allowed.length} deprecated shape(s) removed`),
   };
 }
 
