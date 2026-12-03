@@ -79,6 +79,57 @@ struct FullOutput {
 const ENVELOPE_BYTES: usize = 64;
 const ENVELOPE_LINES: usize = 3;
 
+/// Turns the pipe's bytes into the text the result shows, keeping a partial
+/// character until its remaining bytes arrive. The file then holds valid
+/// UTF-8, which is what `read_file` opens.
+#[derive(Default)]
+struct Utf8Stream {
+    carry: Vec<u8>,
+}
+
+impl Utf8Stream {
+    fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        let mut buffer = std::mem::take(&mut self.carry);
+        buffer.extend_from_slice(chunk);
+        let mut out = Vec::with_capacity(buffer.len());
+        let mut rest: &[u8] = &buffer;
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(text) => {
+                    out.extend_from_slice(text.as_bytes());
+                    break;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    out.extend_from_slice(&rest[..valid]);
+                    match error.error_len() {
+                        Some(len) => {
+                            out.extend_from_slice("\u{FFFD}".as_bytes());
+                            rest = &rest[valid + len..];
+                        }
+                        None => {
+                            self.carry = rest[valid..].to_vec();
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The tail of an incomplete character, as the replacement characters
+    /// the result shows for it.
+    fn flush(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..self.carry.len() {
+            out.extend_from_slice("\u{FFFD}".as_bytes());
+        }
+        self.carry.clear();
+        out
+    }
+}
+
 #[derive(Default)]
 struct FullOutputState {
     bytes: usize,
@@ -92,6 +143,7 @@ struct FullOutputState {
     file: Option<tokio::fs::File>,
     /// A failed write stops the file; the result is unaffected.
     broken: bool,
+    decoder: Utf8Stream,
     /// The stream and the byte that last went into the file.
     last: Option<(usize, u8)>,
 }
@@ -120,10 +172,12 @@ impl FullOutput {
             return;
         }
         // The result is text: an invalid byte becomes a replacement
-        // character, three bytes wide. Count what the model will receive, not
-        // what the pipe carried, or binary output passes the threshold and
-        // arrives cut with no file.
-        state.bytes += String::from_utf8_lossy(chunk).len();
+        // character, three bytes wide. Count and write what the model will
+        // receive, not what the pipe carried, or binary output passes the
+        // threshold and arrives cut with no file to recover it.
+        let text = state.decoder.push(chunk);
+        let chunk = text.as_slice();
+        state.bytes += chunk.len();
         let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
         state.newlines += newlines;
         if !chunk.is_empty() {
@@ -170,6 +224,12 @@ impl FullOutput {
         use tokio::io::AsyncWriteExt;
         let mut state = self.state.lock().await;
         let mut whole = !state.broken;
+        if state.file.is_some() {
+            let tail = state.decoder.flush();
+            if !tail.is_empty() && state.append(0, &tail).await.is_err() {
+                whole = false;
+            }
+        }
         if let Some(file) = &mut state.file {
             whole &= file.flush().await.is_ok();
         }
@@ -772,6 +832,50 @@ mod tests {
         );
         // The model's own view stays inside the window.
         assert!(outcome.output_for_model.len() <= MAX_MODEL_OUTPUT + 16);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The file holds the text the result shows, so `read_file` opens it —
+    /// binary bytes and all — and a character split across chunks survives.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_file_holds_valid_utf8() {
+        let dir = std::env::temp_dir().join(format!("guild-utf8-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = serde_json::json!({
+            "command": "head -c 100 /dev/zero | tr '\\0' '\\377'",
+            "spill_after_bytes": 10,
+        });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        let path = outcome.meta.as_ref().unwrap()["full_output_path"]
+            .as_str()
+            .expect("a file");
+        let body = std::fs::read_to_string(dir.join(path)).expect("valid UTF-8");
+        assert!(body.contains('\u{FFFD}'));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A three-byte character split across chunks is written whole, not as
+    /// replacement characters.
+    #[tokio::test]
+    async fn a_split_character_survives_the_file() {
+        let dir = std::env::temp_dir().join(format!("guild-split-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: 1,
+                lines: usize::MAX,
+            },
+        );
+        sink.push(0, b"\xe4\xb8").await;
+        sink.push(0, b"\xad").await;
+        let path = sink.finish().await.expect("a file");
+        let body = std::fs::read_to_string(dir.join(path)).unwrap();
+        assert!(
+            body.ends_with('\u{4e2d}'),
+            "the character is whole: {body:?}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
