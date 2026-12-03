@@ -504,6 +504,7 @@ export class GuildRuntime {
       },
       integrations: {
         isReadCall: (conversationId, callName, args) =>
+          !this.userMcpRuntime.hasTool(conversationId, callName) &&
           this.integrationsRuntime.isReadCall(conversationId, callName, args),
         gateDecision: (conversationId, callName, signal, callId) =>
           this.toolLimiter.run(
@@ -577,6 +578,7 @@ export class GuildRuntime {
       config,
       pool,
       log,
+      trace: deps.trace,
       registry: this.registry,
       base: () => this.baseConfiguration(),
       agents: this.agents,

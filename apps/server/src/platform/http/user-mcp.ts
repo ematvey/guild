@@ -22,11 +22,11 @@ import { applyMcpTokens } from "../store/user-mcp.js";
 import { discoverMcpOAuth, oauthPost } from "../../integrations/mcp-oauth.js";
 import { mcpConnect, type McpPeer } from "../../integrations/mcp.js";
 import { validateUrl } from "../../integrations/mcp-url.js";
-import { userMcpToolName } from "../domain/mcp.js";
+import { namespacedTool } from "../domain/mcp.js";
 import type { JsonObject } from "../../integrations/shared.js";
 
 /** Tool names Guild reserves for its own machinery — a user server's name
- *  must not collide with them (the wire tool name is mcp<length>_<name>_<tool>, but
+ *  must not collide with them (the callable tool name is <slug>_<tool>, but
  *  the bare name stays reserved to avoid ambiguity). */
 const RESERVED_NAMES = new Set([
   "read",
@@ -41,7 +41,7 @@ const RESERVED_NAMES = new Set([
 ]);
 
 /** The server-name rule: identifier-safe slug, 1–64 chars. The chat runtime
- *  wires tools as mcp<length>_<name>_<tool>, so the name must stay slug-safe. */
+ *  wires tools as <slug>_<tool>, so the name must stay slug-safe. */
 export function validateName(name: string): void {
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)) {
     throw ApiError.badRequest("name must match [a-z0-9][a-z0-9_-]{0,63}");
@@ -115,7 +115,7 @@ export async function probeServer(server: {
       name,
       tools: tools.map((t) => ({
         name: t.name,
-        call_name: userMcpToolName(name, t.name),
+        call_name: namespacedTool(name, t.name),
         description: t.description,
       })),
     };

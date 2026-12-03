@@ -1,4 +1,4 @@
-/** Unambiguous call identity shared by discovery responses and execution. */
-export function userMcpToolName(serverName: string, toolName: string): string {
-  return `mcp${serverName.length}_${serverName}_${toolName}`;
+/** Callable name shared by organization integrations and personal MCP connections. */
+export function namespacedTool(slug: string, tool: string): string {
+  return `${slug}_${tool}`;
 }

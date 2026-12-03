@@ -584,9 +584,9 @@ describe("durable integration contracts", () => {
       expect(direct).toContain("codemode");
       expect(direct).toContain("read");
       // The MCP tool is script-only: callable, never declared.
-      expect(direct).not.toContain("mcp7_fixture_echo");
+      expect(direct).not.toContain("fixture_echo");
       expect(agent.callable.map((t) => t.name)).toEqual(
-        expect.arrayContaining(["mcp7_fixture_echo", "thread_history", "thread_search"]),
+        expect.arrayContaining(["fixture_echo", "thread_history", "thread_search"]),
       );
       (user as unknown as { resolveSnapshot: () => Promise<unknown> }).resolveSnapshot = async () => ({
         ...base,
@@ -599,7 +599,7 @@ describe("durable integration contracts", () => {
         }
       ).turnTools.provision(c, id, stack.orgId);
       agent = await c.agent(context);
-      expect(agent.callable.map((t) => t.name)).not.toContain("mcp7_fixture_echo");
+      expect(agent.callable.map((t) => t.name)).not.toContain("fixture_echo");
       expect(agent.callable.map((t) => t.name)).toContain("thread_history");
     } finally {
       (user as unknown as { resolveSnapshot: unknown }).resolveSnapshot = original;

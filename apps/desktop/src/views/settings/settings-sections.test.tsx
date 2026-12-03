@@ -67,7 +67,7 @@ describe("SettingsSectionPane", () => {
     fetchMock.mockResolvedValueOnce(
       Response.json({
         ok: true,
-        tools: [{ name: "sample_tool", call_name: "mcp6_sample_sample_tool", description }],
+        tools: [{ name: "sample_tool", call_name: "sample_sample_tool", description }],
       }),
     );
     render(

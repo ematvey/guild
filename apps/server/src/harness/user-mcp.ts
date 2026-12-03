@@ -17,8 +17,7 @@ import type {
   ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { toolSchema } from "./tool-schema.js";
-import { userMcpToolName } from "../platform/domain/mcp.js";
-export { userMcpToolName } from "../platform/domain/mcp.js";
+import { namespacedTool } from "../platform/domain/mcp.js";
 import type { Logger } from "pino";
 import type { JsonObject } from "../integrations/shared.js";
 import type { UserMcpStore } from "../platform/store/user-mcp.js";
@@ -87,8 +86,9 @@ export class UserMcpRuntime {
     chatId: string,
     orgId: string,
     signal?: AbortSignal,
+    reservedNames?: ReadonlySet<string>,
   ): Promise<TurnPreparation> {
-    const snapshot = await this.resolveSnapshot(chatId, orgId, signal);
+    const snapshot = await this.resolveSnapshot(chatId, orgId, signal, reservedNames);
     this.snapshots.set(conversationId, snapshot);
     if (snapshot.servers.length === 0) {
       return { extensions: [], tools: [] };
@@ -101,7 +101,12 @@ export class UserMcpRuntime {
   /** Resolves the turn snapshot: the chat owner's enabled servers, live
    *  tool discovery, and the prompt-index lines. Unreachable servers keep
    *  their row (call time re-checks) but contribute no tools. */
-  private async resolveSnapshot(chatId: string, orgId: string, signal?: AbortSignal): Promise<TurnSnapshot> {
+  private async resolveSnapshot(
+    chatId: string,
+    orgId: string,
+    signal?: AbortSignal,
+    reservedNames?: ReadonlySet<string>,
+  ): Promise<TurnSnapshot> {
     const base: TurnSnapshot = { orgId, chatId, userId: "", servers: [], tools: [], lines: [] };
     let owner: { org_id: string; user_id: string } | null;
     try {
@@ -151,7 +156,7 @@ export class UserMcpRuntime {
                 inputSchema: tool.inputSchema,
               });
             }
-            line = `MCP ${row.name}: ${listed.length} tools — call ${userMcpToolName(row.name, "<tool>")} through codemode; its schema is available to scripts.`;
+            line = `MCP ${row.name}: ${listed.length} tools — call ${namespacedTool(row.name, "<tool>")} through codemode; its schema is available to scripts.`;
           } catch (error) {
             tools.length = 0;
             line = `MCP ${row.name}: unreachable (${(error as Error).message})`;
@@ -161,14 +166,29 @@ export class UserMcpRuntime {
         return results;
       }),
     );
+    const used = new Set(reservedNames);
     for (const result of resolved.flat().sort((a, b) => a.index - b.index)) {
       base.servers.push(result.server);
-      base.tools.push(...result.tools);
-      base.lines.push(result.line);
+      const tools = result.tools.filter((tool) => {
+        const name = namespacedTool(tool.serverName, tool.toolName);
+        if (used.has(name)) {
+          this.deps.log.warn(
+            { chatId, tool: name, connectionId: tool.serverId },
+            "personal MCP tool name already in use",
+          );
+          return false;
+        }
+        used.add(name);
+        return true;
+      });
+      base.tools.push(...tools);
+      base.lines.push(
+        tools.length === result.tools.length
+          ? result.line
+          : `MCP ${result.server.name}: ${tools.length} tools available.`,
+      );
     }
     signal?.throwIfAborted();
-    const names = base.tools.map((tool) => userMcpToolName(tool.serverName, tool.toolName));
-    if (new Set(names).size !== names.length) throw new Error("duplicate MCP tool name");
     return base;
   }
 
@@ -209,7 +229,7 @@ export class UserMcpRuntime {
         group = { name: tool.serverName, description: `Your MCP server ${tool.serverName}.`, tools: [] };
         groups.set(tool.serverId, group);
       }
-      group.tools.push(userMcpToolName(tool.serverName, tool.toolName));
+      group.tools.push(namespacedTool(tool.serverName, tool.toolName));
     }
     return [...groups.values()];
   }
@@ -239,7 +259,7 @@ export class UserMcpRuntime {
   /** One MCP tool as a declared registration: the JSON-schema input passes
    *  through; the call re-decrypts the stored headers at call time. */
   private toolRegistration(tool: ResolvedTool): ToolRegistration {
-    const wireName = userMcpToolName(tool.serverName, tool.toolName);
+    const wireName = namespacedTool(tool.serverName, tool.toolName);
     const runtime = this;
     const registration = {
       name: wireName,
@@ -271,10 +291,15 @@ export class UserMcpRuntime {
    *  there is no org curation layer to force one); anything else is not a
    *  user-MCP tool (the generic policy applies). */
   async gateDecision(conversationId: number, callName: string): Promise<"skip" | undefined> {
-    const snapshot = this.snapshots.get(conversationId);
-    if (snapshot === undefined) return undefined;
-    if (!snapshot.tools.some((t) => userMcpToolName(t.serverName, t.toolName) === callName)) return undefined;
-    return "skip";
+    return this.hasTool(conversationId, callName) ? "skip" : undefined;
+  }
+
+  hasTool(conversationId: number, callName: string): boolean {
+    return (
+      this.snapshots
+        .get(conversationId)
+        ?.tools.some((tool) => namespacedTool(tool.serverName, tool.toolName) === callName) ?? false
+    );
   }
 
   /** Executes one user-MCP tool call: the server row is re-read fresh (a

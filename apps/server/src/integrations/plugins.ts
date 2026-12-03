@@ -1,3 +1,5 @@
+import { namespacedTool } from "../platform/domain/mcp.js";
+export { namespacedTool } from "../platform/domain/mcp.js";
 // Turn-start integration resolution (resolve_integrations): the snapshot
 // shape built-in integrations and MCP plugins resolve through — the tool
 // list with manifest classes, policy-filtered by role. Secrets are checked
@@ -99,11 +101,6 @@ export function indexDescription(manifest: JsonObject): string {
   if (typeof summary === "string" && summary.trim() !== "") return singleLineDescription(summary);
   const description = manifest["description"];
   return typeof description === "string" ? singleLineDescription(description) : "";
-}
-
-/** Guild-provided tool name for a plugin tool: `<slug>_<tool>`. */
-export function namespacedTool(slug: string, tool: string): string {
-  return `${slug}_${tool}`;
 }
 
 /** Strips the `<slug>_` namespace back off. Tolerates the legacy

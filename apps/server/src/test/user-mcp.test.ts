@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Server } from "node:http";
 import { startMcpFixtureServer } from "./fixtures/mcp-server.mjs";
 import { setupGatewayStack, TEST_PASSWORD, type GatewayStack } from "./support/gateway-stack.js";
+import { TraceStore } from "../platform/trace.js";
 import { UserMcpStore } from "../platform/store/user-mcp.js";
 import { encryptSecret, masterKeyBytes } from "../platform/crypto.js";
 import { waitFor } from "./support/wait.js";
@@ -541,7 +542,7 @@ describe("user mcp routes", () => {
     const okBody = JSON.parse(ok.body) as { ok: boolean; tools: { name: string; call_name: string }[]; error?: string };
     expect(okBody.ok).toBe(true);
     expect(okBody.tools.map((t) => t.name).sort()).toEqual(["add", "echo"]);
-    expect(okBody.tools.map((t) => t.call_name).sort()).toEqual(["mcp7_probeok_add", "mcp7_probeok_echo"]);
+    expect(okBody.tools.map((t) => t.call_name).sort()).toEqual(["probeok_add", "probeok_echo"]);
     const listed = await stack.env.app.inject({
       method: "GET",
       url: `/api/v1/mcp/servers/${okId}/tools`,
@@ -618,10 +619,7 @@ describe("user mcp routes", () => {
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
       expect(body.ok).toBe(true);
-      expect(body.tools.map((t: { call_name: string }) => t.call_name).sort()).toEqual([
-        "mcp5_draft_add",
-        "mcp5_draft_echo",
-      ]);
+      expect(body.tools.map((t: { call_name: string }) => t.call_name).sort()).toEqual(["draft_add", "draft_echo"]);
       expect(result.body).not.toContain("probe-only-header");
       const withoutHeaders = await stack.env.app.inject({
         method: "POST",
@@ -655,7 +653,7 @@ describe("user mcp chat runtime", () => {
     async () => {
       await seedServer({ name: "testsvr", url: fixtureBase, headers: { authorization: "Bearer turnsecret9" } });
       const chatId = await createChat("mcp-declare");
-      scriptFor({ body: toolCallSse("mcp7_testsvr_add", JSON.stringify({ a: 2, b: 3 })) }, { body: finalSse });
+      scriptFor({ body: toolCallSse("testsvr_add", JSON.stringify({ a: 2, b: 3 })) }, { body: finalSse });
       await submitTurn(chatId, "add two numbers with my mcp server");
       await turnSettled(chatId);
 
@@ -675,9 +673,69 @@ describe("user mcp chat runtime", () => {
       const direct = modelReq.tools.map((tool) => tool.function.name);
       expect(direct).toContain("codemode");
       expect(direct).toContain("read");
-      expect(direct.some((name) => name.startsWith("mcp"))).toBe(false);
+      expect(direct).not.toContain("testsvr_add");
       const system = modelReq.messages.find((m) => m.role === "system")?.content ?? "";
       expect(system).toContain("MCP testsvr: 2 tools");
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "calls the personal server when an organization tool has the same name and traces the collision",
+    async () => {
+      const orgUrl = `${fixtureBase}/organization`;
+      const personalUrl = `${fixtureBase}/personal`;
+      const org = await stack.env.app.inject({
+        method: "POST",
+        url: "/api/v1/admin/integrations/mcp",
+        headers: auth(stack.adminToken),
+        payload: {
+          slug: "collision",
+          title: "Org collision",
+          url: orgUrl,
+          envelope: false,
+          tools: [
+            { name: "add", class: "read" },
+            { name: "echo", class: "read" },
+          ],
+        },
+      });
+      expect(org.statusCode, org.body).toBe(200);
+      await stack.env.db.query("UPDATE integrations SET audience = 'org' WHERE org_id = $1 AND name = 'collision'", [
+        orgId,
+      ]);
+      const agents = await stack.env.app.inject({ method: "GET", url: "/api/v1/agents", headers: authNoBody() });
+      const personal = agents.json().agents.find((agent: { is_personal: boolean }) => agent.is_personal);
+      const grant = await stack.env.app.inject({
+        method: "PATCH",
+        url: `/api/v1/agents/${personal.id}`,
+        headers: auth(),
+        payload: { integrations: [{ slug: "collision", ceiling: "read" }] },
+      });
+      expect(grant.statusCode, grant.body).toBe(200);
+      await seedServer({ name: "collision", url: personalUrl });
+      const chatId = await createChat("mcp-shadowing");
+      const traces = vi.spyOn(TraceStore.prototype, "recordSpan");
+      const fetches = vi.spyOn(globalThis, "fetch");
+      try {
+        scriptFor({ body: toolCallSse("collision_add", JSON.stringify({ a: 3, b: 4 })) }, { body: finalSse });
+        await submitTurn(chatId, "Add using my connection");
+        await turnSettled(chatId);
+        const calls = fetches.mock.calls.filter(
+          ([, options]) => typeof options?.body === "string" && options.body.includes('"method":"tools/call"'),
+        );
+        expect(calls.map(([url]) => String(url))).toEqual([personalUrl]);
+        expect(traces).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: "personal_mcp.tool_shadowing",
+            chat_id: chatId,
+            attributes: expect.objectContaining({ tools: expect.arrayContaining(["collision_add", "collision_echo"]) }),
+          }),
+        );
+      } finally {
+        traces.mockRestore();
+        fetches.mockRestore();
+      }
     },
     TEST_TIMEOUT,
   );
@@ -695,7 +753,7 @@ describe("user mcp chat runtime", () => {
       const modelReq = stack.mock.requests.at(-1)!.body as { messages: { role: string; content: string }[] };
       const system = modelReq.messages.find((m) => m.role === "system")?.content ?? "";
       expect(system).toContain("MCP deadsvr: unreachable (");
-      expect(system).not.toContain("mcp7_deadsvr_");
+      expect(system).not.toContain("deadsvr_");
     },
     TEST_TIMEOUT,
   );

@@ -9,7 +9,7 @@ import { ConversationHost } from "../harness/conversation-host.js";
 import { ConversationAdmissions } from "../harness/operations.js";
 import { ForkSupervisor } from "../worker/supervisor.js";
 import { loadConfig } from "../config.js";
-import { userMcpToolName } from "../harness/user-mcp.js";
+import { namespacedTool } from "../platform/domain/mcp.js";
 import { toolSchema, toolDetails } from "../harness/tool-schema.js";
 
 const log = pino({ level: "silent" });
@@ -69,8 +69,8 @@ describe("conversation ownership", () => {
     expect(await admissions.run("a", async () => "new input")).toBe("new input");
     await admissions.close();
   });
-  it("names MCP pairs unambiguously and validates external schemas/metadata", () => {
-    expect(userMcpToolName("foo_bar", "baz")).not.toBe(userMcpToolName("foo", "bar_baz"));
+  it("uses the shared tool naming rule and validates external schemas/metadata", () => {
+    expect(namespacedTool("example_mcp", "echo")).toBe("example_mcp_echo");
     expect(() => toolSchema({ type: "string" })).toThrow("type object");
     expect(() => toolDetails({ value: Infinity })).toThrow("must be JSON");
     expect(toolDetails({ calls: [] })).toEqual({ calls: [] });
