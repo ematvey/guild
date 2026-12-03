@@ -77,6 +77,7 @@ async function main() {
 
   // Compatibility first: a break against a shipped client is the finding
   // that matters most, and fixtures edited to match it would hide nothing.
+  loadDeprecations();
   const compat = compatibility(schemas);
   if (compat.missing !== undefined) {
     // Without a baseline nothing holds the schemas to what installed clients
@@ -753,14 +754,62 @@ const COMPAT_SCHEMAS = ["socket", "rest"];
 const TO_CLIENT = "server->client";
 const TO_SERVER = "client->server";
 
-// A deprecated shape may be removed once its cooldown ends. `deprecations.json`
-// names each one, the stable release that deprecated it, and the first day the
-// removal is allowed. The cooldown is at least this many days after that
-// release's commit, so a shape cannot be declared and dropped in one release.
+// A deprecated shape may be removed once its cooldown ends. The declaration
+// ships in the release that deprecates the shape, so that release's tag is the
+// record: the removal release deletes the entry from the working tree. The
+// cooldown is at least this many days after the deprecating release's commit,
+// so one release cannot both declare and drop a shape.
+function runGit(args) {
+  return execFileSync("git", args, { cwd: DIR, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+}
+
 const DEPRECATIONS_PATH = join(DIR, "deprecations.json");
 const DEPRECATION_COOLDOWN_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const DEPRECATION_KINDS = new Set([
+  "definition",
+  "property",
+  "variant",
+  "enum",
+  "type",
+  "const",
+  "optional",
+  "required",
+  "union",
+]);
 
+function parseDeprecations(raw, where) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    fail(`${where} is not JSON: ${error.message}`);
+  }
+  const entries = parsed.entries ?? [];
+  if (!Array.isArray(entries)) fail(`${where}: entries is not an array`);
+  for (const [index, entry] of entries.entries()) {
+    const at = `${where}: entry ${index}`;
+    if (typeof entry?.target !== "string" || !/^(server->client|client->server) \S+$/.test(entry.target)) {
+      fail(`${at}: target is not "<direction> <definition or path>"`);
+    }
+    if (!DEPRECATION_KINDS.has(entry.kind)) {
+      fail(`${at}: kind is not one of ${[...DEPRECATION_KINDS].join(", ")}`);
+    }
+    if (typeof entry.deprecated_in !== "string" || !/^\d+\.\d+\.\d+$/.test(entry.deprecated_in)) {
+      fail(`${at}: deprecated_in is not a stable version`);
+    }
+    if (typeof entry.remove_after !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(entry.remove_after)) {
+      fail(`${at}: remove_after is not YYYY-MM-DD`);
+    }
+    if (Number.isNaN(Date.parse(`${entry.remove_after}T00:00:00Z`))) {
+      fail(`${at}: remove_after is not a date`);
+    }
+  }
+  return entries;
+}
+
+/// The declarations of the working tree. Validate them on every run, so a typo
+/// fails on the release that adds it and not a year later.
 function loadDeprecations() {
   let raw;
   try {
@@ -768,58 +817,63 @@ function loadDeprecations() {
   } catch {
     return [];
   }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    fail(`deprecations.json is not JSON: ${error.message}`);
-  }
-  const entries = parsed.entries ?? [];
-  if (!Array.isArray(entries)) fail("deprecations.json: entries is not an array");
-  return entries;
+  return parseDeprecations(raw, "deprecations.json");
 }
 
-/// Whether a compatibility break is a deprecation whose cooldown has ended.
-/// A malformed entry, or one whose cooldown is still running, leaves the break
-/// in place and says why.
-function deprecationVerdict(problem, entries) {
+/// The declarations each stable release shipped.
+const deprecationsByTag = new Map();
+function deprecationsAt(tag) {
+  if (!deprecationsByTag.has(tag)) {
+    let entries = [];
+    try {
+      entries = parseDeprecations(
+        runGit(["show", `${tag}:protocol/deprecations.json`]),
+        `${tag}:protocol/deprecations.json`,
+      );
+    } catch {
+      // The release predates the file: nothing deprecated there.
+    }
+    deprecationsByTag.set(tag, entries);
+  }
+  return deprecationsByTag.get(tag);
+}
+
+/// Whether a compatibility break is a declared removal whose cooldown ended.
+/// The first stable release that declared this exact target and kind wins; its
+/// entry must name its own release, so a commit cannot cite an older tag that
+/// never deprecated the shape. A malformed entry or a running cooldown leaves
+/// the break in place and says why.
+function deprecationVerdict(problem, tags) {
   const target = `${problem.dir} ${problem.where}`;
-  const entry = entries.find((candidate) => candidate?.target === target);
-  if (entry === undefined) return { allowed: false };
-  const invalid = (why) => ({ allowed: false, note: `deprecated in ${entry.deprecated_in}: ${why}` });
-  if (typeof entry.deprecated_in !== "string" || !/^\d+\.\d+\.\d+$/.test(entry.deprecated_in)) {
-    return invalid("deprecated_in is not a stable version");
-  }
-  if (typeof entry.remove_after !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(entry.remove_after)) {
-    return invalid("remove_after is not YYYY-MM-DD");
-  }
-  const tag = `client-v${entry.deprecated_in}`;
-  let committedAt;
-  try {
-    committedAt = runGit(["log", "-1", "--format=%cI", tag]).trim();
-  } catch {
-    return invalid(`${tag} is not a tag`);
-  }
-  const cooldownEnd = new Date(Date.parse(committedAt) + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
-  const removeAfter = new Date(`${entry.remove_after}T00:00:00Z`);
-  if (Number.isNaN(removeAfter.getTime())) return invalid("remove_after is not a date");
-  if (removeAfter < cooldownEnd) {
-    return invalid(
-      `remove_after is before ${cooldownEnd.toISOString().slice(0, 10)} ` +
-        `(${DEPRECATION_COOLDOWN_DAYS} days after ${tag})`,
+  for (const tag of tags) {
+    const entry = deprecationsAt(tag).find(
+      (candidate) => candidate.target === target && candidate.kind === problem.kind,
     );
+    if (entry === undefined) continue;
+    const version = tag.slice("client-v".length);
+    if (entry.deprecated_in !== version) {
+      return { allowed: false, note: `${tag} declares deprecated_in ${entry.deprecated_in}` };
+    }
+    const committedAt = Date.parse(runGit(["log", "-1", "--format=%cI", tag]).trim());
+    const cooldownEnd = new Date(committedAt + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
+    const removeAfter = new Date(`${entry.remove_after}T00:00:00Z`);
+    if (removeAfter < cooldownEnd) {
+      return {
+        allowed: false,
+        note:
+          `remove_after is before ${cooldownEnd.toISOString().slice(0, 10)} ` +
+          `(${DEPRECATION_COOLDOWN_DAYS} days after ${tag})`,
+      };
+    }
+    if (Date.now() < removeAfter.getTime()) {
+      return {
+        allowed: false,
+        note: `deprecated in ${version}; removal allowed after ${entry.remove_after}`,
+      };
+    }
+    return { allowed: true, reason: `deprecated in ${version}` };
   }
-  if (Date.now() < removeAfter.getTime()) {
-    return {
-      allowed: false,
-      note: `deprecated in ${entry.deprecated_in}; removal allowed after ${entry.remove_after}`,
-    };
-  }
-  return { allowed: true, reason: `deprecated in ${entry.deprecated_in}` };
-}
-
-function runGit(args) {
-  return execFileSync("git", args, { cwd: DIR, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  return { allowed: false };
 }
 
 function compatibility(current) {
@@ -895,7 +949,7 @@ function compatibility(current) {
   const toClient = reach(["socket.ServerFrame", ...restDefs.map((n) => `rest.${n}`).filter((k) => !requests.has(k))]);
 
   const problems = [];
-  const report = (dir, where, message) => problems.push({ dir, where, message });
+  const report = (dir, where, kind, message) => problems.push({ dir, where, kind, message });
   const typeSet = (node) => [node.type ?? []].flat().sort().join("|");
 
   const compareNode = (dirs, where, oldFile, o, newFile, n) => {
@@ -907,21 +961,21 @@ function compatibility(current) {
         refKey(old, oldFile, o.$ref) === refKey(current, newFile, n.$ref);
       if (!same) {
         for (const dir of dirs)
-          report(dir, where, `type changed from ${o.$ref ?? typeSet(o)} to ${n.$ref ?? typeSet(n)}`);
+          report(dir, where, "type", `type changed from ${o.$ref ?? typeSet(o)} to ${n.$ref ?? typeSet(n)}`);
       }
       return;
     }
     if (typeSet(o) !== typeSet(n)) {
-      for (const dir of dirs) report(dir, where, `type changed from ${typeSet(o) || "any"} to ${typeSet(n) || "any"}`);
+      for (const dir of dirs) report(dir, where, "type", `type changed from ${typeSet(o) || "any"} to ${typeSet(n) || "any"}`);
     }
     if (o.const !== undefined && o.const !== n.const) {
       for (const dir of dirs)
-        report(dir, where, `const changed from ${JSON.stringify(o.const)} to ${JSON.stringify(n.const)}`);
+        report(dir, where, "const", `const changed from ${JSON.stringify(o.const)} to ${JSON.stringify(n.const)}`);
     }
     if (Array.isArray(o.enum) && Array.isArray(n.enum)) {
       const kept = new Set(n.enum);
       for (const v of o.enum.filter((x) => !kept.has(x))) {
-        for (const dir of dirs) report(dir, where, `enum value ${JSON.stringify(v)} removed`);
+        for (const dir of dirs) report(dir, where, "enum", `enum value ${JSON.stringify(v)} removed`);
       }
     }
     if (o.items !== undefined) compareNode(dirs, `${where}[]`, oldFile, o.items, newFile, n.items ?? {});
@@ -935,17 +989,17 @@ function compatibility(current) {
     const newProps = n.properties ?? {};
     for (const [key, prop] of Object.entries(o.properties ?? {})) {
       if (!(key in newProps)) {
-        if (dirs.includes(TO_CLIENT)) report(TO_CLIENT, `${where}.${key}`, "property removed");
+        if (dirs.includes(TO_CLIENT)) report(TO_CLIENT, `${where}.${key}`, "property", "property removed");
         continue;
       }
       if (dirs.includes(TO_CLIENT) && oldReq.has(key) && !newReq.has(key)) {
-        report(TO_CLIENT, `${where}.${key}`, "required property became optional");
+        report(TO_CLIENT, `${where}.${key}`, "optional", "required property became optional");
       }
       compareNode(dirs, `${where}.${key}`, oldFile, prop, newFile, newProps[key]);
     }
     if (dirs.includes(TO_SERVER)) {
       for (const key of newReq) {
-        if (!oldReq.has(key)) report(TO_SERVER, `${where}.${key}`, "property is newly required");
+        if (!oldReq.has(key)) report(TO_SERVER, `${where}.${key}`, "required", "property is newly required");
       }
     }
   };
@@ -973,14 +1027,14 @@ function compatibility(current) {
     const after = variantsOf(current, newFile, n);
     if (before === null || after === null) {
       if (JSON.stringify(o.oneOf) !== JSON.stringify(n.oneOf ?? null)) {
-        for (const dir of dirs) report(dir, where, "untagged union changed");
+        for (const dir of dirs) report(dir, where, "union", "untagged union changed");
       }
       return;
     }
     for (const [t, variant] of before) {
       const next = after.get(t);
       if (next === undefined) {
-        for (const dir of dirs) report(dir, `${where}.${t}`, "variant removed");
+        for (const dir of dirs) report(dir, `${where}.${t}`, "variant", "variant removed");
         continue;
       }
       // A named variant is compared under its own $defs name.
@@ -998,18 +1052,20 @@ function compatibility(current) {
     const file = key.split(".")[0];
     const after = defOf(current, key);
     if (after === undefined) {
-      for (const dir of dirs) report(dir, key, "definition removed");
+      for (const dir of dirs) report(dir, key, "definition", "definition removed");
       continue;
     }
     compared += 1;
     compareNode(dirs, key, file, defOf(old, key), file, after);
   }
 
-  const entries = loadDeprecations();
+  const stable = runGit(["tag", "--list", "client-v*", "--sort=v:refname"])
+    .split("\n")
+    .filter((candidate) => /^client-v\d+\.\d+\.\d+$/.test(candidate));
   const allowed = [];
   const remaining = [];
   for (const problem of problems) {
-    const verdict = deprecationVerdict(problem, entries);
+    const verdict = deprecationVerdict(problem, stable);
     if (verdict.allowed) {
       allowed.push(`compat ${problem.dir} ${problem.where}: ${problem.message} (${verdict.reason})`);
     } else {
