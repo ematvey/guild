@@ -409,7 +409,6 @@ export class GuildRuntime {
       chats: stores.chats,
       turnCommands: stores.turnCommands,
       routeSupportsImages: this.routeSupportsImages,
-      ...(objects !== undefined ? { spill: { artifacts: stores.toolArtifacts, objects } } : {}),
       agentRuns: {
         postedMessage: (chatId, row) => this.agentRuns.postedMessage(chatId, row),
         runEnd: (chatId, inputs, failure) => {
