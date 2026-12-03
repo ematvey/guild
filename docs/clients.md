@@ -285,8 +285,9 @@ A wire shape may be removed after a cooldown. Add an entry to
 `protocol/deprecations.json` in the release that deprecates it: the shape, the
 kind of break, that release's version, and the first day removal is allowed.
 The entry ships with that release, and `check.mjs` reads it from the release
-tag. The day must be at least 90 days after the deprecating release's commit.
-`check.mjs` allows the removal from that day and fails before it. Delete the
+tag. The day must be at least 90 days after the deprecating release's commit,
+and a new entry must already leave the full cooldown when its release is
+checked. `check.mjs` allows the removal from that day and fails before it. Delete the
 entry in the release that removes the shape.
 
 ## 5. Downloading and verifying clients

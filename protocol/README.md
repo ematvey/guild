@@ -103,7 +103,8 @@ declares, the stable release that deprecated it, and the first day the
 removal is allowed. The declaration ships in that release, and the check
 reads it from the release tag, so the removal release deletes the entry with
 the shape. The day must be at least 90 days after the deprecating release's
-commit, so one release cannot both deprecate and drop a shape. A break that
+commit, so one release cannot both deprecate and drop a shape, and a new
+entry must already leave the full cooldown when its release is checked. A break that
 matches an entry passes from that day; before it, the check fails and prints
 the date.
 

@@ -77,7 +77,8 @@ async function main() {
 
   // Compatibility first: a break against a shipped client is the finding
   // that matters most, and fixtures edited to match it would hide nothing.
-  loadDeprecations();
+  const newestStable = stableTag();
+  loadDeprecations(newestStable === undefined ? [] : deprecationsAt(newestStable));
   const compat = compatibility(schemas);
   if (compat.missing !== undefined) {
     // Without a baseline nothing holds the schemas to what installed clients
@@ -808,16 +809,41 @@ function parseDeprecations(raw, where) {
   return entries;
 }
 
-/// The declarations of the working tree. Validate them on every run, so a typo
-/// fails on the release that adds it and not a year later.
-function loadDeprecations() {
+/// The declarations of the working tree. An entry the newest stable release
+/// does not already carry is new in this release: it must leave the full
+/// cooldown, so a typo or a too-short date fails before the release ships.
+function loadDeprecations(shipped) {
   let raw;
   try {
     raw = readFileSync(DEPRECATIONS_PATH, "utf8");
   } catch {
     return [];
   }
-  return parseDeprecations(raw, "deprecations.json");
+  const entries = parseDeprecations(raw, "deprecations.json");
+  const declared = new Set((shipped ?? []).map((entry) => `${entry.target} ${entry.kind}`));
+  const earliest = new Date(Date.now() + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
+  for (const entry of entries) {
+    if (declared.has(`${entry.target} ${entry.kind}`)) continue;
+    if (new Date(`${entry.remove_after}T00:00:00Z`) < earliest) {
+      fail(
+        `deprecations.json: ${entry.target} (${entry.kind}) declares remove_after ${entry.remove_after}; ` +
+          `a new deprecation needs ${DEPRECATION_COOLDOWN_DAYS} days, so ` +
+          `${earliest.toISOString().slice(0, 10)} or later`,
+      );
+    }
+  }
+  return entries;
+}
+
+/// The newest stable release tag, or undefined when the history has none.
+function stableTag() {
+  try {
+    return runGit(["tag", "--list", "client-v*", "--sort=-v:refname"])
+      .split("\n")
+      .find((candidate) => /^client-v\d+\.\d+\.\d+$/.test(candidate));
+  } catch {
+    return undefined;
+  }
 }
 
 /// The declarations each stable release shipped.
@@ -845,6 +871,7 @@ function deprecationsAt(tag) {
 /// the break in place and says why.
 function deprecationVerdict(problem, tags) {
   const target = `${problem.dir} ${problem.where}`;
+  let note;
   for (const tag of tags) {
     const entry = deprecationsAt(tag).find(
       (candidate) => candidate.target === target && candidate.kind === problem.kind,
@@ -852,18 +879,17 @@ function deprecationVerdict(problem, tags) {
     if (entry === undefined) continue;
     const version = tag.slice("client-v".length);
     if (entry.deprecated_in !== version) {
-      return { allowed: false, note: `${tag} declares deprecated_in ${entry.deprecated_in}` };
+      note ??= `${tag} declares deprecated_in ${entry.deprecated_in}`;
+      continue;
     }
     const committedAt = Date.parse(runGit(["log", "-1", "--format=%cI", tag]).trim());
     const cooldownEnd = new Date(committedAt + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
     const removeAfter = new Date(`${entry.remove_after}T00:00:00Z`);
     if (removeAfter < cooldownEnd) {
-      return {
-        allowed: false,
-        note:
-          `remove_after is before ${cooldownEnd.toISOString().slice(0, 10)} ` +
-          `(${DEPRECATION_COOLDOWN_DAYS} days after ${tag})`,
-      };
+      note ??=
+        `remove_after is before ${cooldownEnd.toISOString().slice(0, 10)} ` +
+        `(${DEPRECATION_COOLDOWN_DAYS} days after ${tag})`;
+      continue;
     }
     if (Date.now() < removeAfter.getTime()) {
       return {
@@ -873,7 +899,7 @@ function deprecationVerdict(problem, tags) {
     }
     return { allowed: true, reason: `deprecated in ${version}` };
   }
-  return { allowed: false };
+  return note === undefined ? { allowed: false } : { allowed: false, note };
 }
 
 function compatibility(current) {
