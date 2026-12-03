@@ -63,6 +63,11 @@ const STREAM_NAMES: [&str; 2] = ["stdout", "stderr"];
 /// time the writer switches stream. Nothing is copied at the end, so a
 /// command that finishes near its timeout still returns its result.
 struct FullOutput {
+    /// The folder, when it is inside the workspace. A path that escapes it is
+    /// never written: the file tools could not read it anyway.
+    dir: Option<PathBuf>,
+    /// The path the result names, relative to the workspace so a Windows or
+    /// WSL machine resolves it the same way a POSIX one does.
     path: PathBuf,
     limits: SpillLimits,
     state: tokio::sync::Mutex<FullOutputState>,
@@ -78,6 +83,8 @@ const ENVELOPE_LINES: usize = 3;
 struct FullOutputState {
     bytes: usize,
     newlines: usize,
+    /// A pipe whose last chunk ended mid-line holds one open line.
+    open_line: [bool; 2],
     /// The head, in arrival order: the stream and its bytes, held until the
     /// file opens so the file starts with what the model already saw.
     prefix: Vec<(usize, Vec<u8>)>,
@@ -96,10 +103,10 @@ impl FullOutput {
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let seq = SPILL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("execute-{millis}-{}-{seq}.log", std::process::id());
         Self {
-            path: workdir
-                .join(FULL_OUTPUT_DIR)
-                .join(format!("execute-{millis}-{}-{seq}.log", std::process::id())),
+            dir: resolve_scoped(workdir, FULL_OUTPUT_DIR).ok(),
+            path: Path::new(FULL_OUTPUT_DIR).join(name),
             limits,
             state: tokio::sync::Mutex::new(FullOutputState::default()),
         }
@@ -115,18 +122,29 @@ impl FullOutput {
         state.bytes += chunk.len();
         let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
         state.newlines += newlines;
-        // A chunk that ends mid-line counts that line: the caller keeps whole
-        // lines, so a run of short lines is cut at a line boundary.
-        let lines = state.newlines + usize::from(chunk.last() != Some(&b'\n'));
+        if !chunk.is_empty() {
+            state.open_line[stream] = chunk.last() != Some(&b'\n');
+        }
+        // The result counts whole lines, and a pipe that stopped mid-line
+        // still holds one: the caller cuts at a line boundary.
+        let lines = state.newlines + state.open_line.iter().filter(|open| **open).count();
         let past = state.bytes + ENVELOPE_BYTES > self.limits.bytes
             || lines + ENVELOPE_LINES > self.limits.lines;
         // A head that would outgrow its window opens the file early: the
         // bytes past the window are exactly what the file is for.
         let overflow = state.prefix_bytes + chunk.len() > MAX_PIPE_BYTES;
         if state.file.is_none() && (past || overflow) {
-            if state.open(&self.path).await.is_err() {
-                state.broken = true;
-                return;
+            match &self.dir {
+                Some(dir) => {
+                    if state.open(dir, &self.path).await.is_err() {
+                        state.broken = true;
+                        return;
+                    }
+                }
+                None => {
+                    state.broken = true;
+                    return;
+                }
             }
         }
         match state.file.is_some() {
@@ -153,7 +171,9 @@ impl FullOutput {
         }
         if !whole {
             state.file = None;
-            tokio::fs::remove_file(&self.path).await.ok();
+            if let Some(dir) = &self.dir {
+                tokio::fs::remove_file(dir.join(&self.path)).await.ok();
+            }
             return None;
         }
         state.file.as_ref().map(|_| self.path.display().to_string())
@@ -161,14 +181,32 @@ impl FullOutput {
 }
 
 impl FullOutputState {
-    async fn open(&mut self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-            // Keep the log out of `git status` in a project that is a
-            // repository, without touching the user's own ignore rules.
-            tokio::fs::write(parent.join(".gitignore"), "*\n").await?;
+    /// `dir` is the folder inside the workspace; `path` is the file name
+    /// relative to the workspace root.
+    async fn open(&mut self, dir: &Path, path: &Path) -> std::io::Result<()> {
+        tokio::fs::create_dir_all(dir).await?;
+        // Keep the log out of `git status` in a project that is a repository,
+        // without touching the user's own ignore rules. `create_new` refuses
+        // an existing name, so a repository that ships this path as a symlink
+        // cannot make the tool write through it.
+        if let Ok(mut ignore) = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(".gitignore"))
+            .await
+        {
+            tokio::io::AsyncWriteExt::write_all(&mut ignore, b"*\n")
+                .await
+                .ok();
         }
-        self.file = Some(tokio::fs::File::create(path).await?);
+        let name = path.file_name().unwrap_or_default();
+        self.file = Some(
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.join(name))
+                .await?,
+        );
         self.last = None;
         let prefix = std::mem::take(&mut self.prefix);
         self.prefix_bytes = 0;
@@ -670,7 +708,7 @@ mod tests {
         assert!(out.stdout.len() <= MAX_PIPE_BYTES);
         assert!(out.stderr.len() <= MAX_PIPE_BYTES);
         let path = sink.finish().await.expect("a full-output file");
-        let body = std::fs::read_to_string(&path).unwrap();
+        let body = std::fs::read_to_string(dir.join(&path)).unwrap();
         assert!(body.starts_with("--- stdout ---\n"));
         assert!(
             body.contains("\n--- stderr ---\n"),
@@ -708,13 +746,17 @@ mod tests {
             .as_str()
             .expect("full_output_path in the meta")
             .to_string();
-        let file = Path::new(&path);
-        assert!(file.starts_with(&dir), "outside the workspace: {path}");
-        assert!(file.starts_with(dir.join(FULL_OUTPUT_DIR)));
+        // Relative to the workspace, so a Windows or WSL machine resolves it.
+        assert!(
+            path.starts_with(".guild/full-output/"),
+            "unexpected path: {path}"
+        );
+        let file = dir.join(&path);
+        assert!(file.exists(), "the file is in the workspace: {path}");
         // The log stays out of a project's `git status`.
         let ignore = std::fs::read_to_string(dir.join(FULL_OUTPUT_DIR).join(".gitignore")).unwrap();
         assert_eq!(ignore, "*\n");
-        let body = std::fs::read_to_string(file).unwrap();
+        let body = std::fs::read_to_string(&file).unwrap();
         assert!(
             body.starts_with("--- stdout ---\n"),
             "the file opens with the first stream"
@@ -727,6 +769,55 @@ mod tests {
         // The model's own view stays inside the window.
         assert!(outcome.output_for_model.len() <= MAX_MODEL_OUTPUT + 16);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A pipe that stopped mid-line still holds that line, whichever pipe
+    /// writes next.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_counts_an_open_line_across_streams() {
+        let dir = std::env::temp_dir().join(format!("guild-open-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = serde_json::json!({
+            "command": "printf oops >&2; printf 'ok\\n'",
+            "spill_after_lines": 4,
+        });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        assert!(
+            outcome
+                .meta
+                .as_ref()
+                .unwrap()
+                .get("full_output_path")
+                .is_some(),
+            "five lines pass a four-line threshold"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A repository can ship `.guild/full-output/.gitignore` as a symlink.
+    /// The tool must not write through it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlinked_ignore_file_is_left_alone() {
+        let base = std::env::temp_dir().join(format!("guild-link-{}", uuid::Uuid::now_v7()));
+        let dir = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(dir.join(FULL_OUTPUT_DIR)).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("notes.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join(FULL_OUTPUT_DIR).join(".gitignore")).unwrap();
+        let args = serde_json::json!({ "command": "echo hi", "spill_after_bytes": 4 });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        assert!(outcome
+            .meta
+            .as_ref()
+            .unwrap()
+            .get("full_output_path")
+            .is_some());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        std::fs::remove_dir_all(&base).ok();
     }
 
     /// The result adds an exit-code line and section headers around the
@@ -743,7 +834,9 @@ mod tests {
         let path = outcome.meta.as_ref().unwrap()["full_output_path"]
             .as_str()
             .expect("the formatted result passes the threshold");
-        assert!(std::fs::read_to_string(path).unwrap().contains("hi"));
+        assert!(std::fs::read_to_string(dir.join(path))
+            .unwrap()
+            .contains("hi"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -765,7 +858,7 @@ mod tests {
         sink.push(1, b"two").await;
         sink.push(0, b"three").await;
         let path = sink.finish().await.expect("a file");
-        let body = std::fs::read_to_string(&path).unwrap();
+        let body = std::fs::read_to_string(dir.join(&path)).unwrap();
         assert_eq!(
             body,
             "--- stdout ---\none\n--- stderr ---\ntwo\n--- stdout ---\nthree"
@@ -814,7 +907,7 @@ mod tests {
         let path = outcome.meta.as_ref().unwrap()["full_output_path"]
             .as_str()
             .expect("full_output_path in the meta");
-        let body = std::fs::read_to_string(path).unwrap();
+        let body = std::fs::read_to_string(dir.join(path)).unwrap();
         assert!(body.contains("\n5000\n"), "every line is in the file");
         assert!(body.len() < 1_000_000);
         std::fs::remove_dir_all(&dir).ok();
