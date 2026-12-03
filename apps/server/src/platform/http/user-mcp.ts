@@ -14,7 +14,7 @@
 // the MCP peer at call time only.
 
 import { createHash, randomBytes } from "node:crypto";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import { ApiError } from "../errors.js";
 import { requireUser, parseUuidParam, requireJsonBody, sendJson } from "./error.js";
@@ -363,40 +363,21 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
     return reply;
   });
 
-  // `POST /api/v1/mcp/servers/:id/probe` — live connect + list_tools. The
-  // probe failure is a result (HTTP 200, ok:false).
-  app.post("/api/v1/mcp/servers/:id/probe", async (req, reply) => {
+  const probeSavedServer = async (req: FastifyRequest, reply: FastifyReply) => {
     const user = await requireUser(auth, req);
     const id = parseUuidParam(req, "id");
     const row = await auth.userMcp.get(user.org_id, user.id, id);
     if (row === null) throw ApiError.notFound("no such server");
-    sendJson(
-      reply,
-      await probeServer({
-        name: row.name,
-        url: row.url,
-        connect: () => auth.userMcp.connect(row, auth.masterKey(), AbortSignal.timeout(20_000)),
-      }),
-    );
+    const connection =
+      row.oauth_enc === null
+        ? { headers: auth.userMcp.resolveHeaders(row.headers_enc, auth.masterKey()) }
+        : { connect: () => auth.userMcp.connect(row, auth.masterKey(), AbortSignal.timeout(20_000)) };
+    sendJson(reply, await probeServer({ name: row.name, url: row.url, ...connection }));
     return reply;
-  });
+  };
 
-  // `GET /api/v1/mcp/servers/:id/tools` — the same live probe path.
-  app.get("/api/v1/mcp/servers/:id/tools", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const id = parseUuidParam(req, "id");
-    const row = await auth.userMcp.get(user.org_id, user.id, id);
-    if (row === null) throw ApiError.notFound("no such server");
-    sendJson(
-      reply,
-      await probeServer({
-        name: row.name,
-        url: row.url,
-        connect: () => auth.userMcp.connect(row, auth.masterKey(), AbortSignal.timeout(20_000)),
-      }),
-    );
-    return reply;
-  });
+  app.post("/api/v1/mcp/servers/:id/probe", probeSavedServer);
+  app.get("/api/v1/mcp/servers/:id/tools", probeSavedServer);
 }
 
 /** The masked API view of one row (header names + previews, no values). */
