@@ -29,7 +29,7 @@ interface TurnSnapshot {
   orgId: string;
   chatId: string;
   userId: string;
-  /** The turn's enabled rows (headers still encrypted). */
+  /** Enabled connections and their server-provided discovery metadata. */
   servers: { id: string; name: string; description?: string; instructions?: string }[];
   tools: ResolvedTool[];
 }
@@ -146,9 +146,9 @@ export class UserMcpRuntime {
                 inputSchema: tool.inputSchema,
               });
             }
-          } catch (error) {
+          } catch {
             tools.length = 0;
-            this.warn(`MCP ${row.name} discovery failed: ${(error as Error).message}`);
+            this.deps.log.warn({ connectionId: row.id }, "personal MCP tool discovery failed");
           }
           results.push({ index, server, tools });
         }
@@ -197,10 +197,11 @@ export class UserMcpRuntime {
       let group = groups.get(tool.serverId);
       if (group === undefined) {
         const server = servers.get(tool.serverId);
+        const guidance = [server?.description, server?.instructions].filter(Boolean).join("\n\n");
         group = {
           name: tool.serverName,
-          description: server?.description ?? `Connected MCP server ${tool.serverName}.`,
-          ...(server?.instructions === undefined ? {} : { instructions: server.instructions }),
+          description: "Personal MCP connection.",
+          ...(guidance ? { instructions: guidance } : {}),
           tools: [],
         };
         groups.set(tool.serverId, group);

@@ -172,7 +172,7 @@ export function createNamespacedCodemodeExtension(
         const { namespaces } = await resolved(Number(input.conversationId), input.agent.callable);
         const directory = new Map<string, string>();
         for (const { name, description } of namespaces) {
-          directory.set(name, singleLineDescription(description ?? "").slice(0, 160));
+          directory.set(name, singleLineDescription(description ?? "").slice(0, 160).replaceAll("<", "&lt;").replaceAll(">", "&gt;"));
         }
         if (directory.size === 0) return undefined;
         return [

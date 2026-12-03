@@ -694,7 +694,8 @@ describe("user mcp chat runtime", () => {
       expect(direct).toContain("read");
       expect(direct).not.toContain("testsvr_add");
       const system = modelReq.messages.find((m) => m.role === "system")?.content ?? "";
-      expect(system).toContain("- testsvr — Add numbers and echo text.");
+      expect(system).toContain("- testsvr — Personal MCP connection.");
+      expect(system).not.toContain("Add numbers and echo text.");
       expect(system).not.toContain("testsvr_add");
       expect(system).not.toContain("Use add to sum precisely two numbers.");
     },

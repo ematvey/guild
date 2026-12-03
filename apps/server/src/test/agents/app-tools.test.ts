@@ -10,7 +10,6 @@ import {
   createAppCallGate,
   createAppTools,
   MAX_CALL_APP_RESULT_CHARS,
-  renderAppsIndex,
   type AppToolsContext,
 } from "../../agents/app-tools.js";
 import type { AppRow } from "../../platform/store/apps.js";
@@ -361,19 +360,5 @@ describe("createAppCallGate", () => {
   it("ignores a tool that is not call_app", async () => {
     reset();
     expect(await gate().decision(1, { id: "c", name: "bash", arguments: {} } as never)).toBeUndefined();
-  });
-});
-
-describe("renderAppsIndex", () => {
-  it("renders nothing for no Apps", () => {
-    expect(renderAppsIndex([])).toBeNull();
-  });
-
-  it("names each App with its functions and whether the member may edit it", () => {
-    const text = renderAppsIndex([appRow(), appRow({ id: OTHER_APP, name: "Sales board", can_edit: false })])!;
-    expect(text).toContain(`id ${APP}`);
-    expect(text).toContain("deals_by_stage, create_deal");
-    expect(text).toContain("editable by you");
-    expect(text).toContain("Sales board");
   });
 });
