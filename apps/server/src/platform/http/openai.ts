@@ -42,6 +42,7 @@ function traceMessages(messages: readonly InternalMessage[]): string {
   return JSON.stringify(messages.slice(-32).map((message) => ({
     role: message.role,
     parts: [
+      ...(message.reasoning ? [{ type: "reasoning", content: message.reasoning.slice(0, 4000) }] : []),
       ...(message.content ? [{
         type: message.role === "tool" ? "tool_call_response" : "text",
         ...(message.role === "tool"
@@ -429,7 +430,9 @@ async function handleChatCompletions(
     requestId,
     trace,
     completionChars: completionChars(acc),
-    output: trace?.input === undefined ? undefined : traceMessages([{ role: "assistant", content: acc.text, tool_calls: acc.calls }]),
+    output: trace?.input === undefined ? undefined : traceMessages([{
+      role: "assistant", content: acc.text, reasoning: acc.reasoning, tool_calls: acc.calls,
+    }]),
     finishReason,
     stream: false,
   });
@@ -576,7 +579,7 @@ function streamChunks(
             reasoningLen +
             calls.reduce((n, c) => n + (typeof c.arguments === "string" ? c.arguments.length : 0), 0),
           output: meta.trace?.input === undefined ? undefined : traceMessages([{
-            role: "assistant", content: completionText.join(""), tool_calls: calls,
+            role: "assistant", content: completionText.join(""), reasoning: completionReasoning.join(""), tool_calls: calls,
           }]),
           finishReason: finish,
           stream: true,

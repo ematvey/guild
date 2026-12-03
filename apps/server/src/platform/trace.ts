@@ -416,6 +416,7 @@ export class TraceStore {
           "gen_ai.system_instructions": modelCall && this.capturesOtlpContent ? span.systemInstructions : undefined,
           "gen_ai.usage.input_tokens": span.tokens_in,
           "gen_ai.usage.output_tokens": span.tokens_out,
+          "gen_ai.usage.reasoning.output_tokens": span.reasoning_tokens || undefined,
           "gen_ai.tool.name": modelCall ? undefined : span.name,
           "gen_ai.tool.call.id": typeof callId === "string" ? callId : undefined,
           "guild.run.id": span.run_id,
