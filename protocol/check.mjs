@@ -78,7 +78,7 @@ async function main() {
   // Compatibility first: a break against a shipped client is the finding
   // that matters most, and fixtures edited to match it would hide nothing.
   const newestStable = stableTag();
-  loadDeprecations(newestStable === undefined ? [] : deprecationsAt(newestStable));
+  loadDeprecations(newestStable === undefined ? undefined : deprecationsAt(newestStable));
   const compat = compatibility(schemas);
   if (compat.missing !== undefined) {
     // Without a baseline nothing holds the schemas to what installed clients
@@ -822,7 +822,10 @@ function loadDeprecations(shipped) {
     return [];
   }
   const entries = parseDeprecations(raw, "deprecations.json");
-  const declared = new Set((shipped ?? []).map((entry) => `${entry.target} ${entry.kind}`));
+  // Without a baseline every entry looks new; the compatibility check is
+  // skipped there too, so only the syntax stands.
+  if (shipped === undefined) return entries;
+  const declared = new Set(shipped.map((entry) => `${entry.target} ${entry.kind}`));
   const earliest = new Date(Date.now() + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
   for (const entry of entries) {
     if (declared.has(`${entry.target} ${entry.kind}`)) continue;
@@ -866,42 +869,82 @@ function deprecationsAt(tag) {
   return deprecationsByTag.get(tag);
 }
 
-/// Whether a compatibility break is a declared removal whose cooldown ended.
-/// The first stable release that declared this exact target and kind wins; its
-/// entry must name its own release, so a commit cannot cite an older tag that
-/// never deprecated the shape. A malformed entry or a running cooldown leaves
-/// the break in place and says why.
-function deprecationVerdict(problem, tags) {
-  const target = `${problem.dir} ${problem.where}`;
-  let note;
-  for (const tag of tags) {
-    const entry = deprecationsAt(tag).find(
-      (candidate) => candidate.target === target && candidate.kind === problem.kind,
-    );
-    if (entry === undefined) continue;
-    const version = tag.slice("client-v".length);
-    if (entry.deprecated_in !== version) {
-      note ??= `${tag} declares deprecated_in ${entry.deprecated_in}`;
-      continue;
+/// The schemas each stable release shipped.
+const schemasByTag = new Map();
+function schemasAt(tag) {
+  if (!schemasByTag.has(tag)) {
+    const schemas = new Map();
+    for (const name of COMPAT_SCHEMAS) {
+      try {
+        schemas.set(name, JSON.parse(runGit(["show", `${tag}:protocol/${name}.schema.json`])));
+      } catch {
+        // The release predates the schema: nothing shipped to break.
+      }
     }
-    const committedAt = Date.parse(runGit(["log", "-1", "--format=%cI", tag]).trim());
-    const cooldownEnd = new Date(committedAt + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
-    const removeAfter = new Date(`${entry.remove_after}T00:00:00Z`);
-    if (removeAfter < cooldownEnd) {
-      note ??=
-        `remove_after is before ${cooldownEnd.toISOString().slice(0, 10)} ` +
-        `(${DEPRECATION_COOLDOWN_DAYS} days after ${tag})`;
-      continue;
-    }
-    if (Date.now() < removeAfter.getTime()) {
-      return {
-        allowed: false,
-        note: `deprecated in ${version}; removal allowed after ${entry.remove_after}`,
-      };
-    }
-    return { allowed: true, reason: `deprecated in ${version}` };
+    schemasByTag.set(tag, schemas);
   }
-  return note === undefined ? { allowed: false } : { allowed: false, note };
+  return schemasByTag.get(tag);
+}
+
+/// Whether `where` names a real shape in `tag`: a definition, a property, or a
+/// union variant. A declaration is valid only for a shape that release
+/// already carried, so an entry cannot pre-register a future field and start
+/// its cooldown early.
+function shapeExists(tag, where, kind) {
+  const [file, ...path] = where.split(".");
+  const defs = schemasAt(tag).get(file)?.$defs ?? {};
+  const def = defs[path[0]];
+  if (kind === "definition") return def !== undefined;
+  if (def === undefined) return false;
+  if (path.length === 1) return true;
+  if (kind === "variant") {
+    return (def.oneOf ?? []).some((variant) => {
+      const name = variant.$ref?.replace("#/$defs/", "");
+      const resolved = variant.$ref === undefined ? variant : defs[name];
+      return resolved?.properties?.type?.const === path[1];
+    });
+  }
+  return def.properties?.[path[1].replace(/\[\]$/, "")] !== undefined;
+}
+
+/// Whether a compatibility break is a declared removal whose cooldown ended.
+/// The declaration must be in force at the baseline: it sits in the newest
+/// stable release, which still carries the shape until the removal ships. It
+/// must name a release that already carried the shape, and that release's
+/// commit starts the cooldown. A malformed entry or a running cooldown leaves
+/// the break in place and says why.
+function deprecationVerdict(problem, baseline) {
+  if (baseline === undefined) return { allowed: false };
+  const target = `${problem.dir} ${problem.where}`;
+  const entry = deprecationsAt(baseline).find(
+    (candidate) => candidate.target === target && candidate.kind === problem.kind,
+  );
+  if (entry === undefined) return { allowed: false };
+  const version = entry.deprecated_in;
+  const tag = `client-v${version}`;
+  try {
+    runGit(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`]);
+  } catch {
+    return { allowed: false, note: `${tag} is not a tag` };
+  }
+  if (!shapeExists(tag, problem.where, problem.kind)) {
+    return { allowed: false, note: `${tag} does not carry ${problem.where}` };
+  }
+  const committedAt = Date.parse(runGit(["log", "-1", "--format=%cI", tag]).trim());
+  const cooldownEnd = new Date(committedAt + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
+  const removeAfter = new Date(`${entry.remove_after}T00:00:00Z`);
+  if (removeAfter < cooldownEnd) {
+    return {
+      allowed: false,
+      note:
+        `remove_after is before ${cooldownEnd.toISOString().slice(0, 10)} ` +
+        `(${DEPRECATION_COOLDOWN_DAYS} days after ${tag})`,
+    };
+  }
+  if (Date.now() < removeAfter.getTime()) {
+    return { allowed: false, note: `deprecated in ${version}; removal allowed after ${entry.remove_after}` };
+  }
+  return { allowed: true, reason: `deprecated in ${version}` };
 }
 
 function compatibility(current) {
@@ -1087,13 +1130,10 @@ function compatibility(current) {
     compareNode(dirs, key, file, defOf(old, key), file, after);
   }
 
-  const stable = runGit(["tag", "--list", "client-v*", "--sort=v:refname"])
-    .split("\n")
-    .filter((candidate) => /^client-v\d+\.\d+\.\d+$/.test(candidate));
   const allowed = [];
   const remaining = [];
   for (const problem of problems) {
-    const verdict = deprecationVerdict(problem, stable);
+    const verdict = deprecationVerdict(problem, tag);
     if (verdict.allowed) {
       allowed.push(`compat ${problem.dir} ${problem.where}: ${problem.message} (${verdict.reason})`);
     } else {
