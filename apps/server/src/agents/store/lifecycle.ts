@@ -4,6 +4,8 @@
 
 import { ApiError } from "../../platform/errors.js";
 import { withTransaction, type PlatformPool } from "../../platform/db.js";
+import type { TraceStore } from "../../platform/trace.js";
+import { mirrorFinishedRun } from "./run-finish.js";
 import type { UserRow } from "../../platform/store/identity.js";
 import type { Agent, AgentStatus, AgentThread } from "../types.js";
 import type { AgentCatalog } from "./catalog.js";
@@ -26,6 +28,7 @@ export class AgentLifecycleStore {
     private readonly catalog: Pick<AgentCatalog, "requireAccess" | "fetchInOrg">,
     private readonly threads: Pick<AgentThreadStore, "listThreads">,
     private readonly runs: Pick<AgentRunStore, "listRoutines" | "listRuns">,
+    private readonly trace?: TraceStore,
   ) {}
 
   async archive(user: UserRow, agentId: string): Promise<Agent> {
@@ -58,17 +61,15 @@ export class AgentLifecycleStore {
    *  their turns. Archive and delete call it: an agent leaving service
    *  stops its work. */
   async cancelAgentRuns(agentId: string): Promise<string[]> {
-    const res = await this.pool.query<{ chat_id: string }>(
-      `WITH cancelled AS (
-         UPDATE agent_runs r SET status = 'cancelled', finished_at = now()
+    const res = await this.pool.query<{ run_id: string; chat_id: string }>(
+      `UPDATE agent_runs r SET status = 'cancelled', finished_at = now()
          FROM agent_threads t
          WHERE t.id = r.thread_id AND t.agent_id = $1 AND r.status IN ('queued', 'running')
-         RETURNING t.chat_id
-       )
-       SELECT DISTINCT chat_id FROM cancelled`,
+         RETURNING r.id AS run_id, t.chat_id`,
       [agentId],
     );
-    return res.rows.map((row) => row.chat_id);
+    for (const row of res.rows) mirrorFinishedRun(this.pool, this.trace, row.run_id);
+    return [...new Set(res.rows.map((row) => row.chat_id))];
   }
 
   /** Phase one of deletion: hide the agent and start the org grace period.

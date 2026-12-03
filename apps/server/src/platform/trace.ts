@@ -350,7 +350,7 @@ export class TraceStore {
     }
   }
 
-  private track(write: Promise<void>): Promise<void> {
+  trackWrite(write: Promise<void>): Promise<void> {
     this.writes.add(write);
     void write.then(() => this.writes.delete(write));
     return write;
@@ -375,7 +375,7 @@ export class TraceStore {
           "guild.run.status": trace.status,
         });
     }
-    return this.track(this.writeTrace(trace));
+    return this.trackWrite(this.writeTrace(trace));
   }
 
   private async writeTrace(trace: TraceRecordInput): Promise<void> {
@@ -446,7 +446,7 @@ export class TraceStore {
             this.capturesOtlpContent ? span.output : undefined,
         }, modelCall ? 3 : 1);
     }
-    return this.track(this.writeSpan(span));
+    return this.trackWrite(this.writeSpan(span));
   }
 
   private exportSpan(
@@ -565,7 +565,7 @@ export class TraceStore {
       await response.body?.cancel();
       if (!response.ok) console.warn(`OTLP trace export failed (HTTP ${response.status})`);
     };
-    void this.track(new Promise<void>((resolve) => {
+    void this.trackWrite(new Promise<void>((resolve) => {
       this.exportQueue.push(() => {
         this.activeExports++;
         void send().catch(() => console.warn("OTLP trace export failed")).finally(() => {
@@ -678,7 +678,7 @@ export class TraceStore {
     traceId: string = requestId,
   ): Promise<void> {
     if (!this.tracePayloads) return Promise.resolve();
-    return this.track(this.writePayload(requestId, orgId, kind, body, traceId));
+    return this.trackWrite(this.writePayload(requestId, orgId, kind, body, traceId));
   }
 
   private async writePayload(

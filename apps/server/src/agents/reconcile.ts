@@ -4,6 +4,8 @@
 // settles the parent's strip.
 
 import type { Logger } from "pino";
+import type { TraceStore } from "../platform/trace.js";
+import { mirrorFinishedRun } from "./store/run-finish.js";
 import type { PlatformPool } from "../platform/db.js";
 import { chatsWithUndeliveredResults, failOrphanedRun, staleRuns } from "./store/stale-runs.js";
 import { notifySubagentTree } from "./store/tree.js";
@@ -11,6 +13,7 @@ import type { ChildRunFinished } from "./delivery.js";
 
 export interface ReconcileDeps {
   pool: PlatformPool;
+  trace?: TraceStore;
   runtime: {
     stopChat(chatId: string): Promise<void>;
     canStopChat(chatId: string): boolean;
@@ -45,6 +48,7 @@ export async function failStaleRuns(
   for (const run of stale) {
     if (!(await failOrphanedRun(deps.pool, run.id))) continue;
     failed += 1;
+    mirrorFinishedRun(deps.pool, deps.trace, run.id);
     await notifySubagentTree(deps.pool, run.thread_id);
 
     // An orphaned child still owes its parent a result.
