@@ -558,7 +558,19 @@ export class MachineExecutionEnv implements ExecutionEnv {
     // argv form over machine dispatch).
     const line = typeof command === "string" ? command : command.map(shellQuote).join(" ");
     let streamed = 0;
-    const outcome = await this.runTool("execute", { command: line, timeout_ms: timeoutMs }, _context);
+    // The caller's spill threshold goes with the command: the machine writes
+    // the complete output to a file inside the workspace and answers with its
+    // path, and the harness names that path to the model.
+    const spillAfter = options?.spill?.afterBytes;
+    const outcome = await this.runTool(
+      "execute",
+      {
+        command: line,
+        timeout_ms: timeoutMs,
+        ...(spillAfter === undefined ? {} : { spill_after_bytes: spillAfter }),
+      },
+      _context,
+    );
     if (_context.abortSignal?.aborted) return err(new ExecutionError("aborted", "aborted"));
     if (options?.onOutput !== undefined && outcome.content.length > streamed) {
       const info: ShellOutputInfo = { stream: "stdout" };
@@ -569,7 +581,9 @@ export class MachineExecutionEnv implements ExecutionEnv {
     if (outcome.is_error && /timed out/i.test(outcome.content)) {
       return err(new ExecutionError("timeout", outcome.content));
     }
-    return ok({ exitCode: outcome.is_error ? 1 : 0 });
+    const meta = (outcome.meta ?? {}) as { full_output_path?: unknown };
+    const spillPath = typeof meta.full_output_path === "string" ? meta.full_output_path : undefined;
+    return ok({ exitCode: outcome.is_error ? 1 : 0, ...(spillPath === undefined ? {} : { spillPath }) });
   }
 
   async cleanup(_context: Context): Promise<void> {}
