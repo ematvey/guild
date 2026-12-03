@@ -169,27 +169,30 @@ export function useOutgoing(deps: OutgoingDeps) {
       return;
     }
     const target = command.chatId ?? command.originChatId;
-    detachCommandDraft(command, {
-      read: (target) => ({
-        text: openChatIdRef.current === target ? promptRef.current : readDraft(draftStorage, target),
-        files: pendingDraftsRef.current.get(target) ?? [],
-      }),
-      clear: (target) => {
-        writeDraft(draftStorage, target, "");
-        pendingDraftsRef.current.set(target, []);
-        persistFiles(target, []);
-        // A first send holds the scratch composer as-is (text visible,
-        // input blocked) until the create responds and the route moves —
-        // clearing here would flash an emptied new-chat screen. The
-        // created() handover below empties the composer at navigation.
-        if (target !== null && openChatIdRef.current === target) {
-          promptRef.current = "";
-          setPrompt("");
-          setPending([]);
-          requestAnimationFrame(autoGrow);
-        }
-      },
-    });
+    const detachDraft = () =>
+      detachCommandDraft(command, {
+        read: (target) => ({
+          text: openChatIdRef.current === target ? promptRef.current : readDraft(draftStorage, target),
+          files: pendingDraftsRef.current.get(target) ?? [],
+        }),
+        clear: (target) => {
+          writeDraft(draftStorage, target, "");
+          pendingDraftsRef.current.set(target, []);
+          persistFiles(target, []);
+          // A first send holds the scratch composer as-is (text visible,
+          // input blocked) until the create responds and the route moves —
+          // clearing here would flash an emptied new-chat screen. The
+          // created() handover below empties the composer at navigation.
+          if (target !== null && openChatIdRef.current === target) {
+            promptRef.current = "";
+            setPrompt("");
+            setPending([]);
+            requestAnimationFrame(autoGrow);
+          }
+        },
+      });
+    const keepDraftDuringUpload = target !== null && command.attachments.length > 0;
+    if (!keepDraftDuringUpload) detachDraft();
     if (command.accepted) {
       deliveringRef.current.delete(command.id);
       return;
@@ -293,6 +296,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         },
         submit: async (cid, id, body) => {
           if (!mountedRef.current) throw new Error("Chat session closed");
+          if (keepDraftDuringUpload) detachDraft();
           rememberCommand(localStorage, outgoingScope, command);
           await sendChatNoStream(
             cid,
@@ -369,7 +373,10 @@ export function useOutgoing(deps: OutgoingDeps) {
       return;
     }
     const retry = [...outgoingRef.current.values()].find(
-      (c) => c.error && (c.chatId ?? c.originChatId) === chatId && matchesCommandDraft(c, text, attachments),
+      (c) =>
+        (c.error || (fromComposer && deliveringRef.current.has(c.id))) &&
+        (c.chatId ?? c.originChatId) === chatId &&
+        matchesCommandDraft(c, text, attachments),
     );
     if (retry) {
       await deliverOutgoing(retry);
