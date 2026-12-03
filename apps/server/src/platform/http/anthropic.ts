@@ -21,6 +21,7 @@ import {
   clientTemperature,
   providerFailure,
   readTraceHeaders,
+  isDurableTurn,
   GATEWAY_BODY_LIMIT_BYTES,
   type GatewayContext,
   type GatewayCredential,
@@ -335,9 +336,10 @@ async function handleMessages(
   }
   const [system, internal] = toInternal(req0);
   const tools = req0.tools !== undefined && req0.tools !== null ? toToolSpecs(req0.tools) : null;
-  // The in-app harness stamps every Turn call with its cause header.
-  const durableTurn =
-    credential.internal && readTraceHeaders(req.headers as Record<string, unknown>, credential).cause !== "";
+  const durableTurn = isDurableTurn(
+    credential,
+    readTraceHeaders(req.headers as Record<string, unknown>, credential),
+  );
 
   const call = await dispatch(
     gateway,

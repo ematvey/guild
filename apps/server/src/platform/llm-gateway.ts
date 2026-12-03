@@ -97,6 +97,14 @@ export function readTraceHeaders(headers: Record<string, unknown>, credential: G
   };
 }
 
+/** Whether the call comes from the harness's durable Turn, which retries the
+ *  whole gateway call itself and so gets one provider attempt. Every other
+ *  internal caller — the approval judge — has no outer retry and keeps the
+ *  full budget. */
+export function isDurableTurn(credential: GatewayCredential, headers: GatewayTraceHeaders): boolean {
+  return credential.internal && headers.cause !== "" && !headers.internalCaller;
+}
+
 /** Credential resolved by a gateway auth extractor: a real api_keys row, or
  *  the config-minted internal key (spec decision 7 — the pi-durable harness
  *  calls /openai/v1 over loopback with it; never issued via the API). */
