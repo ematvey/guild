@@ -20,6 +20,7 @@ import {
   ProxyError,
   clientTemperature,
   providerFailure,
+  readTraceHeaders,
   GATEWAY_BODY_LIMIT_BYTES,
   type GatewayContext,
   type GatewayCredential,
@@ -334,6 +335,9 @@ async function handleMessages(
   }
   const [system, internal] = toInternal(req0);
   const tools = req0.tools !== undefined && req0.tools !== null ? toToolSpecs(req0.tools) : null;
+  // The in-app harness stamps every Turn call with its cause header.
+  const durableTurn =
+    credential.internal && readTraceHeaders(req.headers as Record<string, unknown>, credential).cause !== "";
 
   const call = await dispatch(
     gateway,
@@ -344,9 +348,10 @@ async function handleMessages(
     tools,
     req0.max_tokens ?? null,
     clientTemperature(req0.temperature),
-    // The in-app harness retries the whole gateway call, so the provider
-    // layer does not repeat its attempt for it.
-    credential.internal ? 1 : undefined,
+    // A durable Turn retries the whole gateway call itself, so the provider
+    // layer does not repeat its attempt for it. Other internal callers (the
+    // approval judge) have no such retry and keep the full budget.
+    durableTurn ? 1 : undefined,
   );
   const model = call.model;
   const provider = call.provider;

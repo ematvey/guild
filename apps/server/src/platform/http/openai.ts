@@ -321,6 +321,8 @@ async function handleChatCompletions(
         }))
       : null;
   const traceHeaders = readTraceHeaders(req.headers as Record<string, unknown>, credential);
+  // The in-app harness stamps every Turn call with its cause header.
+  const durableTurn = credential.internal && traceHeaders.cause !== "";
   const startedAt = Date.now();
   // One request id across the usage event, the llm span, and the payload
   // rows; internal callers may pin their own (the judge's
@@ -355,9 +357,10 @@ async function handleChatCompletions(
     tools,
     limitField ?? null,
     clientTemperature(req0.temperature),
-    // The in-app harness retries the whole gateway call, so the provider
-    // layer does not repeat its attempt for it.
-    credential.internal ? 1 : undefined,
+    // A durable Turn retries the whole gateway call itself, so the provider
+    // layer does not repeat its attempt for it. Other internal callers (the
+    // approval judge) have no such retry and keep the full budget.
+    durableTurn ? 1 : undefined,
   );
   const completionId = `chatcmpl-${uuidv7()}`;
   const model = call.model;
