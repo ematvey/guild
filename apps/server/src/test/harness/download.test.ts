@@ -1,6 +1,6 @@
-// download: one tool, two file kinds, two delivery targets. The bytes come
-// from object storage — an attachment the user sent, or a tool artifact the
-// server stored; the destination is the environment the call runs in.
+// download: one tool, one file kind, two delivery targets. The bytes come
+// from object storage — an attachment the user sent; the destination is the
+// environment the call runs in. A tool result is not a chat file.
 
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,7 +8,6 @@ import path from "node:path";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { attachmentObjectKey, type AttachmentRow } from "../../platform/store/attachments.js";
-import { toolArtifactObjectKey, type ToolArtifactRow } from "../../platform/store/tool-artifacts.js";
 import { createDownloadTool } from "../../harness/chat-files.js";
 
 const CHAT = "11111111-1111-7111-8111-111111111111";
@@ -38,27 +37,11 @@ const foreign: AttachmentRow = {
   chat_id: "44444444-4444-7444-8444-444444444444",
 };
 
-const artifact: ToolArtifactRow = {
-  id: "01a1e3c0-0000-7000-8000-00000000abcd",
-  org_id: ORG,
-  chat_id: CHAT,
-  filename: "Acme_Patent_Pipeline.csv",
-  content_type: "text/csv",
-  size_bytes: 12,
-  tool_name: "drive_get_file",
-  call_id: "call-1",
-  created_at: "2026-11-16T09:47:28.000000Z",
-};
-
 class FakeObjects {
   readonly bytes = new Map<string, Buffer>();
 
   seedAttachment(row: AttachmentRow, content: string): void {
     this.bytes.set(attachmentObjectKey(ORG, row.id, row.filename), Buffer.from(content));
-  }
-
-  seedArtifact(row: ToolArtifactRow, content: string): void {
-    this.bytes.set(toolArtifactObjectKey(ORG, row.id, row.filename), Buffer.from(content));
   }
 
   async get(key: string): Promise<Buffer> {
@@ -70,14 +53,12 @@ class FakeObjects {
 
 function harness(
   rows: readonly AttachmentRow[],
-  artifacts: readonly ToolArtifactRow[],
   objects: FakeObjects,
   env: NodeExecutionEnv,
   machine?: { dir: string; requests: Array<{ machine: string; cwd?: string }> },
 ) {
   const tool = createDownloadTool({
     attachments: { reachableFromChat: async () => [...rows] },
-    artifacts: { listForChat: async () => [...artifacts] },
     objects,
     chatOfConversation: async () => CHAT,
     orgOfConversation: async () => ORG,
@@ -110,7 +91,7 @@ describe("download", () => {
     const objects = new FakeObjects();
     objects.seedAttachment(statement, "project document");
     const machine = { dir: project, requests: [] as Array<{ machine: string; cwd?: string }> };
-    const { call } = harness([statement], [], objects, new NodeExecutionEnv({ cwd: sandbox }), machine);
+    const { call } = harness([statement], objects, new NodeExecutionEnv({ cwd: sandbox }), machine);
     for (const destination of ["notes/report.pdf", "AGENTS.md"]) {
       const result = await call({ file: statement.id, path: destination, machine: "WORKSTATION-A", overwrite: true });
       expect(result.isError).toBeUndefined();
@@ -120,7 +101,7 @@ describe("download", () => {
   it("refuses imported bytes over protected memory, including equivalent path spellings", async () => {
     const objects = new FakeObjects();
     objects.seedAttachment(statement, "replacement");
-    const { call } = harness([statement], [], objects, new NodeExecutionEnv({ cwd: sandbox }));
+    const { call } = harness([statement], objects, new NodeExecutionEnv({ cwd: sandbox }));
     await writeFile(path.join(sandbox, "MEMORY.md"), "newer notes");
     for (const destination of ["MEMORY.md", "./MEMORY.md", "notes/lesson.md", "memories/lesson.md"]) {
       const result = await call({ file: statement.id, path: destination, overwrite: true });
@@ -131,7 +112,7 @@ describe("download", () => {
   it("writes an attachment to the path the caller names", async () => {
     const objects = new FakeObjects();
     objects.seedAttachment(statement, "pdf-bytes\n");
-    const { call } = harness([statement, other], [], objects, new NodeExecutionEnv({ cwd: sandbox }));
+    const { call } = harness([statement, other], objects, new NodeExecutionEnv({ cwd: sandbox }));
 
     const result = await call({ file: "Statement_22.10.2026.pdf", path: "in/statement.pdf" });
     expect(result.isError).toBeUndefined();
@@ -139,14 +120,14 @@ describe("download", () => {
     expect(await readFile(path.join(sandbox, "in", "statement.pdf"), "utf8")).toBe("pdf-bytes\n");
   });
 
-  it("writes a stored tool artifact: the file the server saved is a chat file", async () => {
+  it("refuses a stored tool result: a tool result is not a chat file", async () => {
     const objects = new FakeObjects();
-    objects.seedArtifact(artifact, "a,b\n1,2\n");
-    const { call } = harness([], [artifact], objects, new NodeExecutionEnv({ cwd: sandbox }));
+    const { call } = harness([], objects, new NodeExecutionEnv({ cwd: sandbox }));
 
-    const result = await call({ file: artifact.filename, path: "pipeline.csv" });
-    expect(result.isError).toBeUndefined();
-    expect(await readFile(path.join(sandbox, "pipeline.csv"), "utf8")).toBe("a,b\n1,2\n");
+    const result = await call({ file: "Acme_Patent_Pipeline.csv", path: "pipeline.csv" });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.output)).toContain("no file named Acme_Patent_Pipeline.csv");
+    expect(await readFile(path.join(sandbox, "pipeline.csv")).catch(() => null)).toBeNull();
   });
 
   it("writes into a machine the call names, not into the chat's own folder", async () => {
@@ -154,7 +135,7 @@ describe("download", () => {
     objects.seedAttachment(statement, "pdf-bytes\n");
     const dir = await mkdtemp(path.join(tmpdir(), "guild-download-machine-"));
     const machine = { dir, requests: [] as Array<{ machine: string; cwd?: string }> };
-    const { call } = harness([statement], [], objects, new NodeExecutionEnv({ cwd: sandbox }), machine);
+    const { call } = harness([statement], objects, new NodeExecutionEnv({ cwd: sandbox }), machine);
 
     const result = await call({ file: statement.id, path: "patents/statement.pdf", machine: "WORKSTATION-A" });
     expect(result.isError).toBeUndefined();
@@ -167,7 +148,7 @@ describe("download", () => {
   it("writes into the project folder when the call runs on the machine", async () => {
     const objects = new FakeObjects();
     objects.seedAttachment(statement, "pdf-bytes\n");
-    const { call } = harness([statement, other], [], objects, new NodeExecutionEnv({ cwd: project }));
+    const { call } = harness([statement, other], objects, new NodeExecutionEnv({ cwd: project }));
 
     const result = await call({ file: statement.id, path: "docs/signed.pdf" });
     expect(result.isError).toBeUndefined();
@@ -178,7 +159,7 @@ describe("download", () => {
   it("refuses a download without a destination", async () => {
     const objects = new FakeObjects();
     objects.seedAttachment(statement, "pdf-bytes\n");
-    const { call } = harness([statement], [], objects, new NodeExecutionEnv({ cwd: sandbox }));
+    const { call } = harness([statement], objects, new NodeExecutionEnv({ cwd: sandbox }));
 
     const result = await call({ file: statement.id });
     expect(result.isError).toBe(true);
@@ -188,7 +169,7 @@ describe("download", () => {
   it("refuses a destination outside the working folder", async () => {
     const objects = new FakeObjects();
     objects.seedAttachment(statement, "pdf-bytes\n");
-    const { call } = harness([statement], [], objects, new NodeExecutionEnv({ cwd: sandbox }));
+    const { call } = harness([statement], objects, new NodeExecutionEnv({ cwd: sandbox }));
 
     for (const bad of ["../escape.pdf", "/etc/escape.pdf"]) {
       const result = await call({ file: statement.id, path: bad });
@@ -200,7 +181,7 @@ describe("download", () => {
   it("refuses to replace an existing file unless overwrite is set", async () => {
     const objects = new FakeObjects();
     objects.seedAttachment(statement, "new-bytes\n");
-    const { call } = harness([statement], [], objects, new NodeExecutionEnv({ cwd: sandbox }));
+    const { call } = harness([statement], objects, new NodeExecutionEnv({ cwd: sandbox }));
     const target = path.join(sandbox, "kept.pdf");
     await writeFile(target, "old-bytes\n");
 
@@ -216,7 +197,7 @@ describe("download", () => {
 
   it("refuses an ambiguous filename and names the ids", async () => {
     const twin = { ...other, filename: statement.filename };
-    const { call } = harness([statement, twin], [], new FakeObjects(), new NodeExecutionEnv({ cwd: sandbox }));
+    const { call } = harness([statement, twin], new FakeObjects(), new NodeExecutionEnv({ cwd: sandbox }));
     const result = await call({ file: statement.filename, path: "x.pdf" });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.output)).toContain(twin.id);
@@ -225,7 +206,7 @@ describe("download", () => {
   it("never reads another chat's file", async () => {
     const objects = new FakeObjects();
     objects.seedAttachment(foreign, "secret\n");
-    const { call } = harness([statement], [], objects, new NodeExecutionEnv({ cwd: sandbox }));
+    const { call } = harness([statement], objects, new NodeExecutionEnv({ cwd: sandbox }));
     const result = await call({ file: foreign.id, path: "secret.pdf" });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.output)).toContain(`no file named ${foreign.id}`);

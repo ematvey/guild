@@ -11,7 +11,7 @@
 //! non-login exec (which works precisely because it skips the broken
 //! bootstrap), and retries the command once.
 
-use super::{resolve_scoped, truncate, Tool, ToolFailure, ToolOutcome};
+use super::{resolve_scoped, truncate, Tool, ToolFailure, ToolOutcome, MAX_MODEL_OUTPUT};
 #[cfg(windows)]
 use crate::sync::LockExt;
 use async_trait::async_trait;
@@ -28,24 +28,87 @@ const MAX_TIMEOUT_MS: u64 = 300_000;
 // Retain at most this much per pipe while continuing to drain the child.
 const MAX_PIPE_BYTES: usize = 64 * 1024;
 
-async fn collect_pipe(mut pipe: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt;
+// Where the complete output of a call lands once it passes the retained
+// window. Inside the working folder, so `read_file` can open it: the file
+// tools are scoped to the workspace, and a path outside it would be a
+// pointer nothing can follow.
+const FULL_OUTPUT_DIR: &str = ".guild/full-output";
+
+/// The full-output file of one call: its folder and its name stem.
+struct Spill {
+    dir: PathBuf,
+    stem: String,
+}
+
+impl Spill {
+    fn new(workdir: &Path) -> Self {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        Self {
+            dir: workdir.join(FULL_OUTPUT_DIR),
+            stem: format!("execute-{millis}-{}", std::process::id()),
+        }
+    }
+
+    fn part(&self, stream: &str) -> PathBuf {
+        self.dir.join(format!(".{}.{stream}.part", self.stem))
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.join(format!("{}.log", self.stem))
+    }
+}
+
+/// One pipe's bytes: the retained head, plus the file that holds all of it
+/// once the call passes the spill threshold.
+struct Captured {
+    kept: Vec<u8>,
+    part: Option<PathBuf>,
+}
+
+/// Drains one pipe to the end. The first `threshold` bytes of the call are
+/// kept in memory (each pipe keeps its own head); past that, this pipe's
+/// bytes go to its part file as they arrive, so memory stays bounded while
+/// the file stays complete.
+async fn collect_pipe(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+    part: PathBuf,
+    threshold: usize,
+    seen: &std::sync::atomic::AtomicUsize,
+) -> std::io::Result<Captured> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut kept = Vec::new();
     let mut buffer = [0u8; 8192];
-    let mut truncated = false;
+    let mut file: Option<tokio::fs::File> = None;
     loop {
         let n = pipe.read(&mut buffer).await?;
         if n == 0 {
             break;
         }
-        let retain = n.min(MAX_PIPE_BYTES.saturating_sub(kept.len()));
-        kept.extend_from_slice(&buffer[..retain]);
-        truncated |= retain < n;
+        let chunk = &buffer[..n];
+        let before = seen.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        if file.is_none() && before + n > threshold {
+            if let Some(parent) = part.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            let mut opened = tokio::fs::File::create(&part).await?;
+            opened.write_all(&kept).await?;
+            file = Some(opened);
+        }
+        match &mut file {
+            Some(opened) => opened.write_all(chunk).await?,
+            None => kept.extend_from_slice(chunk),
+        }
     }
-    if truncated {
-        kept.extend_from_slice(b"\n[output truncated]\n");
+    if let Some(opened) = &mut file {
+        opened.flush().await?;
     }
-    Ok(kept)
+    Ok(Captured {
+        kept,
+        part: file.map(|_| part),
+    })
 }
 
 #[cfg(unix)]
@@ -134,10 +197,64 @@ fn process_tree(child: &tokio::process::Child) -> std::io::Result<ProcessTree> {
     }
 }
 
+/// The spill threshold of one call, or no spill at all.
+fn spill_threshold(spill: Option<(&Spill, usize)>) -> usize {
+    spill.map(|(_, threshold)| threshold).unwrap_or(usize::MAX)
+}
+
+fn spill_part(spill: Option<(&Spill, usize)>, stream: &str) -> PathBuf {
+    spill.map(|(s, _)| s.part(stream)).unwrap_or_default()
+}
+
+/// Writes the whole output of the call to one file and returns its path. A
+/// stream past the threshold is copied from its part file; a shorter one is
+/// written from what was kept. Best effort: a failure leaves no file and no
+/// pointer, and the call still answers.
+async fn write_full_output(
+    out: &std::process::Output,
+    parts: &[Option<PathBuf>; 2],
+    spill: &Spill,
+) -> Option<String> {
+    use tokio::io::AsyncWriteExt;
+    let path = spill.path();
+    let mut file = {
+        tokio::fs::create_dir_all(&spill.dir).await.ok()?;
+        tokio::fs::File::create(&path).await.ok()?
+    };
+    let code = out.status.code().unwrap_or(-1);
+    let header = format!("exit code: {code}\n");
+    file.write_all(header.as_bytes()).await.ok()?;
+    for (stream, bytes, part) in [
+        ("stdout", &out.stdout, &parts[0]),
+        ("stderr", &out.stderr, &parts[1]),
+    ] {
+        if bytes.is_empty() && part.is_none() {
+            continue;
+        }
+        file.write_all(format!("--- {stream} ---\n").as_bytes())
+            .await
+            .ok()?;
+        match part {
+            Some(part) => {
+                let mut source = tokio::fs::File::open(part).await.ok()?;
+                tokio::io::copy(&mut source, &mut file).await.ok()?;
+                tokio::fs::remove_file(part).await.ok();
+            }
+            None => file.write_all(bytes).await.ok()?,
+        }
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            file.write_all(b"\n").await.ok()?;
+        }
+    }
+    file.flush().await.ok()?;
+    Some(path.display().to_string())
+}
+
 async fn run_bounded(
     cmd: &mut tokio::process::Command,
     timeout_ms: u64,
-) -> Result<std::process::Output, ToolFailure> {
+    spill: Option<(&Spill, usize)>,
+) -> Result<(std::process::Output, [Option<PathBuf>; 2]), ToolFailure> {
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(windows)]
@@ -159,17 +276,34 @@ async fn run_bounded(
         .map_err(|e| ToolFailure::Execution(format!("process job failed: {e}")))?;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
+    let seen = std::sync::atomic::AtomicUsize::new(0);
     let result = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-        tokio::try_join!(child.wait(), collect_pipe(stdout), collect_pipe(stderr))
+        let out = collect_pipe(
+            stdout,
+            spill_part(spill, "stdout"),
+            spill_threshold(spill),
+            &seen,
+        );
+        let err = collect_pipe(
+            stderr,
+            spill_part(spill, "stderr"),
+            spill_threshold(spill),
+            &seen,
+        );
+        let (status, stdout, stderr) = tokio::join!(child.wait(), out, err);
+        Ok::<_, std::io::Error>((status?, stdout?, stderr?))
     })
     .await;
     drop(tree);
     match result {
-        Ok(Ok((status, stdout, stderr))) => Ok(std::process::Output {
-            status,
-            stdout,
-            stderr,
-        }),
+        Ok(Ok((status, stdout, stderr))) => Ok((
+            std::process::Output {
+                status,
+                stdout: stdout.kept,
+                stderr: stderr.kept,
+            },
+            [stdout.part, stderr.part],
+        )),
         Ok(Err(e)) => {
             let _ = child.kill().await;
             Err(ToolFailure::Execution(format!("wait failed: {e}")))
@@ -395,23 +529,33 @@ impl Tool for RunCommand {
             c.creation_flags(CREATE_NO_WINDOW);
             c
         };
-        let out = run_bounded(&mut cmd, timeout_ms).await?;
+        // The caller names the spill threshold (`spill_after_bytes`): the
+        // harness asks for one below its own retained window, so the file
+        // exists whenever the window would cut the output.
+        let threshold = args["spill_after_bytes"]
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or(MAX_MODEL_OUTPUT);
+        let spill = Spill::new(workdir);
+        let (out, parts) = run_bounded(&mut cmd, timeout_ms, Some((&spill, threshold))).await?;
 
         // WSL self-heal: on the interop-ENOEXEC signature, repair the binfmt
         // entry and run the command once more. The first attempt never ran
         // the command (its session bootstrap died before exec), so a retry
         // has no double-execution risk.
         #[cfg(windows)]
-        let (out, healed) = match &wsl_ctx {
+        let ((out, parts), healed) = match &wsl_ctx {
             Some((distro, cd))
                 if is_interop_enoexec(out.status.code(), &String::from_utf8_lossy(&out.stderr)) =>
             {
                 if wsl_heal_interop(distro).await {
                     let argv = wsl_timed_shell_argv(distro, cd, &command, timeout_ms);
-                    let retried = run_bounded(&mut wsl_child(&argv), timeout_ms).await?;
+                    let retried =
+                        run_bounded(&mut wsl_child(&argv), timeout_ms, Some((&spill, threshold)))
+                            .await?;
                     (retried, true)
                 } else {
-                    (out, false)
+                    ((out, parts), false)
                 }
             }
             _ => (out, false),
@@ -430,6 +574,14 @@ impl Tool for RunCommand {
             output.push_str("--- stderr ---\n");
             output.push_str(&stderr);
         }
+        let full_output = if parts[0].is_some()
+            || parts[1].is_some()
+            || out.stdout.len() + out.stderr.len() > threshold
+        {
+            write_full_output(&out, &parts, &spill).await
+        } else {
+            None
+        };
         Ok(ToolOutcome {
             images: Vec::new(),
             output_for_model: truncate(output),
@@ -440,6 +592,9 @@ impl Tool for RunCommand {
                 });
                 if healed {
                     m["wsl_interop_healed"] = serde_json::json!(true);
+                }
+                if let Some(path) = &full_output {
+                    m["full_output_path"] = serde_json::json!(path);
                 }
                 m
             }),
@@ -459,19 +614,72 @@ mod tests {
             "-c",
             "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2",
         ]);
-        let out = run_bounded(&mut noisy, 5000).await.unwrap();
-        assert!(out.stdout.len() <= MAX_PIPE_BYTES + 32);
-        assert!(out.stderr.len() <= MAX_PIPE_BYTES + 32);
-        assert!(out.stdout.ends_with(b"[output truncated]\n"));
+        let dir = std::env::temp_dir().join(format!("guild-spill-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spill = Spill::new(&dir);
+        let (out, parts) = run_bounded(&mut noisy, 5000, Some((&spill, MAX_PIPE_BYTES)))
+            .await
+            .unwrap();
+        assert!(out.stdout.len() <= MAX_PIPE_BYTES);
+        assert!(out.stderr.len() <= MAX_PIPE_BYTES);
+        assert!(parts[0].is_some() && parts[1].is_some());
+        std::fs::remove_dir_all(&dir).ok();
         let marker = std::env::temp_dir().join(format!("guild-timeout-{}", uuid::Uuid::now_v7()));
         let mut cmd = tokio::process::Command::new("sh");
         cmd.arg("-c").arg(format!(
             "(sleep 0.3; echo survived > '{}') & wait",
             marker.display()
         ));
-        assert!(run_bounded(&mut cmd, 80).await.is_err());
+        assert!(run_bounded(&mut cmd, 80, None).await.is_err());
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(!marker.exists(), "descendant survived timeout");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_writes_the_full_output_inside_the_workspace() {
+        let dir = std::env::temp_dir().join(format!("guild-full-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = serde_json::json!({
+            "command": "yes hello | head -n 20000",
+            "spill_after_bytes": 4096,
+        });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        let path = outcome.meta.as_ref().unwrap()["full_output_path"]
+            .as_str()
+            .expect("full_output_path in the meta")
+            .to_string();
+        let file = Path::new(&path);
+        assert!(file.starts_with(&dir), "outside the workspace: {path}");
+        assert!(file.starts_with(dir.join(FULL_OUTPUT_DIR)));
+        let body = std::fs::read_to_string(file).unwrap();
+        assert!(body.starts_with("exit code: 0\n--- stdout ---\n"));
+        assert!(
+            body.len() > 100_000,
+            "the file holds every byte: {}",
+            body.len()
+        );
+        // The model's own view stays inside the window.
+        assert!(outcome.output_for_model.len() <= MAX_MODEL_OUTPUT + 16);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_keeps_a_small_output_inline_with_no_file() {
+        let dir = std::env::temp_dir().join(format!("guild-small-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = serde_json::json!({ "command": "echo hi" });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        assert!(outcome.output_for_model.contains("hi"));
+        assert!(outcome
+            .meta
+            .as_ref()
+            .unwrap()
+            .get("full_output_path")
+            .is_none());
+        assert!(!dir.join(FULL_OUTPUT_DIR).exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

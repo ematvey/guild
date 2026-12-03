@@ -433,17 +433,22 @@ storage key. Filename collisions inside a chat take a deterministic id-prefix.
 
 **SRS-37 — Model-facing full output.**
 A result the harness cut names one path: `Full output: <path>`, a file in the
-call's own environment, which the ordinary tools read. There is no
-server-minted pointer path and no second copy of the text.
+call's own environment, which the ordinary tools read. The environment writes
+that file: the sandbox agent past the requested threshold, and the machine's
+`execute` tool into `<workdir>/.guild/full-output/`, inside the workspace so
+`read_file` can open it. There is no server-minted pointer path and no second
+copy of the text.
 
 **SRS-38 — Artifact delivery.**
 Artifact bytes leave object storage by id, never by a workspace path. The
-desktop fetches `GET /api/v1/tool_artifacts/{id}` for the download card and
-the preview. A machine that must write a staged file fetches the same bytes
+desktop fetches `GET /api/v1/tool_artifacts/{id}` for the artifact card — a
+tool-result image, or a result saved before the inline rule — and the
+preview. A machine that must write a staged file fetches the same bytes
 with its own session (`fs.fetch_v1`, `artifact_id` in the arguments) and
-writes them into the call's workspace. The model reaches a chat file by
+writes them into the call's workspace. The model reaches an attachment by
 name through the `download` tool, which writes it into the call's
-environment.
+environment. A tool result is not a chat file: the `download` tool never
+serves one, and the full-output file is the only copy the model reads.
 
 ## 11. Skills / context assembly
 

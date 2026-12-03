@@ -16,7 +16,6 @@ import { createMachineListTool, renderMachinesSection, type MachineListDeps } fr
 import { CODING_TOOL_NAMES, type IntegrationGate } from "./integrations.js";
 import type { SkillRuntime } from "./skills.js";
 import type { AttachmentStore } from "../platform/store/attachments.js";
-import type { ToolArtifactStore } from "../platform/store/tool-artifacts.js";
 import type { ObjectStore } from "../platform/s3.js";
 
 /** The built-in persona: names the workspace and says when a user's "you"
@@ -126,11 +125,9 @@ export interface GuildExtensionDeps extends ApprovalGateDeps {
   /** Extra task hooks: the run rows' opener, the workspace conflict
    *  journal, tool tracing. */
   toolHooks?: readonly HookRegistration[];
-  /** Chat files and their bytes in object storage — the download tool;
-   *  absent in tests without them. A chat file is an attachment or a stored
-   *  tool result. */
+  /** Chat attachments and their bytes in object storage — the download
+   *  tool; absent in tests without them. */
   attachments?: Pick<AttachmentStore, "reachableFromChat">;
-  artifacts?: Pick<ToolArtifactStore, "listForChat">;
   objects?: Pick<ObjectStore, "get">;
   /** One call on a machine the chat's owner paired: the download tool's
    *  `machine` target. */
@@ -211,15 +208,11 @@ export function createGuildExtension(deps: GuildExtensionDeps) {
       ...(deps.skillRuntime === undefined ? [] : deps.skillRuntime.tools()),
       ...(deps.threadTools ?? []).map(toolsOnlyCaller),
       ...(deps.machines === undefined ? [] : [createMachineListTool(deps.machines)]),
-      ...(deps.attachments === undefined ||
-      deps.artifacts === undefined ||
-      deps.objects === undefined ||
-      deps.machineEnv === undefined
+      ...(deps.attachments === undefined || deps.objects === undefined || deps.machineEnv === undefined
         ? []
         : [
             createDownloadTool({
               attachments: deps.attachments,
-              artifacts: deps.artifacts,
               objects: deps.objects,
               chatOfConversation: deps.chatOfConversation,
               orgOfConversation: deps.orgOfConversation,

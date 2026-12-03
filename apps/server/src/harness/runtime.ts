@@ -485,7 +485,6 @@ export class GuildRuntime {
       allowShellTools: config.allowShellTools,
       chatOfConversation,
       attachments: stores.attachments,
-      artifacts: stores.toolArtifacts,
       ...(objects === undefined ? {} : { objects }),
       machineEnv: async (conversationId, request) => {
         const chatId = await chatOfConversation(conversationId);
