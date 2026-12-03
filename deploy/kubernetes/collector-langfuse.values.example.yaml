@@ -61,9 +61,9 @@ alternateConfig:
       trace_statements:
         - context: span
           statements:
-            - set(attributes["langfuse.observation.input"], attributes["gen_ai.input.messages"]) where attributes["gen_ai.input.messages"] != nil
-            - set(attributes["langfuse.observation.metadata.system_instructions"], attributes["gen_ai.system_instructions"]) where attributes["gen_ai.system_instructions"] != nil
-            - set(attributes["langfuse.observation.output"], attributes["gen_ai.output.messages"]) where attributes["gen_ai.output.messages"] != nil
+            # Let Langfuse parse standard model messages and system instructions together.
+            - set(attributes["langfuse.observation.input"], attributes["gen_ai.input.messages"]) where attributes["gen_ai.input.messages"] != nil and attributes["gen_ai.operation.name"] != "chat"
+            - set(attributes["langfuse.observation.output"], attributes["gen_ai.output.messages"]) where attributes["gen_ai.output.messages"] != nil and attributes["gen_ai.operation.name"] != "chat"
             - set(attributes["langfuse.observation.input"], attributes["gen_ai.tool.call.arguments"]) where attributes["gen_ai.tool.call.arguments"] != nil
             - set(attributes["langfuse.observation.output"], attributes["gen_ai.tool.call.result"]) where attributes["gen_ai.tool.call.result"] != nil
     batch: {}
