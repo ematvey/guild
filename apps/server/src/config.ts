@@ -290,7 +290,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     idpRecheckSeconds: nonNegativeInt(env, "GUILD_IDP_RECHECK_SECONDS", 900),
     execPolicyRulesPath: env.GUILD_EXEC_POLICY_RULES || null,
     tracePayloads,
-    otlpTraceUserEmail: env.GUILD_OTLP_TRACE_USER_EMAIL === "1",
+    otlpTraceUserEmail: env.GUILD_OTLP_TRACE_USER_EMAIL !== "0",
     otlpTraceEndpoint: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() ||
       (env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim().replace(/\/+$/, "") || undefined)?.concat("/v1/traces"),
     // Worker-per-chat: when "on", the server holds no harness — admission

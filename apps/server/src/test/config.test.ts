@@ -9,6 +9,15 @@ import {
 } from "../config.js";
 
 describe("loadConfig", () => {
+  it("allows deployments to opt out of OTLP email enrichment", () => {
+    const cfg = loadConfig({
+      GUILD_MASTER_KEY_HEX: "00".repeat(32),
+      GUILD_JWT_SECRET: "s",
+      GUILD_OTLP_TRACE_USER_EMAIL: "0",
+    });
+    expect(cfg.otlpTraceUserEmail).toBe(false);
+  });
+
   it("uses defaults on empty env", () => {
     const cfg = loadConfig({ GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "s" });
     expect(cfg).toEqual({
@@ -46,6 +55,7 @@ describe("loadConfig", () => {
       idpRecheckSeconds: 900,
       execPolicyRulesPath: null,
       tracePayloads: true,
+      otlpTraceUserEmail: true,
       workerMode: "off",
       workerLimit: 16,
       workerIdleMs: 300_000,

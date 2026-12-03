@@ -249,7 +249,7 @@ export class TraceStore {
     private readonly tracePayloads: boolean,
     private readonly otlpEndpoint?: string,
     private readonly pool?: PlatformPool,
-    private readonly includeUserEmail = false,
+    private readonly includeUserEmail = true,
   ) {}
 
   get capturesOtlpContent(): boolean {
