@@ -90,7 +90,9 @@ export class ToolArtifactStore {
 
   /** By id alone, for the signed preview link: the row carries its org. */
   async getById(id: string): Promise<ToolArtifactRow> {
-    const res = await this.pool.query<ToolArtifactDbRow>(`SELECT ${ROW_COLUMNS} FROM tool_artifacts WHERE id = $1`, [id]);
+    const res = await this.pool.query<ToolArtifactDbRow>(`SELECT ${ROW_COLUMNS} FROM tool_artifacts WHERE id = $1`, [
+      id,
+    ]);
     const row = res.rows[0];
     if (!row) throw ApiError.notFound("no such tool artifact");
     return toRow(row);

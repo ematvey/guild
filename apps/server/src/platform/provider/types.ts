@@ -125,6 +125,10 @@ export interface ProviderRequest {
   /** Sampling temperature. null = provider default. The route's configured
    *  temperature applies when the client sends none (migration 0072). */
   temperature: number | null;
+  /** Attempts this call may make, the first included. A caller that retries
+   *  the call itself (the in-app harness) asks for one. Absent = the
+   *  provider layer's own bound. */
+  attempts?: number;
 }
 
 export interface ModelProvider {

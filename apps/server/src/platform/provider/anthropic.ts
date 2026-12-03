@@ -311,6 +311,7 @@ export const anthropicProvider: ModelProvider = {
         body: JSON.stringify(body),
       },
       anthropicStream,
+      req.attempts,
     );
     return answer;
   },

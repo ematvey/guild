@@ -344,6 +344,9 @@ async function handleMessages(
     tools,
     req0.max_tokens ?? null,
     clientTemperature(req0.temperature),
+    // The in-app harness retries the whole gateway call, so the provider
+    // layer does not repeat its attempt for it.
+    credential.internal ? 1 : undefined,
   );
   const model = call.model;
   const provider = call.provider;

@@ -678,6 +678,35 @@ describe("LLM gateway endpoints", () => {
     await scripted.stop();
   }, 30_000);
 
+  it("an internal call makes one provider attempt: the durable run retries it", async () => {
+    const scripted = await startMockUpstream([{ status: 503, contentType: "text/plain", body: "busy" }]);
+    await stack.env.app.inject({
+      method: "POST",
+      url: "/api/v1/admin/gateway/providers",
+      headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
+      payload: { name: "Busy Upstream", protocol: "openai", base_url: scripted.url, key: "sk" },
+    });
+    await stack.env.app.inject({
+      method: "PUT",
+      url: "/api/v1/admin/gateway/routes",
+      headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
+      payload: { model: "m-busy", provider: "busy-upstream", price_in: 0, price_out: 0 },
+    });
+    const res = await stack.env.app.inject({
+      method: "POST",
+      url: "/openai/v1/chat/completions",
+      headers: {
+        authorization: `Bearer ${stack.env.config.internalKey}`,
+        "x-guild-org-id": stack.orgId,
+        "content-type": "application/json",
+      },
+      payload: { model: "m-busy", messages: [{ role: "user", content: "hi" }] },
+    });
+    expect(res.statusCode).toBe(502);
+    expect(scripted.requests).toHaveLength(1);
+    await scripted.stop();
+  }, 30_000);
+
   it("audio input is rejected on anthropic-protocol routes before the upstream call", async () => {
     const { anthropicProvider } = await import("../../platform/provider/anthropic.js");
     const { startMockUpstream: startMock } = await import("../support/gateway-stack.js");

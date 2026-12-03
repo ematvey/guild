@@ -191,6 +191,7 @@ export const openAiProvider: ModelProvider = {
         body: JSON.stringify(openAiBody(req)),
       },
       openAiStream,
+      req.attempts,
     );
     return answer;
   },

@@ -355,6 +355,9 @@ async function handleChatCompletions(
     tools,
     limitField ?? null,
     clientTemperature(req0.temperature),
+    // The in-app harness retries the whole gateway call, so the provider
+    // layer does not repeat its attempt for it.
+    credential.internal ? 1 : undefined,
   );
   const completionId = `chatcmpl-${uuidv7()}`;
   const model = call.model;

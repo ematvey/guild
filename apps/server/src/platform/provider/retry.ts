@@ -59,32 +59,36 @@ export async function withProviderRetry<T>(
  *  a classified ProviderError, and a transport failure as a transient one.
  *  `frames` turns the response into the provider's frame stream; its first
  *  frame is read inside the attempt, so an answer that dies before it is
- *  retried. */
+ *  retried. A caller that retries this call itself asks for one attempt. */
 export async function providerAnswer<T>(
   url: string,
   init: RequestInit,
   frames: (res: Response) => AsyncIterable<T>,
+  attempts: number = PROVIDER_ATTEMPTS,
 ): Promise<AsyncIterable<T>> {
-  return withProviderRetry(async () => {
-    const res = await open(url, init);
-    const source = frames(res)[Symbol.asyncIterator]();
-    let first: IteratorResult<T>;
-    try {
-      first = await source.next();
-    } catch (error) {
-      await discard(res);
-      throw beforeFirstFrame(error);
-    }
-    if (first.done === true) {
-      await discard(res);
-      throw beforeFirstFrame(new Error("the answer ended before its first frame"));
-    }
-    if (first.value instanceof ProviderError) {
-      await discard(res);
-      throw beforeFirstFrame(first.value);
-    }
-    return replay(source, first.value);
-  });
+  return withProviderRetry(
+    async () => {
+      const res = await open(url, init);
+      const source = frames(res)[Symbol.asyncIterator]();
+      let first: IteratorResult<T>;
+      try {
+        first = await source.next();
+      } catch (error) {
+        await close(source);
+        throw beforeFirstFrame(error);
+      }
+      if (first.done === true) {
+        await close(source);
+        throw beforeFirstFrame(new Error("the answer ended before its first frame"));
+      }
+      if (first.value instanceof ProviderError) {
+        await close(source);
+        throw beforeFirstFrame(first.value);
+      }
+      return replay(source, first.value);
+    },
+    { attempts },
+  );
 }
 
 /** The POST of one attempt, with a transport failure as a transient class. */
@@ -109,18 +113,28 @@ function beforeFirstFrame(error: unknown): ProviderError {
   return new ProviderError("stream", "provider stream failed", errorText(error), true);
 }
 
-/** Releases the body of an attempt that is not used. */
-async function discard(res: Response): Promise<void> {
-  await res.body?.cancel().catch(() => {});
+/** Ends an attempt's frame stream. The generator's own finally releases the
+ *  reader and cancels the upstream body, so a retry or an early client stop
+ *  never leaves the connection open. */
+async function close<T>(source: AsyncIterator<T>): Promise<void> {
+  try {
+    await source.return?.();
+  } catch {
+    // the attempt is already over
+  }
 }
 
 /** The first frame read during the attempt, then the rest of the stream. */
 async function* replay<T>(source: AsyncIterator<T>, first: T): AsyncIterable<T> {
-  yield first;
-  for (;;) {
-    const next = await source.next();
-    if (next.done === true) return;
-    yield next.value;
+  try {
+    yield first;
+    for (;;) {
+      const next = await source.next();
+      if (next.done === true) return;
+      yield next.value;
+    }
+  } finally {
+    await close(source);
   }
 }
 
