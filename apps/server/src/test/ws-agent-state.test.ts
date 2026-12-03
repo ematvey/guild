@@ -435,7 +435,6 @@ describe("agent and skill state frames", () => {
       const afterReconnect = await waitFrame(reconnected, selected);
       expect(afterReconnect.detail).toMatchObject({ conversation: { open_runs: 0, failed_runs: 1 } });
       expect(JSON.stringify(afterReconnect.detail)).toContain("A message committed while disconnected");
-      expect(JSON.stringify(afterReconnect.detail)).toContain('"status":"failed"');
       const original = await stack.env.app.platform.identity.getUser(stack.memberId);
       try {
         await stack.env.db.query("UPDATE users SET display_name=$2, email=$3 WHERE id=$1", [

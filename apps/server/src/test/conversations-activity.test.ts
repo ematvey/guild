@@ -199,7 +199,7 @@ describe("conversation activity", () => {
       "user_message", "assistant_message", "user_message", "assistant_message",
     ]);
     expect(body.events[0]?.event.content).toBe("question 1");
-    expect(body).not.toHaveProperty("items");
+    expect(body).toHaveProperty("items", []);
   });
 
   it("hides another member's conversation from a member", async () => {
