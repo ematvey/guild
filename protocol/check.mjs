@@ -10,6 +10,7 @@
 
 import { execFileSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -76,6 +77,8 @@ async function main() {
 
   // Compatibility first: a break against a shipped client is the finding
   // that matters most, and fixtures edited to match it would hide nothing.
+  const newestStable = stableTag();
+  loadDeprecations(newestStable === undefined ? undefined : deprecationsAt(newestStable));
   const compat = compatibility(schemas);
   if (compat.missing !== undefined) {
     // Without a baseline nothing holds the schemas to what installed clients
@@ -85,6 +88,7 @@ async function main() {
     if (process.env.CI) fail("CI is set and the compatibility baseline is missing");
     compat.note = `compatibility check skipped: ${compat.missing}`;
   }
+  for (const item of compat.allowed ?? []) console.log(item);
   if (compat.problems.length > 0) {
     for (const item of compat.problems) console.error(item);
     fail(`${compat.problems.length} change(s) break a client shipped as ${compat.tag}`);
@@ -751,8 +755,196 @@ const COMPAT_SCHEMAS = ["socket", "rest"];
 const TO_CLIENT = "server->client";
 const TO_SERVER = "client->server";
 
+// A deprecated shape may be removed once its cooldown ends. The declaration
+// ships in the release that deprecates the shape, so that release's tag is the
+// record: the removal release deletes the entry from the working tree. The
+// cooldown is at least this many days after the deprecating release's commit,
+// so one release cannot both declare and drop a shape.
 function runGit(args) {
   return execFileSync("git", args, { cwd: DIR, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+}
+
+const DEPRECATIONS_PATH = join(DIR, "deprecations.json");
+const DEPRECATION_COOLDOWN_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DEPRECATION_KINDS = new Set([
+  "definition",
+  "property",
+  "variant",
+  "enum",
+  "type",
+  "const",
+  "optional",
+  "required",
+  "union",
+]);
+
+function parseDeprecations(raw, where) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    fail(`${where} is not JSON: ${error.message}`);
+  }
+  const entries = parsed.entries ?? [];
+  if (!Array.isArray(entries)) fail(`${where}: entries is not an array`);
+  for (const [index, entry] of entries.entries()) {
+    const at = `${where}: entry ${index}`;
+    if (typeof entry?.target !== "string" || !/^(server->client|client->server) \S+$/.test(entry.target)) {
+      fail(`${at}: target is not "<direction> <definition or path>"`);
+    }
+    if (!DEPRECATION_KINDS.has(entry.kind)) {
+      fail(`${at}: kind is not one of ${[...DEPRECATION_KINDS].join(", ")}`);
+    }
+    if (typeof entry.deprecated_in !== "string" || !/^\d+\.\d+\.\d+$/.test(entry.deprecated_in)) {
+      fail(`${at}: deprecated_in is not a stable version`);
+    }
+    if (typeof entry.remove_after !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(entry.remove_after)) {
+      fail(`${at}: remove_after is not YYYY-MM-DD`);
+    }
+    // `Date.parse` normalizes 2027-02-30 to March 2, so compare the round trip.
+    const parsed = new Date(`${entry.remove_after}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== entry.remove_after) {
+      fail(`${at}: remove_after is not a calendar date`);
+    }
+  }
+  return entries;
+}
+
+/// The declarations of the working tree. An entry the newest stable release
+/// does not already carry is new in this release: it must leave the full
+/// cooldown, so a typo or a too-short date fails before the release ships.
+function loadDeprecations(shipped) {
+  let raw;
+  try {
+    raw = readFileSync(DEPRECATIONS_PATH, "utf8");
+  } catch {
+    return [];
+  }
+  const entries = parseDeprecations(raw, "deprecations.json");
+  // Without a baseline every entry looks new; the compatibility check is
+  // skipped there too, so only the syntax stands.
+  if (shipped === undefined) return entries;
+  const declared = new Set(shipped.map((entry) => `${entry.target} ${entry.kind}`));
+  const earliest = new Date(Date.now() + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
+  for (const entry of entries) {
+    if (declared.has(`${entry.target} ${entry.kind}`)) continue;
+    if (new Date(`${entry.remove_after}T00:00:00Z`) < earliest) {
+      fail(
+        `deprecations.json: ${entry.target} (${entry.kind}) declares remove_after ${entry.remove_after}; ` +
+          `a new deprecation needs ${DEPRECATION_COOLDOWN_DAYS} days, so ` +
+          `${earliest.toISOString().slice(0, 10)} or later`,
+      );
+    }
+  }
+  return entries;
+}
+
+/// The newest stable release tag, or undefined when the history has none.
+function stableTag() {
+  try {
+    return runGit(["tag", "--list", "client-v*", "--sort=-v:refname"])
+      .split("\n")
+      .find((candidate) => /^client-v\d+\.\d+\.\d+$/.test(candidate));
+  } catch {
+    return undefined;
+  }
+}
+
+/// The declarations each stable release shipped.
+const deprecationsByTag = new Map();
+function deprecationsAt(tag) {
+  if (!deprecationsByTag.has(tag)) {
+    let entries = [];
+    try {
+      entries = parseDeprecations(
+        runGit(["show", `${tag}:protocol/deprecations.json`]),
+        `${tag}:protocol/deprecations.json`,
+      );
+    } catch {
+      // The release predates the file: nothing deprecated there.
+    }
+    deprecationsByTag.set(tag, entries);
+  }
+  return deprecationsByTag.get(tag);
+}
+
+/// The schemas each stable release shipped.
+const schemasByTag = new Map();
+function schemasAt(tag) {
+  if (!schemasByTag.has(tag)) {
+    const schemas = new Map();
+    for (const name of COMPAT_SCHEMAS) {
+      try {
+        schemas.set(name, JSON.parse(runGit(["show", `${tag}:protocol/${name}.schema.json`])));
+      } catch {
+        // The release predates the schema: nothing shipped to break.
+      }
+    }
+    schemasByTag.set(tag, schemas);
+  }
+  return schemasByTag.get(tag);
+}
+
+/// Whether `where` names a real shape in `tag`: a definition, a property, or a
+/// union variant. A declaration is valid only for a shape that release
+/// already carried, so an entry cannot pre-register a future field and start
+/// its cooldown early.
+function shapeExists(tag, where, kind) {
+  const [file, ...path] = where.split(".");
+  const defs = schemasAt(tag).get(file)?.$defs ?? {};
+  const def = defs[path[0]];
+  if (kind === "definition") return def !== undefined;
+  if (def === undefined) return false;
+  if (path.length === 1) return true;
+  if (kind === "variant") {
+    return (def.oneOf ?? []).some((variant) => {
+      const name = variant.$ref?.replace("#/$defs/", "");
+      const resolved = variant.$ref === undefined ? variant : defs[name];
+      return resolved?.properties?.type?.const === path[1];
+    });
+  }
+  return def.properties?.[path[1].replace(/\[\]$/, "")] !== undefined;
+}
+
+/// Whether a compatibility break is a declared removal whose cooldown ended.
+/// The declaration must be in force at the baseline: it sits in the newest
+/// stable release, which still carries the shape until the removal ships. It
+/// must name a release that already carried the shape, and that release's
+/// commit starts the cooldown. A malformed entry or a running cooldown leaves
+/// the break in place and says why.
+function deprecationVerdict(problem, baseline) {
+  if (baseline === undefined) return { allowed: false };
+  const target = `${problem.dir} ${problem.where}`;
+  const entry = deprecationsAt(baseline).find(
+    (candidate) => candidate.target === target && candidate.kind === problem.kind,
+  );
+  if (entry === undefined) return { allowed: false };
+  const version = entry.deprecated_in;
+  const tag = `client-v${version}`;
+  try {
+    runGit(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`]);
+  } catch {
+    return { allowed: false, note: `${tag} is not a tag` };
+  }
+  if (!shapeExists(tag, problem.where, problem.kind)) {
+    return { allowed: false, note: `${tag} does not carry ${problem.where}` };
+  }
+  const committedAt = Date.parse(runGit(["log", "-1", "--format=%cI", tag]).trim());
+  const cooldownEnd = new Date(committedAt + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
+  const removeAfter = new Date(`${entry.remove_after}T00:00:00Z`);
+  if (removeAfter < cooldownEnd) {
+    return {
+      allowed: false,
+      note:
+        `remove_after is before ${cooldownEnd.toISOString().slice(0, 10)} ` +
+        `(${DEPRECATION_COOLDOWN_DAYS} days after ${tag})`,
+    };
+  }
+  if (Date.now() < removeAfter.getTime()) {
+    return { allowed: false, note: `deprecated in ${version}; removal allowed after ${entry.remove_after}` };
+  }
+  return { allowed: true, reason: `deprecated in ${version}` };
 }
 
 function compatibility(current) {
@@ -828,7 +1020,7 @@ function compatibility(current) {
   const toClient = reach(["socket.ServerFrame", ...restDefs.map((n) => `rest.${n}`).filter((k) => !requests.has(k))]);
 
   const problems = [];
-  const report = (dir, where, message) => problems.push(`compat ${dir} ${where}: ${message}`);
+  const report = (dir, where, kind, message) => problems.push({ dir, where, kind, message });
   const typeSet = (node) => [node.type ?? []].flat().sort().join("|");
 
   const compareNode = (dirs, where, oldFile, o, newFile, n) => {
@@ -840,21 +1032,21 @@ function compatibility(current) {
         refKey(old, oldFile, o.$ref) === refKey(current, newFile, n.$ref);
       if (!same) {
         for (const dir of dirs)
-          report(dir, where, `type changed from ${o.$ref ?? typeSet(o)} to ${n.$ref ?? typeSet(n)}`);
+          report(dir, where, "type", `type changed from ${o.$ref ?? typeSet(o)} to ${n.$ref ?? typeSet(n)}`);
       }
       return;
     }
     if (typeSet(o) !== typeSet(n)) {
-      for (const dir of dirs) report(dir, where, `type changed from ${typeSet(o) || "any"} to ${typeSet(n) || "any"}`);
+      for (const dir of dirs) report(dir, where, "type", `type changed from ${typeSet(o) || "any"} to ${typeSet(n) || "any"}`);
     }
     if (o.const !== undefined && o.const !== n.const) {
       for (const dir of dirs)
-        report(dir, where, `const changed from ${JSON.stringify(o.const)} to ${JSON.stringify(n.const)}`);
+        report(dir, where, "const", `const changed from ${JSON.stringify(o.const)} to ${JSON.stringify(n.const)}`);
     }
     if (Array.isArray(o.enum) && Array.isArray(n.enum)) {
       const kept = new Set(n.enum);
       for (const v of o.enum.filter((x) => !kept.has(x))) {
-        for (const dir of dirs) report(dir, where, `enum value ${JSON.stringify(v)} removed`);
+        for (const dir of dirs) report(dir, where, "enum", `enum value ${JSON.stringify(v)} removed`);
       }
     }
     if (o.items !== undefined) compareNode(dirs, `${where}[]`, oldFile, o.items, newFile, n.items ?? {});
@@ -868,17 +1060,17 @@ function compatibility(current) {
     const newProps = n.properties ?? {};
     for (const [key, prop] of Object.entries(o.properties ?? {})) {
       if (!(key in newProps)) {
-        if (dirs.includes(TO_CLIENT)) report(TO_CLIENT, `${where}.${key}`, "property removed");
+        if (dirs.includes(TO_CLIENT)) report(TO_CLIENT, `${where}.${key}`, "property", "property removed");
         continue;
       }
       if (dirs.includes(TO_CLIENT) && oldReq.has(key) && !newReq.has(key)) {
-        report(TO_CLIENT, `${where}.${key}`, "required property became optional");
+        report(TO_CLIENT, `${where}.${key}`, "optional", "required property became optional");
       }
       compareNode(dirs, `${where}.${key}`, oldFile, prop, newFile, newProps[key]);
     }
     if (dirs.includes(TO_SERVER)) {
       for (const key of newReq) {
-        if (!oldReq.has(key)) report(TO_SERVER, `${where}.${key}`, "property is newly required");
+        if (!oldReq.has(key)) report(TO_SERVER, `${where}.${key}`, "required", "property is newly required");
       }
     }
   };
@@ -906,14 +1098,14 @@ function compatibility(current) {
     const after = variantsOf(current, newFile, n);
     if (before === null || after === null) {
       if (JSON.stringify(o.oneOf) !== JSON.stringify(n.oneOf ?? null)) {
-        for (const dir of dirs) report(dir, where, "untagged union changed");
+        for (const dir of dirs) report(dir, where, "union", "untagged union changed");
       }
       return;
     }
     for (const [t, variant] of before) {
       const next = after.get(t);
       if (next === undefined) {
-        for (const dir of dirs) report(dir, `${where}.${t}`, "variant removed");
+        for (const dir of dirs) report(dir, `${where}.${t}`, "variant", "variant removed");
         continue;
       }
       // A named variant is compared under its own $defs name.
@@ -931,17 +1123,32 @@ function compatibility(current) {
     const file = key.split(".")[0];
     const after = defOf(current, key);
     if (after === undefined) {
-      for (const dir of dirs) report(dir, key, "definition removed");
+      for (const dir of dirs) report(dir, key, "definition", "definition removed");
       continue;
     }
     compared += 1;
     compareNode(dirs, key, file, defOf(old, key), file, after);
   }
 
+  const allowed = [];
+  const remaining = [];
+  for (const problem of problems) {
+    const verdict = deprecationVerdict(problem, tag);
+    if (verdict.allowed) {
+      allowed.push(`compat ${problem.dir} ${problem.where}: ${problem.message} (${verdict.reason})`);
+    } else {
+      const note = verdict.note === undefined ? "" : ` [${verdict.note}]`;
+      remaining.push(`compat ${problem.dir} ${problem.where}: ${problem.message}${note}`);
+    }
+  }
+
   return {
     tag,
-    problems,
-    note: `compatible with ${tag} (${compared} definition(s) compared)`,
+    problems: remaining,
+    allowed,
+    note:
+      `compatible with ${tag} (${compared} definition(s) compared)` +
+      (allowed.length === 0 ? "" : `, ${allowed.length} deprecated shape(s) removed`),
   };
 }
 

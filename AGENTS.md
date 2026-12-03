@@ -142,7 +142,8 @@ only what the repo cannot tell you.
 
 - **Wire types are hand-written**: `packages/wire` on the TypeScript side,
   `crates/protocol/src` on the Rust side, both from `protocol/*.schema.json`.
-  Nothing generates TypeScript from Rust.
+  Nothing generates TypeScript from Rust. A shipped shape leaves only through
+  its `protocol/deprecations.json` cooldown (see `docs/clients.md` §4).
 - **Default cargo members exclude the Tauri app** (`apps/desktop`): its
   dependency tree dominates compile time. `cargo test/build` skip it —
   target it explicitly with `-p guild-desktop`.

@@ -97,6 +97,17 @@ Adding an optional request property, a new response property, a new
 variant or a new enum value passes. `rpc.schema.json` is not compared: the
 UI and the engine ship in one binary.
 
+A removed shape is a break unless it is deprecated and its cooldown has
+ended. `deprecations.json` names each such shape, the kind of break it
+declares, the stable release that deprecated it, and the first day the
+removal is allowed. The declaration ships in that release, and the check
+reads it from the release tag, so the removal release deletes the entry with
+the shape. The day must be at least 90 days after the deprecating release's
+commit, so one release cannot both deprecate and drop a shape, and a new
+entry must already leave the full cooldown when its release is checked. A break that
+matches an entry passes from that day; before it, the check fails and prints
+the date.
+
 With no `client-v*` tag reachable (a fresh or shallow clone, or no git
 checkout) the comparison does not run: the check prints a loud warning and
 passes, and fails when the `CI` environment variable is set. Fetch the tags
