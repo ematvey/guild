@@ -802,8 +802,10 @@ function parseDeprecations(raw, where) {
     if (typeof entry.remove_after !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(entry.remove_after)) {
       fail(`${at}: remove_after is not YYYY-MM-DD`);
     }
-    if (Number.isNaN(Date.parse(`${entry.remove_after}T00:00:00Z`))) {
-      fail(`${at}: remove_after is not a date`);
+    // `Date.parse` normalizes 2027-02-30 to March 2, so compare the round trip.
+    const parsed = new Date(`${entry.remove_after}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== entry.remove_after) {
+      fail(`${at}: remove_after is not a calendar date`);
     }
   }
   return entries;
