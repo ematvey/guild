@@ -17,6 +17,7 @@ vi.mock("../../lib/session", () => ({
 
 import { SETTINGS_SECTIONS } from "./settings-catalog";
 import { SettingsSectionPane } from "./settings-sections";
+import { clearSettingsCaches } from "./use-cached-api";
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -27,6 +28,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearSettingsCaches();
   vi.unstubAllGlobals();
 });
 
