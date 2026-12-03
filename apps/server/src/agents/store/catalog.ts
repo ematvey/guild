@@ -55,12 +55,13 @@ export interface AgentListOptions {
   status?: AgentStatus;
 }
 
-/** Default per-agent sandbox budget recorded with every new agent. */
+/** Default resources recorded with a new Agent. */
 export const DEFAULT_AGENT_RESOURCES = {
   vcpu: 1,
   memory_mb: 2048,
   pids: 256,
   workspace_gib: 50,
+  assistant: { enabled: false },
 } as const;
 
 /** The status clause of a list, binding `options.status` into `params`. */
@@ -108,6 +109,15 @@ export class AgentCatalog {
    *  row in one transaction. The owner is the caller. */
   async create(user: UserRow, input: CreateAgentInput): Promise<Agent> {
     const id = uuidv7();
+    const resources =
+      input.resources === undefined || Object.keys(input.resources).length === 0
+        ? DEFAULT_AGENT_RESOURCES
+        : input.resources;
+    const assistant = resources["assistant"];
+    const assistantSettings =
+      assistant !== null && typeof assistant === "object" && !Array.isArray(assistant)
+        ? (assistant as Record<string, unknown>)
+        : {};
     try {
       await withTransaction(this.pool, async (client) => {
         await client.query(
@@ -123,12 +133,15 @@ export class AgentCatalog {
             jsonbText(input.tools ?? DEFAULT_AGENT_TOOLS),
             input.tools_mode ?? "selected",
             input.visibility ?? "private",
-            jsonbText(
-              input.resources === undefined ||
-                Object.keys(input.resources).length === 0
-                ? DEFAULT_AGENT_RESOURCES
-                : input.resources,
-            ),
+            jsonbText({
+              ...resources,
+              assistant: {
+                ...assistantSettings,
+                enabled: typeof assistantSettings["enabled"] === "boolean"
+                  ? assistantSettings["enabled"]
+                  : DEFAULT_AGENT_RESOURCES.assistant.enabled,
+              },
+            }),
             input.generative_ui ?? true,
           ],
         );
