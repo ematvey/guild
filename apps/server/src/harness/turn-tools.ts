@@ -72,7 +72,7 @@ export interface TurnToolDeps {
   readonly conversations: Pick<ConversationMapStore, "projectInstructions">;
   readonly binding: Pick<ThreadBinding, "threadContext" | "spawnedBy">;
   readonly integrations: Pick<IntegrationsRuntime, "prepareTurn"> & Partial<Pick<IntegrationsRuntime, "authorizeTool">>;
-  readonly userMcp: Pick<UserMcpRuntime, "prepareTurn">;
+  readonly userMcp: Pick<UserMcpRuntime, "prepareTurn" | "forget">;
   readonly executors: Pick<ConversationExecutors, "envFor">;
   /** The member's paired machines: the per-call environment a coding tool
    *  resolves when the call names one. */
@@ -118,17 +118,11 @@ export class TurnTools {
     const agentRef = await agentThreadForChat(deps.pool, chatId);
     const agent = agentRef === null ? null : await deps.agents.fetchAgent(agentRef.agent_id);
     const role = await coordinationRole(deps.pool, chatId);
-    const work = role?.source_input_id && agentRef
-      ? (await acceptedWorkForThread<{ accepted_scope: string }>(deps.pool, [agentRef.thread_id])).rows[0]
-      : undefined;
+    const work =
+      role?.source_input_id && agentRef
+        ? (await acceptedWorkForThread<{ accepted_scope: string }>(deps.pool, [agentRef.thread_id])).rows[0]
+        : undefined;
     const coordinationOnly = role?.execution_role === "coordinator" || role?.execution_role === "reflection";
-    const prepared = coordinationOnly
-      ? { extensions: [], tools: [] }
-      : await deps.integrations.prepareTurn(conversationId, chatId, orgId);
-    const userPrepared =
-      coordinationOnly || (agent !== null && !agent.is_personal)
-        ? { extensions: [], tools: [] }
-        : await deps.userMcp.prepareTurn(conversationId, chatId, orgId, signal);
     const base = deps.base();
     // The agent's allowlist narrows the direct coding and skill tools the
     // same way it narrows integrations. Codemode itself is always present:
@@ -143,7 +137,8 @@ export class TurnTools {
       : directBaseTools(base.tools, agent);
     const coding = (tool: ToolRegistration): boolean => (CODING_TOOL_NAMES as readonly string[]).includes(tool.name);
     const baseTools = allowed.filter((tool) => !coding(tool));
-    const agentTools = role?.execution_role === "reflection" ? [] : await this.agentTools(chatId, conversationId, work !== undefined);
+    const agentTools =
+      role?.execution_role === "reflection" ? [] : await this.agentTools(chatId, conversationId, work !== undefined);
     // The file tools carry a per-call `machine` target; without it they act
     // on the conversation's own environment, the agent's workspace.
     const owner = await deps.chats.ownerOf(chatId);
@@ -170,6 +165,30 @@ export class TurnTools {
               async () => (await deps.agents.runs.runningRunForChat(chatId))?.id ?? null,
             ),
       );
+    const personalAllowed = !coordinationOnly && (agent === null || agent.is_personal);
+    if (!personalAllowed) deps.userMcp.forget(conversationId);
+    const userPrepared = personalAllowed
+      ? await deps.userMcp.prepareTurn(
+          conversationId,
+          chatId,
+          orgId,
+          signal,
+          new Set([...baseTools, ...machineTools, ...agentTools].map((tool) => tool.name)),
+        )
+      : { extensions: [], tools: [] };
+    const prepared = coordinationOnly
+      ? { extensions: [], tools: [], shadowedNames: [] }
+      : await deps.integrations.prepareTurn(
+          conversationId,
+          chatId,
+          orgId,
+          new Set(userPrepared.tools.map((tool) => tool.name)),
+        );
+    if (prepared.shadowedNames?.length) {
+      const attributes = { tools: prepared.shadowedNames, conversation_id: conversationId };
+      deps.log.info({ chatId, ...attributes }, "personal MCP tools shadow organization tools");
+
+    }
     // Tools resolve through installed extensions; configure stores names.
     // The agent tools are per conversation, so their extension is installed
     // under a chat-scoped name and listed with the other extensions.

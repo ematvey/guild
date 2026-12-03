@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // An admin section opened by a member's address renders the default section
 // instead, so none of the admin section's requests leave the client.
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/session", () => ({
@@ -11,11 +11,13 @@ vi.mock("../../lib/session", () => ({
   serverUrl: () => "http://localhost:18080",
   serverBase: () => "",
   getToken: () => null,
+  guildSurfaceHeaders: () => ({}),
   refreshSession: async () => false,
 }));
 
 import { SETTINGS_SECTIONS } from "./settings-catalog";
 import { SettingsSectionPane } from "./settings-sections";
+import { clearSettingsCaches } from "./use-cached-api";
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -26,6 +28,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearSettingsCaches();
   vi.unstubAllGlobals();
 });
 
@@ -36,13 +39,7 @@ function adminRequests(): string[] {
 }
 
 function pane(sectionId: string, role: string) {
-  return render(
-    <SettingsSectionPane
-      sectionId={sectionId}
-      email="m@example.com"
-      role={role}
-    />,
-  );
+  return render(<SettingsSectionPane sectionId={sectionId} email="m@example.com" role={role} />);
 }
 
 describe("SettingsSectionPane", () => {
@@ -59,6 +56,51 @@ describe("SettingsSectionPane", () => {
     pane("users", "admin");
     await new Promise((r) => setTimeout(r, 0));
     expect(adminRequests()).toEqual([]);
+  });
+
+  it("loads MCP tools when the connection details open", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    const description = "A long tool description ".repeat(25).trim();
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        servers: [{ id, name: "sample", url: "https://mcp.example.test/mcp", enabled: true, oauth: true, headers: [] }],
+      }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        ok: true,
+        tools: [{ name: "sample_tool", call_name: "sample_sample_tool", description }],
+      }),
+    );
+    render(
+      <SettingsSectionPane sectionId="mcp" detail={id} onDetailChange={() => {}} email="m@example.com" role="member" />,
+    );
+    expect(await screen.findByText("sample_tool")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/v1/mcp/servers/${id}/tools`,
+      expect.objectContaining({ method: "GET" }),
+    );
+    expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
+    const text = screen.getByText(description);
+    const expansion = text.closest("details");
+    expect(text.classList.contains("truncate")).toBe(true);
+    expect(expansion?.open).toBe(false);
+    fireEvent.click(text);
+    expect(expansion?.open).toBe(true);
+  });
+
+  it("restores the MCP authorization form from its settings URL", () => {
+    render(
+      <SettingsSectionPane
+        sectionId="mcp"
+        detail="authorize"
+        onDetailChange={() => {}}
+        email="m@example.com"
+        role="member"
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Finish connecting" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
   });
 
   it("marks every workspace section admin-only", () => {

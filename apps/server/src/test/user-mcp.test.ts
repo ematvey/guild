@@ -4,15 +4,17 @@
 // unambiguous declarations, call-time execution) against the real
 // app + harness + mock provider and the fixture MCP server.
 
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Server } from "node:http";
 import { startMcpFixtureServer } from "./fixtures/mcp-server.mjs";
 import { setupGatewayStack, TEST_PASSWORD, type GatewayStack } from "./support/gateway-stack.js";
+import { TraceStore } from "../platform/trace.js";
 import { UserMcpStore } from "../platform/store/user-mcp.js";
 import { encryptSecret, masterKeyBytes } from "../platform/crypto.js";
 import { waitFor } from "./support/wait.js";
@@ -68,6 +70,7 @@ beforeAll(async () => {
   );
   stack = await setupGatewayStack(
     {
+      GUILD_API_URL: "https://guild.example.test",
       GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}`,
       GUILD_SANDBOX_ROOT: sandboxRoot,
       GUILD_DATA_DIR: dataDir,
@@ -257,6 +260,132 @@ describe("user mcp store", () => {
 // ---------- routes ----------
 
 describe("user mcp routes", () => {
+  it("discovers OAuth, consumes the callback once, and refreshes the member credential", async () => {
+    const resource = "https://tools.example.test/mcp";
+    const issuer = "https://auth.example.test/provider";
+    const tokenEndpoint = `${issuer}/token`;
+    const registrationEndpoint = `${issuer}/clients`;
+    let pkce = "";
+    let refreshes = 0;
+    let rejectInitial = false;
+    let failProbe = true;
+    let exchanges = 0;
+    const originalFetch = globalThis.fetch;
+    const mockedFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === resource) {
+        const sent = new Headers(init?.headers).get("authorization");
+        const rpc = JSON.parse(String(init?.body));
+        if (sent === "Bearer initial-token" && rpc.method === "tools/list") {
+          if (failProbe) {
+            failProbe = false;
+            return new Response(null, { status: 503 });
+          }
+          if (rejectInitial) return new Response(null, { status: 401 });
+        }
+        if (sent === "Bearer initial-token" || sent === "Bearer renewed-token") {
+          if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+          return Response.json({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result:
+              rpc.method === "tools/list"
+                ? { tools: [{ name: "sample", description: "A sample tool", inputSchema: { type: "object" } }] }
+                : { serverInfo: { name: "OAuth Test", version: "1.0" } },
+          });
+        }
+        return new Response(null, {
+          status: 401,
+          headers: {
+            "www-authenticate": 'Bearer resource_metadata="https://tools.example.test/resource"',
+          },
+        });
+      }
+      if (url === "https://tools.example.test/resource") {
+        return Response.json({ resource, authorization_servers: [issuer] });
+      }
+      if (url === "https://auth.example.test/.well-known/oauth-authorization-server/provider") {
+        return Response.json({
+          issuer,
+          token_endpoint: tokenEndpoint,
+          registration_endpoint: registrationEndpoint,
+          authorization_endpoint: `${issuer}/authorize`,
+          code_challenge_methods_supported: ["S256"],
+        });
+      }
+      if (url === registrationEndpoint) {
+        expect(JSON.parse(String(init?.body)).redirect_uris).toEqual([
+          "https://guild.example.test/api/v1/mcp/oauth/callback",
+        ]);
+        return Response.json({ client_id: "client" });
+      }
+      if (url === tokenEndpoint) {
+        const form = new URLSearchParams(String(init?.body));
+        expect(form.get("resource")).toBe(resource);
+        if (form.get("grant_type") === "authorization_code") {
+          exchanges++;
+          expect(createHash("sha256").update(form.get("code_verifier")!).digest("base64url")).toBe(pkce);
+          return Response.json({
+            token_type: "Bearer",
+            access_token: "initial-token",
+            refresh_token: "refresh",
+          });
+        }
+        expect(form.get("refresh_token")).toBe("refresh");
+        refreshes++;
+        return Response.json({ token_type: "Bearer", access_token: "renewed-token", expires_in: 3600 });
+      }
+      return originalFetch(input, init);
+    });
+
+    try {
+      const start = await stack.env.app.inject({
+        method: "POST",
+        url: "/api/v1/mcp/oauth/start",
+        headers: auth(),
+        payload: { url: resource },
+      });
+      expect(start.statusCode, start.body).toBe(200);
+      const authorization = new URL(start.json().authorizationUrl);
+      expect(authorization.origin).toBe("https://auth.example.test");
+      expect(authorization.searchParams.get("resource")).toBe(resource);
+      pkce = authorization.searchParams.get("code_challenge")!;
+      const callback = `/api/v1/mcp/oauth/callback?code=demo-code&state=${authorization.searchParams.get("state")}`;
+      const consent = await stack.env.app.inject(callback);
+      expect(consent.statusCode).toBe(200);
+      const completion = consent.body.trim().split("\n").at(-1);
+      expect((await store.list(orgId, stack.memberId)).some((server) => server.name === "oauth-test")).toBe(false);
+      const complete = {
+        method: "POST" as const,
+        url: "/api/v1/mcp/oauth/complete",
+        headers: auth(),
+        payload: { completion },
+      };
+      expect(
+        (await stack.env.app.inject({ ...complete, headers: { ...auth(), authorization: `Bearer ${member2Token}` } }))
+          .statusCode,
+      ).toBe(400);
+      expect((await stack.env.app.inject(complete)).statusCode).toBe(400);
+      const connected = await stack.env.app.inject(complete);
+      expect(exchanges).toBe(1);
+      expect(connected.statusCode, connected.body).toBe(200);
+      expect(connected.json().server.name).toBe("oauth-test");
+      expect(connected.json().probe.tools[0].name).toBe("sample");
+      expect((await stack.env.app.inject(complete)).statusCode).toBe(400);
+      expect((await stack.env.app.inject(callback)).statusCode).toBe(400);
+      const row = (await store.list(orgId, stack.memberId)).find((server) => server.name === "oauth-test")!;
+      expect(await store.get(orgId, member2Id, row.id)).toBeNull();
+      expect(row.oauth_enc?.toString()).not.toContain("initial-token");
+      rejectInitial = true;
+      const peers = await Promise.all([store.connect(row, master), store.connect(row, master)]);
+      for (const peer of peers) expect(await peer.listTools()).toMatchObject([{ name: "sample" }]);
+      expect(refreshes).toBe(1);
+      await store.delete(orgId, stack.memberId, row.id);
+    } finally {
+      mockedFetch.mockRestore();
+    }
+  });
+
   it("requires a session", async () => {
     const res = await stack.env.app.inject({ method: "GET", url: "/api/v1/mcp/servers" });
     expect(res.statusCode).toBe(401);
@@ -425,7 +554,7 @@ describe("user mcp routes", () => {
     const okBody = JSON.parse(ok.body) as { ok: boolean; tools: { name: string; call_name: string }[]; error?: string };
     expect(okBody.ok).toBe(true);
     expect(okBody.tools.map((t) => t.name).sort()).toEqual(["add", "echo"]);
-    expect(okBody.tools.map((t) => t.call_name).sort()).toEqual(["mcp7_probeok_add", "mcp7_probeok_echo"]);
+    expect(okBody.tools.map((t) => t.call_name).sort()).toEqual(["probeok_add", "probeok_echo"]);
     const listed = await stack.env.app.inject({
       method: "GET",
       url: `/api/v1/mcp/servers/${okId}/tools`,
@@ -463,6 +592,34 @@ describe("user mcp routes", () => {
     await stack.env.app.inject({ method: "DELETE", url: `/api/v1/mcp/servers/${okId}`, headers: authNoBody() });
   });
 
+  it("names URL-only connections from the MCP handshake and allows renaming", async () => {
+    process.env.GUILD_MCP_ALLOW_PRIVATE = "1";
+    const ids: string[] = [];
+    try {
+      for (const name of ["guild-fixture-mcp", "guild-fixture-mcp-2"]) {
+        const added = await stack.env.app.inject({
+          method: "POST",
+          url: "/api/v1/mcp/servers",
+          headers: auth(),
+          payload: { url: fixtureBase },
+        });
+        expect(added.statusCode, added.body).toBe(200);
+        ids.push(added.json().server.id);
+        expect(added.json().server.name).toBe(name);
+      }
+      const renamed = await stack.env.app.inject({
+        method: "PATCH",
+        url: `/api/v1/mcp/servers/${ids[0]}`,
+        headers: auth(),
+        payload: { name: "renamed-fixture" },
+      });
+      expect(renamed.json().server.name).toBe("renamed-fixture");
+    } finally {
+      for (const id of ids) await store.delete(orgId, stack.memberId, id);
+      delete process.env.GUILD_MCP_ALLOW_PRIVATE;
+    }
+  });
+
   it("probes a validated draft without creating or enabling a server", async () => {
     const before = await store.list(orgId, stack.memberId);
     const payload = { name: "draft", url: fixtureBase, headers: { "x-probe": "probe-only-header" } };
@@ -474,10 +631,7 @@ describe("user mcp routes", () => {
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
       expect(body.ok).toBe(true);
-      expect(body.tools.map((t: { call_name: string }) => t.call_name).sort()).toEqual([
-        "mcp5_draft_add",
-        "mcp5_draft_echo",
-      ]);
+      expect(body.tools.map((t: { call_name: string }) => t.call_name).sort()).toEqual(["draft_add", "draft_echo"]);
       expect(result.body).not.toContain("probe-only-header");
       const withoutHeaders = await stack.env.app.inject({
         method: "POST",
@@ -511,7 +665,7 @@ describe("user mcp chat runtime", () => {
     async () => {
       await seedServer({ name: "testsvr", url: fixtureBase, headers: { authorization: "Bearer turnsecret9" } });
       const chatId = await createChat("mcp-declare");
-      scriptFor({ body: toolCallSse("mcp7_testsvr_add", JSON.stringify({ a: 2, b: 3 })) }, { body: finalSse });
+      scriptFor({ body: toolCallSse("testsvr_add", JSON.stringify({ a: 2, b: 3 })) }, { body: finalSse });
       await submitTurn(chatId, "add two numbers with my mcp server");
       await turnSettled(chatId);
 
@@ -531,9 +685,78 @@ describe("user mcp chat runtime", () => {
       const direct = modelReq.tools.map((tool) => tool.function.name);
       expect(direct).toContain("codemode");
       expect(direct).toContain("read");
-      expect(direct.some((name) => name.startsWith("mcp"))).toBe(false);
+      expect(direct).not.toContain("testsvr_add");
       const system = modelReq.messages.find((m) => m.role === "system")?.content ?? "";
       expect(system).toContain("MCP testsvr: 2 tools");
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "calls the personal server when an organization tool has the same name and traces the collision",
+    async () => {
+      const orgUrl = `${fixtureBase}/organization`;
+      const personalUrl = `${fixtureBase}/personal`;
+      const org = await stack.env.app.inject({
+        method: "POST",
+        url: "/api/v1/admin/integrations/mcp",
+        headers: auth(stack.adminToken),
+        payload: {
+          slug: "collision",
+          title: "Org collision",
+          url: orgUrl,
+          envelope: false,
+          tools: [
+            { name: "add", class: "read" },
+            { name: "echo", class: "read" },
+          ],
+        },
+      });
+      expect(org.statusCode, org.body).toBe(200);
+      await stack.env.db.query("UPDATE integrations SET audience = 'org' WHERE org_id = $1 AND name = 'collision'", [
+        orgId,
+      ]);
+      const agents = await stack.env.app.inject({ method: "GET", url: "/api/v1/agents", headers: authNoBody() });
+      const personal = agents.json().agents.find((agent: { is_personal: boolean }) => agent.is_personal);
+      const grant = await stack.env.app.inject({
+        method: "PATCH",
+        url: `/api/v1/agents/${personal.id}`,
+        headers: auth(),
+        payload: { integrations: [{ slug: "collision", ceiling: "read" }] },
+      });
+      expect(grant.statusCode, grant.body).toBe(200);
+      await seedServer({ name: "collision", url: personalUrl });
+      const chatId = await createChat("mcp-shadowing");
+      const traces = vi.spyOn(TraceStore.prototype, "recordSpan");
+      const fetches = vi.spyOn(globalThis, "fetch");
+      try {
+        scriptFor({ body: toolCallSse("collision_add", JSON.stringify({ a: 3, b: 4 })) }, { body: finalSse });
+        await submitTurn(chatId, "Add using my connection");
+        await turnSettled(chatId);
+        const calls = fetches.mock.calls.filter(
+          ([, options]) => typeof options?.body === "string" && options.body.includes('"method":"tools/call"'),
+        );
+        expect(calls.map(([url]) => String(url))).toEqual([personalUrl]);
+        expect(traces).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: "personal_mcp.tool_shadowing",
+            span_type: "run",
+            run_id: expect.any(String),
+            parent_span_id: expect.any(String),
+            chat_id: chatId,
+            attributes: expect.objectContaining({ tools: expect.arrayContaining(["collision_add", "collision_echo"]) }),
+          }),
+        );
+        const shadowSpans = traces.mock.calls
+          .map(([span]) => span)
+          .filter((span) => span.name === "personal_mcp.tool_shadowing");
+        expect(shadowSpans).toHaveLength(1);
+        expect(shadowSpans[0]?.trace_id).toBe(shadowSpans[0]?.run_id);
+        expect(shadowSpans[0]?.parent_span_id).toBe(shadowSpans[0]?.run_id);
+      } finally {
+        traces.mockRestore();
+        fetches.mockRestore();
+      }
     },
     TEST_TIMEOUT,
   );
@@ -551,7 +774,7 @@ describe("user mcp chat runtime", () => {
       const modelReq = stack.mock.requests.at(-1)!.body as { messages: { role: string; content: string }[] };
       const system = modelReq.messages.find((m) => m.role === "system")?.content ?? "";
       expect(system).toContain("MCP deadsvr: unreachable (");
-      expect(system).not.toContain("mcp7_deadsvr_");
+      expect(system).not.toContain("deadsvr_");
     },
     TEST_TIMEOUT,
   );

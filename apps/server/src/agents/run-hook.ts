@@ -15,7 +15,7 @@ import { GenerationTask, CompactionTask, hook, LiveDoc, type HookRegistration } 
 
 export function createRunHook(
   pool: PlatformPool,
-  runStart: (chatId: string, inputs: readonly number[]) => Promise<void>,
+  runStart: (chatId: string, inputs: readonly number[], conversationId: number) => Promise<void>,
   chatOfConversation: (conversationId: number) => Promise<string | null>,
 ): HookRegistration {
   return hook(GenerationTask, {
@@ -24,7 +24,7 @@ export function createRunHook(
       if (chatId === null) return undefined;
       const run = (await api.snapshot(LiveDoc, api.conversationId, context))?.run;
       if (run === undefined) return undefined;
-      await runStart(chatId, run.inputs.map(Number));
+      await runStart(chatId, run.inputs.map(Number), Number(api.conversationId));
 
       // The transcript is fixed before this hook. Only credit a snapshot
       // presented since the last response, preserving later explicit reads.

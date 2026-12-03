@@ -29,6 +29,7 @@ export interface McpToolResult {
 }
 
 export interface McpPeer {
+  serverName?: string;
   listTools(): Promise<McpTool[]>;
   /** tools/call with the raw (un-namespaced) tool name; the result maps
    *  through the mcp_call_tool contract (text blocks joined with \n; an
@@ -84,6 +85,27 @@ function rpcRequest(id: number, method: string, params: JsonObject): JsonObject 
   return { jsonrpc: "2.0", id, method, params };
 }
 
+export function initializeMcp(
+  url: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  redirect: "follow" | "error" = "follow",
+): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
+    body: JSON.stringify(
+      rpcRequest(0, "initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "guild", version: "0.1.0" },
+      }),
+    ),
+    signal,
+    redirect,
+  });
+}
+
 /**
  * Connects to an MCP server over the streamable-HTTP transport and completes
  * the initialize handshake with the given headers (the identity envelope and
@@ -91,7 +113,12 @@ function rpcRequest(id: number, method: string, params: JsonObject): JsonObject 
  * timed out"; every other transport
  * or handshake failure surfaces as "mcp handshake failed: <detail>".
  */
-export async function mcpConnect(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<McpPeer> {
+export async function mcpConnect(
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+  redirect: "follow" | "error" = "follow",
+): Promise<McpPeer> {
   signal?.throwIfAborted();
   const bounded = (ms: number) =>
     signal === undefined ? AbortSignal.timeout(ms) : AbortSignal.any([signal, AbortSignal.timeout(ms)]);
@@ -110,24 +137,14 @@ export async function mcpConnect(url: string, headers: Record<string, string>, s
       headers: allHeaders,
       body: JSON.stringify(body),
       signal: bounded(REQUEST_TIMEOUT_MS),
+      redirect,
     });
   };
 
   // initialize
   let initRes: Response;
   try {
-    initRes = await fetch(url, {
-      method: "POST",
-      headers: baseHeaders,
-      body: JSON.stringify(
-        rpcRequest(0, "initialize", {
-          protocolVersion: "2025-06-18",
-          capabilities: {},
-          clientInfo: { name: "guild", version: "0.1.0" },
-        }),
-      ),
-      signal: bounded(CONNECT_TIMEOUT_MS),
-    });
+    initRes = await initializeMcp(url, baseHeaders, bounded(CONNECT_TIMEOUT_MS), redirect);
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") {
       throw new Error("mcp connect timed out");
@@ -137,22 +154,28 @@ export async function mcpConnect(url: string, headers: Record<string, string>, s
     throw new Error(`mcp handshake failed: ${cause}`);
   }
   if (!initRes.ok) {
-    throw new Error(`mcp handshake failed: server returned ${initRes.status}`);
+    await initRes.body?.cancel();
+    throw new Error(`mcp handshake failed: server returned ${initRes.status}`, { cause: initRes.status });
   }
   const sid = initRes.headers.get("mcp-session-id");
   if (sid !== null) sessionId = sid;
-  await readRpcResponse(initRes, 0);
+  const { serverInfo } = await readRpcResponse(initRes, 0);
+  const reportedName = (serverInfo as JsonObject | undefined)?.["name"];
 
   // notifications/initialized
   const initializedRes = await post({ jsonrpc: "2.0", method: "notifications/initialized" });
   if (!initializedRes.ok && initializedRes.status !== 202) {
-    throw new Error(`mcp handshake failed: initialized notification rejected (${initializedRes.status})`);
+    await initializedRes.body?.cancel();
+    throw new Error(`mcp handshake failed: initialized notification rejected (${initializedRes.status})`, {
+      cause: initializedRes.status,
+    });
   }
   // Drain the body so the socket is reusable.
   await initializedRes.text().catch(() => "");
 
   let nextId = 2;
   return {
+    serverName: typeof reportedName === "string" ? reportedName.trim() || undefined : undefined,
     async callTool(tool: string, args: JsonObject): Promise<McpToolResult> {
       const id = nextId++;
       const params: JsonObject = { name: tool };
@@ -168,7 +191,8 @@ export async function mcpConnect(url: string, headers: Record<string, string>, s
         throw new Error(`mcp tool call failed: ${cause}`);
       }
       if (!res.ok) {
-        throw new Error(`mcp tool call failed: server returned ${res.status}`);
+        await res.body?.cancel();
+        throw new Error(`mcp tool call failed: server returned ${res.status}`, { cause: res.status });
       }
       const result = await readRpcResponse(res, id);
       // Content blocks: text blocks join with \n (mcp_call_tool); non-text
@@ -195,7 +219,8 @@ export async function mcpConnect(url: string, headers: Record<string, string>, s
         const id = nextId++;
         const res = await post(rpcRequest(id, "tools/list", cursor === null ? {} : { cursor }));
         if (!res.ok) {
-          throw new Error(`mcp tools/list failed: server returned ${res.status}`);
+          await res.body?.cancel();
+          throw new Error(`mcp tools/list failed: server returned ${res.status}`, { cause: res.status });
         }
         const result = await readRpcResponse(res, id);
         const tools = result["tools"];

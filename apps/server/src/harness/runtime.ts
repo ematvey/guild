@@ -1,3 +1,4 @@
+import { uuidv7 } from "../platform/time.js";
 import { ApiError } from "../platform/errors.js";
 import { readWorkerOrigin, recordWorkerOutcome } from "../agents/store/coordination.js";
 import { agentThreadForChat } from "../agents/workspace.js";
@@ -212,7 +213,7 @@ export class GuildRuntime {
    *  dynamic per-org tool registration, execution + audit. */
   readonly integrationsRuntime: IntegrationsRuntime;
   /** The user-MCP chat runtime: the chat owner's servers declared as
-   *  mcp<length>_<server>_<tool> per turn, executed server-side with the stored
+   *  <slug>_<tool> per turn, executed server-side with the stored
    *  headers. */
   readonly userMcpRuntime: UserMcpRuntime;
   /** Skill tools, prompt index, materialization, and install fan-out. */
@@ -392,7 +393,6 @@ export class GuildRuntime {
         store: stores.userMcp,
         masterKey: () => deps.masterKey(),
         log,
-        chatOfConversation,
         chatOwnerOf: async (chatId) => await stores.chats.ownerOf(chatId),
       },
       this.registry,
@@ -504,6 +504,7 @@ export class GuildRuntime {
       },
       integrations: {
         isReadCall: (conversationId, callName, args) =>
+          !this.userMcpRuntime.hasTool(conversationId, callName) &&
           this.integrationsRuntime.isReadCall(conversationId, callName, args),
         gateDecision: (conversationId, callName, signal, callId) =>
           this.toolLimiter.run(
@@ -536,7 +537,39 @@ export class GuildRuntime {
         },
       },
       toolHooks: [
-        createRunHook(this.pool, (chatId, inputs) => this.agentRuns.runStart(chatId, inputs), chatOfConversation),
+        createRunHook(
+          this.pool,
+          async (chatId, inputs, conversationId) => {
+            await this.agentRuns.runStart(chatId, inputs);
+            if (!this.trace || !this.integrationsRuntime.hasUntracedShadowing(conversationId)) return;
+            try {
+              const run = await this.agents.runs.runningRunTraceForChat(chatId);
+              if (!run) return;
+              const tools = this.integrationsRuntime.shadowingForTrace(conversationId, run.run_id);
+              if (tools.length === 0) return;
+              const now = new Date();
+              void this.trace.recordSpan({
+                span_id: uuidv7(),
+                trace_id: run.run_id,
+                run_id: run.run_id,
+                parent_span_id: run.run_id,
+                org_id: run.org_id,
+                user_id: run.user_id,
+                chat_id: chatId,
+                session_id: run.session_id,
+                name: "personal_mcp.tool_shadowing",
+                span_type: "run",
+                status: "ok",
+                start_time: now,
+                end_time: now,
+                attributes: { tools, conversation_id: conversationId },
+              }).catch(() => {});
+            } catch {
+              // Tracing never changes the run.
+            }
+          },
+          chatOfConversation,
+        ),
         createCoordinationCompactionHook(this.pool, this.agents, chatOfConversation),
         createConflictHook(this.conflicts, chatOfConversation),
         ...(deps.trace !== undefined ? [createTraceHook(deps.trace, this.agents, chatOfConversation)] : []),

@@ -1,24 +1,26 @@
 //! McpSection — the user's own MCP servers: a data table with add, and a
 //! detail page (addressed /settings/mcp/<id>) with the editable form,
 //! header key/value editor (values write-only — the API returns masked
-//! previews only), the live probe + tool table, the enable toggle, and
+//! previews only), the tool list, the enable toggle, and
 //! delete with confirm.
 
 import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import type { SectionDetailProps } from "../../../desktop/src/views/settings/section-nav";
-import { rowDetailCodec } from "../../../desktop/src/views/settings/section-nav";
-import { useCachedGet } from "../../../desktop/src/views/settings/use-cached-api";
-import { createStore } from "../../../desktop/src/lib/store";
+import type { SectionDetailProps } from "../section-nav";
+import { rowDetailCodec } from "../section-nav";
+import { cacheEpochChanged, currentCacheEpoch, updateCached, useCachedGet } from "../use-cached-api";
+import { openExternal } from "../../../lib/open-external";
+import { createStore } from "../../../lib/store";
 import {
   createMcpServer,
+  completeMcpOAuth,
+  startMcpOAuth,
   deleteMcpServer,
-  probeMcpServer,
-  probeMcpServerById,
+  mcpServerToolsPath,
   SETTINGS_PATHS,
   updateMcpServer,
-} from "../../../desktop/src/lib/api/settings";
-import { Plug, Plus, Trash2 } from "lucide-react";
+} from "../../../lib/api/settings";
+import { ChevronRight, Plug, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import {
@@ -36,8 +38,8 @@ import { DataTable } from "@guild/ui/components/data-table";
 import { Badge } from "@guild/ui/components/badge";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows, SkeletonForm } from "@guild/ui/components/skeleton";
-import { PageHeader } from "../../../desktop/src/components/page-header";
-import { Field } from "../../../desktop/src/views/settings/components/field";
+import { PageHeader } from "../../../components/page-header";
+import { Field } from "../components/field";
 import { EmptyState } from "@guild/ui/components/empty-state";
 
 interface HeaderPreview {
@@ -50,6 +52,7 @@ interface ServerRow {
   name: string;
   url: string;
   enabled: boolean;
+  oauth?: boolean;
   created_at: string;
   updated_at: string;
   headers: HeaderPreview[];
@@ -57,7 +60,7 @@ interface ServerRow {
 
 interface ProbeResult {
   ok: boolean;
-  tools?: { name: string; call_name?: string; description: string }[];
+  tools?: { name: string; description: string }[];
   error?: string;
 }
 
@@ -148,8 +151,6 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
   const rows = list.data?.servers ?? null;
   const reload = list.reload;
 
-  const [addOpen, setAddOpen] = useState(false);
-
   const columns = useMemo<ColumnDef<ServerRow, any>[]>(
     () => [
       {
@@ -195,7 +196,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
   const view = rowDetailCodec.parse(detail);
   const open = (id: string | null) => onDetailChange(rowDetailCodec.format(id));
 
-  if (view !== null) {
+  if (view !== null && view !== "new" && view !== "authorize") {
     if (rows === null) {
       if (list.error)
         return (
@@ -227,7 +228,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         title="MCP servers"
         description="Tools from your enabled MCP servers are available in your chats."
         actions={
-          <Button size="sm" onClick={() => setAddOpen(true)}>
+          <Button size="sm" onClick={() => open("new")}>
             <Plus className="mr-1 size-4" /> Add server
           </Button>
         }
@@ -247,7 +248,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
           title="No MCP servers yet"
           hint="Add a streamable-HTTP MCP server; its tools are discovered per turn and declared to the model."
           action={
-            <Button size="sm" onClick={() => setAddOpen(true)}>
+            <Button size="sm" onClick={() => open("new")}>
               <Plus className="mr-1 size-4" /> Add server
             </Button>
           }
@@ -256,11 +257,19 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         <DataTable columns={columns} data={rows} onRowClick={(row) => open(row.id)} />
       )}
       <AddServerDialog
-        open={addOpen}
-        onOpenChange={setAddOpen}
-        onCreated={(id) => {
+        open={view === "new" || view === "authorize"}
+        authorizing={view === "authorize"}
+        onOpenChange={(isOpen) => open(isOpen ? "new" : null)}
+        onAuthorize={() => open("authorize")}
+        onCreated={(server, probe) => {
+          const { id } = server;
+          updateCached<{ servers: ServerRow[] }>(SETTINGS_PATHS.mcpServers, (current) => ({
+            servers: [...current.servers, server],
+          }));
+          if (probe) {
+            setToolCount(id, probe.tools?.length);
+          }
           reload();
-          setAddOpen(false);
           open(id);
         }}
       />
@@ -270,58 +279,70 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
 
 function AddServerDialog({
   open,
+  authorizing,
   onOpenChange,
+  onAuthorize,
   onCreated,
 }: {
   open: boolean;
+  authorizing: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreated: (id: string) => void;
+  onAuthorize: () => void;
+  onCreated: (server: ServerRow, probe?: ProbeResult) => void;
 }) {
-  const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [headers, setHeaders] = useState<HeaderDraft[]>([]);
-  const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    setProbe(null);
-  }, [name, url, headers]);
+
+  const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
+  const [completion, setCompletion] = useState("");
+  const [manual, setManual] = useState(false);
 
   const reset = () => {
-    setName("");
+    setAuthorizationUrl(null);
+    setCompletion("");
+    setManual(false);
     setUrl("");
     setHeaders([]);
-    setProbe(null);
   };
 
-  const createServer = async (): Promise<string> => {
-    const res = await createMcpServer<{ server: { id: string } }>({
-      name,
+  const createServer = async (url: string) => {
+    return createMcpServer<{ server: ServerRow; probe?: ProbeResult }>({
       url,
-      headers: headersPayload(headers),
+      headers: manual ? headersPayload(headers) : undefined,
     });
-    return res.server.id;
-  };
-
-  const testConnection = async () => {
-    setBusy(true);
-    setProbe(null);
-    try {
-      const res = await probeMcpServer<ProbeResult>({ name, url, headers: headersPayload(headers) });
-      setProbe(res);
-    } catch (e) {
-      setProbe({ ok: false, error: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusy(false);
-    }
   };
 
   const finish = async () => {
+    const epoch = currentCacheEpoch();
     setBusy(true);
     try {
-      const id = await createServer();
-      toast.success("MCP server added", { description: name });
+      if (authorizing) {
+        const { server, probe: verified } = await completeMcpOAuth<{ server: ServerRow; probe: ProbeResult }>(
+          completion.trim(),
+        );
+        if (cacheEpochChanged(epoch)) return;
+        toast.success("MCP server connected", { description: server.name });
+        reset();
+        onCreated(server, verified);
+        return;
+      }
+      const parsed = new URL(url);
+      if (!manual && parsed.protocol === "https:") {
+        const result = await startMcpOAuth({ url: parsed.href });
+        if (cacheEpochChanged(epoch)) return;
+        if (result.authorizationUrl !== null) {
+          setAuthorizationUrl(result.authorizationUrl);
+          onAuthorize();
+          openExternal(result.authorizationUrl, { link: true });
+          return;
+        }
+      }
+      const { server, probe: verified } = await createServer(parsed.href);
+      if (cacheEpochChanged(epoch)) return;
+      toast.success("MCP server added", { description: server.name });
       reset();
-      onCreated(id);
+      onCreated(server, verified);
     } catch (e) {
       toast.error("Could not add server", { description: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -345,27 +366,43 @@ function AddServerDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          <Field label="Name" hint="Use lowercase letters, numbers, underscores or hyphens.">
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-tools" />
-          </Field>
-          <Field label="URL" hint="http(s) streamable-HTTP endpoint.">
-            <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://mcp.example.test/mcp" />
-          </Field>
-          <Field label="Headers" hint="Sent on every request; values are encrypted at rest and write-only.">
-            <HeaderEditor rows={headers} onChange={setHeaders} />
-          </Field>
-          {probe !== null && !probe.ok && <p className="text-sm text-destructive">Test failed: {probe.error}</p>}
-          {probe?.ok && (
-            <p className="text-sm text-muted-foreground">
-              Connected — {probe.tools?.length ?? 0} tools: {(probe.tools ?? []).map((t) => t.name).join(", ")}
-            </p>
+          {!authorizing ? (
+            <>
+              <Field label="URL" hint="HTTP or HTTPS MCP endpoint.">
+                <Input
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://mcp.example.test/mcp"
+                />
+              </Field>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={manual} onChange={(event) => setManual(event.target.checked)} />
+                Configure connection manually
+              </label>
+              {manual && (
+                <Field label="Headers" hint="Optional for servers that allow anonymous access.">
+                  <HeaderEditor rows={headers} onChange={setHeaders} />
+                </Field>
+              )}
+            </>
+          ) : (
+            <div className="space-y-2">
+              <p role="status" className="text-sm">
+                Authorize in your browser, then paste the one-time code here.
+              </p>
+              {authorizationUrl !== null && (
+                <Button variant="outline" onClick={() => openExternal(authorizationUrl, { link: true })}>
+                  Open authorization page
+                </Button>
+              )}
+              <Field label="One-time code">
+                <Input value={completion} onChange={(event) => setCompletion(event.target.value)} autoComplete="off" />
+              </Field>
+            </div>
           )}
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" disabled={busy || name === "" || url === ""} onClick={testConnection}>
-              Test connection
-            </Button>
-            <Button disabled={busy || name === "" || url === ""} onClick={finish}>
-              Add
+          <div className="flex justify-end">
+            <Button disabled={busy || (authorizing ? completion.trim() === "" : url.trim() === "")} onClick={finish}>
+              {authorizing ? "Finish connecting" : "Connect"}
             </Button>
           </div>
         </div>
@@ -379,7 +416,10 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
   const [url, setUrl] = useState(server.url);
   const [enabled, setEnabled] = useState(server.enabled);
   const [headers, setHeaders] = useState<HeaderDraft[]>([]);
-  const [probe, setProbe] = useState<ProbeResult | null>(null);
+  const { data: probe, error, reload } = useCachedGet<ProbeResult>(mcpServerToolsPath(server.id));
+  useEffect(() => {
+    if (probe !== null) setToolCount(server.id, probe.ok ? probe.tools?.length : undefined);
+  }, [probe, server.id]);
   const [busy, setBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
@@ -392,26 +432,11 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
         ...(headers.length > 0 ? { headers: headersPayload(headers) } : {}),
         ...(extra ?? {}),
       });
-      setProbe(null);
-      setToolCount(server.id, undefined);
+      reload();
       toast.success("Saved", { description: name });
       onChanged();
     } catch (e) {
       toast.error("Save failed", { description: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const runProbe = async () => {
-    setBusy(true);
-    setProbe(null);
-    try {
-      const res = await probeMcpServerById<ProbeResult>(server.id);
-      setProbe(res);
-      if (res.ok && res.tools !== undefined) setToolCount(server.id, res.tools.length);
-    } catch (e) {
-      setProbe({ ok: false, error: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
@@ -433,7 +458,11 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
       <PageHeader
         title={server.name}
         back={{ label: "MCP servers", onClick: onBack }}
-        description={server.url}
+        description={
+          <span className="block truncate" title={server.url}>
+            {server.url}
+          </span>
+        }
         actions={
           <div className="flex items-center gap-2">
             <label className="flex items-center gap-2 text-sm">
@@ -449,9 +478,6 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
               />
               <span className="text-muted-foreground">Enabled</span>
             </label>
-            <Button variant="outline" size="sm" disabled={busy} onClick={runProbe}>
-              Test connection
-            </Button>
             <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
               <Trash2 className="mr-1 size-4" /> Delete
             </Button>
@@ -464,19 +490,21 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           <Field label="URL">
-            <Input value={url} onChange={(e) => setUrl(e.target.value)} />
+            <Input value={url} disabled={server.oauth} onChange={(e) => setUrl(e.target.value)} />
           </Field>
         </div>
-        <Field
-          label="Headers"
-          hint={
-            server.headers.length > 0
-              ? `Stored: ${server.headers.map((h) => `${h.name}=${h.masked}`).join(", ")} — leave empty to keep them.`
-              : "Optional; values are encrypted at rest and write-only."
-          }
-        >
-          <HeaderEditor rows={headers} previews={server.headers} onChange={setHeaders} />
-        </Field>
+        {!server.oauth && (
+          <Field
+            label="Headers"
+            hint={
+              server.headers.length > 0
+                ? `Stored: ${server.headers.map((h) => `${h.name}=${h.masked}`).join(", ")} — leave empty to keep them.`
+                : "Optional; values are encrypted at rest and write-only."
+            }
+          >
+            <HeaderEditor rows={headers} previews={server.headers} onChange={setHeaders} />
+          </Field>
+        )}
         <div className="flex justify-end">
           <Button size="sm" disabled={busy} onClick={() => save()}>
             Save changes
@@ -485,23 +513,36 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
 
         <div className="rounded-lg border border-border">
           <div className="border-b border-border px-4 py-2 text-sm font-medium">Tools</div>
-          {probe === null ? (
-            <p className="px-4 py-3 text-xs text-muted-foreground">Run “Test connection” to list the server's tools.</p>
-          ) : !probe.ok ? (
-            <p className="px-4 py-3 text-sm text-destructive">{probe.error}</p>
+          {error || probe?.ok === false ? (
+            <p role="alert" className="break-words px-4 py-3 text-sm text-destructive">
+              {error ?? probe?.error}
+            </p>
+          ) : probe === null ? (
+            <p role="status" className="px-4 py-3 text-sm text-muted-foreground">
+              Loading tools…
+            </p>
           ) : (probe.tools?.length ?? 0) === 0 ? (
-            <p className="px-4 py-3 text-xs text-muted-foreground">The server declares no tools.</p>
+            <p className="px-4 py-3 text-sm text-muted-foreground">The server declares no tools.</p>
           ) : (
-            <table className="w-full text-sm">
-              <tbody>
-                {(probe.tools ?? []).map((t) => (
-                  <tr key={t.name} className="border-b border-border last:border-0">
-                    <td className="px-4 py-2 font-mono text-xs">{t.call_name ?? t.name}</td>
-                    <td className="px-4 py-2 text-xs text-muted-foreground">{t.description}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ul className="divide-y divide-border">
+              {probe.tools?.map((tool) => (
+                <li key={tool.name} className="min-w-0 px-4 py-2">
+                  <div className="truncate font-mono text-sm" title={tool.name}>
+                    {tool.name}
+                  </div>
+                  {tool.description && (
+                    <details name={`mcp-tools-${server.id}`} className="group">
+                      <summary className="flex cursor-pointer list-none items-start gap-1.5 rounded-sm text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                        <ChevronRight aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 group-open:rotate-90" />
+                        <span className="min-w-0 truncate group-open:whitespace-pre-wrap group-open:break-words">
+                          {tool.description}
+                        </span>
+                      </summary>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       </div>

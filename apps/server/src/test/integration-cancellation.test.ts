@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { createRegistry, defineExtension, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { UserMcpRuntime } from "../harness/user-mcp.js";
 import { NO_REGISTRY } from "./support/no-registry.js";
+import { mcpConnect } from "../integrations/mcp.js";
 import { executeConnectorTool } from "../integrations/execute.js";
 
 const arrived = new Map<string, () => void>();
@@ -93,7 +94,7 @@ describe("external tool cancellation", () => {
         store: {
           listEnabled: async () => [row],
           get: async () => row,
-          resolveHeaders: () => ({}),
+          connect: (server: typeof row, _key: Buffer, signal?: AbortSignal) => mcpConnect(server.url, {}, signal),
         },
         masterKey: () => Buffer.alloc(32),
         log: { warn: () => {} },
@@ -102,8 +103,11 @@ describe("external tool cancellation", () => {
       } as never,
       createRegistry(),
     );
+    // A conversation with no admitted personal MCP snapshot cannot rediscover tools via code-mode.
+    expect(await runtime.toolGroups(1)).toEqual([]);
+    expect(await runtime.gateDecision(1, "fixture_wait")).toBeUndefined();
     const prepared = await runtime.prepareTurn(1, "chat", "org");
-    const tool = prepared.tools.find((t) => t.name === "mcp7_fixture_wait")!;
+    const tool = prepared.tools.find((t) => t.name === "fixture_wait")!;
     const controller = new AbortController();
     const observed = observe("tools/call");
     const result = tool.execute(
@@ -140,7 +144,7 @@ describe("external tool cancellation", () => {
         store: {
           listEnabled: async () => [row],
           get: async () => row,
-          resolveHeaders: () => ({}),
+          connect: (server: typeof row, _key: Buffer, signal?: AbortSignal) => mcpConnect(server.url, {}, signal),
         },
         masterKey: () => Buffer.alloc(32),
         log: { warn: () => {} },
@@ -157,7 +161,7 @@ describe("external tool cancellation", () => {
     faux.setResponses([
       fauxAssistantMessage(
         fauxToolCall("codemode", {
-          code: "return await tools.mcp7_fixture_wait({});",
+          code: "return await tools.fixture_wait({});",
         }),
         { stopReason: "toolUse" },
       ),
