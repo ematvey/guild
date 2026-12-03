@@ -196,9 +196,23 @@ jobs:
             target/${{ matrix.target }}/release/bundle/**/*.app.tar.gz.sig
           if-no-files-found: error
           retention-days: 3
+  build-stable-helm:
+    needs: prepare
+    if: needs.prepare.outputs.channel == 'stable' && needs.prepare.outputs.skip != 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-sandbox-image.yml
+    with:
+      commit: ${{ needs.prepare.outputs.commit }}
+      version: ${{ needs.prepare.outputs.version }}
+
   publish:
-    needs: [prepare, build]
-    if: needs.prepare.outputs.skip != 'true'
+    needs: [prepare, build, build-stable-helm]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' &&
+      ((needs.prepare.outputs.channel == 'stable' && needs.build-stable-helm.result == 'success') ||
+       (needs.prepare.outputs.channel == 'develop' && needs.build-stable-helm.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -220,7 +234,11 @@ jobs:
           SOURCE_REF: ${{ needs.prepare.outputs.source_ref }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           node scripts/release.mjs collect bundles artifacts "$VERSION"
+          if [[ "$SOURCE_REF" == refs/heads/master ]]; then
+            cp "bundles/guild-helm-$VERSION/guild-$VERSION.tgz" artifacts/
+          fi
           node scripts/release.mjs assemble artifacts "$VERSION" "$GITHUB_REPOSITORY" "$COMMIT" "$SOURCE_REF"
           node scripts/release.mjs publish artifacts
 

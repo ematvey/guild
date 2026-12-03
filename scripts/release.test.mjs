@@ -126,9 +126,10 @@ test("master version commits require the release key's signature and change only
   }
 });
 
-test("publication handles a fresh runner without Git identity and a draft missing from listings", () => {
+function verifyPublication(version) {
   const directory = mkdtempSync(path.join(tmpdir(), "guild-release-publish-test-"));
-  const version = "1.2.4-dev.42";
+  const stable = version === baseline;
+  const chart = `guild-${version}.tgz`;
   const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
   const globalConfig = path.join(directory, "empty-git-config");
   writeFileSync(globalConfig, "");
@@ -156,6 +157,7 @@ test("publication handles a fresh runner without Git identity and a draft missin
         writeFileSync(path.join(directory, file), "artifact");
         writeFileSync(path.join(directory, `${file}.sig`), "signature");
       }
+    if (stable) writeFileSync(path.join(directory, chart), "chart");
     assemble(directory, version, "alice/guild", commit);
     const fake = `#!${process.execPath}
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
@@ -164,11 +166,11 @@ fs.appendFileSync(path.join(dir, 'calls'), JSON.stringify(args) + '\\n');
 if (path.basename(process.argv[1]) === 'git') {
   if (args[0] !== 'ls-remote' && args[0] !== 'push') process.stdout.write(require('node:child_process').execFileSync(process.env.RELEASE_TEST_REAL_GIT, args, {cwd:dir,encoding:'utf8',stdio:'pipe'}));
 } else if (args[1] === '--paginate') {
-  if (args[3] !== '--jq' || args[4] !== '.[] | select(.tag_name == "client-v1.2.4-dev.42") | {id, draft}') process.exit(1);
+  if (args[3] !== '--jq' || args[4] !== '.[] | select(.tag_name == "client-v${version}") | {id, draft}') process.exit(1);
 }
 else if (args.includes('POST')) console.log('{"id":42,"draft":true}');
 else if (args[0] === 'api' && args[1].endsWith('/releases/42')) {
-  console.log(JSON.stringify({ assets: fs.readdirSync(dir).filter(n => /^(Guild|release\\.json|latest\\.json|SHA256SUMS)/.test(n)).map(name => {
+  console.log(JSON.stringify({ assets: fs.readdirSync(dir).filter(n => /^(Guild|guild-|release\\.json|latest\\.json|SHA256SUMS)/.test(n)).map(name => {
     const bytes = fs.readFileSync(path.join(dir, name));
     return {name, size:bytes.length, digest:'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex')};
   })}));
@@ -178,6 +180,9 @@ else if (args[0] === 'api' && args[1].endsWith('/releases/42')) {
     execFileSync(process.execPath, [new URL("./release.mjs", import.meta.url).pathname, "publish", directory], {
       env: {
         ...gitEnv,
+        GITHUB_WORKFLOW: "Release clients",
+        GITHUB_REF: stable ? "refs/heads/master" : "refs/heads/develop",
+        GITHUB_EVENT_NAME: "push",
         RELEASE_TEST_REAL_GIT: realGit,
         PATH: `${directory}:${process.env.PATH}`,
         RELEASE_TEST_DIR: directory,
@@ -188,14 +193,20 @@ else if (args[0] === 'api' && args[1].endsWith('/releases/42')) {
     const calls = readFileSync(path.join(directory, "calls"), "utf8").trim().split("\n").map(JSON.parse);
     assert.equal(calls.filter((args) => args[1] === "--paginate" && args.includes("--jq")).length, 1);
     assert.ok(calls.some((args) => args.includes("--draft=false")));
-    assert.match(
-      git("cat-file", "-p", "client-v1.2.4-dev.42"),
-      /tagger Guild release automation <release@example.test>/,
-    );
+    const upload = calls.find((args) => args[0] === "release" && args[1] === "upload");
+    assert.equal(upload.includes(path.join(directory, chart)), stable);
+    assert.equal(readFileSync(path.join(directory, "SHA256SUMS"), "utf8").includes(`  ${chart}\n`), stable);
+    assert.match(git("cat-file", "-p", `client-v${version}`), /tagger Guild release automation <release@example.test>/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-});
+}
+
+for (const version of ["1.2.4-dev.42", baseline]) {
+  test(`publication handles a fresh runner and initially unlisted draft for ${version}`, () => {
+    verifyPublication(version);
+  });
+}
 
 test("manual stable releases default to the next patch and validation trusts only master release events", () => {
   assert.equal(nextStableVersion("1.2.9"), "1.2.10");

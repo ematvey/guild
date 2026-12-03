@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -298,6 +299,13 @@ async function publishGithub(directory) {
   assert(meta.commit === git("rev-parse", "HEAD"), "release source must be HEAD");
   const expected = assemble(directory, meta.version, meta.repository, meta.commit, meta.source_ref);
   assert(JSON.stringify(expected) === JSON.stringify(meta), "release metadata does not match its assets");
+  const chart = STABLE.test(meta.version) ? `guild-${meta.version}.tgz` : null;
+  if (chart) {
+    const bytes = readFileSync(path.join(directory, chart));
+    assert(bytes.length > 0, `empty Helm chart: ${chart}`);
+    const checksum = createHash("sha256").update(bytes).digest("hex");
+    appendFileSync(path.join(directory, "SHA256SUMS"), `${checksum}  ${chart}\n`);
+  }
   // The by-tag endpoint omits drafts. Filter each page in gh so unrelated
   // releases and their asset metadata stay out of Node's subprocess buffer.
   const match = run("gh", [
@@ -366,6 +374,7 @@ async function publishGithub(directory) {
     "release.json",
     "latest.json",
     "SHA256SUMS",
+    ...(chart ? [chart] : []),
   ];
   run(
     "gh",

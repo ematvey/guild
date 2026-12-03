@@ -24,13 +24,16 @@ exact name to preserve its StorageClasses and Actors.
    and the Actor workers run on nodes with the workspace CSI DaemonSet.
 2. Build and publish the server (`Dockerfile.server-ts`), web fetch
    (`deploy/curl-fetch`), adapter (`deploy/kubernetes/substrate-adapter`), and
-   CSI (`deploy/kubernetes/workspace-csi`) images. To enable Actor image
-   publishing on `develop`, set the repository Actions variable
-   `GUILD_ACTOR_IMAGE_REPOSITORY` to a GHCR image repository, for example
-   `ghcr.io/<repository-owner>/guild-sandbox`. The workflow builds and smoke-tests
-   the Actor image, pushes it there, and attaches a `guild-helm-<commit>` artifact
-   with the published digest set as the chart default. The package owner sets
-   the GHCR package to Public for anonymous pulls.
+   CSI (`deploy/kubernetes/workspace-csi`) images. For a stable release,
+   download `guild-X.Y.Z.tgz` and `SHA256SUMS` from the matching Guild GitHub
+   release. The chart pins the Actor image built and smoke-tested from that
+   release commit. Use that archive in place of the checkout's chart directory.
+
+   The release workflow publishes the Actor image to the GHCR image repository
+   configured in the repository Actions variable `GUILD_ACTOR_IMAGE_REPOSITORY`
+   (for example, `ghcr.io/<repository-owner>/guild-sandbox`). The same variable
+   enables commit-specific chart artifacts on `develop`. The package owner
+   sets the GHCR package to Public for anonymous pulls.
 3. Copy `values.example.yaml`, set the four workload image references,
    workspace driver name, and Substrate atespace, and optionally configure Ingress. The chart uses the
    ingress host's HTTPS URL for Guild's public API origin. Set `publicOrigin`

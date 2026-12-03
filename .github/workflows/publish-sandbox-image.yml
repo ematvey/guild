@@ -14,33 +14,47 @@ on:
       - deploy/kubernetes/values.example.yaml
       - deploy/kubernetes/verify-actor-image.sh
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   publish:
-    if: vars.GUILD_ACTOR_IMAGE_REPOSITORY != '' && github.ref == 'refs/heads/develop'
+    if: >-
+      (inputs.version != '' && github.ref == 'refs/heads/master') ||
+      (vars.GUILD_ACTOR_IMAGE_REPOSITORY != '' && github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     env:
       IMAGE_REPOSITORY: ${{ vars.GUILD_ACTOR_IMAGE_REPOSITORY }}
+      IMAGE_COMMIT: ${{ inputs.commit || github.sha }}
+      RELEASE_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
       - uses: azure/setup-helm@v4
         with:
           version: v3.19.2
       - name: Build and verify the Actor image
         run: |
+          : "${IMAGE_REPOSITORY:?Set the GUILD_ACTOR_IMAGE_REPOSITORY repository variable}"
           docker build -f Dockerfile.sandbox \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -t "$IMAGE_REPOSITORY:$GITHUB_SHA" .
-          deploy/kubernetes/verify-actor-image.sh "$IMAGE_REPOSITORY:$GITHUB_SHA"
+            --label "org.opencontainers.image.revision=$IMAGE_COMMIT" \
+            -t "$IMAGE_REPOSITORY:$IMAGE_COMMIT" .
+          deploy/kubernetes/verify-actor-image.sh "$IMAGE_REPOSITORY:$IMAGE_COMMIT"
       - name: Push the Actor image
         id: image
         env:
@@ -50,7 +64,7 @@ jobs:
           DOCKER_CONFIG=$(mktemp -d)
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          tag="$IMAGE_REPOSITORY:$GITHUB_SHA"
+          tag="$IMAGE_REPOSITORY:$IMAGE_COMMIT"
           docker push "$tag"
           reference=$(docker image inspect "$tag" --format '{{range .RepoDigests}}{{println .}}{{end}}' |
             awk -v prefix="$IMAGE_REPOSITORY@" 'index($0, prefix) == 1 { print; exit }')
@@ -65,10 +79,14 @@ jobs:
           sed -i "s|^  actor: \"\"$|  actor: \"$ACTOR_IMAGE\"|" "$chart/values.yaml"
           grep -Fx "  actor: \"$ACTOR_IMAGE\"" "$chart/values.yaml"
           helm lint --strict "$chart" -f deploy/kubernetes/values.example.yaml
-          helm package "$chart" --destination dist
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            helm package "$chart" --destination dist --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION"
+          else
+            helm package "$chart" --destination dist
+          fi
           printf 'Actor image: `%s`\n' "$ACTOR_IMAGE" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
-          name: guild-helm-${{ github.sha }}
+          name: guild-helm-${{ inputs.version || github.sha }}
           path: dist/guild-*.tgz
           if-no-files-found: error
