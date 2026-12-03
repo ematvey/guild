@@ -39,104 +39,174 @@ const FULL_OUTPUT_DIR: &str = ".guild/full-output";
 /// millisecond never share.
 static SPILL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The full-output file of one call: its folder and its name stem.
-struct Spill {
-    dir: PathBuf,
-    stem: String,
-}
-
-impl Spill {
-    fn new(workdir: &Path) -> Self {
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let seq = SPILL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self {
-            dir: workdir.join(FULL_OUTPUT_DIR),
-            stem: format!("execute-{millis}-{}-{seq}", std::process::id()),
-        }
-    }
-
-    fn part(&self, stream: &str) -> PathBuf {
-        self.dir.join(format!(".{}.{stream}.part", self.stem))
-    }
-
-    fn path(&self) -> PathBuf {
-        self.dir.join(format!("{}.log", self.stem))
-    }
-}
-
-/// One pipe's bytes: the retained head, plus the file that holds all of it
-/// once the call passes the spill threshold.
-struct Captured {
-    kept: Vec<u8>,
-    part: Option<PathBuf>,
-}
-
 /// The caller's spill thresholds: past either one, the call writes its file.
 struct SpillLimits {
     bytes: usize,
     lines: usize,
 }
 
-/// What the call has produced so far, shared by both pipes.
-#[derive(Default)]
-struct Seen {
-    bytes: std::sync::atomic::AtomicUsize,
-    lines: std::sync::atomic::AtomicUsize,
+impl SpillLimits {
+    /// No file at any size — a caller that asked for none.
+    const NONE: Self = Self {
+        bytes: usize::MAX,
+        lines: usize::MAX,
+    };
 }
 
-/// Drains one pipe to the end. Output inside the thresholds is kept in
-/// memory (each pipe keeps its own head); past them, this pipe's bytes go to
-/// its part file as they arrive, so memory stays bounded while the file
-/// stays complete.
+const STREAM_NAMES: [&str; 2] = ["stdout", "stderr"];
+
+/// The complete output of one call, written while the command runs.
+///
+/// Inside the thresholds nothing is written: each pipe keeps its own head,
+/// which is all the model sees. Past them the call opens one file in the
+/// working folder and both pipes append to it, with a section marker each
+/// time the writer switches stream. Nothing is copied at the end, so a
+/// command that finishes near its timeout still returns its result.
+struct FullOutput {
+    path: PathBuf,
+    limits: SpillLimits,
+    state: tokio::sync::Mutex<FullOutputState>,
+}
+
+#[derive(Default)]
+struct FullOutputState {
+    bytes: usize,
+    newlines: usize,
+    /// Each pipe's head, held until the file opens so the file starts with
+    /// what the model already saw.
+    prefix: [Vec<u8>; 2],
+    file: Option<tokio::fs::File>,
+    /// A failed write stops the file; the result is unaffected.
+    broken: bool,
+    /// The stream and the byte that last went into the file.
+    last: Option<(usize, u8)>,
+}
+
+impl FullOutput {
+    fn new(workdir: &Path, limits: SpillLimits) -> Self {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let seq = SPILL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self {
+            path: workdir
+                .join(FULL_OUTPUT_DIR)
+                .join(format!("execute-{millis}-{}-{seq}.log", std::process::id())),
+            limits,
+            state: tokio::sync::Mutex::new(FullOutputState::default()),
+        }
+    }
+
+    /// Adds one chunk of a stream. Writing the file is best effort: a
+    /// failure leaves no pointer, and the call still answers.
+    async fn push(&self, stream: usize, chunk: &[u8]) {
+        let mut state = self.state.lock().await;
+        if state.broken {
+            return;
+        }
+        state.bytes += chunk.len();
+        let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
+        state.newlines += newlines;
+        // A chunk that ends mid-line counts that line: the caller keeps whole
+        // lines, so a run of short lines is cut at a line boundary.
+        let lines = state.newlines + usize::from(chunk.last() != Some(&b'\n'));
+        let past = state.bytes > self.limits.bytes || lines > self.limits.lines;
+        // A head that would outgrow its window opens the file early: the
+        // bytes past the window are exactly what the file is for.
+        let overflow = state.prefix[stream].len() + chunk.len() > MAX_PIPE_BYTES;
+        if state.file.is_none() && (past || overflow) {
+            if state.open(&self.path).await.is_err() {
+                state.broken = true;
+                return;
+            }
+        }
+        match state.file.is_some() {
+            true => {
+                if state.append(stream, chunk).await.is_err() {
+                    state.broken = true;
+                }
+            }
+            false => {
+                let room = MAX_PIPE_BYTES.saturating_sub(state.prefix[stream].len());
+                state.prefix[stream].extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+        }
+    }
+
+    /// The path of the file, when one was written.
+    async fn finish(&self) -> Option<String> {
+        use tokio::io::AsyncWriteExt;
+        let mut state = self.state.lock().await;
+        if let Some(file) = &mut state.file {
+            file.flush().await.ok();
+        }
+        state.file.as_ref().map(|_| self.path.display().to_string())
+    }
+}
+
+impl FullOutputState {
+    async fn open(&mut self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+            // Keep the log out of `git status` in a project that is a
+            // repository, without touching the user's own ignore rules.
+            tokio::fs::write(parent.join(".gitignore"), "*\n").await?;
+        }
+        self.file = Some(tokio::fs::File::create(path).await?);
+        self.last = None;
+        let prefix = std::mem::take(&mut self.prefix);
+        for (stream, bytes) in prefix.iter().enumerate() {
+            if !bytes.is_empty() {
+                self.append(stream, bytes).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn append(&mut self, stream: usize, chunk: &[u8]) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let Some(file) = &mut self.file else {
+            return Ok(());
+        };
+        let switched = self.last.map(|(last, _)| last) != Some(stream);
+        if switched {
+            let ends_line = self.last.map(|(_, byte)| byte == b'\n').unwrap_or(true);
+            if !ends_line {
+                file.write_all(b"\n").await?;
+            }
+            file.write_all(format!("--- {} ---\n", STREAM_NAMES[stream]).as_bytes())
+                .await?;
+        }
+        file.write_all(chunk).await?;
+        self.last = Some((stream, *chunk.last().unwrap_or(&b'\n')));
+        Ok(())
+    }
+}
+
+/// Drains one pipe to the end, feeding the full-output file and keeping the
+/// head the model sees.
 async fn collect_pipe(
     mut pipe: impl tokio::io::AsyncRead + Unpin,
-    part: PathBuf,
-    limits: &SpillLimits,
-    seen: &Seen,
-) -> std::io::Result<Captured> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    stream: usize,
+    output: &FullOutput,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
     let mut kept = Vec::new();
     let mut buffer = [0u8; 8192];
-    let mut file: Option<tokio::fs::File> = None;
     loop {
         let n = pipe.read(&mut buffer).await?;
         if n == 0 {
             break;
         }
         let chunk = &buffer[..n];
-        let before = seen
-            .bytes
-            .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-        let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
-        let counted = seen
-            .lines
-            .fetch_add(newlines, std::sync::atomic::Ordering::Relaxed);
-        // A chunk that ends mid-line counts that line: the caller keeps
-        // whole lines, so a run of short lines is cut at a line boundary.
-        let lines = counted + newlines + usize::from(chunk.last() != Some(&b'\n'));
-        if file.is_none() && (before + n > limits.bytes || lines > limits.lines) {
-            if let Some(parent) = part.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            let mut opened = tokio::fs::File::create(&part).await?;
-            opened.write_all(&kept).await?;
-            file = Some(opened);
-        }
-        match &mut file {
-            Some(opened) => opened.write_all(chunk).await?,
-            None => kept.extend_from_slice(chunk),
+        output.push(stream, chunk).await;
+        if kept.len() < MAX_PIPE_BYTES {
+            let room = MAX_PIPE_BYTES - kept.len();
+            kept.extend_from_slice(&chunk[..chunk.len().min(room)]);
         }
     }
-    if let Some(opened) = &mut file {
-        opened.flush().await?;
-    }
-    Ok(Captured {
-        kept,
-        part: file.map(|_| part),
-    })
+    Ok(kept)
 }
 
 #[cfg(unix)]
@@ -225,73 +295,11 @@ fn process_tree(child: &tokio::process::Child) -> std::io::Result<ProcessTree> {
     }
 }
 
-/// The spill thresholds of one call, or none at all.
-fn spill_limits(spill: Option<(&Spill, &SpillLimits)>) -> SpillLimits {
-    match spill {
-        Some((_, limits)) => SpillLimits {
-            bytes: limits.bytes,
-            lines: limits.lines,
-        },
-        None => SpillLimits {
-            bytes: usize::MAX,
-            lines: usize::MAX,
-        },
-    }
-}
-
-fn spill_part(spill: Option<(&Spill, &SpillLimits)>, stream: &str) -> PathBuf {
-    spill.map(|(s, _)| s.part(stream)).unwrap_or_default()
-}
-
-/// Writes the whole output of the call to one file and returns its path. A
-/// stream past the threshold is copied from its part file; a shorter one is
-/// written from what was kept. Best effort: a failure leaves no file and no
-/// pointer, and the call still answers.
-async fn write_full_output(
-    out: &std::process::Output,
-    parts: &[Option<PathBuf>; 2],
-    spill: &Spill,
-) -> Option<String> {
-    use tokio::io::AsyncWriteExt;
-    let path = spill.path();
-    let mut file = {
-        tokio::fs::create_dir_all(&spill.dir).await.ok()?;
-        tokio::fs::File::create(&path).await.ok()?
-    };
-    let code = out.status.code().unwrap_or(-1);
-    let header = format!("exit code: {code}\n");
-    file.write_all(header.as_bytes()).await.ok()?;
-    for (stream, bytes, part) in [
-        ("stdout", &out.stdout, &parts[0]),
-        ("stderr", &out.stderr, &parts[1]),
-    ] {
-        if bytes.is_empty() && part.is_none() {
-            continue;
-        }
-        file.write_all(format!("--- {stream} ---\n").as_bytes())
-            .await
-            .ok()?;
-        match part {
-            Some(part) => {
-                let mut source = tokio::fs::File::open(part).await.ok()?;
-                tokio::io::copy(&mut source, &mut file).await.ok()?;
-                tokio::fs::remove_file(part).await.ok();
-            }
-            None => file.write_all(bytes).await.ok()?,
-        }
-        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-            file.write_all(b"\n").await.ok()?;
-        }
-    }
-    file.flush().await.ok()?;
-    Some(path.display().to_string())
-}
-
 async fn run_bounded(
     cmd: &mut tokio::process::Command,
     timeout_ms: u64,
-    spill: Option<(&Spill, &SpillLimits)>,
-) -> Result<(std::process::Output, [Option<PathBuf>; 2]), ToolFailure> {
+    output: &FullOutput,
+) -> Result<std::process::Output, ToolFailure> {
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(windows)]
@@ -313,25 +321,20 @@ async fn run_bounded(
         .map_err(|e| ToolFailure::Execution(format!("process job failed: {e}")))?;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let seen = Seen::default();
-    let limits = spill_limits(spill);
     let result = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-        let out = collect_pipe(stdout, spill_part(spill, "stdout"), &limits, &seen);
-        let err = collect_pipe(stderr, spill_part(spill, "stderr"), &limits, &seen);
+        let out = collect_pipe(stdout, 0, output);
+        let err = collect_pipe(stderr, 1, output);
         let (status, stdout, stderr) = tokio::join!(child.wait(), out, err);
         Ok::<_, std::io::Error>((status?, stdout?, stderr?))
     })
     .await;
     drop(tree);
     match result {
-        Ok(Ok((status, stdout, stderr))) => Ok((
-            std::process::Output {
-                status,
-                stdout: stdout.kept,
-                stderr: stderr.kept,
-            },
-            [stdout.part, stderr.part],
-        )),
+        Ok(Ok((status, stdout, stderr))) => Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        }),
         Ok(Err(e)) => {
             let _ = child.kill().await;
             Err(ToolFailure::Execution(format!("wait failed: {e}")))
@@ -571,8 +574,8 @@ impl Tool for RunCommand {
                 .map(|n| n as usize)
                 .unwrap_or(usize::MAX),
         };
-        let spill = Spill::new(workdir);
-        let (out, parts) = run_bounded(&mut cmd, timeout_ms, Some((&spill, &limits))).await?;
+        let sink = FullOutput::new(workdir, limits);
+        let out = run_bounded(&mut cmd, timeout_ms, &sink).await?;
 
         // WSL self-heal: on the interop-ENOEXEC signature, repair the binfmt
         // entry and run the command once more. The first attempt never ran
@@ -585,9 +588,7 @@ impl Tool for RunCommand {
             {
                 if wsl_heal_interop(distro).await {
                     let argv = wsl_timed_shell_argv(distro, cd, &command, timeout_ms);
-                    let retried =
-                        run_bounded(&mut wsl_child(&argv), timeout_ms, Some((&spill, &limits)))
-                            .await?;
+                    let retried = run_bounded(&mut wsl_child(&argv), timeout_ms, &sink).await?;
                     (retried, true)
                 } else {
                     ((out, parts), false)
@@ -609,14 +610,7 @@ impl Tool for RunCommand {
             output.push_str("--- stderr ---\n");
             output.push_str(&stderr);
         }
-        let full_output = if parts[0].is_some()
-            || parts[1].is_some()
-            || out.stdout.len() + out.stderr.len() > limits.bytes
-        {
-            write_full_output(&out, &parts, &spill).await
-        } else {
-            None
-        };
+        let full_output = sink.finish().await;
         Ok(ToolOutcome {
             images: Vec::new(),
             output_for_model: truncate(output),
@@ -651,17 +645,28 @@ mod tests {
         ]);
         let dir = std::env::temp_dir().join(format!("guild-spill-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
-        let spill = Spill::new(&dir);
-        let limits = SpillLimits {
-            bytes: MAX_PIPE_BYTES,
-            lines: usize::MAX,
-        };
-        let (out, parts) = run_bounded(&mut noisy, 5000, Some((&spill, &limits)))
-            .await
-            .unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: MAX_PIPE_BYTES,
+                lines: usize::MAX,
+            },
+        );
+        let out = run_bounded(&mut noisy, 5000, &sink).await.unwrap();
         assert!(out.stdout.len() <= MAX_PIPE_BYTES);
         assert!(out.stderr.len() <= MAX_PIPE_BYTES);
-        assert!(parts[0].is_some() && parts[1].is_some());
+        let path = sink.finish().await.expect("a full-output file");
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(body.starts_with("--- stdout ---\n"));
+        assert!(
+            body.contains("\n--- stderr ---\n"),
+            "each stream is delimited"
+        );
+        assert!(
+            body.len() > 600_000,
+            "both streams are complete: {}",
+            body.len()
+        );
         std::fs::remove_dir_all(&dir).ok();
         let marker = std::env::temp_dir().join(format!("guild-timeout-{}", uuid::Uuid::now_v7()));
         let mut cmd = tokio::process::Command::new("sh");
@@ -669,7 +674,8 @@ mod tests {
             "(sleep 0.3; echo survived > '{}') & wait",
             marker.display()
         ));
-        assert!(run_bounded(&mut cmd, 80, None).await.is_err());
+        let quiet = FullOutput::new(&dir, SpillLimits::NONE);
+        assert!(run_bounded(&mut cmd, 80, &quiet).await.is_err());
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(!marker.exists(), "descendant survived timeout");
     }
@@ -691,8 +697,14 @@ mod tests {
         let file = Path::new(&path);
         assert!(file.starts_with(&dir), "outside the workspace: {path}");
         assert!(file.starts_with(dir.join(FULL_OUTPUT_DIR)));
+        // The log stays out of a project's `git status`.
+        let ignore = std::fs::read_to_string(dir.join(FULL_OUTPUT_DIR).join(".gitignore")).unwrap();
+        assert_eq!(ignore, "*\n");
         let body = std::fs::read_to_string(file).unwrap();
-        assert!(body.starts_with("exit code: 0\n--- stdout ---\n"));
+        assert!(
+            body.starts_with("--- stdout ---\n"),
+            "the file opens with the first stream"
+        );
         assert!(
             body.len() > 100_000,
             "the file holds every byte: {}",

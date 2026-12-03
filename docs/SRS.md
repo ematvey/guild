@@ -436,7 +436,8 @@ A result the harness cut names one path: `Full output: <path>`, a file in the
 call's own environment, which the ordinary tools read. The environment writes
 that file: the sandbox agent past the requested threshold, and the machine's
 `execute` tool into `<workdir>/.guild/full-output/`, inside the workspace so
-`read_file` can open it. There is no server-minted pointer path and no second
+`read_file` can open it. The machine writes it while the command runs, and the
+folder ignores itself so a project's `git status` stays clean. There is no server-minted pointer path and no second
 copy of the text.
 
 **SRS-38 — Artifact delivery.**
