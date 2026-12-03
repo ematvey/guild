@@ -68,13 +68,20 @@ struct FullOutput {
     state: tokio::sync::Mutex<FullOutputState>,
 }
 
+/// The bytes the result adds around the pipes: the exit-code line and up to
+/// two section headers. The harness counts the formatted content, so the
+/// spill decision counts it too.
+const ENVELOPE_BYTES: usize = 64;
+const ENVELOPE_LINES: usize = 3;
+
 #[derive(Default)]
 struct FullOutputState {
     bytes: usize,
     newlines: usize,
-    /// Each pipe's head, held until the file opens so the file starts with
-    /// what the model already saw.
-    prefix: [Vec<u8>; 2],
+    /// The head, in arrival order: the stream and its bytes, held until the
+    /// file opens so the file starts with what the model already saw.
+    prefix: Vec<(usize, Vec<u8>)>,
+    prefix_bytes: usize,
     file: Option<tokio::fs::File>,
     /// A failed write stops the file; the result is unaffected.
     broken: bool,
@@ -111,10 +118,11 @@ impl FullOutput {
         // A chunk that ends mid-line counts that line: the caller keeps whole
         // lines, so a run of short lines is cut at a line boundary.
         let lines = state.newlines + usize::from(chunk.last() != Some(&b'\n'));
-        let past = state.bytes > self.limits.bytes || lines > self.limits.lines;
+        let past = state.bytes + ENVELOPE_BYTES > self.limits.bytes
+            || lines + ENVELOPE_LINES > self.limits.lines;
         // A head that would outgrow its window opens the file early: the
         // bytes past the window are exactly what the file is for.
-        let overflow = state.prefix[stream].len() + chunk.len() > MAX_PIPE_BYTES;
+        let overflow = state.prefix_bytes + chunk.len() > MAX_PIPE_BYTES;
         if state.file.is_none() && (past || overflow) {
             if state.open(&self.path).await.is_err() {
                 state.broken = true;
@@ -128,18 +136,25 @@ impl FullOutput {
                 }
             }
             false => {
-                let room = MAX_PIPE_BYTES.saturating_sub(state.prefix[stream].len());
-                state.prefix[stream].extend_from_slice(&chunk[..chunk.len().min(room)]);
+                state.prefix.push((stream, chunk.to_vec()));
+                state.prefix_bytes += chunk.len();
             }
         }
     }
 
-    /// The path of the file, when one was written.
+    /// The path of the file, when one was written whole. A partial file is
+    /// removed: a pointer to a corrupt log is worse than no pointer.
     async fn finish(&self) -> Option<String> {
         use tokio::io::AsyncWriteExt;
         let mut state = self.state.lock().await;
+        let mut whole = !state.broken;
         if let Some(file) = &mut state.file {
-            file.flush().await.ok();
+            whole &= file.flush().await.is_ok();
+        }
+        if !whole {
+            state.file = None;
+            tokio::fs::remove_file(&self.path).await.ok();
+            return None;
         }
         state.file.as_ref().map(|_| self.path.display().to_string())
     }
@@ -156,10 +171,9 @@ impl FullOutputState {
         self.file = Some(tokio::fs::File::create(path).await?);
         self.last = None;
         let prefix = std::mem::take(&mut self.prefix);
-        for (stream, bytes) in prefix.iter().enumerate() {
-            if !bytes.is_empty() {
-                self.append(stream, bytes).await?;
-            }
+        self.prefix_bytes = 0;
+        for (stream, bytes) in &prefix {
+            self.append(*stream, bytes).await?;
         }
         Ok(())
     }
@@ -712,6 +726,76 @@ mod tests {
         );
         // The model's own view stays inside the window.
         assert!(outcome.output_for_model.len() <= MAX_MODEL_OUTPUT + 16);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The result adds an exit-code line and section headers around the
+    /// pipes, and the harness counts the whole thing. A call whose pipes sit
+    /// just under the threshold must still write its file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_counts_the_envelope_in_the_threshold() {
+        let dir = std::env::temp_dir().join(format!("guild-env-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // "exit code: 0\n--- stdout ---\nhi\n" is 30 bytes; the pipe holds 3.
+        let args = serde_json::json!({ "command": "echo hi", "spill_after_bytes": 10 });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        let path = outcome.meta.as_ref().unwrap()["full_output_path"]
+            .as_str()
+            .expect("the formatted result passes the threshold");
+        assert!(std::fs::read_to_string(path).unwrap().contains("hi"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The head keeps arrival order: a log that groups the streams is not the
+    /// output the command produced.
+    #[tokio::test]
+    async fn the_head_keeps_arrival_order_across_streams() {
+        let dir = std::env::temp_dir().join(format!("guild-order-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: 6,
+                lines: usize::MAX,
+            },
+        );
+        // Two chunks before the threshold crosses, one after.
+        sink.push(0, b"one").await;
+        sink.push(1, b"two").await;
+        sink.push(0, b"three").await;
+        let path = sink.finish().await.expect("a file");
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            body,
+            "--- stdout ---\none\n--- stderr ---\ntwo\n--- stdout ---\nthree"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A log that failed to write whole is not advertised.
+    #[tokio::test]
+    async fn a_broken_file_leaves_no_pointer() {
+        let dir = std::env::temp_dir().join(format!("guild-broken-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: 1,
+                lines: usize::MAX,
+            },
+        );
+        sink.push(0, b"x").await;
+        let path = sink.finish().await.expect("a file");
+        {
+            let mut state = sink.state.lock().await;
+            state.broken = true;
+        }
+        assert!(sink.finish().await.is_none(), "no pointer to a partial log");
+        assert!(
+            !std::fs::exists(path).unwrap(),
+            "the partial file is removed"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
