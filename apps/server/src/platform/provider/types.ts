@@ -104,7 +104,7 @@ export function bodyHead(body: string, maxChars = 300): string {
 
 /** A Retry-After header in milliseconds, either delta-seconds or an HTTP
  *  date. */
-function retryAfterMs(headers: Headers | undefined): number | null {
+export function retryAfterMs(headers: Headers | undefined): number | null {
   const raw = headers?.get("retry-after")?.trim();
   if (raw === undefined || raw === "") return null;
   const seconds = Number(raw);

@@ -4,7 +4,7 @@
 // are all repeated, because the client saw nothing yet. A failure after the
 // first frame is never repeated: the answer already reached the client.
 
-import { ProviderError } from "./types.js";
+import { ProviderError, retryAfterMs } from "./types.js";
 
 /** Attempts per provider call, the first one included. */
 export const PROVIDER_ATTEMPTS = 3;
@@ -75,15 +75,15 @@ export async function providerAnswer<T>(
         first = await source.next();
       } catch (error) {
         await close(source);
-        throw beforeFirstFrame(error);
+        throw beforeFirstFrame(error, res);
       }
       if (first.done === true) {
         await close(source);
-        throw beforeFirstFrame(new Error("the answer ended before its first frame"));
+        throw beforeFirstFrame(new Error("the answer ended before its first frame"), res);
       }
       if (first.value instanceof ProviderError) {
         await close(source);
-        throw beforeFirstFrame(first.value);
+        throw beforeFirstFrame(first.value, res);
       }
       return replay(source, first.value);
     },
@@ -105,12 +105,15 @@ async function open(url: string, init: RequestInit): Promise<Response> {
 }
 
 /** A failure before the first frame is always repeatable: no client saw any
- *  output. The class and the operator detail are kept. */
-function beforeFirstFrame(error: unknown): ProviderError {
+ *  output. The class and the operator detail are kept, and so is the
+ *  provider's Retry-After: an answer can carry it on its 200 headers and
+ *  still fail on the first frame. */
+function beforeFirstFrame(error: unknown, res: Response): ProviderError {
+  const requested = retryAfterMs(res.headers);
   if (error instanceof ProviderError) {
-    return new ProviderError(error.kind, error.message, error.detail, true, error.retryAfterMs);
+    return new ProviderError(error.kind, error.message, error.detail, true, error.retryAfterMs ?? requested);
   }
-  return new ProviderError("stream", "provider stream failed", errorText(error), true);
+  return new ProviderError("stream", "provider stream failed", errorText(error), true, requested);
 }
 
 /** Ends an attempt's frame stream. The generator's own finally releases the

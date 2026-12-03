@@ -133,6 +133,31 @@ describe("provider answer opening", () => {
     }
   });
 
+  it("keeps a Retry-After that arrived with the 200 headers", async () => {
+    const seen: (number | null)[] = [];
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "text/event-stream", "retry-after": "30" });
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("bind failed");
+    try {
+      await expect(
+        providerAnswer(`http://127.0.0.1:${address.port}`, { method: "POST" }, frames, 1).catch((error: unknown) => {
+          seen.push(error instanceof ProviderError ? error.retryAfterMs : null);
+          throw error;
+        }),
+      ).rejects.toBeInstanceOf(ProviderError);
+      expect(seen).toEqual([30_000]);
+    } finally {
+      server.close();
+    }
+  });
+
   it("does not repeat a failure after the first frame", async () => {
     const { url, server } = await upstream([{ status: 200, frames: ["data: one\n\n"] }]);
     try {
