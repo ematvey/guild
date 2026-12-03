@@ -695,14 +695,7 @@ pub async fn run(shared: Shared, mut cfg_rx: watch::Receiver<Option<MachineLinkC
         };
         crate::trace!("machine-link connecting as {}", cfg.machine_id);
         let started = tokio::time::Instant::now();
-        let end = ws_session(
-            &cfg,
-            &meta,
-            instance_id,
-            &mut cfg_rx,
-            &mut shutdown_rx,
-        )
-        .await;
+        let end = ws_session(&cfg, &meta, instance_id, &mut cfg_rx, &mut shutdown_rx).await;
         if started.elapsed() >= STABLE_SESSION {
             attempt = 0;
         }
@@ -1660,8 +1653,7 @@ mod tests {
         let fetch =
             serde_json::json!({"path": "out/report.pdf", "artifact_id": uuid::Uuid::now_v7()})
                 .to_string();
-        let unsessioned =
-            execute_client_tool(RAW_FETCH_OP, &fetch, Some(&workdir), None).await;
+        let unsessioned = execute_client_tool(RAW_FETCH_OP, &fetch, Some(&workdir), None).await;
         assert!(unsessioned.is_error);
         assert!(
             unsessioned.content.contains("cloud session"),
@@ -1879,13 +1871,8 @@ mod tests {
     async fn executor_preserves_images() {
         let dir = temp_scoped_dir("tool-media");
         std::fs::write(dir.join("picture.png"), b"png-fixture").unwrap();
-        let image = execute_client_tool(
-            "read_file",
-            r#"{"path":"picture.png"}"#,
-            dir.to_str(),
-            None,
-        )
-        .await;
+        let image =
+            execute_client_tool("read_file", r#"{"path":"picture.png"}"#, dir.to_str(), None).await;
         assert!(!image.is_error, "{}", image.content);
         assert_eq!(image.images.len(), 1);
         assert!(image.images[0].starts_with("data:image/png;base64,"));
