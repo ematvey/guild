@@ -141,6 +141,7 @@ async function shutdown(): Promise<void> {
   if (heartbeat) clearInterval(heartbeat);
   rejectRemote(new Error("worker is shutting down"));
   await runtime.close().catch((error: unknown) => log.warn({ err: error, chatId }, "runtime close failed"));
+  await trace.drain(3_500);
   await pool.end().catch((error: unknown) => log.warn({ err: error, chatId }, "pool close failed"));
   process.exit(0);
 }

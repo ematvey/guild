@@ -31,6 +31,8 @@ export default function TelemetrySection() {
         <p className="text-sm text-muted-foreground">
           The server can send Run, model call, and tool timings and outcomes to an OpenTelemetry trace endpoint.
           Model spans include token counts. Export is configured by the deployment.
+          By default, export includes message content, tool arguments and results, and the originating member’s email.
+          Deployment settings control content and email capture.
         </p>
       </div>
       <div className="max-w-md space-y-2">

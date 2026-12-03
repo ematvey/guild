@@ -388,6 +388,7 @@ export class PlatformContext implements PlatformStores {
     this.coordination.stop();
     this.feed.stop();
     await this.runtime.close();
+    await this.trace.drain(4_000);
     await this.notify.close();
     this.objects.destroy();
     await this.pool.end();

@@ -240,7 +240,8 @@ export class TraceStore {
   /** Writes started and not yet settled (they never reject). */
   private readonly writes = new Set<Promise<void>>();
 
-  private pendingExports = 0;
+  private activeExports = 0;
+  private readonly exportQueue: (() => void)[] = [];
 
   constructor(
     readonly client: ClickhouseClient,
@@ -336,6 +337,19 @@ export class TraceStore {
     while (this.writes.size > 0) await Promise.all([...this.writes]);
   }
 
+  /** Give completed telemetry a chance to leave before the process exits. */
+  async drain(timeoutMs: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.idle(),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   private track(write: Promise<void>): Promise<void> {
     this.writes.add(write);
     void write.then(() => this.writes.delete(write));
@@ -344,8 +358,8 @@ export class TraceStore {
 
   /** Records one run (or updates it: ReplacingMergeTree keeps the newest
    *  `updated_at` row). Every failure is logged and dropped. */
-  recordTrace(trace: TraceRecordInput): Promise<void> {
-    if (trace.finished_at) {
+  recordTrace(trace: TraceRecordInput, exportTerminal = true): Promise<void> {
+    if (exportTerminal && trace.finished_at) {
       this.exportSpan(trace.trace_id, trace.trace_id, trace.parent_trace_id, "invoke_agent",
         trace.started_at, trace.finished_at, trace.status === "failed", {
           "gen_ai.operation.name": "invoke_agent",
@@ -446,12 +460,15 @@ export class TraceStore {
     attributes: Record<string, string | number | string[] | null | undefined>,
     kind = 1,
   ): void {
-    if (!this.otlpEndpoint || this.pendingExports >= 64) return;
+    if (!this.otlpEndpoint) return;
+    if (this.exportQueue.length >= 256) {
+      console.warn("OTLP trace export queue full");
+      return;
+    }
     const endpoint = this.otlpEndpoint;
     const id = (value: string, length: number) => createHash("sha256").update(value).digest("hex").slice(0, length);
     const timestamp = (value: Date) => String(BigInt(value.getTime()) * 1_000_000n);
-    this.pendingExports++;
-    void (async () => {
+    const send = async () => {
       const headers = new Headers({ "content-type": "application/json" });
       const identity = await this.pool?.query<{
         root_id: string;
@@ -547,8 +564,18 @@ export class TraceStore {
       });
       await response.body?.cancel();
       if (!response.ok) console.warn(`OTLP trace export failed (HTTP ${response.status})`);
-    })().catch(() => console.warn("OTLP trace export failed"))
-      .finally(() => { this.pendingExports--; });
+    };
+    void this.track(new Promise<void>((resolve) => {
+      this.exportQueue.push(() => {
+        this.activeExports++;
+        void send().catch(() => console.warn("OTLP trace export failed")).finally(() => {
+          this.activeExports--;
+          resolve();
+          this.exportQueue.shift()?.();
+        });
+      });
+      if (this.activeExports < 8) this.exportQueue.shift()?.();
+    }));
   }
 
   private async writeSpan(span: TraceSpanInput): Promise<void> {

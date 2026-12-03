@@ -8,8 +8,11 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const app = await buildApp(config);
 
+  let stopping = false;
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.on(signal, () => {
+      if (stopping) return;
+      stopping = true;
       app.log.info({ signal }, "shutting down");
       // Hard exit, no graceful close: pi-durable's close signals the
       // in-flight generations, and the runner converts that abort into a
@@ -18,7 +21,7 @@ async function main(): Promise<void> {
       // consistent (commits are atomic) and the runs pending, so the next
       // process's harness.resume() re-drives them: the turn continues
       // where it stopped instead of ending as interrupted.
-      process.exit(0);
+      void app.platform.trace.drain(4_000).finally(() => process.exit(0));
     });
   }
 
