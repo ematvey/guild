@@ -481,6 +481,18 @@ function route(
         body: JSON.stringify({ success: false, code: "SCRAPE_ALL_ENGINES_FAILED", error: "all engines failed" }),
       };
     }
+    if (body.includes("long.test")) {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          success: true,
+          data: {
+            markdown: "y".repeat(20_000),
+            metadata: { sourceURL: "https://long.test", statusCode: 200 },
+          },
+        }),
+      };
+    }
     return {
       status: 200,
       body: JSON.stringify({
@@ -1519,6 +1531,36 @@ describe("connector execute spot checks (mock backend)", () => {
     );
     expect(out.content).toContain("# page");
     expect(out.meta).toMatchObject({ card: "web", kind: "fetch", url: "https://x.test", status_code: 200 });
+  });
+
+  it("firecrawl web_fetch returns the whole page when max_chars is omitted", async () => {
+    const out = await executeConnectorTool(
+      NO_REGISTRY,
+      "org-test",
+      "firecrawl",
+      { base_url: vendorBase },
+      "web_fetch",
+      { url: "https://long.test" },
+      [],
+      null,
+    );
+    expect(out.content).toBe("y".repeat(20_000));
+    expect(out.meta).toMatchObject({ card: "web", kind: "fetch", truncated: false });
+  });
+
+  it("firecrawl web_fetch honors a max_chars above the old cap", async () => {
+    const out = await executeConnectorTool(
+      NO_REGISTRY,
+      "org-test",
+      "firecrawl",
+      { base_url: vendorBase },
+      "web_fetch",
+      { url: "https://long.test", max_chars: 12_000 },
+      [],
+      null,
+    );
+    expect(out.content).toBe(`${"y".repeat(12_000)}\n\n[truncated]`);
+    expect(out.meta).toMatchObject({ card: "web", kind: "fetch", truncated: true });
   });
 
   it("firecrawl web_fetch falls back to the curl-fetch transport when firecrawl fails", async () => {

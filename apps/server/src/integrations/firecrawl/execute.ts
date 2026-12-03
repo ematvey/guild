@@ -1,6 +1,5 @@
 import {
   FETCH_TIMEOUT_MS,
-  MAX_BODY_CHARS,
   SCRAPE_EXCERPT_CHARS,
   MAP_LINK_LIMIT,
   secretOrNull,
@@ -41,9 +40,22 @@ function curlFetchUrl(): string {
   return (process.env["GUILD_CURL_FETCH_URL"] ?? "").trim().replace(/\/+$/, "");
 }
 
+/** The caller's own cap on returned characters: honored exactly, with no
+ *  ceiling. `null` means the whole page. A result too large for the model is
+ *  bounded downstream by the codemode output budget, not here. */
+function requestedChars(args: JsonObject, name: string): number | null {
+  const v = args[name];
+  if (typeof v !== "number" || !Number.isFinite(v)) return null;
+  return Math.max(1, Math.trunc(v));
+}
+
+function capText(text: string, maxChars: number | null): [string, boolean] {
+  return maxChars === null ? [text, false] : truncateWithMarker(text, maxChars);
+}
+
 /** Fetches one URL through the fallback transport. A binary body is an error:
  *  web_fetch returns text. */
-async function curlFetch(base: string, url: string, maxChars: number): Promise<ToolOutcome> {
+async function curlFetch(base: string, url: string, maxChars: number | null): Promise<ToolOutcome> {
   const parsed = await requestJson(
     `${base}/fetch`,
     { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url }) },
@@ -63,7 +75,7 @@ async function curlFetch(base: string, url: string, maxChars: number): Promise<T
     throw new Error(`curl-fetch: ${finalUrl} is ${contentType || "a binary file"} (${bytes} bytes), not text`);
   }
   const text = typeof parsed["text"] === "string" ? parsed["text"] : "";
-  const [content, truncated] = truncateWithMarker(text, maxChars);
+  const [content, truncated] = capText(text, maxChars);
   return {
     content,
     meta: { card: "web", kind: "fetch", url: finalUrl, status_code: statusCode, truncated, engine: "curl" },
@@ -84,7 +96,7 @@ export async function firecrawlExecute(
       const url = args["url"];
       if (typeof url !== "string") throw new Error("web_fetch requires url");
       await assertPublicFetchTarget(url);
-      const maxChars = clampNumber(args, "max_chars", MAX_BODY_CHARS, MAX_BODY_CHARS);
+      const maxChars = requestedChars(args, "max_chars");
       const fallback = curlFetchUrl();
       let resp: JsonObject;
       try {
@@ -109,7 +121,7 @@ export async function firecrawlExecute(
             ? metadata["url"]
             : url;
       const statusCode = typeof metadata["statusCode"] === "number" ? metadata["statusCode"] : 200;
-      const [content, truncated] = truncateWithMarker(markdown, maxChars);
+      const [content, truncated] = capText(markdown, maxChars);
       const meta: JsonObject = { card: "web", kind: "fetch", url: metaUrl, status_code: statusCode, truncated };
       const title =
         typeof metadata["title"] === "string" && metadata["title"].trim() !== "" ? metadata["title"].trim() : null;
