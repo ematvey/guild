@@ -6,18 +6,21 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import type { SectionDetailProps } from "../../../desktop/src/views/settings/section-nav";
-import { rowDetailCodec } from "../../../desktop/src/views/settings/section-nav";
-import { useCachedGet } from "../../../desktop/src/views/settings/use-cached-api";
-import { createStore } from "../../../desktop/src/lib/store";
+import type { SectionDetailProps } from "../section-nav";
+import { rowDetailCodec } from "../section-nav";
+import { useCachedGet } from "../use-cached-api";
+import { openExternal } from "../../../lib/open-external";
+import { createStore } from "../../../lib/store";
 import {
   createMcpServer,
+  listMcpServers,
+  startMcpOAuth,
   deleteMcpServer,
   probeMcpServer,
   probeMcpServerById,
   SETTINGS_PATHS,
   updateMcpServer,
-} from "../../../desktop/src/lib/api/settings";
+} from "../../../lib/api/settings";
 import { Plug, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
@@ -36,8 +39,8 @@ import { DataTable } from "@guild/ui/components/data-table";
 import { Badge } from "@guild/ui/components/badge";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows, SkeletonForm } from "@guild/ui/components/skeleton";
-import { PageHeader } from "../../../desktop/src/components/page-header";
-import { Field } from "../../../desktop/src/views/settings/components/field";
+import { PageHeader } from "../../../components/page-header";
+import { Field } from "../components/field";
 import { EmptyState } from "@guild/ui/components/empty-state";
 
 interface HeaderPreview {
@@ -50,6 +53,7 @@ interface ServerRow {
   name: string;
   url: string;
   enabled: boolean;
+  oauth?: boolean;
   created_at: string;
   updated_at: string;
   headers: HeaderPreview[];
@@ -286,7 +290,10 @@ function AddServerDialog({
     setProbe(null);
   }, [name, url, headers]);
 
+  const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
+
   const reset = () => {
+    setAuthorizationUrl(null);
     setName("");
     setUrl("");
     setHeaders([]);
@@ -318,6 +325,22 @@ function AddServerDialog({
   const finish = async () => {
     setBusy(true);
     try {
+      if (authorizationUrl !== null) {
+        const { servers } = await listMcpServers<{ servers: ServerRow[] }>();
+        const connected = servers.find((server) => server.oauth && server.name === name && server.url === url);
+        if (!connected) throw new Error("Complete authorization in your browser, then check again.");
+        reset();
+        onCreated(connected.id);
+        return;
+      }
+      if (headersPayload(headers) === undefined && url.startsWith("https://")) {
+        const result = await startMcpOAuth({ name, url });
+        if (result.authorizationUrl !== null) {
+          setAuthorizationUrl(result.authorizationUrl);
+          openExternal(result.authorizationUrl, { link: true });
+          return;
+        }
+      }
       const id = await createServer();
       toast.success("MCP server added", { description: name });
       reset();
@@ -346,14 +369,35 @@ function AddServerDialog({
         </DialogHeader>
         <div className="space-y-4">
           <Field label="Name" hint="Use lowercase letters, numbers, underscores or hyphens.">
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-tools" />
+            <Input
+              value={name}
+              disabled={authorizationUrl !== null}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="my-tools"
+            />
           </Field>
           <Field label="URL" hint="http(s) streamable-HTTP endpoint.">
-            <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://mcp.example.test/mcp" />
+            <Input
+              value={url}
+              disabled={authorizationUrl !== null}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://mcp.example.test/mcp"
+            />
           </Field>
-          <Field label="Headers" hint="Sent on every request; values are encrypted at rest and write-only.">
-            <HeaderEditor rows={headers} onChange={setHeaders} />
-          </Field>
+          {authorizationUrl === null ? (
+            <Field label="Headers" hint="Leave empty to discover browser authorization automatically.">
+              <HeaderEditor rows={headers} onChange={setHeaders} />
+            </Field>
+          ) : (
+            <div className="space-y-2">
+              <p role="status" className="text-sm">
+                Authorize in your browser, then return here to check the connection.
+              </p>
+              <Button variant="outline" onClick={() => openExternal(authorizationUrl, { link: true })}>
+                Open authorization page
+              </Button>
+            </div>
+          )}
           {probe !== null && !probe.ok && <p className="text-sm text-destructive">Test failed: {probe.error}</p>}
           {probe?.ok && (
             <p className="text-sm text-muted-foreground">
@@ -361,11 +405,15 @@ function AddServerDialog({
             </p>
           )}
           <div className="flex justify-end gap-2">
-            <Button variant="outline" disabled={busy || name === "" || url === ""} onClick={testConnection}>
+            <Button
+              variant="outline"
+              disabled={busy || name === "" || url === "" || authorizationUrl !== null}
+              onClick={testConnection}
+            >
               Test connection
             </Button>
             <Button disabled={busy || name === "" || url === ""} onClick={finish}>
-              Add
+              {authorizationUrl === null ? "Connect" : "Check connection"}
             </Button>
           </div>
         </div>
@@ -464,19 +512,21 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           <Field label="URL">
-            <Input value={url} onChange={(e) => setUrl(e.target.value)} />
+            <Input value={url} disabled={server.oauth} onChange={(e) => setUrl(e.target.value)} />
           </Field>
         </div>
-        <Field
-          label="Headers"
-          hint={
-            server.headers.length > 0
-              ? `Stored: ${server.headers.map((h) => `${h.name}=${h.masked}`).join(", ")} — leave empty to keep them.`
-              : "Optional; values are encrypted at rest and write-only."
-          }
-        >
-          <HeaderEditor rows={headers} previews={server.headers} onChange={setHeaders} />
-        </Field>
+        {!server.oauth && (
+          <Field
+            label="Headers"
+            hint={
+              server.headers.length > 0
+                ? `Stored: ${server.headers.map((h) => `${h.name}=${h.masked}`).join(", ")} — leave empty to keep them.`
+                : "Optional; values are encrypted at rest and write-only."
+            }
+          >
+            <HeaderEditor rows={headers} previews={server.headers} onChange={setHeaders} />
+          </Field>
+        )}
         <div className="flex justify-end">
           <Button size="sm" disabled={busy} onClick={() => save()}>
             Save changes

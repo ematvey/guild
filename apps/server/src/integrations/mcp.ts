@@ -84,6 +84,27 @@ function rpcRequest(id: number, method: string, params: JsonObject): JsonObject 
   return { jsonrpc: "2.0", id, method, params };
 }
 
+export function initializeMcp(
+  url: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  redirect: "follow" | "error" = "follow",
+): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
+    body: JSON.stringify(
+      rpcRequest(0, "initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "guild", version: "0.1.0" },
+      }),
+    ),
+    signal,
+    redirect,
+  });
+}
+
 /**
  * Connects to an MCP server over the streamable-HTTP transport and completes
  * the initialize handshake with the given headers (the identity envelope and
@@ -91,7 +112,12 @@ function rpcRequest(id: number, method: string, params: JsonObject): JsonObject 
  * timed out"; every other transport
  * or handshake failure surfaces as "mcp handshake failed: <detail>".
  */
-export async function mcpConnect(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<McpPeer> {
+export async function mcpConnect(
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+  redirect: "follow" | "error" = "follow",
+): Promise<McpPeer> {
   signal?.throwIfAborted();
   const bounded = (ms: number) =>
     signal === undefined ? AbortSignal.timeout(ms) : AbortSignal.any([signal, AbortSignal.timeout(ms)]);
@@ -110,24 +136,14 @@ export async function mcpConnect(url: string, headers: Record<string, string>, s
       headers: allHeaders,
       body: JSON.stringify(body),
       signal: bounded(REQUEST_TIMEOUT_MS),
+      redirect,
     });
   };
 
   // initialize
   let initRes: Response;
   try {
-    initRes = await fetch(url, {
-      method: "POST",
-      headers: baseHeaders,
-      body: JSON.stringify(
-        rpcRequest(0, "initialize", {
-          protocolVersion: "2025-06-18",
-          capabilities: {},
-          clientInfo: { name: "guild", version: "0.1.0" },
-        }),
-      ),
-      signal: bounded(CONNECT_TIMEOUT_MS),
-    });
+    initRes = await initializeMcp(url, baseHeaders, bounded(CONNECT_TIMEOUT_MS), redirect);
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") {
       throw new Error("mcp connect timed out");

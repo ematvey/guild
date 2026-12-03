@@ -1091,6 +1091,7 @@ function ThreadView(props: ThreadProps) {
               <SettingsPanel role={role} activeSection={settingsSection} onSelectSection={openSettingsSection} />
             </div>
             {settingsSection !== null && <SettingsPage section={settingsSection} email={email} role={role}
+              detail={route.settingsDetail} onDetailChange={(settingsDetail) => pushRoute({ settingsDetail })}
               onSetupDevice={() => pushRoute({ overlay: { kind: "device" } })} />}
           </div>
         </DialogContent>

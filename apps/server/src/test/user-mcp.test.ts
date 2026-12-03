@@ -4,12 +4,13 @@
 // unambiguous declarations, call-time execution) against the real
 // app + harness + mock provider and the fixture MCP server.
 
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Server } from "node:http";
 import { startMcpFixtureServer } from "./fixtures/mcp-server.mjs";
 import { setupGatewayStack, TEST_PASSWORD, type GatewayStack } from "./support/gateway-stack.js";
@@ -68,6 +69,7 @@ beforeAll(async () => {
   );
   stack = await setupGatewayStack(
     {
+      GUILD_API_URL: "https://guild.example.test",
       GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}`,
       GUILD_SANDBOX_ROOT: sandboxRoot,
       GUILD_DATA_DIR: dataDir,
@@ -257,6 +259,90 @@ describe("user mcp store", () => {
 // ---------- routes ----------
 
 describe("user mcp routes", () => {
+  it("discovers OAuth, consumes the callback once, and refreshes the member credential", async () => {
+    const resource = "https://tools.example.test/mcp";
+    const issuer = "https://auth.example.test/provider";
+    const tokenEndpoint = `${issuer}/token`;
+    const registrationEndpoint = `${issuer}/clients`;
+    let pkce = "";
+    let refreshes = 0;
+    const originalFetch = globalThis.fetch;
+    const mockedFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === resource) {
+        return new Response(null, {
+          status: 401,
+          headers: {
+            "www-authenticate": 'Bearer resource_metadata="https://tools.example.test/resource"',
+          },
+        });
+      }
+      if (url === "https://tools.example.test/resource") {
+        return Response.json({ resource, authorization_servers: [issuer] });
+      }
+      if (url === "https://auth.example.test/.well-known/oauth-authorization-server/provider") {
+        return Response.json({
+          issuer,
+          token_endpoint: tokenEndpoint,
+          registration_endpoint: registrationEndpoint,
+          authorization_endpoint: `${issuer}/authorize`,
+          code_challenge_methods_supported: ["S256"],
+        });
+      }
+      if (url === registrationEndpoint) {
+        expect(JSON.parse(String(init?.body)).redirect_uris).toEqual([
+          "https://guild.example.test/api/v1/mcp/oauth/callback",
+        ]);
+        return Response.json({ client_id: "client" });
+      }
+      if (url === tokenEndpoint) {
+        const form = new URLSearchParams(String(init?.body));
+        expect(form.get("resource")).toBe(resource);
+        if (form.get("grant_type") === "authorization_code") {
+          expect(createHash("sha256").update(form.get("code_verifier")!).digest("base64url")).toBe(pkce);
+          return Response.json({
+            token_type: "Bearer",
+            access_token: "initial-token",
+            refresh_token: "refresh",
+            expires_in: 0,
+          });
+        }
+        expect(form.get("refresh_token")).toBe("refresh");
+        refreshes++;
+        return Response.json({ token_type: "Bearer", access_token: "renewed-token", expires_in: 3600 });
+      }
+      return originalFetch(input, init);
+    });
+
+    try {
+      const start = await stack.env.app.inject({
+        method: "POST",
+        url: "/api/v1/mcp/oauth/start",
+        headers: auth(),
+        payload: { name: "oauth-test", url: resource },
+      });
+      expect(start.statusCode, start.body).toBe(200);
+      const authorization = new URL(start.json().authorizationUrl);
+      expect(authorization.origin).toBe("https://auth.example.test");
+      expect(authorization.searchParams.get("resource")).toBe(resource);
+      pkce = authorization.searchParams.get("code_challenge")!;
+      const callback = `/api/v1/mcp/oauth/callback?code=demo-code&state=${authorization.searchParams.get("state")}`;
+      expect((await stack.env.app.inject(callback)).statusCode).toBe(200);
+      expect((await stack.env.app.inject(callback)).statusCode).toBe(400);
+      const row = (await store.list(orgId, stack.memberId)).find((server) => server.name === "oauth-test")!;
+      expect(await store.get(orgId, member2Id, row.id)).toBeNull();
+      expect(row.oauth_enc?.toString()).not.toContain("initial-token");
+      expect(await Promise.all([store.connectionHeaders(row, master), store.connectionHeaders(row, master)])).toEqual([
+        { Authorization: "Bearer renewed-token" },
+        { Authorization: "Bearer renewed-token" },
+      ]);
+      expect(refreshes).toBe(1);
+      await store.delete(orgId, stack.memberId, row.id);
+    } finally {
+      mockedFetch.mockRestore();
+    }
+  });
+
   it("requires a session", async () => {
     const res = await stack.env.app.inject({ method: "GET", url: "/api/v1/mcp/servers" });
     expect(res.statusCode).toBe(401);

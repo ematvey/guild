@@ -1,6 +1,13 @@
 import { SettingsSectionPane } from "../../settings/settings-sections";
 
-export function SettingsPage(props: { section: string; email: string; role: string; onSetupDevice?: () => void }) {
+export function SettingsPage(props: {
+  section: string;
+  email: string;
+  role: string;
+  onSetupDevice?: () => void;
+  detail?: string | null;
+  onDetailChange?: (detail: string | null) => void;
+}) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-card [--page-section-background:var(--card)]" data-scrollable>
       <SettingsSectionPane
@@ -8,6 +15,8 @@ export function SettingsPage(props: { section: string; email: string; role: stri
         email={props.email}
         role={props.role}
         onSetupDevice={props.onSetupDevice}
+        detail={props.detail}
+        onDetailChange={props.onDetailChange}
       />
     </div>
   );

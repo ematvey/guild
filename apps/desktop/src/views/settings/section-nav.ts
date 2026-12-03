@@ -123,5 +123,5 @@ export function canonicalSettings(
 }
 
 export function isControlSection(id: string | null): boolean {
-  return id !== null && (id === "mcp" || id === "gateway" || (isSettingsSection(id) && isAdminSection(id)));
+  return id !== null && (id === "gateway" || (isSettingsSection(id) && isAdminSection(id)));
 }

@@ -144,8 +144,9 @@ export class UserMcpRuntime {
             await validateUrl(row.url);
             const peer = await mcpConnect(
               row.url,
-              this.deps.store.resolveHeaders(row.headers_enc, masterKey),
+              await this.deps.store.connectionHeaders(row, masterKey),
               deadline,
+              row.oauth_enc === null ? "follow" : "error",
             );
             const listed = await peer.listTools();
             for (const tool of listed) {
@@ -313,8 +314,9 @@ export class UserMcpRuntime {
       await validateUrl(row.url);
       const peer = await mcpConnect(
         row.url,
-        this.deps.store.resolveHeaders(row.headers_enc, this.deps.masterKey()),
+        await this.deps.store.connectionHeaders(row, this.deps.masterKey()),
         signal,
+        row.oauth_enc === null ? "follow" : "error",
       );
       const result = await peer.callTool(declared.toolName, args);
       return { content: result.content, isError: result.isError };

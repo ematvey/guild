@@ -13,10 +13,13 @@
 // rest and leave the API only as masked previews; decrypted values flow to
 // the MCP peer at call time only.
 
+import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import { ApiError } from "../errors.js";
 import { requireUser, parseUuidParam, requireJsonBody, sendJson } from "./error.js";
+import { applyMcpTokens } from "../store/user-mcp.js";
+import { discoverMcpOAuth, oauthPost } from "../../integrations/mcp-oauth.js";
 import { mcpConnect } from "../../integrations/mcp.js";
 import { validateUrl } from "../../integrations/mcp-url.js";
 import { userMcpToolName } from "../domain/mcp.js";
@@ -77,11 +80,17 @@ export async function probeServer(server: {
   name: string;
   url: string;
   headers?: Record<string, string>;
+  oauth?: boolean;
 }): Promise<
   { ok: true; tools: { name: string; call_name: string; description: string }[] } | { ok: false; error: string }
 > {
   try {
-    const peer = await mcpConnect(server.url, server.headers ?? {}, AbortSignal.timeout(20_000));
+    const peer = await mcpConnect(
+      server.url,
+      server.headers ?? {},
+      AbortSignal.timeout(20_000),
+      server.oauth ? "error" : "follow",
+    );
     const tools = await peer.listTools();
     return {
       ok: true,
@@ -109,6 +118,123 @@ async function connectionDraft(
 }
 
 export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): void {
+  const callbackPath = "/api/v1/mcp/oauth/callback";
+
+  app.post("/api/v1/mcp/oauth/start", async (req, reply) => {
+    const user = await requireUser(auth, req);
+    const { name, url } = await connectionDraft(requireJsonBody(req));
+    const rows = await auth.userMcp.list(user.org_id, user.id);
+    if (rows.some((row) => row.name === name)) {
+      throw ApiError.conflict("name_taken", `a server named ${name} already exists`);
+    }
+
+    const signal = AbortSignal.timeout(20_000);
+    try {
+      const metadata = await discoverMcpOAuth(url, signal);
+      if (!metadata) {
+        sendJson(reply, { authorizationUrl: null });
+        return reply;
+      }
+      if (!metadata.registrationEndpoint) {
+        throw new Error("This MCP server requires a pre-registered OAuth client");
+      }
+      const callback = new URL(callbackPath, auth.config.apiUrl);
+      if (callback.protocol !== "https:") throw new Error("The Guild OAuth callback must use HTTPS");
+      const redirectUri = callback.href;
+      const client = await oauthPost(
+        metadata.registrationEndpoint,
+        {
+          client_name: "Guild",
+          redirect_uris: [redirectUri],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+        },
+        signal,
+      );
+      const clientId = client["client_id"];
+      if (typeof clientId !== "string" || !clientId) throw new Error("OAuth registration did not return a client ID");
+      if (client["token_endpoint_auth_method"] !== undefined && client["token_endpoint_auth_method"] !== "none") {
+        throw new Error("MCP OAuth server did not register a public client");
+      }
+      const state = randomBytes(32).toString("base64url");
+      const verifier = randomBytes(32).toString("base64url");
+      const challenge = createHash("sha256").update(verifier).digest("base64url");
+      const authorizationUrl = new URL(metadata.authorizationEndpoint);
+      for (const [key, value] of Object.entries({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        state,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        resource: url,
+      }))
+        authorizationUrl.searchParams.set(key, value);
+      if (metadata.scope) authorizationUrl.searchParams.set("scope", metadata.scope);
+
+      await auth.userMcp.beginOAuth(
+        user.org_id,
+        user.id,
+        state,
+        {
+          name,
+          url,
+          redirectUri,
+          verifier,
+          issuer: metadata.issuer,
+          client: { clientId, tokenEndpoint: metadata.tokenEndpoint, accessToken: "", expiresAt: null },
+        },
+        auth.masterKey(),
+      );
+      sendJson(reply, { authorizationUrl: authorizationUrl.href });
+      return reply;
+    } catch (error) {
+      throw ApiError.badRequest(error instanceof Error ? error.message : "MCP OAuth discovery failed");
+    }
+  });
+
+  app.get<{ Querystring: { state?: string; code?: string; error?: string; iss?: string } }>(
+    callbackPath,
+    async (req, reply) => {
+      reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
+      const { state, code, error, iss } = req.query;
+      if (typeof state !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(state)) {
+        return reply.code(400).type("text/plain").send("Invalid MCP authorization request.");
+      }
+      try {
+        const pending = await auth.userMcp.consumeOAuth(state, auth.masterKey());
+        if (!pending || typeof code !== "string" || error || (iss !== undefined && iss !== pending.draft.issuer)) {
+          return reply
+            .code(400)
+            .type("text/plain")
+            .send("MCP authorization was declined, expired, or invalid. Start again in Guild.");
+        }
+        const { orgId, userId, draft } = pending;
+        const tokens = await oauthPost(
+          draft.client.tokenEndpoint,
+          new URLSearchParams({
+            grant_type: "authorization_code",
+            code,
+            client_id: draft.client.clientId,
+            redirect_uri: draft.redirectUri,
+            code_verifier: draft.verifier,
+            resource: draft.url,
+          }),
+          AbortSignal.timeout(10_000),
+        );
+        const connection = applyMcpTokens(draft.client, tokens);
+        await auth.userMcp.create(orgId, userId, draft.name, draft.url, undefined, true, auth.masterKey(), connection);
+        return reply.type("text/plain").send("MCP server connected. Return to Guild and check the connection.");
+      } catch {
+        return reply
+          .code(400)
+          .type("text/plain")
+          .send("MCP authorization could not be completed. Start again in Guild.");
+      }
+    },
+  );
+
   app.post("/api/v1/mcp/probe", async (req, reply) => {
     await requireUser(auth, req);
     sendJson(reply, await probeServer(await connectionDraft(requireJsonBody(req))));
@@ -124,6 +250,7 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
         name: r.name,
         url: r.url,
         enabled: r.enabled,
+        oauth: r.oauth_enc !== null,
         created_at: r.created_at,
         updated_at: r.updated_at,
         headers: auth.userMcp.previews(r.headers_enc, auth.masterKey()),
@@ -202,7 +329,8 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
       await probeServer({
         name: row.name,
         url: row.url,
-        headers: auth.userMcp.resolveHeaders(row.headers_enc, auth.masterKey()),
+        headers: await auth.userMcp.connectionHeaders(row, auth.masterKey()),
+        oauth: row.oauth_enc !== null,
       }),
     );
     return reply;
@@ -219,7 +347,8 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
       await probeServer({
         name: row.name,
         url: row.url,
-        headers: auth.userMcp.resolveHeaders(row.headers_enc, auth.masterKey()),
+        headers: await auth.userMcp.connectionHeaders(row, auth.masterKey()),
+        oauth: row.oauth_enc !== null,
       }),
     );
     return reply;

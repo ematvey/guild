@@ -256,7 +256,7 @@
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/settings/McpSection.tsx",
+      "where": "apps/desktop/src/views/settings/sections/McpSection.tsx",
       "concept": "user-mcp-server",
       "role": "ui"
     },

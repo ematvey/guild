@@ -28,6 +28,10 @@ default. Set `GUILD_OTLP_TRACE_USER_EMAIL=0` in the installation Secret to
 omit it. The member UUID remains `user.id`. Internal root Runs have neither
 member attribute.
 
+Member MCP browser authorization uses the public HTTPS origin from `GUILD_API_URL`
+for its callback at `/api/v1/mcp/oauth/callback`. The Helm chart derives that
+origin from `publicOrigin` or the ingress host.
+
 Tests use isolated databases and buckets on the configured test services.
 Override endpoints via `GUILD_TEST_PG_URL`, `GUILD_TEST_CLICKHOUSE_URL`, and
 `GUILD_TEST_S3_URL`. Supply test credentials through the environment or the
