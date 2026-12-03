@@ -100,7 +100,7 @@ All navigation state is URL state. The route model parses the path into a `ChatR
 
 The client keeps server state in stores that only frames write. Seeds from HTTP fill a store the socket has not filled yet, and a frame always wins over a seed. Activity Runs and Thread counts seed again on a new member socket connection. Updates from that connection win even when they arrive before the read starts. Sign-out resets every store at once.
 
-The only state the client owns is a pending send and the Member's drafts. A pending send retires when a frame speaks for that Thread. `busy` is derived from `generating` and the pending send; it is never stored.
+The only state the client owns is a pending send and the Member's drafts. A pending send retires when a frame speaks for that Thread. In an existing Thread, the composer keeps an attachment draft until turn submission starts. Sending that same draft again uses the pending command and any uploads it already completed. `busy` is derived from `generating` and the pending send; it is never stored.
 
 The chat header and transcript do not show a generic Working label. Actual Run details, streaming responses and Stop controls communicate execution progress.
 
