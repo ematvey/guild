@@ -119,7 +119,11 @@ impl FullOutput {
         if state.broken {
             return;
         }
-        state.bytes += chunk.len();
+        // The result is text: an invalid byte becomes a replacement
+        // character, three bytes wide. Count what the model will receive, not
+        // what the pipe carried, or binary output passes the threshold and
+        // arrives cut with no file.
+        state.bytes += String::from_utf8_lossy(chunk).len();
         let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
         state.newlines += newlines;
         if !chunk.is_empty() {
@@ -768,6 +772,31 @@ mod tests {
         );
         // The model's own view stays inside the window.
         assert!(outcome.output_for_model.len() <= MAX_MODEL_OUTPUT + 16);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Binary output is text once rendered: every invalid byte becomes a
+    /// three-byte replacement character. The threshold counts that.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_counts_the_rendered_size_of_binary_output() {
+        let dir = std::env::temp_dir().join(format!("guild-bin-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 1000 raw bytes, 3000 rendered bytes.
+        let args = serde_json::json!({
+            "command": "head -c 1000 /dev/zero | tr '\\0' '\\377'",
+            "spill_after_bytes": 2000,
+        });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        assert!(
+            outcome
+                .meta
+                .as_ref()
+                .unwrap()
+                .get("full_output_path")
+                .is_some(),
+            "3000 rendered bytes pass a 2000-byte threshold"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
