@@ -118,11 +118,11 @@ impl Utf8Stream {
         out
     }
 
-    /// The tail of an incomplete character, as the replacement characters
-    /// the result shows for it.
+    /// The tail of an incomplete character, as the result shows it: one
+    /// replacement character, however many bytes the sequence left over.
     fn flush(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
-        for _ in 0..self.carry.len() {
+        if !self.carry.is_empty() {
             out.extend_from_slice("\u{FFFD}".as_bytes());
         }
         self.carry.clear();
@@ -143,7 +143,9 @@ struct FullOutputState {
     file: Option<tokio::fs::File>,
     /// A failed write stops the file; the result is unaffected.
     broken: bool,
-    decoder: Utf8Stream,
+    /// One decoder per pipe: the result decodes each stream on its own, so a
+    /// partial character in one is never completed by the other's bytes.
+    decoders: [Utf8Stream; 2],
     /// The stream and the byte that last went into the file.
     last: Option<(usize, u8)>,
 }
@@ -175,7 +177,7 @@ impl FullOutput {
         // character, three bytes wide. Count and write what the model will
         // receive, not what the pipe carried, or binary output passes the
         // threshold and arrives cut with no file to recover it.
-        let text = state.decoder.push(chunk);
+        let text = state.decoders[stream].push(chunk);
         let chunk = text.as_slice();
         state.bytes += chunk.len();
         let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
@@ -225,9 +227,11 @@ impl FullOutput {
         let mut state = self.state.lock().await;
         let mut whole = !state.broken;
         if state.file.is_some() {
-            let tail = state.decoder.flush();
-            if !tail.is_empty() && state.append(0, &tail).await.is_err() {
-                whole = false;
+            for stream in 0..2 {
+                let tail = state.decoders[stream].flush();
+                if !tail.is_empty() && state.append(stream, &tail).await.is_err() {
+                    whole = false;
+                }
             }
         }
         if let Some(file) = &mut state.file {
@@ -285,6 +289,11 @@ impl FullOutputState {
         let Some(file) = &mut self.file else {
             return Ok(());
         };
+        if chunk.is_empty() {
+            // A section with nothing in it is noise: a decoder holding a
+            // partial character produces no text yet.
+            return Ok(());
+        }
         let switched = self.last.map(|(last, _)| last) != Some(stream);
         if switched {
             let ends_line = self.last.map(|(_, byte)| byte == b'\n').unwrap_or(true);
@@ -832,6 +841,34 @@ mod tests {
         );
         // The model's own view stays inside the window.
         assert!(outcome.output_for_model.len() <= MAX_MODEL_OUTPUT + 16);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Each pipe decodes on its own: a partial character in one is never
+    /// completed by the other's bytes, and its tail flushes under its own
+    /// stream as one replacement character.
+    #[tokio::test]
+    async fn each_pipe_decodes_on_its_own() {
+        let dir = std::env::temp_dir().join(format!("guild-two-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: 1,
+                lines: usize::MAX,
+            },
+        );
+        sink.push(0, b"\xe4\xb8").await;
+        sink.push(1, b"\xad").await;
+        let path = sink.finish().await.expect("a file");
+        let body = std::fs::read_to_string(dir.join(path)).unwrap();
+        assert!(
+            !body.contains('\u{4e2d}'),
+            "the streams are not joined: {body:?}"
+        );
+        assert_eq!(body.matches('\u{FFFD}').count(), 2, "{body:?}");
+        assert!(body.contains("--- stderr ---\n\u{FFFD}"), "{body:?}");
+        assert!(body.contains("--- stdout ---\n\u{FFFD}"), "{body:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
