@@ -32,7 +32,7 @@ const TRAITS: Record<string, TraitSpec> = {
       type: "object",
       properties: {
         url: { type: "string", description: "Absolute http(s) URL" },
-        max_chars: { type: "number", description: "Max characters of content, default 8000" },
+        max_chars: { type: "number", description: "Max characters of content; omit for the whole page" },
       },
       required: ["url"],
     },
