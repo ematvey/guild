@@ -372,14 +372,12 @@ export function useOutgoing(deps: OutgoingDeps) {
       }
       return;
     }
-    const retry = fromComposer
-      ? [...outgoingRef.current.values()].find(
-          (c) =>
-            (c.error || deliveringRef.current.has(c.id)) &&
-            (c.chatId ?? c.originChatId) === chatId &&
-            matchesCommandDraft(c, text, attachments),
-        )
-      : undefined;
+    const retry = [...outgoingRef.current.values()].find(
+      (c) =>
+        (c.error || (fromComposer && deliveringRef.current.has(c.id))) &&
+        (c.chatId ?? c.originChatId) === chatId &&
+        matchesCommandDraft(c, text, attachments),
+    );
     if (retry) {
       await deliverOutgoing(retry);
       return;
