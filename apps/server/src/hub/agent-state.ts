@@ -2,8 +2,8 @@
 // Integrations a member may attach, one run, one agent's routines, one
 // user's threads with an agent, and the skill catalog.
 // Each frame is scoped to the users allowed to read it — an agent's run and
-// routines reach only members who may see that agent, a thread list only its
-// owner, an agent list is filtered per member — and carries the whole current
+// routines reach only members who may see that agent, thread lists follow the
+// admin-or-owner read scope, and agent lists are filtered per member — and carries the whole current
 // value, so the client replaces (or, for a run, upserts) and never re-fetches.
 // Table triggers NOTIFY every write (migrations/0101_agent_notify.sql, and
 // 0102 for an agent rename, which moves its threads' chat trees); each
@@ -224,13 +224,15 @@ export class AgentStateFeed {
   }
 
   /** `guild_agent_threads`: one user's threads with one agent moved. */
-  threads({ agent_id: agentId, user_id: userId }: OrgPayload): void {
-    if (agentId === null || userId === null) return;
-    void this.chains.run(
-      `threads:${userId}:${agentId}`,
-      "guild_agent_threads",
-      () => this.sendThreads(userId, agentId),
-    );
+  threads({ org_id: orgId, agent_id: agentId, user_id: ownerId }: OrgPayload): void {
+    if (agentId === null || ownerId === null) return;
+    void this.chains.run(`threads:${agentId}`, "guild_agent_threads", async () => {
+      const users = this.ctx.hub.memberUsersOfOrg(orgId);
+      const members = await this.ctx.identity.getUsers(users);
+      const readers = members.filter((member) => member.org_id === orgId && canReadOwned(member, ownerId));
+      const visible = new Set(await this.store.grants.visibleUserIds(agentId, readers.map((reader) => reader.id)));
+      await Promise.all(readers.filter((reader) => visible.has(reader.id)).map((reader) => this.sendThreads(reader, agentId)));
+    });
   }
 
   async syncCoordination(pool: PlatformPool, orgId: string, userId: string, sink: SocketSink, seed = false): Promise<void> {
@@ -575,12 +577,10 @@ export class AgentStateFeed {
       this.sendKeyed(userId, `agent_routines:${agentId}`, frame);
   }
 
-  private async sendThreads(userId: string, agentId: string): Promise<void> {
-    if (!this.connected(userId)) return;
-    const viewers = await this.store.grants.visibleUserIds(agentId, [userId]);
-    if (viewers.length === 0) return;
-    const threads = (await this.store.threads.displayThreads(agentId, userId)).map(wireThread);
-    this.sendKeyed(userId, `agent_threads:${agentId}`, {
+  private async sendThreads(viewer: UserRow, agentId: string): Promise<void> {
+    if (!this.connected(viewer.id)) return;
+    const threads = (await this.store.threads.displayThreads(agentId, viewer)).map(wireThread);
+    this.sendKeyed(viewer.id, `agent_threads:${agentId}`, {
       type: "agent_threads",
       agent_id: agentId,
       threads,

@@ -508,12 +508,13 @@ describe("agent and skill state frames", () => {
     }
   });
 
-  it("pushes an agent's routines to its viewers and a thread list to its owner", {
+  it("pushes an agent's routines to its viewers and thread lists to owners and admins", {
     timeout: TEST_TIMEOUT,
   }, async () => {
     const other = await memberToken(`agent-routines-${crypto.randomUUID()}@example.test`);
     const owner = await memberSocket(stack.memberToken);
     const peer = await memberSocket(other.token);
+    const admin = await memberSocket(stack.adminToken);
     try {
       const agentId = await createAgent(stack.memberToken, `routines-${crypto.randomUUID().slice(0, 8)}`, "org");
       const routine = await api<{ routine: { id: string } }>(
@@ -547,6 +548,17 @@ describe("agent and skill state frames", () => {
           title: "Planning",
         },
       );
+      const includesThread = (frame: Frame) =>
+        frame.type === "agent_threads" &&
+        frame.agent_id === agentId &&
+        (frame.threads as { id: string }[]).some((row) => row.id === thread.thread.id);
+      await waitFrame(admin, includesThread);
+      for (const [token, expected] of [[stack.memberToken, true], [stack.adminToken, true], [other.token, false]] as const) {
+        const { threads } = await api<{ threads: { id: string }[] }>(
+          token, "GET", `/api/v1/control/agents/${agentId}/threads`,
+        );
+        expect(threads.some((row) => row.id === thread.thread.id)).toBe(expected);
+      }
       await waitFrame(
         owner,
         (f) =>
@@ -557,19 +569,20 @@ describe("agent and skill state frames", () => {
       await api(stack.memberToken, "PATCH", `/api/v1/agents/${agentId}/threads/${thread.thread.id}`, {
         title: "Renamed plan",
       });
-      await waitFrame(
-        owner,
-        (f) =>
-          f.type === "agent_threads" &&
-          f.agent_id === agentId &&
-          (f.threads as { id: string; title: string }[]).some(
-            (t) => t.id === thread.thread.id && t.title === "Renamed plan",
+      for (const socket of [owner, admin]) {
+        await waitFrame(
+          socket,
+          (frame) => includesThread(frame) && (frame.threads as { id: string; title: string }[]).some(
+            (row) => row.id === thread.thread.id && row.title === "Renamed plan",
           ),
-      );
+        );
+      }
+      await peer.pingBarrier();
       expect(textFrames(peer).some((f) => f.type === "agent_threads" && f.agent_id === agentId)).toBe(false);
     } finally {
       owner.end();
       peer.end();
+      admin.end();
     }
   });
 

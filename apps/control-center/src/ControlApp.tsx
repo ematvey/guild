@@ -158,7 +158,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       },
     };
   };
-  const viewer = { email: profile.email, displayName: profile.display_name, role };
+  const viewer = { id: member?.id, email: profile.email, displayName: profile.display_name, role };
   const displayAgent = route.agents?.view !== "agent" || !route.agents.personalRoutines;
   const settings = (ids: string[]) =>
     SECTIONS.filter(({ id, admin: restricted }) => ids.includes(id) && (!restricted || admin)).map(

@@ -1,6 +1,7 @@
 // The agents surface: directory, agent pages and activity, addressed by
 // the agents route.
 import { useCallback } from "react";
+import type { Viewer } from "../agents/AgentPage";
 import { AgentsPanel } from "../agents/AgentsPanel";
 import type { AgentsRoute } from "../../../desktop/src/views/agents/agents-route";
 import { SURFACE_BASE } from "../../../desktop/src/views/thread/route";
@@ -14,7 +15,7 @@ export function AgentsPage({
   onRefreshConversation,
 }: {
   route: AgentsRoute;
-  viewer: { email: string; displayName?: string | null; role: string };
+  viewer: Viewer;
   pushRoute: PushRoute;
   onOpenChat: (chatId: string) => void;
   onRefreshConversation: () => void;

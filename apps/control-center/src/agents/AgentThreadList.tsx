@@ -8,7 +8,6 @@ import { Button } from "@guild/ui/components/button";
 import { Skeleton } from "@guild/ui/components/skeleton";
 import { relativeTime } from "../../../desktop/src/lib/relative-time";
 import type { Agent, AgentThread } from "../../../desktop/src/views/agents/agents-api";
-import type { AgentsRoute } from "../../../desktop/src/views/agents/agents-route";
 import { ErrorState, Mono, ToneBadge } from "../../../desktop/src/views/agents/agent-ui";
 import { useAgentThreads } from "../../../desktop/src/views/agents/agents-store";
 
@@ -19,26 +18,22 @@ export function sortAgentThreads(threads: AgentThread[]): AgentThread[] {
 
 export function ThreadList({
   agent,
-  onNavigate,
   onNewThread,
-  onOpenChat,
+  onOpenThread,
 }: {
   agent: Agent;
-  onNavigate: (route: AgentsRoute) => void;
   onNewThread: () => Promise<AgentThread | null>;
-  /** A thread has one canonical address: its chat. */
-  onOpenChat?: (chatId: string) => void;
+  onOpenThread: (thread: AgentThread) => void;
 }) {
   const { rows: threads, error: loadError, retry } = useAgentThreads(agent.id);
   const [creating, setCreating] = useState(false);
 
   const create = async () => {
     setCreating(true);
-    const row = await onNewThread();
-    setCreating(false);
-    if (row) {
-      if (onOpenChat) onOpenChat(row.chat_id);
-      else onNavigate({ view: "agent", agentId: agent.id, tab: "threads" });
+    try {
+      await onNewThread();
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -76,11 +71,7 @@ export function ThreadList({
             <button
               key={thread.id}
               type="button"
-              onClick={() =>
-                onOpenChat
-                  ? onOpenChat(thread.chat_id)
-                  : onNavigate({ view: "agent", agentId: agent.id, tab: "threads" })
-              }
+              onClick={() => onOpenThread(thread)}
               className="flex w-full items-center gap-3 border-b border-border px-3 py-2.5 text-left outline-none transition-colors last:border-b-0 hover:bg-accent/50"
             >
               <MessageSquare className="size-4 shrink-0 text-muted-foreground" />

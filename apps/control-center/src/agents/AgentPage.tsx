@@ -43,6 +43,7 @@ import { AgentActions, AgentSettings } from "./agent-settings";
 import { useAgentList, useAgentThreads } from "../../../desktop/src/views/agents/agents-store";
 
 export interface Viewer {
+  id?: string;
   email: string;
   displayName?: string | null;
   role: string;
@@ -55,7 +56,6 @@ export function canManageAgent(agent: Agent): boolean {
 export function AgentPage({
   agentId,
   tab,
-  threadId,
   routineId,
   filePath,
   filters,
@@ -65,7 +65,6 @@ export function AgentPage({
 }: {
   agentId: string;
   tab: AgentTab;
-  threadId?: string;
   routineId?: string;
   filePath?: string;
   filters?: ActivityFilters;
@@ -101,6 +100,11 @@ export function AgentPage({
   const openThread = (thread: { id: string; chat_id: string }) => {
     if (onOpenChat) onOpenChat(thread.chat_id);
     else onNavigate({ view: "agent", agentId, tab: "threads" });
+  };
+
+  const openExistingThread = (thread: AgentThread) => {
+    if ((viewer.role !== "admin" || thread.user_id === viewer.id) && onOpenChat) onOpenChat(thread.chat_id);
+    else onNavigate({ view: "chat", chatId: thread.chat_id });
   };
 
   const newThread = async (): Promise<AgentThread | null> => {
@@ -204,14 +208,7 @@ export function AgentPage({
           />
         }
       />
-      {tab === "threads" && threadId ? (
-        <ThreadList
-          agent={agent}
-          onNavigate={onNavigate}
-          onNewThread={newThread}
-          onOpenChat={onOpenChat}
-        />
-      ) : tab === "files" ? (
+      {tab === "files" ? (
         <AgentFiles
           agentId={agent.id}
           filePath={filePath}
@@ -223,17 +220,16 @@ export function AgentPage({
           {tab === "overview" && (
             <AgentOverview
               agent={agent}
+              onOpenThread={openExistingThread}
               onNavigate={onNavigate}
               onNewThread={newThread}
-              onOpenChat={onOpenChat}
             />
           )}
           {tab === "threads" && (
             <ThreadList
               agent={agent}
-              onNavigate={onNavigate}
+              onOpenThread={openExistingThread}
               onNewThread={newThread}
-              onOpenChat={onOpenChat}
             />
           )}
           {tab === "routines" && (
@@ -282,12 +278,12 @@ function AgentOverview({
   agent,
   onNavigate,
   onNewThread,
-  onOpenChat,
+  onOpenThread,
 }: {
   agent: Agent;
   onNavigate: (route: AgentsRoute) => void;
   onNewThread: () => Promise<AgentThread | null>;
-  onOpenChat?: (chatId: string) => void;
+  onOpenThread: (thread: AgentThread) => void;
 }) {
   const threadSlice = useAgentThreads(agent.id);
   const threads = threadSlice.rows;
@@ -342,15 +338,7 @@ function AgentOverview({
                 <li key={thread.id}>
                   <button
                     type="button"
-                    onClick={() =>
-                      onOpenChat
-                        ? onOpenChat(thread.chat_id)
-                        : onNavigate({
-                            view: "agent",
-                            agentId: agent.id,
-                            tab: "threads",
-                          })
-                    }
+                    onClick={() => onOpenThread(thread)}
                     className="flex w-full items-center gap-2 py-2 text-left text-sm hover:text-foreground"
                   >
                     <MessageSquare className="size-3.5 text-muted-foreground" />

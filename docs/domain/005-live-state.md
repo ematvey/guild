@@ -31,7 +31,7 @@ Two kinds of data stay as reads, because they are not live state:
 | Sockets showing the Thread | `thread_state`, `thread_events`, `live_frame`, `context_usage` |
 | Every socket of the Thread's Member | `chat_status`, `chat_row`, `thread_list`, `archived_thread_list`, `subagent_tree`, `chat_tree`, `project_list`, `machine_list` |
 | The Member's member sockets | `machine_status`, `member_profile`, `integration_access` (the Integrations they may add to an Agent, re-sent when an audience, a grant or a team membership moves) |
-| Members who may see the Agent or Skill | `agent_list`, `agent_routines`, `skill_catalog`; `agent_threads` contains only that Member's visible Threads, and `agent_run` reaches only the requesting Member |
+| Members who may see the Agent or Skill | `agent_list`, `agent_routines`, `skill_catalog`; `agent_threads` contains the visible Threads owned by that Member, or by any Member of the Organization for an admin, and `agent_run` reaches only the requesting Member |
 | Sockets showing a Conversation in Activity | `activity_conversation` carries the newest durable page to the Thread owner or an Org admin. Background Conversations reach only Org admins |
 | Members who may read the Run in Activity | `activity_run` carries the Run and its Thread's Run counts to the requesting Member or an Org admin. Background Run updates reach only Org admins |
 | Every socket of the Org | `org_event`, `workspace_identity`, `model_list` |
