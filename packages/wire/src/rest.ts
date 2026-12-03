@@ -57,6 +57,8 @@ export type ThreadEvent =
       meta?: Json | null;
       images?: string[];
       kind?: ToolKind;
+      /** The spilled artifact for an oversized result. */
+      artifact_id?: string;
     }
   | {
       type: "compaction";
@@ -300,13 +302,40 @@ export interface ActivityListQuery {
   limit: number;
 }
 
-export interface ActivityConversationRow extends ConversationRow {
+export interface ActivityConversationRow {
+  internal?: boolean;
+  id: string;
+  title: string | null;
+  owner: ConversationOwner;
+  agent: ConversationAgent | null;
+  thread: ConversationThread | null;
+  created_at: string;
+  last_activity_at: string;
+  messages: number;
+  runs: number;
+  open_runs: number;
+  failed_runs: number;
+  archived: boolean;
+  deleted: boolean;
   tokens_in: number;
   tokens_out: number;
   cost_usd: number;
   errors: number;
   calls: number;
   tool_calls: number;
+}
+
+export interface ConversationRunRow {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  trigger: string;
+  status: string;
+  summary: string;
+  error_message: string;
+  tokens: number;
+  started_at: string;
+  finished_at: string | null;
 }
 
 export interface ConversationMessageItem {
@@ -317,11 +346,28 @@ export interface ConversationMessageItem {
   ts: string;
 }
 
+export interface ConversationRunItem {
+  kind: "run";
+  ts: string;
+  run: ConversationRunRow;
+  /** The user message that started the run, when the page holds it. */
+  trigger: string | null;
+  steps: number;
+  call_count: number;
+  tool_count: number;
+  /** True when an assistant message inside the run window follows the row. */
+  reply: boolean;
+}
+
+export type ConversationMessageRow = Omit<ConversationMessageItem, "kind">;
+
+export type ConversationItem = ConversationMessageItem | ConversationRunItem;
+
 export interface ConversationSnapshot {
   related_threads?: { id: string; title: string | null; internal: boolean }[];
   conversation: ConversationRow;
-  /** Plain messages for Control Center bundles that read this field. */
-  items?: ConversationMessageItem[];
+  /** Messages for the Control Center bundle and the desktop client. */
+  items: (ConversationMessageItem | ConversationRunItem)[];
   events: ThreadEventRow[];
   /** True when an older page of messages exists. */
   has_more: boolean;
