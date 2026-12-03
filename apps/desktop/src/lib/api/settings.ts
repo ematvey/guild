@@ -178,16 +178,10 @@ export function createMcpServer<T>(body: unknown): Promise<T> {
   return request<T>("POST", SETTINGS_PATHS.mcpServers, body);
 }
 
-export function probeMcpServer<T>(body: unknown): Promise<T> {
-  return request<T>("POST", "/api/v1/mcp/probe", body);
-}
+export const mcpServerToolsPath = (id: string) => `${SETTINGS_PATHS.mcpServers}/${encodeURIComponent(id)}/tools`;
 
 export function updateMcpServer(id: string, body: unknown): Promise<void> {
   return request<void>("PATCH", `${SETTINGS_PATHS.mcpServers}/${id}`, body);
-}
-
-export function probeMcpServerById<T>(id: string): Promise<T> {
-  return request<T>("POST", `${SETTINGS_PATHS.mcpServers}/${id}/probe`, {});
 }
 
 export function deleteMcpServer(id: string): Promise<void> {

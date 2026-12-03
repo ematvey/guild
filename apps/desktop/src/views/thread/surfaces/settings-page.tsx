@@ -9,7 +9,10 @@ export function SettingsPage(props: {
   onDetailChange?: (detail: string | null) => void;
 }) {
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto bg-card [--page-section-background:var(--card)]" data-scrollable>
+    <div
+      className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-card [--page-section-background:var(--card)]"
+      data-scrollable
+    >
       <SettingsSectionPane
         sectionId={props.section}
         email={props.email}

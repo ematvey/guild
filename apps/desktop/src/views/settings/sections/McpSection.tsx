@@ -1,7 +1,7 @@
 //! McpSection — the user's own MCP servers: a data table with add, and a
 //! detail page (addressed /settings/mcp/<id>) with the editable form,
 //! header key/value editor (values write-only — the API returns masked
-//! previews only), the live probe + tool table, the enable toggle, and
+//! previews only), the tool list, the enable toggle, and
 //! delete with confirm.
 
 import { useEffect, useMemo, useState } from "react";
@@ -16,8 +16,7 @@ import {
   completeMcpOAuth,
   startMcpOAuth,
   deleteMcpServer,
-  probeMcpServer,
-  probeMcpServerById,
+  mcpServerToolsPath,
   SETTINGS_PATHS,
   updateMcpServer,
 } from "../../../lib/api/settings";
@@ -41,6 +40,7 @@ import { Input } from "@guild/ui/components/input";
 import { SkeletonRows, SkeletonForm } from "@guild/ui/components/skeleton";
 import { PageHeader } from "../../../components/page-header";
 import { Field } from "../components/field";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@guild/ui/components/tooltip";
 import { EmptyState } from "@guild/ui/components/empty-state";
 
 interface HeaderPreview {
@@ -61,8 +61,7 @@ interface ServerRow {
 
 interface ProbeResult {
   ok: boolean;
-  name?: string;
-  tools?: { name: string; call_name?: string; description: string }[];
+  tools?: { name: string; description: string }[];
   error?: string;
 }
 
@@ -154,7 +153,6 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
   const reload = list.reload;
 
   const [addOpen, setAddOpen] = useState(false);
-  const [verified, setVerified] = useState<{ id: string; probe: ProbeResult } | null>(null);
 
   const columns = useMemo<ColumnDef<ServerRow, any>[]>(
     () => [
@@ -224,18 +222,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         </div>
       );
     }
-    return (
-      <McpDetail
-        key={server.id}
-        server={server}
-        onChanged={reload}
-        initialProbe={verified?.id === server.id ? verified.probe : undefined}
-        onBack={() => {
-          setVerified(null);
-          open(null);
-        }}
-      />
-    );
+    return <McpDetail key={server.id} server={server} onChanged={reload} onBack={() => open(null)} />;
   }
 
   return (
@@ -281,7 +268,6 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
             servers: [...current.servers, server],
           }));
           if (probe) {
-            setVerified({ id, probe });
             setToolCount(id, probe.tools?.length);
           }
           reload();
@@ -304,11 +290,7 @@ function AddServerDialog({
 }) {
   const [url, setUrl] = useState("");
   const [headers, setHeaders] = useState<HeaderDraft[]>([]);
-  const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    setProbe(null);
-  }, [url, headers]);
 
   const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
   const [completion, setCompletion] = useState("");
@@ -320,7 +302,6 @@ function AddServerDialog({
     setManual(false);
     setUrl("");
     setHeaders([]);
-    setProbe(null);
   };
 
   const createServer = async () => {
@@ -328,22 +309,6 @@ function AddServerDialog({
       url,
       headers: manual ? headersPayload(headers) : undefined,
     });
-  };
-
-  const testConnection = async () => {
-    setBusy(true);
-    setProbe(null);
-    try {
-      const res = await probeMcpServer<ProbeResult>({
-        url,
-        headers: manual ? headersPayload(headers) : undefined,
-      });
-      setProbe(res);
-    } catch (e) {
-      setProbe({ ok: false, error: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusy(false);
-    }
   };
 
   const finish = async () => {
@@ -430,21 +395,7 @@ function AddServerDialog({
               </Field>
             </div>
           )}
-          {probe !== null && !probe.ok && <p className="text-sm text-destructive">Test failed: {probe.error}</p>}
-          {probe?.ok && (
-            <p className="text-sm text-muted-foreground">
-              {probe.name ?? "Connected"} · {probe.tools?.length ?? 0} tools:{" "}
-              {(probe.tools ?? []).map((t) => t.name).join(", ")}
-            </p>
-          )}
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="outline"
-              disabled={busy || url === "" || authorizationUrl !== null}
-              onClick={testConnection}
-            >
-              Test connection
-            </Button>
+          <div className="flex justify-end">
             <Button
               disabled={busy || url === "" || (authorizationUrl !== null && completion.trim() === "")}
               onClick={finish}
@@ -458,22 +409,15 @@ function AddServerDialog({
   );
 }
 
-function McpDetail({
-  server,
-  onChanged,
-  onBack,
-  initialProbe,
-}: {
-  server: ServerRow;
-  onChanged: () => void;
-  onBack: () => void;
-  initialProbe?: ProbeResult;
-}) {
+function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged: () => void; onBack: () => void }) {
   const [name, setName] = useState(server.name);
   const [url, setUrl] = useState(server.url);
   const [enabled, setEnabled] = useState(server.enabled);
   const [headers, setHeaders] = useState<HeaderDraft[]>([]);
-  const [probe, setProbe] = useState<ProbeResult | null>(initialProbe ?? null);
+  const { data: probe, error, reload } = useCachedGet<ProbeResult>(mcpServerToolsPath(server.id));
+  useEffect(() => {
+    if (probe !== null) setToolCount(server.id, probe.ok ? probe.tools?.length : undefined);
+  }, [probe, server.id]);
   const [busy, setBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
@@ -486,26 +430,11 @@ function McpDetail({
         ...(headers.length > 0 ? { headers: headersPayload(headers) } : {}),
         ...(extra ?? {}),
       });
-      setProbe(null);
-      setToolCount(server.id, undefined);
+      reload();
       toast.success("Saved", { description: name });
       onChanged();
     } catch (e) {
       toast.error("Save failed", { description: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const runProbe = async () => {
-    setBusy(true);
-    setProbe(null);
-    try {
-      const res = await probeMcpServerById<ProbeResult>(server.id);
-      setProbe(res);
-      if (res.ok && res.tools !== undefined) setToolCount(server.id, res.tools.length);
-    } catch (e) {
-      setProbe({ ok: false, error: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
@@ -527,7 +456,11 @@ function McpDetail({
       <PageHeader
         title={server.name}
         back={{ label: "MCP servers", onClick: onBack }}
-        description={server.url}
+        description={
+          <span className="block truncate" title={server.url}>
+            {server.url}
+          </span>
+        }
         actions={
           <div className="flex items-center gap-2">
             <label className="flex items-center gap-2 text-sm">
@@ -543,9 +476,6 @@ function McpDetail({
               />
               <span className="text-muted-foreground">Enabled</span>
             </label>
-            <Button variant="outline" size="sm" disabled={busy} onClick={runProbe}>
-              Test connection
-            </Button>
             <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
               <Trash2 className="mr-1 size-4" /> Delete
             </Button>
@@ -581,23 +511,42 @@ function McpDetail({
 
         <div className="rounded-lg border border-border">
           <div className="border-b border-border px-4 py-2 text-sm font-medium">Tools</div>
-          {probe === null ? (
-            <p className="px-4 py-3 text-xs text-muted-foreground">Run “Test connection” to list the server's tools.</p>
-          ) : !probe.ok ? (
-            <p className="px-4 py-3 text-sm text-destructive">{probe.error}</p>
+          {error || probe?.ok === false ? (
+            <p role="alert" className="break-words px-4 py-3 text-sm text-destructive">
+              {error ?? probe?.error}
+            </p>
+          ) : probe === null ? (
+            <p role="status" className="px-4 py-3 text-sm text-muted-foreground">
+              Loading tools…
+            </p>
           ) : (probe.tools?.length ?? 0) === 0 ? (
-            <p className="px-4 py-3 text-xs text-muted-foreground">The server declares no tools.</p>
+            <p className="px-4 py-3 text-sm text-muted-foreground">The server declares no tools.</p>
           ) : (
-            <table className="w-full text-sm">
-              <tbody>
-                {(probe.tools ?? []).map((t) => (
-                  <tr key={t.name} className="border-b border-border last:border-0">
-                    <td className="px-4 py-2 font-mono text-xs">{t.call_name ?? t.name}</td>
-                    <td className="px-4 py-2 text-xs text-muted-foreground">{t.description}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ul className="divide-y divide-border">
+              {probe.tools?.map((tool) => (
+                <li key={tool.name} className="min-w-0 px-4 py-2">
+                  <div className="truncate font-mono text-sm" title={tool.name}>
+                    {tool.name}
+                  </div>
+                  {tool.description && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <p tabIndex={0} className="truncate text-sm text-muted-foreground">
+                          {tool.description}
+                        </p>
+                      </TooltipTrigger>
+                      <TooltipContent
+                        side="top"
+                        align="start"
+                        className="max-h-[min(18rem,var(--radix-tooltip-content-available-height))] max-w-[min(36rem,var(--radix-tooltip-content-available-width))] overflow-y-auto whitespace-pre-wrap break-words"
+                      >
+                        {tool.description}
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       </div>
