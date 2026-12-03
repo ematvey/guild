@@ -211,7 +211,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
               active: route.agents !== null && ["activity", "run", "trace", "chat"].includes(route.agents.view),
               destination: { agents: AGENTS_ACTIVITY },
             },
-            ...settings(["usage"]),
+            ...settings(["usage", "telemetry"]),
           ]
         : [],
     },

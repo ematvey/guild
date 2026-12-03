@@ -159,7 +159,7 @@
   },
   {
    "id": "trace",
-   "definition": "One agent run or plain chat turn recorded in ClickHouse, with its LLM and tool spans, grouped by session.",
+   "definition": "One agent run or plain chat turn with its LLM and tool spans, grouped by session and recorded in ClickHouse or exported over OTLP.",
    "canonical": "apps/server/src/platform/trace.ts",
    "types": [
     "TraceStore",

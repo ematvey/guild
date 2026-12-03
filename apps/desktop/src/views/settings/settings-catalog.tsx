@@ -1,4 +1,5 @@
 import {
+  Activity,
   Bell,
   Bot,
   Building2,
@@ -37,6 +38,7 @@ export const SETTINGS_SECTIONS: SectionDef[] = (
     { id: "gateway", label: "Gateway", icon: <KeyRound className="size-4" />, group: "user" },
     { id: "about", label: "About", icon: <Info className="size-4" />, group: "user" },
     { id: "general", label: "General", icon: <Building2 className="size-4" />, group: "workspace" },
+    { id: "telemetry", label: "Telemetry", icon: <Activity className="size-4" />, group: "workspace" },
     { id: "usage", label: "Usage", icon: <Sparkles className="size-4" />, group: "workspace" },
     { id: "assistant", label: "Assistant", icon: <Bot className="size-4" />, group: "workspace" },
     { id: "users", label: "Users", icon: <Users className="size-4" />, group: "workspace" },

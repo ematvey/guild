@@ -1,5 +1,6 @@
 import { GatewaySection } from "../../desktop/src/views/settings/sections/GatewaySection";
 import { AssistantSection } from "./settings/AssistantSection";
+import TelemetrySection from "./settings/TelemetrySection";
 import GeneralSection from "./settings/GeneralSection";
 import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
@@ -46,6 +47,8 @@ function SettingsBody({
   switch (section) {
     case "general":
       return <GeneralSection />;
+    case "telemetry":
+      return <TelemetrySection />;
     case "gateway":
       return <GatewaySection />;
     case "usage":

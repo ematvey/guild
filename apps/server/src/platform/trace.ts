@@ -233,11 +233,14 @@ export class TraceStore {
   /** Writes started and not yet settled (they never reject). */
   private readonly writes = new Set<Promise<void>>();
 
+  private pendingExports = 0;
+
   constructor(
     readonly client: ClickhouseClient,
     /** Request/response payload capture (GUILD_TRACE_PAYLOADS, default on;
      *  "0" turns the bodies off). */
     private readonly tracePayloads: boolean,
+    private readonly otlpEndpoint?: string,
   ) {}
 
   /** Idempotent DDL for the trace tables; runs once per sink. */
@@ -329,6 +332,17 @@ export class TraceStore {
   /** Records one run (or updates it: ReplacingMergeTree keeps the newest
    *  `updated_at` row). Every failure is logged and dropped. */
   recordTrace(trace: TraceRecordInput): Promise<void> {
+    if (trace.finished_at) {
+      this.exportSpan(trace.trace_id, trace.trace_id, undefined, "invoke_agent",
+        trace.started_at, trace.finished_at, trace.status === "failed", {
+          "gen_ai.operation.name": "invoke_agent",
+          "gen_ai.agent.id": trace.agent_id,
+          "gen_ai.conversation.id": trace.session_id,
+          "guild.run.id": trace.trace_id,
+          "guild.parent_run.id": trace.parent_trace_id,
+          "guild.run.status": trace.status,
+        });
+    }
     return this.track(this.writeTrace(trace));
   }
 
@@ -366,7 +380,78 @@ export class TraceStore {
 
   /** Records one span (LLM call, tool call, or synthetic step). */
   recordSpan(span: TraceSpanInput): Promise<void> {
+    if (span.end_time && (span.span_type === "llm" || span.span_type === "tool")) {
+      const modelCall = span.span_type === "llm";
+      const operation = modelCall ? "chat" : "execute_tool";
+      const target = modelCall ? span.model : span.name;
+      this.exportSpan(span.trace_id, span.span_id, span.run_id, target ? `${operation} ${target}` : operation,
+        span.start_time, span.end_time, span.status === "error", {
+          "gen_ai.operation.name": operation,
+          "gen_ai.conversation.id": span.session_id,
+          "gen_ai.provider.name": span.provider,
+          "gen_ai.request.model": span.model,
+          "gen_ai.usage.input_tokens": span.tokens_in,
+          "gen_ai.usage.output_tokens": span.tokens_out,
+          "gen_ai.tool.name": modelCall ? undefined : span.name,
+          "gen_ai.tool.call.id": modelCall ? undefined : String(span.attributes?.call_id ?? ""),
+          "guild.run.id": span.run_id,
+        }, modelCall ? 3 : 1);
+    }
     return this.track(this.writeSpan(span));
+  }
+
+  private exportSpan(
+    traceId: string,
+    spanId: string,
+    parentId: string | null | undefined,
+    name: string,
+    start: Date,
+    end: Date,
+    failed: boolean,
+    attributes: Record<string, string | number | null | undefined>,
+    kind = 1,
+  ): void {
+    if (!this.otlpEndpoint || this.pendingExports >= 64) return;
+    const endpoint = this.otlpEndpoint;
+    const id = (value: string, length: number) => createHash("sha256").update(value).digest("hex").slice(0, length);
+    const timestamp = (value: Date) => String(BigInt(value.getTime()) * 1_000_000n);
+    this.pendingExports++;
+    void (async () => {
+      const headers = new Headers({ "content-type": "application/json" });
+      const otlpAttributes = Object.entries(attributes).flatMap(([key, value]) => {
+        if (value == null || value === "") return [];
+        return [{ key, value: typeof value === "number" ? { intValue: String(value) } : { stringValue: value } }];
+      });
+      if (failed) otlpAttributes.push({ key: "error.type", value: { stringValue: "operation_failed" } });
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        redirect: "error",
+        signal: AbortSignal.timeout(5_000),
+        body: JSON.stringify({
+          resourceSpans: [{
+            resource: { attributes: [{ key: "service.name", value: { stringValue: "guild" } }] },
+            scopeSpans: [{
+              scope: { name: "guild.genai" },
+              spans: [{
+                traceId: id(traceId, 32),
+                spanId: id(spanId, 16),
+                parentSpanId: parentId ? id(parentId, 16) : undefined,
+                name,
+                kind,
+                startTimeUnixNano: timestamp(start),
+                endTimeUnixNano: timestamp(end),
+                attributes: otlpAttributes,
+                status: { code: failed ? 2 : 0 },
+              }],
+            }],
+          }],
+        }),
+      });
+      await response.body?.cancel();
+      if (!response.ok) console.warn(`OTLP trace export failed (HTTP ${response.status})`);
+    })().catch(() => console.warn("OTLP trace export failed"))
+      .finally(() => { this.pendingExports--; });
   }
 
   private async writeSpan(span: TraceSpanInput): Promise<void> {

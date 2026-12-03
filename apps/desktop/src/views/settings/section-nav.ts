@@ -62,6 +62,7 @@ const SECTION_DETAILS = {
   gateway: null,
   general: null,
   usage: null,
+  telemetry: null,
   assistant: null,
   users: entityDetailCodec,
   teams: entityDetailCodec,
@@ -85,6 +86,7 @@ export function isSettingsSection(id: string): id is SettingsSectionId {
 const ADMIN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set<SettingsSectionId>([
   "general",
   "usage",
+  "telemetry",
   "assistant",
   "users",
   "teams",

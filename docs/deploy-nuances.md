@@ -12,9 +12,16 @@ credentials as described in the Helm install guide.
 Guild proxies browser telemetry through the server: `POST /faro/collect`
 forwards to `GUILD_FARO_URL` (an empty value disables forwarding).
 The switch is the workspace's: `telemetry_enabled` in `org_kv`, **on when
-absent**, admin-only (`Settings → General`, `PUT /api/v1/org/telemetry`).
+absent**, admin-only (`Settings → Telemetry`, `PUT /api/v1/org/telemetry`).
 The value rides the `workspace_identity` frame, so every client starts or
 stops collecting live.
+
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the installation’s OpenTelemetry
+Collector base URL. Guild exports GenAI spans over OTLP/HTTP JSON under
+the `guild.genai` instrumentation scope. The Collector routes traces and
+holds backend credentials. The exporter sends Run, model and tool span metadata with
+OpenTelemetry GenAI attributes and omits prompt and tool payloads.
 
 Tests use isolated databases and buckets on the configured test services.
 Override endpoints via `GUILD_TEST_PG_URL`, `GUILD_TEST_CLICKHOUSE_URL`, and
