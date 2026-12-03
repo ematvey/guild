@@ -249,6 +249,7 @@ export class TraceStore {
     private readonly tracePayloads: boolean,
     private readonly otlpEndpoint?: string,
     private readonly pool?: PlatformPool,
+    private readonly includeUserEmail = false,
   ) {}
 
   get capturesOtlpContent(): boolean {
@@ -455,6 +456,7 @@ export class TraceStore {
       const identity = await this.pool?.query<{
         root_id: string;
         user_id: string | null;
+        user_email: string | null;
         org_id: string;
         chat_id: string | null;
         thread_id: string;
@@ -474,14 +476,16 @@ export class TraceStore {
            WHERE a.depth < 32
          )
          SELECT root.id AS root_id, CASE WHEN root.internal THEN NULL ELSE root.user_id END AS user_id,
-                a.org_id, t.chat_id, current_run.thread_id, current_run.trigger, root.trigger AS root_trigger,
+                member.email AS user_email, a.org_id, t.chat_id, current_run.thread_id, current_run.trigger, root.trigger AS root_trigger,
                 current_thread.type AS thread_type, current_thread.execution_role,
                 t.execution_role AS root_execution_role, a.id AS agent_id, a.name AS agent_name
          FROM (SELECT * FROM ancestors ORDER BY depth DESC LIMIT 1) root
          JOIN ancestors current_run ON current_run.depth = 0
          JOIN agents a ON a.id = current_run.agent_id
+         LEFT JOIN users member ON $2::boolean AND NOT root.internal
+           AND member.id = root.user_id AND member.org_id = a.org_id
          LEFT JOIN agent_threads t ON t.id = root.thread_id
-         LEFT JOIN agent_threads current_thread ON current_thread.id = current_run.thread_id`, [traceId])
+         LEFT JOIN agent_threads current_thread ON current_thread.id = current_run.thread_id`, [traceId, this.includeUserEmail])
         .then((result) => result.rows[0]).catch(() => undefined);
       const teamId = identity?.user_id
         ? await primaryTeamId(this.pool ?? null, identity.user_id, identity.org_id).catch(() => null)
@@ -492,6 +496,7 @@ export class TraceStore {
         "gen_ai.agent.id": identity?.agent_id ?? attributes["gen_ai.agent.id"],
         "gen_ai.agent.name": identity?.agent_name ?? attributes["gen_ai.agent.name"],
         "user.id": identity?.user_id,
+        "user.email": identity?.user_email,
         "guild.org.id": identity?.org_id,
         "guild.team.id": teamId,
         "guild.thread.id": identity?.thread_id,

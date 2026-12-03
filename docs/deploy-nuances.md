@@ -23,6 +23,9 @@ the `guild.genai` instrumentation scope. The Collector routes traces and
 holds backend credentials. The exporter sends Run, model and tool span metadata with
 OpenTelemetry GenAI attributes. `GUILD_TRACE_PAYLOADS=0` disables OTLP
 message content and tool arguments and results.
+Set `GUILD_OTLP_TRACE_USER_EMAIL=1` in the installation Secret to include
+the originating member's email as `user.email`. The member UUID remains
+`user.id`. Internal root Runs have neither member attribute.
 
 Tests use isolated databases and buckets on the configured test services.
 Override endpoints via `GUILD_TEST_PG_URL`, `GUILD_TEST_CLICKHOUSE_URL`, and

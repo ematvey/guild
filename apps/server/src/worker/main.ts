@@ -78,7 +78,7 @@ function rejectRemote(error: Error): void {
 
 // The worker owns its chat's run lifecycle and tool calls, so it writes the
 // same traces and spans the server does (the gateway writes the LLM spans).
-const trace = new TraceStore(clickhouseFromConfig(config), config.tracePayloads, config.otlpTraceEndpoint, pool);
+const trace = new TraceStore(clickhouseFromConfig(config), config.tracePayloads, config.otlpTraceEndpoint, pool, config.otlpTraceUserEmail);
 const runtime = new GuildRuntime({
   config,
   pool,
