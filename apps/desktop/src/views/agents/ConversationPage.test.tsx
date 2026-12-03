@@ -49,6 +49,7 @@ const detail: ConversationDetail = {
     id: "e1", chat_id: "c1", seq: 1, created_at: "2026-11-01T09:59:59Z",
     event: { type: "user_message", content: "Summarize the quarter", attachments: [] },
   }],
+  items: [],
   has_more: false,
 };
 

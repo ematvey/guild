@@ -426,6 +426,9 @@
         "deleted": false
       },
       "related_threads": [],
+      "items": [
+        { "kind": "message", "seq": 1, "role": "user", "text": "Check the morning digest.", "ts": "2026-11-02T09:00:19Z" }
+      ],
       "events": [
         {
           "id": "018f0b7c-0000-7000-8000-000000000071",

@@ -45,6 +45,7 @@
     "AgentRunFrame": { "$ref": "#/$defs/AgentRunFrame" },
     "ActivityRunFrame": { "$ref": "#/$defs/ActivityRunFrame" },
     "ActivityRunUnavailableFrame": { "$ref": "#/$defs/ActivityRunUnavailableFrame" },
+    "ActivityListQuery": { "$ref": "#/$defs/ActivityListQuery" },
     "ActivityConversationFrame": { "$ref": "#/$defs/ActivityConversationFrame" },
     "ActivityListFrame": { "$ref": "#/$defs/ActivityListFrame" },
     "AgentCoordination": { "$ref": "#/$defs/AgentCoordination" },

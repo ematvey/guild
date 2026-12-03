@@ -658,6 +658,10 @@ pub enum ThreadEvent {
         /// label the frame natively. Absent on old events (serde default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<ToolKind>,
+        /// The spilled artifact for an oversized result. Absent on events
+        /// that carry no artifact (serde default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        artifact_id: Option<Uuid>,
     },
     /// Compaction checkpoint (phase 3): the model-facing history before
     /// this event is replaced by `summary` (plus a verbatim tail of
