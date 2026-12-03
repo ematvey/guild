@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import { clickhouseDateTime, clickhouseDateTime64, type ClickhouseClient } from "./clickhouse.js";
 import type { PlatformPool } from "./db.js";
-import { errorText } from "./usage.js";
+import { errorText, primaryTeamId } from "./usage.js";
 
 /** The zero uuid: "no parent" on a payload row and "no chain row yet". */
 const NO_PARENT = "00000000-0000-0000-0000-000000000000";
@@ -355,6 +355,8 @@ export class TraceStore {
           "gen_ai.conversation.id": trace.session_id,
           "guild.run.id": trace.trace_id,
           "guild.parent_run.id": trace.parent_trace_id,
+          "guild.run.trigger": trace.trigger,
+          "guild.routine.id": trace.routine_id,
           "guild.run.status": trace.status,
         });
     }
@@ -413,6 +415,9 @@ export class TraceStore {
           "gen_ai.conversation.id": span.session_id,
           "gen_ai.provider.name": span.provider,
           "gen_ai.request.model": span.model,
+          "gen_ai.response.finish_reasons": typeof span.attributes?.finish_reason === "string" && span.attributes.finish_reason
+            ? [span.attributes.finish_reason] : undefined,
+          "guild.model.cost_usd": modelCall ? span.cost_usd : undefined,
           "gen_ai.system_instructions": modelCall && this.capturesOtlpContent ? span.systemInstructions : undefined,
           "gen_ai.usage.input_tokens": span.tokens_in,
           "gen_ai.usage.output_tokens": span.tokens_out,
@@ -437,7 +442,7 @@ export class TraceStore {
     start: Date,
     end: Date,
     failed: boolean,
-    attributes: Record<string, string | number | null | undefined>,
+    attributes: Record<string, string | number | string[] | null | undefined>,
     kind = 1,
   ): void {
     if (!this.otlpEndpoint || this.pendingExports >= 64) return;
@@ -447,19 +452,54 @@ export class TraceStore {
     this.pendingExports++;
     void (async () => {
       const headers = new Headers({ "content-type": "application/json" });
-      const rootId = this.pool === undefined ? traceId : (await this.pool.query<{ id: string }>(
-        `WITH RECURSIVE ancestors AS (
-           SELECT id, parent_run_id, 0 AS depth FROM agent_runs WHERE id = $1
+      const identity = await this.pool?.query<{
+        root_id: string;
+        user_id: string | null;
+        org_id: string;
+        chat_id: string | null;
+        thread_id: string;
+        agent_id: string;
+        agent_name: string;
+      }>(`WITH RECURSIVE ancestors AS (
+           SELECT id, parent_run_id, user_id, internal, thread_id, agent_id, 0 AS depth
+           FROM agent_runs WHERE id = $1
            UNION ALL
-           SELECT r.id, r.parent_run_id, a.depth + 1
+           SELECT r.id, r.parent_run_id, r.user_id, r.internal, r.thread_id, r.agent_id, a.depth + 1
            FROM ancestors a JOIN agent_runs r ON r.id = a.parent_run_id
            WHERE a.depth < 32
          )
-         SELECT id FROM ancestors ORDER BY depth DESC LIMIT 1`, [traceId],
-      )).rows[0]?.id ?? traceId;
-      const otlpAttributes = Object.entries(attributes).flatMap(([key, value]) => {
+         SELECT root.id AS root_id, CASE WHEN root.internal THEN NULL ELSE root.user_id END AS user_id,
+                a.org_id, t.chat_id, current_run.thread_id, a.id AS agent_id, a.name AS agent_name
+         FROM (SELECT * FROM ancestors ORDER BY depth DESC LIMIT 1) root
+         JOIN ancestors current_run ON current_run.depth = 0
+         JOIN agents a ON a.id = current_run.agent_id
+         LEFT JOIN agent_threads t ON t.id = root.thread_id`, [traceId])
+        .then((result) => result.rows[0]).catch(() => undefined);
+      const teamId = identity?.user_id
+        ? await primaryTeamId(this.pool ?? null, identity.user_id, identity.org_id).catch(() => null)
+        : null;
+      const otlpAttributes = Object.entries({
+        ...attributes,
+        "gen_ai.conversation.id": identity?.chat_id ?? attributes["gen_ai.conversation.id"],
+        "gen_ai.agent.id": identity?.agent_id ?? attributes["gen_ai.agent.id"],
+        "gen_ai.agent.name": identity?.agent_name ?? attributes["gen_ai.agent.name"],
+        "user.id": identity?.user_id,
+        "guild.org.id": identity?.org_id,
+        "guild.team.id": teamId,
+        "guild.thread.id": identity?.thread_id,
+      }).flatMap<{ key: string; value: {
+        stringValue?: string;
+        intValue?: string;
+        doubleValue?: number;
+        arrayValue?: { values: { stringValue: string }[] };
+      } }>(([key, value]) => {
         if (value == null || value === "") return [];
-        return [{ key, value: typeof value === "number" ? { intValue: String(value) } : { stringValue: value } }];
+        if (Array.isArray(value)) {
+          return [{ key, value: { arrayValue: { values: value.map((item) => ({ stringValue: item })) } } }];
+        }
+        if (typeof value === "string") return [{ key, value: { stringValue: value } }];
+        if (key === "guild.model.cost_usd") return [{ key, value: { doubleValue: value } }];
+        return [{ key, value: { intValue: String(value) } }];
       });
       if (failed) otlpAttributes.push({ key: "error.type", value: { stringValue: "operation_failed" } });
       const response = await fetch(endpoint, {
@@ -473,7 +513,7 @@ export class TraceStore {
             scopeSpans: [{
               scope: { name: "guild.genai" },
               spans: [{
-                traceId: id(rootId, 32),
+                traceId: id(identity?.root_id ?? traceId, 32),
                 spanId: id(spanId, 16),
                 parentSpanId: parentId ? id(parentId, 16) : undefined,
                 name,

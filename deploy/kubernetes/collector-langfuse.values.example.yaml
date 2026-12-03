@@ -66,6 +66,7 @@ alternateConfig:
             - set(attributes["langfuse.observation.output"], attributes["gen_ai.output.messages"]) where attributes["gen_ai.output.messages"] != nil and attributes["gen_ai.operation.name"] != "chat"
             - set(attributes["langfuse.observation.input"], attributes["gen_ai.tool.call.arguments"]) where attributes["gen_ai.tool.call.arguments"] != nil
             - set(attributes["langfuse.observation.output"], attributes["gen_ai.tool.call.result"]) where attributes["gen_ai.tool.call.result"] != nil
+            - 'set(attributes["langfuse.observation.cost_details"], Concat(["{\"total\":", String(attributes["guild.model.cost_usd"]), "}"], "")) where attributes["guild.model.cost_usd"] != nil'
     batch: {}
   exporters:
     otlp_http/langfuse:
