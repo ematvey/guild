@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { useRef } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sendChatNoStream, uploadAttachment } from "../../../lib/api/chats";
 import { BrowserSendStore } from "../../../lib/browser-send-store";
 import type { DraftAttachment } from "../../../lib/outgoing-command";
@@ -21,13 +21,40 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("reuses the pending command and completed uploads when Send is pressed again", async () => {
+beforeEach(() => {
   vi.stubGlobal("localStorage", window.localStorage);
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("[]", { status: 200 })));
   vi.spyOn(BrowserSendStore.prototype, "restore").mockResolvedValue({ drafts: new Map(), commands: new Map() });
   vi.spyOn(BrowserSendStore.prototype, "saveCommand").mockResolvedValue(undefined);
   vi.spyOn(BrowserSendStore.prototype, "saveDraft").mockResolvedValue(undefined);
   vi.spyOn(BrowserSendStore.prototype, "forgetCommand").mockResolvedValue(undefined);
+});
+
+function useHarness() {
+  const chatId = "thread";
+  const thread = useThreadStore(chatId);
+  const composer = useComposer({
+    email: "alice@example.com",
+    chatId,
+    onSignOut: () => {},
+    openChatIdRef: thread.openChatIdRef,
+  });
+  const outgoing = useOutgoing({
+    composer,
+    thread,
+    chatId,
+    model: "model",
+    busy: true,
+    outgoingScope: "test",
+    target: { openRow: undefined, currentProject: null, pickedProjectRef: useRef(null), approvalMode: "default" },
+    justCreatedApprovalRef: useRef(null),
+    justCreatedChatRef: useRef(null),
+    pushRoute: () => {},
+  });
+  return { composer, outgoing };
+}
+
+it("reuses the pending command and completed uploads when Send is pressed again", async () => {
   const attachment = (id: string): DraftAttachment => ({
     id,
     filename: id,
@@ -49,29 +76,7 @@ it("reuses the pending command and completed uploads when Send is pressed again"
     )
     .mockResolvedValueOnce({ ...second, id: "uploaded-second" });
 
-  const { result } = renderHook(() => {
-    const chatId = "thread";
-    const thread = useThreadStore(chatId);
-    const composer = useComposer({
-      email: "alice@example.com",
-      chatId,
-      onSignOut: () => {},
-      openChatIdRef: thread.openChatIdRef,
-    });
-    const outgoing = useOutgoing({
-      composer,
-      thread,
-      chatId,
-      model: "model",
-      busy: true,
-      outgoingScope: "test",
-      target: { openRow: undefined, currentProject: null, pickedProjectRef: useRef(null), approvalMode: "default" },
-      justCreatedApprovalRef: useRef(null),
-      justCreatedChatRef: useRef(null),
-      pushRoute: () => {},
-    });
-    return { composer, outgoing };
-  });
+  const { result } = renderHook(useHarness);
 
   await waitFor(() => expect(result.current.composer.filesReady).toBe(true));
   act(() => {
@@ -100,4 +105,18 @@ it("reuses the pending command and completed uploads when Send is pressed again"
   expect(submit.mock.calls[0].slice(3, 6)).toEqual([["uploaded-first", "uploaded-second"], null, id]);
   expect(commands.size).toBe(0);
   expect(result.current.composer.promptRef.current).toBe("");
+});
+
+it("reuses the message ID when a Generated UI action is retried after a timeout", async () => {
+  const submit = vi.mocked(sendChatNoStream);
+  submit.mockRejectedValueOnce(new Error("response timed out"));
+  const { result } = renderHook(useHarness);
+  await waitFor(() => expect(result.current.composer.filesReady).toBe(true));
+
+  await act(() => result.current.outgoing.send("normal", "Run the action"));
+  await act(() => result.current.outgoing.send("normal", "Run the action"));
+
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(submit.mock.calls[0][5]).toBeTruthy();
+  expect(submit.mock.calls[1][5]).toBe(submit.mock.calls[0][5]);
 });
