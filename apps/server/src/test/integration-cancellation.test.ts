@@ -103,6 +103,9 @@ describe("external tool cancellation", () => {
       } as never,
       createRegistry(),
     );
+    // A conversation with no admitted personal MCP snapshot cannot rediscover tools via code-mode.
+    expect(await runtime.toolGroups(1)).toEqual([]);
+    expect(await runtime.gateDecision(1, "fixture_wait")).toBeUndefined();
     const prepared = await runtime.prepareTurn(1, "chat", "org");
     const tool = prepared.tools.find((t) => t.name === "fixture_wait")!;
     const controller = new AbortController();

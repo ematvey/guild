@@ -728,10 +728,19 @@ describe("user mcp chat runtime", () => {
         expect(traces).toHaveBeenCalledWith(
           expect.objectContaining({
             name: "personal_mcp.tool_shadowing",
+            span_type: "run",
+            run_id: expect.any(String),
+            parent_span_id: expect.any(String),
             chat_id: chatId,
             attributes: expect.objectContaining({ tools: expect.arrayContaining(["collision_add", "collision_echo"]) }),
           }),
         );
+        const shadowSpans = traces.mock.calls
+          .map(([span]) => span)
+          .filter((span) => span.name === "personal_mcp.tool_shadowing");
+        expect(shadowSpans).toHaveLength(1);
+        expect(shadowSpans[0]?.trace_id).toBe(shadowSpans[0]?.run_id);
+        expect(shadowSpans[0]?.parent_span_id).toBe(shadowSpans[0]?.run_id);
       } finally {
         traces.mockRestore();
         fetches.mockRestore();

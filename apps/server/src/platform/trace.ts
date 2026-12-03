@@ -224,6 +224,13 @@ export class TraceStore {
           [modelCall ? "gen_ai.output.messages" : "gen_ai.tool.call.result"]:
             this.capturesOtlpContent ? span.output : undefined,
         }, modelCall ? 3 : 1);
+    } else if (span.span_type === "run" && span.run_id && span.parent_span_id && span.end_time) {
+      const attributes = Object.fromEntries(Object.entries(span.attributes ?? {}).filter(([, value]) =>
+        typeof value === "string" || typeof value === "number" ||
+        (Array.isArray(value) && value.every((item) => typeof item === "string")),
+      )) as Record<string, string | number | string[]>;
+      this.exportSpan(span.trace_id, span.span_id, span.parent_span_id, span.name, span.start_time, span.end_time,
+        span.status === "error", attributes);
     }
     return this.trackWrite(this.writeSpan(span));
   }

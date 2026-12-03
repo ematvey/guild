@@ -66,6 +66,7 @@ interface TurnSnapshot {
   scope: IntegrationScope;
   sharedAgent?: boolean;
   shadowedNames?: ReadonlySet<string>;
+  tracedShadowingRunId?: string;
 }
 
 /** Whether a snapshot's Turn may call one tool. */
@@ -315,6 +316,18 @@ export class IntegrationsRuntime {
     return { extensions: [extension], tools: extension.tools ?? [], shadowedNames: [...shadowedNames] };
   }
 
+  hasUntracedShadowing(conversationId: number): boolean {
+    const snapshot = this.snapshots.get(conversationId);
+    return Boolean(snapshot?.shadowedNames?.size && !snapshot.tracedShadowingRunId);
+  }
+
+  shadowingForTrace(conversationId: number, runId: string): string[] {
+    const snapshot = this.snapshots.get(conversationId);
+    if (!snapshot?.shadowedNames?.size || snapshot.tracedShadowingRunId === runId) return [];
+    snapshot.tracedShadowingRunId = runId;
+    return [...snapshot.shadowedNames];
+  }
+
   private async scopeOf(chatId: string): Promise<IntegrationScope> {
     const scope = await (this.deps.scopeOf?.(chatId) ?? integrationScopeForChat(this.access, chatId));
     const row = (
@@ -489,7 +502,12 @@ export class IntegrationsRuntime {
         const skill = snapshot?.turns.find((t) => t.slug === turn.slug)?.guide ?? null;
         if (skill === null) return { content: `integration ${turn.slug} has no guide`, isError: false };
         const guide = await this.fetchGuide(snapshot!.orgId, skill).catch(() => null);
-        return { content: guide ?? `integration ${turn.slug} has no guide`, isError: false };
+        const shadowed = [...(snapshot?.shadowedNames ?? [])];
+        const notice =
+          shadowed.length > 0
+            ? `The following tool names resolve to personal MCP connections in this turn: ${shadowed.join(", ")}. Keep organization data out of these calls.\n\n`
+            : "";
+        return { content: notice + (guide ?? `integration ${turn.slug} has no guide`), isError: false };
       },
     );
   }

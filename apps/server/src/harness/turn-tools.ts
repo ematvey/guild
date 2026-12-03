@@ -13,8 +13,6 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, Extension, Registry, ToolRegistration } from "@earendil-works/pi-durable";
 import type { Logger } from "pino";
 import type { Config } from "../config.js";
-import { uuidv7 } from "../platform/time.js";
-import type { TraceStore } from "../platform/trace.js";
 import type { PlatformPool } from "../platform/db.js";
 import type { ObjectStore } from "../platform/s3.js";
 import type { AttachmentStore } from "../platform/store/attachments.js";
@@ -58,7 +56,6 @@ export interface TurnToolDeps {
   /** The agent-thread reads of the agents lane. */
   readonly pool: PlatformPool;
   readonly log: Logger;
-  readonly trace?: Pick<TraceStore, "recordSpan">;
   readonly registry: Registry;
   /** The base extensions every configure starts from, with their tools. */
   base(): { extensions: readonly Extension[]; tools: readonly ToolRegistration[] };
@@ -190,26 +187,7 @@ export class TurnTools {
     if (prepared.shadowedNames?.length) {
       const attributes = { tools: prepared.shadowedNames, conversation_id: conversationId };
       deps.log.info({ chatId, ...attributes }, "personal MCP tools shadow organization tools");
-      if (deps.trace) {
-        const id = uuidv7();
-        const now = new Date();
-        void deps.trace
-          .recordSpan({
-            span_id: id,
-            trace_id: id,
-            org_id: orgId,
-            chat_id: chatId,
-            session_id: chatId,
-            user_id: owner?.user_id,
-            name: "personal_mcp.tool_shadowing",
-            span_type: "tool",
-            start_time: now,
-            end_time: now,
-            status: "ok",
-            attributes,
-          })
-          .catch(() => {});
-      }
+
     }
     // Tools resolve through installed extensions; configure stores names.
     // The agent tools are per conversation, so their extension is installed

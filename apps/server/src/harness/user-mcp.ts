@@ -47,7 +47,6 @@ export interface UserMcpRuntimeDeps {
   store: UserMcpStore;
   masterKey(): Buffer;
   log: Logger;
-  chatOfConversation(conversationId: number): Promise<string | null>;
   chatOwnerOf(chatId: string): Promise<{ org_id: string; user_id: string } | null>;
 }
 
@@ -203,7 +202,7 @@ export class UserMcpRuntime {
       key: "user-mcp",
       tag: false,
       async render(input) {
-        const snap = await runtime.snapshotFor(Number(input.conversationId));
+        const snap = runtime.snapshots.get(Number(input.conversationId));
         if (snap === undefined || snap.servers.length === 0) return undefined;
         return `User MCP servers (their tools are available to codemode):\n${snap.lines.map((line) => `- ${line}`).join("\n")}`;
       },
@@ -220,7 +219,7 @@ export class UserMcpRuntime {
   /** The conversation's codemode namespaces: one per reachable server of
    *  the chat owner, holding that server's tools. */
   async toolGroups(conversationId: number): Promise<ToolGroup[]> {
-    const snapshot = await this.snapshotFor(conversationId);
+    const snapshot = this.snapshots.get(conversationId);
     if (snapshot === undefined) return [];
     const groups = new Map<string, ToolGroup & { tools: string[] }>();
     for (const tool of snapshot.tools) {
@@ -232,28 +231,6 @@ export class UserMcpRuntime {
       group.tools.push(namespacedTool(tool.serverName, tool.toolName));
     }
     return [...groups.values()];
-  }
-
-  /** The turn snapshot: the turn-start cache, or a live re-resolve (restart
-   *  recovery — a turn re-running its calls after a process restart
-   *  re-derives them). Users without servers resolve to an empty snapshot. */
-  private async snapshotFor(conversationId: number): Promise<TurnSnapshot | undefined> {
-    const cached = this.snapshots.get(conversationId);
-    if (cached !== undefined) return cached;
-    const chatId = await this.deps.chatOfConversation(conversationId);
-    if (chatId === null) return undefined;
-    let orgId: string | null = null;
-    try {
-      const res = await this.deps.chatOwnerOf(chatId);
-      orgId = res?.org_id ?? null;
-    } catch {
-      orgId = null;
-    }
-    if (orgId === null) return undefined;
-    const snapshot = await this.resolveSnapshot(chatId, orgId);
-    this.snapshots.set(conversationId, snapshot);
-    if (snapshot.servers.length > 0) this.installUserExtension(snapshot, conversationId);
-    return snapshot;
   }
 
   /** One MCP tool as a declared registration: the JSON-schema input passes
@@ -314,7 +291,7 @@ export class UserMcpRuntime {
     args: JsonObject,
     signal?: AbortSignal,
   ): Promise<{ content: string; isError: boolean }> {
-    const snapshot = await this.snapshotFor(conversationId);
+    const snapshot = this.snapshots.get(conversationId);
     const server = snapshot?.servers.find((s) => s.id === declared.serverId);
     if (snapshot === undefined || server === undefined) {
       return { content: `unknown server tool ${wireName}`, isError: true };
