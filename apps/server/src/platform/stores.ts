@@ -58,7 +58,7 @@ export interface PlatformStores {
   readonly chats: ChatStore;
   readonly threads: ThreadStore;
   readonly turnCommands: TurnCommandStore;
-  /** The tool-artifact spill store. */
+  /** The tool-artifact store. */
   readonly toolArtifacts: ToolArtifactStore;
   /** The chat ↔ durable-conversation mapping rows. */
   readonly conversations: ConversationMapStore;

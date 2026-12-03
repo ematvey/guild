@@ -1,5 +1,5 @@
 // download: writes one file of this chat into a working folder. A chat file is
-// an attachment or a tool result the server spilled; both are rows in object
+// an attachment or a tool artifact; both are rows in object
 // storage, and both are reachable by id or by filename. The destination is the
 // call's environment — the chat's own, or a machine the call names.
 
@@ -32,7 +32,7 @@ export interface DownloadDeps {
   machineEnv(conversationId: ConversationId, request: { machine: string; cwd?: string }): Promise<ExecutionEnv>;
 }
 
-/** One file this chat can download: an attachment or a spilled tool result. */
+/** One file this chat can download: an attachment or a tool artifact. */
 interface ChatFile {
   id: string;
   filename: string;
@@ -50,7 +50,7 @@ function describe(files: readonly ChatFile[]): string {
 }
 
 /** Every file of the chat, in one list: the user's and agents' attachments,
- *  then the tool results the server spilled. */
+ *  then the tool artifacts the server stored. */
 async function chatFiles(deps: DownloadDeps, orgId: string, chatId: string): Promise<ChatFile[]> {
   const [attachments, artifacts] = await Promise.all([
     deps.attachments.reachableFromChat(orgId, chatId),

@@ -412,10 +412,10 @@ same connection (`chat.delta`, `chat.done` — the mapping in
 
 ## 10. Tool artifacts
 
-Per `apps/server/src/chats/spill.ts`, `crates/guild-core/src/tools/artifacts.rs`,
-`crates/app-server/src/artifacts.rs`.
+Per `apps/server/src/chats/artifacts.ts` and
+`apps/server/src/platform/http/tool-artifacts.ts`.
 
-**SRS-35 — No text spill.**
+**SRS-35 — Tool results stay inline.**
 A server-side tool outcome becomes a `ThreadEvent::ToolResult` with the
 content the tool returned. The harness bounds every result with the tool's
 own window and keeps the complete output in a file inside the call's
@@ -436,15 +436,14 @@ A result the harness cut names one path: `Full output: <path>`, a file in the
 call's own environment, which the ordinary tools read. There is no
 server-minted pointer path and no second copy of the text.
 
-**SRS-38 — Materialization.**
-The desktop engine fetches artifact bytes from
-`GET /api/v1/tool_artifacts/{id}` on first touch when the file is not
-materialized (the path→id index rebuilds from the chat's thread log when
-unknown) and prefetches in the background right after journaling while a
-member socket is connected; materialized copies live indefinitely. A read
-of an unmaterialized artifact fails with an explicit message rather than a
-dead path. `.guild/artifacts/` sits inside the workspace scope, so the
-ordinary tools reach it with no special policy.
+**SRS-38 — Artifact delivery.**
+Artifact bytes leave object storage by id, never by a workspace path. The
+desktop fetches `GET /api/v1/tool_artifacts/{id}` for the download card and
+the preview. A machine that must write a staged file fetches the same bytes
+with its own session (`fs.fetch_v1`, `artifact_id` in the arguments) and
+writes them into the call's workspace. The model reaches a chat file by
+name through the `download` tool, which writes it into the call's
+environment.
 
 ## 11. Skills / context assembly
 
@@ -624,7 +623,7 @@ Workflow behavior is replay-stable: side effects ride journaled runs or
 idempotent claims; dispatch identity (connection id) replays rather than
 the side effect; the artifact id derives deterministically from chat + call
 ids; forced-replay tests in CI fail on nondeterminism (dispatch
-reservation, capture atomicity, spill idempotence, stop resolution).
+reservation, capture atomicity, artifact idempotence, stop resolution).
 
 **SRS-55 — Test infrastructure.**
 Tests run against the shared host services with per-run isolated

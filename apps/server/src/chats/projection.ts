@@ -17,7 +17,7 @@ import {
   type ThreadEvent,
   type ThreadEventRow,
 } from "../platform/domain/thread-events.js";
-import { imagesFitInline } from "./spill.js";
+import { imagesFitInline } from "./artifacts.js";
 import { AGENT_MESSAGE_KIND, agentMessageOf } from "./agent-message.js";
 import { CHILD_RESULT_KIND, childResultOf } from "./child-result.js";
 import { MEMBER_MESSAGE_KIND, memberMessageOf } from "./member-message.js";

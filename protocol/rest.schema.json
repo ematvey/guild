@@ -208,11 +208,7 @@
           "items": { "type": "string" },
           "description": "Omitted when empty. Data URIs on the model-facing tool result."
         },
-        "kind": { "$ref": "#/$defs/ToolKind" },
-        "artifact_id": {
-          "$ref": "#/$defs/Uuid",
-          "description": "Omitted when absent. The spilled artifact for an oversized result."
-        }
+        "kind": { "$ref": "#/$defs/ToolKind" }
       }
     },
     "ThreadEventCompaction": {

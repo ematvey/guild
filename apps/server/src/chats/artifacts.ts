@@ -4,7 +4,7 @@
 // chat-files list. The write is idempotent — deterministic uuid v5 +
 // ON CONFLICT DO NOTHING — so a replay reuses the row.
 //
-// Text results are not spilled here: the harness already bounds every tool
+// Text results are not stored here: the harness already bounds every tool
 // result, and its full-output file lives in the chat's own execution
 // environment, where `read` reaches it.
 
@@ -20,9 +20,9 @@ import {
 
 /** Inline tool-result image bytes above this size stay out of the event.
  *  (A text result is bounded by its own tool, not here.) */
-export const SPILL_THRESHOLD_BYTES = 64 * 1024;
+export const INLINE_IMAGE_MAX_BYTES = 64 * 1024;
 
-export interface SpilledArtifact {
+export interface StoredArtifact {
   artifact_id: string;
   filename: string;
   content_type: string;
@@ -30,19 +30,19 @@ export interface SpilledArtifact {
 }
 
 /** Whether a tool result's inline images stay on its event. They are a
- *  display copy (the durable entry keeps the model's own), so the shared
- *  threshold bounds them: past it the event drops them instead of carrying
- *  megabytes of base64 into every ThreadState frame. */
+ *  display copy (the durable entry keeps the model's own), so the threshold
+ *  bounds them: past it the event drops them instead of carrying megabytes
+ *  of base64 into every ThreadState frame. */
 export function imagesFitInline(images: readonly string[]): boolean {
   let total = 0;
   for (const image of images) {
     total += image.length;
-    if (total > SPILL_THRESHOLD_BYTES) return false;
+    if (total > INLINE_IMAGE_MAX_BYTES) return false;
   }
   return true;
 }
 
-function spilledFromRow(row: ToolArtifactRow): SpilledArtifact {
+function storedFromRow(row: ToolArtifactRow): StoredArtifact {
   return {
     artifact_id: row.id,
     filename: row.filename,
@@ -56,8 +56,8 @@ function spilledFromRow(row: ToolArtifactRow): SpilledArtifact {
  *  already exists in the chat under a different artifact, the materialized
  *  filename is prefixed with a short id segment (deterministic — the
  *  segment derives from the fixed artifact id, so a replay re-derives the
- *  same materialized name). */
-export async function spillArtifact(
+ *  same name). */
+export async function storeArtifact(
   artifacts: ToolArtifactStore,
   objects: ObjectStore,
   orgId: string,
@@ -67,11 +67,11 @@ export async function spillArtifact(
   filename: string,
   contentType: string,
   bytes: Buffer,
-): Promise<SpilledArtifact> {
+): Promise<StoredArtifact> {
   const artifactId = artifactUuid(chatId, callId);
   // Replay fast path: the artifact of this call already exists.
   try {
-    return spilledFromRow(await artifacts.get(orgId, artifactId));
+    return storedFromRow(await artifacts.get(orgId, artifactId));
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404) throw error;
   }
@@ -86,5 +86,5 @@ export async function spillArtifact(
   const key = toolArtifactObjectKey(orgId, artifactId, safe);
   await objects.put(key, bytes);
   const row = await artifacts.create(artifactId, orgId, chatId, safe, contentType, bytes.length, key, toolName, callId);
-  return spilledFromRow(row);
+  return storedFromRow(row);
 }

@@ -627,7 +627,7 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/chats/spill.ts",
+      "where": "apps/server/src/chats/artifacts.ts",
       "concept": "tool-artifact",
       "role": "db"
     },
