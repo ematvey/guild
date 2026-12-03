@@ -366,7 +366,7 @@ async function handleChatCompletions(
         promptChars,
         input: captureTraceContent ? traceMessages(messages) : undefined,
         systemInstructions: captureTraceContent && system
-          ? JSON.stringify([{ type: "text", content: system }])
+          ? JSON.stringify([{ type: "text", content: system.slice(0, 128_000) }])
           : undefined,
       };
   // The judge reads this to join its self-reported row to the usage event.
@@ -384,6 +384,14 @@ async function handleChatCompletions(
     // layer does not repeat its attempt for it. Other internal callers (the
     // approval judge) have no such retry and keep the full budget.
     durableTurn ? 1 : undefined,
+    trace === undefined ? undefined : (provider, error) => {
+      recordUsageDropped(gateway.usage, credential, req0.model, provider, 0, 0, new StreamUsageCounters(), {
+        requestId,
+        trace,
+        error,
+        stream: req0.stream === true,
+      });
+    },
   );
   const completionId = `chatcmpl-${uuidv7()}`;
   const model = call.model;
@@ -416,8 +424,7 @@ async function handleChatCompletions(
   try {
     acc = await accumulate(call.stream, counters);
   } catch (error) {
-    // An in-stream provider error after frames still records (a request was
-    // served); nothing observed → nothing billed.
+    // Preserve the failure trace even if no provider frame was billable.
     recordUsageDropped(gateway.usage, credential, model, providerName, call.priceIn, call.priceOut, counters, {
       requestId,
       trace,
@@ -508,8 +515,8 @@ function streamChunks(
     // Usage records exactly
     // once on every exit path — synchronously on normal completion (before
     // the final frame), on the dropped path otherwise (provider error after
-    // frames, client disconnect). A stream that produced nothing records
-    // nothing.
+    // frames, client disconnect). An early provider failure records a trace
+    // without billing.
     let settled = false;
     let streamError = "";
     try {
@@ -616,6 +623,9 @@ function streamChunks(
         );
       }
       yield sseDataFrame("[DONE]");
+    } catch (error) {
+      streamError = error instanceof Error ? error.message : String(error);
+      throw error;
     } finally {
       if (!settled) {
         recordUsageDropped(
