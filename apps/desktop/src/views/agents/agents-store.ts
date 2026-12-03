@@ -9,7 +9,7 @@
 // lands and merged over it.
 
 import { useEffect } from "react";
-import type { ActivitySummary, Agent, AgentRoutine, AgentRun, AgentThread, TraceRow } from "./agents-api";
+import type { Agent, AgentRoutine, AgentRun, AgentThread } from "./agents-api";
 import type { AttachableIntegration, CoordinationSnapshot } from "@guild/wire/rest";
 import type { ServerFrame } from "@guild/wire/types";
 import { listAgentRuns, listAgentThreads, listRoutines } from "./agents-api";
@@ -208,96 +208,6 @@ function clearSeedError(slice: Slice, agentId: string): void {
     delete errors[key];
     return { ...state, errors };
   });
-}
-
-/** A trace row moved by its run's frame: the trace id is the run id, and the
- *  run carries the status, summary, error, start, end and token total the
- *  row shows. The duration follows from the run's start and end. The run
- *  carries one token total, not the in/out split: a total above the row's
- *  sum counts its difference as input until the trace store's split
- *  arrives. Counts the run does not carry (calls, tools, spans) keep their
- *  last known value. */
-export function traceWithRun(trace: TraceRow, run: AgentRun): TraceRow {
-  const startedAt = run.started_at ?? trace.started_at;
-  const finishedAt = run.finished_at ?? null;
-  const next: TraceRow = {
-    ...trace,
-    status: run.status,
-    summary: run.summary ?? trace.summary,
-    error: run.error_message ?? trace.error,
-    started_at: startedAt,
-    finished_at: finishedAt,
-  };
-  if (startedAt !== null && finishedAt !== null) {
-    const duration = Date.parse(finishedAt) - Date.parse(startedAt);
-    if (Number.isFinite(duration) && duration >= 0) next.duration_ms = duration;
-  }
-  const known = trace.tokens_in + trace.tokens_out;
-  if (typeof run.tokens === "number" && run.tokens > known) next.tokens_in = trace.tokens_in + (run.tokens - known);
-  // A finished run's frame counts its calls; a count never moves backwards.
-  if (typeof run.call_count === "number" && run.call_count > trace.call_count) next.call_count = run.call_count;
-  if (typeof run.tool_count === "number" && run.tool_count > trace.tool_count) next.tool_count = run.tool_count;
-  return next;
-}
-
-/** The activity summary moved by one trace row's change: `before` is the
- *  row as it was (undefined for a run new to the window). A new row counts
- *  as a trace, a move into "failed" as a failed trace, and token and call
- *  growth adds to the totals. */
-export function summaryWithTrace(
-  summary: ActivitySummary,
-  before: TraceRow | undefined,
-  after: TraceRow,
-): ActivitySummary {
-  const totals = { ...summary.totals };
-  if (before === undefined) totals.traces += 1;
-  if (after.status === "failed" && before?.status !== "failed") totals.failed_traces += 1;
-  totals.tokens_in += after.tokens_in - (before?.tokens_in ?? 0);
-  totals.tokens_out += after.tokens_out - (before?.tokens_out ?? 0);
-  totals.calls += after.call_count - (before?.call_count ?? 0);
-  totals.tool_calls += after.tool_count - (before?.tool_count ?? 0);
-  return { ...summary, totals };
-}
-
-const TERMINAL_STATUSES: ReadonlySet<string> = new Set(["succeeded", "failed", "silent", "skipped", "cancelled"]);
-
-/** True when the pushed run reaches a terminal status the screen does not
- *  show yet: `shown` is the status on screen, null before the first read. */
-export function runFinishes(shown: string | null, pushed: AgentRun): boolean {
-  return shown !== null && !TERMINAL_STATUSES.has(shown) && TERMINAL_STATUSES.has(pushed.status);
-}
-
-/** A new run as an activity trace row, before the trace store has its spans. */
-export function traceFromRun(run: AgentRun): TraceRow {
-  const row: TraceRow = {
-    trace_id: run.id,
-    org_id: "",
-    user_id: run.user_id ?? null,
-    agent_id: run.agent_id,
-    agent_name: run.agent_name ?? "",
-    session_id: null,
-    thread_id: run.thread_id ?? null,
-    parent_trace_id: run.parent_run_id ?? null,
-    routine_id: run.routine_id ?? null,
-    trigger: run.trigger,
-    status: run.status,
-    name: run.routine_name ?? run.agent_name ?? "",
-    summary: run.summary ?? "",
-    error: run.error_message ?? "",
-    started_at: run.started_at ?? run.created_at,
-    finished_at: run.finished_at ?? null,
-    duration_ms: 0,
-    span_count: 0,
-    call_count: 0,
-    tool_count: 0,
-    error_count: 0,
-    tokens_in: 0,
-    tokens_out: 0,
-    reasoning_tokens: 0,
-    cost_usd: 0,
-    longest_ms: 0,
-  };
-  return traceWithRun(row, run);
 }
 
 /** Subscribes to every run frame; views that keep their own run rows (the

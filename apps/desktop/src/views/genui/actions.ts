@@ -15,7 +15,7 @@ export interface GenuiEvent {
 }
 
 /** What the thread does for a block: send a message as the user. Absent
- *  where the transcript is read-only (Activity, traces), so the blocks
+ *  where the transcript is read-only (Activity), so the blocks
  *  render but their buttons do nothing. */
 export interface GenuiHost {
   send: (text: string) => void;

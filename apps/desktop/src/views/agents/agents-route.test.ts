@@ -36,7 +36,6 @@ const routes: AgentsRoute[] = [
     view: "activity",
     filters: {
       ...DEFAULT_ACTIVITY_FILTERS,
-      tab: "calls",
       period: "30d",
       q: "deploy",
     },

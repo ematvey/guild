@@ -96,9 +96,7 @@ export interface Config {
   /** Exec-policy base rules file (GUILD_EXEC_POLICY_RULES). Default: the
    *  bundled assets/exec_policy_base.rules. */
   execPolicyRulesPath: string | null;
-  /** Trace payload capture (GUILD_TRACE_PAYLOADS, default on): the
-   *  llm_payloads request/response bodies. Set GUILD_TRACE_PAYLOADS=0 to
-   *  keep the span metadata (agent_spans) without the bodies. */
+  /** OTLP content capture. Set GUILD_TRACE_PAYLOADS=0 to export attributes without message or tool content. */
   tracePayloads: boolean;
   otlpTraceEndpoint?: string;
   otlpTraceUserEmail?: boolean;

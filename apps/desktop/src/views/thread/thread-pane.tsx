@@ -128,6 +128,7 @@ export function ThreadPane({
   onOpenChat,
   onOpenChildChat,
   scroll,
+  readOnly = false,
 }: {
   blocks: RenderBlock[];
   loading: boolean;
@@ -147,6 +148,7 @@ export function ThreadPane({
   onOpenChat: (chatId: string) => void;
   onOpenChildChat: (chatId: string) => void;
   scroll: ThreadPaneScroll;
+  readOnly?: boolean;
 }) {
   const displayEntries = useDisplayEntries(blocks, busy);
   const isStopping = !!(viewChatId && stopping[viewChatId]);
@@ -226,7 +228,7 @@ export function ThreadPane({
             <MessageStamp ts={e.b.ts} copyText={e.b.text} />
           </div>
         ) : e.b.kind === "approval" && e.b.approval ? (
-          <ApprovalCard key={e.b.key} a={e.b.approval} chatId={viewChatId} />
+          <ApprovalCard key={e.b.key} a={e.b.approval} chatId={readOnly ? null : viewChatId} />
         ) : e.b.kind === "compaction" && e.b.compaction ? (
           <CompactionCard key={e.b.key} c={e.b.compaction} />
         ) : e.b.kind === "error" ? (
@@ -251,6 +253,7 @@ export function ThreadPane({
       displayEntries,
       busy,
       viewChatId,
+      readOnly,
       isStopping,
       lastBlockIndex,
       blocks,

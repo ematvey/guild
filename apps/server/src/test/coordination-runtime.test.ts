@@ -480,67 +480,19 @@ describe("configured coordinator conversation", () => {
       )
     ).rows[0]!;
     const adminHeaders = { authorization: `Bearer ${stack.adminToken}` };
-    const traceUrl = `/api/v1/activity/traces/${run.id}`;
-    const readAdminTrace = () => app.inject({ method: "GET", url: traceUrl, headers: adminHeaders });
-    await waitFor(async () => {
-      const response = await readAdminTrace();
-      return response.statusCode === 200 && response.json().trace.status === run.status;
-    }, 10000);
-    const listed = await app.inject({
-      method: "GET",
-      url: `/api/v1/activity/traces?session=${coordinator.chat_id}`,
-      headers,
-    });
-    expect(listed.statusCode).toBe(200);
-    expect(listed.json()).toEqual({ traces: [], total: 0 });
-    const detail = await app.inject({ method: "GET", url: traceUrl, headers });
-    expect(detail.statusCode).toBe(404);
-    const adminList = await app.inject({
-      method: "GET",
-      url: `/api/v1/activity/traces?session=${coordinator.chat_id}`,
-      headers: adminHeaders,
-    });
-    expect(adminList.statusCode).toBe(200);
-    expect(adminList.json().traces).toEqual(
-      expect.arrayContaining([expect.objectContaining({ trace_id: run.id, status: run.status })]),
-    );
-    const adminDetail = await readAdminTrace();
-    expect(adminDetail.statusCode).toBe(200);
-    expect(adminDetail.json().trace).toMatchObject({ trace_id: run.id, user_id: null });
-    expect(adminDetail.json().spans).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ span_type: "llm", session_id: coordinator.chat_id }),
-        expect.objectContaining({ span_type: "tool", session_id: coordinator.chat_id, name: "codemode" }),
-      ]),
-    );
-    const memberSpans = await app.inject({
-      method: "GET",
-      url: `/api/v1/activity/spans?session=${coordinator.chat_id}`,
-      headers,
-    });
-    expect(memberSpans.statusCode).toBe(200);
-    expect(memberSpans.json()).toEqual({ spans: [], total: 0 });
     const runsUrl = `/api/v1/runs/${run.id}`;
-    const assertPrivate = async () => {
+    const conversationUrl = `/api/v1/activity/conversations/${coordinator.chat_id}`;
+    const assertPrivate = async (present = true) => {
       expect((await app.inject({ method: "GET", url: runsUrl, headers })).statusCode).toBe(404);
-      expect((await app.inject({ method: "GET", url: traceUrl, headers })).statusCode).toBe(404);
-      const [traces, spans, sessions] = await Promise.all([
-        app.inject({ method: "GET", url: `/api/v1/activity/traces?session=${coordinator.chat_id}`, headers }),
-        app.inject({ method: "GET", url: `/api/v1/activity/spans?trace=${run.id}`, headers }),
-        app.inject({ method: "GET", url: "/api/v1/activity/sessions", headers }),
-      ]);
-      expect(traces.json()).toEqual({ traces: [], total: 0 });
-      expect(spans.json()).toEqual({ spans: [], total: 0 });
-      expect(sessions.json().sessions).not.toEqual(
-        expect.arrayContaining([expect.objectContaining({ session_id: coordinator.chat_id })]),
-      );
-      const adminAfter = await readAdminTrace();
-      expect(adminAfter.statusCode, adminAfter.body).toBe(200);
-      expect(adminAfter.json().spans).toEqual(expect.arrayContaining([
-        expect.objectContaining({ span_type: "llm", session_id: coordinator.chat_id }),
-        expect.objectContaining({ span_type: "tool", session_id: coordinator.chat_id }),
+      expect((await app.inject({ method: "GET", url: conversationUrl, headers })).statusCode).toBe(404);
+      const adminAfter = await app.inject({ method: "GET", url: conversationUrl, headers: adminHeaders });
+      expect(adminAfter.statusCode, adminAfter.body).toBe(present ? 200 : 404);
+      if (!present) return;
+      expect(adminAfter.json().events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ event: expect.objectContaining({ type: "assistant_message" }) }),
       ]));
     };
+    await assertPrivate();
 
     await waitFor(async () =>
       (await stack.env.db.query(
@@ -553,9 +505,9 @@ describe("configured coordinator conversation", () => {
     expect((await stack.env.db.query("SELECT internal, thread_id FROM agent_runs WHERE id = $1", [run.id])).rows)
       .toEqual([{ internal: true, thread_id: null }]);
     expect((await app.inject({ method: "GET", url: runsUrl, headers: adminHeaders })).statusCode).toBe(200);
-    await assertPrivate();
+    await assertPrivate(false);
     await app.platform.agents.lifecycle.purgeById(stack.orgId, agentId);
-    await assertPrivate();
+    await assertPrivate(false);
 
     const requests = stack.mock.requests.map((r) => JSON.stringify(r.body)).join("\n");
     expect(requests).toContain("persistent coordinator");

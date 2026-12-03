@@ -171,10 +171,10 @@ suite("persistent coordination", () => {
           managed: true,
         }),
       );
-    const visible = await store.threads.displayThreads(agent.id, alice.id);
+    const visible = await store.threads.displayThreads(agent.id, alice);
     expect(tasks.every((task) => visible.some((row) => row.id === task.id))).toBe(true);
     expect(
-      (await store.threads.displayThreads(agent.id, bob.id)).some((row) => tasks.some((task) => task.id === row.id)),
+      (await store.threads.displayThreads(agent.id, bob)).some((row) => tasks.some((task) => task.id === row.id)),
     ).toBe(false);
   });
 
@@ -182,7 +182,7 @@ suite("persistent coordination", () => {
     const routine = await store.threads.createThread(agent.id, alice.id, "Hidden routine", "routine");
     const archived = await store.threads.createThread(agent.id, alice.id, "Archived conversation");
     await env!.db.query("UPDATE chats SET archived_at=now() WHERE id=$1", [archived.chat_id]);
-    const rows = await store.threads.displayThreads(agent.id, alice.id);
+    const rows = await store.threads.displayThreads(agent.id, alice);
     expect(rows.map((row) => row.id)).not.toContain(routine.id);
     expect(rows.map((row) => row.id)).not.toContain(archived.id);
   });

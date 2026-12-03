@@ -40,7 +40,7 @@ export function registerClientContracts(scope: FastifyInstance): void {
     const workAgent = workAgents.test(suffix) && (read || suffix !== "/agents");
     const workAuth = /^\/auth\/(?:pair|pairing-tokens)(?:\/|$)/.test(suffix);
     const controlAgent = /^\/agents(?:\/|$)/.test(suffix);
-    const controlChatRead = read && /^\/(?:chats|threads|attachments|tool_artifacts)(?:\/|$)/.test(suffix);
+    const controlChatRead = read && /^\/(?:chats|threads|attachments|tool_artifacts|preview_link)(?:\/|$)/.test(suffix);
     const prefixes = [
       ...(shared || work.test(suffix) || workSkill || workAgent || workAuth ? [WORK_API] : []),
       ...(shared || control.test(suffix) || controlAgent || skill || controlChatRead ? [CONTROL_API] : []),

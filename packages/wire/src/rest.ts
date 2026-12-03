@@ -289,50 +289,12 @@ export interface ConversationRow {
   deleted: boolean;
 }
 
-export interface ConversationRunRow {
-  id: string;
-  agent_id: string;
-  agent_name: string;
-  trigger: string;
-  status: string;
-  summary: string;
-  error_message: string;
-  tokens: number;
-  started_at: string;
-  finished_at: string | null;
-}
-
-export interface ConversationMessageItem {
-  kind: "message";
-  seq: number;
-  role: "user" | "assistant" | "system" | "error" | "compaction";
-  text: string;
-  ts: string;
-}
-
-export interface ConversationRunItem {
-  kind: "run";
-  ts: string;
-  run: ConversationRunRow;
-  /** The user message that started the run, when the page holds it. */
-  trigger: string | null;
-  /** Model and tool calls in the run, from the trace store. */
-  steps: number;
-  call_count: number;
-  tool_count: number;
-  /** True when an assistant message inside the run window follows the row:
-   *  the reply renders there, so the row does not repeat it. */
-  reply: boolean;
-}
-
-export type ConversationMessageRow = Omit<ConversationMessageItem, "kind">;
-
-export type ConversationItem = ConversationMessageItem | ConversationRunItem;
-
 export interface ConversationSnapshot {
   related_threads?: { id: string; title: string | null; internal: boolean }[];
   conversation: ConversationRow;
-  items: (ConversationMessageItem | ConversationRunItem)[];
+  /** Empty for older Control Center bundles expecting the legacy list. */
+  items?: [];
+  events: ThreadEventRow[];
   /** True when an older page of messages exists. */
   has_more: boolean;
 }

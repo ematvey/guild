@@ -69,6 +69,7 @@ export interface PlatformStores {
 
 export function createStores(pool: PlatformPool): PlatformStores {
   const events = new EventStore(pool);
+  const threads = new ThreadStore(pool);
   return {
     identity: new IdentityStore(pool, (orgId, kind, payload) => events.emit(orgId, kind, payload)),
     pairing: new PairingStore(pool),
@@ -90,11 +91,11 @@ export function createStores(pool: PlatformPool): PlatformStores {
     userMcp: new UserMcpStore(pool),
     push: new PushStore(pool),
     chats: new ChatStore(pool),
-    threads: new ThreadStore(pool),
+    threads,
     turnCommands: new TurnCommandStore(pool),
     toolArtifacts: new ToolArtifactStore(pool),
     conversations: new ConversationMapStore(pool),
-    conversationHistory: new ConversationHistoryStore(pool),
+    conversationHistory: new ConversationHistoryStore(pool, threads),
     apps: new AppStore(pool),
     access: new AccessStore(pool),
   };

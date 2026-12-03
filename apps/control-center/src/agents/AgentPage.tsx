@@ -29,22 +29,21 @@ import {
   ErrorState,
   InlineLoading,
   PageBody,
-  RunStatusBadge,
   Section,
   TabBar,
   VisibilityBadge,
 } from "../../../desktop/src/views/agents/agent-ui";
 import { PageHeader } from "../../../desktop/src/components/page-header";
-import { CoordinationActivity } from "./CoordinationActivity";
 import { ActivityPage } from "./ActivityPage";
 import { AgentFiles } from "./AgentFiles";
 import { AgentRoutinesPage } from "../../../desktop/src/views/agents/AgentRoutines";
 import { ModelName } from "../../../desktop/src/views/agents/agent-model";
 import { ThreadList } from "./AgentThreadList";
 import { AgentActions, AgentSettings } from "./agent-settings";
-import { useAgentList, useAgentRuns, useAgentThreads } from "../../../desktop/src/views/agents/agents-store";
+import { useAgentList, useAgentThreads } from "../../../desktop/src/views/agents/agents-store";
 
 export interface Viewer {
+  id?: string;
   email: string;
   displayName?: string | null;
   role: string;
@@ -57,25 +56,21 @@ export function canManageAgent(agent: Agent): boolean {
 export function AgentPage({
   agentId,
   tab,
-  threadId,
   routineId,
   filePath,
   filters,
   viewer,
   onNavigate,
   onOpenChat,
-  onResync,
 }: {
   agentId: string;
   tab: AgentTab;
-  threadId?: string;
   routineId?: string;
   filePath?: string;
   filters?: ActivityFilters;
   viewer: Viewer;
   onNavigate: (route: AgentsRoute, options?: { replace?: boolean }) => void;
   onOpenChat?: (chatId: string) => void;
-  onResync?: () => void;
 }) {
   // The agent row is live: the pushed agent list carries every agent this
   // member may see, so an edit, archive or visibility change repaints here.
@@ -105,6 +100,11 @@ export function AgentPage({
   const openThread = (thread: { id: string; chat_id: string }) => {
     if (onOpenChat) onOpenChat(thread.chat_id);
     else onNavigate({ view: "agent", agentId, tab: "threads" });
+  };
+
+  const openExistingThread = (thread: AgentThread) => {
+    if ((viewer.role !== "admin" || thread.user_id === viewer.id) && onOpenChat) onOpenChat(thread.chat_id);
+    else onNavigate({ view: "chat", chatId: thread.chat_id });
   };
 
   const newThread = async (): Promise<AgentThread | null> => {
@@ -208,14 +208,7 @@ export function AgentPage({
           />
         }
       />
-      {tab === "threads" && threadId ? (
-        <ThreadList
-          agent={agent}
-          onNavigate={onNavigate}
-          onNewThread={newThread}
-          onOpenChat={onOpenChat}
-        />
-      ) : tab === "files" ? (
+      {tab === "files" ? (
         <AgentFiles
           agentId={agent.id}
           filePath={filePath}
@@ -227,17 +220,16 @@ export function AgentPage({
           {tab === "overview" && (
             <AgentOverview
               agent={agent}
+              onOpenThread={openExistingThread}
               onNavigate={onNavigate}
               onNewThread={newThread}
-              onOpenChat={onOpenChat}
             />
           )}
           {tab === "threads" && (
             <ThreadList
               agent={agent}
-              onNavigate={onNavigate}
+              onOpenThread={openExistingThread}
               onNewThread={newThread}
-              onOpenChat={onOpenChat}
             />
           )}
           {tab === "routines" && (
@@ -251,7 +243,6 @@ export function AgentPage({
           )}
           {tab === "activity" && (
             <>
-              <CoordinationActivity agent={agent} onOpenChat={onOpenChat} onResync={onResync} />
               <ActivityPage
                 embedded
                 role={viewer.role}
@@ -287,25 +278,16 @@ function AgentOverview({
   agent,
   onNavigate,
   onNewThread,
-  onOpenChat,
+  onOpenThread,
 }: {
   agent: Agent;
   onNavigate: (route: AgentsRoute) => void;
   onNewThread: () => Promise<AgentThread | null>;
-  onOpenChat?: (chatId: string) => void;
+  onOpenThread: (thread: AgentThread) => void;
 }) {
   const threadSlice = useAgentThreads(agent.id);
-  const runSlice = useAgentRuns(agent.id);
   const threads = threadSlice.rows;
-  const runs = runSlice.rows;
   const recent = (threads ?? []).slice(0, 3);
-  const recentRuns = [...(runs ?? [])]
-    .sort(
-      (a, b) =>
-        Date.parse(b.started_at ?? b.created_at) -
-        Date.parse(a.started_at ?? a.created_at),
-    )
-    .slice(0, 4);
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
@@ -356,15 +338,7 @@ function AgentOverview({
                 <li key={thread.id}>
                   <button
                     type="button"
-                    onClick={() =>
-                      onOpenChat
-                        ? onOpenChat(thread.chat_id)
-                        : onNavigate({
-                            view: "agent",
-                            agentId: agent.id,
-                            tab: "threads",
-                          })
-                    }
+                    onClick={() => onOpenThread(thread)}
                     className="flex w-full items-center gap-2 py-2 text-left text-sm hover:text-foreground"
                   >
                     <MessageSquare className="size-3.5 text-muted-foreground" />
@@ -404,58 +378,6 @@ function AgentOverview({
       </div>
 
       <div className="space-y-4">
-        <Section
-          title="Recent activity"
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                onNavigate({
-                  view: "agent",
-                  agentId: agent.id,
-                  tab: "activity",
-                })
-              }
-            >
-              All activity
-              <ArrowRight />
-            </Button>
-          }
-        >
-          {runSlice.error !== null ? (
-            <ErrorState
-              title="Could not load activity"
-              message={runSlice.error}
-              onRetry={runSlice.retry}
-            />
-          ) : runs === null ? (
-            <InlineLoading label="Loading activity" />
-          ) : recentRuns.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No runs yet.</p>
-          ) : (
-            <ul className="divide-y divide-border">
-              {recentRuns.map((run) => (
-                <li key={run.id}>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ view: "run", runId: run.id })}
-                    className="flex w-full items-center gap-2 py-2 text-left text-sm"
-                  >
-                    <RunStatusBadge status={run.status} />
-                    <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                      {run.summary?.trim() || "No summary"}
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {relativeTime(run.started_at ?? run.created_at)}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
-
         <Section title="Configuration">
           <dl className="space-y-2 text-sm">
             <div className="flex justify-between gap-2">

@@ -781,7 +781,7 @@ export function registerAgentRoutes(
     const user = await requireUser(auth, req);
     const agentId = parseUuidParam(req, "id");
     await store.requireAccess(user, agentId, "use");
-    const threads = (await store.threads.displayThreads(agentId, user.id)).map(wireThread);
+    const threads = (await store.threads.displayThreads(agentId, user)).map(wireThread);
     return sendJson(reply, { threads });
   });
 

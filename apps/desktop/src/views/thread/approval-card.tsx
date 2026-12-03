@@ -141,7 +141,7 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
           ) : (
             <p className="text-muted-foreground">approved — the tool was allowed to run</p>
           )
-        ) : (
+        ) : chatId === null ? null : (
           <div className="flex items-center gap-2">
             <Button size="sm" onClick={() => act(true)} disabled={busy}>
               Approve
