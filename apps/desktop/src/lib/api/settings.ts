@@ -170,7 +170,7 @@ export function completeMcpOAuth<T>(completion: string): Promise<T> {
   return request<T>("POST", "/api/v1/mcp/oauth/complete", { completion });
 }
 
-export function startMcpOAuth(body: { name: string; url: string }): Promise<{ authorizationUrl: string | null }> {
+export function startMcpOAuth(body: { url: string }): Promise<{ authorizationUrl: string | null }> {
   return request("POST", "/api/v1/mcp/oauth/start", body);
 }
 

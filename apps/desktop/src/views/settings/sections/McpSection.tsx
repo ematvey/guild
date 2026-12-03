@@ -61,6 +61,7 @@ interface ServerRow {
 
 interface ProbeResult {
   ok: boolean;
+  name?: string;
   tools?: { name: string; call_name?: string; description: string }[];
   error?: string;
 }
@@ -301,14 +302,13 @@ function AddServerDialog({
   onOpenChange: (open: boolean) => void;
   onCreated: (server: ServerRow, probe?: ProbeResult) => void;
 }) {
-  const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [headers, setHeaders] = useState<HeaderDraft[]>([]);
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     setProbe(null);
-  }, [name, url, headers]);
+  }, [url, headers]);
 
   const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
   const [completion, setCompletion] = useState("");
@@ -318,19 +318,16 @@ function AddServerDialog({
     setAuthorizationUrl(null);
     setCompletion("");
     setManual(false);
-    setName("");
     setUrl("");
     setHeaders([]);
     setProbe(null);
   };
 
-  const createServer = async (): Promise<ServerRow> => {
-    const res = await createMcpServer<{ server: ServerRow }>({
-      name,
+  const createServer = async () => {
+    return createMcpServer<{ server: ServerRow; probe?: ProbeResult }>({
       url,
       headers: manual ? headersPayload(headers) : undefined,
     });
-    return res.server;
   };
 
   const testConnection = async () => {
@@ -338,7 +335,6 @@ function AddServerDialog({
     setProbe(null);
     try {
       const res = await probeMcpServer<ProbeResult>({
-        name,
         url,
         headers: manual ? headersPayload(headers) : undefined,
       });
@@ -359,13 +355,13 @@ function AddServerDialog({
           completion.trim(),
         );
         if (cacheEpochChanged(epoch)) return;
-        toast.success("MCP server connected", { description: name });
+        toast.success("MCP server connected", { description: server.name });
         reset();
         onCreated(server, verified);
         return;
       }
       if (!manual && url.startsWith("https://")) {
-        const result = await startMcpOAuth({ name, url });
+        const result = await startMcpOAuth({ url });
         if (cacheEpochChanged(epoch)) return;
         if (result.authorizationUrl !== null) {
           setAuthorizationUrl(result.authorizationUrl);
@@ -373,11 +369,11 @@ function AddServerDialog({
           return;
         }
       }
-      const server = await createServer();
+      const { server, probe: verified } = await createServer();
       if (cacheEpochChanged(epoch)) return;
-      toast.success("MCP server added", { description: name });
+      toast.success("MCP server added", { description: server.name });
       reset();
-      onCreated(server);
+      onCreated(server, verified);
     } catch (e) {
       toast.error("Could not add server", { description: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -401,14 +397,6 @@ function AddServerDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          <Field label="Name" hint="Use lowercase letters, numbers, underscores or hyphens.">
-            <Input
-              value={name}
-              disabled={authorizationUrl !== null}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="my-tools"
-            />
-          </Field>
           <Field label="URL" hint="http(s) streamable-HTTP endpoint.">
             <Input
               value={url}
@@ -445,19 +433,20 @@ function AddServerDialog({
           {probe !== null && !probe.ok && <p className="text-sm text-destructive">Test failed: {probe.error}</p>}
           {probe?.ok && (
             <p className="text-sm text-muted-foreground">
-              Connected — {probe.tools?.length ?? 0} tools: {(probe.tools ?? []).map((t) => t.name).join(", ")}
+              {probe.name ?? "Connected"} · {probe.tools?.length ?? 0} tools:{" "}
+              {(probe.tools ?? []).map((t) => t.name).join(", ")}
             </p>
           )}
           <div className="flex justify-end gap-2">
             <Button
               variant="outline"
-              disabled={busy || name === "" || url === "" || authorizationUrl !== null}
+              disabled={busy || url === "" || authorizationUrl !== null}
               onClick={testConnection}
             >
               Test connection
             </Button>
             <Button
-              disabled={busy || name === "" || url === "" || (authorizationUrl !== null && completion.trim() === "")}
+              disabled={busy || url === "" || (authorizationUrl !== null && completion.trim() === "")}
               onClick={finish}
             >
               {authorizationUrl === null ? "Connect" : "Finish connecting"}

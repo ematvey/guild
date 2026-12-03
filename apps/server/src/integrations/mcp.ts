@@ -29,6 +29,7 @@ export interface McpToolResult {
 }
 
 export interface McpPeer {
+  serverName?: string;
   listTools(): Promise<McpTool[]>;
   /** tools/call with the raw (un-namespaced) tool name; the result maps
    *  through the mcp_call_tool contract (text blocks joined with \n; an
@@ -158,7 +159,8 @@ export async function mcpConnect(
   }
   const sid = initRes.headers.get("mcp-session-id");
   if (sid !== null) sessionId = sid;
-  await readRpcResponse(initRes, 0);
+  const { serverInfo } = await readRpcResponse(initRes, 0);
+  const reportedName = (serverInfo as JsonObject | undefined)?.["name"];
 
   // notifications/initialized
   const initializedRes = await post({ jsonrpc: "2.0", method: "notifications/initialized" });
@@ -170,6 +172,7 @@ export async function mcpConnect(
 
   let nextId = 2;
   return {
+    serverName: typeof reportedName === "string" ? reportedName.trim() || undefined : undefined,
     async callTool(tool: string, args: JsonObject): Promise<McpToolResult> {
       const id = nextId++;
       const params: JsonObject = { name: tool };

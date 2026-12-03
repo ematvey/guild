@@ -281,7 +281,7 @@ describe("user mcp routes", () => {
             result:
               rpc.method === "tools/list"
                 ? { tools: [{ name: "sample", description: "A sample tool", inputSchema: { type: "object" } }] }
-                : {},
+                : { serverInfo: { name: "OAuth Test", version: "1.0" } },
           });
         }
         return new Response(null, {
@@ -332,7 +332,7 @@ describe("user mcp routes", () => {
         method: "POST",
         url: "/api/v1/mcp/oauth/start",
         headers: auth(),
-        payload: { name: "oauth-test", url: resource },
+        payload: { url: resource },
       });
       expect(start.statusCode, start.body).toBe(200);
       const authorization = new URL(start.json().authorizationUrl);
@@ -356,6 +356,7 @@ describe("user mcp routes", () => {
       ).toBe(400);
       const connected = await stack.env.app.inject(complete);
       expect(connected.statusCode, connected.body).toBe(200);
+      expect(connected.json().server.name).toBe("oauth-test");
       expect(connected.json().probe.tools[0].name).toBe("sample");
       expect((await stack.env.app.inject(complete)).statusCode).toBe(400);
       expect((await stack.env.app.inject(callback)).statusCode).toBe(400);
@@ -576,6 +577,34 @@ describe("user mcp routes", () => {
     });
     expect((JSON.parse(tools.body) as { ok: boolean }).ok).toBe(true);
     await stack.env.app.inject({ method: "DELETE", url: `/api/v1/mcp/servers/${okId}`, headers: authNoBody() });
+  });
+
+  it("names URL-only connections from the MCP handshake and allows renaming", async () => {
+    process.env.GUILD_MCP_ALLOW_PRIVATE = "1";
+    const ids: string[] = [];
+    try {
+      for (const name of ["guild-fixture-mcp", "guild-fixture-mcp-2"]) {
+        const added = await stack.env.app.inject({
+          method: "POST",
+          url: "/api/v1/mcp/servers",
+          headers: auth(),
+          payload: { url: fixtureBase },
+        });
+        expect(added.statusCode, added.body).toBe(200);
+        ids.push(added.json().server.id);
+        expect(added.json().server.name).toBe(name);
+      }
+      const renamed = await stack.env.app.inject({
+        method: "PATCH",
+        url: `/api/v1/mcp/servers/${ids[0]}`,
+        headers: auth(),
+        payload: { name: "renamed-fixture" },
+      });
+      expect(renamed.json().server.name).toBe("renamed-fixture");
+    } finally {
+      for (const id of ids) await store.delete(orgId, stack.memberId, id);
+      delete process.env.GUILD_MCP_ALLOW_PRIVATE;
+    }
   });
 
   it("probes a validated draft without creating or enabling a server", async () => {

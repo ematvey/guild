@@ -73,28 +73,49 @@ export function validateHeaders(raw: unknown): Record<string, string> | undefine
   return Object.keys(out).length === 0 ? undefined : out;
 }
 
+function discoveredName(url: string, used: ReadonlySet<string>, reportedName?: string): string {
+  const slug = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^[^a-z0-9]+|[-_]+$/g, "")
+      .slice(0, 64);
+  const base = slug(reportedName ?? "") || slug(new URL(url).hostname) || "mcp-server";
+  const availableBase = RESERVED_NAMES.has(base) || base.startsWith("int_") ? `mcp-${base}`.slice(0, 64) : base;
+  let name = availableBase;
+  for (let index = 2; used.has(name); index++) {
+    const suffix = `-${index}`;
+    name = availableBase.slice(0, 64 - suffix.length) + suffix;
+  }
+  return name;
+}
+
 /** The live tool list of one stored server — the probe and the tools
  *  listing share this path (one code path, two routes). A connect or
  *  list failure is a result ({ok:false, error}), not a thrown error. */
 export async function probeServer(server: {
-  name: string;
+  name?: string;
+  usedNames?: ReadonlySet<string>;
   url: string;
   headers?: Record<string, string>;
   connect?: () => Promise<McpPeer>;
   oauth?: boolean;
 }): Promise<
-  { ok: true; tools: { name: string; call_name: string; description: string }[] } | { ok: false; error: string }
+  | { ok: true; name: string; tools: { name: string; call_name: string; description: string }[] }
+  | { ok: false; error: string }
 > {
   try {
     if (server.oauth) await validateUrl(server.url);
     const peer = await (server.connect?.() ??
       mcpConnect(server.url, server.headers ?? {}, AbortSignal.timeout(20_000), server.oauth ? "error" : "follow"));
+    const name = server.name ?? discoveredName(server.url, server.usedNames ?? new Set(), peer.serverName);
     const tools = await peer.listTools();
     return {
       ok: true,
+      name,
       tools: tools.map((t) => ({
         name: t.name,
-        call_name: userMcpToolName(server.name, t.name),
+        call_name: userMcpToolName(name, t.name),
         description: t.description,
       })),
     };
@@ -105,10 +126,10 @@ export async function probeServer(server: {
 
 async function connectionDraft(
   body: JsonObject,
-): Promise<{ name: string; url: string; headers?: Record<string, string> }> {
+): Promise<{ name?: string; url: string; headers?: Record<string, string> }> {
   const name = body["name"];
-  if (typeof name !== "string") throw ApiError.badRequest("missing name");
-  validateName(name);
+  if (name !== undefined && typeof name !== "string") throw ApiError.badRequest("name must be a string");
+  if (name !== undefined) validateName(name);
   const url = body["url"];
   if (typeof url !== "string") throw ApiError.badRequest("missing url");
   await validateUrl(url);
@@ -257,8 +278,10 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
         AbortSignal.timeout(10_000),
       );
       const connection = applyMcpTokens(draft.client, tokens);
+      const existing = await auth.userMcp.list(orgId, userId);
       const probe = await probeServer({
         name: draft.name,
+        usedNames: new Set(existing.map((row) => row.name)),
         url: draft.url,
         headers: { Authorization: `Bearer ${connection.accessToken}` },
         oauth: true,
@@ -267,7 +290,7 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
       const row = await auth.userMcp.create(
         orgId,
         userId,
-        draft.name,
+        probe.name,
         draft.url,
         undefined,
         true,
@@ -309,14 +332,17 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
   app.post("/api/v1/mcp/servers", async (req, reply) => {
     const user = await requireUser(auth, req);
     const body = requireJsonBody(req);
-    const { name, url, headers } = await connectionDraft(body);
+    const { name: providedName, url, headers } = await connectionDraft(body);
     const enabled = body["enabled"] === undefined ? true : body["enabled"] === true;
     const existing = await auth.userMcp.list(user.org_id, user.id);
-    if (existing.some((r) => r.name === name)) {
-      throw ApiError.conflict("name_taken", `a server named ${name} already exists`);
+    if (existing.some((r) => r.name === providedName)) {
+      throw ApiError.conflict("name_taken", `a server named ${providedName} already exists`);
     }
+    const usedNames = new Set(existing.map((row) => row.name));
+    const probe = providedName === undefined ? await probeServer({ url, headers, usedNames }) : undefined;
+    const name = providedName ?? (probe?.ok ? probe.name : discoveredName(url, usedNames));
     const row = await auth.userMcp.create(user.org_id, user.id, name, url, headers, enabled, auth.masterKey());
-    sendJson(reply, { server: serverView(auth, row) });
+    sendJson(reply, { server: serverView(auth, row), probe });
     return reply;
   });
 

@@ -289,7 +289,7 @@ export interface UserMcpOAuth {
 }
 
 export interface UserMcpOAuthDraft {
-  name: string;
+  name?: string;
   url: string;
   redirectUri: string;
   verifier: string;
