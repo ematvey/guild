@@ -186,8 +186,7 @@ export function threadEventObject(event: ThreadEvent): ThreadEvent {
         meta: event.meta,
         images: event.images ?? [],
         kind: event.kind,
-        // A legacy row keeps the pointer to its stored artifact until the
-        // declared cooldown ends.
+        // The pointer to the stored artifact, when the row carries one.
         ...(event.artifact_id === undefined ? {} : { artifact_id: event.artifact_id }),
       };
     case "compaction":

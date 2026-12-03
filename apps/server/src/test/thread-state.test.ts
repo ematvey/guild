@@ -135,7 +135,7 @@ describe("ThreadState wire fidelity (captured frames)", () => {
   });
 });
 
-describe("legacy tool_result artifact", () => {
+describe("tool_result artifact", () => {
   const base = {
     type: "tool_result",
     turn: 2,
@@ -146,7 +146,7 @@ describe("legacy tool_result artifact", () => {
     is_error: false,
   };
 
-  it("keeps the artifact id a pre-0.7.14 row carries", () => {
+  it("keeps the artifact id of a row that carries one", () => {
     const event = normalizeThreadEvent({ ...base, artifact_id: "01900000-0000-7000-8000-000000000009" });
     expect(event).toMatchObject({ type: "tool_result", artifact_id: "01900000-0000-7000-8000-000000000009" });
     expect(threadEventWire(event!)).toContain('"artifact_id":"01900000-0000-7000-8000-000000000009"');
