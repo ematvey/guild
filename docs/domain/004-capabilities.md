@@ -102,7 +102,7 @@ Each Integration adds its Tools as `<slug>_<tool>`. This includes the selected p
 
 The HubSpot Integration offers read-class tools for marketing emails, delivery events, audience lists and memberships, campaign assets and v4 workflows. Email attribution keeps the creator, publisher and visible sender address separate from a list maintainer. CRM reads can return property history. These tools preserve complete JSON and the vendor pagination fields; callers follow each page to establish a full result. `hubspot_check_capabilities` probes CRM, email, events, lists, campaigns and workflows independently; the connection save gate checks contacts access only.
 
-A Member adds their own MCP servers in Settings. A connection can use static headers or browser authorization. For browser authorization, Guild discovers the authorization server from the remote MCP endpoint and registers a client when the authorization server offers dynamic registration. Guild stores the Member's credentials encrypted and refreshes expiring access tokens when it uses the connection. The server's tools are discovered at every Turn of that Member's Threads.
+A Member adds their own MCP servers in Settings. A connection can use static headers or browser authorization. For browser authorization, Guild discovers the authorization server from the remote MCP endpoint and registers a client when the authorization server offers dynamic registration. The Member enters a one-time code from the consent browser to finish connecting. Guild verifies tool access before saving the connection, stores credentials encrypted, and refreshes access tokens when they expire or the MCP server rejects them. The server's tools are discovered at every Turn of that Member's Threads.
 
 ## Skills
 

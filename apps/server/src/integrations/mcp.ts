@@ -153,7 +153,8 @@ export async function mcpConnect(
     throw new Error(`mcp handshake failed: ${cause}`);
   }
   if (!initRes.ok) {
-    throw new Error(`mcp handshake failed: server returned ${initRes.status}`);
+    await initRes.body?.cancel();
+    throw new Error(`mcp handshake failed: server returned ${initRes.status}`, { cause: initRes.status });
   }
   const sid = initRes.headers.get("mcp-session-id");
   if (sid !== null) sessionId = sid;

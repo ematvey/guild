@@ -7,9 +7,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { decryptSecret, encryptSecret, maskSecretLen } from "../crypto.js";
 import { pgTimestampToRfc3339, utcText } from "../time.js";
+import { mcpConnect } from "../../integrations/mcp.js";
+import { validateUrl } from "../../integrations/mcp-url.js";
 import { oauthPost } from "../../integrations/mcp-oauth.js";
 import { ApiError } from "../errors.js";
-import type { PlatformPool } from "../db.js";
+import { withTransaction, type PlatformPool } from "../db.js";
 
 export interface UserMcpRow {
   id: string;
@@ -164,11 +166,11 @@ export class UserMcpStore {
     );
   }
 
-  async consumeOAuth(state: string, key: Buffer) {
+  async consumeOAuth(state: string, key: Buffer, owner?: { orgId: string; userId: string }) {
     const result = await this.pool.query(
       "DELETE FROM user_mcp_oauth_attempts WHERE state_hash = $1 AND expires_at > now() " +
-        "RETURNING org_id, user_id, draft_enc",
-      [hashState(state)],
+        "AND ($2::uuid IS NULL OR (org_id = $2 AND user_id = $3)) RETURNING org_id, user_id, draft_enc",
+      [hashState(state), owner?.orgId ?? null, owner?.userId ?? null],
     );
     const row = result.rows[0];
     if (!row) return null;
@@ -179,11 +181,30 @@ export class UserMcpStore {
     };
   }
 
-  async connectionHeaders(row: UserMcpRow, masterKey: Buffer): Promise<Record<string, string>> {
-    if (row.oauth_enc === null) return this.resolveHeaders(row.headers_enc, masterKey);
-    const client = await this.pool.connect();
+  async connect(row: UserMcpRow, masterKey: Buffer, signal?: AbortSignal) {
+    await validateUrl(row.url);
+    const headers = await this.connectionHeaders(row, masterKey);
+    if (row.oauth_enc === null) return mcpConnect(row.url, headers, signal);
     try {
-      await client.query("BEGIN");
+      return await mcpConnect(row.url, headers, signal, "error");
+    } catch (error) {
+      if (!(error instanceof Error) || error.cause !== 401) throw error;
+      signal?.throwIfAborted();
+      return mcpConnect(
+        row.url,
+        await this.connectionHeaders(row, masterKey, headers["Authorization"]),
+        signal,
+        "error",
+      );
+    }
+  }
+
+  async connectionHeaders(row: UserMcpRow, masterKey: Buffer, rejected?: string): Promise<Record<string, string>> {
+    if (row.oauth_enc === null) return this.resolveHeaders(row.headers_enc, masterKey);
+    const cached = unseal<UserMcpOAuth>(row.oauth_enc, masterKey);
+    if (rejected === undefined && !shouldRefresh(cached)) return { Authorization: `Bearer ${cached.accessToken}` };
+    return withTransaction(this.pool, async (client) => {
+      await client.query("SET LOCAL lock_timeout = '12s'");
       const result = await client.query(
         "SELECT oauth_enc FROM user_mcp_servers WHERE id = $1 AND org_id = $2 AND user_id = $3 FOR UPDATE",
         [row.id, row.org_id, row.user_id],
@@ -191,13 +212,13 @@ export class UserMcpStore {
       const encrypted = result.rows[0]?.oauth_enc;
       if (!encrypted) throw new Error("MCP OAuth connection was removed");
       let oauth = unseal<UserMcpOAuth>(encrypted, masterKey);
-      if (oauth.expiresAt !== null && oauth.expiresAt <= Date.now() + 30_000) {
+      if (shouldRefresh(oauth) || rejected === `Bearer ${oauth.accessToken}`) {
         if (!oauth.refreshToken) throw new Error("MCP authorization expired. Reconnect the server.");
         const params = new URLSearchParams({
           grant_type: "refresh_token",
           refresh_token: oauth.refreshToken,
           client_id: oauth.clientId,
-          resource: row.url,
+          resource: oauth.resource,
         });
         const tokens = await oauthPost(oauth.tokenEndpoint, params, AbortSignal.timeout(10_000));
         oauth = applyMcpTokens(oauth, tokens);
@@ -206,14 +227,8 @@ export class UserMcpStore {
           seal(oauth, masterKey),
         ]);
       }
-      await client.query("COMMIT");
       return { Authorization: `Bearer ${oauth.accessToken}` };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /** Decrypts the stored header object (the probe path and the runtime's
@@ -267,6 +282,7 @@ function rowOf(r: Record<string, unknown>): UserMcpRow {
 export interface UserMcpOAuth {
   clientId: string;
   tokenEndpoint: string;
+  resource: string;
   accessToken: string;
   refreshToken?: string;
   expiresAt: number | null;
@@ -278,6 +294,7 @@ export interface UserMcpOAuthDraft {
   redirectUri: string;
   verifier: string;
   issuer: string;
+  code?: string;
   client: UserMcpOAuth;
 }
 
@@ -310,4 +327,8 @@ function unseal<T>(encrypted: Buffer, key: Buffer): T {
 
 function hashState(state: string): string {
   return createHash("sha256").update(state).digest("hex");
+}
+
+function shouldRefresh(oauth: UserMcpOAuth): boolean {
+  return oauth.expiresAt !== null && oauth.expiresAt <= Date.now() + 30_000;
 }

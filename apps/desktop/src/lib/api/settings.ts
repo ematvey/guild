@@ -166,8 +166,8 @@ export function deleteGatewayRoute(model: string): Promise<void> {
 
 // ---- MCP servers ----
 
-export function listMcpServers<T>(): Promise<T> {
-  return request<T>("GET", SETTINGS_PATHS.mcpServers);
+export function completeMcpOAuth<T>(completion: string): Promise<T> {
+  return request<T>("POST", "/api/v1/mcp/oauth/complete", { completion });
 }
 
 export function startMcpOAuth(body: { name: string; url: string }): Promise<{ authorizationUrl: string | null }> {

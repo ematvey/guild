@@ -20,8 +20,6 @@ import { toolSchema } from "./tool-schema.js";
 import { userMcpToolName } from "../platform/domain/mcp.js";
 export { userMcpToolName } from "../platform/domain/mcp.js";
 import type { Logger } from "pino";
-import { mcpConnect } from "../integrations/mcp.js";
-import { validateUrl } from "../integrations/mcp-url.js";
 import type { JsonObject } from "../integrations/shared.js";
 import type { UserMcpStore } from "../platform/store/user-mcp.js";
 import type { TurnPreparation } from "./integrations.js";
@@ -141,13 +139,7 @@ export class UserMcpRuntime {
           const server = { id: row.id, name: row.name, url: row.url, headersEnc: row.headers_enc };
 
           try {
-            await validateUrl(row.url);
-            const peer = await mcpConnect(
-              row.url,
-              await this.deps.store.connectionHeaders(row, masterKey),
-              deadline,
-              row.oauth_enc === null ? "follow" : "error",
-            );
+            const peer = await this.deps.store.connect(row, masterKey, deadline);
             const listed = await peer.listTools();
             for (const tool of listed) {
               toolSchema(tool.inputSchema);
@@ -311,13 +303,7 @@ export class UserMcpRuntime {
       return { content: `MCP server ${server.name} is no longer enabled`, isError: true };
     }
     try {
-      await validateUrl(row.url);
-      const peer = await mcpConnect(
-        row.url,
-        await this.deps.store.connectionHeaders(row, this.deps.masterKey()),
-        signal,
-        row.oauth_enc === null ? "follow" : "error",
-      );
+      const peer = await this.deps.store.connect(row, this.deps.masterKey(), signal);
       const result = await peer.callTool(declared.toolName, args);
       return { content: result.content, isError: result.isError };
     } catch (error) {

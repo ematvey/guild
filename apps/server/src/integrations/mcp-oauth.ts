@@ -81,6 +81,7 @@ export async function discoverMcpOAuth(raw: string, signal: AbortSignal) {
     }
     return {
       issuer: servers[0],
+      resource: resourceMetadata["resource"],
       authorizationEndpoint: (await oauthUrl(authorizationEndpoint)).href,
       tokenEndpoint: (await oauthUrl(tokenEndpoint)).href,
       registrationEndpoint:

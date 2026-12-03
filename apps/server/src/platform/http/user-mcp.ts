@@ -20,7 +20,7 @@ import { ApiError } from "../errors.js";
 import { requireUser, parseUuidParam, requireJsonBody, sendJson } from "./error.js";
 import { applyMcpTokens } from "../store/user-mcp.js";
 import { discoverMcpOAuth, oauthPost } from "../../integrations/mcp-oauth.js";
-import { mcpConnect } from "../../integrations/mcp.js";
+import { mcpConnect, type McpPeer } from "../../integrations/mcp.js";
 import { validateUrl } from "../../integrations/mcp-url.js";
 import { userMcpToolName } from "../domain/mcp.js";
 import type { JsonObject } from "../../integrations/shared.js";
@@ -80,17 +80,15 @@ export async function probeServer(server: {
   name: string;
   url: string;
   headers?: Record<string, string>;
+  connect?: () => Promise<McpPeer>;
   oauth?: boolean;
 }): Promise<
   { ok: true; tools: { name: string; call_name: string; description: string }[] } | { ok: false; error: string }
 > {
   try {
-    const peer = await mcpConnect(
-      server.url,
-      server.headers ?? {},
-      AbortSignal.timeout(20_000),
-      server.oauth ? "error" : "follow",
-    );
+    if (server.oauth) await validateUrl(server.url);
+    const peer = await (server.connect?.() ??
+      mcpConnect(server.url, server.headers ?? {}, AbortSignal.timeout(20_000), server.oauth ? "error" : "follow"));
     const tools = await peer.listTools();
     return {
       ok: true,
@@ -168,7 +166,7 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
         state,
         code_challenge: challenge,
         code_challenge_method: "S256",
-        resource: url,
+        resource: metadata.resource,
       }))
         authorizationUrl.searchParams.set(key, value);
       if (metadata.scope) authorizationUrl.searchParams.set("scope", metadata.scope);
@@ -183,7 +181,13 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
           redirectUri,
           verifier,
           issuer: metadata.issuer,
-          client: { clientId, tokenEndpoint: metadata.tokenEndpoint, accessToken: "", expiresAt: null },
+          client: {
+            clientId,
+            tokenEndpoint: metadata.tokenEndpoint,
+            resource: metadata.resource,
+            accessToken: "",
+            expiresAt: null,
+          },
         },
         auth.masterKey(),
       );
@@ -211,21 +215,11 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
             .send("MCP authorization was declined, expired, or invalid. Start again in Guild.");
         }
         const { orgId, userId, draft } = pending;
-        const tokens = await oauthPost(
-          draft.client.tokenEndpoint,
-          new URLSearchParams({
-            grant_type: "authorization_code",
-            code,
-            client_id: draft.client.clientId,
-            redirect_uri: draft.redirectUri,
-            code_verifier: draft.verifier,
-            resource: draft.url,
-          }),
-          AbortSignal.timeout(10_000),
-        );
-        const connection = applyMcpTokens(draft.client, tokens);
-        await auth.userMcp.create(orgId, userId, draft.name, draft.url, undefined, true, auth.masterKey(), connection);
-        return reply.type("text/plain").send("MCP server connected. Return to Guild and check the connection.");
+        const completion = randomBytes(16).toString("base64url");
+        await auth.userMcp.beginOAuth(orgId, userId, completion, { ...draft, code }, auth.masterKey());
+        return reply
+          .type("text/plain")
+          .send(`Paste this one-time code into Guild to connect your MCP server:\n\n${completion}`);
       } catch {
         return reply
           .code(400)
@@ -234,6 +228,58 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
       }
     },
   );
+
+  app.post("/api/v1/mcp/oauth/complete", async (req, reply) => {
+    const user = await requireUser(auth, req);
+    const { completion } = requireJsonBody(req);
+    if (typeof completion !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(completion)) {
+      throw ApiError.badRequest("Enter the one-time code from your browser");
+    }
+    const pending = await auth.userMcp.consumeOAuth(completion, auth.masterKey(), {
+      orgId: user.org_id,
+      userId: user.id,
+    });
+    const code = pending?.draft.code;
+    if (!pending || !code) throw ApiError.badRequest("This authorization code expired or was already used");
+
+    const { orgId, userId, draft } = pending;
+    try {
+      const tokens = await oauthPost(
+        draft.client.tokenEndpoint,
+        new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          client_id: draft.client.clientId,
+          redirect_uri: draft.redirectUri,
+          code_verifier: draft.verifier,
+          resource: draft.client.resource,
+        }),
+        AbortSignal.timeout(10_000),
+      );
+      const connection = applyMcpTokens(draft.client, tokens);
+      const probe = await probeServer({
+        name: draft.name,
+        url: draft.url,
+        headers: { Authorization: `Bearer ${connection.accessToken}` },
+        oauth: true,
+      });
+      if (!probe.ok) throw new Error(probe.error);
+      const row = await auth.userMcp.create(
+        orgId,
+        userId,
+        draft.name,
+        draft.url,
+        undefined,
+        true,
+        auth.masterKey(),
+        connection,
+      );
+      sendJson(reply, { server: serverView(auth, row), probe });
+    } catch (error) {
+      throw ApiError.badRequest(error instanceof Error ? error.message : "MCP authorization could not be completed");
+    }
+    return reply;
+  });
 
   app.post("/api/v1/mcp/probe", async (req, reply) => {
     await requireUser(auth, req);
@@ -329,8 +375,7 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
       await probeServer({
         name: row.name,
         url: row.url,
-        headers: await auth.userMcp.connectionHeaders(row, auth.masterKey()),
-        oauth: row.oauth_enc !== null,
+        connect: () => auth.userMcp.connect(row, auth.masterKey(), AbortSignal.timeout(20_000)),
       }),
     );
     return reply;
@@ -347,8 +392,7 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
       await probeServer({
         name: row.name,
         url: row.url,
-        headers: await auth.userMcp.connectionHeaders(row, auth.masterKey()),
-        oauth: row.oauth_enc !== null,
+        connect: () => auth.userMcp.connect(row, auth.masterKey(), AbortSignal.timeout(20_000)),
       }),
     );
     return reply;
@@ -364,6 +408,7 @@ function serverView(
     url: string;
     enabled: boolean;
     headers_enc: Buffer | null;
+    oauth_enc: Buffer | null;
     created_at: string;
     updated_at: string;
   },
@@ -373,6 +418,7 @@ function serverView(
     name: row.name,
     url: row.url,
     enabled: row.enabled,
+    oauth: row.oauth_enc !== null,
     created_at: row.created_at,
     updated_at: row.updated_at,
     headers: auth.userMcp.previews(row.headers_enc, auth.masterKey()),

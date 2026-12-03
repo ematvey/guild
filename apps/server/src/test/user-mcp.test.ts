@@ -266,10 +266,24 @@ describe("user mcp routes", () => {
     const registrationEndpoint = `${issuer}/clients`;
     let pkce = "";
     let refreshes = 0;
+    let rejectInitial = false;
     const originalFetch = globalThis.fetch;
     const mockedFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === resource) {
+        const sent = new Headers(init?.headers).get("authorization");
+        if ((!rejectInitial && sent === "Bearer initial-token") || sent === "Bearer renewed-token") {
+          const rpc = JSON.parse(String(init?.body));
+          if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+          return Response.json({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result:
+              rpc.method === "tools/list"
+                ? { tools: [{ name: "sample", description: "A sample tool", inputSchema: { type: "object" } }] }
+                : {},
+          });
+        }
         return new Response(null, {
           status: 401,
           headers: {
@@ -304,7 +318,6 @@ describe("user mcp routes", () => {
             token_type: "Bearer",
             access_token: "initial-token",
             refresh_token: "refresh",
-            expires_in: 0,
           });
         }
         expect(form.get("refresh_token")).toBe("refresh");
@@ -327,15 +340,31 @@ describe("user mcp routes", () => {
       expect(authorization.searchParams.get("resource")).toBe(resource);
       pkce = authorization.searchParams.get("code_challenge")!;
       const callback = `/api/v1/mcp/oauth/callback?code=demo-code&state=${authorization.searchParams.get("state")}`;
-      expect((await stack.env.app.inject(callback)).statusCode).toBe(200);
+      const consent = await stack.env.app.inject(callback);
+      expect(consent.statusCode).toBe(200);
+      const completion = consent.body.trim().split("\n").at(-1);
+      expect((await store.list(orgId, stack.memberId)).some((server) => server.name === "oauth-test")).toBe(false);
+      const complete = {
+        method: "POST" as const,
+        url: "/api/v1/mcp/oauth/complete",
+        headers: auth(),
+        payload: { completion },
+      };
+      expect(
+        (await stack.env.app.inject({ ...complete, headers: { ...auth(), authorization: `Bearer ${member2Token}` } }))
+          .statusCode,
+      ).toBe(400);
+      const connected = await stack.env.app.inject(complete);
+      expect(connected.statusCode, connected.body).toBe(200);
+      expect(connected.json().probe.tools[0].name).toBe("sample");
+      expect((await stack.env.app.inject(complete)).statusCode).toBe(400);
       expect((await stack.env.app.inject(callback)).statusCode).toBe(400);
       const row = (await store.list(orgId, stack.memberId)).find((server) => server.name === "oauth-test")!;
       expect(await store.get(orgId, member2Id, row.id)).toBeNull();
       expect(row.oauth_enc?.toString()).not.toContain("initial-token");
-      expect(await Promise.all([store.connectionHeaders(row, master), store.connectionHeaders(row, master)])).toEqual([
-        { Authorization: "Bearer renewed-token" },
-        { Authorization: "Bearer renewed-token" },
-      ]);
+      rejectInitial = true;
+      const peers = await Promise.all([store.connect(row, master), store.connect(row, master)]);
+      for (const peer of peers) expect(await peer.listTools()).toMatchObject([{ name: "sample" }]);
       expect(refreshes).toBe(1);
       await store.delete(orgId, stack.memberId, row.id);
     } finally {

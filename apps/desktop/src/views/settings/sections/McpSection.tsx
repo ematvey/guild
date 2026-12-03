@@ -8,12 +8,12 @@ import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { SectionDetailProps } from "../section-nav";
 import { rowDetailCodec } from "../section-nav";
-import { useCachedGet } from "../use-cached-api";
+import { updateCached, useCachedGet } from "../use-cached-api";
 import { openExternal } from "../../../lib/open-external";
 import { createStore } from "../../../lib/store";
 import {
   createMcpServer,
-  listMcpServers,
+  completeMcpOAuth,
   startMcpOAuth,
   deleteMcpServer,
   probeMcpServer,
@@ -153,6 +153,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
   const reload = list.reload;
 
   const [addOpen, setAddOpen] = useState(false);
+  const [verified, setVerified] = useState<{ id: string; probe: ProbeResult } | null>(null);
 
   const columns = useMemo<ColumnDef<ServerRow, any>[]>(
     () => [
@@ -222,7 +223,18 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         </div>
       );
     }
-    return <McpDetail key={server.id} server={server} onChanged={reload} onBack={() => open(null)} />;
+    return (
+      <McpDetail
+        key={server.id}
+        server={server}
+        onChanged={reload}
+        initialProbe={verified?.id === server.id ? verified.probe : undefined}
+        onBack={() => {
+          setVerified(null);
+          open(null);
+        }}
+      />
+    );
   }
 
   return (
@@ -262,7 +274,15 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
       <AddServerDialog
         open={addOpen}
         onOpenChange={setAddOpen}
-        onCreated={(id) => {
+        onCreated={(server, probe) => {
+          const { id } = server;
+          updateCached<{ servers: ServerRow[] }>(SETTINGS_PATHS.mcpServers, (current) => ({
+            servers: [...current.servers, server],
+          }));
+          if (probe) {
+            setVerified({ id, probe });
+            setToolCount(id, probe.tools?.length);
+          }
           reload();
           setAddOpen(false);
           open(id);
@@ -279,7 +299,7 @@ function AddServerDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreated: (id: string) => void;
+  onCreated: (server: ServerRow, probe?: ProbeResult) => void;
 }) {
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -291,29 +311,37 @@ function AddServerDialog({
   }, [name, url, headers]);
 
   const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
+  const [completion, setCompletion] = useState("");
+  const [manual, setManual] = useState(false);
 
   const reset = () => {
     setAuthorizationUrl(null);
+    setCompletion("");
+    setManual(false);
     setName("");
     setUrl("");
     setHeaders([]);
     setProbe(null);
   };
 
-  const createServer = async (): Promise<string> => {
-    const res = await createMcpServer<{ server: { id: string } }>({
+  const createServer = async (): Promise<ServerRow> => {
+    const res = await createMcpServer<{ server: ServerRow }>({
       name,
       url,
-      headers: headersPayload(headers),
+      headers: manual ? headersPayload(headers) : undefined,
     });
-    return res.server.id;
+    return res.server;
   };
 
   const testConnection = async () => {
     setBusy(true);
     setProbe(null);
     try {
-      const res = await probeMcpServer<ProbeResult>({ name, url, headers: headersPayload(headers) });
+      const res = await probeMcpServer<ProbeResult>({
+        name,
+        url,
+        headers: manual ? headersPayload(headers) : undefined,
+      });
       setProbe(res);
     } catch (e) {
       setProbe({ ok: false, error: e instanceof Error ? e.message : String(e) });
@@ -326,14 +354,15 @@ function AddServerDialog({
     setBusy(true);
     try {
       if (authorizationUrl !== null) {
-        const { servers } = await listMcpServers<{ servers: ServerRow[] }>();
-        const connected = servers.find((server) => server.oauth && server.name === name && server.url === url);
-        if (!connected) throw new Error("Complete authorization in your browser, then check again.");
+        const { server, probe: verified } = await completeMcpOAuth<{ server: ServerRow; probe: ProbeResult }>(
+          completion.trim(),
+        );
+        toast.success("MCP server connected", { description: name });
         reset();
-        onCreated(connected.id);
+        onCreated(server, verified);
         return;
       }
-      if (headersPayload(headers) === undefined && url.startsWith("https://")) {
+      if (!manual && url.startsWith("https://")) {
         const result = await startMcpOAuth({ name, url });
         if (result.authorizationUrl !== null) {
           setAuthorizationUrl(result.authorizationUrl);
@@ -341,10 +370,10 @@ function AddServerDialog({
           return;
         }
       }
-      const id = await createServer();
+      const server = await createServer();
       toast.success("MCP server added", { description: name });
       reset();
-      onCreated(id);
+      onCreated(server);
     } catch (e) {
       toast.error("Could not add server", { description: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -385,17 +414,28 @@ function AddServerDialog({
             />
           </Field>
           {authorizationUrl === null ? (
-            <Field label="Headers" hint="Leave empty to discover browser authorization automatically.">
-              <HeaderEditor rows={headers} onChange={setHeaders} />
-            </Field>
+            <>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={manual} onChange={(event) => setManual(event.target.checked)} />
+                Configure connection manually
+              </label>
+              {manual && (
+                <Field label="Headers" hint="Optional for servers that allow anonymous access.">
+                  <HeaderEditor rows={headers} onChange={setHeaders} />
+                </Field>
+              )}
+            </>
           ) : (
             <div className="space-y-2">
               <p role="status" className="text-sm">
-                Authorize in your browser, then return here to check the connection.
+                Authorize in your browser, then paste the one-time code here.
               </p>
               <Button variant="outline" onClick={() => openExternal(authorizationUrl, { link: true })}>
                 Open authorization page
               </Button>
+              <Field label="One-time code">
+                <Input value={completion} onChange={(event) => setCompletion(event.target.value)} autoComplete="off" />
+              </Field>
             </div>
           )}
           {probe !== null && !probe.ok && <p className="text-sm text-destructive">Test failed: {probe.error}</p>}
@@ -412,8 +452,11 @@ function AddServerDialog({
             >
               Test connection
             </Button>
-            <Button disabled={busy || name === "" || url === ""} onClick={finish}>
-              {authorizationUrl === null ? "Connect" : "Check connection"}
+            <Button
+              disabled={busy || name === "" || url === "" || (authorizationUrl !== null && completion.trim() === "")}
+              onClick={finish}
+            >
+              {authorizationUrl === null ? "Connect" : "Finish connecting"}
             </Button>
           </div>
         </div>
@@ -422,12 +465,22 @@ function AddServerDialog({
   );
 }
 
-function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged: () => void; onBack: () => void }) {
+function McpDetail({
+  server,
+  onChanged,
+  onBack,
+  initialProbe,
+}: {
+  server: ServerRow;
+  onChanged: () => void;
+  onBack: () => void;
+  initialProbe?: ProbeResult;
+}) {
   const [name, setName] = useState(server.name);
   const [url, setUrl] = useState(server.url);
   const [enabled, setEnabled] = useState(server.enabled);
   const [headers, setHeaders] = useState<HeaderDraft[]>([]);
-  const [probe, setProbe] = useState<ProbeResult | null>(null);
+  const [probe, setProbe] = useState<ProbeResult | null>(initialProbe ?? null);
   const [busy, setBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
