@@ -83,6 +83,13 @@ only what the repo cannot tell you.
 - **Sessions run this repo concurrently.** Check `git log` / `git status`
   for fresh commits before and after editing; pull/rebase rather than
   clobber.
+- **Choose the task worktree before the first edit.** When starting from
+  local `develop`, create a task branch in an isolated worktree from the
+  intended base and switch your working directory to it before editing.
+  If the task already has a worktree, use it. Edit, verify, and commit
+  from that same worktree. If the base changes, move the existing task
+  branch onto the new base. Before finishing, check that the starting
+  worktree has no leftover edits from the task and preserve other work.
 - **Never touch prod while developing.** Use the dev installation
   and its release registry for development. Deploy or release to prod only
   when the user explicitly requests it.
