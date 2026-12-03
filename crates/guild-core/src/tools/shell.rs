@@ -47,6 +47,7 @@ struct SpillLimits {
 
 impl SpillLimits {
     /// No file at any size — a caller that asked for none.
+    #[cfg(test)]
     const NONE: Self = Self {
         bytes: usize::MAX,
         lines: usize::MAX,
@@ -725,7 +726,7 @@ impl Tool for RunCommand {
         // the command (its session bootstrap died before exec), so a retry
         // has no double-execution risk.
         #[cfg(windows)]
-        let ((out, parts), healed) = match &wsl_ctx {
+        let (out, healed) = match &wsl_ctx {
             Some((distro, cd))
                 if is_interop_enoexec(out.status.code(), &String::from_utf8_lossy(&out.stderr)) =>
             {
@@ -734,7 +735,7 @@ impl Tool for RunCommand {
                     let retried = run_bounded(&mut wsl_child(&argv), timeout_ms, &sink).await?;
                     (retried, true)
                 } else {
-                    ((out, parts), false)
+                    (out, false)
                 }
             }
             _ => (out, false),
