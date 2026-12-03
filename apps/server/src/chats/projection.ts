@@ -17,7 +17,7 @@ import {
   type ThreadEvent,
   type ThreadEventRow,
 } from "../platform/domain/thread-events.js";
-import { artifactMeta, imagesFitInline, shouldSpill, spillOversizedResult } from "./spill.js";
+import { imagesFitInline } from "./spill.js";
 import { AGENT_MESSAGE_KIND, agentMessageOf } from "./agent-message.js";
 import { CHILD_RESULT_KIND, childResultOf } from "./child-result.js";
 import { MEMBER_MESSAGE_KIND, memberMessageOf } from "./member-message.js";
@@ -33,9 +33,6 @@ export interface ProjectionState {
   currentModel: string | null;
   /** Last appended assistant row id (the stop epilogue's Done message_id). */
   lastEventId: string | null;
-  /** Spilled pointer text per tool call id (the ToolCompleted stream card
-   *  carries the pointer). */
-  spilled: Map<string, string>;
   legacyThrough?: number;
 }
 
@@ -69,7 +66,6 @@ export class TranscriptProjection {
       turn: cursor.turn,
       step: cursor.step,
       legacyThrough: cursor.legacyThrough,
-      spilled: new Map(),
     };
     for (;;) {
       const page = await conversation.entries(
@@ -207,30 +203,6 @@ export class TranscriptProjection {
           toolMeta,
         );
         if (eventImages.length > 0) (ev as { images: string[] }).images = eventImages;
-        // Oversized-result spill: the persisted event carries the pointer
-        // text + the artifact card meta; the durable entry keeps the full
-        // content (pi-durable owns model context).
-        if (this.deps.spill !== undefined && shouldSpill(content)) {
-          try {
-            const { spilled, pointer } = await spillOversizedResult(
-              this.deps.spill.artifacts,
-              this.deps.spill.objects,
-              state.orgId,
-              state.chatId,
-              result.toolCallId,
-              result.toolName,
-              content,
-            );
-            state.spilled.set(result.toolCallId, pointer);
-            (ev as { content: string }).content = pointer;
-            // The spilled card claims the meta (existing tool meta keys
-            // preserved).
-            const meta = artifactMeta(toolMeta, spilled);
-            (ev as { meta?: unknown }).meta = meta;
-          } catch (error) {
-            this.deps.log.error({ err: error, chatId: state.chatId }, "oversized result spill failed, keeping inline");
-          }
-        }
         await this.append(state, entry, ev);
         return;
       }

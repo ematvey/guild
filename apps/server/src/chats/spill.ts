@@ -1,12 +1,12 @@
-// Tool-artifact spill: oversized
-// tool results become a tool_artifacts row + object-storage bytes, and the
-// persisted tool_result event carries a short pointer text naming the
-// materialized path `.guild/artifacts/<chat>/<filename>` instead of the full
-// content. The spill rides the bridge's event-append boundary
-// (thread_events derive from durable entries) and is
-// idempotent — deterministic uuid v5 + ON CONFLICT DO NOTHING, so replays
-// and re-executions reuse the row. A spill failure keeps the inline result:
-// the outcome is never lost.
+// Tool artifacts: the bytes a tool result, a staged file or a tool-result
+// image cannot carry inline become a tool_artifacts row + object-storage
+// bytes, reachable by id or filename through the `download` tool and the
+// chat-files list. The write is idempotent — deterministic uuid v5 +
+// ON CONFLICT DO NOTHING — so a replay reuses the row.
+//
+// Text results are not spilled here: the harness already bounds every tool
+// result, and its full-output file lives in the chat's own execution
+// environment, where `read` reaches it.
 
 import { ApiError } from "../platform/errors.js";
 import type { ObjectStore } from "../platform/s3.js";
@@ -18,27 +18,15 @@ import {
   type ToolArtifactRow,
 } from "../platform/store/tool-artifacts.js";
 
-/** Serialized model-facing content above this size spills into an artifact
- *  (one shared threshold for every server-side tool). */
+/** Inline tool-result image bytes above this size stay out of the event.
+ *  (A text result is bounded by its own tool, not here.) */
 export const SPILL_THRESHOLD_BYTES = 64 * 1024;
-
-/** Head excerpt kept inline for spilled text results. */
-export const EXCERPT_BYTES = 2048;
-
-/** Model-facing workspace path prefix for materialized artifacts. */
-export const ARTIFACT_DIR = ".guild/artifacts";
 
 export interface SpilledArtifact {
   artifact_id: string;
   filename: string;
   content_type: string;
   size_bytes: number;
-  /** Relative model-facing path: `.guild/artifacts/{chat_id}/{filename}`. */
-  path: string;
-}
-
-export function shouldSpill(content: string): boolean {
-  return Buffer.byteLength(content, "utf8") > SPILL_THRESHOLD_BYTES;
 }
 
 /** Whether a tool result's inline images stay on its event. They are a
@@ -54,53 +42,12 @@ export function imagesFitInline(images: readonly string[]): boolean {
   return true;
 }
 
-/** KiB rounding for the "(first 2 KiB of N KiB)" marker — a 1-byte spill
- *  reads "of 1 KiB", never "of 0 KiB". */
-export function sizeKiB(sizeBytes: number): number {
-  return Math.max(1, Math.ceil(sizeBytes / 1024));
-}
-
-function formatSize(sizeBytes: number): string {
-  if (sizeBytes >= 1024 * 1024) return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MiB`;
-  return `${(sizeBytes / 1024).toFixed(1)} KiB`;
-}
-
-/** Model-facing pointer text for a spilled result.
- *
- *  Text mime: one line naming tool/filename/size, then the explicit marker
- *  and the first 2 KiB excerpt. Binary mime: one line with path, size and
- *  mime only. This exact shape is contract for the model-facing history. */
-export function pointerText(toolName: string, spilled: SpilledArtifact, contentType: string, fullText: string): string {
-  const head = `Tool "${toolName}" returned a large result saved as ${spilled.filename} (${formatSize(spilled.size_bytes)} — ${spilled.size_bytes} bytes, ${contentType}).`;
-  const excerpt = [...fullText].slice(0, EXCERPT_BYTES).join("");
-  return `${head}\nFirst 2 KiB of ${sizeKiB(spilled.size_bytes)} KiB; full result at ${spilled.path}:\n${excerpt}`;
-}
-
-/** The `meta` payload a spilled ToolResult carries so clients can render the
- *  download card: existing tool meta keys are preserved, `card` is claimed
- *  by the artifact card, and the artifact keys are exact contract for the
- *  client/UI lanes. */
-export function artifactMeta(existing: unknown, spilled: SpilledArtifact): Record<string, unknown> {
-  const obj: Record<string, unknown> =
-    typeof existing === "object" && existing !== null && !Array.isArray(existing)
-      ? { ...(existing as Record<string, unknown>) }
-      : {};
-  obj["card"] = "artifact";
-  obj["id"] = spilled.artifact_id;
-  obj["filename"] = spilled.filename;
-  obj["content_type"] = spilled.content_type;
-  obj["size_bytes"] = spilled.size_bytes;
-  obj["path"] = spilled.path;
-  return obj;
-}
-
 function spilledFromRow(row: ToolArtifactRow): SpilledArtifact {
   return {
     artifact_id: row.id,
     filename: row.filename,
     content_type: row.content_type,
     size_bytes: row.size_bytes,
-    path: `${ARTIFACT_DIR}/${row.chat_id}/${row.filename}`,
   };
 }
 
@@ -140,31 +87,4 @@ export async function spillArtifact(
   await objects.put(key, bytes);
   const row = await artifacts.create(artifactId, orgId, chatId, safe, contentType, bytes.length, key, toolName, callId);
   return spilledFromRow(row);
-}
-
-/** Spills an oversized plain-text tool result and returns the descriptor
- *  plus the pointer text (2 KiB head excerpt inline, full result at the
- *  materialized path). The bridge's boundary for every tool result. */
-export async function spillOversizedResult(
-  artifacts: ToolArtifactStore,
-  objects: ObjectStore,
-  orgId: string,
-  chatId: string,
-  callId: string,
-  toolName: string,
-  raw: string,
-): Promise<{ spilled: SpilledArtifact; pointer: string }> {
-  const spilled = await spillArtifact(
-    artifacts,
-    objects,
-    orgId,
-    chatId,
-    callId,
-    toolName,
-    `${toolName}_result.txt`,
-    "text/plain; charset=utf-8",
-    Buffer.from(raw, "utf8"),
-  );
-  const pointer = pointerText(toolName, spilled, "text/plain; charset=utf-8", raw);
-  return { spilled, pointer };
 }

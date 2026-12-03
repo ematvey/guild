@@ -17,8 +17,6 @@ import type { EntryRecord } from "@earendil-works/pi-durable";
 import type { Logger } from "pino";
 import type { StreamWireEvent } from "../hub/protocol.js";
 import { uuidv7 } from "../platform/time.js";
-import type { ObjectStore } from "../platform/s3.js";
-import type { ToolArtifactStore } from "../platform/store/tool-artifacts.js";
 import type { ChatStore } from "../platform/store/chats.js";
 import type { ThreadStore } from "../platform/store/thread.js";
 import type { TurnCommandStore } from "../platform/store/turn-commands.js";
@@ -57,9 +55,6 @@ export interface BridgeDeps {
   /** The resolved route's image-modality support for the conversation's
    *  current model (gates tool-result image parts at persist time). */
   routeSupportsImages(orgId: string, model: string | null): Promise<boolean>;
-  /** Spill machinery: oversized tool results become artifacts. Absent
-   *  (tests without an object store) = no spill, inline results only. */
-  spill?: { artifacts: ToolArtifactStore; objects: ObjectStore };
   /** Agent-run lifecycle hooks (agent threads only; plain chats no-op). */
   agentRuns?: {
     /** The run ended: its rows settle from its answer. `inputs` are the
@@ -137,7 +132,6 @@ export class ChatBridge {
         doneSent: false,
         failure: null,
         lastEventId: null,
-        spilled: new Map(),
         textStarted: false,
       };
       this.states.set(conversationId, state);
@@ -250,7 +244,6 @@ export class ChatBridge {
         return;
       case "run_start": {
         state.handledEntries.clear();
-        state.spilled.clear();
         state.turn = (await this.deps.threads.latestTurn(state.chatId)) + 1;
         state.step = 0;
         state.doneSent = false;
@@ -412,15 +405,14 @@ export class ChatBridge {
           await this.projectEntry(state, event.entry);
           state.handledEntries.add(String(event.entry.id));
           // The result card rides after the persisted row (ToolCompleted
-          // carries the finished tool's content — the spilled pointer when
-          // the result spilled).
+          // carries the finished tool's content).
           if (result && result.role === "toolResult" && state.generationId !== null) {
             const raw = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
             this.emitStream(state, {
               type: "tool_completed",
               call_id: result.toolCallId,
               name: result.toolName,
-              content: state.spilled.get(result.toolCallId) ?? raw,
+              content: raw,
               is_error: result.isError,
             });
           }
@@ -495,7 +487,6 @@ export class ChatBridge {
     this.streamSink.close(state.chatId);
     state.generationId = null;
     state.handledEntries.clear();
-    state.spilled.clear();
   }
 
   private emitStream(state: BridgeState, event: StreamWireEvent): void {
