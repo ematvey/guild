@@ -24,6 +24,7 @@ import { chatWire } from "../../chats/chat-wire.js";
 import { DEFAULT_CONTEXT_WINDOW, contextUsage } from "../../chats/context-usage.js";
 import { compactionStatus } from "../../chats/compaction.js";
 import { ThreadAgentLocked } from "../../harness/runtime.js";
+import { mirrorFinishedRun } from "../../agents/store/run-finish.js";
 import { optionalUuidField, submitTurn } from "../../chats/submit-turn.js";
 
 /** The thread list rows — hub-aware online flags, identical to the
@@ -286,7 +287,8 @@ export function registerChatsRoutes(
   const deleteThread = async (req: FastifyRequest, reply: FastifyReply) => {
     const user = await requireUser(auth, req);
     const chatId = parseUuidParam(req, "id");
-    const { descendants } = await chats.chats.deleteChat(user.org_id, chatId, user);
+    const { descendants, cancelledRunIds } = await chats.chats.deleteChat(user.org_id, chatId, user);
+    for (const runId of cancelledRunIds) mirrorFinishedRun(chats.pool, gateway.trace, runId);
     for (const id of [chatId, ...descendants]) {
       if (!chats.runtime.canStopChat(id)) continue;
       await chats.runtime.stopChat(id).catch(() => {});
