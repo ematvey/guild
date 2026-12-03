@@ -321,7 +321,7 @@ export class AgentRunStore {
   private mirrorRun(run: AgentRun, exportTerminal: boolean): void {
     const trace = this.trace;
     if (trace === undefined) return;
-    void this.mirrorContext(run.agent_id, run.thread_id)
+    void trace.trackWrite(this.mirrorContext(run.agent_id, run.thread_id)
       .then((ctx) => {
         if (ctx === null) return;
         return trace.recordTrace({
@@ -343,7 +343,7 @@ export class AgentRunStore {
           finished_at: run.finished_at === null ? null : new Date(run.finished_at),
         }, exportTerminal);
       })
-      .catch(() => {});
+      .catch(() => {}));
   }
 
   private async mirrorContext(
