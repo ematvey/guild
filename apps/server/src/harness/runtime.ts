@@ -96,7 +96,7 @@ import { chatStager } from "../chats/stage.js";
 import { ConversationExecutors } from "./executors.js";
 import { TurnTools, chatExtensionNames } from "./turn-tools.js";
 import { appFunctionCheck } from "../agents/publish-app.js";
-import { appFunctionCall, appFunctionGate, createAppCallGate, renderAppsIndex } from "../agents/app-tools.js";
+import { appFunctionCall, appFunctionGate, createAppCallGate } from "../agents/app-tools.js";
 import type { IntegrationGateway } from "../integrations/plugins.js";
 import { IntegrationAccessStore } from "../platform/store/integration-access.js";
 import { mediaArtifactRegistry } from "./media-registry.js";
@@ -232,7 +232,7 @@ export class GuildRuntime {
    *  thread per script, 300 s deadline, no memory cap beyond wasm32). */
   private readonly codemodeSandbox = new CodemodeSandbox();
   /** The member's paired machines: the per-call target a file tool call
-   *  resolves through `machine`, and the list the prompt and `machine_list`
+   *  resolves through `machine`, and the list `machine_list`
    *  render. */
   private readonly machineTargets: MachineTargets;
   private readonly hub?: MachineDispatchHost;
@@ -515,10 +515,6 @@ export class GuildRuntime {
           ),
       },
       appCallGate,
-      appsIndex: async (orgId, userId) => {
-        const rows = (await stores.apps.listVisible(orgId, [userId])).get(userId) ?? [];
-        return renderAppsIndex(rows);
-      },
       skillRuntime: this.skillsRuntime,
       machines: {
         list: (orgId, userId) => this.machineTargets.list(orgId, userId),
@@ -590,12 +586,8 @@ export class GuildRuntime {
     // models: false — guild's gateway carries only chat models, so the
     // scripts' `models.classify`/`generateImages` surface would be a dead
     // end and its description dead prompt weight.
-    // The default 3000-token inline budget drops the tail of the callable
-    // list once the agent tool set grows, so the section gets 1500 more: the
-    // coding tools carry a `machine` and a `cwd` argument, and the longest
-    // declarations are the first the budget would drop.
     this.codemodeExtension = createNamespacedCodemodeExtension(
-      { sandbox: this.codemodeSandbox, models: false, inlineBudget: 4500 },
+      { sandbox: this.codemodeSandbox, models: false },
       async (conversationId) => [
         ...BUILTIN_TOOL_GROUPS,
         ...(await this.integrationsRuntime.toolGroups(conversationId)),

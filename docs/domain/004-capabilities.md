@@ -44,7 +44,7 @@ A Turn's tool set is assembled at admission, in this order:
 3. **The Member's own MCP servers.**
 4. **Conversation tools,** narrowed by the allowlist.
 
-File and shell tools are called directly. Integration and MCP tools are called through code mode: the model writes a short script that calls `tools.<name>`, and each nested call is gated on its own.
+Workspace file, shell, and Skill tools are called directly. Namespaced tools are called through code mode: the model writes a short script that calls `tools.<name>`, and each nested call is gated on its own.
 
 Before a code-mode script executes, its static check refuses straight-line loops of independent Integration reads and batches of four consecutive independent reads, with a correction asking for `Promise.all`. Read effects come from the admitted Integration declarations; known HubSpot GET and CRM search requests also qualify. Pagination, ordered writes and uncertain dependencies remain sequential. A post-execution timing hint covers serial batches the static check cannot establish.
 
@@ -52,7 +52,7 @@ Each conversation has at most eight tool operations in flight. Installed tool im
 
 Integration calls compare their approval classification with fresh policy when execution begins. A stricter policy ends the call with a retry instruction so it can pass the approval gate again; it never opens an interactive approval while holding an execution slot. The static check declines scripts with shadowed capabilities, duplicate function declarations or unknown object mutations, and excludes file-producing reads from batching advice.
 
-Code mode lists the tools a script can call grouped into namespaces: groups of Guild's own tools, one per Integration (named by its slug), and one per MCP server. A namespace only groups tools for discovery; a script still calls each tool as `tools.<name>`.
+The Code Mode system section lists eligible namespaces by name and short description. A namespace groups Guild tools, an Integration’s tools under its slug, or a personal MCP server’s tools. Scripts use `describeNamespace` for tool names and server usage guidance, `describeTool` for a selected declaration, and `tools.<name>` for execution.
 
 ### The allowlist
 
@@ -102,7 +102,7 @@ Each Integration adds its Tools as `<slug>_<tool>`. This includes the selected p
 
 The HubSpot Integration offers read-class tools for marketing emails, delivery events, audience lists and memberships, campaign assets and v4 workflows. Email attribution keeps the creator, publisher and visible sender address separate from a list maintainer. CRM reads can return property history. These tools preserve complete JSON and the vendor pagination fields; callers follow each page to establish a full result. `hubspot_check_capabilities` probes CRM, email, events, lists, campaigns and workflows independently; the connection save gate checks contacts access only.
 
-A Member adds their own MCP servers in Settings by URL. Guild uses the server name reported during initialization to assign a slug, which the Member can rename. Tools are called as `<slug>_<tool>`. When an available personal MCP tool has the same callable name as an organization tool, the personal tool takes precedence for that Turn and Guild records the collision in tracing. Guild keeps built-in tools when their names collide and uses the first personal connection in slug order when two personal tools have the same callable name. A connection can use static headers or browser authorization. For browser authorization, Guild discovers the authorization server from the remote MCP endpoint and registers a client when the authorization server offers dynamic registration. The Member enters a one-time code from the consent browser to finish connecting. Guild verifies tool access before saving the connection, stores credentials encrypted, and refreshes access tokens when they expire or the MCP server rejects them. The server's tools are discovered at every Turn of that Member's Threads.
+A Member adds their own MCP servers in Settings by URL. Guild uses the server name reported during initialization to assign a slug, which the Member can rename. Tools are called as `<slug>_<tool>`. When an available personal MCP tool has the same callable name as an organization tool, the personal tool takes precedence for that Turn and Guild records the collision in tracing. Guild keeps built-in tools when their names collide and uses the first personal connection in slug order when two personal tools have the same callable name. A connection can use static headers or browser authorization. For browser authorization, Guild discovers the authorization server from the remote MCP endpoint and registers a client when the authorization server offers dynamic registration. The Member enters a one-time code from the consent browser to finish connecting. Guild verifies tool access before saving the connection, stores credentials encrypted, and refreshes access tokens when they expire or the MCP server rejects them. The server's tools are discovered at every Turn of that Member's Threads. Code Mode shows the connection name and a fixed description in its directory. Server-provided descriptions and usage instructions arrive through namespace discovery.
 
 ## Skills
 
@@ -158,7 +158,7 @@ A block is a dialog: it takes one answer. Once any user message follows it in th
 
 An Agent with the App tools works with the Apps its Member can open. The tools are `list_apps` (the Apps, their ids, owners, versions, functions and whether the Member may edit each), `read_app` (one App's manifest and Access list, and its page HTML written into the workspace so the Agent can edit it), `publish_app` (a new App, or a new version of any App the Member may edit), `set_app_access` (the Access list, which needs `edit`), and `call_app` (one data function, as the Member).
 
-The Apps index rides the system prompt: one line per App the Member sees, with its id, version, functions and whether the Agent may edit it. An Agent whose tool list holds no App tool gets no index. Discovery therefore costs no call, and an Agent never has to guess that an App exists.
+The `apps` Code Mode namespace offers `list_apps` for discovering the Apps the Member can open. The tool accepts a search query and includes each matching App’s functions and edit access.
 
 A publish checks every data function against that Member's reach before storing anything, so a wrong tool name or an Integration outside their audience is an error the Agent can fix.
 

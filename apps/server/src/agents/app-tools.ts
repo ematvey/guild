@@ -322,25 +322,6 @@ export function createAppTools(context: AppToolsContext): ToolRegistration[] {
   ];
 }
 
-/** The prompt's `apps` section: the Apps this member can open, one line each,
- *  with the tools that act on them. Read per turn, so a publish or a change
- *  of access reaches the next turn. */
-export const MAX_APPS_INDEX_LINES = 40;
-
-export function renderAppsIndex(rows: readonly AppRow[]): string | null {
-  if (rows.length === 0) return null;
-  const shown = rows.slice(0, MAX_APPS_INDEX_LINES);
-  const lines = shown.map((row) => {
-    const functions = row.functions.map((fn) => fn.name).join(", ");
-    return `- ${row.name} (id ${row.id}, v${row.version}, by ${row.owner_label}${row.can_edit ? ", editable by you" : ""})${functions === "" ? "" : `: ${functions}`}${row.description === "" ? "" : ` — ${row.description}`}`;
-  });
-  return [
-    "Apps this member can open, with their data functions. read_app reads one with its page; call_app runs a function; publish_app publishes a version of one you may edit; set_app_access shares one.",
-    ...lines,
-    ...(rows.length > shown.length ? [`- and ${rows.length - shown.length} more; list_apps shows all`] : []),
-  ].join("\n");
-}
-
 /** The member's reach on one data function's tool, through the same rules a
  *  call runs: the Integration's audience, the Org's curation and the class —
  *  the function's own declaration where the tool's class cannot say it. */

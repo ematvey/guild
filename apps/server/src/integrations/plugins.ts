@@ -74,6 +74,7 @@ export interface IntegrationTurn {
    *  and a manifest. Equal to `slug` for a single-instance kind. */
   kind: string;
   description: string;
+  instructions?: string;
   tools: IntegrationToolInfo[];
   /** The skill slug that documents this integration, from its manifest's
    *  `skills` list. `null` when it names none: the Turn then has no guide
@@ -320,6 +321,7 @@ export async function resolveIntegrations(
       slug: row.name,
       kind: row.kind,
       description: indexDescription(manifest),
+      ...(peer.instructions === undefined ? {} : { instructions: peer.instructions }),
       guide: firstSkill(manifest as { skills?: unknown }),
       tools: listed.map((t) => toMcpToolInfo(row.name, manifest, config, t)),
       rowConfig: config,

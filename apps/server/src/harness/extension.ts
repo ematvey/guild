@@ -12,7 +12,7 @@ import {
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createApprovalGate, type ApprovalGateDeps } from "./approvals.js";
 import { createDownloadTool } from "./chat-files.js";
-import { createMachineListTool, renderMachinesSection, type MachineListDeps } from "./machines.js";
+import { createMachineListTool, type MachineListDeps } from "./machines.js";
 import { CODING_TOOL_NAMES, type IntegrationGate } from "./integrations.js";
 import type { SkillRuntime } from "./skills.js";
 import type { AttachmentStore } from "../platform/store/attachments.js";
@@ -80,7 +80,7 @@ export function buildSystemPrompt(orgPrompt: string | null | undefined, orgName?
       ? orgPrompt.trim()
       : defaultPersona(orgName);
   const codingTools = CODING_TOOL_NAMES.map((name) => `\`${name}\``).join(", ");
-  return `${persona} Coding tools — ${codingTools} — are called directly. Integration and MCP tools run on the Guild server through the codemode tool: write JavaScript that calls \`tools.<name>\`, and \`tools.thread_history\`/\`tools.thread_search\` as nested calls. Inspect and change files with the coding tools before answering anything that could be about files.`;
+  return `${persona} Coding tools — ${codingTools} — and Skill tools are called directly. Namespaced tools run on the Guild server through the codemode tool: write JavaScript that calls \`tools.<name>\` as nested calls. Inspect and change files with the coding tools before answering anything that could be about files.`;
 }
 
 /** The codemode usage notes: what the shipped tool description leaves easy
@@ -89,7 +89,7 @@ export function buildSystemPrompt(orgPrompt: string | null | undefined, orgName?
 export const CODEMODE_NOTES_SECTION_TEXT = [
   "Codemode rules:",
   '- `searchTools`, `ALL_TOOLS`, `describeTool`, `describeNamespace`, `store`, `load`, `text`, `image`, `console`, and `exit` are sandbox globals. Call them bare (`await searchTools("query")`), NEVER as `tools.searchTools` — only the conversation\'s real tools live on `tools`.',
-  "- Coding tools are called directly. Integration, MCP and thread-history tools are script-only: reach them through `codemode` scripts, never as direct calls.",
+  "- Coding tools are called directly. Namespaced tools are script-only: reach them through `codemode` scripts, never as direct calls.",
   "- The `code` parameter is the raw script body: pure JavaScript only, never wrapped in a code fence or quotes, and no prose or explanations inside it.",
   '- Tool arguments are always ONE object per the tool\'s declaration: `await tools.bash({ command: "pwd" })`, never a bare string or number.',
   '- Independent reads run together: `await Promise.all(items.map((item) => tools.x({ item })))`. Preserve ordering when calls depend on earlier results or side effects: ordered writes and a read after a write stay sequential even when the read does not use the write\'s returned value. There is NO sleep, timer, or delay mechanism in the sandbox — never busy-wait on a clock; a script that would run past ~60s should raise the timeout via the first line `// @options: {"timeout_ms": 300000}` or be split.',
@@ -116,11 +116,7 @@ export interface GuildExtensionDeps extends ApprovalGateDeps {
   /** The skills runtime (read_skill/search_skills/push_skill + the
    *  prompt index section); absent in tests without one. */
   skillRuntime?: SkillRuntime;
-  /** The Apps index for one member: the Apps they can open, one line each.
-   *  Absent in tests without an App store. */
-  appsIndex?(orgId: string, userId: string): Promise<string | null>;
-  /** The member's paired machines: the prompt section and `machine_list`
-   *  read the same list. Absent in tests without a machine registry. */
+  /** Lists the member’s paired machines on demand. */
   machines?: MachineListDeps;
   /** Extra task hooks: the run rows' opener, the workspace conflict
    *  journal, tool tracing. */
@@ -168,32 +164,6 @@ export function createGuildExtension(deps: GuildExtensionDeps) {
       return rendered ?? undefined;
     },
   };
-  const appsSection: PromptSection<ToolRegistration> = {
-    key: "apps",
-    async render(input) {
-      const runtime = deps.appsIndex;
-      if (runtime === undefined) return undefined;
-      // Only a conversation whose agent has the App tools gets the index.
-      if (!input.agent.callable.some((tool) => tool.name === "list_apps")) return undefined;
-      const orgId = await deps.orgOfConversation(input.conversationId);
-      if (orgId === null) return undefined;
-      const user = await deps.userOfConversation(input.conversationId);
-      if (user === null) return undefined;
-      return (await runtime(orgId, user.id)) ?? undefined;
-    },
-  };
-  const machinesSection: PromptSection<ToolRegistration> = {
-    key: "machines",
-    async render(input) {
-      const runtime = deps.machines;
-      if (runtime === undefined) return undefined;
-      const orgId = await deps.orgOfConversation(input.conversationId);
-      if (orgId === null) return undefined;
-      const user = await deps.userOfConversation(input.conversationId);
-      if (user === null) return undefined;
-      return renderMachinesSection(await runtime.list(orgId, user.id));
-    },
-  };
   const codemodeNotes: PromptSection<ToolRegistration> = {
     key: "codemode-notes",
     async render() {
@@ -202,25 +172,27 @@ export function createGuildExtension(deps: GuildExtensionDeps) {
   };
   return defineExtension({
     name: "guild",
-    // Skill tools are direct; thread history is script-only (the agent's
-    // own conversations_search/conversation_read are the direct surface).
     tools: [
-      ...(deps.skillRuntime === undefined ? [] : deps.skillRuntime.tools()),
-      ...(deps.threadTools ?? []).map(toolsOnlyCaller),
-      ...(deps.machines === undefined ? [] : [createMachineListTool(deps.machines)]),
-      ...(deps.attachments === undefined || deps.objects === undefined || deps.machineEnv === undefined
-        ? []
-        : [
-            createDownloadTool({
-              attachments: deps.attachments,
-              objects: deps.objects,
-              chatOfConversation: deps.chatOfConversation,
-              orgOfConversation: deps.orgOfConversation,
-              machineEnv: deps.machineEnv,
-            }),
-          ]),
+      ...(deps.skillRuntime?.tools() ?? []),
+      ...[
+        ...(deps.threadTools ?? []),
+        ...(deps.machines === undefined ? [] : [createMachineListTool(deps.machines)]),
+        ...(deps.attachments === undefined ||
+        deps.objects === undefined ||
+        deps.machineEnv === undefined
+          ? []
+          : [
+              createDownloadTool({
+                attachments: deps.attachments,
+                objects: deps.objects,
+                chatOfConversation: deps.chatOfConversation,
+                orgOfConversation: deps.orgOfConversation,
+                machineEnv: deps.machineEnv,
+              }),
+            ]),
+      ].map(toolsOnlyCaller),
     ],
-    sections: [section, skillsSection, appsSection, machinesSection, codemodeNotes],
+    sections: [section, skillsSection, codemodeNotes],
     hooks: [createApprovalGate(deps), ...(deps.toolHooks ?? [])],
   });
 }

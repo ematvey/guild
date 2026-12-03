@@ -1,16 +1,9 @@
-// The user-MCP chat runtime: per turn the chat owner's enabled MCP servers
-// resolve into a snapshot, one dynamic per-conversation registry extension carries
-// the prompt index, and every discovered tool is available to codemode as
-// mcp<length>_<server>_<tool> (no disclosure pair — the scale is small and
-// the user owns the servers). Nothing is cached across turns: discovery is
-// per-turn; secrets never ride the snapshot (headers re-decrypt at call
-// time); one unreachable server degrades to a diagnostic line, never a
-// failed turn.
+// The turn snapshot contains personal MCP tool declarations and optional server
+// guidance. Code Mode discloses the guidance when a script opens a namespace.
 
 import type { Context } from "@earendil-works/chord";
 import type {
   Extension,
-  PromptSection,
   Registry,
   ToolExecutionApi,
   ToolExecutionResult,
@@ -36,11 +29,9 @@ interface TurnSnapshot {
   orgId: string;
   chatId: string;
   userId: string;
-  /** The turn's enabled rows (headers still encrypted). */
-  servers: { id: string; name: string; url: string; headersEnc: Buffer | null }[];
+  /** Enabled connections and their server-provided discovery metadata. */
+  servers: { id: string; name: string; description?: string; instructions?: string }[];
   tools: ResolvedTool[];
-  /** The prompt-index lines (reachable servers + unreachable diagnostics). */
-  lines: string[];
 }
 
 export interface UserMcpRuntimeDeps {
@@ -106,7 +97,7 @@ export class UserMcpRuntime {
     signal?: AbortSignal,
     reservedNames?: ReadonlySet<string>,
   ): Promise<TurnSnapshot> {
-    const base: TurnSnapshot = { orgId, chatId, userId: "", servers: [], tools: [], lines: [] };
+    const base: TurnSnapshot = { orgId, chatId, userId: "", servers: [], tools: [] };
     let owner: { org_id: string; user_id: string } | null;
     try {
       owner = await this.deps.chatOwnerOf(chatId);
@@ -132,18 +123,18 @@ export class UserMcpRuntime {
           index: number;
           server: TurnSnapshot["servers"][number];
           tools: ResolvedTool[];
-          line: string;
         }[] = [];
         for (;;) {
           const index = next++;
           const row = rows[index];
           if (!row) break;
           const tools: ResolvedTool[] = [];
-          let line = "";
-          const server = { id: row.id, name: row.name, url: row.url, headersEnc: row.headers_enc };
+          const server: TurnSnapshot["servers"][number] = { id: row.id, name: row.name };
 
           try {
             const peer = await this.deps.store.connect(row, masterKey, deadline);
+            server.description = peer.description;
+            server.instructions = peer.instructions;
             const listed = await peer.listTools();
             for (const tool of listed) {
               toolSchema(tool.inputSchema);
@@ -155,12 +146,11 @@ export class UserMcpRuntime {
                 inputSchema: tool.inputSchema,
               });
             }
-            line = `MCP ${row.name}: ${listed.length} tools — call ${namespacedTool(row.name, "<tool>")} through codemode; its schema is available to scripts.`;
-          } catch (error) {
+          } catch {
             tools.length = 0;
-            line = `MCP ${row.name}: unreachable (${(error as Error).message})`;
+            this.deps.log.warn({ connectionId: row.id }, "personal MCP tool discovery failed");
           }
-          results.push({ index, server, tools, line });
+          results.push({ index, server, tools });
         }
         return results;
       }),
@@ -181,36 +171,16 @@ export class UserMcpRuntime {
         return true;
       });
       base.tools.push(...tools);
-      base.lines.push(
-        tools.length === result.tools.length
-          ? result.line
-          : `MCP ${result.server.name}: ${tools.length} tools available.`,
-      );
     }
     signal?.throwIfAborted();
     return base;
   }
 
-  /** Installs (or replaces in place) the per-conversation extension: the prompt
-   *  index section plus every declared tool (pi-durable resolves a
-   *  conversation's tool allow-list against the installed extensions — the
-   *  integrations runtime carries its connector tools the same way). */
   private installUserExtension(snapshot: TurnSnapshot, conversationId: number): Extension<ToolRegistration> {
     const tools = snapshot.tools.map((t) => this.toolRegistration(t));
-    const runtime = this;
-    const section: PromptSection<ToolRegistration> = {
-      key: "user-mcp",
-      tag: false,
-      async render(input) {
-        const snap = runtime.snapshots.get(Number(input.conversationId));
-        if (snap === undefined || snap.servers.length === 0) return undefined;
-        return `User MCP servers (their tools are available to codemode):\n${snap.lines.map((line) => `- ${line}`).join("\n")}`;
-      },
-    };
     const extension: Extension<ToolRegistration> = {
       name: this.extensionName(snapshot.userId, conversationId),
       tools,
-      sections: [section],
     };
     this.registry.install(extension);
     return extension;
@@ -221,11 +191,19 @@ export class UserMcpRuntime {
   async toolGroups(conversationId: number): Promise<ToolGroup[]> {
     const snapshot = this.snapshots.get(conversationId);
     if (snapshot === undefined) return [];
+    const servers = new Map(snapshot.servers.map((server) => [server.id, server]));
     const groups = new Map<string, ToolGroup & { tools: string[] }>();
     for (const tool of snapshot.tools) {
       let group = groups.get(tool.serverId);
       if (group === undefined) {
-        group = { name: tool.serverName, description: `Your MCP server ${tool.serverName}.`, tools: [] };
+        const server = servers.get(tool.serverId);
+        const guidance = [server?.description, server?.instructions].filter(Boolean).join("\n\n");
+        group = {
+          name: tool.serverName,
+          description: "Personal MCP connection.",
+          ...(guidance ? { instructions: guidance } : {}),
+          tools: [],
+        };
         groups.set(tool.serverId, group);
       }
       group.tools.push(namespacedTool(tool.serverName, tool.toolName));
