@@ -158,7 +158,7 @@ def fetch(url: str, max_bytes: int, timeout_ms: int) -> dict:
             if status in REDIRECTS and redirect:
                 url = redirect.decode("utf-8")
                 continue
-            content_type = curl.getinfo(CurlInfo.CONTENT_TYPE).decode("latin-1")
+            content_type = (curl.getinfo(CurlInfo.CONTENT_TYPE) or b"").decode("latin-1")
         finally:
             curl.close()
 

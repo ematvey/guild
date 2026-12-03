@@ -22,7 +22,8 @@ class Fixture(BaseHTTPRequestHandler):
             return
         body = gzip.compress(b"a" * 50_000)
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
+        if self.path != "/untyped":
+            self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -71,6 +72,11 @@ class FetchTests(unittest.TestCase):
                 self.assertEqual(result["text"], "a" * 17)
                 self.assertEqual(result["bytes"], 17)
                 self.assertTrue(result["truncated"])
+                with patch("fetch.public_target", side_effect=fixture_target):
+                    untyped = fetch(f"http://fixture.example.test:{server.server_port}/untyped", 17, 2000)
+                self.assertEqual(untyped["status"], 200)
+                self.assertEqual(untyped["content_type"], "")
+                self.assertTrue(untyped["binary"])
             finally:
                 server.shutdown()
 

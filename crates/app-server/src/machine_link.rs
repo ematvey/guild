@@ -203,9 +203,18 @@ async fn ws_session(
         loop {
             let (frame, _permit) = tokio::select! {
                 biased;
-                Some(control) = control_rx.recv() => (control, None),
+                control = control_rx.recv(), if !result_rx.is_closed() => {
+                    match control {
+                        Some(frame) => (frame, None),
+                        None => {
+                            // Stop accepting results and drain the ones already queued.
+                            result_rx.close();
+                            continue;
+                        }
+                    }
+                },
                 Some((result, permit)) = result_rx.recv() => (result, Some(permit)),
-                else => break,
+                else => (WsMessage::Close(None), None),
             };
             let close = frame.is_close();
             if !matches!(
@@ -358,7 +367,6 @@ async fn ws_session(
         }
     };
     executions.shutdown().await;
-    let _ = control_tx.try_send(WsMessage::Close(None));
     drop(control_tx);
     drop(queue_result);
     let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer).await;

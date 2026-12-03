@@ -339,7 +339,9 @@ fn activate_bundle(candidate: &Path, dest: &Path, moved_old: bool) -> anyhow::Re
         return Err(e).context("install failed");
     }
     if moved_old {
-        std::fs::remove_dir_all(previous)?;
+        if let Err(error) = std::fs::remove_dir_all(previous) {
+            crate::trace!("skill backup cleanup failed: {error}");
+        }
     }
     Ok(())
 }
@@ -455,7 +457,13 @@ pub fn uninstall_skill(
     let dest = skill_dir(project_dir, slug, global)?;
     let _lock = lock_skills(dest.parent().expect("skill directory parent"))
         .map_err(|e| CloudError::Request(e.to_string()))?;
-    installed_provenance(&dest, slug).map_err(|e| CloudError::Request(e.to_string()))?;
+    let provenance =
+        installed_provenance(&dest, slug).map_err(|e| CloudError::Request(e.to_string()))?;
+    if !provenance.sync_workspaces.is_empty() {
+        return Err(CloudError::Request(
+            "skill is managed by workspace sync".into(),
+        ));
+    }
     std::fs::remove_dir_all(&dest)
         .map_err(|e| CloudError::Request(format!("remove failed: {e}")))?;
     prune_pending(&dest, &SkillProvenance::default())

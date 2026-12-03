@@ -191,6 +191,23 @@ async fn uninstall_refuses_dirs_guild_did_not_install() {
     .unwrap();
     assert!(registry_client::uninstall_skill(Some(&project), "hand-made", false).is_err());
     assert!(dest.join("SKILL.md").is_file());
+
+    let provenance = registry_client::SkillProvenance {
+        source: "registry".into(),
+        slug: "hand-made".into(),
+        sync_workspaces: [("https://guild.example.test".into(), "sha256:claimed".into())].into(),
+        ..Default::default()
+    };
+    registry_client::write_sidecar(&dest, &provenance).unwrap();
+    let error = registry_client::uninstall_skill(Some(&project), "hand-made", false).unwrap_err();
+    assert!(error.to_string().contains("managed by workspace sync"));
+    assert!(dest.join("SKILL.md").is_file());
+    assert_eq!(
+        registry_client::read_sidecar(&dest)
+            .unwrap()
+            .sync_workspaces,
+        provenance.sync_workspaces
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
