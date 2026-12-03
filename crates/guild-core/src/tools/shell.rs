@@ -34,6 +34,11 @@ const MAX_PIPE_BYTES: usize = 64 * 1024;
 // pointer nothing can follow.
 const FULL_OUTPUT_DIR: &str = ".guild/full-output";
 
+/// Names one full-output file per call. The machine runs tool calls
+/// concurrently, so the name needs a component that two calls in the same
+/// millisecond never share.
+static SPILL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The full-output file of one call: its folder and its name stem.
 struct Spill {
     dir: PathBuf,
@@ -46,9 +51,10 @@ impl Spill {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
+        let seq = SPILL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
             dir: workdir.join(FULL_OUTPUT_DIR),
-            stem: format!("execute-{millis}-{}", std::process::id()),
+            stem: format!("execute-{millis}-{}-{seq}", std::process::id()),
         }
     }
 
@@ -68,15 +74,28 @@ struct Captured {
     part: Option<PathBuf>,
 }
 
-/// Drains one pipe to the end. The first `threshold` bytes of the call are
-/// kept in memory (each pipe keeps its own head); past that, this pipe's
-/// bytes go to its part file as they arrive, so memory stays bounded while
-/// the file stays complete.
+/// The caller's spill thresholds: past either one, the call writes its file.
+struct SpillLimits {
+    bytes: usize,
+    lines: usize,
+}
+
+/// What the call has produced so far, shared by both pipes.
+#[derive(Default)]
+struct Seen {
+    bytes: std::sync::atomic::AtomicUsize,
+    lines: std::sync::atomic::AtomicUsize,
+}
+
+/// Drains one pipe to the end. Output inside the thresholds is kept in
+/// memory (each pipe keeps its own head); past them, this pipe's bytes go to
+/// its part file as they arrive, so memory stays bounded while the file
+/// stays complete.
 async fn collect_pipe(
     mut pipe: impl tokio::io::AsyncRead + Unpin,
     part: PathBuf,
-    threshold: usize,
-    seen: &std::sync::atomic::AtomicUsize,
+    limits: &SpillLimits,
+    seen: &Seen,
 ) -> std::io::Result<Captured> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut kept = Vec::new();
@@ -88,8 +107,17 @@ async fn collect_pipe(
             break;
         }
         let chunk = &buffer[..n];
-        let before = seen.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-        if file.is_none() && before + n > threshold {
+        let before = seen
+            .bytes
+            .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
+        let counted = seen
+            .lines
+            .fetch_add(newlines, std::sync::atomic::Ordering::Relaxed);
+        // A chunk that ends mid-line counts that line: the caller keeps
+        // whole lines, so a run of short lines is cut at a line boundary.
+        let lines = counted + newlines + usize::from(chunk.last() != Some(&b'\n'));
+        if file.is_none() && (before + n > limits.bytes || lines > limits.lines) {
             if let Some(parent) = part.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
@@ -197,12 +225,21 @@ fn process_tree(child: &tokio::process::Child) -> std::io::Result<ProcessTree> {
     }
 }
 
-/// The spill threshold of one call, or no spill at all.
-fn spill_threshold(spill: Option<(&Spill, usize)>) -> usize {
-    spill.map(|(_, threshold)| threshold).unwrap_or(usize::MAX)
+/// The spill thresholds of one call, or none at all.
+fn spill_limits(spill: Option<(&Spill, &SpillLimits)>) -> SpillLimits {
+    match spill {
+        Some((_, limits)) => SpillLimits {
+            bytes: limits.bytes,
+            lines: limits.lines,
+        },
+        None => SpillLimits {
+            bytes: usize::MAX,
+            lines: usize::MAX,
+        },
+    }
 }
 
-fn spill_part(spill: Option<(&Spill, usize)>, stream: &str) -> PathBuf {
+fn spill_part(spill: Option<(&Spill, &SpillLimits)>, stream: &str) -> PathBuf {
     spill.map(|(s, _)| s.part(stream)).unwrap_or_default()
 }
 
@@ -253,7 +290,7 @@ async fn write_full_output(
 async fn run_bounded(
     cmd: &mut tokio::process::Command,
     timeout_ms: u64,
-    spill: Option<(&Spill, usize)>,
+    spill: Option<(&Spill, &SpillLimits)>,
 ) -> Result<(std::process::Output, [Option<PathBuf>; 2]), ToolFailure> {
     #[cfg(unix)]
     cmd.process_group(0);
@@ -276,20 +313,11 @@ async fn run_bounded(
         .map_err(|e| ToolFailure::Execution(format!("process job failed: {e}")))?;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let seen = std::sync::atomic::AtomicUsize::new(0);
+    let seen = Seen::default();
+    let limits = spill_limits(spill);
     let result = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-        let out = collect_pipe(
-            stdout,
-            spill_part(spill, "stdout"),
-            spill_threshold(spill),
-            &seen,
-        );
-        let err = collect_pipe(
-            stderr,
-            spill_part(spill, "stderr"),
-            spill_threshold(spill),
-            &seen,
-        );
+        let out = collect_pipe(stdout, spill_part(spill, "stdout"), &limits, &seen);
+        let err = collect_pipe(stderr, spill_part(spill, "stderr"), &limits, &seen);
         let (status, stdout, stderr) = tokio::join!(child.wait(), out, err);
         Ok::<_, std::io::Error>((status?, stdout?, stderr?))
     })
@@ -529,15 +557,22 @@ impl Tool for RunCommand {
             c.creation_flags(CREATE_NO_WINDOW);
             c
         };
-        // The caller names the spill threshold (`spill_after_bytes`): the
-        // harness asks for one below its own retained window, so the file
-        // exists whenever the window would cut the output.
-        let threshold = args["spill_after_bytes"]
-            .as_u64()
-            .map(|n| n as usize)
-            .unwrap_or(MAX_MODEL_OUTPUT);
+        // The caller names the spill thresholds (`spill_after_bytes`,
+        // `spill_after_lines`): the harness asks for values below its own
+        // retained window, so the file exists whenever the window would cut
+        // the output. A caller that names neither gets the model ceiling.
+        let limits = SpillLimits {
+            bytes: args["spill_after_bytes"]
+                .as_u64()
+                .map(|n| n as usize)
+                .unwrap_or(MAX_MODEL_OUTPUT),
+            lines: args["spill_after_lines"]
+                .as_u64()
+                .map(|n| n as usize)
+                .unwrap_or(usize::MAX),
+        };
         let spill = Spill::new(workdir);
-        let (out, parts) = run_bounded(&mut cmd, timeout_ms, Some((&spill, threshold))).await?;
+        let (out, parts) = run_bounded(&mut cmd, timeout_ms, Some((&spill, &limits))).await?;
 
         // WSL self-heal: on the interop-ENOEXEC signature, repair the binfmt
         // entry and run the command once more. The first attempt never ran
@@ -551,7 +586,7 @@ impl Tool for RunCommand {
                 if wsl_heal_interop(distro).await {
                     let argv = wsl_timed_shell_argv(distro, cd, &command, timeout_ms);
                     let retried =
-                        run_bounded(&mut wsl_child(&argv), timeout_ms, Some((&spill, threshold)))
+                        run_bounded(&mut wsl_child(&argv), timeout_ms, Some((&spill, &limits)))
                             .await?;
                     (retried, true)
                 } else {
@@ -576,7 +611,7 @@ impl Tool for RunCommand {
         }
         let full_output = if parts[0].is_some()
             || parts[1].is_some()
-            || out.stdout.len() + out.stderr.len() > threshold
+            || out.stdout.len() + out.stderr.len() > limits.bytes
         {
             write_full_output(&out, &parts, &spill).await
         } else {
@@ -617,7 +652,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guild-spill-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let spill = Spill::new(&dir);
-        let (out, parts) = run_bounded(&mut noisy, 5000, Some((&spill, MAX_PIPE_BYTES)))
+        let limits = SpillLimits {
+            bytes: MAX_PIPE_BYTES,
+            lines: usize::MAX,
+        };
+        let (out, parts) = run_bounded(&mut noisy, 5000, Some((&spill, &limits)))
             .await
             .unwrap();
         assert!(out.stdout.len() <= MAX_PIPE_BYTES);
@@ -661,6 +700,27 @@ mod tests {
         );
         // The model's own view stays inside the window.
         assert!(outcome.output_for_model.len() <= MAX_MODEL_OUTPUT + 16);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_spills_on_lines_below_the_byte_threshold() {
+        let dir = std::env::temp_dir().join(format!("guild-lines-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 5000 short lines: far under the byte threshold, past the line one.
+        let args = serde_json::json!({
+            "command": "seq 1 5000",
+            "spill_after_bytes": 1_000_000,
+            "spill_after_lines": 100,
+        });
+        let outcome = RunCommand.run(&dir, args).await.unwrap();
+        let path = outcome.meta.as_ref().unwrap()["full_output_path"]
+            .as_str()
+            .expect("full_output_path in the meta");
+        let body = std::fs::read_to_string(path).unwrap();
+        assert!(body.contains("\n5000\n"), "every line is in the file");
+        assert!(body.len() < 1_000_000);
         std::fs::remove_dir_all(&dir).ok();
     }
 

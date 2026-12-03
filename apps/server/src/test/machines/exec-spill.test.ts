@@ -40,7 +40,11 @@ describe("machine exec and the full-output file", () => {
     const result = await env(dispatch).exec("ls", { spill: { afterBytes: 51_200, afterLines: 2000 } }, {} as never);
 
     expect(calls[0]?.name).toBe("execute");
-    expect(calls[0]?.args).toMatchObject({ command: "ls", spill_after_bytes: 51_200 });
+    expect(calls[0]?.args).toMatchObject({
+      command: "ls",
+      spill_after_bytes: 51_200,
+      spill_after_lines: 2000,
+    });
     expect(result).toEqual({ ok: true, value: { exitCode: 0, spillPath: path } });
   });
 
@@ -50,6 +54,7 @@ describe("machine exec and the full-output file", () => {
     const result = await env(dispatch).exec("ls", undefined, {} as never);
 
     expect(calls[0]?.args).not.toHaveProperty("spill_after_bytes");
+    expect(calls[0]?.args).not.toHaveProperty("spill_after_lines");
     expect(result).toEqual({ ok: true, value: { exitCode: 0 } });
   });
 

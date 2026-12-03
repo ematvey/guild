@@ -558,16 +558,20 @@ export class MachineExecutionEnv implements ExecutionEnv {
     // argv form over machine dispatch).
     const line = typeof command === "string" ? command : command.map(shellQuote).join(" ");
     let streamed = 0;
-    // The caller's spill threshold goes with the command: the machine writes
+    // The caller's spill thresholds go with the command: the machine writes
     // the complete output to a file inside the workspace and answers with its
-    // path, and the harness names that path to the model.
-    const spillAfter = options?.spill?.afterBytes;
+    // path, and the harness names that path to the model. Both thresholds
+    // travel — a run of short lines can pass the line limit under the byte
+    // one, and the harness cuts its window on either.
+    const spill = options?.spill;
     const outcome = await this.runTool(
       "execute",
       {
         command: line,
         timeout_ms: timeoutMs,
-        ...(spillAfter === undefined ? {} : { spill_after_bytes: spillAfter }),
+        ...(spill === undefined
+          ? {}
+          : { spill_after_bytes: spill.afterBytes, spill_after_lines: spill.afterLines }),
       },
       _context,
     );
