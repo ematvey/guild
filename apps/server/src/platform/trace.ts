@@ -12,7 +12,8 @@
 
 import { createHash } from "node:crypto";
 import { clickhouseDateTime, clickhouseDateTime64, type ClickhouseClient } from "./clickhouse.js";
-import { errorText } from "./usage.js";
+import type { PlatformPool } from "./db.js";
+import { errorText, primaryTeamId } from "./usage.js";
 
 /** The zero uuid: "no parent" on a payload row and "no chain row yet". */
 const NO_PARENT = "00000000-0000-0000-0000-000000000000";
@@ -97,6 +98,7 @@ export interface TraceSpanInput {
   attributes?: Record<string, unknown>;
   /** The gateway request id (LLM spans); also the payload join key. */
   request_id?: string | null;
+  systemInstructions?: string;
   /** 'model' or 'judge' for LLM spans; empty otherwise. */
   caller?: string;
 }
@@ -118,6 +120,8 @@ export interface TraceRecordInput {
   error?: string;
   started_at: Date;
   finished_at?: Date | null;
+  input?: string;
+  output?: string;
 }
 
 export interface LlmTraceCall {
@@ -149,6 +153,9 @@ export interface LlmTraceCall {
   /** Judge rows only; null for model calls. */
   verdict: boolean | null;
   verdict_reason: string;
+  input?: string;
+  output?: string;
+  systemInstructions?: string;
   prompt_chars: number;
   completion_chars: number;
 }
@@ -233,12 +240,22 @@ export class TraceStore {
   /** Writes started and not yet settled (they never reject). */
   private readonly writes = new Set<Promise<void>>();
 
+  private activeExports = 0;
+  private readonly exportQueue: (() => void)[] = [];
+
   constructor(
     readonly client: ClickhouseClient,
     /** Request/response payload capture (GUILD_TRACE_PAYLOADS, default on;
      *  "0" turns the bodies off). */
     private readonly tracePayloads: boolean,
+    private readonly otlpEndpoint?: string,
+    private readonly pool?: PlatformPool,
+    private readonly includeUserEmail = true,
   ) {}
+
+  get capturesOtlpContent(): boolean {
+    return Boolean(this.otlpEndpoint && this.tracePayloads);
+  }
 
   /** Idempotent DDL for the trace tables; runs once per sink. */
   ensureOnce(): Promise<void> {
@@ -320,7 +337,20 @@ export class TraceStore {
     while (this.writes.size > 0) await Promise.all([...this.writes]);
   }
 
-  private track(write: Promise<void>): Promise<void> {
+  /** Give completed telemetry a chance to leave before the process exits. */
+  async drain(timeoutMs: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.idle(),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  trackWrite(write: Promise<void>): Promise<void> {
     this.writes.add(write);
     void write.then(() => this.writes.delete(write));
     return write;
@@ -328,8 +358,24 @@ export class TraceStore {
 
   /** Records one run (or updates it: ReplacingMergeTree keeps the newest
    *  `updated_at` row). Every failure is logged and dropped. */
-  recordTrace(trace: TraceRecordInput): Promise<void> {
-    return this.track(this.writeTrace(trace));
+  recordTrace(trace: TraceRecordInput, exportTerminal = true): Promise<void> {
+    if (exportTerminal && trace.finished_at) {
+      this.exportSpan(trace.trace_id, trace.trace_id, trace.parent_trace_id, "invoke_agent",
+        trace.started_at, trace.finished_at, trace.status === "failed", {
+          "gen_ai.operation.name": "invoke_agent",
+          "gen_ai.agent.id": trace.agent_id,
+          "gen_ai.agent.name": trace.agent_name,
+          "gen_ai.input.messages": this.capturesOtlpContent ? trace.input : undefined,
+          "gen_ai.output.messages": this.capturesOtlpContent ? trace.output : undefined,
+          "gen_ai.conversation.id": trace.session_id,
+          "guild.run.id": trace.trace_id,
+          "guild.parent_run.id": trace.parent_trace_id,
+          "guild.run.trigger": trace.trigger,
+          "guild.routine.id": trace.routine_id,
+          "guild.run.status": trace.status,
+        });
+    }
+    return this.trackWrite(this.writeTrace(trace));
   }
 
   private async writeTrace(trace: TraceRecordInput): Promise<void> {
@@ -366,7 +412,170 @@ export class TraceStore {
 
   /** Records one span (LLM call, tool call, or synthetic step). */
   recordSpan(span: TraceSpanInput): Promise<void> {
-    return this.track(this.writeSpan(span));
+    if (span.run_id && span.end_time && (span.span_type === "llm" || span.span_type === "tool")) {
+      const modelCall = span.span_type === "llm";
+      const operation = modelCall ? "chat" : "execute_tool";
+      const target = modelCall ? span.model : span.name;
+      const callId = modelCall ? undefined : span.attributes?.call_id;
+      const parentCallId = modelCall ? undefined : span.attributes?.parent_call_id;
+      // Nested calls can finish before their parent. Derive both IDs from the
+      // recorded call identity so export order does not affect the tree.
+      const spanId = typeof callId === "string" && callId ? `${span.run_id}:tool:${callId}` : span.span_id;
+      const parentId = typeof parentCallId === "string" && parentCallId
+        ? `${span.run_id}:tool:${parentCallId}`
+        : span.run_id;
+      this.exportSpan(span.trace_id, spanId, parentId, target ? `${operation} ${target}` : operation,
+        span.start_time, span.end_time, span.status === "error", {
+          "gen_ai.operation.name": operation,
+          "gen_ai.conversation.id": span.session_id,
+          "gen_ai.provider.name": span.provider,
+          "gen_ai.request.model": span.model,
+          "gen_ai.response.finish_reasons": typeof span.attributes?.finish_reason === "string" && span.attributes.finish_reason
+            ? [span.attributes.finish_reason] : undefined,
+          "guild.model.cost_usd": modelCall ? span.cost_usd : undefined,
+          "gen_ai.system_instructions": modelCall && this.capturesOtlpContent ? span.systemInstructions : undefined,
+          "gen_ai.usage.input_tokens": span.tokens_in,
+          "gen_ai.usage.output_tokens": span.tokens_out,
+          "gen_ai.usage.reasoning.output_tokens": span.reasoning_tokens || undefined,
+          "gen_ai.tool.name": modelCall ? undefined : span.name,
+          "gen_ai.tool.call.id": typeof callId === "string" ? callId : undefined,
+          "guild.run.id": span.run_id,
+          [modelCall ? "gen_ai.input.messages" : "gen_ai.tool.call.arguments"]:
+            this.capturesOtlpContent ? span.input : undefined,
+          [modelCall ? "gen_ai.output.messages" : "gen_ai.tool.call.result"]:
+            this.capturesOtlpContent ? span.output : undefined,
+        }, modelCall ? 3 : 1);
+    }
+    return this.trackWrite(this.writeSpan(span));
+  }
+
+  private exportSpan(
+    traceId: string,
+    spanId: string,
+    parentId: string | null | undefined,
+    name: string,
+    start: Date,
+    end: Date,
+    failed: boolean,
+    attributes: Record<string, string | number | string[] | null | undefined>,
+    kind = 1,
+  ): void {
+    if (!this.otlpEndpoint) return;
+    if (this.exportQueue.length >= 256) {
+      console.warn("OTLP trace export queue full");
+      return;
+    }
+    const endpoint = this.otlpEndpoint;
+    const id = (value: string, length: number) => createHash("sha256").update(value).digest("hex").slice(0, length);
+    const timestamp = (value: Date) => String(BigInt(value.getTime()) * 1_000_000n);
+    const send = async () => {
+      const headers = new Headers({ "content-type": "application/json" });
+      const identity = await this.pool?.query<{
+        root_id: string;
+        user_id: string | null;
+        user_email: string | null;
+        org_id: string;
+        chat_id: string | null;
+        thread_id: string;
+        thread_type: string | null;
+        execution_role: string | null;
+        root_execution_role: string | null;
+        trigger: string;
+        root_trigger: string;
+        agent_id: string;
+        agent_name: string;
+      }>(`WITH RECURSIVE ancestors AS (
+           SELECT id, parent_run_id, user_id, internal, thread_id, agent_id, trigger, 0 AS depth
+           FROM agent_runs WHERE id = $1
+           UNION ALL
+           SELECT r.id, r.parent_run_id, r.user_id, r.internal, r.thread_id, r.agent_id, r.trigger, a.depth + 1
+           FROM ancestors a JOIN agent_runs r ON r.id = a.parent_run_id
+           WHERE a.depth < 32
+         )
+         SELECT root.id AS root_id, CASE WHEN root.internal THEN NULL ELSE root.user_id END AS user_id,
+                member.email AS user_email, a.org_id, t.chat_id, current_run.thread_id, current_run.trigger, root.trigger AS root_trigger,
+                current_thread.type AS thread_type, current_thread.execution_role,
+                t.execution_role AS root_execution_role, a.id AS agent_id, a.name AS agent_name
+         FROM (SELECT * FROM ancestors ORDER BY depth DESC LIMIT 1) root
+         JOIN ancestors current_run ON current_run.depth = 0
+         JOIN agents a ON a.id = current_run.agent_id
+         LEFT JOIN users member ON $2::boolean AND NOT root.internal
+           AND member.id = root.user_id AND member.org_id = a.org_id
+         LEFT JOIN agent_threads t ON t.id = root.thread_id
+         LEFT JOIN agent_threads current_thread ON current_thread.id = current_run.thread_id`, [traceId, this.includeUserEmail])
+        .then((result) => result.rows[0]).catch(() => undefined);
+      const teamId = identity?.user_id
+        ? await primaryTeamId(this.pool ?? null, identity.user_id, identity.org_id).catch(() => null)
+        : null;
+      const otlpAttributes = Object.entries({
+        ...attributes,
+        "gen_ai.conversation.id": identity?.chat_id ?? attributes["gen_ai.conversation.id"],
+        "gen_ai.agent.id": identity?.agent_id ?? attributes["gen_ai.agent.id"],
+        "gen_ai.agent.name": identity?.agent_name ?? attributes["gen_ai.agent.name"],
+        "user.id": identity?.user_id,
+        "user.email": identity?.user_email,
+        "guild.org.id": identity?.org_id,
+        "guild.team.id": teamId,
+        "guild.thread.id": identity?.thread_id,
+        "guild.thread.type": identity?.thread_type,
+        "guild.run.trigger": identity?.trigger ?? attributes["guild.run.trigger"],
+        "guild.run.execution_role": identity?.execution_role,
+        "guild.root_run.trigger": identity?.root_trigger,
+        "guild.root_run.execution_role": identity?.root_execution_role,
+      }).flatMap<{ key: string; value: {
+        stringValue?: string;
+        intValue?: string;
+        doubleValue?: number;
+        arrayValue?: { values: { stringValue: string }[] };
+      } }>(([key, value]) => {
+        if (value == null || value === "") return [];
+        if (Array.isArray(value)) {
+          return [{ key, value: { arrayValue: { values: value.map((item) => ({ stringValue: item })) } } }];
+        }
+        if (typeof value === "string") return [{ key, value: { stringValue: value } }];
+        if (key === "guild.model.cost_usd") return [{ key, value: { doubleValue: value } }];
+        return [{ key, value: { intValue: String(value) } }];
+      });
+      if (failed) otlpAttributes.push({ key: "error.type", value: { stringValue: "operation_failed" } });
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        redirect: "error",
+        signal: AbortSignal.timeout(5_000),
+        body: JSON.stringify({
+          resourceSpans: [{
+            resource: { attributes: [{ key: "service.name", value: { stringValue: "guild" } }] },
+            scopeSpans: [{
+              scope: { name: "guild.genai" },
+              spans: [{
+                traceId: id(identity?.root_id ?? traceId, 32),
+                spanId: id(spanId, 16),
+                parentSpanId: parentId ? id(parentId, 16) : undefined,
+                name,
+                kind,
+                startTimeUnixNano: timestamp(start),
+                endTimeUnixNano: timestamp(end),
+                attributes: otlpAttributes,
+                status: { code: failed ? 2 : 0 },
+              }],
+            }],
+          }],
+        }),
+      });
+      await response.body?.cancel();
+      if (!response.ok) console.warn(`OTLP trace export failed (HTTP ${response.status})`);
+    };
+    void this.trackWrite(new Promise<void>((resolve) => {
+      this.exportQueue.push(() => {
+        this.activeExports++;
+        void send().catch(() => console.warn("OTLP trace export failed")).finally(() => {
+          this.activeExports--;
+          resolve();
+          this.exportQueue.shift()?.();
+        });
+      });
+      if (this.activeExports < 8) this.exportQueue.shift()?.();
+    }));
   }
 
   private async writeSpan(span: TraceSpanInput): Promise<void> {
@@ -398,8 +607,8 @@ export class TraceStore {
           reasoning_tokens: span.reasoning_tokens ?? 0,
           cost_usd: span.cost_usd ?? 0,
           error: (span.error ?? "").slice(0, 2000),
-          input: (span.input ?? "").slice(0, 200_000),
-          output: (span.output ?? "").slice(0, 200_000),
+          input: span.span_type === "llm" ? "" : (span.input ?? "").slice(0, 200_000),
+          output: span.span_type === "llm" ? "" : (span.output ?? "").slice(0, 200_000),
           attributes: JSON.stringify(span.attributes ?? {}).slice(0, 20_000),
           request_id: span.request_id ?? null,
           caller: span.caller ?? "",
@@ -428,6 +637,9 @@ export class TraceStore {
       start_time: new Date(call.ts.getTime() - call.duration_ms),
       end_time: call.ts,
       duration_ms: call.duration_ms,
+      input: call.input,
+      systemInstructions: call.systemInstructions,
+      output: call.output,
       model: call.model,
       provider: call.provider,
       tokens_in: call.tokens_in,
@@ -466,7 +678,7 @@ export class TraceStore {
     traceId: string = requestId,
   ): Promise<void> {
     if (!this.tracePayloads) return Promise.resolve();
-    return this.track(this.writePayload(requestId, orgId, kind, body, traceId));
+    return this.trackWrite(this.writePayload(requestId, orgId, kind, body, traceId));
   }
 
   private async writePayload(

@@ -100,6 +100,8 @@ export interface Config {
    *  llm_payloads request/response bodies. Set GUILD_TRACE_PAYLOADS=0 to
    *  keep the span metadata (agent_spans) without the bodies. */
   tracePayloads: boolean;
+  otlpTraceEndpoint?: string;
+  otlpTraceUserEmail?: boolean;
   /** How often an active OIDC user's IdP link is replayed to ask the
    *  provider whether the account still exists
    *  (GUILD_IDP_RECHECK_SECONDS, default 900; 0 disables the recheck). */
@@ -288,6 +290,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     idpRecheckSeconds: nonNegativeInt(env, "GUILD_IDP_RECHECK_SECONDS", 900),
     execPolicyRulesPath: env.GUILD_EXEC_POLICY_RULES || null,
     tracePayloads,
+    otlpTraceUserEmail: env.GUILD_OTLP_TRACE_USER_EMAIL !== "0",
+    otlpTraceEndpoint: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() ||
+      (env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim().replace(/\/+$/, "") || undefined)?.concat("/v1/traces"),
     // Worker-per-chat: when "on", the server holds no harness — admission
     // routes over IPC to a forked worker per active chat (see
     // worker/supervisor.ts).

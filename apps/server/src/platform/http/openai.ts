@@ -38,6 +38,24 @@ import { sseDataFrame, sseReply } from "./sse-writer.js";
 import { uuidv7 } from "../time.js";
 import type { UsageSink } from "../usage.js";
 
+function traceMessages(messages: readonly InternalMessage[]): string {
+  return JSON.stringify(messages.slice(-32).map((message) => ({
+    role: message.role,
+    parts: [
+      ...(message.reasoning ? [{ type: "reasoning", content: message.reasoning.slice(0, 4000) }] : []),
+      ...(message.content ? [{
+        type: message.role === "tool" ? "tool_call_response" : "text",
+        ...(message.role === "tool"
+          ? { id: message.tool_call_id, response: message.content.slice(0, 4000) }
+          : { content: message.content.slice(0, 4000) }),
+      }] : []),
+      ...(message.tool_calls ?? []).slice(0, 16).map((call) => ({
+        type: "tool_call", id: call.id, name: call.name, arguments: (typeof call.arguments === "string" ? call.arguments : JSON.stringify(call.arguments) ?? "").slice(0, 4000),
+      })),
+    ],
+  })));
+}
+
 /** OpenAI-style error body (this endpoint's error contract): the failure
  *  class maps to an error `type` (quota stays named, everything else is an
  *  invalid_request_error — ProxyError.openaiType). */
@@ -333,6 +351,7 @@ async function handleChatCompletions(
   // records none (it cannot know the verdict it hasn't parsed).
   // The payload chain key: the run, else the chat, else this call alone.
   const payloadTraceId = traceHeaders.runId ?? traceHeaders.chatId ?? requestId;
+  const captureTraceContent = traceHeaders.runId !== null && gateway.trace.capturesOtlpContent;
   const trace: GatewayTraceEmission | undefined = traceHeaders.internalCaller
     ? undefined
     : {
@@ -345,6 +364,10 @@ async function handleChatCompletions(
         cause: traceHeaders.cause,
         startedAt,
         promptChars,
+        input: captureTraceContent ? traceMessages(messages) : undefined,
+        systemInstructions: captureTraceContent && system
+          ? JSON.stringify([{ type: "text", content: system.slice(0, 128_000) }])
+          : undefined,
       };
   // The judge reads this to join its self-reported row to the usage event.
   reply.header("x-guild-request-id", requestId);
@@ -361,6 +384,14 @@ async function handleChatCompletions(
     // layer does not repeat its attempt for it. Other internal callers (the
     // approval judge) have no such retry and keep the full budget.
     durableTurn ? 1 : undefined,
+    trace === undefined ? undefined : (provider, error) => {
+      recordUsageDropped(gateway.usage, credential, req0.model, provider, 0, 0, new StreamUsageCounters(), {
+        requestId,
+        trace,
+        error,
+        stream: req0.stream === true,
+      });
+    },
   );
   const completionId = `chatcmpl-${uuidv7()}`;
   const model = call.model;
@@ -393,8 +424,7 @@ async function handleChatCompletions(
   try {
     acc = await accumulate(call.stream, counters);
   } catch (error) {
-    // An in-stream provider error after frames still records (a request was
-    // served); nothing observed → nothing billed.
+    // Preserve the failure trace even if no provider frame was billable.
     recordUsageDropped(gateway.usage, credential, model, providerName, call.priceIn, call.priceOut, counters, {
       requestId,
       trace,
@@ -407,6 +437,9 @@ async function handleChatCompletions(
     requestId,
     trace,
     completionChars: completionChars(acc),
+    output: trace?.input === undefined ? undefined : traceMessages([{
+      role: "assistant", content: acc.text, reasoning: acc.reasoning, tool_calls: acc.calls,
+    }]),
     finishReason,
     stream: false,
   });
@@ -482,8 +515,8 @@ function streamChunks(
     // Usage records exactly
     // once on every exit path — synchronously on normal completion (before
     // the final frame), on the dropped path otherwise (provider error after
-    // frames, client disconnect). A stream that produced nothing records
-    // nothing.
+    // frames, client disconnect). An early provider failure records a trace
+    // without billing.
     let settled = false;
     let streamError = "";
     try {
@@ -552,6 +585,9 @@ function streamChunks(
             textLen +
             reasoningLen +
             calls.reduce((n, c) => n + (typeof c.arguments === "string" ? c.arguments.length : 0), 0),
+          output: meta.trace?.input === undefined ? undefined : traceMessages([{
+            role: "assistant", content: completionText.join(""), reasoning: completionReasoning.join(""), tool_calls: calls,
+          }]),
           finishReason: finish,
           stream: true,
         },
@@ -587,6 +623,9 @@ function streamChunks(
         );
       }
       yield sseDataFrame("[DONE]");
+    } catch (error) {
+      streamError = error instanceof Error ? error.message : String(error);
+      throw error;
     } finally {
       if (!settled) {
         recordUsageDropped(

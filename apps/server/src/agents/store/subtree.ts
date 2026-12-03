@@ -3,6 +3,8 @@
 // in-flight runs, cancel and close.
 
 import type { PlatformPool } from "../../platform/db.js";
+import type { TraceStore } from "../../platform/trace.js";
+import { mirrorFinishedRun } from "./run-finish.js";
 import { utcText } from "../../platform/time.js";
 import type { AgentRunStatus, AgentThread } from "../types.js";
 import { THREAD_COLUMNS, toThread } from "./rows.js";
@@ -24,7 +26,7 @@ const SUBTREE_IDS = `WITH RECURSIVE tree AS (
  )`;
 
 export class AgentTreeStore {
-  constructor(private readonly pool: PlatformPool) {}
+  constructor(private readonly pool: PlatformPool, private readonly trace?: TraceStore) {}
 
   /** Child threads of one node: the count bounds the tree shape, so it is
    *  per thread, not per run. Closed children still count. */
@@ -98,12 +100,13 @@ export class AgentTreeStore {
   /** Cancels the in-flight runs of the node and every descendant. The nodes
    *  stay addressable; only the runs stop. */
   async cancelSubtree(threadId: string): Promise<number> {
-    const res = await this.pool.query(
+    const res = await this.pool.query<{ id: string }>(
       `${SUBTREE_IDS}
        UPDATE agent_runs SET status = 'cancelled', finished_at = now()
-       WHERE thread_id IN (SELECT id FROM tree) AND status IN ('queued', 'running')`,
+       WHERE thread_id IN (SELECT id FROM tree) AND status IN ('queued', 'running') RETURNING id`,
       [threadId],
     );
+    for (const row of res.rows) mirrorFinishedRun(this.pool, this.trace, row.id);
     return res.rowCount ?? 0;
   }
 

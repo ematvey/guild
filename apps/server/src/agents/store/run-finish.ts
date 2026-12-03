@@ -3,6 +3,8 @@
 // a child chat's cancellation, the row mirrored to ClickHouse, and the
 // send_message signal that a run reached the user.
 
+import type { EntryRecord } from "@earendil-works/pi-durable";
+import type { TraceStore } from "../../platform/trace.js";
 import type { PlatformPool } from "../../platform/db.js";
 import { utcText } from "../../platform/time.js";
 
@@ -128,6 +130,67 @@ export async function runTraceRow(pool: PlatformPool, runId: string): Promise<Re
     [runId],
   );
   return res.rows[0] ?? null;
+}
+
+/** Mirrors a committed terminal transition without blocking the caller. */
+export function mirrorFinishedRun(
+  pool: PlatformPool,
+  trace: TraceStore | undefined,
+  runId: string,
+  inputs: readonly number[] = [],
+  finalText = "",
+): void {
+  if (trace === undefined) return;
+  void trace.trackWrite(runTraceRow(pool, runId).then(async (row) => {
+    if (row === null) return;
+    const chatId = row["chat_id"] === null ? null : String(row["chat_id"]);
+    const input = trace.capturesOtlpContent && chatId !== null && inputs.length > 0
+      ? await capturedRunInput(pool, chatId, inputs).catch(() => undefined)
+      : undefined;
+    await trace.recordTrace({
+      trace_id: String(row["id"]),
+      org_id: String(row["org_id"]),
+      user_id: row["user_id"] === null ? null : String(row["user_id"]),
+      agent_id: String(row["agent_id"]),
+      agent_name: String(row["agent_name"] ?? ""),
+      session_id: chatId,
+      thread_id: row["thread_id"] === null ? null : String(row["thread_id"]),
+      parent_trace_id: row["parent_run_id"] === null ? null : String(row["parent_run_id"]),
+      routine_id: row["routine_id"] === null ? null : String(row["routine_id"]),
+      trigger: String(row["trigger"]),
+      status: String(row["status"]),
+      name: String(row["agent_name"] ?? ""),
+      summary: String(row["summary"] ?? ""),
+      input,
+      output: trace.capturesOtlpContent && finalText ? JSON.stringify([{
+        role: "assistant", parts: [{ type: "text", content: finalText.slice(0, 16000) }],
+      }]) : undefined,
+      error: String(row["error_message"] ?? ""),
+      started_at: new Date((row["started_at"] ?? row["created_at"]) as string | Date),
+      finished_at: row["finished_at"] === null ? null : new Date(row["finished_at"] as string | Date),
+    });
+  }).catch(() => {}));
+}
+
+/** A placed submission points at its model entry, regardless of whether its
+ *  input came from a member, a posted turn, or a child result. */
+async function capturedRunInput(pool: PlatformPool, chatId: string, inputs: readonly number[]): Promise<string | undefined> {
+  const entries = await pool.query<{ record: string }>(
+    `SELECT e.record FROM submissions s JOIN chat_conversations c ON c.conversation_id = s.conversation_id
+     JOIN entries e ON e.conversation_id = s.conversation_id AND e.id = (s.record::jsonb->>'entry')::bigint
+     WHERE c.chat_id = $1 AND s.id = ANY($2::bigint[]) ORDER BY s.id`,
+    [chatId, inputs.slice(-32)],
+  );
+  const messages = entries.rows.flatMap(({ record }) => {
+    const entry = JSON.parse(record) as EntryRecord;
+    return (entry.model ?? []).flatMap((message) => {
+      if (message.role !== "user") return [];
+      const content = typeof message.content === "string" ? message.content
+        : message.content.map((part) => part.type === "text" ? part.text : "").join("");
+      return content ? [{ role: "user", parts: [{ type: "text", content: content.slice(0, 4000) }] }] : [];
+    });
+  });
+  return messages.length > 0 ? JSON.stringify(messages) : undefined;
 }
 
 /** Whether the agent opened a thread other than `threadId` since `since`. */

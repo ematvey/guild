@@ -166,6 +166,7 @@ export async function dispatch(
   clientMaxTokens: number | null,
   clientTemperature: number | null = null,
   attempts?: number,
+  onProviderError?: (provider: string, error: string) => void,
 ): Promise<RoutedCall> {
   const route = await ctx.gatewayStore.resolveRoute(orgId, model, ctx.masterKey());
   await ctx.usage.ensureOnce();
@@ -205,7 +206,9 @@ export async function dispatch(
       attempts,
     })
     .catch((error: unknown) => {
-      throw new ProxyError(providerFailure(error, ctx.log));
+      const failure = providerFailure(error, ctx.log);
+      onProviderError?.(route.provider, failure.message);
+      throw new ProxyError(failure);
     });
   return {
     stream,
@@ -405,6 +408,8 @@ export interface GatewayTraceEmission {
   startedAt: number;
   /** The request body's character length. */
   promptChars: number;
+  input?: string;
+  systemInstructions?: string;
 }
 
 interface UsageRecordOptions {
@@ -415,6 +420,7 @@ interface UsageRecordOptions {
   trace?: GatewayTraceEmission;
   /** Trace outcome fields the caller knows at settle time. */
   completionChars?: number;
+  output?: string;
   finishReason?: string | null;
   error?: string;
   /** The wire mode (streaming endpoints pass true). */
@@ -457,6 +463,9 @@ async function emitTrace(
     error: opts.error ?? "",
     verdict: null,
     verdict_reason: "",
+    input: t.input,
+    systemInstructions: t.systemInstructions,
+    output: opts.output,
     prompt_chars: t.promptChars,
     completion_chars: opts.completionChars ?? 0,
   });
@@ -495,8 +504,8 @@ export async function recordUsageSync(
 
 /** Usage recording for a stream that exited without its final frame
  *  (provider error after frames, or a client disconnect): a request that
- *  produced anything is billed; a stream that produced nothing records
- *  nothing. Fire-and-forget. */
+ *  produced anything is billed. Provider errors before the first frame are
+ *  traced without billing. Fire-and-forget. */
 export function recordUsageDropped(
   usage: UsageSink,
   credential: GatewayCredential,
@@ -507,12 +516,15 @@ export function recordUsageDropped(
   counters: StreamUsageCounters,
   opts: UsageRecordOptions = {},
 ): void {
-  if (counters.frames === 0) return;
+  const billable = counters.frames > 0;
+  if (!billable && !(opts.trace && opts.error)) return;
   void (async () => {
     const requestId = opts.requestId ?? opts.trace?.requestId ?? newRequestId();
-    await usage.record(
-      usageEvent(credential, model, provider, priceIn, priceOut, counters.tokensIn, counters.tokensOut, requestId),
-    );
+    if (billable) {
+      await usage.record(
+        usageEvent(credential, model, provider, priceIn, priceOut, counters.tokensIn, counters.tokensOut, requestId),
+      );
+    }
     await emitTrace(credential, model, provider, priceIn, priceOut, counters, requestId, {
       ...opts,
       finishReason: opts.finishReason ?? null,

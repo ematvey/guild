@@ -235,6 +235,7 @@ export class GuildRuntime {
    *  render. */
   private readonly machineTargets: MachineTargets;
   private readonly hub?: MachineDispatchHost;
+  private readonly trace?: TraceStore;
 
   readonly routeSupportsImages: (orgId: string, model: string | null) => Promise<boolean>;
 
@@ -245,6 +246,7 @@ export class GuildRuntime {
     this.log = log;
     this.stores = stores;
     this.hub = deps.hub;
+    this.trace = deps.trace;
     this.agents = deps.agents;
     this.toolArtifacts = stores.toolArtifacts;
     // Every installed extension's tools spill their image parts before the
@@ -670,6 +672,7 @@ export class GuildRuntime {
   private async reconcileStaleRuns(): Promise<void> {
     await failStaleRuns({
       pool: this.pool,
+      trace: this.trace,
       log: this.log,
       runtime: {
         stopChat: (chatId) => this.stopChat(chatId),

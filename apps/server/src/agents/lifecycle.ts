@@ -24,7 +24,7 @@ import {
   requestingMember,
   runningRunsForChat,
   runThread,
-  runTraceRow,
+  mirrorFinishedRun,
   settleRun,
 } from "./store/run-finish.js";
 import type { AgentRunStore } from "./store/runs.js";
@@ -133,7 +133,7 @@ export class AgentRunLifecycle {
       // start the next run at once). Settle it now, or its open row would
       // swallow this run.
       const running = await runningRunsForChat(this.deps.pool, chatId);
-      for (const run of running) await this.finish(run, null);
+      for (const run of running) await this.finish(run, null, current);
       this.settledEarly.set(chatId, { inputs: current, runIds: running.map((run) => run.id) });
     }
     await this.open(chatId, inputs, true);
@@ -169,7 +169,7 @@ export class AgentRunLifecycle {
     const current = this.opened.get(chatId);
     if (current === undefined || !sameInputs(current, inputs)) await this.open(chatId, inputs, failure !== null);
     this.opened.delete(chatId);
-    for (const run of await runningRunsForChat(this.deps.pool, chatId)) await this.finish(run, failure);
+    for (const run of await runningRunsForChat(this.deps.pool, chatId)) await this.finish(run, failure, inputs);
   }
 
   private async open(chatId: string, inputs: readonly number[], create: boolean): Promise<void> {
@@ -203,7 +203,7 @@ export class AgentRunLifecycle {
     await bindCoordinationFollowupRun(pool, thread.id, run.id, followupIds);
   }
 
-  private async finish(run: OpenChatRun, error: string | null): Promise<void> {
+  private async finish(run: OpenChatRun, error: string | null, inputs: readonly number[]): Promise<void> {
     const { pool } = this.deps;
     try {
       const since = run.started_at;
@@ -231,6 +231,7 @@ export class AgentRunLifecycle {
         error_message: failure,
       });
       if (!settled) return;
+      mirrorFinishedRun(pool, this.deps.trace, run.id, inputs, finalText);
       await notifySubagentTree(pool, run.thread_id);
       if (status === "succeeded" && this.deps.title !== undefined) {
         void this.deps.title(run.chat_id, run.thread_id).catch((titleError: unknown) => {
@@ -243,7 +244,6 @@ export class AgentRunLifecycle {
         });
       }
       await this.deps.journal?.finishRun(run.id);
-      this.mirrorFinishedRun(run.id);
       const events = await turnEventsSince(pool, run.chat_id, since);
       await this.indexTurn(
         run,
@@ -273,34 +273,6 @@ export class AgentRunLifecycle {
     } catch (finishError) {
       this.deps.log.warn({ err: finishError, runId: run.id, chatId: run.chat_id }, "agent run completion failed");
     }
-  }
-
-  /** Writes the terminal run row to ClickHouse (agent_traces). */
-  private mirrorFinishedRun(runId: string): void {
-    if (this.deps.trace === undefined) return;
-    void runTraceRow(this.deps.pool, runId)
-      .then((row) => {
-        if (row === null) return;
-        return this.deps.trace!.recordTrace({
-          trace_id: String(row["id"]),
-          org_id: String(row["org_id"]),
-          user_id: row["user_id"] === null ? null : String(row["user_id"]),
-          agent_id: String(row["agent_id"]),
-          agent_name: String(row["agent_name"] ?? ""),
-          session_id: row["chat_id"] === null ? null : String(row["chat_id"]),
-          thread_id: row["thread_id"] === null ? null : String(row["thread_id"]),
-          parent_trace_id: row["parent_run_id"] === null ? null : String(row["parent_run_id"]),
-          routine_id: row["routine_id"] === null ? null : String(row["routine_id"]),
-          trigger: String(row["trigger"]),
-          status: String(row["status"]),
-          name: String(row["agent_name"] ?? ""),
-          summary: String(row["summary"] ?? ""),
-          error: String(row["error_message"] ?? ""),
-          started_at: new Date((row["started_at"] ?? row["created_at"]) as string | Date),
-          finished_at: row["finished_at"] === null ? null : new Date(row["finished_at"] as string | Date),
-        });
-      })
-      .catch(() => {});
   }
 
   /** send_message opens a new thread; that row is the run's durable signal
@@ -367,7 +339,7 @@ export class AgentRunLifecycle {
     if (runs.length === 0) return;
     await notifySubagentTree(this.deps.pool, row.id);
     for (const run of runs) {
-      this.mirrorFinishedRun(run.id);
+      mirrorFinishedRun(this.deps.pool, this.deps.trace, run.id);
       const finalText = await assistantTextForRun(this.deps.pool, chatId, run.started_at).catch(() => "");
       await this.deps.delivery
         ?.deliver({

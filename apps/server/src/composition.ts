@@ -192,7 +192,7 @@ export class PlatformContext implements PlatformStores {
       attachments: this.attachments,
     });
     this.usageReports = new UsageReports(this.clickhouse);
-    this.trace = new TraceStore(this.clickhouse, config.tracePayloads);
+    this.trace = new TraceStore(this.clickhouse, config.tracePayloads, config.otlpTraceEndpoint, this.pool, config.otlpTraceUserEmail);
     this.conversationHistory = stores.conversationHistory;
     this.skillReads = new SkillReadSink(this.clickhouse);
     this.skillReads.attachPool(this.pool);
@@ -388,6 +388,7 @@ export class PlatformContext implements PlatformStores {
     this.coordination.stop();
     this.feed.stop();
     await this.runtime.close();
+    await this.trace.drain(4_000);
     await this.notify.close();
     this.objects.destroy();
     await this.pool.end();
