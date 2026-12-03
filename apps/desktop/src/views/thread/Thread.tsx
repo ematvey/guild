@@ -1084,7 +1084,7 @@ function ThreadView(props: ThreadProps) {
       <Dialog open={route.tab === "settings" && !controlRoute && settingsSection !== null} onOpenChange={(open) => {
         if (!open && route.overlay === null) switchTab("chats");
       }}>
-        <DialogContent className="guild-sidebar-theme flex h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-none flex-col gap-0 overflow-hidden p-0" aria-describedby={undefined}>
+        <DialogContent className="guild-sidebar-theme flex h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-4rem)] sm:w-[calc(100%-4rem)]" aria-describedby={undefined}>
           <DialogTitle className="border-b border-border px-5 py-3 text-base">{settingsSection === "machine" ? "Devices" : "Settings"}</DialogTitle>
           <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
             <div className="max-h-[30dvh] shrink-0 overflow-y-auto border-b border-border sm:max-h-none sm:w-44 sm:border-b-0 sm:border-r">
