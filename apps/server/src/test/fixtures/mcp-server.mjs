@@ -52,13 +52,13 @@ function callTool(params) {
   };
 }
 
-export async function startMcpFixtureServer(port = 0, host = "127.0.0.1") {
+export async function startMcpFixtureServer(port = 0, host = "127.0.0.1", beforeCall) {
   const sessions = new Set();
   let nextId = 0;
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
-    req.on("end", () => {
+    req.on("end", async () => {
       let msg = null;
       try {
         msg = JSON.parse(body);
@@ -105,6 +105,7 @@ export async function startMcpFixtureServer(port = 0, host = "127.0.0.1") {
         return;
       }
       if (method === "tools/call") {
+        await beforeCall?.(msg.params);
         res.writeHead(200, { "content-type": "application/json" });
         res.end(jsonReply(msg.id, callTool(msg.params)));
         return;

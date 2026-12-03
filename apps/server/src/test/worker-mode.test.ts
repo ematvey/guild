@@ -7,7 +7,7 @@
 import { createServer } from "node:http";
 import crypto from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { StreamWireEvent, WsServerMsg } from "../hub/protocol.js";
 import { setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
@@ -18,6 +18,7 @@ import { PostgresDurableStorage } from "../storage/postgres/index.js";
 import { PgPoolDatabase } from "../storage/postgres/pg.js";
 import { masterKeyBytes, encryptSecret } from "../platform/crypto.js";
 import { partialCommitted } from "./support/durable.js";
+import { startMcpFixtureServer } from "./fixtures/mcp-server.mjs";
 import { waitFor } from "./support/wait.js";
 
 let stack: GatewayStack;
@@ -787,5 +788,58 @@ describe("worker-per-chat (fork supervisor)", () => {
       expect(String((e.event as { content: string }).content)).not.toContain("does not exist");
     }
     vendor.close();
+  }, 180_000);
+
+  it("provisions a personal MCP connection again before resuming a killed worker", async () => {
+    vi.stubEnv("GUILD_MCP_ALLOW_PRIVATE", "1");
+    let calls = 0;
+    const vendor = await startMcpFixtureServer(0, "127.0.0.1", async () => {
+      calls++;
+      if (calls === 1) await new Promise((resolve) => setTimeout(resolve, 1200));
+    });
+    const serverUrl = `http://127.0.0.1:${(vendor.address() as AddressInfo).port}`;
+    const memberAuth = auth(stack.memberToken);
+    try {
+      const added = await stack.env.app.inject({
+        method: "POST",
+        url: "/api/v1/mcp/servers",
+        headers: memberAuth,
+        payload: { name: "recovery", url: serverUrl },
+      });
+      expect(added.statusCode, added.body).toBe(200);
+      const chatId = await createChat("worker kill mid personal MCP call");
+      stack.mock.setResponses([
+        { body: toolCallSse("recovery_echo", JSON.stringify({ text: "first call" })) },
+        { body: toolCallSse("recovery_echo", JSON.stringify({ text: "after restart" })) },
+        { body: finalSse("resumed personal MCP") },
+      ]);
+      const sent = await stack.env.app.inject({
+        method: "POST",
+        url: `/api/v1/threads/${chatId}/turns`,
+        headers: memberAuth,
+        payload: { model: "GLM-Test-Model", messages: [{ role: "user", content: "Echo through my MCP server" }] },
+      });
+      expect(sent.statusCode, sent.body).toBe(200);
+      await waitFor(async () => calls === 1, 60_000);
+      const pid = stack.env.app.platform.supervisor!.pidOf(chatId);
+      expect(pid).toBeDefined();
+      process.kill(pid!, "SIGKILL");
+      await waitFor(async () => (await lastAssistant(chatId)).includes("resumed personal MCP"), 60_000);
+      expect(calls).toBe(2);
+      const thread = await stack.env.app.inject({
+        method: "GET",
+        url: `/api/v1/threads/${chatId}`,
+        headers: memberAuth,
+      });
+      expect(thread.body).toContain("echo: after restart");
+      await stack.env.app.inject({
+        method: "DELETE",
+        url: `/api/v1/mcp/servers/${added.json().server.id}`,
+        headers: { authorization: `Bearer ${stack.memberToken}` },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await new Promise<void>((resolve) => vendor.close(() => resolve()));
+    }
   }, 180_000);
 });
