@@ -376,7 +376,6 @@ export class GuildRuntime {
       {
         gateway: integrationGateway,
         events: stores.events,
-        artifacts: stores.toolArtifacts,
         objects,
         pool,
         chats: stores.chats,
