@@ -20,7 +20,7 @@ import {
   SETTINGS_PATHS,
   updateMcpServer,
 } from "../../../lib/api/settings";
-import { Plug, Plus, Trash2 } from "lucide-react";
+import { ChevronRight, Plug, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import {
@@ -40,7 +40,6 @@ import { Input } from "@guild/ui/components/input";
 import { SkeletonRows, SkeletonForm } from "@guild/ui/components/skeleton";
 import { PageHeader } from "../../../components/page-header";
 import { Field } from "../components/field";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@guild/ui/components/tooltip";
 import { EmptyState } from "@guild/ui/components/empty-state";
 
 interface HeaderPreview {
@@ -529,20 +528,14 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
                     {tool.name}
                   </div>
                   {tool.description && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <p tabIndex={0} className="truncate text-sm text-muted-foreground">
+                    <details name={`mcp-tools-${server.id}`} className="group">
+                      <summary className="flex cursor-pointer list-none items-start gap-1.5 rounded-sm text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                        <ChevronRight aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 group-open:rotate-90" />
+                        <span className="min-w-0 truncate group-open:whitespace-pre-wrap group-open:break-words">
                           {tool.description}
-                        </p>
-                      </TooltipTrigger>
-                      <TooltipContent
-                        side="top"
-                        align="start"
-                        className="max-h-[min(18rem,var(--radix-tooltip-content-available-height))] max-w-[min(36rem,var(--radix-tooltip-content-available-width))] overflow-y-auto whitespace-pre-wrap break-words"
-                      >
-                        {tool.description}
-                      </TooltipContent>
-                    </Tooltip>
+                        </span>
+                      </summary>
+                    </details>
                   )}
                 </li>
               ))}

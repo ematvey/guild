@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // An admin section opened by a member's address renders the default section
 // instead, so none of the admin section's requests leave the client.
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/session", () => ({
@@ -79,7 +79,12 @@ describe("SettingsSectionPane", () => {
       expect.objectContaining({ method: "GET" }),
     );
     expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
-    expect(screen.getByText(description).classList.contains("truncate")).toBe(true);
+    const text = screen.getByText(description);
+    const expansion = text.closest("details");
+    expect(text.classList.contains("truncate")).toBe(true);
+    expect(expansion?.open).toBe(false);
+    fireEvent.click(text);
+    expect(expansion?.open).toBe(true);
   });
 
   it("marks every workspace section admin-only", () => {
