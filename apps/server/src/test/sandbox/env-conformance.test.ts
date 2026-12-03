@@ -1,7 +1,7 @@
 // pi-durable's ExecutionEnv conformance suite against SandboxExecutionEnv
 // talking to an in-process agent over an in-memory wire: proves the RPC
 // proxy is faithful to NodeExecutionEnv (readers, watchers, exec output,
-// abort, spill).
+// abort, full-output spill).
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

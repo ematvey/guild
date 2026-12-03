@@ -109,14 +109,11 @@ async fn registry_validates_schema_before_running() {
     let dir = scratch("registry");
     let reg = ToolRegistry::builtins();
     let err = reg
-        .run("read_file", &dir, json!({"wrong": "shape"}), None)
+        .run("read_file", &dir, json!({"wrong": "shape"}))
         .await
         .unwrap_err();
     assert!(err.to_string().contains("failed validation"), "{err}");
-    let err = reg
-        .run("mystery_tool", &dir, json!({}), None)
-        .await
-        .unwrap_err();
+    let err = reg.run("mystery_tool", &dir, json!({})).await.unwrap_err();
     assert!(err.to_string().contains("unknown tool"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -141,7 +138,7 @@ async fn escape_rejection_consistent_across_fs_tools() {
         ("write_file", json!({"path": "../../etc/x", "content": "x"})),
     ] {
         let err = ToolRegistry::builtins()
-            .run(tool, &dir, args, None)
+            .run(tool, &dir, args)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("escapes"), "{tool}: {err}");

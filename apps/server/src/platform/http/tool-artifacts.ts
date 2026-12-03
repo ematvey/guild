@@ -1,4 +1,4 @@
-// Tool-artifact endpoints: download spilled tool results and list a chat's
+// Tool-artifact endpoints: download one tool artifact and list a chat's
 // artifacts — symmetric to the attachments endpoints. Clients never hold S3 credentials; the local engine fetches
 // through GET /api/v1/tool_artifacts/{id}.
 
@@ -48,7 +48,7 @@ export function registerToolArtifactRoutes(
     const row = await chats.toolArtifacts.get(user.org_id, id);
     // The artifact rides a chat, so the chat's owner predicate applies (the
     // same check as the attachments download); the chat's executor machine
-    // also reads — spill prefetch and first-touch fetch.
+    // also reads — a staged file fetch and the artifact preview.
     await readableByExecutor(chats, user.org_id, row.chat_id, user);
     const key = toolArtifactObjectKey(row.org_id, row.id, row.filename);
     let bytes: Readable;

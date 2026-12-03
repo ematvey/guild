@@ -412,45 +412,44 @@ same connection (`chat.delta`, `chat.done` — the mapping in
 
 ## 10. Tool artifacts
 
-Per `apps/server/src/chats/spill.ts`, `crates/guild-core/src/tools/artifacts.rs`,
-`crates/app-server/src/artifacts.rs`.
+Per `apps/server/src/chats/artifacts.ts` and
+`apps/server/src/platform/http/tool-artifacts.ts`.
 
-**SRS-35 — Spill trigger and ceilings.**
-One choke point where a server-side tool outcome becomes a
-`ThreadEvent::ToolResult`: serialized content above 64 KiB spills into an
-artifact. A tool that carries bytes (`ToolOutcome.file`) writes them into the
-call's environment at the path the call names, and never spills. Per-tool caps
-are storage ceilings, not history protection (the generic HTTP tool's 1 MiB
-ceiling spills instead of truncating). Local tools keep inline caps and never
-spill.
+**SRS-35 — Tool results stay inline.**
+A server-side tool outcome becomes a `ThreadEvent::ToolResult` with the
+content the tool returned. The harness bounds every result with the tool's
+own window and keeps the complete output in a file inside the call's
+environment; the result text names that path. The server adds no second
+ceiling and mints no artifact for text.
 
-**SRS-36 — Storage and event shape.**
-A spilled result is a `tool_artifacts` row (id, org_id, chat_id, filename, 
-content_type, size_bytes, object_key UNIQUE, tool_name, call_id) plus bytes
-in object storage. The event carries `artifact_id: Option<Uuid>` (never the
-storage key) and a meta card — `card: "artifact"` with `id`, `filename`, 
-`content_type`, `size_bytes`, `path` (existing tool meta keys preserved) —
-which drives the UI download card.
+**SRS-36 — Artifacts carry bytes.**
+A `tool_artifacts` row (id, org_id, chat_id, filename, content_type,
+size_bytes, object_key UNIQUE, tool_name, call_id) plus object-storage bytes
+holds what an event does not carry inline: a staged file a machine fetches by
+id, and a tool-result image past the inline budget. The id is uuid v5 over
+chat_id + call_id, the insert is `ON CONFLICT DO NOTHING`, so a replay reuses
+the same artifact and never re-uploads a duplicate. An event never carries the
+storage key. Filename collisions inside a chat take a deterministic id-prefix.
 
-**SRS-37 — Model-facing pointer and path contract.**
-An oversized result's model-facing content is pointer text naming the
-workspace-relative path `.guild/artifacts/<chat_id>/<filename>`, with "First
-2 KiB of N KiB" and the head excerpt. A tool that carries bytes names the real
-path it wrote instead; there is no pointer.
-Filename collisions inside a chat take a deterministic id-prefix. The id is
-uuid v5 over chat_id + call_id, the insert is `ON CONFLICT DO NOTHING`, and
-the spill rides the journaled tool-execution run — a replay reuses the same
-artifact and never re-uploads a duplicate.
+**SRS-37 — Model-facing full output.**
+A result the harness cut names one path: `Full output: <path>`, a file in the
+call's own environment, which the ordinary tools read. The environment writes
+that file: the sandbox agent past the requested threshold, and the machine's
+`execute` tool into `<workdir>/.guild/full-output/`, inside the workspace so
+`read_file` can open it. The machine writes it while the command runs, and the
+folder ignores itself so a project's `git status` stays clean. There is no server-minted pointer path and no second
+copy of the text.
 
-**SRS-38 — Materialization.**
-The desktop engine fetches artifact bytes from
-`GET /api/v1/tool_artifacts/{id}` on first touch when the file is not
-materialized (the path→id index rebuilds from the chat's thread log when
-unknown) and prefetches in the background right after journaling while a
-member socket is connected; materialized copies live indefinitely. A read
-of an unmaterialized artifact fails with an explicit message rather than a
-dead path. `.guild/artifacts/` sits inside the workspace scope, so the
-ordinary tools reach it with no special policy.
+**SRS-38 — Artifact delivery.**
+Artifact bytes leave object storage by id, never by a workspace path. The
+desktop fetches `GET /api/v1/tool_artifacts/{id}` for the artifact card — a
+tool-result image, or a result saved before the inline rule — and the
+preview. A machine that must write a staged file fetches the same bytes
+with its own session (`fs.fetch_v1`, `artifact_id` in the arguments) and
+writes them into the call's workspace. The model reaches an attachment by
+name through the `download` tool, which writes it into the call's
+environment. A tool result is not a chat file: the `download` tool never
+serves one, and the full-output file is the only copy the model reads.
 
 ## 11. Skills / context assembly
 
@@ -630,7 +629,7 @@ Workflow behavior is replay-stable: side effects ride journaled runs or
 idempotent claims; dispatch identity (connection id) replays rather than
 the side effect; the artifact id derives deterministically from chat + call
 ids; forced-replay tests in CI fail on nondeterminism (dispatch
-reservation, capture atomicity, spill idempotence, stop resolution).
+reservation, capture atomicity, artifact idempotence, stop resolution).
 
 **SRS-55 — Test infrastructure.**
 Tests run against the shared host services with per-run isolated

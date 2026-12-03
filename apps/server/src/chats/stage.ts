@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { ObjectStore } from "../platform/s3.js";
 import type { ToolArtifactStore } from "../platform/store/tool-artifacts.js";
-import { spillArtifact } from "./spill.js";
+import { storeArtifact } from "./artifacts.js";
 
 /** The last path segment of a model-named destination, as a filename. */
 function basename(name: string): string {
@@ -22,7 +22,7 @@ export function chatStager(
   chatId: string,
 ): (bytes: Uint8Array, name: string) => Promise<string> {
   return async (bytes, name) => {
-    const staged = await spillArtifact(
+    const staged = await storeArtifact(
       artifacts,
       objects,
       orgId,
