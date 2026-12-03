@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { SectionDetailProps } from "../section-nav";
 import { rowDetailCodec } from "../section-nav";
-import { updateCached, useCachedGet } from "../use-cached-api";
+import { cacheEpochChanged, currentCacheEpoch, updateCached, useCachedGet } from "../use-cached-api";
 import { openExternal } from "../../../lib/open-external";
 import { createStore } from "../../../lib/store";
 import {
@@ -351,12 +351,14 @@ function AddServerDialog({
   };
 
   const finish = async () => {
+    const epoch = currentCacheEpoch();
     setBusy(true);
     try {
       if (authorizationUrl !== null) {
         const { server, probe: verified } = await completeMcpOAuth<{ server: ServerRow; probe: ProbeResult }>(
           completion.trim(),
         );
+        if (cacheEpochChanged(epoch)) return;
         toast.success("MCP server connected", { description: name });
         reset();
         onCreated(server, verified);
@@ -364,6 +366,7 @@ function AddServerDialog({
       }
       if (!manual && url.startsWith("https://")) {
         const result = await startMcpOAuth({ name, url });
+        if (cacheEpochChanged(epoch)) return;
         if (result.authorizationUrl !== null) {
           setAuthorizationUrl(result.authorizationUrl);
           openExternal(result.authorizationUrl, { link: true });
@@ -371,6 +374,7 @@ function AddServerDialog({
         }
       }
       const server = await createServer();
+      if (cacheEpochChanged(epoch)) return;
       toast.success("MCP server added", { description: name });
       reset();
       onCreated(server);
