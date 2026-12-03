@@ -133,7 +133,7 @@ export class AgentRunLifecycle {
       // start the next run at once). Settle it now, or its open row would
       // swallow this run.
       const running = await runningRunsForChat(this.deps.pool, chatId);
-      for (const run of running) await this.finish(run, null);
+      for (const run of running) await this.finish(run, null, current);
       this.settledEarly.set(chatId, { inputs: current, runIds: running.map((run) => run.id) });
     }
     await this.open(chatId, inputs, true);
@@ -169,7 +169,7 @@ export class AgentRunLifecycle {
     const current = this.opened.get(chatId);
     if (current === undefined || !sameInputs(current, inputs)) await this.open(chatId, inputs, failure !== null);
     this.opened.delete(chatId);
-    for (const run of await runningRunsForChat(this.deps.pool, chatId)) await this.finish(run, failure);
+    for (const run of await runningRunsForChat(this.deps.pool, chatId)) await this.finish(run, failure, inputs);
   }
 
   private async open(chatId: string, inputs: readonly number[], create: boolean): Promise<void> {
@@ -203,7 +203,7 @@ export class AgentRunLifecycle {
     await bindCoordinationFollowupRun(pool, thread.id, run.id, followupIds);
   }
 
-  private async finish(run: OpenChatRun, error: string | null): Promise<void> {
+  private async finish(run: OpenChatRun, error: string | null, inputs: readonly number[]): Promise<void> {
     const { pool } = this.deps;
     try {
       const since = run.started_at;
@@ -243,7 +243,7 @@ export class AgentRunLifecycle {
         });
       }
       await this.deps.journal?.finishRun(run.id);
-      this.mirrorFinishedRun(run.id);
+      this.mirrorFinishedRun(run.id, inputs, finalText);
       const events = await turnEventsSince(pool, run.chat_id, since);
       await this.indexTurn(
         run,
@@ -276,11 +276,18 @@ export class AgentRunLifecycle {
   }
 
   /** Writes the terminal run row to ClickHouse (agent_traces). */
-  private mirrorFinishedRun(runId: string): void {
+  private mirrorFinishedRun(runId: string, inputs: readonly number[] = [], finalText = ""): void {
     if (this.deps.trace === undefined) return;
     void runTraceRow(this.deps.pool, runId)
-      .then((row) => {
+      .then(async (row) => {
         if (row === null) return;
+        const capture = this.deps.trace!.capturesOtlpContent;
+        const requestIds = capture ? (await inputRequestIds(this.deps.pool, inputs)).filter(isUuid) : [];
+        const messages = requestIds.length > 0 ? await this.deps.pool.query<{ content: string }>(
+          `SELECT left(payload->>'content', 4000) AS content FROM thread_events
+           WHERE chat_id = $1 AND type = 'user_message' AND id = ANY($2::uuid[]) ORDER BY seq`,
+          [row["chat_id"], requestIds],
+        ) : null;
         return this.deps.trace!.recordTrace({
           trace_id: String(row["id"]),
           org_id: String(row["org_id"]),
@@ -295,6 +302,12 @@ export class AgentRunLifecycle {
           status: String(row["status"]),
           name: String(row["agent_name"] ?? ""),
           summary: String(row["summary"] ?? ""),
+          input: messages?.rows.length ? JSON.stringify(messages.rows.map(({ content }) => ({
+            role: "user", parts: [{ type: "text", content }],
+          }))) : undefined,
+          output: capture && finalText ? JSON.stringify([{
+            role: "assistant", parts: [{ type: "text", content: finalText.slice(0, 16000) }],
+          }]) : undefined,
           error: String(row["error_message"] ?? ""),
           started_at: new Date((row["started_at"] ?? row["created_at"]) as string | Date),
           finished_at: row["finished_at"] === null ? null : new Date(row["finished_at"] as string | Date),

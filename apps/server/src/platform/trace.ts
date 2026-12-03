@@ -12,6 +12,7 @@
 
 import { createHash } from "node:crypto";
 import { clickhouseDateTime, clickhouseDateTime64, type ClickhouseClient } from "./clickhouse.js";
+import type { PlatformPool } from "./db.js";
 import { errorText } from "./usage.js";
 
 /** The zero uuid: "no parent" on a payload row and "no chain row yet". */
@@ -118,6 +119,8 @@ export interface TraceRecordInput {
   error?: string;
   started_at: Date;
   finished_at?: Date | null;
+  input?: string;
+  output?: string;
 }
 
 export interface LlmTraceCall {
@@ -149,6 +152,8 @@ export interface LlmTraceCall {
   /** Judge rows only; null for model calls. */
   verdict: boolean | null;
   verdict_reason: string;
+  input?: string;
+  output?: string;
   prompt_chars: number;
   completion_chars: number;
 }
@@ -241,7 +246,12 @@ export class TraceStore {
      *  "0" turns the bodies off). */
     private readonly tracePayloads: boolean,
     private readonly otlpEndpoint?: string,
+    private readonly pool?: PlatformPool,
   ) {}
+
+  get capturesOtlpContent(): boolean {
+    return Boolean(this.otlpEndpoint && this.tracePayloads);
+  }
 
   /** Idempotent DDL for the trace tables; runs once per sink. */
   ensureOnce(): Promise<void> {
@@ -333,10 +343,13 @@ export class TraceStore {
    *  `updated_at` row). Every failure is logged and dropped. */
   recordTrace(trace: TraceRecordInput): Promise<void> {
     if (trace.finished_at) {
-      this.exportSpan(trace.trace_id, trace.trace_id, undefined, "invoke_agent",
+      this.exportSpan(trace.trace_id, trace.trace_id, trace.parent_trace_id, "invoke_agent",
         trace.started_at, trace.finished_at, trace.status === "failed", {
           "gen_ai.operation.name": "invoke_agent",
           "gen_ai.agent.id": trace.agent_id,
+          "gen_ai.agent.name": trace.agent_name,
+          "gen_ai.input.messages": this.capturesOtlpContent ? trace.input : undefined,
+          "gen_ai.output.messages": this.capturesOtlpContent ? trace.output : undefined,
           "gen_ai.conversation.id": trace.session_id,
           "guild.run.id": trace.trace_id,
           "guild.parent_run.id": trace.parent_trace_id,
@@ -380,7 +393,7 @@ export class TraceStore {
 
   /** Records one span (LLM call, tool call, or synthetic step). */
   recordSpan(span: TraceSpanInput): Promise<void> {
-    if (span.end_time && (span.span_type === "llm" || span.span_type === "tool")) {
+    if (span.run_id && span.end_time && (span.span_type === "llm" || span.span_type === "tool")) {
       const modelCall = span.span_type === "llm";
       const operation = modelCall ? "chat" : "execute_tool";
       const target = modelCall ? span.model : span.name;
@@ -395,6 +408,10 @@ export class TraceStore {
           "gen_ai.tool.name": modelCall ? undefined : span.name,
           "gen_ai.tool.call.id": modelCall ? undefined : String(span.attributes?.call_id ?? ""),
           "guild.run.id": span.run_id,
+          [modelCall ? "gen_ai.input.messages" : "gen_ai.tool.call.arguments"]:
+            this.capturesOtlpContent ? span.input : undefined,
+          [modelCall ? "gen_ai.output.messages" : "gen_ai.tool.call.result"]:
+            this.capturesOtlpContent ? span.output : undefined,
         }, modelCall ? 3 : 1);
     }
     return this.track(this.writeSpan(span));
@@ -418,6 +435,16 @@ export class TraceStore {
     this.pendingExports++;
     void (async () => {
       const headers = new Headers({ "content-type": "application/json" });
+      const rootId = this.pool === undefined ? traceId : (await this.pool.query<{ id: string }>(
+        `WITH RECURSIVE ancestors AS (
+           SELECT id, parent_run_id, 0 AS depth FROM agent_runs WHERE id = $1
+           UNION ALL
+           SELECT r.id, r.parent_run_id, a.depth + 1
+           FROM ancestors a JOIN agent_runs r ON r.id = a.parent_run_id
+           WHERE a.depth < 32
+         )
+         SELECT id FROM ancestors ORDER BY depth DESC LIMIT 1`, [traceId],
+      )).rows[0]?.id ?? traceId;
       const otlpAttributes = Object.entries(attributes).flatMap(([key, value]) => {
         if (value == null || value === "") return [];
         return [{ key, value: typeof value === "number" ? { intValue: String(value) } : { stringValue: value } }];
@@ -434,7 +461,7 @@ export class TraceStore {
             scopeSpans: [{
               scope: { name: "guild.genai" },
               spans: [{
-                traceId: id(traceId, 32),
+                traceId: id(rootId, 32),
                 spanId: id(spanId, 16),
                 parentSpanId: parentId ? id(parentId, 16) : undefined,
                 name,
@@ -483,8 +510,8 @@ export class TraceStore {
           reasoning_tokens: span.reasoning_tokens ?? 0,
           cost_usd: span.cost_usd ?? 0,
           error: (span.error ?? "").slice(0, 2000),
-          input: (span.input ?? "").slice(0, 200_000),
-          output: (span.output ?? "").slice(0, 200_000),
+          input: span.span_type === "llm" ? "" : (span.input ?? "").slice(0, 200_000),
+          output: span.span_type === "llm" ? "" : (span.output ?? "").slice(0, 200_000),
           attributes: JSON.stringify(span.attributes ?? {}).slice(0, 20_000),
           request_id: span.request_id ?? null,
           caller: span.caller ?? "",
@@ -513,6 +540,8 @@ export class TraceStore {
       start_time: new Date(call.ts.getTime() - call.duration_ms),
       end_time: call.ts,
       duration_ms: call.duration_ms,
+      input: call.input,
+      output: call.output,
       model: call.model,
       provider: call.provider,
       tokens_in: call.tokens_in,

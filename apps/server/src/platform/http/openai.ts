@@ -41,6 +41,23 @@ import type { UsageSink } from "../usage.js";
 /** OpenAI-style error body (this endpoint's error contract): the failure
  *  class maps to an error `type` (quota stays named, everything else is an
  *  invalid_request_error — ProxyError.openaiType). */
+function traceMessages(messages: readonly InternalMessage[]): string {
+  return JSON.stringify(messages.slice(-32).map((message) => ({
+    role: message.role,
+    parts: [
+      ...(message.content ? [{
+        type: message.role === "tool" ? "tool_call_response" : "text",
+        ...(message.role === "tool"
+          ? { id: message.tool_call_id, response: message.content.slice(0, 4000) }
+          : { content: message.content.slice(0, 4000) }),
+      }] : []),
+      ...(message.tool_calls ?? []).slice(0, 16).map((call) => ({
+        type: "tool_call", id: call.id, name: call.name, arguments: (typeof call.arguments === "string" ? call.arguments : JSON.stringify(call.arguments) ?? "").slice(0, 4000),
+      })),
+    ],
+  })));
+}
+
 export function openaiError(status: number, errType: string, message: string): { status: number; body: string } {
   return { status, body: JSON.stringify({ error: { message, type: errType } }) };
 }
@@ -345,6 +362,7 @@ async function handleChatCompletions(
         cause: traceHeaders.cause,
         startedAt,
         promptChars,
+        input: traceHeaders.runId && gateway.trace.capturesOtlpContent ? traceMessages(messages) : undefined,
       };
   // The judge reads this to join its self-reported row to the usage event.
   reply.header("x-guild-request-id", requestId);
@@ -407,6 +425,7 @@ async function handleChatCompletions(
     requestId,
     trace,
     completionChars: completionChars(acc),
+    output: trace?.input === undefined ? undefined : traceMessages([{ role: "assistant", content: acc.text, tool_calls: acc.calls }]),
     finishReason,
     stream: false,
   });
@@ -552,6 +571,9 @@ function streamChunks(
             textLen +
             reasoningLen +
             calls.reduce((n, c) => n + (typeof c.arguments === "string" ? c.arguments.length : 0), 0),
+          output: meta.trace?.input === undefined ? undefined : traceMessages([{
+            role: "assistant", content: completionText.join(""), tool_calls: calls,
+          }]),
           finishReason: finish,
           stream: true,
         },

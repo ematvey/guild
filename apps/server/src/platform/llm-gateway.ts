@@ -405,6 +405,7 @@ export interface GatewayTraceEmission {
   startedAt: number;
   /** The request body's character length. */
   promptChars: number;
+  input?: string;
 }
 
 interface UsageRecordOptions {
@@ -415,6 +416,7 @@ interface UsageRecordOptions {
   trace?: GatewayTraceEmission;
   /** Trace outcome fields the caller knows at settle time. */
   completionChars?: number;
+  output?: string;
   finishReason?: string | null;
   error?: string;
   /** The wire mode (streaming endpoints pass true). */
@@ -457,6 +459,8 @@ async function emitTrace(
     error: opts.error ?? "",
     verdict: null,
     verdict_reason: "",
+    input: t.input,
+    output: opts.output,
     prompt_chars: t.promptChars,
     completion_chars: opts.completionChars ?? 0,
   });
