@@ -55,6 +55,42 @@ Substrate's image pull credentials. Set `images.actor` explicitly when
 installing directly from the chart source in the repository. Changing the
 digest rolls the adapter, and newly created Actors use the new image.
 
+## Export GenAI traces to Langfuse
+
+Guild sends OTLP/HTTP traces under the `guild.genai` scope. If you already
+operate a Collector, set `OTEL_EXPORTER_OTLP_ENDPOINT` in the `guild-server`
+Secret to that Collector's base URL. Use the Langfuse pipeline in the
+[Collector values example](collector-langfuse.values.example.yaml) as a
+reference. Keep any other traces, metrics, and logs in their own pipelines.
+
+To install a dedicated Collector, copy the example into your installation's
+configuration. In your copy:
+
+- Set `LANGFUSE_OTLP_TRACES_ENDPOINT` to the full Langfuse ingest URL, ending in
+  `/api/public/otel/v1/traces`. An in-cluster Langfuse Service URL works here.
+- Create the referenced Secret in the Collector's namespace. Its
+  `authorization` key holds the full header value, `Basic <base64(public-key:secret-key)>`,
+  built from the Langfuse project's API keys. Use your installation's secret
+  management workflow.
+- Set the ingress selector to the namespace and pod labels of your Guild
+  server. If you change the receiver port, update the bind address, container
+  and Service ports, and Guild's OTLP endpoint together.
+
+Install the upstream chart using your local copy:
+
+```sh
+helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
+helm upgrade --install guild-otel-collector open-telemetry/opentelemetry-collector \
+  --version 0.184.1 --namespace observability --create-namespace \
+  -f /path/to/collector-langfuse.values.yaml --wait
+```
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://guild-otel-collector.observability.svc.cluster.local:4318`
+in the `guild-server` Secret and roll the Guild server to apply it. The example
+exposes a ClusterIP Service and binds port 4318 inside the Collector pod.
+Adjust `alternateConfig` in your copy to customize the pipeline. After rollout,
+run an Agent in Guild and verify its Run and model spans in the Langfuse project.
+
 ## Apply and verify
 
 Run from the repository root. Set `KUBECONFIG` to the target cluster's
