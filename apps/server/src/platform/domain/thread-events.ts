@@ -186,6 +186,8 @@ export function threadEventObject(event: ThreadEvent): ThreadEvent {
         meta: event.meta,
         images: event.images ?? [],
         kind: event.kind,
+        // The pointer to the stored artifact, when the row carries one.
+        ...(event.artifact_id === undefined ? {} : { artifact_id: event.artifact_id }),
       };
     case "compaction":
       return {
@@ -309,6 +311,7 @@ export function normalizeThreadEvent(payload: Record<string, unknown>): ThreadEv
         ...(payload["meta"] === undefined || payload["meta"] === null ? {} : { meta: payload["meta"] }),
         images: Array.isArray(payload["images"]) ? (payload["images"] as string[]) : [],
         ...(payload["kind"] === undefined ? {} : { kind: payload["kind"] as ToolKind }),
+        ...(typeof payload["artifact_id"] === "string" ? { artifact_id: payload["artifact_id"] } : {}),
       };
     case "compaction":
       return {
