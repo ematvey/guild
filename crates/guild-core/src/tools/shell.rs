@@ -198,12 +198,32 @@ impl FullOutput {
         }
         if !whole {
             state.file = None;
-            if let Some(dir) = &self.dir {
-                tokio::fs::remove_file(dir.join(&self.path)).await.ok();
+            if let Some(file) = self.file_path() {
+                tokio::fs::remove_file(file).await.ok();
             }
             return None;
         }
         state.file.as_ref().map(|_| self.path.display().to_string())
+    }
+
+    /// Removes the file a failed run opened: no result names it, so nothing
+    /// could read it and it would only fill the workspace. A cancelled open
+    /// leaves the file on disk with no handle recorded, so remove the path
+    /// whether or not the state holds a file.
+    async fn abandon(&self) {
+        let mut state = self.state.lock().await;
+        state.file = None;
+        if let Some(file) = self.file_path() {
+            tokio::fs::remove_file(file).await.ok();
+        }
+    }
+
+    /// The full-output file on disk: `path` is relative to the workspace,
+    /// `dir` is already the folder inside it.
+    fn file_path(&self) -> Option<PathBuf> {
+        self.dir
+            .as_ref()
+            .map(|dir| dir.join(self.path.file_name().unwrap_or_default()))
     }
 }
 
@@ -269,31 +289,31 @@ impl FullOutputState {
     }
 
     /// `dir` is the folder inside the workspace; `path` is the file name
-    /// relative to the workspace root.
+    /// relative to the workspace root. Creating the file is synchronous so a
+    /// cancelled call cannot leave a file behind with no handle recorded:
+    /// `tokio::fs` runs its open on a blocking thread, which finishes after
+    /// the future is dropped.
     async fn open(&mut self, dir: &Path, path: &Path) -> std::io::Result<()> {
-        tokio::fs::create_dir_all(dir).await?;
+        use std::io::Write;
+        std::fs::create_dir_all(dir)?;
         // Keep the log out of `git status` in a project that is a repository,
         // without touching the user's own ignore rules. `create_new` refuses
         // an existing name, so a repository that ships this path as a symlink
         // cannot make the tool write through it.
-        if let Ok(mut ignore) = tokio::fs::OpenOptions::new()
+        if let Ok(mut ignore) = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(dir.join(".gitignore"))
-            .await
         {
-            tokio::io::AsyncWriteExt::write_all(&mut ignore, b"*\n")
-                .await
-                .ok();
+            ignore.write_all(b"*\n").ok();
         }
         let name = path.file_name().unwrap_or_default();
-        self.file = Some(
-            tokio::fs::OpenOptions::new()
+        self.file = Some(tokio::fs::File::from_std(
+            std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(dir.join(name))
-                .await?,
-        );
+                .open(dir.join(name))?,
+        ));
         self.last = None;
         let prefix = std::mem::take(&mut self.prefix);
         self.prefix_bytes = 0;
@@ -719,7 +739,13 @@ impl Tool for RunCommand {
                 .unwrap_or(usize::MAX),
         };
         let sink = FullOutput::new(workdir, limits);
-        let out = run_bounded(&mut cmd, timeout_ms, &sink).await?;
+        let out = match run_bounded(&mut cmd, timeout_ms, &sink).await {
+            Ok(out) => out,
+            Err(error) => {
+                sink.abandon().await;
+                return Err(error);
+            }
+        };
 
         // WSL self-heal: on the interop-ENOEXEC signature, repair the binfmt
         // entry and run the command once more. The first attempt never ran
@@ -732,8 +758,13 @@ impl Tool for RunCommand {
             {
                 if wsl_heal_interop(distro).await {
                     let argv = wsl_timed_shell_argv(distro, cd, &command, timeout_ms);
-                    let retried = run_bounded(&mut wsl_child(&argv), timeout_ms, &sink).await?;
-                    (retried, true)
+                    match run_bounded(&mut wsl_child(&argv), timeout_ms, &sink).await {
+                        Ok(retried) => (retried, true),
+                        Err(error) => {
+                            sink.abandon().await;
+                            return Err(error);
+                        }
+                    }
                 } else {
                     (out, false)
                 }
@@ -860,6 +891,33 @@ mod tests {
         );
         // The model's own view stays inside the window.
         assert!(outcome.output_for_model.len() <= MAX_MODEL_OUTPUT + 16);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A call that spills and then fails names no file, so the file must not
+    /// stay in the workspace.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_run_removes_the_full_output_file() {
+        let dir = std::env::temp_dir().join(format!("guild-fail-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = serde_json::json!({
+            "command": "yes hello | head -n 20000; sleep 5",
+            "spill_after_bytes": 4096,
+            "timeout_ms": 300,
+        });
+        let failed = RunCommand.run(&dir, args).await;
+        assert!(failed.is_err(), "the call times out");
+        let logs: Vec<_> = std::fs::read_dir(dir.join(FULL_OUTPUT_DIR))
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.ends_with(".log"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(logs.is_empty(), "no full-output file survives: {logs:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
