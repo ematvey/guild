@@ -36,19 +36,21 @@ let store: UserMcpStore;
 let master: Buffer;
 
 const toolCallSse = (name: string, args: string): string => {
-  args = JSON.stringify({ code: `return await tools[${JSON.stringify(name)}](${args});` });
-  name = "codemode";
+  const code = `return await tools[${JSON.stringify(name)}](${args});`;
+  return codemodeCallSse(code);
+};
+
+function codemodeCallSse(code: string): string {
+  const args = JSON.stringify({ code });
   return (
-    'data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_mcp","type":"function","function":{"name":"' +
-    name +
-    '","arguments":' +
+    'data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_mcp","type":"function","function":{"name":"codemode","arguments":' +
     JSON.stringify(args) +
     "}}]}}]}\n\n" +
     'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n' +
     'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}\n\n' +
     "data: [DONE]\n\n"
   );
-};
+}
 
 const finalSse =
   'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n' +
@@ -661,19 +663,24 @@ describe("user mcp chat runtime", () => {
   });
 
   it(
-    "declares the fixture server's tools, executes a call, and carries the prompt index",
+    "discloses a personal server guide only through namespace discovery",
     async () => {
       await seedServer({ name: "testsvr", url: fixtureBase, headers: { authorization: "Bearer turnsecret9" } });
       const chatId = await createChat("mcp-declare");
-      scriptFor({ body: toolCallSse("testsvr_add", JSON.stringify({ a: 2, b: 3 })) }, { body: finalSse });
+      scriptFor(
+        { body: codemodeCallSse("return await describeNamespace('testsvr');") },
+        { body: toolCallSse("testsvr_add", JSON.stringify({ a: 2, b: 3 })) },
+        { body: finalSse },
+      );
       await submitTurn(chatId, "add two numbers with my mcp server");
       await turnSettled(chatId);
 
       // The tool call landed and the joined text result came back.
       const events = await threadEvents(chatId);
-      const result = toolResults(events)[0]!;
-      expect((result.event as { is_error: boolean }).is_error).toBe(false);
-      expect((result.event as { content: string }).content).toContain("5");
+      const [discovery, result] = toolResults(events);
+      expect((discovery!.event as { content: string }).content).toContain("Use add to sum precisely two numbers.");
+      expect((result!.event as { is_error: boolean }).is_error).toBe(false);
+      expect((result!.event as { content: string }).content).toContain("5");
 
       // The system prompt carries the index line; the request declared the
       // wire tool names.
@@ -687,7 +694,9 @@ describe("user mcp chat runtime", () => {
       expect(direct).toContain("read");
       expect(direct).not.toContain("testsvr_add");
       const system = modelReq.messages.find((m) => m.role === "system")?.content ?? "";
-      expect(system).toContain("MCP testsvr: 2 tools");
+      expect(system).toContain("- testsvr — Add numbers and echo text.");
+      expect(system).not.toContain("testsvr_add");
+      expect(system).not.toContain("Use add to sum precisely two numbers.");
     },
     TEST_TIMEOUT,
   );
@@ -762,7 +771,7 @@ describe("user mcp chat runtime", () => {
   );
 
   it(
-    "degrades an unreachable server to a diagnostic line and still submits the turn",
+    "omits an unreachable server from the namespace directory and still submits the turn",
     async () => {
       // Port 1 on 127.0.0.1: nothing listens, ECONNREFUSED is immediate.
       await seedServer({ name: "deadsvr", url: "http://127.0.0.1:9/mcp" });
@@ -773,8 +782,7 @@ describe("user mcp chat runtime", () => {
 
       const modelReq = stack.mock.requests.at(-1)!.body as { messages: { role: string; content: string }[] };
       const system = modelReq.messages.find((m) => m.role === "system")?.content ?? "";
-      expect(system).toContain("MCP deadsvr: unreachable (");
-      expect(system).not.toContain("deadsvr_");
+      expect(system).not.toContain("deadsvr");
     },
     TEST_TIMEOUT,
   );

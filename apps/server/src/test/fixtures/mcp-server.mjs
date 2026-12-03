@@ -76,7 +76,8 @@ export async function startMcpFixtureServer(port = 0, host = "127.0.0.1", before
         res.end(jsonReply(msg.id, {
           protocolVersion: "2025-06-18",
           capabilities: { tools: {} },
-          serverInfo: { name: "guild-fixture-mcp", version: "0.1.0" },
+          serverInfo: { name: "guild-fixture-mcp", version: "0.1.0", description: "Add numbers and echo text." },
+          instructions: "Use add to sum precisely two numbers.",
         }));
         return;
       }

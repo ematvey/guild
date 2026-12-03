@@ -19,6 +19,7 @@ import {
   type CodemodeToolOptions,
 } from "@earendil-works/pi-durable/codemode";
 import type { Extension, PromptSection, ToolRegistration } from "@earendil-works/pi-durable";
+import { singleLineDescription } from "../platform/registry-manifest.js";
 import { withSerialCallsHint } from "./codemode-hint.js";
 
 /** A named set of tools that one namespace lists. */
@@ -31,28 +32,27 @@ export interface ToolGroup {
 }
 
 /** Guild's own script-callable tools, grouped. Tools absent from a
- *  conversation's callable set are skipped; ungrouped tools are listed
- *  first, without a heading. */
+ *  conversation's callable set are skipped. */
 export const BUILTIN_TOOL_GROUPS: readonly ToolGroup[] = [
   {
     name: "subagents",
     description: "Child agent threads you start, message, read, stop and close.",
-    tools: ["spawn", "send", "list", "read_thread", "cancel", "close"],
+    tools: ["spawn", "send", "list", "read_thread", "cancel", "close", "report_work", "hand_back"],
+  },
+  {
+    name: "coordination",
+    description: "Accept requests, find work, reply to members, and schedule coordinator wakeups.",
+    tools: ["evaluate_event", "accept_work", "find_recent_work", "attach_work", "reply", "schedule_wake", "list_wakes"],
   },
   {
     name: "conversations",
     description: "This agent's own threads, and send_message, which opens a thread with the user.",
-    tools: ["conversations_search", "conversations_list", "conversation_read", "send_message"],
+    tools: ["conversations_search", "conversations_list", "conversation_read", "send_message", "followed_threads", "set_description"],
   },
   {
     name: "routines",
     description: "This agent's schedules: recurring routines and one-shot reminders.",
     tools: ["list_routines", "create_routine", "update_routine", "delete_routine", "schedule_reminder"],
-  },
-  {
-    name: "skills",
-    description: "The org skill catalog.",
-    tools: ["search_skills", "read_skill", "push_skill"],
   },
   {
     name: "chat_history",
@@ -70,6 +70,11 @@ export const BUILTIN_TOOL_GROUPS: readonly ToolGroup[] = [
     name: "files",
     description: "Files: the chat's files, and files you send to the user.",
     tools: ["download", "send_file"],
+  },
+  {
+    name: "machines",
+    description: "Discover the machines paired to this member.",
+    tools: ["machine_list"],
   },
   {
     name: "apps",
@@ -149,6 +154,7 @@ export function createNamespacedCodemodeExtension(
     if (tool.name !== CODEMODE_TOOL_NAME) return tool;
     return {
       ...tool,
+      description: tool.description.replace("lists the tools scripts can call, by namespace, as far as space allows.", "lists available tool namespaces and their short descriptions."),
       async execute(args, api, context) {
         const agent = await api.agent(context);
         const namespaced = createCodemodeTool(await resolved(Number(api.conversationId), agent.callable));
@@ -162,11 +168,17 @@ export function createNamespacedCodemodeExtension(
     if (section.key !== "codemode") return section;
     return {
       ...section,
-      async render(input, context) {
-        const namespaced = createCodemodeExtension(
-          await resolved(Number(input.conversationId), input.agent.callable),
-        ).sections?.find((candidate) => candidate.key === "codemode");
-        return namespaced?.render(input, context);
+      async render(input) {
+        const { namespaces } = await resolved(Number(input.conversationId), input.agent.callable);
+        const directory = new Map<string, string>();
+        for (const { name, description } of namespaces) {
+          directory.set(name, singleLineDescription(description ?? "").slice(0, 160));
+        }
+        if (directory.size === 0) return undefined;
+        return [
+          "Tool namespaces. When using one, call describeNamespace(name) in codemode and read its usage guidance before running its tools. For broad search, output only hit names (for example, (await searchTools(query, { limit: 5 })).map(hit => hit.name)). Call describeTool(name) for the declaration of a selected tool.",
+          ...Array.from(directory, ([name, description]) => description ? `- ${name} — ${description}` : `- ${name}`),
+        ].join("\n");
       },
     };
   });

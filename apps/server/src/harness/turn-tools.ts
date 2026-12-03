@@ -42,6 +42,7 @@ import type { AppToolsContext } from "../agents/app-tools.js";
 import type { AppStore } from "../platform/store/apps.js";
 import type { AccessStore } from "../platform/store/access.js";
 import { createGuildTools, guildToolsAllowed } from "../agents/guild-tools.js";
+import { toolsOnlyCaller } from "./extension.js";
 import { CODING_TOOL_NAMES, type IntegrationsRuntime } from "./integrations.js";
 import type { UserMcpRuntime } from "./user-mcp.js";
 import type { ConversationExecutors } from "./executors.js";
@@ -137,8 +138,9 @@ export class TurnTools {
       : directBaseTools(base.tools, agent);
     const coding = (tool: ToolRegistration): boolean => (CODING_TOOL_NAMES as readonly string[]).includes(tool.name);
     const baseTools = allowed.filter((tool) => !coding(tool));
-    const agentTools =
-      role?.execution_role === "reflection" ? [] : await this.agentTools(chatId, conversationId, work !== undefined);
+    const agentTools = role?.execution_role === "reflection"
+      ? []
+      : (await this.agentTools(chatId, conversationId, work !== undefined)).map(toolsOnlyCaller);
     // The file tools carry a per-call `machine` target; without it they act
     // on the conversation's own environment, the agent's workspace.
     const owner = await deps.chats.ownerOf(chatId);

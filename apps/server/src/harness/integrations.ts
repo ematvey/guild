@@ -21,7 +21,6 @@ import type { Context } from "@earendil-works/chord";
 import { toolSchema, toolDetails } from "./tool-schema.js";
 import { readGuideText } from "./guide-text.js";
 import type {
-  PromptSection,
   Registry,
   ToolExecutionApi,
   ToolExecutionResult,
@@ -114,10 +113,6 @@ export async function integrationScopeForChat(
   };
 }
 
-/** The system-prompt index line for one enabled integration (spec §7.1). */
-function indexLine(turn: IntegrationTurn): string {
-  return `Integration ${turn.slug}: ${turn.description} — call ${namespacedTool(turn.slug, "list_tools")} to discover its tools.`;
-}
 
 /** The Guild-provided auto tool names (spec §7.2/§7.3). */
 function autoToolNames(turn: IntegrationTurn): [string, string] {
@@ -404,25 +399,9 @@ export class IntegrationsRuntime {
         if (!canonicalNames.has(name) && !shadowedNames?.has(name)) tools.push(this.integrationTool(info, name));
       }
     }
-    const runtime = this;
-    const section: PromptSection<ToolRegistration> = {
-      key: "integrations",
-      tag: false,
-      async render(input) {
-        const snapshot = await runtime.snapshotFor(Number(input.conversationId));
-        const snapshotTurns = snapshot?.turns ?? [];
-        if (snapshotTurns.length === 0) return undefined;
-        return `Enabled integrations (their tools are discovered on demand):\n${snapshotTurns
-          .filter((turn) => !snapshot?.shadowedNames?.has(autoToolNames(turn)[0]))
-          .map(indexLine)
-          .map((line) => `- ${line}`)
-          .join("\n")}`;
-      },
-    };
     const extension: Extension<ToolRegistration> = {
       name: this.extensionName(orgId, conversationId),
       tools,
-      sections: [section],
     };
     this.registry.install(extension);
     return extension;
@@ -519,12 +498,16 @@ export class IntegrationsRuntime {
     if (snapshot === undefined) return [];
     return snapshot.turns.map((turn) => {
       const [listTools, guide] = autoToolNames(turn);
+      const instructions = [
+        turn.instructions,
+        turn.guide === null || snapshot.shadowedNames?.has(guide)
+          ? undefined
+          : `Usage guide: \`await tools.${guide}()\`.`,
+      ].filter(Boolean).join("\n\n");
       return {
         name: turn.slug,
         description: turn.description,
-        ...(turn.guide === null || snapshot.shadowedNames?.has(guide)
-          ? {}
-          : { instructions: `Usage guide: \`await tools.${guide}()\`.` }),
+        ...(instructions ? { instructions } : {}),
         tools: [listTools, ...(turn.guide === null ? [] : [guide]), ...turn.tools.map((info) => info.spec.name)].filter(
           (name) => !snapshot.shadowedNames?.has(name),
         ),
