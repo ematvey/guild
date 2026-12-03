@@ -397,7 +397,15 @@ export class TraceStore {
       const modelCall = span.span_type === "llm";
       const operation = modelCall ? "chat" : "execute_tool";
       const target = modelCall ? span.model : span.name;
-      this.exportSpan(span.trace_id, span.span_id, span.run_id, target ? `${operation} ${target}` : operation,
+      const callId = modelCall ? undefined : span.attributes?.call_id;
+      const parentCallId = modelCall ? undefined : span.attributes?.parent_call_id;
+      // Nested calls can finish before their parent. Derive both IDs from the
+      // recorded call identity so export order does not affect the tree.
+      const spanId = typeof callId === "string" && callId ? `${span.run_id}:tool:${callId}` : span.span_id;
+      const parentId = typeof parentCallId === "string" && parentCallId
+        ? `${span.run_id}:tool:${parentCallId}`
+        : span.run_id;
+      this.exportSpan(span.trace_id, spanId, parentId, target ? `${operation} ${target}` : operation,
         span.start_time, span.end_time, span.status === "error", {
           "gen_ai.operation.name": operation,
           "gen_ai.conversation.id": span.session_id,
@@ -406,7 +414,7 @@ export class TraceStore {
           "gen_ai.usage.input_tokens": span.tokens_in,
           "gen_ai.usage.output_tokens": span.tokens_out,
           "gen_ai.tool.name": modelCall ? undefined : span.name,
-          "gen_ai.tool.call.id": modelCall ? undefined : String(span.attributes?.call_id ?? ""),
+          "gen_ai.tool.call.id": typeof callId === "string" ? callId : undefined,
           "guild.run.id": span.run_id,
           [modelCall ? "gen_ai.input.messages" : "gen_ai.tool.call.arguments"]:
             this.capturesOtlpContent ? span.input : undefined,
