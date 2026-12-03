@@ -458,22 +458,30 @@ export class TraceStore {
         org_id: string;
         chat_id: string | null;
         thread_id: string;
+        thread_type: string | null;
+        execution_role: string | null;
+        root_execution_role: string | null;
+        trigger: string;
+        root_trigger: string;
         agent_id: string;
         agent_name: string;
       }>(`WITH RECURSIVE ancestors AS (
-           SELECT id, parent_run_id, user_id, internal, thread_id, agent_id, 0 AS depth
+           SELECT id, parent_run_id, user_id, internal, thread_id, agent_id, trigger, 0 AS depth
            FROM agent_runs WHERE id = $1
            UNION ALL
-           SELECT r.id, r.parent_run_id, r.user_id, r.internal, r.thread_id, r.agent_id, a.depth + 1
+           SELECT r.id, r.parent_run_id, r.user_id, r.internal, r.thread_id, r.agent_id, r.trigger, a.depth + 1
            FROM ancestors a JOIN agent_runs r ON r.id = a.parent_run_id
            WHERE a.depth < 32
          )
          SELECT root.id AS root_id, CASE WHEN root.internal THEN NULL ELSE root.user_id END AS user_id,
-                a.org_id, t.chat_id, current_run.thread_id, a.id AS agent_id, a.name AS agent_name
+                a.org_id, t.chat_id, current_run.thread_id, current_run.trigger, root.trigger AS root_trigger,
+                current_thread.type AS thread_type, current_thread.execution_role,
+                t.execution_role AS root_execution_role, a.id AS agent_id, a.name AS agent_name
          FROM (SELECT * FROM ancestors ORDER BY depth DESC LIMIT 1) root
          JOIN ancestors current_run ON current_run.depth = 0
          JOIN agents a ON a.id = current_run.agent_id
-         LEFT JOIN agent_threads t ON t.id = root.thread_id`, [traceId])
+         LEFT JOIN agent_threads t ON t.id = root.thread_id
+         LEFT JOIN agent_threads current_thread ON current_thread.id = current_run.thread_id`, [traceId])
         .then((result) => result.rows[0]).catch(() => undefined);
       const teamId = identity?.user_id
         ? await primaryTeamId(this.pool ?? null, identity.user_id, identity.org_id).catch(() => null)
@@ -487,6 +495,11 @@ export class TraceStore {
         "guild.org.id": identity?.org_id,
         "guild.team.id": teamId,
         "guild.thread.id": identity?.thread_id,
+        "guild.thread.type": identity?.thread_type,
+        "guild.run.trigger": identity?.trigger ?? attributes["guild.run.trigger"],
+        "guild.run.execution_role": identity?.execution_role,
+        "guild.root_run.trigger": identity?.root_trigger,
+        "guild.root_run.execution_role": identity?.root_execution_role,
       }).flatMap<{ key: string; value: {
         stringValue?: string;
         intValue?: string;
