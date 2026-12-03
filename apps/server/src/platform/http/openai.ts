@@ -17,6 +17,7 @@ import {
   StreamUsageCounters,
   ProxyError,
   clientTemperature,
+  providerFailure,
   GATEWAY_BODY_LIMIT_BYTES,
   type GatewayContext,
   type GatewayCredential,
@@ -320,6 +321,8 @@ async function handleChatCompletions(
         }))
       : null;
   const traceHeaders = readTraceHeaders(req.headers as Record<string, unknown>, credential);
+  // The in-app harness stamps every Turn call with its cause header.
+  const durableTurn = credential.internal && traceHeaders.cause !== "";
   const startedAt = Date.now();
   // One request id across the usage event, the llm span, and the payload
   // rows; internal callers may pin their own (the judge's
@@ -354,6 +357,10 @@ async function handleChatCompletions(
     tools,
     limitField ?? null,
     clientTemperature(req0.temperature),
+    // A durable Turn retries the whole gateway call itself, so the provider
+    // layer does not repeat its attempt for it. Other internal callers (the
+    // approval judge) have no such retry and keep the full budget.
+    durableTurn ? 1 : undefined,
   );
   const completionId = `chatcmpl-${uuidv7()}`;
   const model = call.model;
@@ -391,9 +398,9 @@ async function handleChatCompletions(
     recordUsageDropped(gateway.usage, credential, model, providerName, call.priceIn, call.priceOut, counters, {
       requestId,
       trace,
-      error: error instanceof ProviderError ? error.message : String(error),
+      error: error instanceof ProviderError ? error.detail : String(error),
     });
-    throw new ApiError(502, "provider_error", error instanceof ProviderError ? error.message : String(error));
+    throw providerFailure(error, gateway.log);
   }
   const finishReason = gatewayFinishReason(acc.finishReason, acc.calls.length > 0);
   await recordUsageSync(call.usage, credential, model, providerName, call.priceIn, call.priceOut, counters, {
@@ -483,7 +490,8 @@ function streamChunks(
       yield sseDataFrame(chunk({ role: "assistant" }, null));
       for await (const item of provStream) {
         if (item instanceof ProviderError) {
-          streamError = item.message;
+          gateway.log.warn({ kind: item.kind, detail: item.detail }, "provider call failed");
+          streamError = item.detail !== "" ? item.detail : item.message;
           yield sseDataFrame(JSON.stringify({ error: { message: item.message, type: "provider_error" } }));
           return;
         }

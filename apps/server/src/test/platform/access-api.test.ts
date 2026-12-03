@@ -4,10 +4,7 @@
 // entry, a Member entry, `read` versus `edit`, and who may change the list.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  createObjectStoreStack,
-  type ObjectStoreStack,
-} from "../support/object-store-stack.js";
+import { createObjectStoreStack, type ObjectStoreStack } from "../support/object-store-stack.js";
 import { hashPassword } from "../../platform/crypto.js";
 
 const PASSWORD = "hunter228";
@@ -35,10 +32,7 @@ beforeAll(async () => {
   const teamId = crypto.randomUUID();
   const suffix = crypto.randomUUID().slice(0, 8);
   const hash = await hashPassword(PASSWORD);
-  await env.db.query(
-    "INSERT INTO orgs (id, name) VALUES ($1, 'access api org')",
-    [orgId],
-  );
+  await env.db.query("INSERT INTO orgs (id, name) VALUES ($1, 'access api org')", [orgId]);
   await env.db.query(
     "INSERT INTO users (id, org_id, email, password_hash, role, identity_type) VALUES " +
       "($1, $2, $3, $4, 'admin', 'managed'), ($5, $2, $6, $4, 'member', 'managed'), ($7, $2, $8, $4, 'member', 'managed')",
@@ -53,14 +47,8 @@ beforeAll(async () => {
       `ax-member2-${suffix}@example.test`,
     ],
   );
-  await env.db.query(
-    "INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Sales')",
-    [teamId, orgId],
-  );
-  await env.db.query(
-    "INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)",
-    [teamId, member2Id],
-  );
+  await env.db.query("INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Sales')", [teamId, orgId]);
+  await env.db.query("INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)", [teamId, member2Id]);
   const login = async (email: string): Promise<string> => {
     const res = await env.app.inject({
       method: "POST",
@@ -93,12 +81,7 @@ interface Reply {
   body: string;
 }
 
-const call = (
-  method: "GET" | "PUT" | "POST" | "PATCH" | "DELETE",
-  url: string,
-  token: string,
-  payload?: unknown,
-) =>
+const call = (method: "GET" | "PUT" | "POST" | "PATCH" | "DELETE", url: string, token: string, payload?: unknown) =>
   e.env.app.inject({
     method,
     url,
@@ -118,15 +101,10 @@ const createAgent = async (name: string): Promise<string> => {
   return (JSON.parse(res.body) as { agent: { id: string } }).agent.id;
 };
 
-const access = (kind: "agent" | "app", id: string, token: string) =>
-  call("GET", `/api/v1/access/${kind}/${id}`, token);
+const access = (kind: "agent" | "app", id: string, token: string) => call("GET", `/api/v1/access/${kind}/${id}`, token);
 
-const put = (
-  kind: "agent" | "app",
-  id: string,
-  token: string,
-  entries: unknown[],
-) => call("PUT", `/api/v1/access/${kind}/${id}`, token, { entries });
+const put = (kind: "agent" | "app", id: string, token: string, entries: unknown[]) =>
+  call("PUT", `/api/v1/access/${kind}/${id}`, token, { entries });
 
 const agentVisible = async (id: string, token: string): Promise<boolean> =>
   (await call("GET", `/api/v1/agents/${id}`, token)).statusCode === 200;
@@ -144,29 +122,19 @@ describe("access lists", () => {
 
   it("grants read by Team and by name, and edit by name", async () => {
     const id = await createAgent(`team-${crypto.randomUUID().slice(0, 8)}`);
-    const res = await put("agent", id, e.memberToken, [
-      { subject_kind: "team", subject_id: e.teamId, level: "read" },
-    ]);
+    const res = await put("agent", id, e.memberToken, [{ subject_kind: "team", subject_id: e.teamId, level: "read" }]);
     expect(res.statusCode, res.body).toBe(200);
     expect(await agentVisible(id, e.member2Token)).toBe(true);
-    const list = JSON.parse(
-      (await access("agent", id, e.member2Token)).body,
-    ) as {
+    const list = JSON.parse((await access("agent", id, e.member2Token)).body) as {
       entries: { subject_kind: string; subject_label: string; level: string }[];
       can_edit: boolean;
     };
     expect(list.can_edit).toBe(false);
-    expect(list.entries).toEqual([
-      expect.objectContaining({ subject_kind: "team", subject_label: "Sales" }),
-    ]);
+    expect(list.entries).toEqual([expect.objectContaining({ subject_kind: "team", subject_label: "Sales" })]);
 
     // A reader cannot change the list.
     expect(
-      (
-        await put("agent", id, e.member2Token, [
-          { subject_kind: "org", subject_id: null, level: "read" },
-        ])
-      ).statusCode,
+      (await put("agent", id, e.member2Token, [{ subject_kind: "org", subject_id: null, level: "read" }])).statusCode,
     ).toBe(403);
 
     // An `edit` entry manages the agent.
@@ -183,17 +151,11 @@ describe("access lists", () => {
 
   it("shares with the whole org through the org entry", async () => {
     const id = await createAgent(`org-${crypto.randomUUID().slice(0, 8)}`);
-    const res = await put("agent", id, e.memberToken, [
-      { subject_kind: "org", subject_id: null, level: "read" },
-    ]);
+    const res = await put("agent", id, e.memberToken, [{ subject_kind: "org", subject_id: null, level: "read" }]);
     expect(res.statusCode, res.body).toBe(200);
     expect(await agentVisible(id, e.member2Token)).toBe(true);
-    expect(
-      (await call("GET", `/api/v1/agents/${id}`, e.member2Token)).body,
-    ).toContain('"can_manage":false');
-    const list = JSON.parse(
-      (await access("agent", id, e.memberToken)).body,
-    ) as {
+    expect((await call("GET", `/api/v1/agents/${id}`, e.member2Token)).body).toContain('"can_manage":false');
+    const list = JSON.parse((await access("agent", id, e.memberToken)).body) as {
       entries: { subject_kind: string }[];
     };
     expect(list.entries.map((entry) => entry.subject_kind)).toEqual(["org"]);
@@ -210,27 +172,20 @@ describe("access lists", () => {
       { subject_kind: "user", subject_id: e.member2Id, level: "edit" },
     ]);
     expect(duplicate.statusCode).toBe(400);
-    const orgEdit = await put("agent", id, e.memberToken, [
-      { subject_kind: "org", subject_id: null, level: "edit" },
-    ]);
+    const orgEdit = await put("agent", id, e.memberToken, [{ subject_kind: "org", subject_id: null, level: "edit" }]);
     expect(orgEdit.statusCode).toBe(400);
   });
 
   it("answers 404 for an item the caller cannot see, and for a stranger kind", async () => {
     const id = await createAgent(`hidden-${crypto.randomUUID().slice(0, 8)}`);
     expect((await access("agent", id, e.member2Token)).statusCode).toBe(404);
-    expect(
-      (await call("GET", `/api/v1/access/widget/${id}`, e.memberToken))
-        .statusCode,
-    ).toBe(400);
+    expect((await call("GET", `/api/v1/access/widget/${id}`, e.memberToken)).statusCode).toBe(400);
   });
 
   it("lists the org's people for the picker", async () => {
     const res = await call("GET", "/api/v1/access/people", e.member2Token);
     expect(res.statusCode, res.body).toBe(200);
-    const people = (
-      JSON.parse(res.body) as { people: { id: string; label: string }[] }
-    ).people;
+    const people = (JSON.parse(res.body) as { people: { id: string; label: string }[] }).people;
     expect(people.map((person) => person.id)).toContain(e.memberId);
     expect(people.every((person) => person.label.includes("@"))).toBe(true);
   });
@@ -238,9 +193,7 @@ describe("access lists", () => {
   it("lists every team of the org for the picker, member or not", async () => {
     const res = await call("GET", "/api/v1/access/teams", e.memberToken);
     expect(res.statusCode, res.body).toBe(200);
-    const teams = (
-      JSON.parse(res.body) as { teams: { id: string; label: string }[] }
-    ).teams;
+    const teams = (JSON.parse(res.body) as { teams: { id: string; label: string }[] }).teams;
     expect(teams).toContainEqual({ id: e.teamId, label: "Sales" });
   });
 });

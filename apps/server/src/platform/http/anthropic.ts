@@ -19,6 +19,8 @@ import {
   StreamUsageCounters,
   ProxyError,
   clientTemperature,
+  providerFailure,
+  readTraceHeaders,
   GATEWAY_BODY_LIMIT_BYTES,
   type GatewayContext,
   type GatewayCredential,
@@ -333,6 +335,9 @@ async function handleMessages(
   }
   const [system, internal] = toInternal(req0);
   const tools = req0.tools !== undefined && req0.tools !== null ? toToolSpecs(req0.tools) : null;
+  // The in-app harness stamps every Turn call with its cause header.
+  const durableTurn =
+    credential.internal && readTraceHeaders(req.headers as Record<string, unknown>, credential).cause !== "";
 
   const call = await dispatch(
     gateway,
@@ -343,6 +348,10 @@ async function handleMessages(
     tools,
     req0.max_tokens ?? null,
     clientTemperature(req0.temperature),
+    // A durable Turn retries the whole gateway call itself, so the provider
+    // layer does not repeat its attempt for it. Other internal callers (the
+    // approval judge) have no such retry and keep the full budget.
+    durableTurn ? 1 : undefined,
   );
   const model = call.model;
   const provider = call.provider;
@@ -357,7 +366,7 @@ async function handleMessages(
     acc = await accumulate(call.stream, counters);
   } catch (error) {
     recordUsageDropped(gateway.usage, credential, model, provider, call.priceIn, call.priceOut, counters);
-    throw new ApiError(502, "provider_error", error instanceof ProviderError ? error.message : String(error));
+    throw providerFailure(error, gateway.log);
   }
   await recordUsageSync(call.usage, credential, model, provider, call.priceIn, call.priceOut, counters);
   // The provider's reported terminal reason maps into the Anthropic
@@ -461,6 +470,7 @@ function streamEvents(
 
       for await (const item of call.stream) {
         if (item instanceof ProviderError) {
+          gateway.log.warn({ kind: item.kind, detail: item.detail }, "provider call failed");
           yield send("error", { type: "error", error: { type: "api_error", message: item.message } });
           return;
         }

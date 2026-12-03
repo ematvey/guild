@@ -204,7 +204,9 @@ export function ThreadPane({
           </WorkedForBlock>
         ) : e.b.kind === "user" ? (
           <div key={e.b.key} className="group ml-auto w-fit max-w-[80%]">
-            <div className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.75] ${WRAP_ANYWHERE}`}>
+            <div
+              className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.75] ${WRAP_ANYWHERE}`}
+            >
               {e.b.text && <div className="whitespace-pre-wrap">{e.b.text}</div>}
               {e.b.attachments && e.b.attachments.length > 0 && (
                 <div className="mt-1 flex max-w-full flex-wrap items-start justify-end gap-2">
@@ -228,10 +230,9 @@ export function ThreadPane({
         ) : e.b.kind === "compaction" && e.b.compaction ? (
           <CompactionCard key={e.b.key} c={e.b.compaction} />
         ) : e.b.kind === "error" ? (
-          <div
-            key={e.b.key}
-            className="w-fit rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive"
-          >
+          // A failed turn reads as a quiet line, not an alarm card: the text
+          // is a plain sentence, and the turn is over.
+          <div key={e.b.key} className="w-fit text-xs text-muted-foreground">
             {e.b.text}
           </div>
         ) : (

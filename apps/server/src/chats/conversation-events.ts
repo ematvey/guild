@@ -102,6 +102,33 @@ export interface ConversationEventsOptions {
  *  transcript or the stop path. */
 const FAILURE_REASONS = new Set<RunFailure["reason"]>(["faulted", "orphaned", "interrupted", "restart_limit"]);
 
+/** The transcript text for a failed generation. A provider failure carries
+ *  the gateway's wire error, which on a proxy failure includes an upstream
+ *  body; the transcript names the failure in plain words instead. Every
+ *  other failure keeps its detail: there it is the actionable part. */
+export function failureText(detail: string, retrying = false): string {
+  if (!isProviderFailure(detail)) return detail;
+  return retrying
+    ? "Cannot reach the model provider. Retrying…"
+    : "Cannot reach the model provider. Please try again later.";
+}
+
+/** Every provider failure class, as the gateway renders it into a client's
+ *  wire error: the class string (`provider error`, `provider rate limited`,
+ *  `provider auth failed…`, `provider stream failed…`) or the OpenAI
+ *  envelope's `provider_error` type. */
+const PROVIDER_FAILURE_MARKERS = [
+  "provider_error",
+  "provider error",
+  "provider rate limited",
+  "provider auth failed",
+  "provider stream failed",
+];
+
+function isProviderFailure(detail: string): boolean {
+  return PROVIDER_FAILURE_MARKERS.some((marker) => detail.includes(marker));
+}
+
 const liveOf = (view: ConversationView): LiveState => (view.docs["pi.live"] ?? {}) as LiveState;
 const inboxOf = (view: ConversationView): InboxState | undefined => view.docs["pi.inbox"] as InboxState | undefined;
 
@@ -348,7 +375,7 @@ function translate(
       type: "task_failed",
       taskId: Number(failure.taskId),
       kind: "pi.generation",
-      message: failure.detail ?? failure.reason,
+      message: failureText(failure.detail ?? failure.reason),
     });
   }
   const run = now.run;

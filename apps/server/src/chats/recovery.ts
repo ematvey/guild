@@ -6,6 +6,7 @@ import type { ConversationId, SubmissionRecord } from "@earendil-works/pi-durabl
 import type { PlatformPool } from "../platform/db.js";
 import type { ConversationMapStore } from "../platform/store/conversations.js";
 import { changedSubmissions, unprojectedFailedGenerations } from "../storage/postgres/queries.js";
+import { failureText } from "./conversation-events.js";
 
 /** Incremental platform reconciliation, independent of bounded live events. */
 export class ConversationRecovery {
@@ -43,7 +44,7 @@ export class ConversationRecovery {
         state: { outcome: { error?: { message?: string }; reason?: string } };
       };
       const outcome = record.state.outcome;
-      await persist(Number(row.id), outcome.error?.message ?? outcome.reason ?? "Generation failed");
+      await persist(Number(row.id), failureText(outcome.error?.message ?? outcome.reason ?? "Generation failed"));
     }
   }
 }

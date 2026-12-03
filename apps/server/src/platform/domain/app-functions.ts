@@ -166,10 +166,7 @@ export function parseAppFunctions(raw: unknown): AppFunction[] {
  *  class, so it may not be weaker than it; the raw `api` tool is the one tool
  *  whose class bounds the whole API rather than the one call, so there a
  *  declaration may lower it. Without a declaration the tool's class stands. */
-export function appFunctionClass(
-  fn: Pick<AppFunction, "class">,
-  tool: { class: string; raw: string },
-): ToolClass {
+export function appFunctionClass(fn: Pick<AppFunction, "class">, tool: { class: string; raw: string }): ToolClass {
   const toolClass: ToolClass = isToolClass(tool.class) ? tool.class : "write";
   const declared = fn.class;
   if (declared === undefined) return toolClass;
@@ -179,10 +176,7 @@ export function appFunctionClass(
 
 /** Whether a declaration is refused: weaker than the tool's class, and not
  *  the raw `api` tool. */
-export function weakerDeclaration(
-  fn: Pick<AppFunction, "class">,
-  tool: { class: string; raw: string },
-): boolean {
+export function weakerDeclaration(fn: Pick<AppFunction, "class">, tool: { class: string; raw: string }): boolean {
   if (fn.class === undefined || tool.raw === "api") return false;
   return classRank(fn.class) < classRank(tool.class);
 }

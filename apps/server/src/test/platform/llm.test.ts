@@ -598,8 +598,9 @@ describe("LLM gateway endpoints", () => {
       .split("\n\n")
       .filter((f) => f.startsWith("data: ") && f.slice(6) !== "[DONE]")
       .map((f) => JSON.parse(f.slice(6)) as Record<string, unknown>);
+    // The provider's own text stays in the server log, not in the frame.
     expect(frames).toContainEqual({
-      error: { message: "provider error: mid-stream failure", type: "provider_error" },
+      error: { message: "provider error", type: "provider_error" },
     });
     await stack.drain();
     // Rows sharing a second order by request id: find the new one by id.
@@ -608,6 +609,119 @@ describe("LLM gateway endpoints", () => {
     expect(added[0]!["model"]).toBe("m-midstream");
     await scripted.stop();
   });
+
+  it("a transient provider failure is retried and then served", async () => {
+    const scripted = await startMockUpstream([
+      { status: 503, contentType: "text/plain", body: "busy" },
+      { status: 503, contentType: "text/plain", body: "busy" },
+      {
+        body:
+          'data: {"choices":[{"delta":{"role":"assistant","content":"second try"}}]}\n\n' +
+          'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+          "data: [DONE]\n\n",
+      },
+    ]);
+    await stack.env.app.inject({
+      method: "POST",
+      url: "/api/v1/admin/gateway/providers",
+      headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
+      payload: { name: "Flaky Upstream", protocol: "openai", base_url: scripted.url, key: "sk" },
+    });
+    await stack.env.app.inject({
+      method: "PUT",
+      url: "/api/v1/admin/gateway/routes",
+      headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
+      payload: { model: "m-flaky", provider: "flaky-upstream", price_in: 0, price_out: 0 },
+    });
+    const res = await stack.env.app.inject({
+      method: "POST",
+      url: "/openai/v1/chat/completions",
+      headers: { authorization: `Bearer ${stack.apiKey}`, "content-type": "application/json" },
+      payload: { model: "m-flaky", messages: [{ role: "user", content: "hi" }] },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)["choices"][0]["message"]["content"]).toBe("second try");
+    // Three attempts: two transient failures, then the answer.
+    expect(scripted.requests).toHaveLength(3);
+    await scripted.stop();
+  }, 30_000);
+
+  it("a terminal provider failure hides the upstream body from the client", async () => {
+    const scripted = await startMockUpstream([
+      { status: 530, contentType: "text/html", body: "<!doctype html><title>Cloudflare Tunnel error</title>" },
+    ]);
+    await stack.env.app.inject({
+      method: "POST",
+      url: "/api/v1/admin/gateway/providers",
+      headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
+      payload: { name: "Tunnel Upstream", protocol: "openai", base_url: scripted.url, key: "sk" },
+    });
+    await stack.env.app.inject({
+      method: "PUT",
+      url: "/api/v1/admin/gateway/routes",
+      headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
+      payload: { model: "m-tunnel", provider: "tunnel-upstream", price_in: 0, price_out: 0 },
+    });
+    const res = await stack.env.app.inject({
+      method: "POST",
+      url: "/openai/v1/chat/completions",
+      headers: { authorization: `Bearer ${stack.apiKey}`, "content-type": "application/json" },
+      payload: { model: "m-tunnel", messages: [{ role: "user", content: "hi" }] },
+    });
+    expect(res.statusCode).toBe(502);
+    const body = JSON.parse(res.body) as Record<string, any>;
+    expect(body["error"]["message"]).toBe("provider error");
+    // No upstream text, no status line, no HTML reaches the client.
+    expect(res.body).not.toContain("Cloudflare");
+    expect(res.body).not.toContain("530"); // The attempt was retried: a 5xx is a transient class.
+    expect(scripted.requests).toHaveLength(3);
+    await scripted.stop();
+  }, 30_000);
+
+  it("a durable Turn call makes one provider attempt: the run retries it", async () => {
+    const scripted = await startMockUpstream([{ status: 503, contentType: "text/plain", body: "busy" }]);
+    await stack.env.app.inject({
+      method: "POST",
+      url: "/api/v1/admin/gateway/providers",
+      headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
+      payload: { name: "Busy Upstream", protocol: "openai", base_url: scripted.url, key: "sk" },
+    });
+    await stack.env.app.inject({
+      method: "PUT",
+      url: "/api/v1/admin/gateway/routes",
+      headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
+      payload: { model: "m-busy", provider: "busy-upstream", price_in: 0, price_out: 0 },
+    });
+    const res = await stack.env.app.inject({
+      method: "POST",
+      url: "/openai/v1/chat/completions",
+      headers: {
+        authorization: `Bearer ${stack.env.config.internalKey}`,
+        "x-guild-org-id": stack.orgId,
+        "x-guild-cause": "conversation-request",
+        "content-type": "application/json",
+      },
+      payload: { model: "m-busy", messages: [{ role: "user", content: "hi" }] },
+    });
+    expect(res.statusCode).toBe(502);
+    expect(scripted.requests).toHaveLength(1);
+    // Another internal caller (the approval judge) has no outer retry and
+    // keeps the provider layer's full budget.
+    const judge = await stack.env.app.inject({
+      method: "POST",
+      url: "/openai/v1/chat/completions",
+      headers: {
+        authorization: `Bearer ${stack.env.config.internalKey}`,
+        "x-guild-org-id": stack.orgId,
+        "x-guild-internal-caller": "judge",
+        "content-type": "application/json",
+      },
+      payload: { model: "m-busy", messages: [{ role: "user", content: "hi" }] },
+    });
+    expect(judge.statusCode).toBe(502);
+    expect(scripted.requests).toHaveLength(4);
+    await scripted.stop();
+  }, 30_000);
 
   it("audio input is rejected on anthropic-protocol routes before the upstream call", async () => {
     const { anthropicProvider } = await import("../../platform/provider/anthropic.js");

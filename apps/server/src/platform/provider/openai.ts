@@ -10,6 +10,7 @@ import {
   type ProviderRequest,
   type ToolCall,
 } from "./types.js";
+import { providerAnswer } from "./retry.js";
 import type { Json } from "@guild/wire/rest";
 import { sseDataStreams } from "./sse.js";
 
@@ -179,30 +180,22 @@ interface PartialCall {
 export const openAiProvider: ModelProvider = {
   async chatStream(req: ProviderRequest): Promise<AsyncIterable<ProviderChunk | ProviderError>> {
     const url = `${req.baseUrl.replace(/\/+$/, "")}/v1/chat/completions`;
-    let res: Response;
-    try {
-      res = await fetch(url, {
+    const answer = await providerAnswer(
+      url,
+      {
         method: "POST",
         headers: {
           authorization: `Bearer ${req.apiKey}`,
           "content-type": "application/json",
         },
         body: JSON.stringify(openAiBody(req)),
-      });
-    } catch (error) {
-      throw ProviderError.stream(errorText(error));
-    }
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw ProviderError.fromStatus(res.status, body);
-    }
-    return openAiStream(res);
+      },
+      openAiStream,
+      req.attempts,
+    );
+    return answer;
   },
 };
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /** The provider SSE stream: parses frames, assembles tool calls, and fails
  *  when the stream ends without a completion marker. */

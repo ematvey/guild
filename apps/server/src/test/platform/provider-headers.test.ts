@@ -14,7 +14,9 @@ const request: ProviderRequest = {
   temperature: null,
 };
 
-async function collect(stream: AsyncIterable<ProviderChunk | ProviderError>): Promise<(ProviderChunk | ProviderError)[]> {
+async function collect(
+  stream: AsyncIterable<ProviderChunk | ProviderError>,
+): Promise<(ProviderChunk | ProviderError)[]> {
   const items: (ProviderChunk | ProviderError)[] = [];
   for await (const item of stream) items.push(item);
   return items;
@@ -50,18 +52,27 @@ describe("provider responses", () => {
       'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
       "data: [DONE]\n\n",
     ]);
-    vi.stubGlobal("fetch", (_url: string, init: RequestInit) =>
-      new Promise<Response>((resolve, reject) => {
-        const timer = setTimeout(() => resolve(new Response(gate.body)), 61_000);
-        init.signal?.addEventListener("abort", () => {
-          clearTimeout(timer);
-          reject(init.signal?.reason);
-        }, { once: true });
-      }),
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(new Response(gate.body)), 61_000);
+          init.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(init.signal?.reason);
+            },
+            { once: true },
+          );
+        }),
     );
     const pending = openAiProvider.chatStream(request);
-    const [stream] = await Promise.all([pending, vi.advanceTimersByTimeAsync(61_000)]);
+    await vi.advanceTimersByTimeAsync(61_000);
+    // The call opens on its first frame, so the body is released before the
+    // stream is handed back.
     gate.release();
+    const stream = await pending;
     const items = await collect(stream);
     expect(items.some((item) => item.kind === "text")).toBe(true);
     expect(items.some((item) => item.kind === "finished")).toBe(true);
@@ -75,18 +86,25 @@ describe("provider responses", () => {
       'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n',
       'data: {"type":"message_stop"}\n\n',
     ]);
-    vi.stubGlobal("fetch", (_url: string, init: RequestInit) =>
-      new Promise<Response>((resolve, reject) => {
-        const timer = setTimeout(() => resolve(new Response(gate.body)), 61_000);
-        init.signal?.addEventListener("abort", () => {
-          clearTimeout(timer);
-          reject(init.signal?.reason);
-        }, { once: true });
-      }),
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(new Response(gate.body)), 61_000);
+          init.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(init.signal?.reason);
+            },
+            { once: true },
+          );
+        }),
     );
     const pending = anthropicProvider.chatStream(request);
-    const [stream] = await Promise.all([pending, vi.advanceTimersByTimeAsync(61_000)]);
+    await vi.advanceTimersByTimeAsync(61_000);
     gate.release();
+    const stream = await pending;
     const items = await collect(stream);
     expect(items.some((item) => item.kind === "finished")).toBe(true);
   });
