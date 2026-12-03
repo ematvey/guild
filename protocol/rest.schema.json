@@ -56,9 +56,6 @@
     "ConversationAgent": { "$ref": "#/$defs/ConversationAgent" },
     "ConversationThread": { "$ref": "#/$defs/ConversationThread" },
     "ConversationRow": { "$ref": "#/$defs/ConversationRow" },
-    "ConversationRunRow": { "$ref": "#/$defs/ConversationRunRow" },
-    "ConversationRunItem": { "$ref": "#/$defs/ConversationRunItem" },
-    "ConversationMessageItem": { "$ref": "#/$defs/ConversationMessageItem" },
     "ConversationSnapshot": { "$ref": "#/$defs/ConversationSnapshot" },
     "AgentRunStep": { "$ref": "#/$defs/AgentRunStep" },
     "AgentRun": { "$ref": "#/$defs/AgentRun" },
@@ -1046,58 +1043,15 @@
         "deleted": {"type": "boolean"}
       }
     },
-    "ConversationRunRow": {
-      "type": "object",
-      "required": ["id", "agent_id", "agent_name", "trigger", "status", "summary", "error_message", "tokens", "started_at", "finished_at"],
-      "additionalProperties": false,
-      "properties": {
-        "id": {"$ref": "#/$defs/Uuid"},
-        "agent_id": {"$ref": "#/$defs/Uuid"},
-        "agent_name": {"type": "string"},
-        "trigger": {"type": "string"},
-        "status": {"type": "string"},
-        "summary": {"type": "string"},
-        "error_message": {"type": "string"},
-        "tokens": {"type": "integer"},
-        "started_at": {"$ref": "#/$defs/DateTime"},
-        "finished_at": {"type": ["string", "null"]}
-      }
-    },
-    "ConversationRunItem": {
-      "type": "object",
-      "required": ["kind", "ts", "run", "trigger", "steps", "call_count", "tool_count", "reply"],
-      "additionalProperties": false,
-      "properties": {
-        "kind": {"const": "run"},
-        "ts": {"$ref": "#/$defs/DateTime"},
-        "run": {"$ref": "#/$defs/ConversationRunRow"},
-        "trigger": {"type": ["string", "null"]},
-        "steps": {"type": "integer"},
-        "call_count": {"type": "integer"},
-        "tool_count": {"type": "integer"},
-        "reply": {"type": "boolean"}
-      }
-    },
-    "ConversationMessageItem": {
-      "type": "object",
-      "required": ["kind", "ts", "seq", "role", "text"],
-      "additionalProperties": false,
-      "properties": {
-        "kind": {"const": "message"},
-        "ts": {"$ref": "#/$defs/DateTime"},
-        "seq": {"type": "integer"},
-        "role": {"enum": ["user", "assistant", "system", "error", "compaction"]},
-        "text": {"type": "string"}
-      }
-    },
     "ConversationSnapshot": {
       "type": "object",
-      "required": ["conversation", "items", "has_more"],
+      "required": ["conversation", "events", "has_more"],
       "additionalProperties": false,
       "properties": {
         "conversation": {"$ref": "#/$defs/ConversationRow"},
         "related_threads": {"type": "array", "items": {"type": "object", "required": ["id", "title", "internal"], "additionalProperties": false, "properties": {"id": {"$ref": "#/$defs/Uuid"}, "title": {"type": ["string", "null"]}, "internal": {"type": "boolean"}}}},
-        "items": {"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/ConversationRunItem"}, {"$ref": "#/$defs/ConversationMessageItem"}]}},
+        "items": {"type": "array", "maxItems": 0},
+        "events": {"type": "array", "items": {"$ref": "#/$defs/ThreadEventRow"}},
         "has_more": {"type": "boolean"}
       }
     },

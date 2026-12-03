@@ -97,8 +97,7 @@ export class PlatformContext implements PlatformStores {
   readonly usage: UsageSink;
   /** The org usage reads the admin assistant's guild tools make. */
   readonly usageReports: UsageReports;
-  /** The agent trace store (agent_traces + agent_spans + opt-in
-   *  llm_payloads; trace.ts). */
+  /** GenAI trace export and call analytics. */
   readonly trace: TraceStore;
   /** The conversation-history read model behind the Activity surface. */
   readonly conversationHistory: PlatformStores["conversationHistory"];

@@ -349,8 +349,6 @@ async function handleChatCompletions(
   const promptChars = rawJsonText(req).length;
   // Internal callers (the judge) self-report their own spans — the gateway
   // records none (it cannot know the verdict it hasn't parsed).
-  // The payload chain key: the run, else the chat, else this call alone.
-  const payloadTraceId = traceHeaders.runId ?? traceHeaders.chatId ?? requestId;
   const captureTraceContent = traceHeaders.runId !== null && gateway.trace.capturesOtlpContent;
   const trace: GatewayTraceEmission | undefined = traceHeaders.internalCaller
     ? undefined
@@ -398,11 +396,6 @@ async function handleChatCompletions(
   const providerName = call.provider;
 
   if (req0.stream === true) {
-    // Payload capture rides the trace emission: internal callers (the
-    // judge) self-report their payloads, so the gateway records none.
-    if (trace !== undefined) {
-      void gateway.trace.recordPayload(requestId, credential.orgId, "request", rawJsonText(req), payloadTraceId);
-    }
     streamChunks(gateway, credential, reply, call.stream, {
       includeUsage: req0.stream_options?.include_usage === true,
       model,
@@ -415,9 +408,6 @@ async function handleChatCompletions(
       requestId,
     });
     return;
-  }
-  if (trace !== undefined) {
-    void gateway.trace.recordPayload(requestId, credential.orgId, "request", rawJsonText(req), payloadTraceId);
   }
   const counters = new StreamUsageCounters();
   let acc;
@@ -458,9 +448,6 @@ async function handleChatCompletions(
       total_tokens: acc.tokensIn + acc.tokensOut,
     },
   });
-  if (trace !== undefined) {
-    void gateway.trace.recordPayload(requestId, credential.orgId, "response", responseBody);
-  }
   reply.type("application/json").send(responseBody);
 }
 
@@ -593,18 +580,6 @@ function streamChunks(
         },
       );
       settled = true;
-      if (meta.trace !== undefined) {
-        void gateway.trace.recordPayload(
-          meta.requestId,
-          credential.orgId,
-          "response",
-          JSON.stringify({
-            content: completionText.join(""),
-            reasoning_content: completionReasoning.join(""),
-            ...(calls.length > 0 ? { tool_calls: calls } : {}),
-          }),
-        );
-      }
       yield sseDataFrame(chunk({}, finish));
       if (meta.includeUsage) {
         yield sseDataFrame(

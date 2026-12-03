@@ -98,7 +98,7 @@ All navigation state is URL state. The route model parses the path into a `ChatR
 
 ## The client
 
-The client keeps server state in stores that only frames write. Seeds from HTTP fill a store the socket has not filled yet, and a frame always wins over a seed. Activity Runs and Thread counts seed again on a new member socket connection. Updates from that connection win even when they arrive before the read starts. Sign-out resets every store at once.
+The client keeps server state in stores that only frames write. Seeds from HTTP fill a store the socket has not filled yet, and a frame always wins over a seed. Agent Runs seed again on a new member socket connection. Updates from that connection win even when they arrive before the read starts. Sign-out resets every store at once.
 
 The only state the client owns is a pending send and the Member's drafts. A pending send retires when a frame speaks for that Thread. In an existing Thread, the composer keeps an attachment draft until turn submission starts. Sending that same draft again uses the pending command and any uploads it already completed. `busy` is derived from `generating` and the pending send; it is never stored.
 
@@ -106,7 +106,7 @@ The chat header and transcript do not show a generic Working label. Actual Run d
 
 The transcript keeps the server's Turn identity on committed assistant blocks. A settled Turn keeps its final message visible and folds its intermediate messages into the work row. A steer does not split a Turn, and a child result waking an idle parent does not fold the preceding Turn's final message. Posted messages remain visible outside that grouping.
 
-The Activity Run address adds its Run ID to the member socket's `sync` frame. Authorized sockets watching that Run receive its durable transcript steps on `activity_run`, on sync and when its Run or committed Thread events change. Other Activity views receive Run rows and Thread counts without the transcript steps. The Activity Conversation address adds its Chat ID to `sync`. Authorized sockets receive the newest Conversation page on sync and when Runs, committed messages, Conversation metadata or related Threads change. A missing or inaccessible Conversation receives the same empty result and clears the selected view. Refresh requests a new sync and updates the optional analytics. An HTTP read supplies analytics and earlier pages. Socket pages keep their newer messages and Run state if the initial HTTP read finishes after sync.
+The Activity conversation address adds its Chat ID to `sync`. Authorized sockets receive pages of durable Thread events through `activity_conversation` when the Thread or its related Threads change. The reader renders these events in the regular chat pane without write controls. A missing or inaccessible Conversation clears the transcript. HTTP supplies the initial page and older pages. A socket page wins over an HTTP seed that arrives later.
 
 On every reconnect the client clears its watermarks and syncs again. When it wakes or becomes visible, it checks the socket and syncs; it never calls HTTP.
 

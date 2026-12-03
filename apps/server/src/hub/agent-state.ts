@@ -31,7 +31,7 @@ import { ACTIVITY_CONVERSATION_PAGE, type Agent, type AgentRoutine, type AgentRu
 import { ApiError } from "../platform/errors.js";
 import type { OrgPayload } from "../platform/notify.js";
 import { canReadOwned, readsWholeOrg } from "../platform/domain/access.js";
-import { groupConversation, type ConversationHistoryStore } from "../platform/store/conversation-history.js";
+import type { ConversationHistoryStore } from "../platform/store/conversation-history.js";
 import type { IdentityStore } from "../platform/store/identity.js";
 import type { SkillStore } from "../platform/store/skills.js";
 import type { AppStore } from "../platform/store/apps.js";
@@ -414,7 +414,8 @@ export class AgentStateFeed {
           detail: page === null ? null : {
             conversation: page.header,
             related_threads: page.relatedThreads,
-            items: groupConversation(page.messages, page.runs, () => ({ call_count: 0, tool_count: 0 })),
+            items: [],
+            events: page.events,
             has_more: page.hasMore,
           },
         },

@@ -29,20 +29,18 @@ import {
   ErrorState,
   InlineLoading,
   PageBody,
-  RunStatusBadge,
   Section,
   TabBar,
   VisibilityBadge,
 } from "../../../desktop/src/views/agents/agent-ui";
 import { PageHeader } from "../../../desktop/src/components/page-header";
-import { CoordinationActivity } from "./CoordinationActivity";
 import { ActivityPage } from "./ActivityPage";
 import { AgentFiles } from "./AgentFiles";
 import { AgentRoutinesPage } from "../../../desktop/src/views/agents/AgentRoutines";
 import { ModelName } from "../../../desktop/src/views/agents/agent-model";
 import { ThreadList } from "./AgentThreadList";
 import { AgentActions, AgentSettings } from "./agent-settings";
-import { useAgentList, useAgentRuns, useAgentThreads } from "../../../desktop/src/views/agents/agents-store";
+import { useAgentList, useAgentThreads } from "../../../desktop/src/views/agents/agents-store";
 
 export interface Viewer {
   email: string;
@@ -64,7 +62,6 @@ export function AgentPage({
   viewer,
   onNavigate,
   onOpenChat,
-  onResync,
 }: {
   agentId: string;
   tab: AgentTab;
@@ -75,7 +72,6 @@ export function AgentPage({
   viewer: Viewer;
   onNavigate: (route: AgentsRoute, options?: { replace?: boolean }) => void;
   onOpenChat?: (chatId: string) => void;
-  onResync?: () => void;
 }) {
   // The agent row is live: the pushed agent list carries every agent this
   // member may see, so an edit, archive or visibility change repaints here.
@@ -251,7 +247,6 @@ export function AgentPage({
           )}
           {tab === "activity" && (
             <>
-              <CoordinationActivity agent={agent} onOpenChat={onOpenChat} onResync={onResync} />
               <ActivityPage
                 embedded
                 role={viewer.role}
@@ -295,17 +290,8 @@ function AgentOverview({
   onOpenChat?: (chatId: string) => void;
 }) {
   const threadSlice = useAgentThreads(agent.id);
-  const runSlice = useAgentRuns(agent.id);
   const threads = threadSlice.rows;
-  const runs = runSlice.rows;
   const recent = (threads ?? []).slice(0, 3);
-  const recentRuns = [...(runs ?? [])]
-    .sort(
-      (a, b) =>
-        Date.parse(b.started_at ?? b.created_at) -
-        Date.parse(a.started_at ?? a.created_at),
-    )
-    .slice(0, 4);
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
@@ -404,58 +390,6 @@ function AgentOverview({
       </div>
 
       <div className="space-y-4">
-        <Section
-          title="Recent activity"
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                onNavigate({
-                  view: "agent",
-                  agentId: agent.id,
-                  tab: "activity",
-                })
-              }
-            >
-              All activity
-              <ArrowRight />
-            </Button>
-          }
-        >
-          {runSlice.error !== null ? (
-            <ErrorState
-              title="Could not load activity"
-              message={runSlice.error}
-              onRetry={runSlice.retry}
-            />
-          ) : runs === null ? (
-            <InlineLoading label="Loading activity" />
-          ) : recentRuns.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No runs yet.</p>
-          ) : (
-            <ul className="divide-y divide-border">
-              {recentRuns.map((run) => (
-                <li key={run.id}>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ view: "run", runId: run.id })}
-                    className="flex w-full items-center gap-2 py-2 text-left text-sm"
-                  >
-                    <RunStatusBadge status={run.status} />
-                    <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                      {run.summary?.trim() || "No summary"}
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {relativeTime(run.started_at ?? run.created_at)}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
-
         <Section title="Configuration">
           <dl className="space-y-2 text-sm">
             <div className="flex justify-between gap-2">

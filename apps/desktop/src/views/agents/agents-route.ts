@@ -10,33 +10,24 @@ import type {
   AgentVisibility,
 } from "@guild/wire/rest";
 
+import { parsePreview, type PreviewRef } from "../thread/route";
+
 export type AgentTab =
   "overview" | "threads" | "routines" | "files" | "activity" | "settings";
 
-export type ActivityTab = "traces" | "calls" | "chats";
 export type ActivityPeriod = "24h" | "7d" | "30d";
 
 /** The activity list's filters. They live in the route, never in view
  *  state, so a filter change is a history entry and reload restores it. */
 export interface ActivityFilters {
-  tab: ActivityTab;
   period: ActivityPeriod;
-  status: string;
-  trigger: string;
   q: string;
-  caller: string;
-  model: string;
   background: boolean;
 }
 
 export const DEFAULT_ACTIVITY_FILTERS: ActivityFilters = {
-  tab: "chats",
   period: "7d",
-  status: "all",
-  trigger: "all",
   q: "",
-  caller: "all",
-  model: "",
   background: false,
 };
 
@@ -65,7 +56,7 @@ export type AgentsRoute =
   /** `traceView` absent = the transcript. */
   | { view: "run"; runId: string; traceView?: TraceView }
   | { view: "trace"; traceId: string; traceView?: TraceView }
-  | { view: "chat"; chatId: string };
+  | { view: "chat"; chatId: string; preview?: PreviewRef; previewFull?: true };
 
 export const AGENTS_DIRECTORY: AgentsRoute = { view: "directory" };
 export const AGENTS_ACTIVITY: Extract<AgentsRoute, { view: "activity" }> = {
@@ -85,24 +76,13 @@ function traceViewSearch(view: TraceView | undefined): string {
 
 function filtersFrom(search: string): ActivityFilters {
   const params = new URLSearchParams(search);
-  const tab = params.get("tab");
   const period = params.get("period");
   return {
-    tab:
-      tab === "calls" || tab === "chats" || tab === "sessions"
-        ? tab === "sessions"
-          ? "chats"
-          : tab
-        : DEFAULT_ACTIVITY_FILTERS.tab,
     period:
       period === "24h" || period === "30d"
         ? period
         : DEFAULT_ACTIVITY_FILTERS.period,
-    status: params.get("status") ?? DEFAULT_ACTIVITY_FILTERS.status,
-    trigger: params.get("trigger") ?? DEFAULT_ACTIVITY_FILTERS.trigger,
     q: params.get("q") ?? DEFAULT_ACTIVITY_FILTERS.q,
-    caller: params.get("caller") ?? DEFAULT_ACTIVITY_FILTERS.caller,
-    model: params.get("model") ?? DEFAULT_ACTIVITY_FILTERS.model,
     background: params.get("background") === "true",
   };
 }
@@ -171,7 +151,13 @@ export function parseAgentsRoute(url: string): AgentsRoute | null {
     parts[1] !== "new" &&
     parts[1] !== "device"
   )
-    return { view: "chat", chatId: parts[1] };
+    {
+      const preview = parsePreview(search);
+      return preview ? {
+        view: "chat", chatId: parts[1], preview,
+        ...(new URLSearchParams(search).get("full") === "1" ? { previewFull: true } : {}),
+      } : { view: "chat", chatId: parts[1] };
+    }
   if (parts[0] !== "agents") return null;
   if (parts.length === 1) return AGENTS_DIRECTORY;
   if (parts[1] === "new" && parts.length <= 3) {
@@ -226,7 +212,7 @@ export function agentsRoutePath(route: AgentsRoute): string {
     case "trace":
       return `/traces/${segment(route.traceId)}${traceViewSearch(route.traceView)}`;
     case "chat":
-      return `/chats/${segment(route.chatId)}`;
+      return `/chats/${segment(route.chatId)}${route.preview ? `?preview=${route.preview.kind}:${route.preview.id}${route.previewFull ? "&full=1" : ""}` : ""}`;
     case "agent": {
       if (route.personalRoutines && route.tab === "routines") {
         const base = `/routines/${segment(route.agentId)}`;

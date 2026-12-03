@@ -20,7 +20,7 @@ stops collecting live.
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the installation’s OpenTelemetry
 Collector base URL. Guild exports GenAI spans over OTLP/HTTP JSON under
 the `guild.genai` instrumentation scope. The Collector routes traces and
-holds backend credentials. The exporter sends Run, model and tool span metadata with
+holds backend credentials. Guild records call counts, outcomes, token usage and cost in ClickHouse for analytics. The exporter sends Run, model and tool spans with
 OpenTelemetry GenAI attributes. `GUILD_TRACE_PAYLOADS=0` disables OTLP
 message content and tool arguments and results.
 GenAI traces include the originating member's email as `user.email` by

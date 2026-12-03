@@ -52,7 +52,7 @@ export interface AgentStoreDeps {
   pool: PlatformPool;
   /** The chat journal rows agent threads own. */
   chats: Pick<ChatStore, "createChatOn">;
-  /** Mirrors run lifecycle rows into ClickHouse (agent_traces). */
+  /** Exports terminal Run spans over OTLP. */
   trace?: TraceStore;
   /** The server-writable workspace root; absent: no config files seeded. */
   workspaceRoot?: string;

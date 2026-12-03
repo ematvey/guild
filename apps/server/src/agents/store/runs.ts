@@ -97,7 +97,7 @@ function pageLimit(limit: number | undefined): number {
 export class AgentRunStore {
   constructor(
     private readonly pool: PlatformPool,
-    /** Mirrors run lifecycle rows into ClickHouse (agent_traces). */
+    /** Exports terminal Run spans over OTLP. */
     private readonly trace?: TraceStore,
   ) {}
 

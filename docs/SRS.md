@@ -356,7 +356,7 @@ All HTTP lives under `/api/v1` (plus the OpenAI-compatible
 - Agents: `POST|GET /api/v1/agents`, `GET|PATCH|DELETE /api/v1/agents/{id}`,
   `.../agents/{id}/{threads,routines,files,runs}`, `GET /api/v1/agents/tools`,
   `GET /api/v1/inbox`, `GET /api/v1/runs/{id}`.
-- Activity: `GET /api/v1/activity/{traces,spans,sessions,summary}`.
+- Activity: `GET /api/v1/activity/conversations` and `GET /api/v1/activity/conversations/:id`. The conversation detail carries durable Thread events.
 - Skills: `/api/v1/skills*` (incl. `installs`, `sync-payload`, `teams`,
   `activity`).
 - MCP: `/api/v1/mcp/{servers,probe}`.

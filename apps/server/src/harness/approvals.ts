@@ -316,10 +316,6 @@ async function judgeVerdict(
           prompt_chars: requestPayload?.length ?? 0,
           completion_chars: responsePayload?.length ?? 0,
         });
-        if (requestPayload !== null) {
-          await sink.recordPayload(requestId, orgId, "request", requestPayload, runId ?? chatId);
-        }
-        if (responsePayload !== null) await sink.recordPayload(requestId, orgId, "response", responsePayload);
       })().catch(() => {});
     }
   }

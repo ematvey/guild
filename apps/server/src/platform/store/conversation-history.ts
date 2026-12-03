@@ -1,27 +1,14 @@
-// Conversation history read model: the org's chats as managers browse them.
-// A conversation is one chat's journal; a run is one agent turn inside it.
-// The list joins the chat, its owner, its agent thread and the run and
-// message counts. The detail reads one page of message events plus the runs
-// that overlap the page and groups them into the items the reader renders:
-// a trigger message, the run it started, and the agent's reply.
+// Authorized conversation browsing over the same thread log used by chat.
 
 import type {
-  ConversationItem,
-  ConversationMessageRow,
   ConversationRow,
-  ConversationRunRow,
   ConversationThread,
 } from "@guild/wire/rest";
 import { canReadOwned, ownerScope, readsWholeOrg } from "../domain/access.js";
+import type { ThreadStore } from "./thread.js";
 import type { UserRow } from "./identity.js";
-import { threadEventText } from "../domain/thread-events.js";
 import type { PlatformPool } from "../db.js";
 import { pgTimestampToRfc3339, utcText } from "../time.js";
-
-/** The event types a conversation reader shows. Tool results stay inside
- *  the run detail; the conversation is the message-level story. */
-const MESSAGE_TYPES =
-  "('user_message','assistant_message','system_message','turn_error','compaction','child_spawned','child_result','child_closed')";
 
 export type { ConversationRow } from "@guild/wire/rest";
 
@@ -43,143 +30,8 @@ export interface ConversationFilters {
   offset: number;
 }
 
-const CLIP = 8_000;
-
-function clip(text: string, max = CLIP): string {
-  return text.length <= max ? text : `${text.slice(0, max)}…`;
-}
-
-/** The assistant text blocks of one stored message, joined. */
-function assistantText(payload: Record<string, unknown>): string {
-  if (typeof payload["content"] === "string") return payload["content"];
-  const blocks = Array.isArray(payload["blocks"]) ? (payload["blocks"] as { type?: string; text?: string }[]) : [];
-  return blocks
-    .filter((block) => block.type === "text" && typeof block.text === "string")
-    .map((block) => block.text!)
-    .join("\n\n");
-}
-
-function messageRow(row: {
-  seq: string;
-  type: string;
-  payload: Record<string, unknown>;
-  created_at: string;
-}): ConversationMessageRow | null {
-  const payload = row.payload ?? {};
-  const ts = pgTimestampToRfc3339(row.created_at);
-  const seq = Number(row.seq);
-  switch (row.type) {
-    case "user_message":
-      return { seq, role: "user", text: clip(String(payload["content"] ?? "")), ts };
-    case "assistant_message": {
-      const text = assistantText(payload);
-      return text.trim() === "" ? null : { seq, role: "assistant", text: clip(text), ts };
-    }
-    case "system_message":
-      return { seq, role: "system", text: clip(String(payload["content"] ?? "")), ts };
-    case "turn_error":
-      return { seq, role: "error", text: clip(String(payload["message"] ?? "")), ts };
-    case "compaction":
-      return { seq, role: "compaction", text: clip(String(payload["summary"] ?? "")), ts };
-    // A child turn, result or close is in the agent's conversation as a
-    // message; the reader shows it as a system line.
-    case "child_spawned":
-    case "child_result":
-    case "child_closed":
-      return { seq, role: "system", text: clip(threadEventText(row.type, payload)), ts };
-    default:
-      return null;
-  }
-}
-
-/** Groups one page of messages and the runs that overlap it into reading
- *  order. Each run claims the user message that precedes its start and the
- *  assistant messages inside its window; the rest stay standalone. */
-/** How far after a run start its trigger message may land: the run row and
- *  the journal write happen in the same turn, in either order. */
-const TRIGGER_RACE_MS = 2000;
-
-export function groupConversation(
-  messages: ConversationMessageRow[],
-  runs: ConversationRunRow[],
-  stepsOf: (runId: string) => { call_count: number; tool_count: number },
-): ConversationItem[] {
-  const claimed = new Set<number>();
-  const items: ConversationItem[] = [];
-  const ordered = [...runs].sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
-  for (const run of ordered) {
-    const start = Date.parse(run.started_at);
-    const end = run.finished_at === null ? Number.POSITIVE_INFINITY : Date.parse(run.finished_at);
-    // The trigger is the newest user message before the run. Earlier ones
-    // stay standalone: the reader sees both.
-    let trigger: string | null = null;
-    let triggerSeq: number | null = null;
-    for (const message of messages) {
-      if (message.role !== "user" || claimed.has(message.seq)) continue;
-      if (Date.parse(message.ts) > start) break;
-      trigger = message.text;
-      triggerSeq = message.seq;
-    }
-    // The run row can be written a few milliseconds before the journal
-    // records the message that started it (same turn). Take the first user
-    // message just after the start, before a steering message can land.
-    if (triggerSeq === null) {
-      for (const message of messages) {
-        if (message.role !== "user" || claimed.has(message.seq)) continue;
-        const at = Date.parse(message.ts);
-        if (at < start) continue;
-        if (at > start + TRIGGER_RACE_MS) break;
-        trigger = message.text;
-        triggerSeq = message.seq;
-        break;
-      }
-    }
-    // The trigger stays a message of its own: it reads before the reply,
-    // and the run row that names it reads after.
-    let reply = false;
-    let lastReplyAt = 0;
-    for (const message of messages) {
-      if (message.role !== "assistant" || claimed.has(message.seq)) continue;
-      const at = Date.parse(message.ts);
-      if (at >= start && at <= end) {
-        claimed.add(message.seq);
-        reply = true;
-        lastReplyAt = Math.max(lastReplyAt, at);
-      }
-    }
-    // The run row is a footnote to the turn: it reads under the agent's
-    // last message, not above the first. A run still open sits at its
-    // start so it stays visible while the reply streams in.
-    const ts = run.finished_at ?? (lastReplyAt > 0 ? new Date(lastReplyAt).toISOString() : run.started_at);
-    const counts = stepsOf(run.id);
-    items.push({
-      kind: "run",
-      ts,
-      run,
-      trigger,
-      steps: counts.call_count + counts.tool_count,
-      ...counts,
-      reply,
-    });
-  }
-  for (const message of messages) {
-    // A claimed user message is the run's trigger and already renders with
-    // it. A claimed assistant message is still the agent's reply, and the
-    // run row's timestamp follows it.
-    if (message.role === "user" && claimed.has(message.seq)) continue;
-    items.push({ kind: "message", ...message });
-  }
-  // Stable reading order: by timestamp, messages before the run they start.
-  items.sort((a, b) => {
-    const delta = Date.parse(a.ts) - Date.parse(b.ts);
-    if (delta !== 0) return delta;
-    return (a.kind === "message" ? 0 : 1) - (b.kind === "message" ? 0 : 1);
-  });
-  return items;
-}
-
 export class ConversationHistoryStore {
-  constructor(private readonly pool: PlatformPool) {}
+  constructor(private readonly pool: PlatformPool, private readonly threads: ThreadStore) {}
 
   /** The org's internal chats: coordinator and reflection histories. */
   async internalChatIds(orgId: string): Promise<string[]> {
@@ -318,44 +170,14 @@ export class ConversationHistoryStore {
     return result.rows[0]!;
   }
 
-  /** One page of a conversation's message events, oldest first, plus the
-   *  runs that overlap the page. */
+  /** The conversation reader uses the same durable events as the chat pane. */
   async detail(user: UserRow, chatId: string, opts: { beforeSeq?: number; limit: number }) {
     const header = await this.header(user.org_id, chatId, readsWholeOrg(user));
     if (header === null || !canReadOwned(user, header.owner.id)) return null;
-    const res = await this.pool.query<{
-      seq: string;
-      type: string;
-      payload: Record<string, unknown>;
-      created_at: string;
-    }>(
-      `SELECT e.seq, e.type, e.payload, ${utcText("e.created_at")} AS created_at
-       FROM thread_events e
-       WHERE e.chat_id = $1 AND e.type IN ${MESSAGE_TYPES}
-         AND ($2::bigint IS NULL OR e.seq < $2::bigint)
-       ORDER BY e.seq DESC LIMIT $3`,
-      [chatId, opts.beforeSeq ?? null, opts.limit + 1],
-    );
-    const hasMore = res.rows.length > opts.limit;
-    const page = (hasMore ? res.rows.slice(0, opts.limit) : res.rows).reverse();
-    const messages = page.map(messageRow).filter((row): row is ConversationMessageRow => row !== null);
-    const oldest = messages[0]?.ts ?? (page[0] === undefined ? null : pgTimestampToRfc3339(page[0].created_at));
-    const runsRes = await this.pool.query<Record<string, unknown>>(
-      `SELECT r.id, r.agent_id, a.name AS agent_name, r.trigger, r.status,
-              r.summary, r.error_message, r.tokens,
-              ${utcText("COALESCE(r.started_at, r.created_at)")} AS started_at,
-              ${utcText("r.finished_at")} AS finished_at
-       FROM agent_runs r
-       JOIN agent_threads t ON t.id = r.thread_id
-       JOIN agents a ON a.id = r.agent_id
-       WHERE t.chat_id = $1
-         AND ($2::timestamptz IS NULL OR COALESCE(r.finished_at, now()) >= $2::timestamptz)
-       ORDER BY COALESCE(r.started_at, r.created_at) ASC, r.id ASC`,
-      [chatId, oldest],
-    );
+    const page = await this.threads.listEventPage(user.org_id, chatId, opts);
     const relatedThreads =
       opts.beforeSeq === undefined ? await this.relatedThreads(user.org_id, chatId, ownerScope(user)) : [];
-    return { header, messages, runs: runsRes.rows.map(rowToRun), hasMore, relatedThreads };
+    return { header, events: page.rows, hasMore: page.hasMore, relatedThreads };
   }
 
   async relatedThreads(orgId: string, chatId: string, owner: string | undefined) {
@@ -444,23 +266,5 @@ function rowToConversation(row: Record<string, unknown>): ConversationRow {
     failed_runs: Number(row["failed_runs"] ?? 0),
     archived: Boolean(row["archived"]),
     deleted: Boolean(row["deleted"]),
-  };
-}
-
-function rowToRun(row: Record<string, unknown>): ConversationRunRow {
-  return {
-    id: String(row["id"]),
-    agent_id: String(row["agent_id"]),
-    agent_name: String(row["agent_name"] ?? ""),
-    trigger: String(row["trigger"] ?? ""),
-    status: String(row["status"] ?? ""),
-    summary: String(row["summary"] ?? ""),
-    error_message: String(row["error_message"] ?? ""),
-    tokens: Number(row["tokens"] ?? 0),
-    started_at: pgTimestampToRfc3339(String(row["started_at"])),
-    finished_at:
-      row["finished_at"] === null || row["finished_at"] === undefined
-        ? null
-        : pgTimestampToRfc3339(String(row["finished_at"])),
   };
 }

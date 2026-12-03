@@ -381,8 +381,8 @@ describe("agent and skill state frames", () => {
         (frame) => selected(frame) && JSON.stringify(frame.detail).includes("A saved background message"),
       );
       expect(changed.detail).toMatchObject({
-        items: expect.arrayContaining([
-          expect.objectContaining({ kind: "message", text: "A saved background message" }),
+        events: expect.arrayContaining([
+          expect.objectContaining({ event: expect.objectContaining({ type: "user_message", content: "A saved background message" }) }),
         ]),
       });
       await owner.pingBarrier();

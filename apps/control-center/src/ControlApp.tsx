@@ -93,7 +93,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
     const connection = startSocket({
       onConnect: resetAgentSlices,
       getOpenChatId: () => null,
-      getOpenRunId: () => (routeRef.current.agents?.view === "run" ? routeRef.current.agents.runId : null),
+      getOpenRunId: () => null,
       getOpenActivityChatId: () => (routeRef.current.agents?.view === "chat" ? routeRef.current.agents.chatId : null),
       getOpenCoordinationAgentId: () => {
         const agent = routeRef.current.agents;
