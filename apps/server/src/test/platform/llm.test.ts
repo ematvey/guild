@@ -598,8 +598,9 @@ describe("LLM gateway endpoints", () => {
       .split("\n\n")
       .filter((f) => f.startsWith("data: ") && f.slice(6) !== "[DONE]")
       .map((f) => JSON.parse(f.slice(6)) as Record<string, unknown>);
+    // The provider's own text stays in the server log, not in the frame.
     expect(frames).toContainEqual({
-      error: { message: "provider error: mid-stream failure", type: "provider_error" },
+      error: { message: "provider error", type: "provider_error" },
     });
     await stack.drain();
     // Rows sharing a second order by request id: find the new one by id.

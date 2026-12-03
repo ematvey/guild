@@ -107,10 +107,26 @@ const FAILURE_REASONS = new Set<RunFailure["reason"]>(["faulted", "orphaned", "i
  *  body; the transcript names the failure in plain words instead. Every
  *  other failure keeps its detail: there it is the actionable part. */
 export function failureText(detail: string, retrying = false): string {
-  if (!detail.includes("provider error") && !detail.includes("provider stream failed")) return detail;
+  if (!isProviderFailure(detail)) return detail;
   return retrying
     ? "Cannot reach the model provider. Retrying…"
     : "Cannot reach the model provider. Please try again later.";
+}
+
+/** Every provider failure class, as the gateway renders it into a client's
+ *  wire error: the class string (`provider error`, `provider rate limited`,
+ *  `provider auth failed…`, `provider stream failed…`) or the OpenAI
+ *  envelope's `provider_error` type. */
+const PROVIDER_FAILURE_MARKERS = [
+  "provider_error",
+  "provider error",
+  "provider rate limited",
+  "provider auth failed",
+  "provider stream failed",
+];
+
+function isProviderFailure(detail: string): boolean {
+  return PROVIDER_FAILURE_MARKERS.some((marker) => detail.includes(marker));
 }
 
 const liveOf = (view: ConversationView): LiveState => (view.docs["pi.live"] ?? {}) as LiveState;

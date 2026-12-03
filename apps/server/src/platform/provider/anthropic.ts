@@ -11,7 +11,7 @@ import {
   type ToolCall,
 } from "./types.js";
 import type { Json } from "@guild/wire/rest";
-import { providerFetch } from "./retry.js";
+import { providerAnswer } from "./retry.js";
 import { sseDataStreams } from "./sse.js";
 
 /** Anthropic requires an explicit cap on every request. */
@@ -107,7 +107,7 @@ export function anthropicBody(req: ProviderRequest): Record<string, unknown> {
         blocks.push(imageBlock(uri));
       }
       if ((m.audio ?? []).length > 0) {
-        throw ProviderError.upstream(
+        throw ProviderError.rejected(
           "audio input parts are not supported by the anthropic protocol (they are accepted only on openai-shape routes)",
         );
       }
@@ -158,7 +158,7 @@ function imageBlock(uri: string): unknown {
   if (uri.startsWith("http://") || uri.startsWith("https://")) {
     return { type: "image", source: { type: "url", url: uri } };
   }
-  throw ProviderError.upstream(`unsupported image reference on an anthropic route: ${uri}`);
+  throw ProviderError.rejected(`unsupported image reference on an anthropic route: ${uri}`);
 }
 
 interface AnthropicFrame {
@@ -299,16 +299,20 @@ export const anthropicProvider: ModelProvider = {
       // Audio/unsupported-image rejections happen before any upstream call.
       throw error as ProviderError;
     }
-    const res = await providerFetch(url, {
-      method: "POST",
-      headers: {
-        "x-api-key": req.apiKey,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
+    const answer = await providerAnswer(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "x-api-key": req.apiKey,
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
-    return anthropicStream(res);
+      anthropicStream,
+    );
+    return answer;
   },
 };
 

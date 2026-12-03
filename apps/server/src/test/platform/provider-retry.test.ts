@@ -3,7 +3,8 @@
 
 import { describe, expect, it } from "vitest";
 import { ProviderError } from "../../platform/provider/types.js";
-import { withProviderRetry } from "../../platform/provider/retry.js";
+import { providerAnswer, withProviderRetry } from "../../platform/provider/retry.js";
+import { createServer, type Server } from "node:http";
 import { failureText } from "../../chats/conversation-events.js";
 
 describe("provider failure classification", () => {
@@ -26,6 +27,14 @@ describe("provider failure classification", () => {
     expect(error.kind).toBe("rateLimited");
     expect(error.transient).toBe(true);
     expect(error.retryAfterMs).toBe(2_000);
+    expect(error.detail).toBe("status 429: (empty body)");
+  });
+
+  it("keeps the status line for auth failures", () => {
+    const error = ProviderError.fromStatus(401, '{"error":"bad key"}');
+    expect(error.message).toBe("provider auth failed (check org key)");
+    expect(error.detail).toBe('status 401: {"error":"bad key"}');
+    expect(error.transient).toBe(false);
   });
 
   it("a long text body keeps only its first line", () => {
@@ -59,6 +68,20 @@ describe("provider attempt retry", () => {
     expect(calls).toBe(3);
   });
 
+  it("stops at once when the provider asks for a wait past the ceiling", async () => {
+    let calls = 0;
+    await expect(
+      withProviderRetry(
+        async () => {
+          calls += 1;
+          throw ProviderError.fromStatus(429, "slow down", new Headers({ "retry-after": "120" }));
+        },
+        { ...policy, maxWaitMs: 10_000 },
+      ),
+    ).rejects.toBeInstanceOf(ProviderError);
+    expect(calls).toBe(1);
+  });
+
   it("does not repeat a request rejection", async () => {
     let calls = 0;
     await expect(
@@ -68,6 +91,58 @@ describe("provider attempt retry", () => {
       }, policy),
     ).rejects.toBeInstanceOf(ProviderError);
     expect(calls).toBe(1);
+  });
+});
+
+describe("provider answer opening", () => {
+  /** A server whose next `statuses.length` answers follow the script; a 200
+   *  answer streams the frames it was given. */
+  async function upstream(script: { status: number; frames?: string[] }[]): Promise<{ url: string; server: Server }> {
+    let call = 0;
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        const step = script[Math.min(call, script.length - 1)]!;
+        call += 1;
+        res.writeHead(step.status, { "content-type": "text/event-stream" });
+        for (const frame of step.frames ?? []) res.write(frame);
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("bind failed");
+    return { url: `http://127.0.0.1:${address.port}`, server };
+  }
+
+  const frames = async function* (res: Response): AsyncIterable<string> {
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      yield Buffer.from(chunk).toString("utf8");
+    }
+  };
+
+  it("repeats a 200 answer that closed before its first frame", async () => {
+    const { url, server } = await upstream([{ status: 200 }, { status: 200, frames: ["data: hello\n\n"] }]);
+    try {
+      const answer = await providerAnswer(url, { method: "POST" }, frames);
+      const seen: string[] = [];
+      for await (const frame of answer) seen.push(frame);
+      expect(seen).toEqual(["data: hello\n\n"]);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("does not repeat a failure after the first frame", async () => {
+    const { url, server } = await upstream([{ status: 200, frames: ["data: one\n\n"] }]);
+    try {
+      const answer = await providerAnswer(url, { method: "POST" }, frames);
+      const seen: string[] = [];
+      for await (const frame of answer) seen.push(frame);
+      expect(seen).toEqual(["data: one\n\n"]);
+    } finally {
+      server.close();
+    }
   });
 });
 

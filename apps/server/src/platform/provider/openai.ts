@@ -10,7 +10,7 @@ import {
   type ProviderRequest,
   type ToolCall,
 } from "./types.js";
-import { providerFetch } from "./retry.js";
+import { providerAnswer } from "./retry.js";
 import type { Json } from "@guild/wire/rest";
 import { sseDataStreams } from "./sse.js";
 
@@ -180,15 +180,19 @@ interface PartialCall {
 export const openAiProvider: ModelProvider = {
   async chatStream(req: ProviderRequest): Promise<AsyncIterable<ProviderChunk | ProviderError>> {
     const url = `${req.baseUrl.replace(/\/+$/, "")}/v1/chat/completions`;
-    const res = await providerFetch(url, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${req.apiKey}`,
-        "content-type": "application/json",
+    const answer = await providerAnswer(
+      url,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${req.apiKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(openAiBody(req)),
       },
-      body: JSON.stringify(openAiBody(req)),
-    });
-    return openAiStream(res);
+      openAiStream,
+    );
+    return answer;
   },
 };
 

@@ -54,16 +54,24 @@ export class ProviderError extends Error {
     super(message);
   }
 
-  static auth(): ProviderError {
-    return new ProviderError("auth", "provider auth failed (check org key)");
+  static auth(detail = ""): ProviderError {
+    return new ProviderError("auth", "provider auth failed (check org key)", detail);
   }
 
-  static rateLimited(retryAfterMs: number | null = null): ProviderError {
-    return new ProviderError("rateLimited", "provider rate limited", "rate limited", true, retryAfterMs);
+  static rateLimited(retryAfterMs: number | null = null, detail = "rate limited"): ProviderError {
+    return new ProviderError("rateLimited", "provider rate limited", detail, true, retryAfterMs);
   }
 
+  /** A failure the provider reported: an SSE error frame, or its own error
+   *  text. The text stays in `detail`; the client reads the class. */
   static upstream(message: string): ProviderError {
-    return new ProviderError("upstream", `provider error: ${message}`, message);
+    return new ProviderError("upstream", "provider error", message);
+  }
+
+  /** A request this server refuses to send (an unsupported input part).
+   *  The text is ours, so it stays visible. */
+  static rejected(message: string): ProviderError {
+    return new ProviderError("upstream", message, message);
   }
 
   static stream(message: string): ProviderError {
@@ -75,16 +83,11 @@ export class ProviderError extends Error {
    *  Transient classes (408, 409, 425, 429 and every 5xx) are retryable; a
    *  request rejection (4xx) is not. */
   static fromStatus(status: number, body: string, headers?: Headers): ProviderError {
-    if (status === 401 || status === 403) return ProviderError.auth();
-    if (status === 429) return ProviderError.rateLimited(retryAfterMs(headers));
+    const detail = `status ${status}: ${bodyHead(body)}`;
+    if (status === 401 || status === 403) return ProviderError.auth(detail);
+    if (status === 429) return ProviderError.rateLimited(retryAfterMs(headers), detail);
     const transient = status === 408 || status === 409 || status === 425 || status >= 500;
-    return new ProviderError(
-      "upstream",
-      "provider error",
-      `status ${status}: ${bodyHead(body)}`,
-      transient,
-      retryAfterMs(headers),
-    );
+    return new ProviderError("upstream", "provider error", detail, transient, retryAfterMs(headers));
   }
 }
 
