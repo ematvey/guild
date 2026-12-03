@@ -18,7 +18,6 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import { ApiError } from "../errors.js";
 import { requireUser, parseUuidParam, requireJsonBody, sendJson } from "./error.js";
-import { applyMcpTokens } from "../store/user-mcp.js";
 import { discoverMcpOAuth, oauthPost } from "../../integrations/mcp-oauth.js";
 import { mcpConnect, type McpPeer } from "../../integrations/mcp.js";
 import { validateUrl } from "../../integrations/mcp-url.js";
@@ -256,47 +255,22 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
     if (typeof completion !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(completion)) {
       throw ApiError.badRequest("Enter the one-time code from your browser");
     }
-    const pending = await auth.userMcp.consumeOAuth(completion, auth.masterKey(), {
-      orgId: user.org_id,
-      userId: user.id,
-    });
-    const code = pending?.draft.code;
-    if (!pending || !code) throw ApiError.badRequest("This authorization code expired or was already used");
-
-    const { orgId, userId, draft } = pending;
+    const { org_id: orgId, id: userId } = user;
+    const key = auth.masterKey();
     try {
-      const tokens = await oauthPost(
-        draft.client.tokenEndpoint,
-        new URLSearchParams({
-          grant_type: "authorization_code",
-          code,
-          client_id: draft.client.clientId,
-          redirect_uri: draft.redirectUri,
-          code_verifier: draft.verifier,
-          resource: draft.client.resource,
-        }),
-        AbortSignal.timeout(10_000),
-      );
-      const connection = applyMcpTokens(draft.client, tokens);
+      const draft = await auth.userMcp.exchangeOAuthCompletion(completion, orgId, userId, key);
+      if (!draft) throw new Error("This authorization code expired or was already used");
       const existing = await auth.userMcp.list(orgId, userId);
       const probe = await probeServer({
         name: draft.name,
         usedNames: new Set(existing.map((row) => row.name)),
         url: draft.url,
-        headers: { Authorization: `Bearer ${connection.accessToken}` },
+        headers: { Authorization: `Bearer ${draft.client.accessToken}` },
         oauth: true,
       });
       if (!probe.ok) throw new Error(probe.error);
-      const row = await auth.userMcp.create(
-        orgId,
-        userId,
-        probe.name,
-        draft.url,
-        undefined,
-        true,
-        auth.masterKey(),
-        connection,
-      );
+      const row = await auth.userMcp.saveOAuthCompletion(completion, orgId, userId, probe.name, key);
+      if (!row) throw new Error("This authorization code expired or was already used");
       sendJson(reply, { server: serverView(auth, row), probe });
     } catch (error) {
       throw ApiError.badRequest(error instanceof Error ? error.message : "MCP authorization could not be completed");

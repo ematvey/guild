@@ -165,7 +165,10 @@ export async function mcpConnect(
   // notifications/initialized
   const initializedRes = await post({ jsonrpc: "2.0", method: "notifications/initialized" });
   if (!initializedRes.ok && initializedRes.status !== 202) {
-    throw new Error(`mcp handshake failed: initialized notification rejected (${initializedRes.status})`);
+    await initializedRes.body?.cancel();
+    throw new Error(`mcp handshake failed: initialized notification rejected (${initializedRes.status})`, {
+      cause: initializedRes.status,
+    });
   }
   // Drain the body so the socket is reusable.
   await initializedRes.text().catch(() => "");
@@ -188,7 +191,8 @@ export async function mcpConnect(
         throw new Error(`mcp tool call failed: ${cause}`);
       }
       if (!res.ok) {
-        throw new Error(`mcp tool call failed: server returned ${res.status}`);
+        await res.body?.cancel();
+        throw new Error(`mcp tool call failed: server returned ${res.status}`, { cause: res.status });
       }
       const result = await readRpcResponse(res, id);
       // Content blocks: text blocks join with \n (mcp_call_tool); non-text
@@ -215,7 +219,8 @@ export async function mcpConnect(
         const id = nextId++;
         const res = await post(rpcRequest(id, "tools/list", cursor === null ? {} : { cursor }));
         if (!res.ok) {
-          throw new Error(`mcp tools/list failed: server returned ${res.status}`);
+          await res.body?.cancel();
+          throw new Error(`mcp tools/list failed: server returned ${res.status}`, { cause: res.status });
         }
         const result = await readRpcResponse(res, id);
         const tools = result["tools"];

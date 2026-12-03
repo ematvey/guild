@@ -151,8 +151,6 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
   const rows = list.data?.servers ?? null;
   const reload = list.reload;
 
-  const [addOpen, setAddOpen] = useState(false);
-
   const columns = useMemo<ColumnDef<ServerRow, any>[]>(
     () => [
       {
@@ -198,7 +196,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
   const view = rowDetailCodec.parse(detail);
   const open = (id: string | null) => onDetailChange(rowDetailCodec.format(id));
 
-  if (view !== null) {
+  if (view !== null && view !== "new" && view !== "authorize") {
     if (rows === null) {
       if (list.error)
         return (
@@ -230,7 +228,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         title="MCP servers"
         description="Tools from your enabled MCP servers are available in your chats."
         actions={
-          <Button size="sm" onClick={() => setAddOpen(true)}>
+          <Button size="sm" onClick={() => open("new")}>
             <Plus className="mr-1 size-4" /> Add server
           </Button>
         }
@@ -250,7 +248,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
           title="No MCP servers yet"
           hint="Add a streamable-HTTP MCP server; its tools are discovered per turn and declared to the model."
           action={
-            <Button size="sm" onClick={() => setAddOpen(true)}>
+            <Button size="sm" onClick={() => open("new")}>
               <Plus className="mr-1 size-4" /> Add server
             </Button>
           }
@@ -259,8 +257,10 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         <DataTable columns={columns} data={rows} onRowClick={(row) => open(row.id)} />
       )}
       <AddServerDialog
-        open={addOpen}
-        onOpenChange={setAddOpen}
+        open={view === "new" || view === "authorize"}
+        authorizing={view === "authorize"}
+        onOpenChange={(isOpen) => open(isOpen ? "new" : null)}
+        onAuthorize={() => open("authorize")}
         onCreated={(server, probe) => {
           const { id } = server;
           updateCached<{ servers: ServerRow[] }>(SETTINGS_PATHS.mcpServers, (current) => ({
@@ -270,7 +270,6 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
             setToolCount(id, probe.tools?.length);
           }
           reload();
-          setAddOpen(false);
           open(id);
         }}
       />
@@ -280,11 +279,15 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
 
 function AddServerDialog({
   open,
+  authorizing,
   onOpenChange,
+  onAuthorize,
   onCreated,
 }: {
   open: boolean;
+  authorizing: boolean;
   onOpenChange: (open: boolean) => void;
+  onAuthorize: () => void;
   onCreated: (server: ServerRow, probe?: ProbeResult) => void;
 }) {
   const [url, setUrl] = useState("");
@@ -303,7 +306,7 @@ function AddServerDialog({
     setHeaders([]);
   };
 
-  const createServer = async () => {
+  const createServer = async (url: string) => {
     return createMcpServer<{ server: ServerRow; probe?: ProbeResult }>({
       url,
       headers: manual ? headersPayload(headers) : undefined,
@@ -314,7 +317,7 @@ function AddServerDialog({
     const epoch = currentCacheEpoch();
     setBusy(true);
     try {
-      if (authorizationUrl !== null) {
+      if (authorizing) {
         const { server, probe: verified } = await completeMcpOAuth<{ server: ServerRow; probe: ProbeResult }>(
           completion.trim(),
         );
@@ -324,16 +327,18 @@ function AddServerDialog({
         onCreated(server, verified);
         return;
       }
-      if (!manual && url.startsWith("https://")) {
-        const result = await startMcpOAuth({ url });
+      const parsed = new URL(url);
+      if (!manual && parsed.protocol === "https:") {
+        const result = await startMcpOAuth({ url: parsed.href });
         if (cacheEpochChanged(epoch)) return;
         if (result.authorizationUrl !== null) {
           setAuthorizationUrl(result.authorizationUrl);
+          onAuthorize();
           openExternal(result.authorizationUrl, { link: true });
           return;
         }
       }
-      const { server, probe: verified } = await createServer();
+      const { server, probe: verified } = await createServer(parsed.href);
       if (cacheEpochChanged(epoch)) return;
       toast.success("MCP server added", { description: server.name });
       reset();
@@ -361,16 +366,15 @@ function AddServerDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          <Field label="URL" hint="http(s) streamable-HTTP endpoint.">
-            <Input
-              value={url}
-              disabled={authorizationUrl !== null}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://mcp.example.test/mcp"
-            />
-          </Field>
-          {authorizationUrl === null ? (
+          {!authorizing ? (
             <>
+              <Field label="URL" hint="HTTP or HTTPS MCP endpoint.">
+                <Input
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://mcp.example.test/mcp"
+                />
+              </Field>
               <label className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={manual} onChange={(event) => setManual(event.target.checked)} />
                 Configure connection manually
@@ -386,20 +390,19 @@ function AddServerDialog({
               <p role="status" className="text-sm">
                 Authorize in your browser, then paste the one-time code here.
               </p>
-              <Button variant="outline" onClick={() => openExternal(authorizationUrl, { link: true })}>
-                Open authorization page
-              </Button>
+              {authorizationUrl !== null && (
+                <Button variant="outline" onClick={() => openExternal(authorizationUrl, { link: true })}>
+                  Open authorization page
+                </Button>
+              )}
               <Field label="One-time code">
                 <Input value={completion} onChange={(event) => setCompletion(event.target.value)} autoComplete="off" />
               </Field>
             </div>
           )}
           <div className="flex justify-end">
-            <Button
-              disabled={busy || url === "" || (authorizationUrl !== null && completion.trim() === "")}
-              onClick={finish}
-            >
-              {authorizationUrl === null ? "Connect" : "Finish connecting"}
+            <Button disabled={busy || (authorizing ? completion.trim() === "" : url.trim() === "")} onClick={finish}>
+              {authorizing ? "Finish connecting" : "Connect"}
             </Button>
           </div>
         </div>

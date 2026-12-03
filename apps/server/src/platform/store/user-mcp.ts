@@ -7,11 +7,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { decryptSecret, encryptSecret, maskSecretLen } from "../crypto.js";
 import { pgTimestampToRfc3339, utcText } from "../time.js";
-import { mcpConnect } from "../../integrations/mcp.js";
+import { mcpConnect, type McpPeer } from "../../integrations/mcp.js";
 import { validateUrl } from "../../integrations/mcp-url.js";
 import { oauthPost } from "../../integrations/mcp-oauth.js";
 import { ApiError } from "../errors.js";
-import { withTransaction, type PlatformPool } from "../db.js";
+import { withTransaction, type PlatformPool, type PoolClient } from "../db.js";
 
 export interface UserMcpRow {
   id: string;
@@ -95,10 +95,15 @@ export class UserMcpStore {
     enabled: boolean,
     masterKey: Buffer,
     oauth?: UserMcpOAuth,
+    db: PlatformPool | PoolClient = this.pool,
   ): Promise<UserMcpRow> {
-    const res = await this.pool.query(
+    const res = await db.query(
       "INSERT INTO user_mcp_servers (id, org_id, user_id, name, url, headers_enc, enabled, oauth_enc) " +
-        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, org_id, user_id, name, url, headers_enc, oauth_enc, enabled, " +
+        utcText("created_at") +
+        " AS created_at, " +
+        utcText("updated_at") +
+        " AS updated_at",
       [
         randomUUID(),
         orgId,
@@ -110,9 +115,7 @@ export class UserMcpStore {
         oauth ? seal(oauth, masterKey) : null,
       ],
     );
-    const created = await this.get(orgId, userId, res.rows[0]!.id as string);
-    if (created === null) throw new Error("user_mcp_servers insert vanished");
-    return created;
+    return rowOf(res.rows[0]!);
   }
 
   /** Updates any subset of name/url/headers/enabled; absent fields stay. */
@@ -166,11 +169,10 @@ export class UserMcpStore {
     );
   }
 
-  async consumeOAuth(state: string, key: Buffer, owner?: { orgId: string; userId: string }) {
+  async consumeOAuth(state: string, key: Buffer) {
     const result = await this.pool.query(
-      "DELETE FROM user_mcp_oauth_attempts WHERE state_hash = $1 AND expires_at > now() " +
-        "AND ($2::uuid IS NULL OR (org_id = $2 AND user_id = $3)) RETURNING org_id, user_id, draft_enc",
-      [hashState(state), owner?.orgId ?? null, owner?.userId ?? null],
+      "DELETE FROM user_mcp_oauth_attempts WHERE state_hash = $1 AND expires_at > now() RETURNING org_id, user_id, draft_enc",
+      [hashState(state)],
     );
     const row = result.rows[0];
     if (!row) return null;
@@ -181,25 +183,102 @@ export class UserMcpStore {
     };
   }
 
-  async connect(row: UserMcpRow, masterKey: Buffer, signal?: AbortSignal) {
-    await validateUrl(row.url);
-    const headers = await this.connectionHeaders(row, masterKey);
-    if (row.oauth_enc === null) return mcpConnect(row.url, headers, signal);
-    try {
-      return await mcpConnect(row.url, headers, signal, "error");
-    } catch (error) {
-      if (!(error instanceof Error) || error.cause !== 401) throw error;
-      signal?.throwIfAborted();
-      return mcpConnect(
-        row.url,
-        await this.connectionHeaders(row, masterKey, headers["Authorization"]),
-        signal,
-        "error",
+  async exchangeOAuthCompletion(completion: string, orgId: string, userId: string, key: Buffer) {
+    return withTransaction(this.pool, async (db) => {
+      await db.query("SET LOCAL lock_timeout = '12s'");
+      const hash = hashState(completion);
+      const result = await db.query(
+        "SELECT draft_enc FROM user_mcp_oauth_attempts WHERE state_hash = $1 AND org_id = $2 AND user_id = $3 " +
+          "AND expires_at > now() FOR UPDATE",
+        [hash, orgId, userId],
       );
-    }
+      const encrypted = result.rows[0]?.draft_enc;
+      if (!encrypted) return null;
+      const draft = unseal<UserMcpOAuthDraft>(encrypted, key);
+      if (draft.client.accessToken) return draft;
+      if (!draft.code) return null;
+      const tokens = await oauthPost(
+        draft.client.tokenEndpoint,
+        new URLSearchParams({
+          grant_type: "authorization_code",
+          code: draft.code,
+          client_id: draft.client.clientId,
+          redirect_uri: draft.redirectUri,
+          code_verifier: draft.verifier,
+          resource: draft.client.resource,
+        }),
+        AbortSignal.timeout(10_000),
+      );
+      const exchanged = { ...draft, code: undefined, client: applyMcpTokens(draft.client, tokens) };
+      await db.query("UPDATE user_mcp_oauth_attempts SET draft_enc = $2 WHERE state_hash = $1", [
+        hash,
+        seal(exchanged, key),
+      ]);
+      return exchanged;
+    });
   }
 
-  async connectionHeaders(row: UserMcpRow, masterKey: Buffer, rejected?: string): Promise<Record<string, string>> {
+  async saveOAuthCompletion(completion: string, orgId: string, userId: string, name: string, key: Buffer) {
+    return withTransaction(this.pool, async (db) => {
+      const result = await db.query(
+        "DELETE FROM user_mcp_oauth_attempts WHERE state_hash = $1 AND org_id = $2 AND user_id = $3 " +
+          "AND expires_at > now() RETURNING draft_enc",
+        [hashState(completion), orgId, userId],
+      );
+      const encrypted = result.rows[0]?.draft_enc;
+      if (!encrypted) return null;
+      const draft = unseal<UserMcpOAuthDraft>(encrypted, key);
+      if (!draft.client.accessToken) throw new Error("MCP authorization has not been exchanged");
+      return this.create(orgId, userId, name, draft.url, undefined, true, key, draft.client, db);
+    });
+  }
+
+  async connect(row: UserMcpRow, masterKey: Buffer, signal?: AbortSignal) {
+    await validateUrl(row.url);
+    if (row.oauth_enc === null) return mcpConnect(row.url, this.resolveHeaders(row.headers_enc, masterKey), signal);
+    const initialHeaders = await this.connectionHeaders(row, masterKey, signal);
+    const connectWith = async (headers: Record<string, string>) => ({
+      headers,
+      peer: await mcpConnect(row.url, headers, signal, "error"),
+    });
+    const reconnect = async (rejected: Record<string, string>) =>
+      connectWith(await this.connectionHeaders(row, masterKey, signal, rejected["Authorization"]));
+    const retryUnauthorized = async <T>(run: () => Promise<T>, retry: () => Promise<T>) => {
+      try {
+        return await run();
+      } catch (error) {
+        if (!(error instanceof Error) || error.cause !== 401) throw error;
+        return retry();
+      }
+    };
+    let connection = await retryUnauthorized(
+      () => connectWith(initialHeaders),
+      () => reconnect(initialHeaders),
+    );
+    const call = <T>(run: (target: McpPeer) => Promise<T>) => {
+      const attempted = connection;
+      return retryUnauthorized(
+        () => run(attempted.peer),
+        async () => {
+          if (connection === attempted) connection = await reconnect(attempted.headers);
+          return run(connection.peer);
+        },
+      );
+    };
+    return {
+      serverName: connection.peer.serverName,
+      listTools: () => call((target) => target.listTools()),
+      callTool: (...args: Parameters<McpPeer["callTool"]>) => call((target) => target.callTool(...args)),
+    };
+  }
+
+  async connectionHeaders(
+    row: UserMcpRow,
+    masterKey: Buffer,
+    signal?: AbortSignal,
+    rejected?: string,
+  ): Promise<Record<string, string>> {
+    signal?.throwIfAborted();
     if (row.oauth_enc === null) return this.resolveHeaders(row.headers_enc, masterKey);
     const cached = unseal<UserMcpOAuth>(row.oauth_enc, masterKey);
     if (rejected === undefined && !shouldRefresh(cached)) return { Authorization: `Bearer ${cached.accessToken}` };
@@ -209,6 +288,7 @@ export class UserMcpStore {
         "SELECT oauth_enc FROM user_mcp_servers WHERE id = $1 AND org_id = $2 AND user_id = $3 FOR UPDATE",
         [row.id, row.org_id, row.user_id],
       );
+      signal?.throwIfAborted();
       const encrypted = result.rows[0]?.oauth_enc;
       if (!encrypted) throw new Error("MCP OAuth connection was removed");
       let oauth = unseal<UserMcpOAuth>(encrypted, masterKey);
@@ -220,7 +300,12 @@ export class UserMcpStore {
           client_id: oauth.clientId,
           resource: oauth.resource,
         });
-        const tokens = await oauthPost(oauth.tokenEndpoint, params, AbortSignal.timeout(10_000));
+        const timeout = AbortSignal.timeout(10_000);
+        const tokens = await oauthPost(
+          oauth.tokenEndpoint,
+          params,
+          signal ? AbortSignal.any([signal, timeout]) : timeout,
+        );
         oauth = applyMcpTokens(oauth, tokens);
         await client.query("UPDATE user_mcp_servers SET oauth_enc = $2 WHERE id = $1", [
           row.id,

@@ -87,6 +87,20 @@ describe("SettingsSectionPane", () => {
     expect(expansion?.open).toBe(true);
   });
 
+  it("restores the MCP authorization form from its settings URL", () => {
+    render(
+      <SettingsSectionPane
+        sectionId="mcp"
+        detail="authorize"
+        onDetailChange={() => {}}
+        email="m@example.com"
+        role="member"
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Finish connecting" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+  });
+
   it("marks every workspace section admin-only", () => {
     expect(SETTINGS_SECTIONS.filter((s) => s.group === "workspace").every((s) => s.admin)).toBe(true);
     expect(SETTINGS_SECTIONS.filter((s) => s.group === "user").some((s) => s.admin)).toBe(false);

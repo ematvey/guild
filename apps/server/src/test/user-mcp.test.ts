@@ -268,13 +268,22 @@ describe("user mcp routes", () => {
     let pkce = "";
     let refreshes = 0;
     let rejectInitial = false;
+    let failProbe = true;
+    let exchanges = 0;
     const originalFetch = globalThis.fetch;
     const mockedFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === resource) {
         const sent = new Headers(init?.headers).get("authorization");
-        if ((!rejectInitial && sent === "Bearer initial-token") || sent === "Bearer renewed-token") {
-          const rpc = JSON.parse(String(init?.body));
+        const rpc = JSON.parse(String(init?.body));
+        if (sent === "Bearer initial-token" && rpc.method === "tools/list") {
+          if (failProbe) {
+            failProbe = false;
+            return new Response(null, { status: 503 });
+          }
+          if (rejectInitial) return new Response(null, { status: 401 });
+        }
+        if (sent === "Bearer initial-token" || sent === "Bearer renewed-token") {
           if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
           return Response.json({
             jsonrpc: "2.0",
@@ -314,6 +323,7 @@ describe("user mcp routes", () => {
         const form = new URLSearchParams(String(init?.body));
         expect(form.get("resource")).toBe(resource);
         if (form.get("grant_type") === "authorization_code") {
+          exchanges++;
           expect(createHash("sha256").update(form.get("code_verifier")!).digest("base64url")).toBe(pkce);
           return Response.json({
             token_type: "Bearer",
@@ -355,7 +365,9 @@ describe("user mcp routes", () => {
         (await stack.env.app.inject({ ...complete, headers: { ...auth(), authorization: `Bearer ${member2Token}` } }))
           .statusCode,
       ).toBe(400);
+      expect((await stack.env.app.inject(complete)).statusCode).toBe(400);
       const connected = await stack.env.app.inject(complete);
+      expect(exchanges).toBe(1);
       expect(connected.statusCode, connected.body).toBe(200);
       expect(connected.json().server.name).toBe("oauth-test");
       expect(connected.json().probe.tools[0].name).toBe("sample");
