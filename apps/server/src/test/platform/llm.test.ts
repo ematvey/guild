@@ -706,7 +706,8 @@ describe("LLM gateway endpoints", () => {
     expect(res.statusCode).toBe(502);
     expect(scripted.requests).toHaveLength(1);
     // Another internal caller (the approval judge) has no outer retry and
-    // keeps the provider layer's full budget.
+    // keeps the provider layer's full budget. It stamps a cause header too,
+    // like the real judge does.
     const judge = await stack.env.app.inject({
       method: "POST",
       url: "/openai/v1/chat/completions",
@@ -714,6 +715,7 @@ describe("LLM gateway endpoints", () => {
         authorization: `Bearer ${stack.env.config.internalKey}`,
         "x-guild-org-id": stack.orgId,
         "x-guild-internal-caller": "judge",
+        "x-guild-cause": "approval-gate:read_file:call-1",
         "content-type": "application/json",
       },
       payload: { model: "m-busy", messages: [{ role: "user", content: "hi" }] },

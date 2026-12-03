@@ -14,6 +14,7 @@ import {
   recordUsageDropped,
   recordUsageSync,
   readTraceHeaders,
+  isDurableTurn,
   StreamUsageCounters,
   ProxyError,
   clientTemperature,
@@ -339,8 +340,7 @@ async function handleChatCompletions(
         }))
       : null;
   const traceHeaders = readTraceHeaders(req.headers as Record<string, unknown>, credential);
-  // The in-app harness stamps every Turn call with its cause header.
-  const durableTurn = credential.internal && traceHeaders.cause !== "";
+  const durableTurn = isDurableTurn(credential, traceHeaders);
   const startedAt = Date.now();
   // One request id across the usage event, the llm span, and the payload
   // rows; internal callers may pin their own (the judge's
