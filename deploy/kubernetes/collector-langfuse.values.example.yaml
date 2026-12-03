@@ -62,6 +62,7 @@ alternateConfig:
         - context: span
           statements:
             - set(attributes["langfuse.observation.input"], attributes["gen_ai.input.messages"]) where attributes["gen_ai.input.messages"] != nil
+            - set(attributes["langfuse.observation.metadata.system_instructions"], attributes["gen_ai.system_instructions"]) where attributes["gen_ai.system_instructions"] != nil
             - set(attributes["langfuse.observation.output"], attributes["gen_ai.output.messages"]) where attributes["gen_ai.output.messages"] != nil
             - set(attributes["langfuse.observation.input"], attributes["gen_ai.tool.call.arguments"]) where attributes["gen_ai.tool.call.arguments"] != nil
             - set(attributes["langfuse.observation.output"], attributes["gen_ai.tool.call.result"]) where attributes["gen_ai.tool.call.result"] != nil
