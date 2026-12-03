@@ -12,7 +12,7 @@ import {
   type ProviderChunk,
   type ToolSpec,
 } from "./provider/types.js";
-import { enforceQuota, newRequestId, type UsageEvent, type UsageSink, usageCostUsd, errorText } from "./usage.js";
+import { enforceQuota, newRequestId, type UsageEvent, type UsageSink, usageCostUsd } from "./usage.js";
 import type { TraceStore } from "./trace.js";
 import type { GatewayStore } from "./store/gateway.js";
 import type { MediaResolver } from "./media-ref.js";
@@ -39,6 +39,9 @@ export interface GatewayContext {
   gatewayStore: GatewayStore;
   usage: UsageSink;
   trace: TraceStore;
+  /** Server log: a provider failure keeps its operator detail here while
+   *  the client reads the short message. */
+  log: { warn(obj: Record<string, unknown>, msg: string): void };
   /** Image references in the conversation resolve to bytes here, once per
    *  worker (chats/media-ref.ts). */
   media: Pick<MediaResolver, "resolveMessages">;
@@ -198,9 +201,7 @@ export async function dispatch(
       temperature: clientTemperature ?? route.temperature,
     })
     .catch((error: unknown) => {
-      throw new ProxyError(
-        new ApiError(502, "provider_error", error instanceof ProviderError ? error.message : errorText(error)),
-      );
+      throw new ProxyError(providerFailure(error, ctx.log));
     });
   return {
     stream,
@@ -210,6 +211,21 @@ export async function dispatch(
     priceOut: route.priceOut,
     usage: ctx.usage,
   };
+}
+
+/** The client-facing failure for a provider call: a stable, short message.
+ *  The operator detail (upstream status, body head, transport text) goes to
+ *  the server log, never to the client. */
+export function providerFailure(
+  error: unknown,
+  log: { warn(obj: Record<string, unknown>, msg: string): void },
+): ApiError {
+  if (!(error instanceof ProviderError)) {
+    log.warn({ err: error }, "provider call failed");
+    return new ApiError(502, "provider_error", "provider error");
+  }
+  log.warn({ kind: error.kind, detail: error.detail }, "provider call failed");
+  return new ApiError(502, "provider_error", error.message);
 }
 
 /** Validates a client-specified sampling temperature. Absent = null (the

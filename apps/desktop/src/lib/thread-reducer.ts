@@ -607,7 +607,7 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
       });
       break;
     case "turn_error":
-      append(blocks, { kind: "error", text: `Turn failed: ${ev.message}`, key: nextKey() });
+      append(blocks, { kind: "error", text: ev.message, key: nextKey() });
       break;
     case "child_spawned":
       append(blocks, {

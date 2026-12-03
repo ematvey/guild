@@ -23,6 +23,7 @@ import { CHILD_RESULT_KIND, childResultOf } from "./child-result.js";
 import { MEMBER_MESSAGE_KIND, memberMessageOf } from "./member-message.js";
 import { POSTED_TURN_KIND, postedTurnText } from "./posted-turn.js";
 import { NOTICE_KIND, noticeEventOf } from "./notice.js";
+import { failureText } from "./conversation-events.js";
 
 export interface ProjectionState {
   chatId: string;
@@ -152,7 +153,7 @@ export class TranscriptProjection {
           usage,
           message.model,
           message.stopReason === "aborted" ? true : undefined,
-          message.stopReason === "error" ? (message.errorMessage ?? "Model error") : undefined,
+          message.stopReason === "error" ? failureText(message.errorMessage ?? "Model error", true) : undefined,
           attachments,
         );
         const row = await this.append(state, entry, ev);

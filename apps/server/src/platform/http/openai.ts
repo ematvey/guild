@@ -17,6 +17,7 @@ import {
   StreamUsageCounters,
   ProxyError,
   clientTemperature,
+  providerFailure,
   GATEWAY_BODY_LIMIT_BYTES,
   type GatewayContext,
   type GatewayCredential,
@@ -391,9 +392,9 @@ async function handleChatCompletions(
     recordUsageDropped(gateway.usage, credential, model, providerName, call.priceIn, call.priceOut, counters, {
       requestId,
       trace,
-      error: error instanceof ProviderError ? error.message : String(error),
+      error: error instanceof ProviderError ? error.detail : String(error),
     });
-    throw new ApiError(502, "provider_error", error instanceof ProviderError ? error.message : String(error));
+    throw providerFailure(error, gateway.log);
   }
   const finishReason = gatewayFinishReason(acc.finishReason, acc.calls.length > 0);
   await recordUsageSync(call.usage, credential, model, providerName, call.priceIn, call.priceOut, counters, {
@@ -483,7 +484,8 @@ function streamChunks(
       yield sseDataFrame(chunk({ role: "assistant" }, null));
       for await (const item of provStream) {
         if (item instanceof ProviderError) {
-          streamError = item.message;
+          gateway.log.warn({ kind: item.kind, detail: item.detail }, "provider call failed");
+          streamError = item.detail !== "" ? item.detail : item.message;
           yield sseDataFrame(JSON.stringify({ error: { message: item.message, type: "provider_error" } }));
           return;
         }

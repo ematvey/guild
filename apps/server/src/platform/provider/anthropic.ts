@@ -11,6 +11,7 @@ import {
   type ToolCall,
 } from "./types.js";
 import type { Json } from "@guild/wire/rest";
+import { providerFetch } from "./retry.js";
 import { sseDataStreams } from "./sse.js";
 
 /** Anthropic requires an explicit cap on every request. */
@@ -298,24 +299,15 @@ export const anthropicProvider: ModelProvider = {
       // Audio/unsupported-image rejections happen before any upstream call.
       throw error as ProviderError;
     }
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: "POST",
-        headers: {
-          "x-api-key": req.apiKey,
-          "anthropic-version": "2023-06-01",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(body),
-      });
-    } catch (error) {
-      throw ProviderError.stream(error instanceof Error ? error.message : String(error));
-    }
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw ProviderError.fromStatus(res.status, text);
-    }
+    const res = await providerFetch(url, {
+      method: "POST",
+      headers: {
+        "x-api-key": req.apiKey,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
     return anthropicStream(res);
   },
 };

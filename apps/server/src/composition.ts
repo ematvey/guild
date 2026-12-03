@@ -134,7 +134,7 @@ export class PlatformContext implements PlatformStores {
 
   constructor(
     readonly config: Config,
-    private readonly log: Logger = pino({ level: "silent" }),
+    readonly log: Logger = pino({ level: "silent" }),
   ) {
     this.secretsKey = masterKeyBytes(config.masterKeyHex);
     reportMalformedEventRows((error) => log.warn({ err: error }, "thread event row sent unnormalized"));

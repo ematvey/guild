@@ -19,6 +19,7 @@ import {
   StreamUsageCounters,
   ProxyError,
   clientTemperature,
+  providerFailure,
   GATEWAY_BODY_LIMIT_BYTES,
   type GatewayContext,
   type GatewayCredential,
@@ -357,7 +358,7 @@ async function handleMessages(
     acc = await accumulate(call.stream, counters);
   } catch (error) {
     recordUsageDropped(gateway.usage, credential, model, provider, call.priceIn, call.priceOut, counters);
-    throw new ApiError(502, "provider_error", error instanceof ProviderError ? error.message : String(error));
+    throw providerFailure(error, gateway.log);
   }
   await recordUsageSync(call.usage, credential, model, provider, call.priceIn, call.priceOut, counters);
   // The provider's reported terminal reason maps into the Anthropic
@@ -461,6 +462,7 @@ function streamEvents(
 
       for await (const item of call.stream) {
         if (item instanceof ProviderError) {
+          gateway.log.warn({ kind: item.kind, detail: item.detail }, "provider call failed");
           yield send("error", { type: "error", error: { type: "api_error", message: item.message } });
           return;
         }

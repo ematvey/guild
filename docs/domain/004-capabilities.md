@@ -29,6 +29,8 @@ Every model call goes through the Org gateway. Agent Turns call it on a loopback
 
 A call resolves its Model route and checks the route's quota, then streams from the Provider. A quota is a month-to-date spend in UTC; when it is reached, calls answer `quota_exceeded`. An unknown model answers 404, a disabled one `model_disabled`, and a keyless one `key_missing`.
 
+A Provider answer that fails before its first frame is retried: a transport failure, a 408, 409, 425, 429 or any 5xx gets three attempts with exponential backoff, and the Provider's `Retry-After` wins over the computed wait. A failure after the first frame is not repeated, because the client already read part of the answer. A terminal failure answers `provider error`; the upstream status and body stay in the server log, and the Thread records the failure class, not the upstream text.
+
 An Agent has exactly one model. A new personal Agent takes the first enabled route. Every surface shows a route's alias, never the raw provider id.
 
 ## Tools

@@ -35,12 +35,21 @@ export type ProviderChunk =
   | { kind: "toolCallDone"; call: ToolCall }
   | { kind: "finished"; reason: string };
 
-/** Provider-level failure; the message surfaces verbatim in gateway error
- *  bodies. */
+/** Provider-level failure. `message` is the whole text a client sees: it
+ *  names the failure class and never carries an upstream body. `detail`
+ *  keeps the operator's evidence (status line, upstream text head) for the
+ *  server log and the trace row. */
 export class ProviderError extends Error {
   constructor(
     public kind: "auth" | "rateLimited" | "upstream" | "stream",
     message: string,
+    /** Operator detail; never sent to a client. */
+    public detail = "",
+    /** The same request may be attempted again: it failed before any frame
+     *  was streamed, and the failure class is transient. */
+    public transient = false,
+    /** Provider-requested wait before the next attempt (Retry-After). */
+    public retryAfterMs: number | null = null,
   ) {
     super(message);
   }
@@ -49,23 +58,55 @@ export class ProviderError extends Error {
     return new ProviderError("auth", "provider auth failed (check org key)");
   }
 
-  static rateLimited(): ProviderError {
-    return new ProviderError("rateLimited", "provider rate limited");
+  static rateLimited(retryAfterMs: number | null = null): ProviderError {
+    return new ProviderError("rateLimited", "provider rate limited", "rate limited", true, retryAfterMs);
   }
 
   static upstream(message: string): ProviderError {
-    return new ProviderError("upstream", `provider error: ${message}`);
+    return new ProviderError("upstream", `provider error: ${message}`, message);
   }
 
   static stream(message: string): ProviderError {
-    return new ProviderError("stream", `provider stream failed: ${message}`);
+    return new ProviderError("stream", `provider stream failed: ${message}`, message);
   }
 
-  static fromStatus(status: number, body: string): ProviderError {
+  /** A non-2xx provider answer. The client reads the failure class only;
+   *  the status line and the body head stay in `detail` for the server log.
+   *  Transient classes (408, 409, 425, 429 and every 5xx) are retryable; a
+   *  request rejection (4xx) is not. */
+  static fromStatus(status: number, body: string, headers?: Headers): ProviderError {
     if (status === 401 || status === 403) return ProviderError.auth();
-    if (status === 429) return ProviderError.rateLimited();
-    return ProviderError.upstream(`status ${status}: ${body}`);
+    if (status === 429) return ProviderError.rateLimited(retryAfterMs(headers));
+    const transient = status === 408 || status === 409 || status === 425 || status >= 500;
+    return new ProviderError(
+      "upstream",
+      "provider error",
+      `status ${status}: ${bodyHead(body)}`,
+      transient,
+      retryAfterMs(headers),
+    );
   }
+}
+
+/** The operator's head of an upstream error body: a JSON or text body keeps
+ *  its first line, an HTML page (a proxy's error page) is described, never
+ *  pasted. */
+export function bodyHead(body: string, maxChars = 300): string {
+  const text = body.trim();
+  if (text === "") return "(empty body)";
+  if (text.startsWith("<")) return `(html body, ${text.length} chars)`;
+  const line = text.split("\n", 1)[0]!.replace(/\s+/g, " ");
+  return line.length > maxChars ? `${line.slice(0, maxChars)}…` : line;
+}
+
+/** A Retry-After header in milliseconds, either delta-seconds or an HTTP
+ *  date. */
+function retryAfterMs(headers: Headers | undefined): number | null {
+  const raw = headers?.get("retry-after")?.trim();
+  if (raw === undefined || raw === "") return null;
+  const seconds = Number(raw);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(raw) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
 }
 
 export interface ProviderRequest {
