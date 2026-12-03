@@ -38,9 +38,6 @@ import { sseDataFrame, sseReply } from "./sse-writer.js";
 import { uuidv7 } from "../time.js";
 import type { UsageSink } from "../usage.js";
 
-/** OpenAI-style error body (this endpoint's error contract): the failure
- *  class maps to an error `type` (quota stays named, everything else is an
- *  invalid_request_error — ProxyError.openaiType). */
 function traceMessages(messages: readonly InternalMessage[]): string {
   return JSON.stringify(messages.slice(-32).map((message) => ({
     role: message.role,
@@ -58,6 +55,9 @@ function traceMessages(messages: readonly InternalMessage[]): string {
   })));
 }
 
+/** OpenAI-style error body (this endpoint's error contract): the failure
+ *  class maps to an error `type` (quota stays named, everything else is an
+ *  invalid_request_error — ProxyError.openaiType). */
 export function openaiError(status: number, errType: string, message: string): { status: number; body: string } {
   return { status, body: JSON.stringify({ error: { message, type: errType } }) };
 }
@@ -350,6 +350,7 @@ async function handleChatCompletions(
   // records none (it cannot know the verdict it hasn't parsed).
   // The payload chain key: the run, else the chat, else this call alone.
   const payloadTraceId = traceHeaders.runId ?? traceHeaders.chatId ?? requestId;
+  const captureTraceContent = traceHeaders.runId !== null && gateway.trace.capturesOtlpContent;
   const trace: GatewayTraceEmission | undefined = traceHeaders.internalCaller
     ? undefined
     : {
@@ -362,7 +363,10 @@ async function handleChatCompletions(
         cause: traceHeaders.cause,
         startedAt,
         promptChars,
-        input: traceHeaders.runId && gateway.trace.capturesOtlpContent ? traceMessages(messages) : undefined,
+        input: captureTraceContent ? traceMessages(messages) : undefined,
+        systemInstructions: captureTraceContent && system
+          ? JSON.stringify([{ type: "text", content: system }])
+          : undefined,
       };
   // The judge reads this to join its self-reported row to the usage event.
   reply.header("x-guild-request-id", requestId);

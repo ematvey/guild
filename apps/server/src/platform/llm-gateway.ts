@@ -406,6 +406,7 @@ export interface GatewayTraceEmission {
   /** The request body's character length. */
   promptChars: number;
   input?: string;
+  systemInstructions?: string;
 }
 
 interface UsageRecordOptions {
@@ -460,6 +461,7 @@ async function emitTrace(
     verdict: null,
     verdict_reason: "",
     input: t.input,
+    systemInstructions: t.systemInstructions,
     output: opts.output,
     prompt_chars: t.promptChars,
     completion_chars: opts.completionChars ?? 0,

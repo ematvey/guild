@@ -98,6 +98,7 @@ export interface TraceSpanInput {
   attributes?: Record<string, unknown>;
   /** The gateway request id (LLM spans); also the payload join key. */
   request_id?: string | null;
+  systemInstructions?: string;
   /** 'model' or 'judge' for LLM spans; empty otherwise. */
   caller?: string;
 }
@@ -154,6 +155,7 @@ export interface LlmTraceCall {
   verdict_reason: string;
   input?: string;
   output?: string;
+  systemInstructions?: string;
   prompt_chars: number;
   completion_chars: number;
 }
@@ -411,6 +413,7 @@ export class TraceStore {
           "gen_ai.conversation.id": span.session_id,
           "gen_ai.provider.name": span.provider,
           "gen_ai.request.model": span.model,
+          "gen_ai.system_instructions": modelCall && this.capturesOtlpContent ? span.systemInstructions : undefined,
           "gen_ai.usage.input_tokens": span.tokens_in,
           "gen_ai.usage.output_tokens": span.tokens_out,
           "gen_ai.tool.name": modelCall ? undefined : span.name,
@@ -549,6 +552,7 @@ export class TraceStore {
       end_time: call.ts,
       duration_ms: call.duration_ms,
       input: call.input,
+      systemInstructions: call.systemInstructions,
       output: call.output,
       model: call.model,
       provider: call.provider,
