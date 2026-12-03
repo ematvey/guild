@@ -98,7 +98,7 @@ import { appFunctionCheck } from "../agents/publish-app.js";
 import { appFunctionCall, appFunctionGate, createAppCallGate, renderAppsIndex } from "../agents/app-tools.js";
 import type { IntegrationGateway } from "../integrations/plugins.js";
 import { IntegrationAccessStore } from "../platform/store/integration-access.js";
-import { mediaSpillingRegistry } from "./media-registry.js";
+import { mediaArtifactRegistry } from "./media-registry.js";
 import { createToolCallLimiter, toolLimitedRegistry } from "./tool-concurrency.js";
 import { turnBackend, type SubmitTurnInput, type TurnBackend, type TurnPlacement } from "./turn-backend.js";
 
@@ -249,13 +249,13 @@ export class GuildRuntime {
     this.trace = deps.trace;
     this.agents = deps.agents;
     this.toolArtifacts = stores.toolArtifacts;
-    // Every installed extension's tools spill their image parts before the
+    // Every installed extension's tools store their image parts before the
     // result is recorded (see media-registry.ts). Without object storage
     // there is nowhere to put the bytes, so the registry stays plain.
     this.registry = toolLimitedRegistry(
       objects === undefined
         ? createRegistry()
-        : mediaSpillingRegistry(createRegistry(), {
+        : mediaArtifactRegistry(createRegistry(), {
             stores: { artifacts: stores.toolArtifacts, objects },
             scopeOf: async (conversationId) => {
               const chatId = await this.chatOfConversation(conversationId);

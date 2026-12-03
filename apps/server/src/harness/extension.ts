@@ -127,7 +127,7 @@ export interface GuildExtensionDeps extends ApprovalGateDeps {
    *  journal, tool tracing. */
   toolHooks?: readonly HookRegistration[];
   /** Chat files and their bytes in object storage — the download tool;
-   *  absent in tests without them. A chat file is an attachment or a spilled
+   *  absent in tests without them. A chat file is an attachment or a stored
    *  tool result. */
   attachments?: Pick<AttachmentStore, "reachableFromChat">;
   artifacts?: Pick<ToolArtifactStore, "listForChat">;

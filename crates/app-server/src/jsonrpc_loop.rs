@@ -14,7 +14,6 @@ use crate::cloud::CloudClient;
 use crate::machine_link::LinkRegistry;
 use crate::sync::LockExt;
 use anyhow::Context as _;
-use guild_core::tools::artifacts::ArtifactIndex;
 use protocol::rpc::{Request, Response, RpcError, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -68,9 +67,6 @@ enum Incoming {
 #[derive(Clone)]
 pub struct Shared {
     pub session: Arc<Mutex<EngineState>>,
-    /// Path→artifact-id index shared by every dispatched tool call of this
-    /// engine process (touch-time lookups hit what earlier calls learned).
-    pub artifacts: Arc<ArtifactIndex>,
     /// Set true by `daemon.shutdown`; the daemon's accept loop watches it.
     pub shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     /// The machine-link registry: one config channel per live workspace.
@@ -89,7 +85,6 @@ impl Shared {
         let (shutdown, _) = watch::channel(false);
         Self {
             session: Arc::new(Mutex::new(session)),
-            artifacts: Arc::new(ArtifactIndex::new()),
             shutdown: Arc::new(shutdown),
             links: LinkRegistry::new(),
             store_path: None,

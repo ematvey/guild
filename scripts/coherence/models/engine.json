@@ -117,24 +117,16 @@
     },
     {
       "id": "artifact",
-      "definition": "A large tool output saved as a file and addressed by path instead of inlined.",
-      "canonical": "crates/guild-core/src/tools/artifacts.rs",
-      "types": [
-        "ArtifactPath",
-        "ArtifactIndex",
-        "ArtifactHooks"
-      ],
-      "aliases": [
-        "spill"
-      ],
+      "definition": "Bytes a tool result does not carry inline, stored in object storage and addressed by id.",
+      "canonical": "crates/app-server/src/cloud.rs",
       "representations": [
         {
-          "where": "crates/guild-core/src/tools/artifacts.rs",
+          "where": "crates/app-server/src/cloud.rs",
           "role": "domain"
         },
         {
-          "where": "crates/app-server/src/artifacts.rs",
-          "role": "db"
+          "where": "crates/app-server/src/machine_link.rs",
+          "role": "wire"
         },
         {
           "where": "apps/server/src/platform/store/tool-artifacts.ts",
@@ -145,7 +137,7 @@
         {
           "from": "domain",
           "to": "wire",
-          "at": "apps/server/src/platform/store/tool-artifacts.ts"
+          "at": "apps/server/src/machine_link.rs"
         }
       ]
     },
@@ -316,10 +308,6 @@
     },
     {
       "type": "CloudError",
-      "reason": "infrastructure"
-    },
-    {
-      "type": "CloudArtifacts",
       "reason": "infrastructure"
     },
     {

@@ -735,8 +735,7 @@ describe("eventsToBlocks", () => {
         name: "api",
         content: "full result at .guild/artifacts/chat-1/report.xlsx",
         is_error: false,
-        artifact_id: "11111111-1111-1111-1111-111111111111",
-        meta: artifactMeta,
+            meta: artifactMeta,
       } as ThreadEvent),
     ]);
     const tool = blocks[0].tool!;

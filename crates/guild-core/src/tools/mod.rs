@@ -2,7 +2,6 @@
 //! machine for the server-driven agent loop: scoped to the project dir and
 //! schema-validated; approvals are decided before dispatch reaches here.
 
-pub mod artifacts;
 pub mod fs;
 pub mod shell;
 pub mod workspace;
@@ -95,15 +94,12 @@ impl ToolRegistry {
         &self.order
     }
 
-    /// Validates args against the tool's JSON Schema, then runs it. With
-    /// `hooks`, spilled tool-result artifacts the call touches are
-    /// materialized first (pulled on first touch, tool-artifacts spec).
+    /// Validates args against the tool's JSON Schema, then runs it.
     pub async fn run(
         &self,
         name: &str,
         workdir: &Path,
         args: Value,
-        hooks: Option<&artifacts::ArtifactHooks>,
     ) -> Result<ToolOutcome, ToolFailure> {
         let tool = self
             .get(name)
@@ -115,9 +111,6 @@ impl ToolRegistry {
             return Err(ToolFailure::InvalidInput(format!(
                 "arguments for {name} failed validation: {first}"
             )));
-        }
-        if let Some(hooks) = hooks {
-            artifacts::prepare(hooks, name, workdir, &args).await?;
         }
         tool.run(workdir, args).await
     }

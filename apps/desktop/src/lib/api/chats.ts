@@ -91,7 +91,7 @@ export function attachmentBlobUrl(id: string): Promise<string | null> {
   return blobUrl(`/api/v1/attachments/${encodeURIComponent(id)}`);
 }
 
-/** Fetches a spilled tool artifact as a blob URL for the download card
+/** Fetches a tool artifact as a blob URL for the download card
  * (authed, same mechanism as attachmentBlobUrl). */
 export function toolArtifactBlobUrl(id: string): Promise<string | null> {
   return blobUrl(`/api/v1/tool_artifacts/${encodeURIComponent(id)}`);

@@ -1,6 +1,6 @@
 // download: one tool, two file kinds, two delivery targets. The bytes come
-// from object storage — an attachment the user sent, or a tool result the
-// server spilled; the destination is the environment the call runs in.
+// from object storage — an attachment the user sent, or a tool artifact the
+// server stored; the destination is the environment the call runs in.
 
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -38,7 +38,7 @@ const foreign: AttachmentRow = {
   chat_id: "44444444-4444-7444-8444-444444444444",
 };
 
-const spilled: ToolArtifactRow = {
+const artifact: ToolArtifactRow = {
   id: "01a1e3c0-0000-7000-8000-00000000abcd",
   org_id: ORG,
   chat_id: CHAT,
@@ -139,12 +139,12 @@ describe("download", () => {
     expect(await readFile(path.join(sandbox, "in", "statement.pdf"), "utf8")).toBe("pdf-bytes\n");
   });
 
-  it("writes a spilled tool result: the file the server saved is a chat file", async () => {
+  it("writes a stored tool artifact: the file the server saved is a chat file", async () => {
     const objects = new FakeObjects();
-    objects.seedArtifact(spilled, "a,b\n1,2\n");
-    const { call } = harness([], [spilled], objects, new NodeExecutionEnv({ cwd: sandbox }));
+    objects.seedArtifact(artifact, "a,b\n1,2\n");
+    const { call } = harness([], [artifact], objects, new NodeExecutionEnv({ cwd: sandbox }));
 
-    const result = await call({ file: spilled.filename, path: "pipeline.csv" });
+    const result = await call({ file: artifact.filename, path: "pipeline.csv" });
     expect(result.isError).toBeUndefined();
     expect(await readFile(path.join(sandbox, "pipeline.csv"), "utf8")).toBe("a,b\n1,2\n");
   });

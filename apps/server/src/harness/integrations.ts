@@ -86,8 +86,8 @@ export interface IntegrationsRuntimeDeps {
   gateway: IntegrationGateway;
   events: EventStore;
   artifacts: ToolArtifactStore;
-  /** Object store for guide bundles + spilled artifacts; absent in tests
-   *  without one — the guide degrades, the spill falls back inline. */
+  /** Object store for guide bundles + tool artifacts; absent in tests
+   *  without one — the guide degrades, the artifact write falls back inline. */
   objects: ObjectStore | undefined;
   pool: PlatformPool;
   /** The chat's org (the per-turn snapshot's tenant). */
@@ -576,7 +576,7 @@ export class IntegrationsRuntime {
     return independentIntegrationRead(target.turn, target.info, args);
   }
 
-  /** Executes one integration tool call: the policy filter, the plugin dispatch, the artifact spill, and the audit
+  /** Executes one integration tool call: the policy filter, the plugin dispatch, the artifact write, and the audit
    *  event. A failure is a tool RESULT the model sees, never a thrown
    *  error. */
   private async executeToolCall(

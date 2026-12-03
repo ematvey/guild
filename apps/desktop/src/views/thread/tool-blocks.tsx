@@ -83,7 +83,7 @@ function ToolKindIcon({ kind }: { kind: string }) {
   }
 }
 
-/// Download chip for a spilled tool_result, mirroring the user-attachment
+/// Download chip for a tool_result stored as an artifact, mirroring the user-attachment
 /// chip family: type icon, filename, human size, download button. Bytes
 /// fetch authed from /api/v1/tool_artifacts/{id} and save through the
 /// browser/app download path. Failed fetches re-enable the button for a

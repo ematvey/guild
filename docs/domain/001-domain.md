@@ -37,7 +37,7 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 | Turn | One continuous piece of Agent work on a Thread: Steps until the model stops calling tools | Only one Turn runs on a Thread at a time. It survives a restart and resumes from its recorded Steps. Stop ends it at the next Step | The unit of execution and of durability |
 | Step | One model call inside a Turn, with the Tool calls it requested | Numbered within its Turn | The unit of cost, tracing and steering |
 | Run | The record of one Turn: its trigger, the Member it acted for, its status and its final text | One Run per Turn: it opens before the Turn's first model call and settles when the Turn ends, never earlier. Trigger is `message`, `routine`, `manual` or `delegation`. Settles exactly once to `succeeded`, `failed`, `silent`, `skipped` or `cancelled`. Always names a Member | Activity, attribution, and the result a parent or routine waits on |
-| Tool call | One model-requested invocation and its result | Runs on exactly one Executor. A shell command passes exec policy before any Approval. A large result is stored as a Tool artifact, and the model still sees it in full | Everything an Agent does outside the model |
+| Tool call | One model-requested invocation and its result | Runs on exactly one Executor. A shell command passes exec policy before any Approval. A result past its tool's window names a full-output file in the call's environment | Everything an Agent does outside the model |
 | Executor | Where a Tool call runs: the Agent's sandbox (`server`) or a Member's paired Machine (`machine`) | Chosen per call: a coding tool call that names `machine` runs on that Machine, in its home directory or the folder the call names. A call that names none runs in the Thread's own environment: the sandbox, or the Project's Machine and folder on a Thread bound to a Project. A Machine is addressable only by the Member who paired it | Contains execution, and puts it where the files are |
 | Approval | A Tool call waiting for the Thread owner's answer | Only the Thread's owner answers. The first answer wins. No answer within the timeout counts as a denial. Stored as a pair of Thread events | A person decides what is risky |
 | Machine | One paired desktop host that can run tools | Belongs to one Member and is identified by a hardware fingerprint. It is online only while it holds its live socket slot. A tool call on an offline Machine fails explicitly | The Member's own files and environment |
@@ -105,7 +105,7 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Run | The record of a Turn | `agent_runs` |
 | Turn command | A queued stop, steer or withdraw for a Turn | `turn_commands` |
 | Tool call | One tool invocation and its result | `tool_call` / `tool_result` events |
-| Tool artifact | A large tool result kept in object storage | `tool_artifacts` |
+| Tool artifact | Bytes a Tool result does not carry inline (an image, a staged file) | `tool_artifacts` |
 | Executor | Where a Tool call runs | `executorKind`: `server` or `machine` |
 | Sandbox | The gVisor container that runs an Agent's server-side tools | `sandbox-runner` |
 | Approval | A Tool call waiting for the owner | `approval_request` / `approval_decision` events |

@@ -102,7 +102,7 @@ One default, for every Thread: a file tool without `machine` acts on the Agent's
 
 **Machine.** A Tool call goes out on the Machine link as a dispatch and comes back as a result. If no live link holds the Machine, the call fails at once as `machine offline`. A result from a link that no longer holds the Machine is dropped. When a Machine reconnects, or its old link is unregistered, every call pending on the old link settles as "execution outcome is unknown; do not retry". The Agent must check before repeating anything outside the server.
 
-**Large results.** A tool result over 64 KiB is saved as a Tool artifact. The Thread event shows a pointer to it, and the model's context keeps the whole result.
+**Large results.** A Tool result is bounded by its own tool's window. Past that window the harness writes the whole output to a file inside the call's own environment and the result text names that file. The Thread event carries the result as the model saw it. No Tool artifact is made for text.
 
 **Shared Workspace.** Turns of one Agent may run in parallel on its Workspace. Each Run records the paths it writes, keyed by the Machine the call ran on, so two Machines never collide on one path. When a Turn writes a path that another live Turn of the same Agent also wrote, the writer gets a warning on its tool result. The other Turn gets one system message if it started earlier. The Member is not told: the Agent resolves its own conflict.
 

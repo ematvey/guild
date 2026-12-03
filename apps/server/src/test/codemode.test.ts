@@ -453,7 +453,7 @@ describe("codemode over the chat loop", () => {
   );
 
   it(
-    "truncates oversized output to the script's own token budget with a spill file note",
+    "truncates oversized output to the script's own token budget with a full-output file note",
     async () => {
       const chatId = await createChat("codemode-truncate");
       const code = '// @options: {"max_output_tokens": 100}\nreturn "x".repeat(5000);';
@@ -470,7 +470,7 @@ describe("codemode over the chat loop", () => {
       expect(result.content).toContain("Warning: truncated output");
       expect(result.content).toContain("[Full output:");
       expect(result.content).toContain("tokens truncated");
-      // The full text spills next to the conversation's sandbox.
+      // The full text is written into the conversation's sandbox.
       expect(result.content.length).toBeLessThan(2000);
     },
     TEST_TIMEOUT,
