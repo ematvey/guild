@@ -170,54 +170,9 @@ impl FullOutput {
     /// failure leaves no pointer, and the call still answers.
     async fn push(&self, stream: usize, chunk: &[u8]) {
         let mut state = self.state.lock().await;
-        if state.broken {
-            return;
-        }
-        // The result is text: an invalid byte becomes a replacement
-        // character, three bytes wide. Count and write what the model will
-        // receive, not what the pipe carried, or binary output passes the
-        // threshold and arrives cut with no file to recover it.
-        let text = state.decoders[stream].push(chunk);
-        let chunk = text.as_slice();
-        state.bytes += chunk.len();
-        let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
-        state.newlines += newlines;
-        if !chunk.is_empty() {
-            state.open_line[stream] = chunk.last() != Some(&b'\n');
-        }
-        // The result counts whole lines, and a pipe that stopped mid-line
-        // still holds one: the caller cuts at a line boundary.
-        let lines = state.newlines + state.open_line.iter().filter(|open| **open).count();
-        let past = state.bytes + ENVELOPE_BYTES > self.limits.bytes
-            || lines + ENVELOPE_LINES > self.limits.lines;
-        // A head that would outgrow its window opens the file early: the
-        // bytes past the window are exactly what the file is for.
-        let overflow = state.prefix_bytes + chunk.len() > MAX_PIPE_BYTES;
-        if state.file.is_none() && (past || overflow) {
-            match &self.dir {
-                Some(dir) => {
-                    if state.open(dir, &self.path).await.is_err() {
-                        state.broken = true;
-                        return;
-                    }
-                }
-                None => {
-                    state.broken = true;
-                    return;
-                }
-            }
-        }
-        match state.file.is_some() {
-            true => {
-                if state.append(stream, chunk).await.is_err() {
-                    state.broken = true;
-                }
-            }
-            false => {
-                state.prefix.push((stream, chunk.to_vec()));
-                state.prefix_bytes += chunk.len();
-            }
-        }
+        state
+            .push(stream, chunk, &self.limits, self.dir.as_deref(), &self.path)
+            .await;
     }
 
     /// The path of the file, when one was written whole. A partial file is
@@ -226,14 +181,17 @@ impl FullOutput {
         use tokio::io::AsyncWriteExt;
         let mut state = self.state.lock().await;
         let mut whole = !state.broken;
-        if state.file.is_some() {
-            for stream in 0..2 {
-                let tail = state.decoders[stream].flush();
-                if !tail.is_empty() && state.append(stream, &tail).await.is_err() {
-                    whole = false;
-                }
+        // A tail is part of the result: it counts toward the thresholds and
+        // can be what opens the file.
+        for stream in 0..2 {
+            let tail = state.decoders[stream].flush();
+            if !tail.is_empty() {
+                state
+                    .push(stream, &tail, &self.limits, self.dir.as_deref(), &self.path)
+                    .await;
             }
         }
+        whole &= !state.broken;
         if let Some(file) = &mut state.file {
             whole &= file.flush().await.is_ok();
         }
@@ -249,6 +207,66 @@ impl FullOutput {
 }
 
 impl FullOutputState {
+    /// Adds one chunk of a stream: decodes it, counts the rendered text
+    /// toward the thresholds, and writes it once the file is open.
+    async fn push(
+        &mut self,
+        stream: usize,
+        chunk: &[u8],
+        limits: &SpillLimits,
+        dir: Option<&Path>,
+        path: &Path,
+    ) {
+        if self.broken {
+            return;
+        }
+        // The result is text: an invalid byte becomes a replacement
+        // character, three bytes wide. Count and write what the model will
+        // receive, not what the pipe carried, or binary output passes the
+        // threshold and arrives cut with no file to recover it.
+        let text = self.decoders[stream].push(chunk);
+        let chunk = text.as_slice();
+        self.bytes += chunk.len();
+        let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
+        self.newlines += newlines;
+        if !chunk.is_empty() {
+            self.open_line[stream] = chunk.last() != Some(&b'\n');
+        }
+        // The result counts whole lines, and a pipe that stopped mid-line
+        // still holds one: the caller cuts at a line boundary.
+        let lines = self.newlines + self.open_line.iter().filter(|open| **open).count();
+        let past =
+            self.bytes + ENVELOPE_BYTES > limits.bytes || lines + ENVELOPE_LINES > limits.lines;
+        // A head that would outgrow its window opens the file early: the
+        // bytes past the window are exactly what the file is for.
+        let overflow = self.prefix_bytes + chunk.len() > MAX_PIPE_BYTES;
+        if self.file.is_none() && (past || overflow) {
+            match dir {
+                Some(dir) => {
+                    if self.open(dir, path).await.is_err() {
+                        self.broken = true;
+                        return;
+                    }
+                }
+                None => {
+                    self.broken = true;
+                    return;
+                }
+            }
+        }
+        match self.file.is_some() {
+            true => {
+                if self.append(stream, chunk).await.is_err() {
+                    self.broken = true;
+                }
+            }
+            false => {
+                self.prefix.push((stream, chunk.to_vec()));
+                self.prefix_bytes += chunk.len();
+            }
+        }
+    }
+
     /// `dir` is the folder inside the workspace; `path` is the file name
     /// relative to the workspace root.
     async fn open(&mut self, dir: &Path, path: &Path) -> std::io::Result<()> {
@@ -841,6 +859,29 @@ mod tests {
         );
         // The model's own view stays inside the window.
         assert!(outcome.output_for_model.len() <= MAX_MODEL_OUTPUT + 16);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A tail is part of the result: it counts, and it can be what opens the
+    /// file.
+    #[tokio::test]
+    async fn a_tail_counts_toward_the_threshold() {
+        let dir = std::env::temp_dir().join(format!("guild-tail-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = FullOutput::new(
+            &dir,
+            SpillLimits {
+                bytes: usize::MAX,
+                lines: 3,
+            },
+        );
+        // No text yet, so nothing counts during the pushes. Each pipe's tail
+        // becomes one replacement character and one open line.
+        sink.push(0, b"\xe4\xb8").await;
+        sink.push(1, b"\xe4\xb8").await;
+        let path = sink.finish().await.expect("the tails open the file");
+        let body = std::fs::read_to_string(dir.join(path)).unwrap();
+        assert_eq!(body.matches('\u{FFFD}').count(), 2, "{body:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
