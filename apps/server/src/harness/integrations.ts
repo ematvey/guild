@@ -32,7 +32,6 @@ import type { ToolGroup } from "./codemode-namespaces.js";
 import type { Logger } from "pino";
 import type { PlatformPool } from "../platform/db.js";
 import type { EventStore } from "../platform/store/events.js";
-import type { ToolArtifactStore } from "../platform/store/tool-artifacts.js";
 import type { ObjectStore } from "../platform/s3.js";
 import { writeIntoEnv } from "./chat-files.js";
 import { auditError, callPlugin } from "../integrations/execute.js";
@@ -85,9 +84,8 @@ function offered(snapshot: TurnSnapshot, turn: IntegrationTurn, info: Integratio
 export interface IntegrationsRuntimeDeps {
   gateway: IntegrationGateway;
   events: EventStore;
-  artifacts: ToolArtifactStore;
-  /** Object store for guide bundles + tool artifacts; absent in tests
-   *  without one — the guide degrades, the artifact write falls back inline. */
+  /** Object store for the guide bundles; absent in tests without one — the
+   *  guide degrades to none. */
   objects: ObjectStore | undefined;
   pool: PlatformPool;
   /** The chat's org (the per-turn snapshot's tenant). */
@@ -576,9 +574,9 @@ export class IntegrationsRuntime {
     return independentIntegrationRead(target.turn, target.info, args);
   }
 
-  /** Executes one integration tool call: the policy filter, the plugin dispatch, the artifact write, and the audit
-   *  event. A failure is a tool RESULT the model sees, never a thrown
-   *  error. */
+  /** Executes one integration tool call: the policy filter, the plugin
+   *  dispatch, and the audit event. A failure is a tool RESULT the model
+   *  sees, never a thrown error. */
   private async executeToolCall(
     api: ToolExecutionApi,
     callName: string,
