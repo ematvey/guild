@@ -21,8 +21,11 @@ export class ObjectStore {
     });
   }
 
-  async put(key: string, bytes: Buffer): Promise<void> {
-    await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: bytes }));
+  async put(key: string, bytes: Buffer, signal?: AbortSignal): Promise<void> {
+    await this.client.send(
+      new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: bytes }),
+      { abortSignal: signal },
+    );
   }
 
   /** The object's bytes as a stream. A download route pipes this into its

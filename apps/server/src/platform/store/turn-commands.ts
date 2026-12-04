@@ -1,8 +1,14 @@
 // Guild command identity and its correlation with the kagent Task.
 
+import { createHash } from "node:crypto";
 import { ApiError } from "../errors.js";
-import { withTransaction, type PlatformPool } from "../db.js";
+import { withTransaction, type PlatformPool, type PoolClient } from "../db.js";
 import { jsonbText, jsonValue } from "../domain/text.js";
+
+export function kagentEventId(key: string): string {
+  const hex = createHash("sha256").update("kagent:").update(key).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 export interface TurnCommand {
   id: string;
@@ -193,6 +199,10 @@ export class TurnCommandStore {
       }
       return row;
     });
+  }
+
+  async lockHostedCommand(chatId: string, commandId: string, db: PoolClient): Promise<void> {
+    await db.query("SELECT id FROM turn_commands WHERE id = $1 AND chat_id = $2 FOR UPDATE", [commandId, chatId]);
   }
 
   async finish(id: string, invocation: string, failed: boolean): Promise<void> {

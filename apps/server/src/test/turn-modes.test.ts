@@ -268,9 +268,11 @@ describe("turn flow", () => {
       id: crypto.randomUUID(), orgId: stack.orgId, chatId, authorId: stack.memberId, commandId: id,
       filename: "fixture.txt", contentType: "text/plain", sizeBytes: 8, objectKey: "fixture",
     };
+    const persist = vi.fn(async () => {});
     try {
-      const first = await attachments.createAgentFile(file);
-      expect(await attachments.createAgentFile(file)).toEqual(first);
+      const first = await attachments.createAgentFile(file, persist);
+      expect(await attachments.createAgentFile(file, persist)).toEqual(first);
+      expect(persist).toHaveBeenCalledTimes(1);
       await stack.env.db.query(
         `INSERT INTO attachments (id,org_id,chat_id,filename,content_type,size_bytes,object_key,author_kind,author_id)
          VALUES ($1,$2,$3,'historical.txt','text/plain',1,'historical','agent',$4)`,
@@ -285,6 +287,10 @@ describe("turn flow", () => {
     });
     expect(rows[0]?.event).toMatchObject({ attachments: [{ id: file.id, filename: file.filename }] });
     if (rows[0]?.event.type === "assistant_message") expect(rows[0].event.attachments).toHaveLength(1);
+    await expect(attachments.createAgentFile({ ...file, id: crypto.randomUUID() }, persist)).rejects.toMatchObject({
+      code: "hosted_files_closed",
+    });
+    expect(persist).toHaveBeenCalledTimes(1);
   });
 
   it("admits a retried request once when its original process stopped before admission", async () => {

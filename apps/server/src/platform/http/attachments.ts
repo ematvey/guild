@@ -177,11 +177,10 @@ export function registerHostedAttachmentRoutes(
     const digest = createHash("sha256").update(bytes).digest("hex");
     const id = uuidv5(scope.command_id, JSON.stringify([filename, contentType, digest]));
     const key = attachmentObjectKey(scope.org_id, id, filename);
-    await ctx.objects.put(key, bytes);
     const row = await ctx.attachments.createAgentFile({
       id, orgId: scope.org_id, chatId: scope.chat_id, authorId: scope.agent_id, commandId: scope.command_id,
       filename, contentType, sizeBytes: bytes.length, objectKey: key,
-    });
+    }, () => ctx.objects.put(key, bytes, AbortSignal.timeout(30_000)));
     return reply.header("cache-control", "no-store").send(sortedJson(row));
   });
 }

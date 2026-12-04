@@ -2,13 +2,13 @@ import { agentThreadForChat } from "../agents/store/bindings.js";
 import type { AgentRunStore } from "../agents/store/runs.js";
 import type { AgentStore } from "../agents/store.js";
 import type { Config, KagentConfig } from "../config.js";
-import type { KagentCommand } from "../platform/store/turn-commands.js";
-import { createHash } from "node:crypto";
+import { kagentEventId, type KagentCommand } from "../platform/store/turn-commands.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
 import { memberMessageOf } from "../chats/member-message.js";
-import type { PlatformPool } from "../platform/db.js";
+import { withTransaction, type PlatformPool } from "../platform/db.js";
+import { insertEvent } from "../platform/store/thread.js";
 import { approvalRequestEvent, assistantMessageEvent, threadEventText, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
 import { modalityOf } from "../platform/domain/mime.js";
 import { sortedJson } from "../platform/domain/json.js";
@@ -21,11 +21,6 @@ import type { SubmitTurnInput } from "./turn-backend.js";
 const historyMessages = 12;
 const historyMessageChars = 1_000;
 const terminal = new Set(["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"]);
-
-function eventId(key: string): string {
-  const hex = createHash("sha256").update("kagent:").update(key).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
 
 /** Projects kagent's task into Guild's Thread and existing member feed.
  * An interrupted stream is reconciled with kagent and is never resent. */
@@ -230,7 +225,7 @@ export class KagentTurns {
       await this.stores.threads.appendEvent(
         command.chat_id,
         approvalRequestEvent(id, call.name, JSON.stringify(sortedJson(call.args))),
-        eventId(`approval:${id}`),
+        kagentEventId(`approval:${id}`),
       );
     }
   }
@@ -258,7 +253,7 @@ export class KagentTurns {
       return { id: call.id, approved: decision.approved, ...(decision.reason ? { rejection_reason: decision.reason } : {}) };
     });
     const message: A2aMessage = {
-      messageId: eventId(`approval-response:${calls.map((call) => this.callId(task, call.id)).join("\n")}`),
+      messageId: kagentEventId(`approval-response:${calls.map((call) => this.callId(task, call.id)).join("\n")}`),
       taskId: task.id,
       contextId: task.contextId,
       role: "ROLE_USER",
@@ -351,27 +346,30 @@ export class KagentTurns {
     command: KagentCommand, task: A2aTask | null, reportedUsage: ReturnType<typeof taskUsage>,
   ): Promise<void> {
     const chat = command.chat_id;
-    const id = eventId(`result:${command.id}`);
+    const id = kagentEventId(`result:${command.id}`);
     const failed = task?.status.state !== "TASK_STATE_COMPLETED";
     const text = task?.artifacts?.flatMap((artifact) => artifact.parts.map((part) => part.text ?? "")).join("") ?? "";
     const usage = { tokens_in: reportedUsage?.tokensIn ?? 0, tokens_out: reportedUsage?.tokensOut ?? 0, cost_usd: 0 };
     const detail = task?.status.message?.parts.map((part) => part.text ?? "").join("")
       || "Turn interrupted. Check any external actions before retrying.";
-    if (failed) {
-      await this.stores.threads.appendEvent(chat, turnErrorEvent(detail), id);
-    } else {
-      const turn = (await this.stores.threads.latestTurn(chat)) + 1;
-      const files = await this.stores.attachments.hostedFiles(chat, command.id);
+    await withTransaction(this.pool, async (db) => {
+      await this.stores.turnCommands.lockHostedCommand(chat, command.id, db);
+      if (failed) {
+        await insertEvent(db, chat, id, turnErrorEvent(detail));
+        return;
+      }
+      const turn = (await this.stores.threads.latestTurn(chat, db)) + 1;
+      const files = await this.stores.attachments.hostedFiles(chat, command.id, db);
       const attachments = files.map(({ id, filename, content_type, size_bytes }) => ({
         id, filename, content_type, size_bytes, modality: modalityOf(content_type),
       }));
-      const result = await this.stores.threads.appendEvent(
-        chat, assistantMessageEvent(turn, 1, [{ type: "text", text }], usage, command.model, undefined, undefined, attachments), id,
+      const result = await insertEvent(
+        db, chat, id, assistantMessageEvent(turn, 1, [{ type: "text", text }], usage, command.model, undefined, undefined, attachments),
       );
       if (result.event.type === "assistant_message") {
-        await this.stores.attachments.publishHostedFiles(chat, command.id, id, result.event.attachments?.map(file => file.id) ?? []);
+        await this.stores.attachments.publishHostedFiles(chat, command.id, id, result.event.attachments?.map(file => file.id) ?? [], db);
       }
-    }
+    });
     await this.projectRun(command, {
       status: task?.status.state === "TASK_STATE_CANCELED" ? "cancelled" : failed ? "failed" : "succeeded",
       detail: failed ? detail : text.slice(0, 1_000),
