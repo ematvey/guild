@@ -81,16 +81,9 @@ export interface Config {
   dataDir: string;
   /** Enables the paired-Machine project_execute tool (GUILD_ALLOW_SHELL_TOOLS=1). */
   allowShellTools: boolean;
-  /** Approval card deadline (GUILD_APPROVAL_TIMEOUT_MS, default 5 min);
-   *  the gate auto-denies when it lapses. */
-  approvalTimeoutMs: number;
   /** Machine-tool dispatch deadline (GUILD_CLIENT_TOOL_TIMEOUT_MS, default
    *  5 min). */
   clientToolTimeoutMs: number;
-  /** Base delay of the durable generation retry backoff
-   *  (GUILD_RETRY_BASE_DELAY_MS, default 2000 — pi-durable's own default).
-   *  Tests lower it so a 404-wrapped-as-502 does not cost 2+4+8 seconds. */
-  retryBaseDelayMs: number;
   /** Exec-policy base rules file (GUILD_EXEC_POLICY_RULES). Default: the
    *  bundled assets/exec_policy_base.rules. */
   execPolicyRulesPath: string | null;
@@ -237,7 +230,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const webDistDir =
     env.GUILD_WEB_DIST === undefined || env.GUILD_WEB_DIST === "" ? defaultWebDistDir() : env.GUILD_WEB_DIST;
   const allowShellTools = env.GUILD_ALLOW_SHELL_TOOLS === "1";
-  const approvalTimeoutMs = positiveInt(env, "GUILD_APPROVAL_TIMEOUT_MS", 300_000);
   const clientToolTimeoutMs = positiveInt(env, "GUILD_CLIENT_TOOL_TIMEOUT_MS", 300_000);
   const poolMax = positiveInt(env, "GUILD_POOL_MAX", 10);
   // Absolute: the workspace root and sandbox root must not depend on the
@@ -285,9 +277,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     poolMax,
     dataDir,
     allowShellTools,
-    approvalTimeoutMs,
     clientToolTimeoutMs,
-    retryBaseDelayMs: positiveInt(env, "GUILD_RETRY_BASE_DELAY_MS", 2000),
     idpRecheckSeconds: nonNegativeInt(env, "GUILD_IDP_RECHECK_SECONDS", 900),
     execPolicyRulesPath: env.GUILD_EXEC_POLICY_RULES || null,
     tracePayloads,

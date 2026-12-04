@@ -100,7 +100,6 @@ export async function createGatewayTestEnv(
     GUILD_S3_URL: TEST_S3_URL,
     GUILD_S3_ACCESS_KEY_ID: TEST_S3_ACCESS_KEY_ID,
     GUILD_S3_SECRET_ACCESS_KEY: TEST_S3_SECRET_ACCESS_KEY,
-    GUILD_RETRY_BASE_DELAY_MS: "20",
     ...configOverrides,
   });
   const app = await buildApp(config);

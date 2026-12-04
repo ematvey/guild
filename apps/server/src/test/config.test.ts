@@ -79,9 +79,7 @@ describe("loadConfig", () => {
       poolMax: 10,
       dataDir: path.resolve("./data"),
       allowShellTools: false,
-      approvalTimeoutMs: 300_000,
       clientToolTimeoutMs: 300_000,
-      retryBaseDelayMs: 2_000,
       idpRecheckSeconds: 900,
       execPolicyRulesPath: null,
       tracePayloads: true,
@@ -97,17 +95,15 @@ describe("loadConfig", () => {
     const base = { GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "s" };
     for (const name of [
       "GUILD_POOL_MAX",
-      "GUILD_APPROVAL_TIMEOUT_MS",
       "GUILD_CLIENT_TOOL_TIMEOUT_MS",
-      "GUILD_RETRY_BASE_DELAY_MS",
     ]) {
       for (const value of ["abc", "0", "-5", "2.5"]) {
         expect(() => loadConfig({ ...base, [name]: value }), `${name}=${value}`).toThrow(name);
       }
     }
-    expect(loadConfig({ ...base, GUILD_POOL_MAX: "7", GUILD_APPROVAL_TIMEOUT_MS: "" })).toMatchObject({
+    expect(loadConfig({ ...base, GUILD_POOL_MAX: "7", GUILD_CLIENT_TOOL_TIMEOUT_MS: "" })).toMatchObject({
       poolMax: 7,
-      approvalTimeoutMs: 300_000,
+      clientToolTimeoutMs: 300_000,
     });
   });
 
