@@ -730,14 +730,14 @@ export class ChatStore {
   }
 
   async activeMemberForSession(sessionId: string, namespace: string, agent: string) {
-    const { rows } = await this.pool.query<{ org_id: string; user_id: string; agent_id: string }>(
-      `SELECT c.org_id, c.user_id, t.agent_id
+    const { rows } = await this.pool.query<{ chat_id: string; org_id: string; user_id: string; agent_id: string; task_id: string }>(
+      `SELECT c.id AS chat_id, c.org_id, c.user_id, t.agent_id, tc.kagent_task_id AS task_id
          FROM chats c
          JOIN agent_threads t ON t.chat_id = c.id AND t.user_id = c.user_id AND t.closed_at IS NULL
+         JOIN turn_commands tc ON tc.chat_id = c.id AND tc.status = 'running' AND tc.kagent_task_id IS NOT NULL
+           AND tc.org_id = c.org_id AND tc.user_id = c.user_id
          WHERE c.kagent_session_id = $1 AND c.kagent_agent IN ($2, $3)
            AND c.archived_at IS NULL AND c.deleted_at IS NULL AND NOT c.internal
-           AND EXISTS (SELECT 1 FROM turn_commands tc WHERE tc.chat_id = c.id
-                       AND tc.status = 'running' AND tc.kagent_task_id IS NOT NULL)
          LIMIT 2`,
       [sessionId, `${namespace}/${agent}`, namespace === "kagent" ? agent : ""],
     );

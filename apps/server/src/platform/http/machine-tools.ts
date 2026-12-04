@@ -47,7 +47,7 @@ export function registerMachineTools(
       if (name === "fs.write_project_v1" || name === "execute") {
         signal.throwIfAborted();
         const tool = name === "execute" ? "project_execute" : "project_write_text";
-        if (!project.write_bound || !await ctx.threads.claimMachineDispatch(
+        if (!project.write_bound || !await ctx.threads.claimKagentDispatch(
           project.chat_id, project.task_id, tool, JSON.stringify(sortedJson(args)),
         )) return { error: "This operation needs a new approval for this Project and these arguments." };
       }

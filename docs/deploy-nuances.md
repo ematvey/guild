@@ -62,7 +62,7 @@ automatic retention path.
 ## Personal MCP gateway
 
 Set `GUILD_PERSONAL_MCP_GATEWAY_URL` to an internal agentgateway origin to
-enable tool descriptions for a Member's enabled connections. Give this listener
+enable tool descriptions and approved calls for a Member's enabled connections. Give this listener
 its own ingress policy admitting Guild. For each allowed MCP endpoint and OAuth
 token endpoint, configure an exact POST route at `/personal-mcp/<sha256>`. The
 hash is lowercase hex over the UTF-8 canonical URL (`new URL(endpoint).href`).
@@ -72,7 +72,10 @@ and path to that same endpoint. Enable backend TLS for HTTPS endpoints.
 
 Guild selects the route after checking the active Session and the Member's
 Agent access. The gateway forwards the Member's credential with the request.
-A connector whose route is missing stays unavailable to the Turn.
+A connector whose route is missing stays unavailable to the Turn. Configure the
+kagent RemoteMCPServer to request the `guild-personal-mcp` and
+`kagent-agent-info` Actor audiences. Use separate AgentTemplate tool bindings
+for discovery and dispatch, and require approval on the `personal_mcp_call` binding.
 
 ## OIDC sign-in
 

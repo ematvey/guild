@@ -65,7 +65,7 @@ describe("paired Project execution", () => {
           };
         },
       },
-      threads: { claimMachineDispatch: claim },
+      threads: { claimKagentDispatch: claim },
       machineDispatch: { dispatch },
     } as unknown as Parameters<typeof registerMachineTools>[1]);
     registerPersonalMcpTools(app, {
@@ -75,6 +75,7 @@ describe("paired Project execution", () => {
       agents: { requireAccess },
       chats: { activeMemberForSession: activeMember },
       userMcp: { listEnabled: listConnections, connectionHeaders },
+      threads: { claimKagentDispatch: claim },
     } as unknown as Parameters<typeof registerPersonalMcpTools>[1]);
   });
 
@@ -146,12 +147,14 @@ describe("paired Project execution", () => {
     expect(listConnections).toHaveBeenCalledExactlyOnceWith("org", "member");
   });
 
-  it("describes a Member connection through its exact gateway route", async () => {
+  it("describes and calls a Member connection through its exact gateway route", async () => {
     const endpoint = "https://connector.example.test/mcp";
     const route = "http://gateway.example.test/personal-mcp/" + createHash("sha256").update(endpoint).digest("hex");
-    activeMember.mockResolvedValue({ org_id: "org", user_id: "member", agent_id: "agent" });
+    activeMember.mockResolvedValue({ chat_id: "chat", task_id: "task", org_id: "org", user_id: "member", agent_id: "agent" });
+    claim.mockClear().mockResolvedValue(false);
     requireAccess.mockResolvedValue({ agent: { status: "active" } });
-    listConnections.mockResolvedValue([{ name: "fixture", url: endpoint, oauth_enc: null }]);
+    listConnections.mockResolvedValue([{ id: "fixture", name: "fixture", url: endpoint, oauth_enc: null, updated_at: "first" }]);
+    const calls: unknown[] = [];
     connectionHeaders.mockResolvedValue({ authorization: "Bearer fixture", Host: "override.example.test" });
     const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, opts) => {
       expect(url).toBe(route);
@@ -159,22 +162,27 @@ describe("paired Project execution", () => {
       const headers = new Headers(opts?.headers);
       expect(headers.get("authorization")).toBe("Bearer fixture");
       expect(headers.has("host")).toBe(false);
-      const { method, id } = JSON.parse(String(opts?.body));
+      const { method, id, params } = JSON.parse(String(opts?.body));
+      if (method === "tools/call") {
+        calls.push(params);
+        return Response.json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Fixture result" }] } });
+      }
       if (method === "notifications/initialized") return new Response(null, { status: 202 });
       const result = method === "initialize"
         ? { serverInfo: { name: "fixture" }, instructions: "Fixture usage guide" }
         : { tools: [{ name: "sample", inputSchema: { type: "object" } }] };
       return Response.json({ jsonrpc: "2.0", id, result });
     });
-    const describe = (connection: string) => app.inject({
+    const tool = (name: string, args: Record<string, unknown>) => app.inject({
       method: "POST",
       url: "/api/v1/internal/personal-mcp",
       headers: { authorization: personalAuthorization, accept: "application/json, text/event-stream" },
       payload: {
         jsonrpc: "2.0", id: 1, method: "tools/call",
-        params: { name: "personal_mcp_describe_connection", arguments: { connection } },
+        params: { name, arguments: args },
       },
     });
+    const describe = (connection: string) => tool("personal_mcp_describe_connection", { connection });
     try {
       expect((await describe("unknown")).json().result.isError).toBe(true);
       expect(upstream).not.toHaveBeenCalled();
@@ -184,6 +192,21 @@ describe("paired Project execution", () => {
         instructions: "Fixture usage guide", tools: [{ name: "sample" }],
       });
       expect(upstream).toHaveBeenCalledTimes(3);
+      const input = { connection: "fixture", connection_ref: JSON.parse(result.content[0].text).connection_ref, tool: "sample", args: { b: 2, a: 1 } };
+      const invoke = (ref: string) => tool("personal_mcp_call", { ...input, connection_ref: ref });
+      expect((await invoke("0".repeat(64))).json().result.isError).toBe(true);
+      expect(claim).not.toHaveBeenCalled();
+      expect((await invoke(input.connection_ref)).json().result.isError).toBe(true);
+      expect(upstream).toHaveBeenCalledTimes(3);
+
+      claim.mockResolvedValueOnce(true);
+      expect((await invoke(input.connection_ref)).json().result).toMatchObject({
+        isError: false, content: [{ text: "Fixture result" }],
+      });
+      expect(claim).toHaveBeenLastCalledWith("chat", "task", "personal_mcp_call",
+        JSON.stringify({ args: { a: 1, b: 2 }, connection: "fixture", connection_ref: input.connection_ref, tool: "sample" }));
+      expect((await invoke(input.connection_ref)).json().result.isError).toBe(true);
+      expect(calls).toEqual([{ name: "sample", arguments: { a: 1, b: 2 } }]);
     } finally {
       upstream.mockRestore();
     }

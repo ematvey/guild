@@ -220,27 +220,31 @@ export class ThreadStore {
     return res.rows.map(toRow).filter((row): row is ThreadEventRow => row !== undefined);
   }
 
-  /** Claims one exact machine approval. A dispatch with an uncertain outcome
+  /** Claims one exact hosted tool approval. A dispatch with an uncertain outcome
    * requires a fresh approval rather than replaying the original operation. */
-  async claimMachineDispatch(
-    chatId: string, taskId: string, tool: "project_write_text" | "project_execute", args: string,
+  async claimKagentDispatch(
+    chatId: string, taskId: string, tool: "project_write_text" | "project_execute" | "personal_mcp_call", args: string,
   ): Promise<boolean> {
     const result = await this.pool.query(
-      `INSERT INTO machine_dispatch_approvals(request_event_id)
+      `INSERT INTO kagent_dispatch_approvals(request_event_id)
        SELECT req.id
        FROM thread_events req
        JOIN thread_events decision ON decision.chat_id = req.chat_id AND decision.type = 'approval_decision'
          AND decision.payload->>'call_id' = req.payload->>'call_id' AND decision.seq > req.seq
        JOIN chats c ON c.id = req.chat_id
-       JOIN projects p ON p.id = c.project_id AND p.org_id = c.org_id AND p.user_id = c.user_id
        JOIN turn_commands tc ON tc.chat_id = c.id AND tc.kagent_task_id = $2 AND tc.status = 'running'
+         AND tc.org_id = c.org_id AND tc.user_id = c.user_id
        WHERE req.chat_id = $1 AND req.type = 'approval_request'
          AND starts_with(req.payload->>'call_id', 'kagent:' || $2 || ':')
          AND req.payload->>'name' = $3 AND req.payload->>'arguments' = $4
          AND decision.payload->>'approved' = 'true' AND decision.payload->>'expired' = 'false'
-         AND c.archived_at IS NULL AND c.deleted_at IS NULL AND p.archived_at IS NULL
-         AND tc.payload->'machine_binding' = jsonb_build_array(p.id, p.machine_id, p.folder)
-         AND NOT EXISTS (SELECT 1 FROM machine_dispatch_approvals claimed WHERE claimed.request_event_id = req.id)
+         AND c.archived_at IS NULL AND c.deleted_at IS NULL
+         AND CASE WHEN $3 = 'personal_mcp_call' THEN NOT c.internal ELSE EXISTS (
+           SELECT 1 FROM projects p WHERE p.id = c.project_id AND p.org_id = c.org_id
+             AND p.user_id = c.user_id AND p.archived_at IS NULL
+             AND tc.payload->'machine_binding' = jsonb_build_array(p.id, p.machine_id, p.folder)
+         ) END
+         AND NOT EXISTS (SELECT 1 FROM kagent_dispatch_approvals claimed WHERE claimed.request_event_id = req.id)
        ORDER BY req.seq LIMIT 1
        ON CONFLICT DO NOTHING`,
       [chatId, taskId, tool, args],
