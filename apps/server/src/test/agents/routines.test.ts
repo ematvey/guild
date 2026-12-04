@@ -9,14 +9,12 @@ import { linkedRoutineSchedules, projectRoutineSchedule } from "../../agents/sto
 import { AgentStore } from "../../agents/store.js";
 import { ChatStore } from "../../platform/store/chats.js";
 import {
-  MAX_PENDING_REMINDERS,
   createOccurrence,
   createRoutine,
   deleteRoutine,
   getRoutine,
   nextOccurrence,
   normalizeRoutineSchedule,
-  scheduleReminder,
   updateRoutine,
 } from "../../agents/routines.js";
 import { createAgentsTestEnv } from "./harness.js";
@@ -172,24 +170,6 @@ dbDescribe("routine store", () => {
     expect(count.rows[0]!.count).toBe(1);
   });
 
-  it("caps pending reminders per agent", async () => {
-    const reminderAgent = await store.create(owner, { name: "Reminders", model: "GLM-Test" });
-    const base = Date.now() + 60_000;
-    for (let index = 0; index < MAX_PENDING_REMINDERS; index++) {
-      await scheduleReminder(env!.db, reminderAgent.id, {
-        created_by_user_id: owner.id,
-        at: new Date(base + index * 60_000).toISOString(),
-        prompt: `Reminder ${index}`,
-      });
-    }
-    await expect(
-      scheduleReminder(env!.db, reminderAgent.id, {
-        created_by_user_id: owner.id,
-        at: new Date(base + 60 * 60_000).toISOString(),
-        prompt: "One too many",
-      }),
-    ).rejects.toMatchObject({ status: 400 });
-  });
   it("projects linked kagent state while preserving the original Routine settings", async () => {
     const db = env!.db;
     const routine = await createRoutine(db, agentId, {

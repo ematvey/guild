@@ -212,18 +212,6 @@ export async function listOccurrences(
   return res.rows.map(toOccurrence);
 }
 
-export async function countPendingReminders(pool: PlatformPool, agentId: string): Promise<number> {
-  const res = await pool.query<{ count: number }>(
-    `SELECT count(*)::int AS count
-     FROM agent_routine_occurrences o
-     JOIN agent_routines r ON r.id = o.routine_id
-     WHERE r.agent_id = $1 AND r.kind = 'once' AND r.enabled
-       AND o.status IN ('pending', 'claimed')`,
-    [agentId],
-  );
-  return Number(res.rows[0]?.count ?? 0);
-}
-
 export interface LinkedRoutineSchedule {
   id: string;
   schedule_id: string;

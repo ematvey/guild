@@ -1,6 +1,6 @@
 // Agent routines: durable cron/one-shot definitions plus their occurrence
-// rows. A routine is owned by one agent; an occurrence is the idempotent
-// scheduled instant `(routine_id, scheduled_for)` the scheduler claims.
+// rows. A routine is owned by one agent. Occurrences are keyed by Routine
+// and scheduled instant.
 // Interval sugar is normalized to a five-field cron expression so every
 // schedule has one representation in the database.
 
@@ -8,7 +8,6 @@ import { Cron } from "croner";
 import { ApiError } from "../platform/errors.js";
 import { withTransaction, type PlatformPool, type PoolClient } from "../platform/db.js";
 import {
-  countPendingReminders,
   deletePendingOccurrences,
   deleteRoutineRow,
   insertOccurrence,
@@ -18,11 +17,10 @@ import {
 } from "./store/routines.js";
 import type { AgentRoutine, AgentRoutineDelivery, AgentRoutineKind, AgentRoutineOccurrence } from "./types.js";
 
-export { countPendingReminders, listOccurrences, listRoutines } from "./store/routines.js";
+export { listOccurrences, listRoutines } from "./store/routines.js";
 
 export const DEFAULT_ROUTINE_TIMEZONE = "UTC";
 export const MIN_INTERVAL_MS = 60_000;
-export const MAX_PENDING_REMINDERS = 20;
 
 export interface CreateRoutineInput {
   id?: string;
@@ -46,17 +44,6 @@ export interface UpdateRoutineInput {
   prompt?: string;
   delivery?: AgentRoutineDelivery | null;
   enabled?: boolean;
-}
-
-export interface ReminderInput {
-  created_by_user_id: string;
-  at: string;
-  prompt: string;
-}
-
-export interface ReminderResult {
-  routine_id: string;
-  run_at: string;
 }
 
 export function isValidTimeZone(timezone: string): boolean {
@@ -284,31 +271,4 @@ export async function createOccurrence(
   const when = typeof scheduledFor === "string" ? new Date(scheduledFor) : scheduledFor;
   if (Number.isNaN(when.getTime())) throw ApiError.badRequest("scheduled_for must be an ISO timestamp");
   return insertOccurrence(pool, routineId, when.toISOString());
-}
-
-/** Creates a one-shot routine plus its occurrence. Pending reminders are
- *  capped per agent so a runaway conversation cannot fill the schedule. */
-export async function scheduleReminder(
-  pool: PlatformPool,
-  agentId: string,
-  input: ReminderInput,
-): Promise<ReminderResult> {
-  const at = parseRunAt(input.at);
-  const prompt = cleanPrompt(input.prompt);
-  const pending = await countPendingReminders(pool, agentId);
-  if (pending >= MAX_PENDING_REMINDERS) {
-    throw ApiError.badRequest(`reminder limit reached (${MAX_PENDING_REMINDERS})`);
-  }
-  const firstLine = prompt.split(/\r?\n/).find((line) => line.trim() !== "") ?? "Reminder";
-  const name = firstLine.length <= 60 ? firstLine : firstLine.slice(0, 60).trim();
-  const routine = await createRoutine(pool, agentId, {
-    created_by_user_id: input.created_by_user_id,
-    name,
-    kind: "once",
-    run_at: at.toISOString(),
-    prompt,
-    enabled: true,
-  });
-  await createOccurrence(pool, routine.id, at);
-  return { routine_id: routine.id, run_at: at.toISOString() };
 }
