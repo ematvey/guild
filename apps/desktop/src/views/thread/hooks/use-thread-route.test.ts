@@ -73,7 +73,8 @@ describe("agents and skills address normalisation", () => {
     expect(fix("/agents/a1/bogus")).toBe("/agents/a1");
     expect(fix("/agents/a1/files/docs/a%20b.md")).toBe("/agents/a1");
     expect(fix("/agents/a1/settings/extra")).toBe("/agents/a1/settings");
-    expect(fix("/agents/new/bogus")).toBe("/agents/new");
+    expect(fix("/agents/new/bogus")).toBe("/agents");
+    expect(fix("/agents/new/model")).toBe("/agents");
     expect(fix("/skills/foo/bogus")).toBe("/skills/foo");
     expect(fix("/skills/activity/extra")).toBe("/skills/activity");
     expect(fix("/sessions/c1")).toBe("/chats/c1");
@@ -81,7 +82,7 @@ describe("agents and skills address normalisation", () => {
 
   it("leaves canonical addresses and other surfaces alone", () => {
     expect(fix("/agents/a1")).toBeNull();
-    expect(fix("/agents/new/model")).toBeNull();
+    expect(fix("/agents")).toBeNull();
     expect(fix("/skills")).toBeNull();
     expect(fix("/skills/foo/edit")).toBeNull();
     expect(fix("/activity")).toBeNull();
