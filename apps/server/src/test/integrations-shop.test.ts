@@ -1,15 +1,13 @@
 // The integration shop and trait surface: the plugin manifests load, the
 // trait tools take Guild-provided names and descriptions, only one
-// integration provides a given trait, and the Grafana plugin speaks the
-// datasource-proxy paths the real server uses.
+// integration provides a given trait, and hosted adapters declare their MCP contracts.
 
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BUILTINS, builtinByName } from "../integrations/loader.js";
+import { BUILTINS, builtinByName, builtinMcpByName } from "../integrations/loader.js";
 import { TRAIT_BINDINGS_KEY } from "../platform/store/org-kv.js";
 import { resolveIntegrations } from "../integrations/plugins.js";
-import { grafanaExecute } from "../integrations/grafana/execute.js";
 import { posthogExecute } from "../integrations/posthog/execute.js";
 
 const SECRETS: [string, string][] = [["token", "glsa_test"]];
@@ -47,18 +45,17 @@ describe("integration catalog", () => {
     }
   });
 
-  it("ships Grafana with the observability tools", async () => {
-    const grafana = builtinByName("grafana")!;
-    expect(grafana.categories).toEqual(["observability"]);
-    expect((await grafana.toolSpecs({ base_url: "https://grafana.example.test" })).map((t) => t.name).sort()).toEqual([
-      "api",
-      "get_dashboard",
-      "list_alerts",
-      "list_dashboards",
-      "list_datasources",
-      "query_logs",
-      "query_metrics",
-    ]);
+  it("ships Grafana as a read-only MCP Integration", () => {
+    const grafana = builtinMcpByName("grafana")!;
+    expect(grafana.manifest["categories"]).toEqual(["observability"]);
+    expect(grafana.manifest["tools"]).toMatchObject({ classes: {
+      alerting_rules_read: "read",
+      get_dashboard_by_uid: "read",
+      list_datasources: "read",
+      query_loki_logs: "read",
+      query_prometheus: "read",
+      search_dashboards: "read",
+    } });
   });
 });
 
@@ -148,107 +145,6 @@ describe("trait tools", () => {
     const trait = turns[0]!.tools.find((t) => t.trait === "web_fetch")!;
     expect(trait.spec.name).toBe("firecrawl_web_fetch");
     expect(trait.raw).toBe("web_fetch");
-  });
-});
-
-describe("grafana execute", () => {
-  let server: Server;
-  let base = "";
-  const calls: string[] = [];
-
-  beforeAll(async () => {
-    server = createServer((req, res) => {
-      calls.push(`${req.method ?? "GET"} ${req.url ?? ""}`);
-      const url = req.url ?? "";
-      res.setHeader("content-type", "application/json");
-      if (url === "/api/health") {
-        res.end(JSON.stringify({ database: "ok", version: "12.3.0" }));
-        return;
-      }
-      if (url.startsWith("/api/datasources/uid/PROM1") && !url.includes("/resources/")) {
-        res.end(JSON.stringify({ uid: "PROM1", name: "Prometheus", type: "prometheus" }));
-        return;
-      }
-      if (url.startsWith("/api/datasources/uid/LOKI1") && !url.includes("/proxy/")) {
-        res.end(JSON.stringify({ uid: "LOKI1", name: "Loki", type: "loki" }));
-        return;
-      }
-      if (url.startsWith("/api/datasources/uid/PROM1/resources/api/v1/query")) {
-        res.end(
-          JSON.stringify({
-            status: "success",
-            data: { resultType: "vector", result: [{ metric: { job: "api" }, value: [1, "42"] }] },
-          }),
-        );
-        return;
-      }
-      if (url.startsWith("/api/datasources/proxy/uid/LOKI1/loki/api/v1/query_range")) {
-        res.end(
-          JSON.stringify({
-            status: "success",
-            data: {
-              resultType: "streams",
-              result: [{ stream: { app: "api" }, values: [["1700000000000000000", "boom"]] }],
-            },
-          }),
-        );
-        return;
-      }
-      if (url.startsWith("/api/alertmanager/grafana/api/v2/alerts")) {
-        res.end(
-          JSON.stringify([
-            {
-              labels: { alertname: "HighLatency", severity: "warning" },
-              annotations: { summary: "p95 over 2s" },
-              startsAt: "2026-10-26T10:00:00Z",
-            },
-          ]),
-        );
-        return;
-      }
-      res.statusCode = 404;
-      res.end(JSON.stringify({ message: "not found" }));
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  });
-
-  afterAll(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
-
-  const config = () => ({ base_url: base, prometheus_datasource: "PROM1", loki_datasource: "LOKI1" });
-
-  it("queries metrics through the named datasource", async () => {
-    const out = await grafanaExecute(config(), "query_metrics", { query: "up" }, SECRETS, null);
-    expect(out.content).toContain("datasource=Prometheus (PROM1)");
-    expect(out.content).toContain('job="api"');
-    expect(out.content).toContain("42");
-    expect(calls.some((c) => c.includes("/api/datasources/uid/PROM1/resources/api/v1/query"))).toBe(true);
-  });
-
-  it("queries logs through the datasource proxy", async () => {
-    const out = await grafanaExecute(config(), "query_logs", { query: '{app="api"}' }, SECRETS, null);
-    expect(out.content).toContain("datasource=Loki (LOKI1)");
-    expect(out.content).toContain("boom");
-  });
-
-  it("lists the active alerts", async () => {
-    const out = await grafanaExecute(config(), "list_alerts", {}, SECRETS, null);
-    expect(out.content).toContain("[warning] HighLatency");
-    expect(out.content).toContain("p95 over 2s");
-  });
-
-  it("reports a missing datasource instead of guessing", async () => {
-    await expect(
-      grafanaExecute(config(), "query_metrics", { query: "up", datasource: "Nope" }, SECRETS, null),
-    ).rejects.toThrow(/datasource "Nope" not found/);
-  });
-
-  it("refuses a datasource of the wrong type", async () => {
-    await expect(
-      grafanaExecute(config(), "query_metrics", { query: "up", datasource: "LOKI1" }, SECRETS, null),
-    ).rejects.toThrow(/not prometheus/);
   });
 });
 
