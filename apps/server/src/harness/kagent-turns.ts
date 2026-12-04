@@ -3,11 +3,11 @@ import type { Logger } from "pino";
 import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
 import { memberMessageOf } from "../chats/member-message.js";
 import type { PlatformPool } from "../platform/db.js";
-import { assistantMessageEvent, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
+import { approvalRequestEvent, assistantMessageEvent, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
 import { ApiError } from "../platform/errors.js";
 import type { createStores } from "../platform/stores.js";
 import { AgentMemory } from "./memory.js";
-import { Kagent, type A2aTask } from "./kagent.js";
+import { HITL_EXTENSION, Kagent, type A2aMessage, type A2aTask } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 interface Command {
@@ -23,14 +23,15 @@ interface Command {
 
 const terminal = new Set(["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"]);
 
-function resultId(commandId: string): string {
-  const hex = createHash("sha256").update("kagent-result:").update(commandId).digest("hex");
+function eventId(key: string): string {
+  const hex = createHash("sha256").update("kagent:").update(key).digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 /** Projects kagent's task into Guild's Thread and existing member feed.
  * An interrupted stream is reconciled with kagent and is never resent. */
 export class KagentTurns {
+  private readonly resuming = new Set<string>();
   private readonly live = new Map<string, LiveBuffers>();
   private readonly shutdown = new AbortController();
   private readonly watching = new Set<Promise<void>>();
@@ -144,23 +145,97 @@ export class KagentTurns {
     await this.settle(command, null);
   }
 
+  private approvalCalls(task: A2aTask): { id: string; name: string; args: unknown }[] {
+    if (task.status.state !== "TASK_STATE_INPUT_REQUIRED") return [];
+    const pause = task.status.message?.metadata?.[HITL_EXTENSION] as { type?: string; calls?: unknown[] } | undefined;
+    if (pause?.type !== "tool_approval_request" || !Array.isArray(pause.calls)) return [];
+    return pause.calls.flatMap((raw) => {
+      if (typeof raw !== "object" || raw === null || !("id" in raw) || !("name" in raw)
+        || typeof raw.id !== "string" || typeof raw.name !== "string") return [];
+      return [{ id: raw.id, name: raw.name, args: "args" in raw ? raw.args : {} }];
+    });
+  }
+
+  private callId(task: A2aTask, id: string): string {
+    return `kagent:${task.id}:${id}`;
+  }
+
+  private async projectPause(command: Command, task: A2aTask): Promise<void> {
+    for (const call of this.approvalCalls(task)) {
+      const id = this.callId(task, call.id);
+      await this.stores.threads.appendEvent(
+        command.chat_id,
+        approvalRequestEvent(id, call.name, JSON.stringify(call.args)),
+        eventId(`approval:${id}`),
+      );
+    }
+  }
+
+  /** The HTTP route verifies Thread ownership and records each decision.
+   * Only resume the same upstream request once every displayed call has a decision. */
+  async approval(chatId: string, callId: string): Promise<void> {
+    const [command] = await this.active(chatId);
+    if (!command?.kagent_task_id) return;
+    const session = await this.stores.conversations.sessionOf(chatId, command.org_id, command.user_id);
+    if (!session?.agent) return;
+    const client = this.client(command, session.agent);
+    const task = await client.task(command.kagent_task_id, AbortSignal.timeout(15_000));
+    const calls = this.approvalCalls(task);
+    if (!calls.some((call) => this.callId(task, call.id) === callId)) return;
+    const decisions = await Promise.all(calls.map((call) =>
+      this.stores.threads.latestApprovalDecision(chatId, this.callId(task, call.id))));
+    if (decisions.some((decision) => decision === null)) return;
+    const approvals = calls.map((call, index) => {
+      const decision = decisions[index]!;
+      return { id: call.id, approved: decision.approved, ...(decision.reason ? { rejection_reason: decision.reason } : {}) };
+    });
+    const message: A2aMessage = {
+      messageId: eventId(`approval-response:${calls.map((call) => this.callId(task, call.id)).join("\n")}`),
+      taskId: task.id,
+      contextId: task.contextId,
+      role: "ROLE_USER",
+      extensions: [HITL_EXTENSION],
+      parts: [{ text: "The Thread owner answered the tool approval request." }],
+      metadata: { [HITL_EXTENSION]: { type: "tool_approval_response", approvals } },
+    };
+    if (this.resuming.has(task.id)) return;
+    this.resuming.add(task.id);
+    this.observe(this.resume(command, client, message).finally(() => this.resuming.delete(task.id)));
+  }
+
+  private async resume(command: Command, client: Kagent, message: A2aMessage): Promise<void> {
+    let task: A2aTask | undefined;
+    try {
+      for await (const update of client.send(message, this.shutdown.signal)) {
+        if (update.task) task = update.task;
+      }
+    } catch (err) {
+      this.log.warn({ err, chat: command.chat_id }, "kagent approval stream interrupted");
+    }
+    if (this.shutdown.signal.aborted) return;
+    if (task && terminal.has(task.status.state)) await this.settle(command, task);
+    else await this.follow(command, client);
+  }
+
   private async follow(command: Command, client: Kagent): Promise<void> {
     const id = command.kagent_task_id;
     if (!id) return this.settle(command, null);
     let task = await client.task(id, AbortSignal.timeout(15_000));
+    if (task.status.state === "TASK_STATE_INPUT_REQUIRED") return this.projectPause(command, task);
     if (!terminal.has(task.status.state)) {
       for await (const event of client.subscribe(id, this.shutdown.signal)) {
         if (event.task) task = event.task;
-        if (terminal.has(task.status.state)) break;
+        if (terminal.has(task.status.state) || task.status.state === "TASK_STATE_INPUT_REQUIRED") break;
       }
       if (!terminal.has(task.status.state)) task = await client.task(id, AbortSignal.timeout(15_000));
     }
     if (terminal.has(task.status.state)) await this.settle(command, task);
+    else if (task.status.state === "TASK_STATE_INPUT_REQUIRED") await this.projectPause(command, task);
   }
 
   private async settle(command: Command, task: A2aTask | null): Promise<void> {
     const chat = command.chat_id;
-    const id = resultId(command.id);
+    const id = eventId(`result:${command.id}`);
     const failed = task?.status.state !== "TASK_STATE_COMPLETED";
     const text = task?.artifacts?.flatMap((artifact) => artifact.parts.map((part) => part.text ?? "")).join("") ?? "";
     const usage = { tokens_in: 0, tokens_out: 0, cost_usd: 0 };

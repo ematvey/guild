@@ -1416,6 +1416,10 @@ export class GuildRuntime {
   /** Stops the chat's in-flight generation: withdraws queued inputs, aborts
    *  the ordinary ownership scope, and waits until it is idle. A child
    *  chat's stop is delivered to its parent as a cancellation. */
+  async resolveKagentApproval(chatId: string, callId: string): Promise<void> {
+    await this.kagentTurns?.approval(chatId, callId);
+  }
+
   async stopChat(chatId: string): Promise<void> {
     if (this.kagentTurns) return this.kagentTurns.stop(chatId);
     this.admissions.cancel(chatId);

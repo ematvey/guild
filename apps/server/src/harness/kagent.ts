@@ -76,6 +76,7 @@ export class Kagent {
         "Content-Type": "application/json",
         Accept: stream ? "text/event-stream" : "application/json",
         "A2A-Version": "1.0",
+        "A2A-Extensions": HITL_EXTENSION,
         "X-User-Id": this.member,
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, params }),
