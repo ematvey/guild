@@ -313,7 +313,7 @@
     },
     {
       "id": "attachment",
-      "definition": "A user-uploaded file bound to a chat turn, with bytes in object storage.",
+      "definition": "A Member or Agent file bound to a Thread, with bytes in object storage.",
       "canonical": "apps/server/src/platform/store/attachments.ts",
       "types": [
         "AttachmentRow"

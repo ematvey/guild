@@ -10,6 +10,7 @@ import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
 import { memberMessageOf } from "../chats/member-message.js";
 import type { PlatformPool } from "../platform/db.js";
 import { approvalRequestEvent, assistantMessageEvent, threadEventText, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
+import { modalityOf } from "../platform/domain/mime.js";
 import { sortedJson } from "../platform/domain/json.js";
 import { ApiError } from "../platform/errors.js";
 import type { createStores } from "../platform/stores.js";
@@ -40,7 +41,7 @@ export class KagentTurns {
   constructor(
     private readonly config: KagentConfig,
     private readonly pool: PlatformPool,
-    private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity">,
+    private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity" | "attachments">,
     private readonly agents: Pick<AgentStore, "requireAccess" | "runs">,
     private readonly log: Logger,
     private readonly memoryConfig?: Config["hindsight"],
@@ -360,7 +361,16 @@ export class KagentTurns {
       await this.stores.threads.appendEvent(chat, turnErrorEvent(detail), id);
     } else {
       const turn = (await this.stores.threads.latestTurn(chat)) + 1;
-      await this.stores.threads.appendEvent(chat, assistantMessageEvent(turn, 1, [{ type: "text", text }], usage, command.model), id);
+      const files = await this.stores.attachments.hostedFiles(chat, command.id);
+      const attachments = files.map(({ id, filename, content_type, size_bytes }) => ({
+        id, filename, content_type, size_bytes, modality: modalityOf(content_type),
+      }));
+      const result = await this.stores.threads.appendEvent(
+        chat, assistantMessageEvent(turn, 1, [{ type: "text", text }], usage, command.model, undefined, undefined, attachments), id,
+      );
+      if (result.event.type === "assistant_message") {
+        await this.stores.attachments.publishHostedFiles(chat, command.id, id, result.event.attachments?.map(file => file.id) ?? []);
+      }
     }
     await this.projectRun(command, {
       status: task?.status.state === "TASK_STATE_CANCELED" ? "cancelled" : failed ? "failed" : "succeeded",

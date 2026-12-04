@@ -12,7 +12,7 @@ import { registerClientContracts } from "./client-contract.js";
 import { registerAuthRoutes } from "./auth.js";
 import { registerOrgRoutes } from "./org.js";
 import { registerEventRoutes } from "./events.js";
-import { registerAttachmentRoutes } from "./attachments.js";
+import { registerAttachmentRoutes, registerHostedAttachmentRoutes } from "./attachments.js";
 import { registerPreviewLinkRoutes } from "./preview-link.js";
 import { registerOidcRoutes } from "./oidc.js";
 import { registerModelCatalogRoutes } from "./gateway.js";
@@ -68,6 +68,7 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     registerOrgRoutes(scope, auth, ctx.objects);
     registerEventRoutes(scope, auth);
     registerAttachmentRoutes(scope, auth, infra, chats.chats);
+    registerHostedAttachmentRoutes(scope, ctx);
     registerOidcRoutes(scope, auth);
     registerModelCatalogRoutes(scope, gateway, auth);
     registerApiKeyRoutes(scope, auth);

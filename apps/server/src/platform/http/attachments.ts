@@ -1,6 +1,8 @@
 // Attachment endpoints:
 // upload bytes into object storage and reference them from a chat.
 
+import { createHash } from "node:crypto";
+import type { AgentStore } from "../../agents/store.js";
 import type { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
@@ -12,7 +14,9 @@ import { attachmentObjectKey, safeFilename } from "../store/attachments.js";
 import { contentDisposition } from "../domain/mime.js";
 import { previewReply, verifyPreviewLink } from "./preview-link.js";
 import type { ChatStore } from "../store/chats.js";
-import { uuidv7 } from "../time.js";
+import { uuidv5, uuidv7 } from "../time.js";
+
+import { activeActorMember, actorAuthenticator } from "./actor-mcp.js";
 
 const MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 /** MIME type token pair, no parameters: keeps the stored value echo-safe in
@@ -109,5 +113,66 @@ export function registerAttachmentRoutes(
       .header("content-disposition", contentDisposition(row.filename, mode))
       .header("x-content-type-options", "nosniff")
       .send(bytes);
+  });
+}
+
+export function registerHostedAttachmentRoutes(
+  app: FastifyInstance,
+  ctx: Pick<IdentityCtx, "config" | "identity" | "attachments"> &
+    Pick<InfraContext, "objects"> & { chats: ChatStore; agents: Pick<AgentStore, "requireAccess"> },
+): void {
+  const authenticate = actorAuthenticator(app, ctx.config.kagent.url, "guild-hosted-files");
+  const base = "/api/v1/internal/hosted-files";
+  const scopeOf = async (req: FastifyRequest) => {
+    const actor = await authenticate(req.headers.authorization);
+    if (!actor) throw ApiError.unauthorized("Actor identity required");
+    const scope = (await activeActorMember(ctx, actor))?.scope;
+    if (!scope) throw ApiError.notFound("no active Thread");
+    return scope;
+  };
+
+  app.get(base, async (req, reply) => {
+    const scope = await scopeOf(req);
+    const files = await ctx.attachments.list(scope.org_id, scope.chat_id);
+    const current = new Set(Array.isArray(scope.attachment_ids) ? scope.attachment_ids : []);
+    return reply.header("cache-control", "no-store").send({
+      command_id: scope.command_id,
+      files: files.map(({ id, filename, content_type, size_bytes }) => ({
+        id, filename, content_type, size_bytes, current: current.has(id),
+      })),
+    });
+  });
+
+  app.get(base + "/:id", async (req, reply) => {
+    const scope = await scopeOf(req);
+    const row = await ctx.attachments.get(scope.org_id, parseUuidParam(req, "id"));
+    if (row.chat_id !== scope.chat_id) throw ApiError.notFound("no such attachment");
+    return reply.header("cache-control", "no-store")
+      .header("x-content-type-options", "nosniff")
+      .header("content-disposition", contentDisposition(row.filename, "attachment"))
+      .type("application/octet-stream")
+      .send(await ctx.objects.getStream(attachmentObjectKey(row.org_id, row.id, row.filename)));
+  });
+
+  app.post(base + "/:commandId", { bodyLimit: MAX_ATTACHMENT_BYTES }, async (req, reply) => {
+    const scope = await scopeOf(req);
+    if (parseUuidParam(req, "commandId") !== scope.command_id) throw ApiError.notFound("no active Turn");
+    const rawName = queryParam(req, "filename");
+    const filename = rawName === undefined ? null : safeFilename(rawName);
+    if (!filename) throw ApiError.badRequest("bad filename");
+    const contentType = safeContentType(queryParam(req, "content_type") ?? "application/octet-stream");
+    if (!Buffer.isBuffer(req.body) || req.headers["content-type"] !== "application/octet-stream") {
+      throw ApiError.badRequest("an application/octet-stream body is required");
+    }
+    const bytes = req.body;
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const id = uuidv5(scope.command_id, JSON.stringify([filename, contentType, digest]));
+    const key = attachmentObjectKey(scope.org_id, id, filename);
+    await ctx.objects.put(key, bytes);
+    const row = await ctx.attachments.createAgentFile({
+      id, orgId: scope.org_id, chatId: scope.chat_id, authorId: scope.agent_id, commandId: scope.command_id,
+      filename, contentType, sizeBytes: bytes.length, objectKey: key,
+    });
+    return reply.header("cache-control", "no-store").send(sortedJson(row));
   });
 }

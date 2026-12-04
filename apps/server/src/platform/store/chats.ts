@@ -730,8 +730,8 @@ export class ChatStore {
   }
 
   async activeMemberForSession(sessionId: string, namespace: string, agent: string) {
-    const { rows } = await this.pool.query<{ chat_id: string; org_id: string; user_id: string; agent_id: string; task_id: string }>(
-      `SELECT c.id AS chat_id, c.org_id, c.user_id, t.agent_id, tc.kagent_task_id AS task_id
+    const { rows } = await this.pool.query<{ chat_id: string; org_id: string; user_id: string; agent_id: string; task_id: string; command_id: string; attachment_ids: unknown }>(
+      `SELECT c.id AS chat_id, c.org_id, c.user_id, t.agent_id, tc.kagent_task_id AS task_id, tc.id AS command_id, tc.payload->'attachment_ids' AS attachment_ids
          FROM chats c
          JOIN agent_threads t ON t.chat_id = c.id AND t.user_id = c.user_id AND t.closed_at IS NULL
          JOIN turn_commands tc ON tc.chat_id = c.id AND tc.status = 'running' AND tc.kagent_task_id IS NOT NULL

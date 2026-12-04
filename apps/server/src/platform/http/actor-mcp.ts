@@ -72,20 +72,25 @@ async function authenticateActor(client: Client, audience: string, authorization
   }
 }
 
-export function registerActorMcp(
-  app: FastifyInstance,
-  options: { controllerUrl: string; audience: string; path: string; name: string; bodyLimit: number },
-  configure: (server: McpServer, actor: ActorIdentity) => void,
-): void {
-  const { controllerUrl, audience, path, name, bodyLimit } = options;
+export function actorAuthenticator(app: FastifyInstance, controllerUrl: string, audience: string) {
   const controller = new URL(controllerUrl);
   const grpc = new Client(
     controller.host,
     controller.protocol === "https:" ? credentials.createSsl() : credentials.createInsecure(),
   );
   app.addHook("onClose", async () => grpc.close());
+  return (authorization: string | undefined) => authenticateActor(grpc, audience, authorization);
+}
+
+export function registerActorMcp(
+  app: FastifyInstance,
+  options: { controllerUrl: string; audience: string; path: string; name: string; bodyLimit: number },
+  configure: (server: McpServer, actor: ActorIdentity) => void,
+): void {
+  const { controllerUrl, audience, path, name, bodyLimit } = options;
+  const authenticate = actorAuthenticator(app, controllerUrl, audience);
   app.post(path, { bodyLimit }, async (req, reply) => {
-    const actor = await authenticateActor(grpc, audience, req.headers.authorization);
+    const actor = await authenticate(req.headers.authorization);
     if (actor === null) return reply.code(401).send({ error: "Actor identity required" });
     const server = new McpServer({ name, version: "1.0.0" });
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });

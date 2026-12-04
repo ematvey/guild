@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
+import { Readable } from "node:stream";
 import { Server, ServerCredentials, type ServerUnaryCall, type sendUnaryData } from "@grpc/grpc-js";
 import Fastify from "fastify";
 import protobuf from "protobufjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { installErrorHandling } from "../platform/http/error.js";
 import { registerMachineTools } from "../platform/http/machine-tools.js";
 import { registerPersonalMcpTools } from "../platform/http/personal-mcp-tools.js";
+import { registerHostedAttachmentRoutes } from "../platform/http/attachments.js";
 import { registerOrgMcpTools } from "../platform/http/org-mcp-tools.js";
 import * as plugins from "../integrations/plugins.js";
 
@@ -15,6 +18,8 @@ const personalAudience = Buffer.from(JSON.stringify({ aud: "guild-personal-mcp" 
 const personalAuthorization = `Bearer test.${personalAudience}.credential`;
 const orgAudience = Buffer.from(JSON.stringify({ aud: "guild-org-mcp" })).toString("base64url");
 const orgAuthorization = `Bearer test.${orgAudience}.credential`;
+const fileAudience = Buffer.from(JSON.stringify({ aud: "guild-hosted-files" })).toString("base64url");
+const fileAuthorization = `Bearer test.${fileAudience}.credential`;
 const identity = protobuf.parse(`
   syntax = "proto3";
   message Agent { string namespace = 1; string name = 2; }
@@ -24,6 +29,7 @@ const identity = protobuf.parse(`
 describe("paired Project execution", () => {
   const grpc = new Server();
   const app = Fastify();
+  installErrorHandling(app);
   const dispatch = vi.fn(async () => ({ content: "/fixture/project", is_error: false, meta: null, images: [] }));
   const claim = vi.fn<(...args: unknown[]) => Promise<boolean>>();
   const activeMember = vi.fn();
@@ -47,7 +53,7 @@ describe("paired Project execution", () => {
       },
     }, {
       resolve: (call: ServerUnaryCall<object, object>, callback: sendUnaryData<object>) => {
-        if (![authorization, personalAuthorization, orgAuthorization].includes(String(call.metadata.get("authorization")[0]))) {
+        if (![authorization, personalAuthorization, orgAuthorization, fileAuthorization].includes(String(call.metadata.get("authorization")[0]))) {
           callback({ code: 16 });
           return;
         }
@@ -58,6 +64,16 @@ describe("paired Project execution", () => {
       grpc.bindAsync("127.0.0.1:0", ServerCredentials.createInsecure(), (error, boundPort) =>
         error ? reject(error) : resolve(boundPort));
     });
+    registerHostedAttachmentRoutes(app, {
+      config: { kagent: { url: `http://127.0.0.1:${port}` } },
+      identity: { getUser: async (userId: string) => ({ id: userId }) },
+      agents: { requireAccess },
+      chats: { activeMemberForSession: activeMember },
+      attachments: { get: async () => ({
+        id: sessionId, org_id: "org", chat_id: "chat", filename: "fixture.bin",
+      }) },
+      objects: { getStream: async () => Readable.from([Buffer.from([255, 0, 42])]) },
+    } as unknown as Parameters<typeof registerHostedAttachmentRoutes>[1]);
     registerMachineTools(app, {
       config: { allowShellTools: true, execPolicyRulesPath: null, kagent: { url: `http://127.0.0.1:${port}` } },
       identity: { getUser: async () => ({ id: "member" }) },
@@ -111,6 +127,23 @@ describe("paired Project execution", () => {
       },
     });
   }
+
+  it("downloads original attachment bytes only for the verified Actor of the same active Thread", async () => {
+    requireAccess.mockResolvedValue({ agent: { status: "active" } });
+    const fetchAttachment = (token: string) => app.inject({
+      method: "GET", url: `/api/v1/internal/hosted-files/${sessionId}`, headers: { authorization: token },
+    });
+    activeMember.mockResolvedValue({ user_id: "member", org_id: "org", agent_id: "agent", chat_id: "other" });
+    expect((await fetchAttachment(personalAuthorization)).statusCode).toBe(401);
+    expect((await fetchAttachment(fileAuthorization)).statusCode).toBe(404);
+    activeMember.mockResolvedValue({ user_id: "member", org_id: "org", agent_id: "agent", chat_id: "chat" });
+    const downloaded = await fetchAttachment(fileAuthorization);
+    expect(downloaded.statusCode).toBe(200);
+    expect(downloaded.rawPayload).toEqual(Buffer.from([255, 0, 42]));
+    expect(downloaded.headers["cache-control"]).toBe("no-store");
+    activeMember.mockReset();
+    requireAccess.mockReset();
+  });
 
   it("checks static policy and consumes the exact approval before dispatch", async () => {
     expect((await execute("pwd", "Bearer member-token")).statusCode).toBe(401);

@@ -90,13 +90,14 @@ export class AttachmentStore {
     sizeBytes: number;
     objectKey: string;
     authorId: string;
-    sourcePath: string;
+    commandId: string;
   }): Promise<AttachmentRow> {
     const res = await this.pool.query<AttachmentDbRow>(
       `INSERT INTO attachments
          (id, org_id, chat_id, filename, content_type, size_bytes, object_key,
-          author_kind, author_id, source_path)
+          author_kind, author_id, hosted_command_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'agent', $8, $9)
+       ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id
        RETURNING ${ATTACHMENT_COLUMNS},
          ${utcText("created_at")} AS created_at`,
       [
@@ -108,34 +109,27 @@ export class AttachmentStore {
         input.sizeBytes,
         input.objectKey,
         input.authorId,
-        input.sourcePath,
+        input.commandId,
       ],
     );
     return toRow(res.rows[0]!);
   }
 
-  /** The chat's agent-authored attachments that no assistant event carries
-   *  yet, oldest first. The transcript projection stamps them onto the
-   *  turn's terminal assistant message. */
-  async pendingAgentFiles(chatId: string): Promise<AttachmentRow[]> {
+  async hostedFiles(chatId: string, commandId: string): Promise<AttachmentRow[]> {
     const res = await this.pool.query<AttachmentDbRow>(
-      `SELECT ${ATTACHMENT_COLUMNS},
-         ${utcText("created_at")} AS created_at
-       FROM attachments
-       WHERE chat_id = $1 AND author_kind = 'agent' AND event_id IS NULL
-       ORDER BY created_at ASC, id ASC`,
-      [chatId],
+      `SELECT ${ATTACHMENT_COLUMNS}, ${utcText("created_at")} AS created_at
+       FROM attachments WHERE chat_id = $1 AND hosted_command_id = $2 ORDER BY created_at, id`,
+      [chatId, commandId],
     );
     return res.rows.map(toRow);
   }
 
-  /** Binds every unpublished agent attachment of a chat to its assistant
-   *  event. Called once when the run reaches a terminal assistant event. */
-  async publishAgentAttachments(chatId: string, eventId: string): Promise<void> {
+  async publishHostedFiles(chatId: string, commandId: string, eventId: string, attachmentIds: string[]): Promise<void> {
+    if (attachmentIds.length === 0) return;
     await this.pool.query(
-      `UPDATE attachments SET event_id = $2
-       WHERE chat_id = $1 AND author_kind = 'agent' AND event_id IS NULL`,
-      [chatId, eventId],
+      `UPDATE attachments SET event_id = $3 WHERE chat_id = $1 AND hosted_command_id = $2
+       AND id = ANY($4::uuid[]) AND event_id IS NULL`,
+      [chatId, commandId, eventId, attachmentIds],
     );
   }
 

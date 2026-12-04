@@ -241,6 +241,52 @@ describe("turn flow", () => {
       .toEqual(["SendStreamingMessage", "GetTask", "GetTask"]);
   });
 
+  it("publishes only the hosted files from the completing Task and keeps a retried upload idempotent", async () => {
+    const chatId = await createChat();
+    const id = crypto.randomUUID();
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const response = kagentAnswer("file ready");
+    stack.mock.setResponses([{
+      ...response,
+      async body(request) {
+        ready.resolve();
+        await release.promise;
+        return typeof response.body === "function" ? response.body(request) : response.body ?? "";
+      },
+    }]);
+    const sent = await stack.env.app.inject({
+      method: "POST",
+      url: `/api/v1/threads/${chatId}/turns`,
+      headers: headers(),
+      payload: { model: MODEL, user_message_id: id, messages: [{ role: "user", content: "Make a file" }] },
+    });
+    expect(sent.statusCode).toBe(200);
+    await ready.promise;
+    const attachments = stack.env.app.platform.attachments;
+    const file = {
+      id: crypto.randomUUID(), orgId: stack.orgId, chatId, authorId: stack.memberId, commandId: id,
+      filename: "fixture.txt", contentType: "text/plain", sizeBytes: 8, objectKey: "fixture",
+    };
+    try {
+      const first = await attachments.createAgentFile(file);
+      expect(await attachments.createAgentFile(file)).toEqual(first);
+      await stack.env.db.query(
+        `INSERT INTO attachments (id,org_id,chat_id,filename,content_type,size_bytes,object_key,author_kind,author_id)
+         VALUES ($1,$2,$3,'historical.txt','text/plain',1,'historical','agent',$4)`,
+        [crypto.randomUUID(), stack.orgId, chatId, stack.memberId],
+      );
+    } finally {
+      release.resolve();
+    }
+    await waitFor(async () => (await generating(chatId)) === false);
+    const { rows } = await stack.env.app.platform.threads.listEventPage(stack.orgId, chatId, {
+      limit: 1, types: ["assistant_message"],
+    });
+    expect(rows[0]?.event).toMatchObject({ attachments: [{ id: file.id, filename: file.filename }] });
+    if (rows[0]?.event.type === "assistant_message") expect(rows[0].event.attachments).toHaveLength(1);
+  });
+
   it("admits a retried request once when its original process stopped before admission", async () => {
     const chatId = await createChat();
     const id = crypto.randomUUID();

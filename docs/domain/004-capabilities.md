@@ -43,6 +43,15 @@ folder under the paired Machine's account with a ten-second limit.
 
 The mapped kagent AgentTemplate declares the hosted tool set. Org and personal MCP tools can expose connection names and descriptions for the active Thread, then dispatch through agentgateway. Guild checks current Agent and Member access and the applicable approval receipt before dispatch.
 
+For hosted file transfer, Guild verifies a kagent Actor credential with the
+`guild-hosted-files` audience, resolves its current Task and checks the
+Member's Agent access. The route lists the Thread's files, marks current
+Turn inputs, and streams original bytes. Outputs uploaded under the current
+command are attached to that Task's successful assistant reply. Repeating
+the filename, content type and bytes within the same command reuses the
+attachment.
+
+
 ### Integration reach
 
 Guild's Integration list records the connectors available to an Agent and their class ceilings. An `all` Agent follows enabled Integrations within the derived audience. A `selected` Agent uses explicit grants. The hosted MCP connector enforces current grants at dispatch. kagent configuration controls which connector tools the Agent can call.
