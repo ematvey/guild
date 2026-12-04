@@ -1,6 +1,7 @@
 // Attachment endpoints:
 // upload bytes into object storage and reference them from a chat.
 
+import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import type { AgentStore } from "../../agents/store.js";
 import type { Readable } from "node:stream";
@@ -141,6 +142,14 @@ export function registerHostedAttachmentRoutes(
         id, filename, content_type, size_bytes, current: current.has(id),
       })),
     });
+  });
+
+  app.get(base + "/helper", async (req, reply) => {
+    await scopeOf(req);
+    return reply.header("cache-control", "no-store")
+      .header("x-content-type-options", "nosniff")
+      .type("application/octet-stream")
+      .send(createReadStream(new URL("../../../assets/guild-files", import.meta.url)));
   });
 
   app.get(base + "/:id", async (req, reply) => {
