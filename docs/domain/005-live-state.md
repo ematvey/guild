@@ -105,6 +105,8 @@ The only state the client owns is a pending send and the Member's drafts. A pend
 
 The chat header and transcript do not show a generic Working label. Actual Run details, streaming responses and Stop controls communicate execution progress.
 
+Guild names an untitled Member Thread from its first nonblank message and pushes the title through the Member WebSocket. A manually named Thread keeps its title.
+
 The transcript keeps the server's Turn identity on committed assistant blocks. A settled Turn keeps its final message visible and folds its intermediate messages into the work row. A steer does not split a Turn, and a child result waking an idle parent does not fold the preceding Turn's final message. Posted messages remain visible outside that grouping.
 
 The Activity list address adds its filters and visible row limit to `sync`. The server sends an authorized `activity_list` snapshot on connect, filter changes, and conversation or analytics changes. A read that fails sends `activity_list_unavailable` for the same query, and the view offers a retry that asks the socket to sync again; the next list that reads whole replaces the failure. Loading more rows increases the limit and replaces the whole list in activity order. The Activity conversation address adds its Chat ID to `sync`. Authorized sockets receive pages of durable Thread events through `activity_conversation` when the Thread or its related Threads change. The reader renders these events in the regular chat pane without write controls. A missing or inaccessible Conversation clears the transcript. HTTP supplies the initial page and older pages. A socket page wins over an HTTP seed that arrives later.

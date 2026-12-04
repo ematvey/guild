@@ -922,27 +922,31 @@ export class ChatStore {
     );
   }
 
-  /** Fills an empty chat title with a generated name and mirrors it onto
-   *  the thread. A locked or already-named thread is left alone; the first
-   *  writer wins, so two queued runs cannot race a title in. */
-  async setGeneratedTitle(orgId: string, chatId: string, threadId: string, title: string): Promise<void> {
-    const clean = title.trim();
-    if (clean === "") return;
+  /** Names an untitled Member Thread from its first nonblank message. */
+  async nameFromFirstMessage(orgId: string, chatId: string): Promise<void> {
     const ownerId = await withTransaction(this.pool, async (client) => {
-      const chat = await client.query<{ user_id: string }>(
-        `UPDATE chats SET title = $3
-         WHERE org_id = $1 AND id = $2 AND (title IS NULL OR title = '')
-         RETURNING user_id`,
-        [orgId, chatId, clean],
+      const found = await client.query<{ user_id: string; title: string }>(
+        `UPDATE chats c SET title = CASE WHEN char_length(first.text) > 72
+           THEN rtrim(left(first.text, 71)) || '…' ELSE first.text END
+         FROM LATERAL (
+           SELECT btrim(regexp_replace(payload->>'content', '[[:space:]]+', ' ', 'g')) AS text
+           FROM thread_events WHERE chat_id = $2 AND type = 'user_message'
+             AND (payload->>'content') ~ '[^[:space:]]'
+           ORDER BY seq LIMIT 1
+         ) first
+         WHERE c.org_id = $1 AND c.id = $2 AND (c.title IS NULL OR c.title = '')
+           AND c.deleted_at IS NULL
+           AND EXISTS (SELECT 1 FROM agent_threads t WHERE t.chat_id = c.id
+             AND t.type = 'user' AND t.title_locked = false AND (t.title IS NULL OR t.title = ''))
+         RETURNING c.user_id, c.title`,
+        [orgId, chatId],
       );
-      const row = chat.rows[0];
-      // An already-named chat wrote nothing: the empty transaction commits.
-      if (row === undefined) return null;
+      const row = found.rows[0];
+      if (!row) return null;
       await client.query(
-        `UPDATE agent_threads SET title = $3
-         WHERE id = $1 AND chat_id = $2 AND title_locked = false
-           AND (title IS NULL OR title = '')`,
-        [threadId, chatId, clean],
+        `UPDATE agent_threads SET title = $2 WHERE chat_id = $1 AND type = 'user'
+           AND title_locked = false AND (title IS NULL OR title = '')`,
+        [chatId, row.title],
       );
       return row.user_id;
     });

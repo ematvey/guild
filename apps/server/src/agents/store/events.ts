@@ -100,15 +100,6 @@ export async function assistantEventsSince(
   return res.rows;
 }
 
-/** The content of the chat's first user message, or null. */
-export async function firstUserMessage(pool: PlatformPool, chatId: string): Promise<string | null> {
-  const res = await pool.query<{ content: string | null }>(
-    `SELECT payload->>'content' AS content FROM thread_events
-     WHERE chat_id = $1 AND type = 'user_message' ORDER BY seq ASC LIMIT 1`,
-    [chatId],
-  );
-  return res.rows[0]?.content ?? null;
-}
 
 /** Whether the chat already carries this system message text since `since`. */
 export async function hasSystemMessageSince(

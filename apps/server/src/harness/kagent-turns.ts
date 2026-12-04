@@ -124,6 +124,9 @@ export class KagentTurns {
     try {
       await this.projectRun(command);
       await this.stores.threads.appendEvent(chat, userMessageEvent(message?.text ?? input.content, message?.attachments), command.id);
+      await this.stores.chats.nameFromFirstMessage(command.org_id, chat).catch((err: unknown) => {
+        this.log.warn({ err, chat }, "Thread title projection unavailable");
+      });
       for await (const event of client.send({
         messageId: command.id,
         role: "ROLE_USER",

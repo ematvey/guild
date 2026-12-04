@@ -147,31 +147,6 @@ export async function spawnedByRow(pool: PlatformPool, chatId: string): Promise<
   return res.rows[0] ?? null;
 }
 
-export interface TitleSourceRow {
-  org_id: string;
-  title: string | null;
-  title_locked: boolean;
-  type: string;
-  model: string | null;
-}
-
-/** The thread's title facts with its org and its agent's model. */
-export async function titleSourceRow(
-  pool: PlatformPool,
-  chatId: string,
-  threadId: string,
-): Promise<TitleSourceRow | null> {
-  const res = await pool.query<TitleSourceRow>(
-    `SELECT c.org_id, t.title, t.title_locked, t.type, a.model
-     FROM agent_threads t
-     JOIN chats c ON c.id = t.chat_id
-     JOIN agents a ON a.id = t.agent_id
-     WHERE t.id = $1 AND t.chat_id = $2`,
-    [threadId, chatId],
-  );
-  return res.rows[0] ?? null;
-}
-
 /** A thread's title, or null when the thread is gone. */
 export async function threadTitle(pool: PlatformPool, threadId: string): Promise<string | null> {
   const res = await pool.query<{ title: string }>("SELECT title FROM agent_threads WHERE id = $1", [threadId]);

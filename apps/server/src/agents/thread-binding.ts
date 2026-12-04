@@ -1,7 +1,6 @@
 // A chat's binding to an agent thread: adoption by the caller's personal
 // agent on a first turn, the composer's agent picker, the thread context the
-// agent's instructions name, the run row a chat turn opens, and the name a
-// fresh thread gets from its first message. The agent_threads rows these
+// agent's instructions name, and the run row a chat turn opens. The agent_threads rows these
 // read and write are the agent store's; the runtime calls through here.
 
 import type { PlatformPool } from "../platform/db.js";
@@ -16,9 +15,7 @@ import {
   moveChatThread,
   spawnedByRow,
   threadContextRow,
-  titleSourceRow,
 } from "./store/bindings.js";
-import { firstUserMessage } from "./store/events.js";
 
 /** Thrown when a chat's thread belongs to an agent the caller cannot leave. */
 export class ThreadAgentLocked extends Error {
@@ -55,11 +52,6 @@ export interface SpawnedBy {
 }
 
 /** What a thread title is generated from. */
-export interface TitleSource {
-  orgId: string;
-  model: string;
-  firstMessage: string;
-}
 
 type BindingStore = Pick<AgentStore, "fetchAgent" | "ensurePersonalAgentFor" | "requireAccess"> & {
   readonly tree: Pick<AgentTreeStore, "childCount" | "closeSubtree">;
@@ -167,21 +159,6 @@ export class ThreadBinding {
       depth: Number(row.depth),
       can_spawn: Number(row.depth) < this.limits.maxDepth && children < this.limits.maxChildrenPerNode,
     };
-  }
-
-  /** What a fresh thread's title is generated from: its org, its agent's
-   *  model and its first user message. Null for explicitly named threads
-   *  (title_locked), non-chat threads, threads that already carry a title,
-   *  and threads with no text or no model. */
-  async titleSource(chatId: string, threadId: string): Promise<TitleSource | null> {
-    const row = await titleSourceRow(this.pool, chatId, threadId);
-    if (row === null) return null;
-    if (row.type !== "user" || row.title_locked) return null;
-    if ((row.title ?? "").trim() !== "") return null;
-    const first = await firstUserMessage(this.pool, chatId);
-    const text = (first ?? "").trim();
-    if (text === "" || row.model === null) return null;
-    return { orgId: row.org_id, model: row.model, firstMessage: text };
   }
 
   private async bound(ref: { agent_id: string; thread_id: string }): Promise<ChatAgentBinding> {

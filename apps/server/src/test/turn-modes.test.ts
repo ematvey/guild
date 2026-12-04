@@ -64,6 +64,28 @@ describe("turn flow", () => {
     )?.generating;
   }
 
+  it("names an untitled Thread from its first message without another Task", async () => {
+    const created = await stack.env.app.inject({
+      method: "POST", url: "/api/v1/chats", headers: headers(), payload: {},
+    });
+    expect(created.statusCode).toBe(200);
+    const { id } = created.json() as { id: string };
+    const start = stack.mock.requests.length;
+    stack.mock.setResponses([kagentAnswer("ready"), kagentAnswer("next")]);
+    await submit(id, "  Compare   connector coverage  ");
+    await waitFor(async () => (await assistantTexts(id)).includes("ready"));
+    await waitFor(async () => (await generating(id)) === false);
+    await submit(id, "A different question");
+    await waitFor(async () => (await assistantTexts(id)).includes("next"));
+    const { rows } = await stack.env.db.query(
+      "SELECT c.title, t.title AS thread_title FROM chats c JOIN agent_threads t ON t.chat_id=c.id WHERE c.id=$1",
+      [id],
+    );
+    expect(rows[0]).toEqual({ title: "Compare connector coverage", thread_title: "Compare connector coverage" });
+    expect(stack.mock.requests.slice(start).map(({ body }) => body.method))
+      .toEqual(["SendStreamingMessage", "SendStreamingMessage"]);
+  });
+
   it("projects the latest cumulative usage into the assistant message and Run", async () => {
     const chatId = await createChat();
     const task = { id: crypto.randomUUID(), contextId: crypto.randomUUID() };
