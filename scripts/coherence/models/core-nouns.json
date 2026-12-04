@@ -46,11 +46,6 @@
           "from": "db",
           "to": "wire",
           "at": "apps/server/src/platform/http/machines.ts"
-        },
-        {
-          "from": "wire",
-          "to": "ui",
-          "at": "apps/desktop/src/lib/api/machines.ts"
         }
       ]
     },

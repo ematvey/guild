@@ -300,11 +300,6 @@
           "from": "wire",
           "to": "domain",
           "at": "apps/desktop/src/lib/socket-client.ts"
-        },
-        {
-          "from": "domain",
-          "to": "ui",
-          "at": "apps/control-center/src/settings/GeneralSection.tsx"
         }
       ]
     }
