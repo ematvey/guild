@@ -1,0 +1,87 @@
+# Values for open-telemetry/opentelemetry-collector 0.184.1.
+mode: deployment
+fullnameOverride: guild-otel-collector
+
+image:
+  repository: otel/opentelemetry-collector-contrib
+command:
+  name: otelcol-contrib
+
+service:
+  type: ClusterIP
+
+ports:
+  otlp:
+    enabled: false
+  otlp-http:
+    hostPort: null
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+
+networkPolicy:
+  enabled: true
+  allowIngressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: guild
+      podSelector:
+        matchLabels:
+          app: guild
+
+extraEnvs:
+  - name: LANGFUSE_OTLP_TRACES_ENDPOINT
+    value: https://langfuse.example.com/api/public/otel/v1/traces
+  - name: LANGFUSE_AUTHORIZATION
+    valueFrom:
+      secretKeyRef:
+        name: guild-otel-langfuse
+        key: authorization
+
+# Replace the chart defaults so only the configured trace pipeline runs.
+alternateConfig:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318
+  processors:
+    filter/genai:
+      error_mode: ignore
+      traces:
+        span:
+          - scope.name != "guild.genai"
+    transform/langfuse:
+      error_mode: ignore
+      trace_statements:
+        - context: span
+          statements:
+            # Let Langfuse parse standard model messages and system instructions together.
+            - set(attributes["langfuse.observation.input"], attributes["gen_ai.input.messages"]) where attributes["gen_ai.input.messages"] != nil and attributes["gen_ai.operation.name"] != "chat"
+            - set(attributes["langfuse.observation.output"], attributes["gen_ai.output.messages"]) where attributes["gen_ai.output.messages"] != nil and attributes["gen_ai.operation.name"] != "chat"
+            - set(attributes["langfuse.observation.input"], attributes["gen_ai.tool.call.arguments"]) where attributes["gen_ai.tool.call.arguments"] != nil
+            - set(attributes["langfuse.observation.output"], attributes["gen_ai.tool.call.result"]) where attributes["gen_ai.tool.call.result"] != nil
+            - 'set(attributes["langfuse.observation.cost_details"], Concat(["{\"total\":", String(attributes["guild.model.cost_usd"]), "}"], "")) where attributes["guild.model.cost_usd"] != nil'
+            - 'set(attributes["langfuse.trace.tags"], [Concat(["role:", attributes["guild.root_run.execution_role"]], ""), Concat(["trigger:", attributes["guild.root_run.trigger"]], "")]) where attributes["guild.root_run.execution_role"] != nil and attributes["guild.root_run.trigger"] != nil'
+    batch: {}
+  exporters:
+    otlp_http/langfuse:
+      traces_endpoint: ${env:LANGFUSE_OTLP_TRACES_ENDPOINT}
+      headers:
+        x-langfuse-ingestion-version: "4"
+        Authorization: ${env:LANGFUSE_AUTHORIZATION}
+  extensions:
+    health_check:
+      endpoint: 0.0.0.0:13133
+  service:
+    extensions: [health_check]
+    pipelines:
+      traces/langfuse:
+        receivers: [otlp]
+        processors: [filter/genai, transform/langfuse, batch]
+        exporters: [otlp_http/langfuse]

@@ -63,7 +63,10 @@ const plugin: IntegrationPlugin = {
           type: "object",
           properties: {
             url: { type: "string", description: "Absolute http(s) URL to fetch" },
-            max_chars: { type: "number", description: "Max characters of returned markdown (default 8000)" },
+            max_chars: {
+              type: "number",
+              description: "Max characters of returned markdown; omit for the whole page",
+            },
           },
           required: ["url"],
         },

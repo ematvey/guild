@@ -1,4 +1,3 @@
-pub mod artifacts;
 pub mod auth_state;
 pub mod cli;
 pub mod cloud;

@@ -1,9 +1,4 @@
-//! GeneralSection — workspace identity: display name, logo, and the
-//! workspace telemetry switch. Admin-only (the section only appears for
-//! admins). The values are the member socket's workspace-identity frame:
-//! every write here comes back as a push, to this pane and to every other
-//! member's client. Telemetry is the org's decision: members have no local
-//! control, and the clients obey the pushed value.
+//! Workspace display name and logo, synchronized on the member socket.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -14,7 +9,7 @@ import { Input } from "@guild/ui/components/input";
 import { PageHeader } from "../../../desktop/src/components/page-header";
 import { ApiError } from "../../../desktop/src/lib/api/request";
 import { apiUrl, serverUrl } from "../../../desktop/src/lib/session";
-import { deleteOrgLogo, putOrgName, putOrgTelemetry, uploadOrgLogo } from "../../../desktop/src/lib/api/settings";
+import { deleteOrgLogo, putOrgName, uploadOrgLogo } from "../../../desktop/src/lib/api/settings";
 import { useWorkspaceIdentity } from "../../../desktop/src/lib/workspace-store";
 
 /** The name field after a push: it takes the pushed name unless the admin
@@ -29,11 +24,10 @@ export default function GeneralSection() {
   const org =
     identity === null
       ? null
-      : { name: identity.name, logo_url: identity.logo_url ?? null, telemetry: identity.telemetry };
+      : { name: identity.name, logo_url: identity.logo_url ?? null };
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [logoTick, setLogoTick] = useState(0); // busts the img cache on change
-  const [telemetryBusy, setTelemetryBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   // The field follows the pushed name until the admin edits it: a rename
@@ -79,20 +73,6 @@ export default function GeneralSection() {
       setBusy(false);
     }
   }, []);
-
-  const toggleTelemetry = async () => {
-    if (org === null) return;
-    const next = !org.telemetry;
-    setTelemetryBusy(true);
-    try {
-      await putOrgTelemetry(next);
-      toast.success(next ? "Telemetry on for this workspace" : "Telemetry off for this workspace");
-    } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : String(e));
-    } finally {
-      setTelemetryBusy(false);
-    }
-  };
 
   const removeLogo = async () => {
     setBusy(true);
@@ -189,29 +169,6 @@ export default function GeneralSection() {
         <Input id="workspace-url" value={serverUrl()} readOnly disabled />
         <p className="text-xs text-muted-foreground">
           Where this workspace's server lives — fixed at sign-in, not changeable here.
-        </p>
-      </div>
-      <div className="max-w-md space-y-2">
-        <span className="text-sm font-medium">Telemetry</span>
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-sm text-muted-foreground">
-            {org === null
-              ? "Loading…"
-              : org.telemetry
-                ? "On — clients send app diagnostics (errors, socket trace, performance) to this workspace's collector."
-                : "Off — clients collect and send nothing."}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={telemetryBusy || org === null}
-            onClick={() => void toggleTelemetry()}
-          >
-            {org?.telemetry ? "Turn off" : "Turn on"}
-          </Button>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          Applies to every member of this workspace, live. There is no per-device switch.
         </p>
       </div>
     </div>

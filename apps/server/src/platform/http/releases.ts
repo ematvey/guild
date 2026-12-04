@@ -15,11 +15,7 @@ async function githubJson(url: string): Promise<unknown> {
 
 /** Release metadata is accepted only from the configured public repository;
  * each artifact must match GitHub's own digest and size. */
-async function githubArtifacts(
-  repository: string,
-  tag: string,
-  expectedCommit: string,
-) {
+async function githubArtifacts(repository: string, tag: string, expectedCommit: string) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository))
     throw ApiError.badRequest("configure GUILD_RELEASE_REPOSITORY as owner/repository");
   if (!/^client-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-dev\.[1-9]\d*)?$/.test(tag))
@@ -37,7 +33,8 @@ async function githubArtifacts(
     release.tag_name !== tag ||
     release.draft !== false ||
     release.prerelease !== version.includes("-") ||
-    !release.published_at || !Number.isFinite(Date.parse(release.published_at)) ||
+    !release.published_at ||
+    !Number.isFinite(Date.parse(release.published_at)) ||
     !Array.isArray(release.assets)
   ) {
     throw ApiError.badRequest("GitHub release is unpublished or its channel does not match the version");
@@ -131,12 +128,14 @@ function updaterArtifact(target: string, filename: string): boolean {
 }
 
 export function registerReleaseRoutes(app: FastifyInstance, ctx: IdentityCtx): void {
-  let resolution: {
-    key: string;
-    retryAt: number;
-    rows: ReturnType<typeof githubArtifacts>;
-  } | undefined;
-  const channelOf = () => ctx.config.serverVersion.includes("-dev.") ? "develop" : "stable";
+  let resolution:
+    | {
+        key: string;
+        retryAt: number;
+        rows: ReturnType<typeof githubArtifacts>;
+      }
+    | undefined;
+  const channelOf = () => (ctx.config.serverVersion.includes("-dev.") ? "develop" : "stable");
   const channelFor = (req: FastifyRequest): "stable" | "develop" => {
     const channel = queryParam(req, "channel") ?? channelOf();
     if (channel !== "stable" && channel !== "develop") throw ApiError.badRequest("invalid release channel");
@@ -193,10 +192,9 @@ export function registerReleaseRoutes(app: FastifyInstance, ctx: IdentityCtx): v
     const rows = await releases(channel);
     if (rows.length === 0) return reply.status(204).send();
     const platforms = Object.fromEntries(
-      rows.filter((row) => updaterArtifact(row.platform, row.filename)).map((row) => [
-        row.platform,
-        { signature: row.updater_signature, url: row.download_url },
-      ]),
+      rows
+        .filter((row) => updaterArtifact(row.platform, row.filename))
+        .map((row) => [row.platform, { signature: row.updater_signature, url: row.download_url }]),
     );
     return sendJson(reply, {
       version: rows[0]!.version,

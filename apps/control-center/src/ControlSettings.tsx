@@ -1,11 +1,11 @@
 import { GatewaySection } from "../../desktop/src/views/settings/sections/GatewaySection";
 import { AssistantSection } from "./settings/AssistantSection";
+import TelemetrySection from "./settings/TelemetrySection";
 import GeneralSection from "./settings/GeneralSection";
 import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
 import TeamsSection from "./settings/TeamsSection";
 import ModelsSection from "./settings/ModelsSection";
-import McpSection from "./settings/McpSection";
 import SsoSection from "./settings/SsoSection";
 import SecuritySection from "./settings/SecuritySection";
 import RegistrySection from "./settings/RegistrySection";
@@ -46,6 +46,8 @@ function SettingsBody({
   switch (section) {
     case "general":
       return <GeneralSection />;
+    case "telemetry":
+      return <TelemetrySection />;
     case "gateway":
       return <GatewaySection />;
     case "usage":
@@ -60,8 +62,6 @@ function SettingsBody({
       return <TeamsSection detail={detail} onDetailChange={onDetailChange} />;
     case "models":
       return <ModelsSection detail={detail} onDetailChange={onDetailChange} />;
-    case "mcp":
-      return <McpSection detail={detail} onDetailChange={onDetailChange} />;
     case "sso":
       return <SsoSection />;
     case "security":

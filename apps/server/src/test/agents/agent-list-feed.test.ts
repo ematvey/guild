@@ -164,7 +164,7 @@ dbDescribe("agent list feed", () => {
         catalog: async () => [],
         installsForUsers: async () => new Map(),
       },
-      trace: { callCounts: async () => ({}) },
+      trace: { callCounts: async () => ({}), sessionTotals: async () => new Map() },
       // The Integration audience reads are per org, not per member; they run
       // on the uncounted pool so the count below stays the agent reads.
       integrationAccess: new IntegrationAccessStore(env!.db),

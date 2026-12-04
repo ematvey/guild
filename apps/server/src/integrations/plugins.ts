@@ -1,3 +1,5 @@
+import { namespacedTool } from "../platform/domain/mcp.js";
+export { namespacedTool } from "../platform/domain/mcp.js";
 // Turn-start integration resolution (resolve_integrations): the snapshot
 // shape built-in integrations and MCP plugins resolve through — the tool
 // list with manifest classes, policy-filtered by role. Secrets are checked
@@ -72,6 +74,7 @@ export interface IntegrationTurn {
    *  and a manifest. Equal to `slug` for a single-instance kind. */
   kind: string;
   description: string;
+  instructions?: string;
   tools: IntegrationToolInfo[];
   /** The skill slug that documents this integration, from its manifest's
    *  `skills` list. `null` when it names none: the Turn then has no guide
@@ -99,11 +102,6 @@ export function indexDescription(manifest: JsonObject): string {
   if (typeof summary === "string" && summary.trim() !== "") return singleLineDescription(summary);
   const description = manifest["description"];
   return typeof description === "string" ? singleLineDescription(description) : "";
-}
-
-/** Guild-provided tool name for a plugin tool: `<slug>_<tool>`. */
-export function namespacedTool(slug: string, tool: string): string {
-  return `${slug}_${tool}`;
 }
 
 /** Strips the `<slug>_` namespace back off. Tolerates the legacy
@@ -323,6 +321,7 @@ export async function resolveIntegrations(
       slug: row.name,
       kind: row.kind,
       description: indexDescription(manifest),
+      ...(peer.instructions === undefined ? {} : { instructions: peer.instructions }),
       guide: firstSkill(manifest as { skills?: unknown }),
       tools: listed.map((t) => toMcpToolInfo(row.name, manifest, config, t)),
       rowConfig: config,

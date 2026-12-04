@@ -1,5 +1,5 @@
-// Tool artifacts store:
-// spilled oversized tool results — metadata in Postgres, bytes in object
+// Tool artifacts store: the bytes a tool result, a staged file or a tool
+// result image does not carry inline — metadata in Postgres, bytes in object
 // storage, org-scoped reads.
 
 import { ApiError } from "../errors.js";
@@ -44,7 +44,7 @@ const NAMESPACE_DNS = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 
 /** Deterministic artifact id: uuid v5 over the chat id and the tool call id.
  *  The same tool call always resolves to the same artifact row — the core of
- *  replay idempotence (chats/spill.ts). */
+ *  replay idempotence (chats/artifacts.ts). */
 export function artifactUuid(chatId: string, callId: string): string {
   return uuidv5(NAMESPACE_DNS, `guild-tool-artifact:${chatId}:${callId}`);
 }
@@ -90,7 +90,9 @@ export class ToolArtifactStore {
 
   /** By id alone, for the signed preview link: the row carries its org. */
   async getById(id: string): Promise<ToolArtifactRow> {
-    const res = await this.pool.query<ToolArtifactDbRow>(`SELECT ${ROW_COLUMNS} FROM tool_artifacts WHERE id = $1`, [id]);
+    const res = await this.pool.query<ToolArtifactDbRow>(`SELECT ${ROW_COLUMNS} FROM tool_artifacts WHERE id = $1`, [
+      id,
+    ]);
     const row = res.rows[0];
     if (!row) throw ApiError.notFound("no such tool artifact");
     return toRow(row);

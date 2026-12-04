@@ -86,6 +86,8 @@ export const NOTIFY_PARSERS = {
   guild_subagent_tree: idPayload,
   /** The durable metadata of a Conversation changed: the chat id. */
   guild_activity_conversation: idPayload,
+  /** ClickHouse aggregates for the org’s Activity list changed. */
+  guild_activity_list: orgPayload,
   /** A user's sidebar lists moved; `parts` names the ones (all when null). */
   guild_workspace: (raw: string) => {
     const payload = jsonPayload(raw);

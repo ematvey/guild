@@ -1,27 +1,17 @@
-// The user-MCP chat runtime: per turn the chat owner's enabled MCP servers
-// resolve into a snapshot, one dynamic per-conversation registry extension carries
-// the prompt index, and every discovered tool is available to codemode as
-// mcp<length>_<server>_<tool> (no disclosure pair — the scale is small and
-// the user owns the servers). Nothing is cached across turns: discovery is
-// per-turn; secrets never ride the snapshot (headers re-decrypt at call
-// time); one unreachable server degrades to a diagnostic line, never a
-// failed turn.
+// The turn snapshot contains personal MCP tool declarations and optional server
+// guidance. Code Mode discloses the guidance when a script opens a namespace.
 
 import type { Context } from "@earendil-works/chord";
 import type {
   Extension,
-  PromptSection,
   Registry,
   ToolExecutionApi,
   ToolExecutionResult,
   ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { toolSchema } from "./tool-schema.js";
-import { userMcpToolName } from "../platform/domain/mcp.js";
-export { userMcpToolName } from "../platform/domain/mcp.js";
+import { namespacedTool } from "../platform/domain/mcp.js";
 import type { Logger } from "pino";
-import { mcpConnect } from "../integrations/mcp.js";
-import { validateUrl } from "../integrations/mcp-url.js";
 import type { JsonObject } from "../integrations/shared.js";
 import type { UserMcpStore } from "../platform/store/user-mcp.js";
 import type { TurnPreparation } from "./integrations.js";
@@ -39,18 +29,15 @@ interface TurnSnapshot {
   orgId: string;
   chatId: string;
   userId: string;
-  /** The turn's enabled rows (headers still encrypted). */
-  servers: { id: string; name: string; url: string; headersEnc: Buffer | null }[];
+  /** Enabled connections and their server-provided discovery metadata. */
+  servers: { id: string; name: string; description?: string; instructions?: string }[];
   tools: ResolvedTool[];
-  /** The prompt-index lines (reachable servers + unreachable diagnostics). */
-  lines: string[];
 }
 
 export interface UserMcpRuntimeDeps {
   store: UserMcpStore;
   masterKey(): Buffer;
   log: Logger;
-  chatOfConversation(conversationId: number): Promise<string | null>;
   chatOwnerOf(chatId: string): Promise<{ org_id: string; user_id: string } | null>;
 }
 
@@ -89,8 +76,9 @@ export class UserMcpRuntime {
     chatId: string,
     orgId: string,
     signal?: AbortSignal,
+    reservedNames?: ReadonlySet<string>,
   ): Promise<TurnPreparation> {
-    const snapshot = await this.resolveSnapshot(chatId, orgId, signal);
+    const snapshot = await this.resolveSnapshot(chatId, orgId, signal, reservedNames);
     this.snapshots.set(conversationId, snapshot);
     if (snapshot.servers.length === 0) {
       return { extensions: [], tools: [] };
@@ -103,8 +91,13 @@ export class UserMcpRuntime {
   /** Resolves the turn snapshot: the chat owner's enabled servers, live
    *  tool discovery, and the prompt-index lines. Unreachable servers keep
    *  their row (call time re-checks) but contribute no tools. */
-  private async resolveSnapshot(chatId: string, orgId: string, signal?: AbortSignal): Promise<TurnSnapshot> {
-    const base: TurnSnapshot = { orgId, chatId, userId: "", servers: [], tools: [], lines: [] };
+  private async resolveSnapshot(
+    chatId: string,
+    orgId: string,
+    signal?: AbortSignal,
+    reservedNames?: ReadonlySet<string>,
+  ): Promise<TurnSnapshot> {
+    const base: TurnSnapshot = { orgId, chatId, userId: "", servers: [], tools: [] };
     let owner: { org_id: string; user_id: string } | null;
     try {
       owner = await this.deps.chatOwnerOf(chatId);
@@ -130,23 +123,18 @@ export class UserMcpRuntime {
           index: number;
           server: TurnSnapshot["servers"][number];
           tools: ResolvedTool[];
-          line: string;
         }[] = [];
         for (;;) {
           const index = next++;
           const row = rows[index];
           if (!row) break;
           const tools: ResolvedTool[] = [];
-          let line = "";
-          const server = { id: row.id, name: row.name, url: row.url, headersEnc: row.headers_enc };
+          const server: TurnSnapshot["servers"][number] = { id: row.id, name: row.name };
 
           try {
-            await validateUrl(row.url);
-            const peer = await mcpConnect(
-              row.url,
-              this.deps.store.resolveHeaders(row.headers_enc, masterKey),
-              deadline,
-            );
+            const peer = await this.deps.store.connect(row, masterKey, deadline);
+            server.description = peer.description;
+            server.instructions = peer.instructions;
             const listed = await peer.listTools();
             for (const tool of listed) {
               toolSchema(tool.inputSchema);
@@ -158,47 +146,41 @@ export class UserMcpRuntime {
                 inputSchema: tool.inputSchema,
               });
             }
-            line = `MCP ${row.name}: ${listed.length} tools — call ${userMcpToolName(row.name, "<tool>")} through codemode; its schema is available to scripts.`;
-          } catch (error) {
+          } catch {
             tools.length = 0;
-            line = `MCP ${row.name}: unreachable (${(error as Error).message})`;
+            this.deps.log.warn({ connectionId: row.id }, "personal MCP tool discovery failed");
           }
-          results.push({ index, server, tools, line });
+          results.push({ index, server, tools });
         }
         return results;
       }),
     );
+    const used = new Set(reservedNames);
     for (const result of resolved.flat().sort((a, b) => a.index - b.index)) {
       base.servers.push(result.server);
-      base.tools.push(...result.tools);
-      base.lines.push(result.line);
+      const tools = result.tools.filter((tool) => {
+        const name = namespacedTool(tool.serverName, tool.toolName);
+        if (used.has(name)) {
+          this.deps.log.warn(
+            { chatId, tool: name, connectionId: tool.serverId },
+            "personal MCP tool name already in use",
+          );
+          return false;
+        }
+        used.add(name);
+        return true;
+      });
+      base.tools.push(...tools);
     }
     signal?.throwIfAborted();
-    const names = base.tools.map((tool) => userMcpToolName(tool.serverName, tool.toolName));
-    if (new Set(names).size !== names.length) throw new Error("duplicate MCP tool name");
     return base;
   }
 
-  /** Installs (or replaces in place) the per-conversation extension: the prompt
-   *  index section plus every declared tool (pi-durable resolves a
-   *  conversation's tool allow-list against the installed extensions — the
-   *  integrations runtime carries its connector tools the same way). */
   private installUserExtension(snapshot: TurnSnapshot, conversationId: number): Extension<ToolRegistration> {
     const tools = snapshot.tools.map((t) => this.toolRegistration(t));
-    const runtime = this;
-    const section: PromptSection<ToolRegistration> = {
-      key: "user-mcp",
-      tag: false,
-      async render(input) {
-        const snap = await runtime.snapshotFor(Number(input.conversationId));
-        if (snap === undefined || snap.servers.length === 0) return undefined;
-        return `User MCP servers (their tools are available to codemode):\n${snap.lines.map((line) => `- ${line}`).join("\n")}`;
-      },
-    };
     const extension: Extension<ToolRegistration> = {
       name: this.extensionName(snapshot.userId, conversationId),
       tools,
-      sections: [section],
     };
     this.registry.install(extension);
     return extension;
@@ -207,46 +189,32 @@ export class UserMcpRuntime {
   /** The conversation's codemode namespaces: one per reachable server of
    *  the chat owner, holding that server's tools. */
   async toolGroups(conversationId: number): Promise<ToolGroup[]> {
-    const snapshot = await this.snapshotFor(conversationId);
+    const snapshot = this.snapshots.get(conversationId);
     if (snapshot === undefined) return [];
+    const servers = new Map(snapshot.servers.map((server) => [server.id, server]));
     const groups = new Map<string, ToolGroup & { tools: string[] }>();
     for (const tool of snapshot.tools) {
       let group = groups.get(tool.serverId);
       if (group === undefined) {
-        group = { name: tool.serverName, description: `Your MCP server ${tool.serverName}.`, tools: [] };
+        const server = servers.get(tool.serverId);
+        const guidance = [server?.description, server?.instructions].filter(Boolean).join("\n\n");
+        group = {
+          name: tool.serverName,
+          description: "Personal MCP connection.",
+          ...(guidance ? { instructions: guidance } : {}),
+          tools: [],
+        };
         groups.set(tool.serverId, group);
       }
-      group.tools.push(userMcpToolName(tool.serverName, tool.toolName));
+      group.tools.push(namespacedTool(tool.serverName, tool.toolName));
     }
     return [...groups.values()];
-  }
-
-  /** The turn snapshot: the turn-start cache, or a live re-resolve (restart
-   *  recovery — a turn re-running its calls after a process restart
-   *  re-derives them). Users without servers resolve to an empty snapshot. */
-  private async snapshotFor(conversationId: number): Promise<TurnSnapshot | undefined> {
-    const cached = this.snapshots.get(conversationId);
-    if (cached !== undefined) return cached;
-    const chatId = await this.deps.chatOfConversation(conversationId);
-    if (chatId === null) return undefined;
-    let orgId: string | null = null;
-    try {
-      const res = await this.deps.chatOwnerOf(chatId);
-      orgId = res?.org_id ?? null;
-    } catch {
-      orgId = null;
-    }
-    if (orgId === null) return undefined;
-    const snapshot = await this.resolveSnapshot(chatId, orgId);
-    this.snapshots.set(conversationId, snapshot);
-    if (snapshot.servers.length > 0) this.installUserExtension(snapshot, conversationId);
-    return snapshot;
   }
 
   /** One MCP tool as a declared registration: the JSON-schema input passes
    *  through; the call re-decrypts the stored headers at call time. */
   private toolRegistration(tool: ResolvedTool): ToolRegistration {
-    const wireName = userMcpToolName(tool.serverName, tool.toolName);
+    const wireName = namespacedTool(tool.serverName, tool.toolName);
     const runtime = this;
     const registration = {
       name: wireName,
@@ -278,10 +246,15 @@ export class UserMcpRuntime {
    *  there is no org curation layer to force one); anything else is not a
    *  user-MCP tool (the generic policy applies). */
   async gateDecision(conversationId: number, callName: string): Promise<"skip" | undefined> {
-    const snapshot = this.snapshots.get(conversationId);
-    if (snapshot === undefined) return undefined;
-    if (!snapshot.tools.some((t) => userMcpToolName(t.serverName, t.toolName) === callName)) return undefined;
-    return "skip";
+    return this.hasTool(conversationId, callName) ? "skip" : undefined;
+  }
+
+  hasTool(conversationId: number, callName: string): boolean {
+    return (
+      this.snapshots
+        .get(conversationId)
+        ?.tools.some((tool) => namespacedTool(tool.serverName, tool.toolName) === callName) ?? false
+    );
   }
 
   /** Executes one user-MCP tool call: the server row is re-read fresh (a
@@ -296,7 +269,7 @@ export class UserMcpRuntime {
     args: JsonObject,
     signal?: AbortSignal,
   ): Promise<{ content: string; isError: boolean }> {
-    const snapshot = await this.snapshotFor(conversationId);
+    const snapshot = this.snapshots.get(conversationId);
     const server = snapshot?.servers.find((s) => s.id === declared.serverId);
     if (snapshot === undefined || server === undefined) {
       return { content: `unknown server tool ${wireName}`, isError: true };
@@ -310,12 +283,7 @@ export class UserMcpRuntime {
       return { content: `MCP server ${server.name} is no longer enabled`, isError: true };
     }
     try {
-      await validateUrl(row.url);
-      const peer = await mcpConnect(
-        row.url,
-        this.deps.store.resolveHeaders(row.headers_enc, this.deps.masterKey()),
-        signal,
-      );
+      const peer = await this.deps.store.connect(row, this.deps.masterKey(), signal);
       const result = await peer.callTool(declared.toolName, args);
       return { content: result.content, isError: result.isError };
     } catch (error) {

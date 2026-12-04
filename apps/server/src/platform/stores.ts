@@ -13,10 +13,7 @@ import { ConversationMapStore } from "./store/conversations.js";
 import { EventStore } from "./store/events.js";
 import { GatewayStore } from "./store/gateway.js";
 import { IdentityStore } from "./store/identity.js";
-import {
-  IntegrationSecretStore,
-  IntegrationStore,
-} from "./store/integrations.js";
+import { IntegrationSecretStore, IntegrationStore } from "./store/integrations.js";
 import { MachineStore } from "./store/machines.js";
 import { OidcStore } from "./store/oidc.js";
 import { KvStore, OrgKvStore } from "./store/org-kv.js";
@@ -58,7 +55,7 @@ export interface PlatformStores {
   readonly chats: ChatStore;
   readonly threads: ThreadStore;
   readonly turnCommands: TurnCommandStore;
-  /** The tool-artifact spill store. */
+  /** The tool-artifact store. */
   readonly toolArtifacts: ToolArtifactStore;
   /** The chat ↔ durable-conversation mapping rows. */
   readonly conversations: ConversationMapStore;
@@ -72,10 +69,9 @@ export interface PlatformStores {
 
 export function createStores(pool: PlatformPool): PlatformStores {
   const events = new EventStore(pool);
+  const threads = new ThreadStore(pool);
   return {
-    identity: new IdentityStore(pool, (orgId, kind, payload) =>
-      events.emit(orgId, kind, payload),
-    ),
+    identity: new IdentityStore(pool, (orgId, kind, payload) => events.emit(orgId, kind, payload)),
     pairing: new PairingStore(pool),
     events,
     attachments: new AttachmentStore(pool),
@@ -95,11 +91,11 @@ export function createStores(pool: PlatformPool): PlatformStores {
     userMcp: new UserMcpStore(pool),
     push: new PushStore(pool),
     chats: new ChatStore(pool),
-    threads: new ThreadStore(pool),
+    threads,
     turnCommands: new TurnCommandStore(pool),
     toolArtifacts: new ToolArtifactStore(pool),
     conversations: new ConversationMapStore(pool),
-    conversationHistory: new ConversationHistoryStore(pool),
+    conversationHistory: new ConversationHistoryStore(pool, threads),
     apps: new AppStore(pool),
     access: new AccessStore(pool),
   };

@@ -1,6 +1,9 @@
 import {
-  captureCoordinationSource, coordinationSnapshot, reevaluateSourceCandidate,
-  retryCoordinationWork, setCoordinationPaused,
+  captureCoordinationSource,
+  coordinationSnapshot,
+  reevaluateSourceCandidate,
+  retryCoordinationWork,
+  setCoordinationPaused,
 } from "../../agents/store/coordination.js";
 import { runStepsWire } from "../../agents/store/runs.js";
 import { ensureCoordinationThread, coordinationAdmission, coordinationSettings } from "../../agents/coordination.js";
@@ -153,8 +156,7 @@ const AGENT_TOOL_CATALOG = [
     name: "subagents",
     label: "Subagents",
     group: "Agents",
-    description:
-      "Spawn general workers, then send, read, list, cancel or close their child threads.",
+    description: "Spawn general workers, then send, read, list, cancel or close their child threads.",
     safe: false,
   },
   {
@@ -454,17 +456,27 @@ export function registerAgentRoutes(
     if (!coordinationSettings(agent).enabled) throw ApiError.badRequest("Coordination is disabled");
     const source = (req.params as { source: string }).source;
     const admission = coordinationAdmission(agent);
-    if (!admission.sources.includes(source)) throw ApiError.forbidden("This Agent does not accept events from that source");
+    if (!admission.sources.includes(source))
+      throw ApiError.forbidden("This Agent does not accept events from that source");
     const body = jsonBody(req);
     const key = requiredString(body, "event_id");
     const content = requiredString(body, "content");
     if (key.length > 256 || content.length > 16000) throw ApiError.badRequest("The source event is too long");
     const wake = admission.mode !== "off" && admission.rules.length > 0;
     const inbox = wake ? await ensureCoordinationThread(store, agent, user.id, "inbox") : null;
-    const row = (await captureCoordinationSource<{ id: string; decision: string | null }>(infra.pool, [
-      agentId, user.id, inbox?.id ?? null, content, source, key, JSON.stringify(admission.policy), wake,
-      admission.mode === "off" ? "Inferred admission is off" : "No admission rules are configured",
-    ])).rows[0]!;
+    const row = (
+      await captureCoordinationSource<{ id: string; decision: string | null }>(infra.pool, [
+        agentId,
+        user.id,
+        inbox?.id ?? null,
+        content,
+        source,
+        key,
+        JSON.stringify(admission.policy),
+        wake,
+        admission.mode === "off" ? "Inferred admission is off" : "No admission rules are configured",
+      ])
+    ).rows[0]!;
     return sendJson(reply, { input_id: row.id, decision: row.decision });
   });
 
@@ -496,8 +508,15 @@ export function registerAgentRoutes(
       throw ApiError.badRequest("Inferred admission with at least one rule is required");
     }
     const inbox = await ensureCoordinationThread(store, agent, user.id, "inbox");
-    const result = await reevaluateSourceCandidate(infra.pool, [inputId, agentId, user.id, JSON.stringify(admission.policy), inbox.id]);
-    if (result.rowCount !== 1) throw ApiError.conflict("event_not_reevaluable", "This event is not available for re-evaluation");
+    const result = await reevaluateSourceCandidate(infra.pool, [
+      inputId,
+      agentId,
+      user.id,
+      JSON.stringify(admission.policy),
+      inbox.id,
+    ]);
+    if (result.rowCount !== 1)
+      throw ApiError.conflict("event_not_reevaluable", "This event is not available for re-evaluation");
     return sendJson(reply, { queued: true });
   });
 
@@ -762,7 +781,7 @@ export function registerAgentRoutes(
     const user = await requireUser(auth, req);
     const agentId = parseUuidParam(req, "id");
     await store.requireAccess(user, agentId, "use");
-    const threads = (await store.threads.displayThreads(agentId, user.id)).map(wireThread);
+    const threads = (await store.threads.displayThreads(agentId, user)).map(wireThread);
     return sendJson(reply, { threads });
   });
 
@@ -926,7 +945,12 @@ export function registerAgentRoutes(
     return reply.send(download.stream);
   });
 
-  const requireRoutineAccess = async (req: FastifyRequest, user: Awaited<ReturnType<typeof requireUser>>, agentId: string, mode: "use" | "manage") => {
+  const requireRoutineAccess = async (
+    req: FastifyRequest,
+    user: Awaited<ReturnType<typeof requireUser>>,
+    agentId: string,
+    mode: "use" | "manage",
+  ) => {
     const result = await store.requireAccess(user, agentId, mode);
     if (isWorkRequest(req) && (!result.agent.is_personal || result.agent.owner_user_id !== user.id)) {
       throw ApiError.forbidden("manage shared agent routines in the Control Center");
@@ -1016,7 +1040,8 @@ export function registerAgentRoutes(
     );
     // The execution thread belongs to the task's creator. Manage access
     // to the task does not grant read access to that person's chat.
-    const chatId = await chats.chats.getChat(user.org_id, result.chat_id, user)
+    const chatId = await chats.chats
+      .getChat(user.org_id, result.chat_id, user)
       .then((chat) => chat.id)
       .catch((error: unknown) => {
         if (error instanceof ApiError && error.status === 404) return null;
@@ -1074,7 +1099,9 @@ export function registerAgentRoutes(
     const steps = await store.runs.runSteps(run);
     const files = steps.flatMap((step) => (step.type === "file" ? (step.paths ?? []) : []));
     const thread =
-      run.thread_id === null ? null : await infra.conversationHistory.threadOfRun(user.org_id, run.thread_id, readsWholeOrg(user));
+      run.thread_id === null
+        ? null
+        : await infra.conversationHistory.threadOfRun(user.org_id, run.thread_id, readsWholeOrg(user));
     return sendJson(reply, {
       run: { ...run, steps: runStepsWire(steps), files },
       steps,
@@ -1091,7 +1118,9 @@ export function registerAgentRoutes(
     await store.fetchInOrg(user.org_id, run.agent_id);
     const children = await store.runs.childRuns(run.id);
     return sendJson(reply, {
-      children: children.filter((child) => canReadOwned(user, child.user_id) && (!child.internal || readsWholeOrg(user))),
+      children: children.filter(
+        (child) => canReadOwned(user, child.user_id) && (!child.internal || readsWholeOrg(user)),
+      ),
     });
   });
 

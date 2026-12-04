@@ -52,7 +52,7 @@ export interface AgentStoreDeps {
   pool: PlatformPool;
   /** The chat journal rows agent threads own. */
   chats: Pick<ChatStore, "createChatOn">;
-  /** Mirrors run lifecycle rows into ClickHouse (agent_traces). */
+  /** Exports terminal Run spans over OTLP. */
   trace?: TraceStore;
   /** The server-writable workspace root; absent: no config files seeded. */
   workspaceRoot?: string;
@@ -83,7 +83,7 @@ export class AgentStore extends AgentCatalog {
     this.threads = new AgentThreadStore(deps.pool, deps.chats, (agentId) =>
       this.fetchAgent(agentId),
     );
-    this.tree = new AgentTreeStore(deps.pool);
+    this.tree = new AgentTreeStore(deps.pool, deps.trace);
     this.runs = new AgentRunStore(deps.pool, deps.trace);
     this.notices = new AgentNoticeStore(deps.pool);
     this.lifecycle = new AgentLifecycleStore(
@@ -91,6 +91,7 @@ export class AgentStore extends AgentCatalog {
       this,
       this.threads,
       this.runs,
+      deps.trace,
     );
   }
 }

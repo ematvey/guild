@@ -1,6 +1,6 @@
 // MIME knowledge for attachments and tool artifacts: extension to content
 // type, content type to modality, and content type to textual. One list per
-// question, so inlining and spilling agree.
+// question, so inlining and storing agree.
 
 const CONTENT_TYPES: Record<string, string> = {
   csv: "text/csv",
@@ -101,7 +101,7 @@ const TEXTUAL_EXTENSIONS = new Set([
 ]);
 
 /** Whether a content type (and optionally a filename) is text. One answer for
- *  both inlining an attachment and spilling a tool result. */
+ *  both inlining an attachment and storing a tool result image. */
 export function isTextual(contentType: string, filename?: string): boolean {
   const ct = (contentType.split(";")[0] ?? "").trim().toLowerCase();
   if (ct.startsWith("text/") || TEXTUAL_TYPES.has(ct) || ct.endsWith("+json") || ct.endsWith("+xml")) {

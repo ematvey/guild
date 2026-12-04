@@ -1,0 +1,35 @@
+{
+  "$comment": "Wire shapes that may disappear after their cooldown. The entry ships in the release that deprecates the shape, and that release's tag is the record. check.mjs allows a break that matches an entry from `remove_after`, which must be at least 90 days after the deprecating release's commit. Delete the entry in the release that removes the shape.",
+  "entries": [
+    {
+      "target": "server->client rest.ConversationRunItem",
+      "kind": "definition",
+      "deprecated_in": "0.7.14",
+      "remove_after": "2027-03-15"
+    },
+    {
+      "target": "server->client rest.ConversationRunRow",
+      "kind": "definition",
+      "deprecated_in": "0.7.14",
+      "remove_after": "2027-03-15"
+    },
+    {
+      "target": "server->client rest.ConversationSnapshot.items",
+      "kind": "optional",
+      "deprecated_in": "0.7.14",
+      "remove_after": "2027-03-15"
+    },
+    {
+      "target": "server->client rest.ConversationSnapshot.items[]",
+      "kind": "type",
+      "deprecated_in": "0.7.14",
+      "remove_after": "2027-03-15"
+    },
+    {
+      "target": "server->client rest.ThreadEventToolResult.artifact_id",
+      "kind": "property",
+      "deprecated_in": "0.7.14",
+      "remove_after": "2027-03-15"
+    }
+  ]
+}

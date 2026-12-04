@@ -245,18 +245,6 @@
         {
           "where": "apps/server/src/agents/trace-hook.ts",
           "role": "domain"
-        },
-        {
-          "where": "apps/control-center/src/agents/TraceDetail.tsx",
-          "role": "ui"
-        },
-        {
-          "where": "apps/control-center/src/agents/trace-views.tsx",
-          "role": "ui"
-        },
-        {
-          "where": "apps/control-center/src/agents/span-detail.tsx",
-          "role": "ui"
         }
       ],
       "translations": [
@@ -692,7 +680,9 @@
       "canonical": "apps/server/src/platform/store/user-mcp.ts",
       "types": [
         "UserMcpRow",
-        "UserMcpHeaderPreview"
+        "UserMcpHeaderPreview",
+        "UserMcpOAuth",
+        "UserMcpOAuthDraft"
       ],
       "aliases": [],
       "representations": [
@@ -711,6 +701,14 @@
         {
           "where": "apps/server/src/integrations/mcp-url.ts",
           "role": "domain"
+        },
+        {
+          "where": "apps/server/src/integrations/mcp-oauth.ts",
+          "role": "domain"
+        },
+        {
+          "where": "apps/desktop/src/views/settings/sections/McpSection.tsx",
+          "role": "ui"
         }
       ],
       "translations": [
@@ -718,6 +716,11 @@
           "from": "db",
           "to": "domain",
           "at": "apps/server/src/harness/user-mcp.ts"
+        },
+        {
+          "from": "wire",
+          "to": "ui",
+          "at": "apps/desktop/src/views/settings/sections/McpSection.tsx"
         }
       ]
     }

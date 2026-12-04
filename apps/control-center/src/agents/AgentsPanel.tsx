@@ -1,7 +1,7 @@
 import { AgentsDirectory } from "./AgentsDirectory";
 import { AgentCreate } from "./AgentCreate";
 import { AgentPage, type Viewer } from "./AgentPage";
-import { ActivityPage, ConversationPage, RunDetailPage } from "./ActivityPage";
+import { ActivityPage, ConversationPage, ActivityRunLink } from "./ActivityPage";
 import type { AgentsRoute } from "../../../desktop/src/views/agents/agents-route";
 
 /** The agents surface's main-column page. Every visible page derives from
@@ -36,7 +36,6 @@ export function AgentsPanel({
           viewer={viewer}
           onNavigate={onNavigate}
           onOpenChat={onOpenChat}
-          onResync={onRefreshConversation}
         />
       );
     case "activity":
@@ -50,34 +49,18 @@ export function AgentsPanel({
         />
       );
     case "run":
-      return (
-        <RunDetailPage
-          key={`run:${route.runId}`}
-          runId={route.runId}
-          view={route.traceView ?? "transcript"}
-          role={viewer.role}
-          onNavigate={onNavigate}
-          onOpenChat={onOpenChat}
-        />
-      );
+      return <ActivityRunLink runId={route.runId} onNavigate={onNavigate} />;
     case "trace":
-      return (
-        <RunDetailPage
-          key={`trace:${route.traceId}`}
-          runId={route.traceId}
-          traceOnly
-          view={route.traceView ?? "transcript"}
-          role={viewer.role}
-          onNavigate={onNavigate}
-          onOpenChat={onOpenChat}
-        />
-      );
+      return <ActivityRunLink runId={route.traceId} onNavigate={onNavigate} />;
     case "chat":
       return (
         <ConversationPage
           key={route.chatId}
           onResync={onRefreshConversation}
           chatId={route.chatId}
+          activityReturn={route.activityReturn}
+          preview={route.preview}
+          previewFull={route.previewFull}
           role={viewer.role}
           onNavigate={onNavigate}
           onOpenChat={onOpenChat}

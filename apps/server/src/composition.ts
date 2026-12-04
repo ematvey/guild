@@ -97,8 +97,7 @@ export class PlatformContext implements PlatformStores {
   readonly usage: UsageSink;
   /** The org usage reads the admin assistant's guild tools make. */
   readonly usageReports: UsageReports;
-  /** The agent trace store (agent_traces + agent_spans + opt-in
-   *  llm_payloads; trace.ts). */
+  /** GenAI trace export and call analytics. */
   readonly trace: TraceStore;
   /** The conversation-history read model behind the Activity surface. */
   readonly conversationHistory: PlatformStores["conversationHistory"];
@@ -134,7 +133,7 @@ export class PlatformContext implements PlatformStores {
 
   constructor(
     readonly config: Config,
-    private readonly log: Logger = pino({ level: "silent" }),
+    readonly log: Logger = pino({ level: "silent" }),
   ) {
     this.secretsKey = masterKeyBytes(config.masterKeyHex);
     reportMalformedEventRows((error) => log.warn({ err: error }, "thread event row sent unnormalized"));
@@ -192,7 +191,7 @@ export class PlatformContext implements PlatformStores {
       attachments: this.attachments,
     });
     this.usageReports = new UsageReports(this.clickhouse);
-    this.trace = new TraceStore(this.clickhouse, config.tracePayloads);
+    this.trace = new TraceStore(this.clickhouse, config.tracePayloads, config.otlpTraceEndpoint, this.pool, config.otlpTraceUserEmail);
     this.conversationHistory = stores.conversationHistory;
     this.skillReads = new SkillReadSink(this.clickhouse);
     this.skillReads.attachPool(this.pool);
@@ -388,6 +387,7 @@ export class PlatformContext implements PlatformStores {
     this.coordination.stop();
     this.feed.stop();
     await this.runtime.close();
+    await this.trace.drain(4_000);
     await this.notify.close();
     this.objects.destroy();
     await this.pool.end();

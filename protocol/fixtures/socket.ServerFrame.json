@@ -427,33 +427,23 @@
       },
       "related_threads": [],
       "items": [
-        { "kind": "message", "ts": "2026-11-02T09:00:19Z", "seq": 1, "role": "assistant", "text": "Posted the morning digest." },
+        { "kind": "message", "seq": 1, "role": "user", "text": "Check the morning digest.", "ts": "2026-11-02T09:00:19Z" }
+      ],
+      "events": [
         {
-          "kind": "run",
-          "ts": "2026-11-02T09:00:19Z",
-          "run": {
-            "id": "018f0b7c-0000-7000-8000-000000000061",
-            "agent_id": "018f0b7c-0000-7000-8000-000000000041",
-            "agent_name": "Assistant",
-            "trigger": "message",
-            "status": "succeeded",
-            "summary": "Posted the morning digest.",
-            "error_message": "",
-            "tokens": 200,
-            "started_at": "2026-11-02T09:00:00Z",
-            "finished_at": "2026-11-02T09:00:19Z"
-          },
-          "trigger": null,
-          "steps": 0,
-          "call_count": 0,
-          "tool_count": 0,
-          "reply": true
+          "id": "018f0b7c-0000-7000-8000-000000000071",
+          "chat_id": "018f0b7c-0000-7000-8000-000000000001",
+          "seq": 1,
+          "created_at": "2026-11-02T09:00:19Z",
+          "event": { "type": "user_message", "content": "Check the morning digest.", "attachments": [] }
         }
       ],
       "has_more": false
     }
   },
   { "type": "activity_run_unavailable", "run_id": "018f0b7c-0000-7000-8000-000000000001" },
+  { "type": "activity_list", "query": { "period": "7d", "query": "", "background": false, "limit": 50 }, "conversations": [], "total": 0 },
+  { "type": "activity_list_unavailable", "query": { "period": "7d", "query": "", "background": false, "limit": 50 } },
   { "type": "activity_conversation", "chat_id": "018f0b7c-0000-7000-8000-000000000001", "detail": null },
   {
     "type": "agent_coordination",

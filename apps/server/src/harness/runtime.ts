@@ -1,3 +1,4 @@
+import { uuidv7 } from "../platform/time.js";
 import { ApiError } from "../platform/errors.js";
 import { readWorkerOrigin, recordWorkerOutcome } from "../agents/store/coordination.js";
 import { agentThreadForChat } from "../agents/workspace.js";
@@ -57,7 +58,7 @@ import type { AgentStore } from "../agents/store.js";
 import type { Agent } from "../agents/types.js";
 import { AgentRunLifecycle } from "../agents/lifecycle.js";
 import { ChildResultDelivery, type ChildRunFinished } from "../agents/delivery.js";
-import { failStaleRuns } from "../agents/reconcile.js";
+import { exportPendingTraces, failStaleRuns } from "../agents/reconcile.js";
 import { AgentConflictJournal, createConflictHook } from "../agents/conflict.js";
 import { createRunHook, createCoordinationCompactionHook } from "../agents/run-hook.js";
 import { createTraceHook } from "../agents/trace-hook.js";
@@ -95,10 +96,10 @@ import { chatStager } from "../chats/stage.js";
 import { ConversationExecutors } from "./executors.js";
 import { TurnTools, chatExtensionNames } from "./turn-tools.js";
 import { appFunctionCheck } from "../agents/publish-app.js";
-import { appFunctionCall, appFunctionGate, createAppCallGate, renderAppsIndex } from "../agents/app-tools.js";
+import { appFunctionCall, appFunctionGate, createAppCallGate } from "../agents/app-tools.js";
 import type { IntegrationGateway } from "../integrations/plugins.js";
 import { IntegrationAccessStore } from "../platform/store/integration-access.js";
-import { mediaSpillingRegistry } from "./media-registry.js";
+import { mediaArtifactRegistry } from "./media-registry.js";
 import { createToolCallLimiter, toolLimitedRegistry } from "./tool-concurrency.js";
 import { turnBackend, type SubmitTurnInput, type TurnBackend, type TurnPlacement } from "./turn-backend.js";
 
@@ -212,7 +213,7 @@ export class GuildRuntime {
    *  dynamic per-org tool registration, execution + audit. */
   readonly integrationsRuntime: IntegrationsRuntime;
   /** The user-MCP chat runtime: the chat owner's servers declared as
-   *  mcp<length>_<server>_<tool> per turn, executed server-side with the stored
+   *  <slug>_<tool> per turn, executed server-side with the stored
    *  headers. */
   readonly userMcpRuntime: UserMcpRuntime;
   /** Skill tools, prompt index, materialization, and install fan-out. */
@@ -231,10 +232,11 @@ export class GuildRuntime {
    *  thread per script, 300 s deadline, no memory cap beyond wasm32). */
   private readonly codemodeSandbox = new CodemodeSandbox();
   /** The member's paired machines: the per-call target a file tool call
-   *  resolves through `machine`, and the list the prompt and `machine_list`
+   *  resolves through `machine`, and the list `machine_list`
    *  render. */
   private readonly machineTargets: MachineTargets;
   private readonly hub?: MachineDispatchHost;
+  private readonly trace?: TraceStore;
 
   readonly routeSupportsImages: (orgId: string, model: string | null) => Promise<boolean>;
 
@@ -245,15 +247,16 @@ export class GuildRuntime {
     this.log = log;
     this.stores = stores;
     this.hub = deps.hub;
+    this.trace = deps.trace;
     this.agents = deps.agents;
     this.toolArtifacts = stores.toolArtifacts;
-    // Every installed extension's tools spill their image parts before the
+    // Every installed extension's tools store their image parts before the
     // result is recorded (see media-registry.ts). Without object storage
     // there is nowhere to put the bytes, so the registry stays plain.
     this.registry = toolLimitedRegistry(
       objects === undefined
         ? createRegistry()
-        : mediaSpillingRegistry(createRegistry(), {
+        : mediaArtifactRegistry(createRegistry(), {
             stores: { artifacts: stores.toolArtifacts, objects },
             scopeOf: async (conversationId) => {
               const chatId = await this.chatOfConversation(conversationId);
@@ -376,7 +379,6 @@ export class GuildRuntime {
       {
         gateway: integrationGateway,
         events: stores.events,
-        artifacts: stores.toolArtifacts,
         objects,
         pool,
         chats: stores.chats,
@@ -390,7 +392,6 @@ export class GuildRuntime {
         store: stores.userMcp,
         masterKey: () => deps.masterKey(),
         log,
-        chatOfConversation,
         chatOwnerOf: async (chatId) => await stores.chats.ownerOf(chatId),
       },
       this.registry,
@@ -409,7 +410,6 @@ export class GuildRuntime {
       chats: stores.chats,
       turnCommands: stores.turnCommands,
       routeSupportsImages: this.routeSupportsImages,
-      ...(objects !== undefined ? { spill: { artifacts: stores.toolArtifacts, objects } } : {}),
       agentRuns: {
         postedMessage: (chatId, row) => this.agentRuns.postedMessage(chatId, row),
         runEnd: (chatId, inputs, failure) => {
@@ -485,7 +485,6 @@ export class GuildRuntime {
       allowShellTools: config.allowShellTools,
       chatOfConversation,
       attachments: stores.attachments,
-      artifacts: stores.toolArtifacts,
       ...(objects === undefined ? {} : { objects }),
       machineEnv: async (conversationId, request) => {
         const chatId = await chatOfConversation(conversationId);
@@ -502,6 +501,7 @@ export class GuildRuntime {
       },
       integrations: {
         isReadCall: (conversationId, callName, args) =>
+          !this.userMcpRuntime.hasTool(conversationId, callName) &&
           this.integrationsRuntime.isReadCall(conversationId, callName, args),
         gateDecision: (conversationId, callName, signal, callId) =>
           this.toolLimiter.run(
@@ -515,10 +515,6 @@ export class GuildRuntime {
           ),
       },
       appCallGate,
-      appsIndex: async (orgId, userId) => {
-        const rows = (await stores.apps.listVisible(orgId, [userId])).get(userId) ?? [];
-        return renderAppsIndex(rows);
-      },
       skillRuntime: this.skillsRuntime,
       machines: {
         list: (orgId, userId) => this.machineTargets.list(orgId, userId),
@@ -534,7 +530,39 @@ export class GuildRuntime {
         },
       },
       toolHooks: [
-        createRunHook(this.pool, (chatId, inputs) => this.agentRuns.runStart(chatId, inputs), chatOfConversation),
+        createRunHook(
+          this.pool,
+          async (chatId, inputs, conversationId) => {
+            await this.agentRuns.runStart(chatId, inputs);
+            if (!this.trace || !this.integrationsRuntime.hasUntracedShadowing(conversationId)) return;
+            try {
+              const run = await this.agents.runs.runningRunTraceForChat(chatId);
+              if (!run) return;
+              const tools = this.integrationsRuntime.shadowingForTrace(conversationId, run.run_id);
+              if (tools.length === 0) return;
+              const now = new Date();
+              void this.trace.recordSpan({
+                span_id: uuidv7(),
+                trace_id: run.run_id,
+                run_id: run.run_id,
+                parent_span_id: run.run_id,
+                org_id: run.org_id,
+                user_id: run.user_id,
+                chat_id: chatId,
+                session_id: run.session_id,
+                name: "personal_mcp.tool_shadowing",
+                span_type: "run",
+                status: "ok",
+                start_time: now,
+                end_time: now,
+                attributes: { tools, conversation_id: conversationId },
+              }).catch(() => {});
+            } catch {
+              // Tracing never changes the run.
+            }
+          },
+          chatOfConversation,
+        ),
         createCoordinationCompactionHook(this.pool, this.agents, chatOfConversation),
         createConflictHook(this.conflicts, chatOfConversation),
         ...(deps.trace !== undefined ? [createTraceHook(deps.trace, this.agents, chatOfConversation)] : []),
@@ -558,12 +586,8 @@ export class GuildRuntime {
     // models: false — guild's gateway carries only chat models, so the
     // scripts' `models.classify`/`generateImages` surface would be a dead
     // end and its description dead prompt weight.
-    // The default 3000-token inline budget drops the tail of the callable
-    // list once the agent tool set grows, so the section gets 1500 more: the
-    // coding tools carry a `machine` and a `cwd` argument, and the longest
-    // declarations are the first the budget would drop.
     this.codemodeExtension = createNamespacedCodemodeExtension(
-      { sandbox: this.codemodeSandbox, models: false, inlineBudget: 4500 },
+      { sandbox: this.codemodeSandbox, models: false },
       async (conversationId) => [
         ...BUILTIN_TOOL_GROUPS,
         ...(await this.integrationsRuntime.toolGroups(conversationId)),
@@ -659,6 +683,11 @@ export class GuildRuntime {
     // database sweeps.
     if (this.turns.ownsDatabase && !this.reconcileStarted) {
       this.reconcileStarted = true;
+      // Only startup recovers a span whose run_end a dead process lost: a
+      // run_end still in flight must not export twice.
+      await exportPendingTraces(this.pool, this.trace).catch((error: unknown) => {
+        this.log.warn({ err: error }, "pending trace export failed");
+      });
       await this.reconcileStaleRuns();
       this.reconcileTimer = setInterval(() => {
         void this.reconcileStaleRuns();
@@ -670,6 +699,7 @@ export class GuildRuntime {
   private async reconcileStaleRuns(): Promise<void> {
     await failStaleRuns({
       pool: this.pool,
+      trace: this.trace,
       log: this.log,
       runtime: {
         stopChat: (chatId) => this.stopChat(chatId),

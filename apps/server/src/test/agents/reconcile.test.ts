@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pino from "pino";
 import { AgentStore } from "../../agents/store.js";
 import { ChatStore } from "../../platform/store/chats.js";
-import { failStaleRuns } from "../../agents/reconcile.js";
+import { exportPendingTraces, failStaleRuns } from "../../agents/reconcile.js";
+import type { TraceStore } from "../../platform/trace.js";
 import type { ChildRunFinished } from "../../agents/delivery.js";
 import { ThreadStore } from "../../platform/store/thread.js";
 import { createAgentsTestEnv } from "./harness.js";
@@ -110,6 +111,37 @@ dbDescribe("stale run reconciliation", () => {
       runId: run.id,
     };
   }
+
+  it("exports the terminal span a lost run_end left pending", async () => {
+    const shown = await fixture({ ageMs: null });
+    await finishRun(shown.runId, 0);
+    await env!.db.query(
+      "UPDATE agent_runs SET trace_pending = true, trace_pending_inputs = '{7}', trace_pending_text = 'the answer' WHERE id = $1",
+      [shown.runId],
+    );
+    const exported: { id: string; terminal: boolean }[] = [];
+    const trace = {
+      capturesOtlpContent: false,
+      trackWrite: (write: Promise<void>) => write,
+      recordTrace: (span: { trace_id: string }, exportTerminal = true) => {
+        exported.push({ id: span.trace_id, terminal: exportTerminal });
+        return Promise.resolve();
+      },
+    } as unknown as TraceStore;
+    const count = await exportPendingTraces(env!.db, trace);
+    expect(count).toBe(1);
+    expect(exported.filter((span) => span.terminal)).toEqual([{ id: shown.runId, terminal: true }]);
+    const left = await env!.db.query<{ trace_pending: boolean }>(
+      "SELECT trace_pending FROM agent_runs WHERE id = $1",
+      [shown.runId],
+    );
+    expect(left.rows[0]!.trace_pending).toBe(false);
+    const cleared = await env!.db.query<{ trace_pending_inputs: string[] | null; trace_pending_text: string | null }>(
+      "SELECT trace_pending_inputs, trace_pending_text FROM agent_runs WHERE id = $1",
+      [shown.runId],
+    );
+    expect(cleared.rows[0]).toEqual({ trace_pending_inputs: null, trace_pending_text: null });
+  });
 
   /** The results the sweep handed to delivery for one child run. */
   async function childResults(_chatId: string, runId: string): Promise<ChildRunFinished[]> {

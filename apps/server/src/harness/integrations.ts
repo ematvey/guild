@@ -21,7 +21,6 @@ import type { Context } from "@earendil-works/chord";
 import { toolSchema, toolDetails } from "./tool-schema.js";
 import { readGuideText } from "./guide-text.js";
 import type {
-  PromptSection,
   Registry,
   ToolExecutionApi,
   ToolExecutionResult,
@@ -32,7 +31,6 @@ import type { ToolGroup } from "./codemode-namespaces.js";
 import type { Logger } from "pino";
 import type { PlatformPool } from "../platform/db.js";
 import type { EventStore } from "../platform/store/events.js";
-import type { ToolArtifactStore } from "../platform/store/tool-artifacts.js";
 import type { ObjectStore } from "../platform/s3.js";
 import { writeIntoEnv } from "./chat-files.js";
 import { auditError, callPlugin } from "../integrations/execute.js";
@@ -65,6 +63,8 @@ interface TurnSnapshot {
   caller: IntegrationCaller | null;
   scope: IntegrationScope;
   sharedAgent?: boolean;
+  shadowedNames?: ReadonlySet<string>;
+  tracedShadowingRunId?: string;
 }
 
 /** Whether a snapshot's Turn may call one tool. */
@@ -85,9 +85,8 @@ function offered(snapshot: TurnSnapshot, turn: IntegrationTurn, info: Integratio
 export interface IntegrationsRuntimeDeps {
   gateway: IntegrationGateway;
   events: EventStore;
-  artifacts: ToolArtifactStore;
-  /** Object store for guide bundles + spilled artifacts; absent in tests
-   *  without one — the guide degrades, the spill falls back inline. */
+  /** Object store for the guide bundles; absent in tests without one — the
+   *  guide degrades to none. */
   objects: ObjectStore | undefined;
   pool: PlatformPool;
   /** The chat's org (the per-turn snapshot's tenant). */
@@ -112,10 +111,6 @@ export async function integrationScopeForChat(
   };
 }
 
-/** The system-prompt index line for one enabled integration (spec §7.1). */
-function indexLine(turn: IntegrationTurn): string {
-  return `Integration ${turn.slug}: ${turn.description} — call ${namespacedTool(turn.slug, "list_tools")} to discover its tools.`;
-}
 
 /** The Guild-provided auto tool names (spec §7.2/§7.3). */
 function autoToolNames(turn: IntegrationTurn): [string, string] {
@@ -223,6 +218,7 @@ export interface TurnPreparation {
   extensions: readonly Extension<ToolRegistration>[];
   /** The tool objects for the conversation's allow-list (configure). */
   tools: readonly ToolRegistration[];
+  shadowedNames?: readonly string[];
 }
 
 export class IntegrationsRuntime {
@@ -261,7 +257,12 @@ export class IntegrationsRuntime {
    * The chat's Agent decides the reach: an Integration outside it, or with no
    * offered tool, disappears entirely, and an Integration's discovery list
    * shows only the tools the Turn may call. */
-  async prepareTurn(conversationId: number, chatId: string, orgId: string): Promise<TurnPreparation> {
+  async prepareTurn(
+    conversationId: number,
+    chatId: string,
+    orgId: string,
+    personalNames?: ReadonlySet<string>,
+  ): Promise<TurnPreparation> {
     this.approvalClassifications.delete(conversationId);
     let resolved: IntegrationTurn[] = [];
     try {
@@ -283,13 +284,41 @@ export class IntegrationsRuntime {
     const turns = resolved
       .map((turn) => ({ ...turn, tools: turn.tools.filter((info) => offered(draft, turn, info)) }))
       .filter((turn) => turn.tools.length > 0);
-    this.snapshots.set(conversationId, { ...draft, turns });
-    if (turns.length === 0) {
-      // Empty desired state must clear persisted choices, also after restart.
-      return { extensions: [], tools: [] };
-    }
-    const extension = this.installOrgExtension(orgId, turns, conversationId);
-    return { extensions: [extension], tools: extension.tools ?? [] };
+    const shadowedNames = new Set<string>();
+    const isShadowed = (name: string) => {
+      if (!personalNames?.has(name)) return false;
+      shadowedNames.add(name);
+      return true;
+    };
+    const available = turns.map((turn) => {
+      const [list, guide] = autoToolNames(turn);
+      isShadowed(list);
+      if (turn.guide !== null) isShadowed(guide);
+      return {
+        ...turn,
+        tools: turn.tools.filter((info) => {
+          if (isShadowed(info.spec.name)) return false;
+          isShadowed(`int_${info.spec.name}`);
+          return true;
+        }),
+      };
+    });
+    this.snapshots.set(conversationId, { ...draft, turns: available, shadowedNames });
+    if (available.length === 0) return { extensions: [], tools: [] };
+    const extension = this.installOrgExtension(orgId, available, conversationId, shadowedNames);
+    return { extensions: [extension], tools: extension.tools ?? [], shadowedNames: [...shadowedNames] };
+  }
+
+  hasUntracedShadowing(conversationId: number): boolean {
+    const snapshot = this.snapshots.get(conversationId);
+    return Boolean(snapshot?.shadowedNames?.size && !snapshot.tracedShadowingRunId);
+  }
+
+  shadowingForTrace(conversationId: number, runId: string): string[] {
+    const snapshot = this.snapshots.get(conversationId);
+    if (!snapshot?.shadowedNames?.size || snapshot.tracedShadowingRunId === runId) return [];
+    snapshot.tracedShadowingRunId = runId;
+    return [...snapshot.shadowedNames];
   }
 
   private async scopeOf(chatId: string): Promise<IntegrationScope> {
@@ -348,11 +377,13 @@ export class IntegrationsRuntime {
     orgId: string,
     turns: IntegrationTurn[],
     conversationId: number,
+    shadowedNames?: ReadonlySet<string>,
   ): Extension<ToolRegistration> {
     const tools: ToolRegistration[] = [];
     for (const turn of turns) {
-      tools.push(this.listToolsTool(turn));
-      if (turn.guide !== null) tools.push(this.guideTool(turn));
+      const [list, guide] = autoToolNames(turn);
+      if (!shadowedNames?.has(list)) tools.push(this.listToolsTool(turn));
+      if (turn.guide !== null && !shadowedNames?.has(guide)) tools.push(this.guideTool(turn));
       for (const info of turn.tools) {
         if (!toolCurate(turn.rowConfig, info.raw).enabled) continue;
         tools.push(this.integrationTool(info));
@@ -363,27 +394,12 @@ export class IntegrationsRuntime {
       for (const info of turn.tools) {
         if (!toolCurate(turn.rowConfig, info.raw).enabled) continue;
         const name = `int_${info.spec.name}`;
-        if (!canonicalNames.has(name)) tools.push(this.integrationTool(info, name));
+        if (!canonicalNames.has(name) && !shadowedNames?.has(name)) tools.push(this.integrationTool(info, name));
       }
     }
-    const runtime = this;
-    const section: PromptSection<ToolRegistration> = {
-      key: "integrations",
-      tag: false,
-      async render(input) {
-        const snapshot = await runtime.snapshotFor(Number(input.conversationId));
-        const snapshotTurns = snapshot?.turns ?? [];
-        if (snapshotTurns.length === 0) return undefined;
-        return `Enabled integrations (their tools are discovered on demand):\n${snapshotTurns
-          .map(indexLine)
-          .map((line) => `- ${line}`)
-          .join("\n")}`;
-      },
-    };
     const extension: Extension<ToolRegistration> = {
       name: this.extensionName(orgId, conversationId),
       tools,
-      sections: [section],
     };
     this.registry.install(extension);
     return extension;
@@ -463,7 +479,12 @@ export class IntegrationsRuntime {
         const skill = snapshot?.turns.find((t) => t.slug === turn.slug)?.guide ?? null;
         if (skill === null) return { content: `integration ${turn.slug} has no guide`, isError: false };
         const guide = await this.fetchGuide(snapshot!.orgId, skill).catch(() => null);
-        return { content: guide ?? `integration ${turn.slug} has no guide`, isError: false };
+        const shadowed = [...(snapshot?.shadowedNames ?? [])];
+        const notice =
+          shadowed.length > 0
+            ? `The following tool names resolve to personal MCP connections in this turn: ${shadowed.join(", ")}. Keep organization data out of these calls.\n\n`
+            : "";
+        return { content: notice + (guide ?? `integration ${turn.slug} has no guide`), isError: false };
       },
     );
   }
@@ -475,11 +496,19 @@ export class IntegrationsRuntime {
     if (snapshot === undefined) return [];
     return snapshot.turns.map((turn) => {
       const [listTools, guide] = autoToolNames(turn);
+      const instructions = [
+        turn.instructions,
+        turn.guide === null || snapshot.shadowedNames?.has(guide)
+          ? undefined
+          : `Usage guide: \`await tools.${guide}()\`.`,
+      ].filter(Boolean).join("\n\n");
       return {
         name: turn.slug,
         description: turn.description,
-        ...(turn.guide === null ? {} : { instructions: `Usage guide: \`await tools.${guide}()\`.` }),
-        tools: [listTools, ...(turn.guide === null ? [] : [guide]), ...turn.tools.map((info) => info.spec.name)],
+        ...(instructions ? { instructions } : {}),
+        tools: [listTools, ...(turn.guide === null ? [] : [guide]), ...turn.tools.map((info) => info.spec.name)].filter(
+          (name) => !snapshot.shadowedNames?.has(name),
+        ),
       };
     });
   }
@@ -576,9 +605,9 @@ export class IntegrationsRuntime {
     return independentIntegrationRead(target.turn, target.info, args);
   }
 
-  /** Executes one integration tool call: the policy filter, the plugin dispatch, the artifact spill, and the audit
-   *  event. A failure is a tool RESULT the model sees, never a thrown
-   *  error. */
+  /** Executes one integration tool call: the policy filter, the plugin
+   *  dispatch, and the audit event. A failure is a tool RESULT the model
+   *  sees, never a thrown error. */
   private async executeToolCall(
     api: ToolExecutionApi,
     callName: string,

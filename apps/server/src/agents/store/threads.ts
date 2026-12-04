@@ -4,6 +4,8 @@
 // title.
 
 import type { AgentThread as WireThread } from "@guild/wire/rest";
+import { ownerScope } from "../../platform/domain/access.js";
+import type { UserRow } from "../../platform/store/identity.js";
 import { ApiError } from "../../platform/errors.js";
 import { withTransaction, type PlatformPool } from "../../platform/db.js";
 import { uuidv7, uuidv5 } from "../../platform/time.js";
@@ -266,17 +268,18 @@ export class AgentThreadStore {
     );
   }
 
-  /** Recent active conversations and coordinator tasks owned by this Member. */
-  async displayThreads(agentId: string, userId: string): Promise<ThreadPage["threads"]> {
+  /** Recent active conversations and coordinator tasks in the viewer's read scope. */
+  async displayThreads(agentId: string, viewer: UserRow): Promise<ThreadPage["threads"]> {
     const result = await this.pool.query<Record<string, unknown>>(
       `SELECT ${THREAD_COLUMNS}, c.archived_at IS NOT NULL AS archived, c.deleted_at IS NOT NULL AS deleted
       FROM agent_threads t JOIN chats c ON c.id=t.chat_id
       LEFT JOIN agent_threads parent ON parent.id=t.parent_thread_id
       WHERE (t.agent_id=$1 OR (parent.agent_id=$1 AND parent.execution_role='coordinator'))
-        AND t.user_id=$2 AND agent_display_thread(t.type, c.internal, parent.execution_role)
+        AND c.org_id=$2 AND ($3::uuid IS NULL OR t.user_id=$3)
+        AND agent_display_thread(t.type, c.internal, parent.execution_role)
         AND c.archived_at IS NULL AND c.deleted_at IS NULL
-      ORDER BY t.last_activity_at DESC,t.id DESC LIMIT $3`,
-      [agentId, userId, MAX_THREAD_PAGE],
+      ORDER BY t.last_activity_at DESC,t.id DESC LIMIT $4`,
+      [agentId, viewer.org_id, ownerScope(viewer) ?? null, MAX_THREAD_PAGE],
     );
     return result.rows.map((row) => ({
       ...toThread(row),

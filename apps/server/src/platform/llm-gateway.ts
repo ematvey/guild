@@ -12,7 +12,7 @@ import {
   type ProviderChunk,
   type ToolSpec,
 } from "./provider/types.js";
-import { enforceQuota, newRequestId, type UsageEvent, type UsageSink, usageCostUsd, errorText } from "./usage.js";
+import { enforceQuota, newRequestId, type UsageEvent, type UsageSink, usageCostUsd } from "./usage.js";
 import type { TraceStore } from "./trace.js";
 import type { GatewayStore } from "./store/gateway.js";
 import type { MediaResolver } from "./media-ref.js";
@@ -39,6 +39,9 @@ export interface GatewayContext {
   gatewayStore: GatewayStore;
   usage: UsageSink;
   trace: TraceStore;
+  /** Server log: a provider failure keeps its operator detail here while
+   *  the client reads the short message. */
+  log: { warn(obj: Record<string, unknown>, msg: string): void };
   /** Image references in the conversation resolve to bytes here, once per
    *  worker (chats/media-ref.ts). */
   media: Pick<MediaResolver, "resolveMessages">;
@@ -92,6 +95,14 @@ export function readTraceHeaders(headers: Record<string, unknown>, credential: G
     turn: turn !== null && /^-?\d+$/.test(turn) ? Number(turn) : null,
     cause: headerOr(headers, "x-guild-cause") ?? "",
   };
+}
+
+/** Whether the call comes from the harness's durable Turn, which retries the
+ *  whole gateway call itself and so gets one provider attempt. Every other
+ *  internal caller — the approval judge — has no outer retry and keeps the
+ *  full budget. */
+export function isDurableTurn(credential: GatewayCredential, headers: GatewayTraceHeaders): boolean {
+  return credential.internal && headers.cause !== "" && !headers.internalCaller;
 }
 
 /** Credential resolved by a gateway auth extractor: a real api_keys row, or
@@ -150,7 +161,9 @@ export interface RoutedCall {
 
 /** Resolves the org route for `model`, enforces the route quota, and opens
  *  the provider stream. Model scoping is the same as in-app chat: whatever
- *  the org's route table resolves. */
+ *  the org's route table resolves. `attempts` is the provider attempt budget
+ *  for this call: the in-app harness asks for one, because the durable run
+ *  retries the gateway call itself. */
 export async function dispatch(
   ctx: GatewayContext,
   orgId: string,
@@ -160,6 +173,8 @@ export async function dispatch(
   tools: ToolSpec[] | null,
   clientMaxTokens: number | null,
   clientTemperature: number | null = null,
+  attempts?: number,
+  onProviderError?: (provider: string, error: string) => void,
 ): Promise<RoutedCall> {
   const route = await ctx.gatewayStore.resolveRoute(orgId, model, ctx.masterKey());
   await ctx.usage.ensureOnce();
@@ -196,11 +211,12 @@ export async function dispatch(
       // A client that names its own temperature wins; otherwise the route's
       // configured default applies (null = provider default).
       temperature: clientTemperature ?? route.temperature,
+      attempts,
     })
     .catch((error: unknown) => {
-      throw new ProxyError(
-        new ApiError(502, "provider_error", error instanceof ProviderError ? error.message : errorText(error)),
-      );
+      const failure = providerFailure(error, ctx.log);
+      onProviderError?.(route.provider, failure.message);
+      throw new ProxyError(failure);
     });
   return {
     stream,
@@ -210,6 +226,21 @@ export async function dispatch(
     priceOut: route.priceOut,
     usage: ctx.usage,
   };
+}
+
+/** The client-facing failure for a provider call: a stable, short message.
+ *  The operator detail (upstream status, body head, transport text) goes to
+ *  the server log, never to the client. */
+export function providerFailure(
+  error: unknown,
+  log: { warn(obj: Record<string, unknown>, msg: string): void },
+): ApiError {
+  if (!(error instanceof ProviderError)) {
+    log.warn({ err: error }, "provider call failed");
+    return new ApiError(502, "provider_error", "provider error");
+  }
+  log.warn({ kind: error.kind, detail: error.detail }, "provider call failed");
+  return new ApiError(502, "provider_error", error.message);
 }
 
 /** Validates a client-specified sampling temperature. Absent = null (the
@@ -385,6 +416,8 @@ export interface GatewayTraceEmission {
   startedAt: number;
   /** The request body's character length. */
   promptChars: number;
+  input?: string;
+  systemInstructions?: string;
 }
 
 interface UsageRecordOptions {
@@ -395,6 +428,7 @@ interface UsageRecordOptions {
   trace?: GatewayTraceEmission;
   /** Trace outcome fields the caller knows at settle time. */
   completionChars?: number;
+  output?: string;
   finishReason?: string | null;
   error?: string;
   /** The wire mode (streaming endpoints pass true). */
@@ -437,6 +471,9 @@ async function emitTrace(
     error: opts.error ?? "",
     verdict: null,
     verdict_reason: "",
+    input: t.input,
+    systemInstructions: t.systemInstructions,
+    output: opts.output,
     prompt_chars: t.promptChars,
     completion_chars: opts.completionChars ?? 0,
   });
@@ -475,8 +512,8 @@ export async function recordUsageSync(
 
 /** Usage recording for a stream that exited without its final frame
  *  (provider error after frames, or a client disconnect): a request that
- *  produced anything is billed; a stream that produced nothing records
- *  nothing. Fire-and-forget. */
+ *  produced anything is billed. Provider errors before the first frame are
+ *  traced without billing. Fire-and-forget. */
 export function recordUsageDropped(
   usage: UsageSink,
   credential: GatewayCredential,
@@ -487,12 +524,15 @@ export function recordUsageDropped(
   counters: StreamUsageCounters,
   opts: UsageRecordOptions = {},
 ): void {
-  if (counters.frames === 0) return;
+  const billable = counters.frames > 0;
+  if (!billable && !(opts.trace && opts.error)) return;
   void (async () => {
     const requestId = opts.requestId ?? opts.trace?.requestId ?? newRequestId();
-    await usage.record(
-      usageEvent(credential, model, provider, priceIn, priceOut, counters.tokensIn, counters.tokensOut, requestId),
-    );
+    if (billable) {
+      await usage.record(
+        usageEvent(credential, model, provider, priceIn, priceOut, counters.tokensIn, counters.tokensOut, requestId),
+      );
+    }
     await emitTrace(credential, model, provider, priceIn, priceOut, counters, requestId, {
       ...opts,
       finishReason: opts.finishReason ?? null,

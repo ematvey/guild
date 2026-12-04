@@ -123,9 +123,10 @@ export interface CodemodeCallRow {
   error?: string;
 }
 
-/// Download card on a spilled tool_result (the server puts it in
-/// meta.card): filename, size and the artifact id to fetch bytes from.
-/// `path` is the model-facing materialized path — shown for context, not
+/// Download card on a tool_result whose result was stored as an artifact
+/// (meta.card): filename, size and the artifact id to fetch bytes from. It
+/// renders the history written before the server stopped storing text
+/// results; `path` is the path that history names, shown for context, not
 /// clickable.
 export interface ArtifactCard {
   card: "artifact";
@@ -607,7 +608,7 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
       });
       break;
     case "turn_error":
-      append(blocks, { kind: "error", text: `Turn failed: ${ev.message}`, key: nextKey() });
+      append(blocks, { kind: "error", text: ev.message, key: nextKey() });
       break;
     case "child_spawned":
       append(blocks, {

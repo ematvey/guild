@@ -80,7 +80,7 @@ The system prompt of a Turn has two parts:
 
 The Workspace files are read again at every admission and resume, so an Agent that edits them changes its next Turn. They are capped at 32 KiB together. When `AGENTS.md` contains a verbatim superseded delegation template, the prompt uses the current template and the stored file stays as written. Project instructions come from the Member's Machine: `AGENTS.md` files from the git root to the working directory, plus `MEMORY.md`. They are stored with the Thread so that a resumed Turn keeps them.
 
-Attachments become part of the message, including when an inbox request becomes a coordinator Input. Document text is inlined, images go as image parts when the model accepts them, and other media get a note. The bytes are also materialized at `/tmp/attachments/<run>/`, for every Input the Turn takes: an Input placed mid-Turn (a steer, a child result) adds its files before the next Tool call. The `read` tool can open files in the current Run’s attachment directory. Parallel Turns keep separate directories. Starting a Turn or writing new attachments scans the next page of Run directories before writing files. Finished Runs’ directories can be reclaimed immediately. Directories without a saved Run are reclaimed after five minutes. Active Runs keep their files. `download` fetches any file of the Thread, and any file its child results carry, into a working folder at a path the call names; `send_file` takes a file of a working folder back into the Thread as an Attachment.
+Attachments become part of the message, including when an inbox request becomes a coordinator Input. Document text is inlined, images go as image parts when the model accepts them, and other media get a note. The bytes are also materialized at `/tmp/attachments/<run>/`, for every Input the Turn takes: an Input placed mid-Turn (a steer, a child result) adds its files before the next Tool call. The `read` tool can open files in the current Run’s attachment directory. Parallel Turns keep separate directories. Starting a Turn or writing new attachments scans the next page of Run directories before writing files. Finished Runs’ directories can be reclaimed immediately. Directories without a saved Run are reclaimed after five minutes. Active Runs keep their files. `download` fetches an Attachment of the Thread, including one its child results carry, into a working folder at a path the call names; `send_file` takes a file of a working folder back into the Thread as an Attachment.
 
 Compaction replaces the older context with a summary. It runs automatically, or on request, and its summary waits for the running Turn to end. Context usage is the token count of the last completed model call since the last compaction.
 
@@ -91,10 +91,10 @@ One default, for every Thread: a file tool without `machine` acts on the Agent's
 | Tool | Without `machine` | With `machine` |
 | --- | --- | --- |
 | `read`, `write`, `edit`, `bash` | The Agent's Workspace, in the sandbox | That Machine, in `cwd` |
-| `download` | Writes a file of the Thread into the Workspace | Writes it on that Machine |
+| `download` | Writes an Attachment of the Thread into the Workspace | Writes it on that Machine |
 | `send_file` | Reads a file of the Workspace into the Thread | Reads it from that Machine |
 
-**A Machine named per call.** Every file tool takes `machine`: its id, or a label unique among the caller's Machines. The call then runs on that Machine instead of the sandbox, and `cwd` names the folder it runs in. Without `cwd` it runs in the Machine's home directory, read once and kept until the Machine goes offline, and no folder carries from one call to the next, so a command writes `cd <folder> && …`. A Machine the caller did not pair is not addressable, and `cwd` without `machine` is refused. The `machines` prompt section and the `machine_list` tool carry the same list: label, id and live flag.
+**A Machine named per call.** Every file tool takes `machine`: its id, or a label unique among the caller's Machines. The call then runs on that Machine instead of the sandbox, and `cwd` names the folder it runs in. Without `cwd` it runs in the Machine's home directory, read once and kept until the Machine goes offline, and no folder carries from one call to the next, so a command writes `cd <folder> && …`. A Machine the caller did not pair is not addressable, and `cwd` without `machine` is refused. The `machines` Code Mode namespace offers `machine_list`, which returns labels, ids, live status, and guidance for targeting a Machine.
 
 **The target decides the card.** The Approval gate classifies a call by what it names: `machine` present means the call reaches the Member's own computer, and it takes a card; without `machine` the call stays inside the sandbox and takes the batch contract. Because the default really is the sandbox, the classification and the environment agree.
 
@@ -102,7 +102,7 @@ One default, for every Thread: a file tool without `machine` acts on the Agent's
 
 **Machine.** A Tool call goes out on the Machine link as a dispatch and comes back as a result. If no live link holds the Machine, the call fails at once as `machine offline`. A result from a link that no longer holds the Machine is dropped. When a Machine reconnects, or its old link is unregistered, every call pending on the old link settles as "execution outcome is unknown; do not retry". The Agent must check before repeating anything outside the server.
 
-**Large results.** A tool result over 64 KiB is saved as a Tool artifact. The Thread event shows a pointer to it, and the model's context keeps the whole result.
+**Large results.** A Tool result is bounded by its own tool's window. Past that window the call's environment writes the whole output to a file and the result text names it: in the sandbox agent's temporary directory, and on a Machine in `.guild/full-output/` inside the call's workspace, so the file tools reach it; the folder ignores itself, so a repository stays clean. The Thread event carries the result as the model saw it. No Tool artifact is made for text.
 
 **Shared Workspace.** Turns of one Agent may run in parallel on its Workspace. Each Run records the paths it writes, keyed by the Machine the call ran on, so two Machines never collide on one path. When a Turn writes a path that another live Turn of the same Agent also wrote, the writer gets a warning on its tool result. The other Turn gets one system message if it started earlier. The Member is not told: the Agent resolves its own conflict.
 
@@ -165,6 +165,9 @@ A delivered message is an entry in the receiving Thread's conversation, written 
 3. Drains idle Inputs.
 4. Recomputes `generating`.
 5. Fails expired Turn commands.
+6. Exports the terminal trace of every Run whose settlement held it back (see below).
+
+**A Run settled before its Turn ends.** A Turn's Inputs only grow, so a Run whose Thread takes on a Run for Inputs it does not hold has already ended: it settles at once, even before its `run_end` arrives. Its status is then provisional, and its terminal trace span waits. The Run row records that the span is pending, with the Inputs and the text the span needs. The `run_end` that follows fixes the status and exports the span once. A restart exports the spans still pending, with the status each row carries, before the interval sweep starts: a `run_end` still in flight must not export twice.
 
 A Turn cut off mid-Step resumes from its last recorded entry. A Tool call cut off on a Machine settles as unknown (see above).
 
@@ -187,6 +190,8 @@ A Turn cut off mid-Step resumes from its last recorded entry. A Tool call cut of
 - Event sources (webhooks, chat messages) cannot trigger a Routine yet; only time can.
 
 ## Coordinator execution
+
+New Agents, including personal Assistants, start with coordination disabled by default. An Agent enables it through `resources.assistant.enabled`.
 
 A shared Agent inbox records a Member's message without running a model there. An atomic event capture creates a durable attributed coordination Input, delivered to the Agent's single internal coordinator. Inputs carry stable IDs, Member identity, source Thread/message references and causal origin. Ordinary independently started Threads continue running normally; their Member messages and final replies enter coordinator context passively without waking it.
 

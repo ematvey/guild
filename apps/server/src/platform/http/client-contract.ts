@@ -6,15 +6,17 @@ export const CONTROL_API = "/api/v1/control";
 const identity = /^\/(?:auth\/(?:login|logout|refresh|me|oidc\/(?:status|login))|ws\/ticket)$/;
 const common = /^\/(?:models$|orgs\/[^/]+\/logo$|access(?:\/|$)|apps(?:\/|$))/;
 const work =
-  /^\/(?:chats|threads|attachments|tool_artifacts|api-keys|projects|machines|sidebar|assistant|inbox|releases|push|me|preview_link)(?:\/|$)/;
+  /^\/(?:chats|threads|attachments|tool_artifacts|api-keys|projects|machines|sidebar|assistant|inbox|releases|push|me|preview_link|mcp)(?:\/|$)/;
 const control = /^\/(?:admin|activity|usage|api-keys|mcp|registry|events|org|runs)(?:\/|$)/;
 const workAgents = /^\/agents(?:$|\/[^/]+\/(?:routines|threads|turns)(?:\/|$))/;
 
 export function isWorkRequest(req: FastifyRequest): boolean {
   const url = req.routeOptions.url;
-  return url?.startsWith(WORK_API + "/") === true || (
-    url?.startsWith("/api/v1/") === true && !url.startsWith(CONTROL_API + "/") &&
-    req.headers["x-guild-client-surface"] === "guild"
+  return (
+    url?.startsWith(WORK_API + "/") === true ||
+    (url?.startsWith("/api/v1/") === true &&
+      !url.startsWith(CONTROL_API + "/") &&
+      req.headers["x-guild-client-surface"] === "guild")
   );
 }
 
@@ -38,7 +40,7 @@ export function registerClientContracts(scope: FastifyInstance): void {
     const workAgent = workAgents.test(suffix) && (read || suffix !== "/agents");
     const workAuth = /^\/auth\/(?:pair|pairing-tokens)(?:\/|$)/.test(suffix);
     const controlAgent = /^\/agents(?:\/|$)/.test(suffix);
-    const controlChatRead = read && /^\/(?:chats|threads|attachments|tool_artifacts)(?:\/|$)/.test(suffix);
+    const controlChatRead = read && /^\/(?:chats|threads|attachments|tool_artifacts|preview_link)(?:\/|$)/.test(suffix);
     const prefixes = [
       ...(shared || work.test(suffix) || workSkill || workAgent || workAuth ? [WORK_API] : []),
       ...(shared || control.test(suffix) || controlAgent || skill || controlChatRead ? [CONTROL_API] : []),

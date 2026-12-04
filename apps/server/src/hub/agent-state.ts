@@ -2,8 +2,8 @@
 // Integrations a member may attach, one run, one agent's routines, one
 // user's threads with an agent, and the skill catalog.
 // Each frame is scoped to the users allowed to read it — an agent's run and
-// routines reach only members who may see that agent, a thread list only its
-// owner, an agent list is filtered per member — and carries the whole current
+// routines reach only members who may see that agent, thread lists follow the
+// admin-or-owner read scope, and agent lists are filtered per member — and carries the whole current
 // value, so the client replaces (or, for a run, upserts) and never re-fetches.
 // Table triggers NOTIFY every write (migrations/0101_agent_notify.sql, and
 // 0102 for an agent rename, which moves its threads' chat trees); each
@@ -27,11 +27,11 @@ import type {
   AgentRoutine as StoreRoutine,
   AgentRun as StoreRun,
 } from "../agents/types.js";
-import { ACTIVITY_CONVERSATION_PAGE, type Agent, type AgentRoutine, type AgentRun } from "@guild/wire/rest";
+import { ACTIVITY_CONVERSATION_PAGE, type ActivityConversationRow, type Agent, type AgentRoutine, type AgentRun } from "@guild/wire/rest";
 import { ApiError } from "../platform/errors.js";
 import type { OrgPayload } from "../platform/notify.js";
-import { canReadOwned, readsWholeOrg } from "../platform/domain/access.js";
-import { groupConversation, type ConversationHistoryStore } from "../platform/store/conversation-history.js";
+import { canReadOwned, ownerScope, readsWholeOrg } from "../platform/domain/access.js";
+import { withConversationTotals, type ConversationHistoryStore } from "../platform/store/conversation-history.js";
 import type { IdentityStore } from "../platform/store/identity.js";
 import type { SkillStore } from "../platform/store/skills.js";
 import type { AppStore } from "../platform/store/apps.js";
@@ -61,11 +61,11 @@ export interface AgentStateDeps {
     readonly threads: Pick<AgentThreadStore, "displayThreads">;
   };
   readonly identity: Pick<IdentityStore, "getUsers">;
-  readonly conversationHistory: Pick<ConversationHistoryStore, "detail" | "runCounts" | "threadOfRun" | "watchedChatsOwnedBy">;
+  readonly conversationHistory: Pick<ConversationHistoryStore, "list" | "detail" | "runCounts" | "threadOfRun" | "watchedChatsOwnedBy">;
   readonly skills: Pick<SkillStore, "catalog" | "installsForUsers">;
   /** The Apps each member sees. */
   readonly apps: Pick<AppStore, "listVisible">;
-  readonly trace: Pick<TraceStore, "callCounts">;
+  readonly trace: Pick<TraceStore, "callCounts" | "sessionTotals">;
   /** Integration audiences: each Agent's warnings and each member's
    *  attachable Integrations. */
   readonly integrationAccess: Pick<
@@ -224,13 +224,15 @@ export class AgentStateFeed {
   }
 
   /** `guild_agent_threads`: one user's threads with one agent moved. */
-  threads({ agent_id: agentId, user_id: userId }: OrgPayload): void {
-    if (agentId === null || userId === null) return;
-    void this.chains.run(
-      `threads:${userId}:${agentId}`,
-      "guild_agent_threads",
-      () => this.sendThreads(userId, agentId),
-    );
+  threads({ org_id: orgId, agent_id: agentId, user_id: ownerId }: OrgPayload): void {
+    if (agentId === null || ownerId === null) return;
+    void this.chains.run(`threads:${agentId}`, "guild_agent_threads", async () => {
+      const users = this.ctx.hub.memberUsersOfOrg(orgId);
+      const members = await this.ctx.identity.getUsers(users);
+      const readers = members.filter((member) => member.org_id === orgId && canReadOwned(member, ownerId));
+      const visible = new Set(await this.store.grants.visibleUserIds(agentId, readers.map((reader) => reader.id)));
+      await Promise.all(readers.filter((reader) => visible.has(reader.id)).map((reader) => this.sendThreads(reader, agentId)));
+    });
   }
 
   async syncCoordination(pool: PlatformPool, orgId: string, userId: string, sink: SocketSink, seed = false): Promise<void> {
@@ -414,7 +416,8 @@ export class AgentStateFeed {
           detail: page === null ? null : {
             conversation: page.header,
             related_threads: page.relatedThreads,
-            items: groupConversation(page.messages, page.runs, () => ({ call_count: 0, tool_count: 0 })),
+            items: page.items,
+            events: page.events,
             has_more: page.hasMore,
           },
         },
@@ -441,6 +444,73 @@ export class AgentStateFeed {
     for (const id of await this.ctx.conversationHistory.watchedChatsOwnedBy(orgId, userId, [...chats])) {
       this.conversationChanged(id);
     }
+  }
+
+  async syncActivityList(user: UserRow, sink: SocketSink, seed = false): Promise<void> {
+    const query = sink.activityList;
+    if (query === null) return;
+    await this.chains.run(`activity-list:${user.id}`, "activity_list", async () => {
+      if (sink.activityList !== query) return;
+      const days = query.period === "24h" ? 1 : query.period === "7d" ? 7 : 30;
+      let conversations: ActivityConversationRow[];
+      let total: number;
+      try {
+        const viewer = seed ? (await this.ctx.identity.getUsers([user.id]))[0] : user;
+        if (viewer?.org_id !== user.org_id) return;
+        const result = await this.ctx.conversationHistory.list({
+          orgId: viewer.org_id, userId: ownerScope(viewer), from: new Date(Date.now() - days * 86_400_000),
+          includeBackground: query.background && readsWholeOrg(viewer),
+          agentId: query.agent_id, query: query.query, limit: query.limit, offset: 0,
+        });
+        conversations = await withConversationTotals(this.ctx.trace, user.org_id, result.rows);
+        total = result.total;
+      } catch (error) {
+        // The page offers a retry instead of waiting for a frame that will
+        // not come. It shares the list's key, so the next list that reads
+        // whole replaces it even when its content is unchanged. The chain
+        // still reports the failure to the log.
+        if (sink.activityList === query) {
+          sendChanged(sink, "activity_list", { type: "activity_list_unavailable", query }, seed);
+        }
+        throw error;
+      }
+      if (sink.activityList !== query) return;
+      sendChanged(sink, "activity_list", { type: "activity_list", query, conversations, total }, seed);
+    });
+  }
+
+  activityListChanged(orgId?: string): void {
+    const readers = this.ctx.hub.memberUsers().filter((member) => (orgId === undefined || member.orgId === orgId) &&
+      this.ctx.hub.memberSinksOfUser(member.userId).some((sink) => sink.activityList !== null));
+    if (readers.length === 0) return;
+    this.coalesce(`activity-list-refresh:${orgId ?? "all"}`, async () => {
+      const users = await this.ctx.identity.getUsers(readers.map((member) => member.userId)).catch(() => {
+        // No viewer row, so every watching socket hears that its list could
+        // not be read rather than keeping a stale one. The report joins the
+        // user's list chain, so a newer sync still wins.
+        for (const member of readers) {
+          const sinks = this.ctx.hub
+            .memberSinksOfUser(member.userId)
+            .filter((sink) => sink.activityList !== null);
+          if (sinks.length === 0) continue;
+          void this.chains.run(`activity-list:${member.userId}`, "activity_list", async () => {
+            for (const sink of sinks) {
+              const query = sink.activityList;
+              if (query !== null) {
+                sendChanged(sink, "activity_list", { type: "activity_list_unavailable", query });
+              }
+            }
+          });
+        }
+        return [];
+      });
+      const orgByUser = new Map(readers.map(({ userId, orgId }) => [userId, orgId]));
+      await Promise.all(users.flatMap((user) =>
+        orgByUser.get(user.id) === user.org_id
+          ? this.ctx.hub.memberSinksOfUser(user.id).map((sink) => this.syncActivityList(user, sink))
+          : [],
+      ));
+    });
   }
 
   conversationChanged(chatId: string): void {
@@ -574,12 +644,10 @@ export class AgentStateFeed {
       this.sendKeyed(userId, `agent_routines:${agentId}`, frame);
   }
 
-  private async sendThreads(userId: string, agentId: string): Promise<void> {
-    if (!this.connected(userId)) return;
-    const viewers = await this.store.grants.visibleUserIds(agentId, [userId]);
-    if (viewers.length === 0) return;
-    const threads = (await this.store.threads.displayThreads(agentId, userId)).map(wireThread);
-    this.sendKeyed(userId, `agent_threads:${agentId}`, {
+  private async sendThreads(viewer: UserRow, agentId: string): Promise<void> {
+    if (!this.connected(viewer.id)) return;
+    const threads = (await this.store.threads.displayThreads(agentId, viewer)).map(wireThread);
+    this.sendKeyed(viewer.id, `agent_threads:${agentId}`, {
       type: "agent_threads",
       agent_id: agentId,
       threads,

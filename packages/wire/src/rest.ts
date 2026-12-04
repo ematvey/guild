@@ -57,6 +57,7 @@ export type ThreadEvent =
       meta?: Json | null;
       images?: string[];
       kind?: ToolKind;
+      /** The spilled artifact for an oversized result. */
       artifact_id?: string;
     }
   | {
@@ -289,6 +290,41 @@ export interface ConversationRow {
   deleted: boolean;
 }
 
+export type ActivityPeriod = "24h" | "7d" | "30d";
+export const ACTIVITY_LIST_PAGE = 50;
+export const ACTIVITY_LIST_MAX = 5000;
+
+export interface ActivityListQuery {
+  period: ActivityPeriod;
+  query: string;
+  background: boolean;
+  agent_id?: string;
+  limit: number;
+}
+
+export interface ActivityConversationRow {
+  internal?: boolean;
+  id: string;
+  title: string | null;
+  owner: ConversationOwner;
+  agent: ConversationAgent | null;
+  thread: ConversationThread | null;
+  created_at: string;
+  last_activity_at: string;
+  messages: number;
+  runs: number;
+  open_runs: number;
+  failed_runs: number;
+  archived: boolean;
+  deleted: boolean;
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+  errors: number;
+  calls: number;
+  tool_calls: number;
+}
+
 export interface ConversationRunRow {
   id: string;
   agent_id: string;
@@ -316,12 +352,10 @@ export interface ConversationRunItem {
   run: ConversationRunRow;
   /** The user message that started the run, when the page holds it. */
   trigger: string | null;
-  /** Model and tool calls in the run, from the trace store. */
   steps: number;
   call_count: number;
   tool_count: number;
-  /** True when an assistant message inside the run window follows the row:
-   *  the reply renders there, so the row does not repeat it. */
+  /** True when an assistant message inside the run window follows the row. */
   reply: boolean;
 }
 
@@ -332,7 +366,9 @@ export type ConversationItem = ConversationMessageItem | ConversationRunItem;
 export interface ConversationSnapshot {
   related_threads?: { id: string; title: string | null; internal: boolean }[];
   conversation: ConversationRow;
+  /** Messages for the Control Center bundle and the desktop client. */
   items: (ConversationMessageItem | ConversationRunItem)[];
+  events: ThreadEventRow[];
   /** True when an older page of messages exists. */
   has_more: boolean;
 }

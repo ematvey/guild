@@ -25,6 +25,8 @@ pub enum WsClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity_chat_id: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity_list: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         coordination_agent_id: Option<Uuid>,
     },
     /// The member socket's duplex read-mark: moves the caller's marker to
@@ -287,6 +289,16 @@ pub enum WsServerMsg {
     ActivityRunUnavailable {
         run_id: Uuid,
     },
+    ActivityList {
+        query: serde_json::Value,
+        conversations: Vec<serde_json::Value>,
+        total: u32,
+    },
+    /// The requested Activity list could not be read; the client offers a
+    /// retry.
+    ActivityListUnavailable {
+        query: serde_json::Value,
+    },
     /// The newest Activity Conversation page visible to the selected viewer.
     ActivityConversation {
         chat_id: Uuid,
@@ -365,6 +377,7 @@ mod tests {
             chat_id: Some(Uuid::nil()),
             run_id: None,
             activity_chat_id: None,
+            activity_list: None,
             coordination_agent_id: None,
         };
         let json = serde_json::to_string(&sync).unwrap();

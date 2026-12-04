@@ -15,6 +15,7 @@ import { assistantMessageEvent } from "../../platform/domain/thread-events.js";
 import { createAgentsTestEnv } from "./harness.js";
 import type { HubTestEnv } from "../support/hub-env.js";
 import type { ChildRunFinished } from "../../agents/delivery.js";
+import type { TraceStore } from "../../platform/trace.js";
 
 const env: HubTestEnv | null = await createAgentsTestEnv();
 const dbDescribe = env === null ? describe.skip : describe;
@@ -125,6 +126,85 @@ dbDescribe("agent run lifecycle", () => {
     expect(chunks.rows).toHaveLength(1);
     expect(chunks.rows[0]!.text).toContain("What is bread?");
     expect(chunks.rows[0]!.seq_to).toBeGreaterThan(chunks.rows[0]!.seq_from);
+  });
+
+  it("exports the terminal span once, with the outcome the run really had", async () => {
+    const exported: { id: string; status: string; terminal: boolean }[] = [];
+    const pending: Promise<void>[] = [];
+    const trace = {
+      capturesOtlpContent: false,
+      trackWrite: (write: Promise<void>) => {
+        pending.push(write);
+        return write;
+      },
+      recordTrace: (span: { trace_id: string; status: string }, exportTerminal = true) => {
+        exported.push({ id: span.trace_id, status: span.status, terminal: exportTerminal });
+        return Promise.resolve();
+      },
+    } as unknown as TraceStore;
+    const withTrace = new AgentRunLifecycle({
+      pool: env!.db, log: pino({ level: "silent" }), runs: store.runs, trace,
+    });
+    await withTrace.runStart(chatId, [1010]);
+    const early = (await openRuns())[0]!;
+    // The next run starts before the first one's run_end: the first settles
+    // early, but its terminal span waits for the real outcome.
+    await withTrace.runStart(chatId, [1011]);
+    await Promise.all(pending);
+    expect(exported.filter((span) => span.terminal)).toHaveLength(0);
+    // The row says a terminal span is still owed, so a restart exports it.
+    const pendingRow = await env!.db.query<{ trace_pending: boolean }>(
+      "SELECT trace_pending FROM agent_runs WHERE id = $1",
+      [early.id],
+    );
+    expect(pendingRow.rows[0]!.trace_pending).toBe(true);
+    await withTrace.runEnd(chatId, [1010], "the late failure");
+    await Promise.all(pending);
+    expect(exported.filter((span) => span.terminal)).toEqual([
+      { id: early.id, status: "failed", terminal: true },
+    ]);
+    expect((await store.runs.getRun(early.id)).status).toBe("failed");
+    const cleared = await env!.db.query<{ trace_pending: boolean }>(
+      "SELECT trace_pending FROM agent_runs WHERE id = $1",
+      [early.id],
+    );
+    expect(cleared.rows[0]!.trace_pending).toBe(false);
+    await withTrace.runEnd(chatId, [1011], null);
+  });
+
+  it("keeps every run settled early until its own run_end arrives", async () => {
+    const exported: { id: string; status: string; terminal: boolean }[] = [];
+    const pending: Promise<void>[] = [];
+    const trace = {
+      capturesOtlpContent: false,
+      trackWrite: (write: Promise<void>) => {
+        pending.push(write);
+        return write;
+      },
+      recordTrace: (span: { trace_id: string; status: string }, exportTerminal = true) => {
+        exported.push({ id: span.trace_id, status: span.status, terminal: exportTerminal });
+        return Promise.resolve();
+      },
+    } as unknown as TraceStore;
+    const withTrace = new AgentRunLifecycle({
+      pool: env!.db, log: pino({ level: "silent" }), runs: store.runs, trace,
+    });
+    await withTrace.runStart(chatId, [1020]);
+    const first = (await openRuns())[0]!;
+    await withTrace.runStart(chatId, [1021]);
+    const second = (await openRuns())[0]!;
+    await withTrace.runStart(chatId, [1022]);
+    await Promise.all(pending);
+    expect(exported.filter((span) => span.terminal)).toHaveLength(0);
+    // The bridge fell two turns behind: both run_ends still export.
+    await withTrace.runEnd(chatId, [1020], "the first late failure");
+    await withTrace.runEnd(chatId, [1021], null);
+    await Promise.all(pending);
+    expect(exported.filter((span) => span.terminal)).toEqual([
+      { id: first.id, status: "failed", terminal: true },
+      { id: second.id, status: "silent", terminal: true },
+    ]);
+    await withTrace.runEnd(chatId, [1022], null);
   });
 
   it("delivers the run's last answer, never tool narration nor an earlier answer", async () => {

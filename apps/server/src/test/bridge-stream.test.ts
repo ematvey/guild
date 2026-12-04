@@ -199,6 +199,51 @@ describe("bridge generation stream", () => {
     expect(deps.rows.map((r) => r.event.type)).toEqual(["tool_result", "assistant_message"]);
   });
 
+  it("keeps a large tool result inline, with its own meta and no artifact card", async () => {
+    const deps = fakeDeps([{ id: "cmd-1", position: 5 }]);
+    const bridge = new ChatBridge(deps);
+    const out = sink();
+    bridge.setStream(out);
+    bridge.bind("conv-1", "chat-1", "org-1");
+
+    // 200 KB: well past any inline budget the server used to apply.
+    const big = `head\n${"z".repeat(200_000)}\n\n[Full output: /tmp/pi-bash-abc.log (read with offset/limit)]`;
+    await bridge.handle("conv-1", [{ type: "run_start", inputs: [1n] } as never]);
+    await bridge.handle("conv-1", [
+      { type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: { command: "cat big" } } as never,
+    ]);
+    await bridge.handle("conv-1", [
+      {
+        type: "tool_execution_end",
+        toolCallId: "call-1",
+        toolName: "bash",
+        entry: {
+          id: 2,
+          kind: "pi.tool-result",
+          model: [
+            {
+              role: "toolResult",
+              toolCallId: "call-1",
+              toolName: "bash",
+              content: [{ type: "text", text: big }],
+              details: { guild_meta: { card: "web", kind: "fetch" } },
+              isError: false,
+            },
+          ],
+        } as never,
+      } as never,
+    ]);
+
+    const row = deps.rows.find((r) => r.event.type === "tool_result")!;
+    const event = row.event as { content: string; meta?: unknown };
+    expect(event.content).toBe(big);
+    expect(event.meta).toEqual({ card: "web", kind: "fetch" });
+    const completed = out.record.events.map(([, e]) => e).find((e) => e.type === "tool_completed") as {
+      content: string;
+    };
+    expect(completed.content).toBe(big);
+  });
+
   it("coalesces trailing reasoning: thinking after text started is buffered, not streamed", async () => {
     // Local vLLM emits a reasoning delta after the answer has begun; the
     // live stream must keep the thought block open (the tail joins the

@@ -1,3 +1,4 @@
+import { ACTIVITY_LIST_MAX } from "@guild/wire/rest";
 // Wire envelopes for the per-client WebSocket connection (the contract is
 // protocol/socket.schema.json). Every message is a JSON text frame tagged by
 // `type`.
@@ -51,6 +52,8 @@ export const DEFERRED_UNTIL_SYNC: { readonly [T in ServerFrame["type"]]: boolean
   activity_run: false,
   activity_run_unavailable: false,
   activity_conversation: false,
+  activity_list: false,
+  activity_list_unavailable: false,
   agent_threads: false,
   agent_coordination: false,
   agent_routines: false,
@@ -117,7 +120,7 @@ export function acceptsSurfaceFrame(surface: "work" | "control", frame: ParsedCl
   if (surface === "control") return frame.type === "sync" && frame.chat_id === null;
   if (frame.type === "read") return true;
   return frame.type === "sync" && frame.run_id === undefined &&
-    frame.activity_chat_id === undefined && frame.coordination_agent_id === undefined;
+    frame.activity_list === undefined && frame.activity_chat_id === undefined && frame.coordination_agent_id === undefined;
 }
 
 /** One client frame: the shared wire parser checks the JSON and the tag;
@@ -134,6 +137,15 @@ export function parseClientMsg(text: string): ParsedClientMsg | null {
       const chatId = raw["chat_id"];
       const runId = raw["run_id"];
       const activityChatId = raw["activity_chat_id"];
+      const list = frame.activity_list;
+      if (list !== undefined && (
+        !list || typeof list !== "object" ||
+        !["24h", "7d", "30d"].includes(list.period) ||
+        typeof list.query !== "string" || list.query.length > 256 ||
+        typeof list.background !== "boolean" ||
+        !Number.isInteger(list.limit) || list.limit < 1 || list.limit > ACTIVITY_LIST_MAX ||
+        (list.agent_id !== undefined && (typeof list.agent_id !== "string" || !UUID_RE.test(list.agent_id)))
+      )) return null;
       const coordinationAgentId = raw["coordination_agent_id"];
       if (coordinationAgentId !== undefined && (typeof coordinationAgentId !== "string" || !UUID_RE.test(coordinationAgentId))) return null;
       if (chatId != null && (typeof chatId !== "string" || !UUID_RE.test(chatId))) return null;
@@ -145,6 +157,11 @@ export function parseClientMsg(text: string): ParsedClientMsg | null {
         chat_id: chatId ?? null,
         ...(runId === undefined ? {} : { run_id: runId }),
         ...(activityChatId === undefined ? {} : { activity_chat_id: activityChatId }),
+        ...(list === undefined ? {} : { activity_list: {
+          period: list.period, query: list.query, background: list.background,
+          ...(list.agent_id === undefined ? {} : { agent_id: list.agent_id }),
+          limit: list.limit,
+        } }),
         ...(coordinationAgentId === undefined ? {} : { coordination_agent_id: coordinationAgentId }),
       };
     }

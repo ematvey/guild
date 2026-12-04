@@ -6,22 +6,29 @@ import { MachineSection } from "./sections/MachineSection";
 import { AboutSection } from "./sections/AboutSection";
 import { NotificationsSection } from "./sections/NotificationsSection";
 
+import McpSection from "./sections/McpSection";
+
 export function SettingsSectionPane({
   sectionId,
   email,
   role,
   onSetupDevice,
+  detail,
+  onDetailChange,
 }: {
   sectionId: string;
   email: string;
   role: string;
   onSetupDevice?: () => void;
+  detail?: string | null;
+  onDetailChange?: (detail: string | null) => void;
 }) {
   const content = {
     account: <AccountSection email={email} role={role} />,
     appearance: <AppearanceSection />,
     notifications: <NotificationsSection />,
     gateway: <GatewaySection />,
+    mcp: onDetailChange ? <McpSection detail={detail} onDetailChange={onDetailChange} /> : null,
     machine: <MachineSection onSetupDevice={onSetupDevice} />,
     about: <AboutSection />,
   };

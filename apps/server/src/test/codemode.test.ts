@@ -188,20 +188,16 @@ describe("codemode over the chat loop", () => {
         .filter((m) => m.role === "system")
         .map((m) => String(m.content))
         .join("\n");
-      expect(system).toContain("Tools scripts can call (`await tools.<name>(args)`)");
-      expect(system).toContain("### `read`");
-      expect(system).toContain("### `bash`");
-      // Guild's built-in tools are grouped under namespace headings.
-      expect(system).toContain("## chat_history");
-      expect(system).toContain("## skills");
+      expect(system).toContain("Tool namespaces");
+      expect(system).toContain("- chat_history —");
+      expect(system).not.toContain("### `read`");
+      expect(system).not.toContain("### `bash`");
+      expect(system).not.toContain("- skills —");
+      expect(tools.map((tool) => tool.function.name)).toContain("read_skill");
       // The guild notes section: the globals rule that stops the
       // `tools.searchTools` misread weaker models make.
       expect(system).toContain("Codemode rules:");
       expect(system).toContain("NEVER as `tools.searchTools`");
-      // The codemode declaration itself is the section's priciest entry and
-      // the budget drops it first — the tool description carries the
-      // environment details instead.
-
       // The conversation's agent carries the tool as well (the harness view).
       const runtimeHandle = runtime();
       const conversationId = runtimeHandle.conversationIdForChat(chatId) as never;
@@ -453,7 +449,7 @@ describe("codemode over the chat loop", () => {
   );
 
   it(
-    "truncates oversized output to the script's own token budget with a spill file note",
+    "truncates oversized output to the script's own token budget with a full-output file note",
     async () => {
       const chatId = await createChat("codemode-truncate");
       const code = '// @options: {"max_output_tokens": 100}\nreturn "x".repeat(5000);';
@@ -470,7 +466,7 @@ describe("codemode over the chat loop", () => {
       expect(result.content).toContain("Warning: truncated output");
       expect(result.content).toContain("[Full output:");
       expect(result.content).toContain("tokens truncated");
-      // The full text spills next to the conversation's sandbox.
+      // The full text is written into the conversation's sandbox.
       expect(result.content.length).toBeLessThan(2000);
     },
     TEST_TIMEOUT,
@@ -507,8 +503,9 @@ describe("codemode over the chat loop", () => {
         .filter((m) => m.role === "system")
         .map((m) => String(m.content))
         .join("\n");
-      expect(system).toContain("### `thread_history`");
-      expect(system).toContain("### `thread_search`");
+      expect(system).toContain("- chat_history —");
+      expect(system).not.toContain("### `thread_history`");
+      expect(system).not.toContain("### `thread_search`");
     },
     TEST_TIMEOUT,
   );

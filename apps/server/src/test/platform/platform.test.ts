@@ -317,7 +317,7 @@ describe("OIDC login round-trip against a mock IdP", () => {
   /** Refresh-grant calls the mock IdP answered, and whether it refuses
    *  them (a suspended/deleted account). */
   let refreshHits = 0;
-  let refuseRefresh = false;
+  const refuseRefresh = false;
 
   beforeAll(async () => {
     idp = createServer((req: IncomingMessage, res: ServerResponse) => {

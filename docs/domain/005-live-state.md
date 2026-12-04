@@ -31,8 +31,9 @@ Two kinds of data stay as reads, because they are not live state:
 | Sockets showing the Thread | `thread_state`, `thread_events`, `live_frame`, `context_usage` |
 | Every socket of the Thread's Member | `chat_status`, `chat_row`, `thread_list`, `archived_thread_list`, `subagent_tree`, `chat_tree`, `project_list`, `machine_list` |
 | The Member's member sockets | `machine_status`, `member_profile`, `integration_access` (the Integrations they may add to an Agent, re-sent when an audience, a grant or a team membership moves) |
-| Members who may see the Agent or Skill | `agent_list`, `agent_routines`, `skill_catalog`; `agent_threads` contains only that Member's visible Threads, and `agent_run` reaches only the requesting Member |
+| Members who may see the Agent or Skill | `agent_list`, `agent_routines`, `skill_catalog`; `agent_threads` contains the visible Threads owned by that Member, or by any Member of the Organization for an admin, and `agent_run` reaches only the requesting Member |
 | Sockets showing a Conversation in Activity | `activity_conversation` carries the newest durable page to the Thread owner or an Org admin. Background Conversations reach only Org admins |
+| The socket that asked for an Activity list | `activity_list` carries the list it can read, and `activity_list_unavailable` reports that the read failed, for the query it names |
 | Members who may read the Run in Activity | `activity_run` carries the Run and its Thread's Run counts to the requesting Member or an Org admin. Background Run updates reach only Org admins |
 | Every socket of the Org | `org_event`, `workspace_identity`, `model_list` |
 | One socket | `hello`, `pong`, `error`, `sync_begin`, `sync_done`, `auth_required`, `displaced` |
@@ -98,7 +99,7 @@ All navigation state is URL state. The route model parses the path into a `ChatR
 
 ## The client
 
-The client keeps server state in stores that only frames write. Seeds from HTTP fill a store the socket has not filled yet, and a frame always wins over a seed. Activity Runs and Thread counts seed again on a new member socket connection. Updates from that connection win even when they arrive before the read starts. Sign-out resets every store at once.
+The client keeps server state in stores that only frames write. Seeds from HTTP fill a store the socket has not filled yet, and a frame always wins over a seed. Agent Runs seed again on a new member socket connection. Updates from that connection win even when they arrive before the read starts. Sign-out resets every store at once.
 
 The only state the client owns is a pending send and the Member's drafts. A pending send retires when a frame speaks for that Thread. In an existing Thread, the composer keeps an attachment draft until turn submission starts. Sending that same draft again uses the pending command and any uploads it already completed. `busy` is derived from `generating` and the pending send; it is never stored.
 
@@ -106,7 +107,7 @@ The chat header and transcript do not show a generic Working label. Actual Run d
 
 The transcript keeps the server's Turn identity on committed assistant blocks. A settled Turn keeps its final message visible and folds its intermediate messages into the work row. A steer does not split a Turn, and a child result waking an idle parent does not fold the preceding Turn's final message. Posted messages remain visible outside that grouping.
 
-The Activity Run address adds its Run ID to the member socket's `sync` frame. Authorized sockets watching that Run receive its durable transcript steps on `activity_run`, on sync and when its Run or committed Thread events change. Other Activity views receive Run rows and Thread counts without the transcript steps. The Activity Conversation address adds its Chat ID to `sync`. Authorized sockets receive the newest Conversation page on sync and when Runs, committed messages, Conversation metadata or related Threads change. A missing or inaccessible Conversation receives the same empty result and clears the selected view. Refresh requests a new sync and updates the optional analytics. An HTTP read supplies analytics and earlier pages. Socket pages keep their newer messages and Run state if the initial HTTP read finishes after sync.
+The Activity list address adds its filters and visible row limit to `sync`. The server sends an authorized `activity_list` snapshot on connect, filter changes, and conversation or analytics changes. A read that fails sends `activity_list_unavailable` for the same query, and the view offers a retry that asks the socket to sync again; the next list that reads whole replaces the failure. Loading more rows increases the limit and replaces the whole list in activity order. The Activity conversation address adds its Chat ID to `sync`. Authorized sockets receive pages of durable Thread events through `activity_conversation` when the Thread or its related Threads change. The reader renders these events in the regular chat pane without write controls. A missing or inaccessible Conversation clears the transcript. HTTP supplies the initial page and older pages. A socket page wins over an HTTP seed that arrives later.
 
 On every reconnect the client clears its watermarks and syncs again. When it wakes or becomes visible, it checks the socket and syncs; it never calls HTTP.
 

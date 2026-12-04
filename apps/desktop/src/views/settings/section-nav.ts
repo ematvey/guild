@@ -62,6 +62,7 @@ const SECTION_DETAILS = {
   gateway: null,
   general: null,
   usage: null,
+  telemetry: null,
   assistant: null,
   users: entityDetailCodec,
   teams: entityDetailCodec,
@@ -85,6 +86,7 @@ export function isSettingsSection(id: string): id is SettingsSectionId {
 const ADMIN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set<SettingsSectionId>([
   "general",
   "usage",
+  "telemetry",
   "assistant",
   "users",
   "teams",
@@ -121,5 +123,5 @@ export function canonicalSettings(
 }
 
 export function isControlSection(id: string | null): boolean {
-  return id !== null && (id === "mcp" || id === "gateway" || (isSettingsSection(id) && isAdminSection(id)));
+  return id !== null && (id === "gateway" || (isSettingsSection(id) && isAdminSection(id)));
 }

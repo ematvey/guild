@@ -135,6 +135,29 @@ describe("ThreadState wire fidelity (captured frames)", () => {
   });
 });
 
+describe("tool_result artifact", () => {
+  const base = {
+    type: "tool_result",
+    turn: 2,
+    step: 1,
+    call_id: "call-1",
+    name: "execute",
+    content: "exit code: 0",
+    is_error: false,
+  };
+
+  it("keeps the artifact id of a row that carries one", () => {
+    const event = normalizeThreadEvent({ ...base, artifact_id: "01900000-0000-7000-8000-000000000009" });
+    expect(event).toMatchObject({ type: "tool_result", artifact_id: "01900000-0000-7000-8000-000000000009" });
+    expect(threadEventWire(event!)).toContain('"artifact_id":"01900000-0000-7000-8000-000000000009"');
+  });
+
+  it("emits no artifact id for a row without one", () => {
+    const event = normalizeThreadEvent(base);
+    expect(threadEventWire(event!)).not.toContain("artifact_id");
+  });
+});
+
 describe("child_spawned task field", () => {
   const base = {
     type: "child_spawned",

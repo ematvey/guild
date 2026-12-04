@@ -38,6 +38,8 @@ const SERVER_TAG_NAMES = [
   "activity_run",
   "activity_run_unavailable",
   "activity_conversation",
+  "activity_list",
+  "activity_list_unavailable",
   "agent_threads",
   "agent_coordination",
   "agent_routines",

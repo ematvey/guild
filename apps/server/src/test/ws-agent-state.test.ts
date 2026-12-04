@@ -347,6 +347,71 @@ describe("agent and skill state frames", () => {
     }
   });
 
+  it("pushes an authorized Activity list and replaces the visible window as conversations move", async () => {
+    const admin = await memberSocket(stack.adminToken);
+    const owner = await memberSocket(stack.memberToken);
+    const query = { period: "7d", query: `activity-list-${crypto.randomUUID()}`, background: true };
+    const rows = (frame: Frame) => frame.conversations as { id: string; messages: number; calls: number; errors: number; cost_usd: number }[];
+    const isList = (frame: Frame) => frame.type === "activity_list";
+    const sync = (socket: ScriptedClient, limit: number) =>
+      socket.send(JSON.stringify({ type: "sync", activity_list: { ...query, limit } }));
+    try {
+      sync(admin, 1);
+      sync(owner, 1);
+      await waitFrame(admin, (frame) => isList(frame) && frame.total === 0);
+      await waitFrame(owner, (frame) => isList(frame) && frame.total === 0);
+
+      const first = await api<{ id: string }>(stack.memberToken, "POST", "/api/v1/chats", { title: query.query });
+      await waitFrame(owner, (frame) => isList(frame) && rows(frame)[0]?.id === first.id);
+      const second = await api<{ id: string }>(stack.adminToken, "POST", "/api/v1/chats", { title: query.query });
+      await waitFrame(admin, (frame) => isList(frame) && frame.total === 2 && rows(frame)[0]?.id === second.id);
+
+      await stack.env.app.platform.threads.appendEvent(first.id, {
+        type: "user_message", content: "New work", attachments: [],
+      });
+      await waitFrame(admin, (frame) => isList(frame) && rows(frame)[0]?.id === first.id && rows(frame)[0]?.messages === 1);
+
+      sync(admin, 2);
+      const expanded = await waitFrame(admin, (frame) => isList(frame) && rows(frame).length === 2);
+      expect(rows(expanded).map((row) => row.id)).toEqual([first.id, second.id]);
+
+      await stack.env.app.platform.trace.recordSpan({
+        span_id: crypto.randomUUID(), trace_id: crypto.randomUUID(), org_id: stack.orgId,
+        session_id: first.id, name: "Model call", span_type: "llm", status: "error",
+        start_time: new Date(), cost_usd: 0.01,
+      });
+      const updated = await waitFrame(admin, (frame) => isList(frame) && rows(frame)[0]?.calls === 1);
+      expect(rows(updated)[0]).toMatchObject({ id: first.id, errors: 1, cost_usd: 0.01 });
+
+      await owner.pingBarrier();
+      expect(textFrames(owner).filter(isList).flatMap(rows).some((row) => row.id === second.id)).toBe(false);
+    } finally {
+      admin.end();
+      owner.end();
+    }
+  });
+
+  it("reports a failed Activity list read so the page can offer a retry", async () => {
+    const admin = await memberSocket(stack.adminToken);
+    const query = { period: "7d", query: `activity-fail-${crypto.randomUUID()}`, background: false };
+    const failure = vi
+      .spyOn(stack.env.app.platform.conversationHistory, "list")
+      .mockRejectedValueOnce(new Error("database is down"));
+    try {
+      admin.send(JSON.stringify({ type: "sync", activity_list: { ...query, limit: 10 } }));
+      const frame = await waitFrame(admin, (candidate) => candidate.type === "activity_list_unavailable");
+      expect(frame.query).toMatchObject(query);
+      // The next read that works replaces the failure, even when its
+      // content is what the socket already held.
+      admin.send(JSON.stringify({ type: "sync", activity_list: { ...query, limit: 10 } }));
+      const listed = await waitFrame(admin, (candidate) => candidate.type === "activity_list");
+      expect(listed.total).toBe(0);
+    } finally {
+      failure.mockRestore();
+      admin.end();
+    }
+  });
+
   it("watches authorized background Conversations and seeds missed changes on a new socket", async () => {
     const admin = await memberSocket(stack.adminToken);
     const owner = await memberSocket(stack.memberToken);
@@ -381,8 +446,11 @@ describe("agent and skill state frames", () => {
         (frame) => selected(frame) && JSON.stringify(frame.detail).includes("A saved background message"),
       );
       expect(changed.detail).toMatchObject({
+        events: expect.arrayContaining([
+          expect.objectContaining({ event: expect.objectContaining({ type: "user_message", content: "A saved background message" }) }),
+        ]),
         items: expect.arrayContaining([
-          expect.objectContaining({ kind: "message", text: "A saved background message" }),
+          expect.objectContaining({ kind: "message", role: "user", text: "A saved background message" }),
         ]),
       });
       await owner.pingBarrier();
@@ -435,7 +503,6 @@ describe("agent and skill state frames", () => {
       const afterReconnect = await waitFrame(reconnected, selected);
       expect(afterReconnect.detail).toMatchObject({ conversation: { open_runs: 0, failed_runs: 1 } });
       expect(JSON.stringify(afterReconnect.detail)).toContain("A message committed while disconnected");
-      expect(JSON.stringify(afterReconnect.detail)).toContain('"status":"failed"');
       const original = await stack.env.app.platform.identity.getUser(stack.memberId);
       try {
         await stack.env.db.query("UPDATE users SET display_name=$2, email=$3 WHERE id=$1", [
@@ -509,12 +576,13 @@ describe("agent and skill state frames", () => {
     }
   });
 
-  it("pushes an agent's routines to its viewers and a thread list to its owner", {
+  it("pushes an agent's routines to its viewers and thread lists to owners and admins", {
     timeout: TEST_TIMEOUT,
   }, async () => {
     const other = await memberToken(`agent-routines-${crypto.randomUUID()}@example.test`);
     const owner = await memberSocket(stack.memberToken);
     const peer = await memberSocket(other.token);
+    const admin = await memberSocket(stack.adminToken);
     try {
       const agentId = await createAgent(stack.memberToken, `routines-${crypto.randomUUID().slice(0, 8)}`, "org");
       const routine = await api<{ routine: { id: string } }>(
@@ -548,6 +616,17 @@ describe("agent and skill state frames", () => {
           title: "Planning",
         },
       );
+      const includesThread = (frame: Frame) =>
+        frame.type === "agent_threads" &&
+        frame.agent_id === agentId &&
+        (frame.threads as { id: string }[]).some((row) => row.id === thread.thread.id);
+      await waitFrame(admin, includesThread);
+      for (const [token, expected] of [[stack.memberToken, true], [stack.adminToken, true], [other.token, false]] as const) {
+        const { threads } = await api<{ threads: { id: string }[] }>(
+          token, "GET", `/api/v1/control/agents/${agentId}/threads`,
+        );
+        expect(threads.some((row) => row.id === thread.thread.id)).toBe(expected);
+      }
       await waitFrame(
         owner,
         (f) =>
@@ -558,19 +637,20 @@ describe("agent and skill state frames", () => {
       await api(stack.memberToken, "PATCH", `/api/v1/agents/${agentId}/threads/${thread.thread.id}`, {
         title: "Renamed plan",
       });
-      await waitFrame(
-        owner,
-        (f) =>
-          f.type === "agent_threads" &&
-          f.agent_id === agentId &&
-          (f.threads as { id: string; title: string }[]).some(
-            (t) => t.id === thread.thread.id && t.title === "Renamed plan",
+      for (const socket of [owner, admin]) {
+        await waitFrame(
+          socket,
+          (frame) => includesThread(frame) && (frame.threads as { id: string; title: string }[]).some(
+            (row) => row.id === thread.thread.id && row.title === "Renamed plan",
           ),
-      );
+        );
+      }
+      await peer.pingBarrier();
       expect(textFrames(peer).some((f) => f.type === "agent_threads" && f.agent_id === agentId)).toBe(false);
     } finally {
       owner.end();
       peer.end();
+      admin.end();
     }
   });
 

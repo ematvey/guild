@@ -83,6 +83,13 @@ only what the repo cannot tell you.
 - **Sessions run this repo concurrently.** Check `git log` / `git status`
   for fresh commits before and after editing; pull/rebase rather than
   clobber.
+- **Choose the task worktree before the first edit.** When starting from
+  local `develop`, create a task branch in an isolated worktree from the
+  intended base and switch your working directory to it before editing.
+  If the task already has a worktree, use it. Edit, verify, and commit
+  from that same worktree. If the base changes, move the existing task
+  branch onto the new base. Before finishing, check that the starting
+  worktree has no leftover edits from the task and preserve other work.
 - **Never touch prod while developing.** Use the dev installation
   and its release registry for development. Deploy or release to prod only
   when the user explicitly requests it.
@@ -135,7 +142,8 @@ only what the repo cannot tell you.
 
 - **Wire types are hand-written**: `packages/wire` on the TypeScript side,
   `crates/protocol/src` on the Rust side, both from `protocol/*.schema.json`.
-  Nothing generates TypeScript from Rust.
+  Nothing generates TypeScript from Rust. A shipped shape leaves only through
+  its `protocol/deprecations.json` cooldown (see `docs/clients.md` §4).
 - **Default cargo members exclude the Tauri app** (`apps/desktop`): its
   dependency tree dominates compile time. `cargo test/build` skip it —
   target it explicitly with `-p guild-desktop`.

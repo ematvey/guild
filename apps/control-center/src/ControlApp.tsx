@@ -1,3 +1,4 @@
+import { activityListQuery } from "../../desktop/src/views/agents/agents-route";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { Button } from "@guild/ui/components/button";
@@ -39,6 +40,9 @@ import { APPS_HOME } from "../../desktop/src/views/apps/apps-route";
 import { AGENTS_ACTIVITY, AGENTS_DIRECTORY } from "../../desktop/src/views/agents/agents-route";
 import {
   applyActivityConversation,
+  applyActivityList,
+  applyActivityListUnavailable,
+  registerSocketResync,
   applyActivityRun,
   applyAgentCoordination,
   applyAgentList,
@@ -93,7 +97,8 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
     const connection = startSocket({
       onConnect: resetAgentSlices,
       getOpenChatId: () => null,
-      getOpenRunId: () => (routeRef.current.agents?.view === "run" ? routeRef.current.agents.runId : null),
+      getOpenRunId: () => null,
+      getOpenActivityList: () => activityListQuery(routeRef.current.agents, roleRef.current),
       getOpenActivityChatId: () => (routeRef.current.agents?.view === "chat" ? routeRef.current.agents.chatId : null),
       getOpenCoordinationAgentId: () => {
         const agent = routeRef.current.agents;
@@ -102,6 +107,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       onAuthRequired: signOut,
       onWorkspaceIdentity: applyWorkspaceIdentity,
       onMemberProfile: (user) => {
+        if (roleRef.current !== user.role) applyActivityList(null);
         roleRef.current = user.role;
         if (user.role !== "admin") scrubAgentCoordination();
         applyMemberProfile(user);
@@ -121,6 +127,8 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       onAgentRoutines: applyAgentRoutines,
       onAgentRun: applyAgentRun,
       onIntegrationAccess: applyIntegrationAccess,
+      onActivityList: applyActivityList,
+      onActivityListUnavailable: applyActivityListUnavailable,
       onActivityConversation: applyActivityConversation,
       onActivityRun: applyActivityRun,
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
@@ -132,13 +140,14 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       onSync: () => {},
     });
     socketRef.current = connection;
+    registerSocketResync(connection.resync);
     return () => {
       socketRef.current = null;
       connection.stop();
     };
   }, [signOut]);
 
-  useEffect(refresh, [route.agents, refresh]);
+  useEffect(refresh, [route.agents, role, refresh]);
 
   useEffect(() => {
     if (!isControlRoute(route)) {
@@ -158,7 +167,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       },
     };
   };
-  const viewer = { email: profile.email, displayName: profile.display_name, role };
+  const viewer = { id: member?.id, email: profile.email, displayName: profile.display_name, role };
   const displayAgent = route.agents?.view !== "agent" || !route.agents.personalRoutines;
   const settings = (ids: string[]) =>
     SECTIONS.filter(({ id, admin: restricted }) => ids.includes(id) && (!restricted || admin)).map(
@@ -211,7 +220,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
               active: route.agents !== null && ["activity", "run", "trace", "chat"].includes(route.agents.view),
               destination: { agents: AGENTS_ACTIVITY },
             },
-            ...settings(["usage"]),
+            ...settings(["usage", "telemetry"]),
           ]
         : [],
     },

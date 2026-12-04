@@ -607,8 +607,8 @@ export class ChatStore {
    *  goes with it and its parent stays. Deleting again answers the same row
    *  and keeps the first deletion time. `descendants` names the subtree's
    *  other chats so the caller can stop their live turns. */
-  async deleteChat(orgId: string, chatId: string, caller: UserRow): Promise<{ chat: ChatRow; descendants: string[] }> {
-    const { row, descendants, users } = await withTransaction(this.pool, async (client) => {
+  async deleteChat(orgId: string, chatId: string, caller: UserRow): Promise<{ chat: ChatRow; descendants: string[]; cancelledRunIds: string[] }> {
+    const { row, descendants, users, cancelledRunIds } = await withTransaction(this.pool, async (client) => {
       const res = await client.query<Record<string, unknown>>(
         `UPDATE chats SET deleted_at = COALESCE(deleted_at, now())
          WHERE org_id = $1 AND id = $2 AND user_id = $3
@@ -634,12 +634,15 @@ export class ChatStore {
       );
       const threadIds = tree.rows.map((r) => r.thread_id);
       const chatIds = tree.rows.map((r) => r.chat_id).filter((id) => id !== chatId);
+      let cancelledRunIds: string[] = [];
       if (threadIds.length > 0) {
-        await client.query(
+        const cancelled = await client.query<{ id: string }>(
           `UPDATE agent_runs SET status = 'cancelled', finished_at = now()
-           WHERE thread_id = ANY($1::uuid[]) AND status IN ('queued', 'running')`,
+           WHERE thread_id = ANY($1::uuid[]) AND status IN ('queued', 'running')
+           RETURNING id`,
           [threadIds],
         );
+        cancelledRunIds = cancelled.rows.map(({ id }) => id);
         await client.query(
           "UPDATE agent_threads SET closed_at = now() WHERE id = ANY($1::uuid[]) AND closed_at IS NULL",
           [threadIds],
@@ -656,7 +659,7 @@ export class ChatStore {
       );
       const moved = new Set(marked.rows.map((r) => r.user_id));
       if (root.newly_deleted === true) moved.add(root.user_id as string);
-      return { row: root, descendants: chatIds, users: [...moved] };
+      return { row: root, descendants: chatIds, users: [...moved], cancelledRunIds };
     });
     // Each owner whose chat left a list gets the sidebar push.
     for (const userId of users) {
@@ -664,7 +667,7 @@ export class ChatStore {
         JSON.stringify({ org_id: orgId, user_id: userId, chat_id: chatId, parts: CHAT_LIST_PARTS }),
       ]);
     }
-    return { chat: rowToChat(row), descendants };
+    return { chat: rowToChat(row), descendants, cancelledRunIds };
   }
 
   /** Sets (or clears) the chat's machine binding — only the

@@ -97,7 +97,7 @@ function pageLimit(limit: number | undefined): number {
 export class AgentRunStore {
   constructor(
     private readonly pool: PlatformPool,
-    /** Mirrors run lifecycle rows into ClickHouse (agent_traces). */
+    /** Exports terminal Run spans over OTLP. */
     private readonly trace?: TraceStore,
   ) {}
 
@@ -286,7 +286,7 @@ export class AgentRunStore {
       ],
     );
     const run = toRun(res.rows[0]!);
-    this.mirrorRun(run);
+    this.mirrorRun(run, false);
     if (run.thread_id !== null) await notifySubagentTree(this.pool, run.thread_id);
     return run;
   }
@@ -309,7 +309,7 @@ export class AgentRunStore {
     const row = res.rows[0];
     if (row === undefined) throw ApiError.notFound("no such run");
     const run = toRun(row);
-    this.mirrorRun(run);
+    this.mirrorRun(run, patch.finished_at != null);
     // A status change moves the running tree of every ancestor chat.
     if (patch.status !== undefined && run.thread_id !== null) {
       await notifySubagentTree(this.pool, run.thread_id);
@@ -318,10 +318,10 @@ export class AgentRunStore {
   }
 
   /** Mirrors one run row into ClickHouse; best-effort and never blocking. */
-  private mirrorRun(run: AgentRun): void {
+  private mirrorRun(run: AgentRun, exportTerminal: boolean): void {
     const trace = this.trace;
     if (trace === undefined) return;
-    void this.mirrorContext(run.agent_id, run.thread_id)
+    void trace.trackWrite(this.mirrorContext(run.agent_id, run.thread_id)
       .then((ctx) => {
         if (ctx === null) return;
         return trace.recordTrace({
@@ -341,9 +341,9 @@ export class AgentRunStore {
           error: run.error_message ?? "",
           started_at: new Date(run.started_at ?? run.created_at),
           finished_at: run.finished_at === null ? null : new Date(run.finished_at),
-        });
+        }, exportTerminal);
       })
-      .catch(() => {});
+      .catch(() => {}));
   }
 
   private async mirrorContext(
