@@ -48,36 +48,12 @@ curl localhost:8080/api/v1/agents/$AGENT/routines/$ROUTINE/delivery-chat -H "aut
 `GET`/`PATCH`/`DELETE /api/v1/agents/:id/routines/:rid` read, change and
 remove one routine (`apps/server/src/platform/http/agents.ts`).
 
-## Public OpenAI-compatible endpoint
-
-Admins issue an org API key (plaintext shown once):
-
-```bash
-curl -X POST localhost:8080/api/v1/admin/api-keys -H "authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' -d '{"name":"ci"}'
-```
-
-Then any OpenAI client works against the org gateway:
-
-```bash
-curl -X POST localhost:8080/openai/v1/chat/completions \
-  -H "authorization: Bearer gk_..." -H 'content-type: application/json' \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}],"stream":true}'
-```
-
 ## SSO
 
-Admins configure the org identity provider with
-`PUT /api/v1/admin/oidc {issuer, client_id, client_secret}`. Browser login
-starts at `GET /api/v1/auth/oidc/login?org_id=…` (302 to the IdP). The
-callback provisions `identity_type=oidc` members on first login and issues a
-normal session.
-
-## Quotas
-
-`PUT /api/v1/admin/gateway/routes` accepts `quota_monthly_usd`. The gateway
-returns 429 `quota_exceeded` once month-to-date ClickHouse spend reaches the
-cap.
+Set the deployment's OIDC issuer, client ID and client secret as described
+in [deployment configuration](deploy-nuances.md#oidc-sign-in). Browser login
+starts at `GET /api/v1/auth/oidc/login?org_id=…`. The callback provisions
+an OIDC Member on first login and issues a session.
 
 ## Attachments
 

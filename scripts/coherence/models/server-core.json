@@ -550,12 +550,9 @@
     },
     {
       "id": "gateway-route",
-      "definition": "One model name the org gateway maps to a provider and key, with a quota.",
+      "definition": "Display metadata for a model name referenced by existing Guild Threads.",
       "canonical": "apps/server/src/platform/store/gateway.ts",
       "types": [
-        "RouteRow",
-        "AdminRouteRow",
-        "ProviderRow",
         "ModelOption"
       ],
       "aliases": [

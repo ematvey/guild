@@ -7,14 +7,14 @@
     "duplicate_files": 0,
     "translation_gaps": 15,
     "unmodeled_types": 0,
-    "milestone_tags": 5
+    "milestone_tags": 4
   },
   "report": {
-    "files": 522,
-    "loc": 103280,
-    "test_files": 203,
-    "test_loc": 38934,
-    "unmapped_files": 111
+    "files": 504,
+    "loc": 97436,
+    "test_files": 196,
+    "test_loc": 37013,
+    "unmapped_files": 106
   },
   "declared_seams": 5
 }

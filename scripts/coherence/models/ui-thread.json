@@ -201,16 +201,6 @@
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/settings/sections/GatewaySection.tsx",
-      "concept": "api-key",
-      "role": "ui"
-    },
-    {
-      "where": "apps/desktop/src/views/settings/sections/GatewaySection.tsx",
-      "concept": "gateway-route",
-      "role": "ui"
-    },
-    {
       "where": "apps/desktop/src/views/settings/sections/MachineSection.tsx",
       "concept": "machine",
       "role": "ui"

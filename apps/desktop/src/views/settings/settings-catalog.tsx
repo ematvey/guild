@@ -35,7 +35,6 @@ export const SETTINGS_SECTIONS: SectionDef[] = (
     { id: "appearance", label: "Appearance", icon: <Palette className="size-4" />, group: "user" },
     { id: "notifications", label: "Notifications", icon: <Bell className="size-4" />, group: "user" },
     { id: "machine", label: "Devices", icon: <Cpu className="size-4" />, group: "user" },
-    { id: "gateway", label: "Gateway", icon: <KeyRound className="size-4" />, group: "user" },
     { id: "mcp", label: "MCP servers", icon: <Waypoints className="size-4" />, group: "user" },
     { id: "about", label: "About", icon: <Info className="size-4" />, group: "user" },
     { id: "general", label: "General", icon: <Building2 className="size-4" />, group: "workspace" },

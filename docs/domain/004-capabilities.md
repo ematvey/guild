@@ -20,18 +20,7 @@ Capabilities are what a Turn can use: the model behind each Step, the Tools it c
 
 ## Models and the gateway
 
-The mapped kagent Agent determines the model and tools for a Guild Turn. Its model configuration points to agentgateway. Standalone clients can use the Org gateway with a Guild API key:
-
-| Surface | Shape |
-| --- | --- |
-| `/openai/v1/chat/completions`, `/openai/v1/models` | OpenAI-shaped |
-| `/anthropic/v1/messages` | Anthropic-shaped |
-
-A call resolves its Model route and checks the route's quota, then streams from the Provider. A quota is a month-to-date spend in UTC; when it is reached, calls answer `quota_exceeded`. An unknown model answers 404, a disabled one `model_disabled`, and a keyless one `key_missing`.
-
-A Provider answer that fails before its first frame is retried: a transport failure, a 408, 409, 425, 429 or any 5xx gets three attempts with exponential backoff. A 200 answer that closes, times out or reports an error before its first frame counts as such a failure. The Provider's `Retry-After` wins over the computed wait; a requested wait longer than 10 seconds ends the call at once, so no attempt starts inside an active cooldown. A failure after the first frame is not repeated, because the client already read part of the answer. A terminal failure answers `provider error`; the upstream status and body stay in the server log, and the Thread records the failure class, not the upstream text.
-
-The Org gateway exposes display aliases for models. A Guild Agent's mapping selects its kagent Agent at deployment time.
+The mapped kagent Agent selects the model and tools for a Guild Turn. Its model configuration points to agentgateway. Deployment operators configure upstream models, provider credentials and routing policy there. Guild's model catalog supplies display metadata for existing Threads.
 
 ## Tools
 

@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import crypto from "node:crypto";
 import { afterAll,beforeAll,describe,expect,it } from "vitest";
-import { setupGatewayStack,startMockUpstream,type GatewayStack } from "./support/gateway-stack.js";
+import { setupGatewayStack,type GatewayStack } from "./support/gateway-stack.js";
 import { ScriptedClient } from "./platform/ws-driver.js";
 import { threadStateWire } from "../chats/thread-state.js";
 import type { QueuedInput } from "@guild/wire/types";
@@ -25,7 +25,6 @@ import { ThreadStore } from "../platform/store/thread.js";
 const TEST_TIMEOUT = 30_000;
 
 let stack: GatewayStack;
-let slowMock: Awaited<ReturnType<typeof startMockUpstream>>;
 let port: number;
 let base: string;
 let platform: PlatformContext;
@@ -48,46 +47,10 @@ beforeAll(async () => {
   platform = (stack.env.app as unknown as { platform: PlatformContext }).platform;
   await stack.routeModel("GLM-Test-Model");
 
-  // A slow-streaming model: chunks arrive 250 ms apart, so the durable
-  // partial commits between them and the bridge sees real message_update
-  // deltas (the fast default mock finishes inside one commit window).
-  slowMock = await startMockUpstream([
-    {
-      chunks: [
-        'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"hel"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n',
-        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
-        'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n',
-        "data: [DONE]\n\n",
-      ],
-      chunkDelayMs: 250,
-    },
-  ]);
-  const prov = await stack.env.app.inject({
-    method: "POST",
-    url: "/api/v1/admin/gateway/providers",
-    headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
-    payload: { name: "Mock Slow OpenAI", protocol: "openai", base_url: slowMock.url, key: "sk-mock" },
-  });
-  if (prov.statusCode !== 200 && prov.statusCode !== 409) throw new Error(`slow provider create failed: ${prov.body}`);
-  const route = await stack.env.app.inject({
-    method: "PUT",
-    url: "/api/v1/admin/gateway/routes",
-    headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
-    payload: {
-      model: "GLM-Slow-Model",
-      provider: "mock-slow-openai",
-      price_in: 2.0,
-      price_out: 4.0,
-      quota_monthly_usd: null,
-    },
-  });
-  if (route.statusCode !== 200) throw new Error(`slow route create failed: ${route.body}`);
+  await stack.routeModel("GLM-Slow-Model");
 }, 60_000);
 
 afterAll(async () => {
-  await slowMock.stop();
   await stack.close();
 }, 30_000);
 
@@ -865,32 +828,15 @@ describe("member-socket feed", () => {
     const initial = await waitFrame(ws, (f) => f.type === "model_list");
     expect((initial.models as Models).some((m) => m.id === "GLM-Slow-Model")).toBe(true);
 
-    const added = await stack.env.app.inject({
-      method: "PUT",
-      url: "/api/v1/admin/gateway/routes",
-      headers: auth(stack.adminToken),
-      payload: {
-        model: "GLM-Pushed-Model",
-        alias: "Pushed",
-        provider: "mock-slow-openai",
-        price_in: 1,
-        price_out: 1,
-        quota_monthly_usd: null,
-      },
-    });
-    expect(added.statusCode).toBe(200);
+    await stack.routeModel("GLM-Pushed-Model", "Pushed");
     const pushed = await waitFrame(
       ws,
       (f) => f.type === "model_list" && (f.models as Models).some((m) => m.id === "GLM-Pushed-Model"),
     );
     expect((pushed.models as Models).find((m) => m.id === "GLM-Pushed-Model")?.alias).toBe("Pushed");
 
-    const removed = await stack.env.app.inject({
-      method: "DELETE",
-      url: "/api/v1/admin/gateway/routes/GLM-Pushed-Model",
-      headers: { authorization: `Bearer ${stack.adminToken}` },
-    });
-    expect(removed.statusCode).toBe(200);
+    await stack.env.db.query("DELETE FROM model_routes WHERE org_id = $1 AND model = $2", [stack.orgId, "GLM-Pushed-Model"]);
+    await stack.env.db.query("SELECT pg_notify('guild_models', $1)", [JSON.stringify({ org_id: stack.orgId })]);
     await waitFrame(
       ws,
       (f) => f.type === "model_list" && !(f.models as Models).some((m) => m.id === "GLM-Pushed-Model"),

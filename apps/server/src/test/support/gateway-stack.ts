@@ -100,7 +100,6 @@ export async function createGatewayTestEnv(
     GUILD_CLICKHOUSE_DATABASE: clickhouseDatabase,
     GUILD_CLICKHOUSE_USER: TEST_CLICKHOUSE_USER,
     GUILD_CLICKHOUSE_PASSWORD: TEST_CLICKHOUSE_PASSWORD,
-    GUILD_INTERNAL_KEY: `gk_internal_${suffix}`,
     GUILD_POOL_MAX: "5",
     GUILD_S3_URL: TEST_S3_URL,
     GUILD_S3_ACCESS_KEY_ID: TEST_S3_ACCESS_KEY_ID,
@@ -263,12 +262,7 @@ export interface GatewayStack {
   adminId: string;
   memberId: string;
   mock: MockUpstream;
-  /** Registers the mock upstream as the org's provider + a route for
-   *  `model`. */
-  routeModel(
-    model: string,
-    opts?: { protocol?: string; quotaMonthlyUsd?: number | null; priceIn?: number; priceOut?: number },
-  ): Promise<void>;
+  routeModel(model: string, alias?: string): Promise<void>;
   /** Inserts a usage event directly into the disposable ClickHouse. */
   seedUsage(opts: {
     model: string;
@@ -346,36 +340,14 @@ export async function setupGatewayStack(
     adminId,
     memberId,
     mock,
-    async routeModel(model, opts = {}) {
-      const prov = await env.app.inject({
-        method: "POST",
-        url: "/api/v1/admin/gateway/providers",
-        headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
-        payload: {
-          name: opts.protocol === "anthropic" ? "Mock Anthropic" : "Mock OpenAI",
-          protocol: opts.protocol ?? "openai",
-          base_url: mock.url,
-          key: "sk-mock",
-        },
-      });
-      if (prov.statusCode !== 200 && prov.statusCode !== 409) {
-        throw new Error(`provider create failed: ${prov.statusCode} ${prov.body}`);
-      }
-      const route = await env.app.inject({
-        method: "PUT",
-        url: "/api/v1/admin/gateway/routes",
-        headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
-        payload: {
-          model,
-          provider: opts.protocol === "anthropic" ? "mock-anthropic" : "mock-openai",
-          price_in: opts.priceIn ?? 2.0,
-          price_out: opts.priceOut ?? 4.0,
-          quota_monthly_usd: opts.quotaMonthlyUsd === undefined ? null : opts.quotaMonthlyUsd,
-        },
-      });
-      if (route.statusCode !== 200) {
-        throw new Error(`route create failed: ${route.statusCode} ${route.body}`);
-      }
+    async routeModel(model, alias = "") {
+      await env.db.query(
+        `INSERT INTO model_routes (org_id, model, alias, provider, price_per_mtok_in_usd, price_per_mtok_out_usd)
+         VALUES ($1, $2, $3, 'fixture', 0, 0)
+         ON CONFLICT (org_id, model) DO UPDATE SET alias = EXCLUDED.alias`,
+        [orgId, model, alias],
+      );
+      await env.db.query("SELECT pg_notify('guild_models', $1)", [JSON.stringify({ org_id: orgId })]);
     },
     async seedUsage(opts) {
       // Direct insert into the disposable ClickHouse database (same

@@ -341,8 +341,7 @@ per-machine claim registry: a dispatch whose connection changed resolves as
 ## 8. HTTP API surface
 
 **SRS-33 — Route families.**
-All HTTP lives under `/api/v1` (plus the OpenAI-compatible
-`/openai/v1/chat/completions`), per `apps/server/src/platform/http/register.ts`:
+Guild HTTP API routes live under `/api/v1`, per `apps/server/src/platform/http/register.ts`:
 
 - Health: `GET /api/v1/health`.
 - Auth/identity: `/api/v1/auth/{bootstrap,login,me,refresh,pair,oidc/*,pairing-tokens*}`, `GET /api/v1/me/approval`.

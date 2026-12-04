@@ -73,87 +73,6 @@
       ]
     },
     {
-      "id": "provider-protocol",
-      "definition": "The wire shape a model provider speaks (openai or anthropic), and the chunk stream one provider adapter yields.",
-      "canonical": "apps/server/src/platform/provider/types.ts",
-      "types": [
-        "ModelProvider",
-        "ProviderRequest",
-        "ProviderChunk",
-        "ProviderError",
-        "ChatChunk",
-        "InternalMessage",
-        "RoutedCall",
-        "SseDecoder"
-      ],
-      "aliases": [
-        "wire-protocol",
-        "provider-shape"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/provider/types.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/provider/sse.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/llm-gateway.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/http/openai.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/http/anthropic.ts",
-          "role": "wire"
-        }
-      ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/openai.ts"
-        }
-      ]
-    },
-    {
-      "id": "gateway-credential",
-      "definition": "The org, user and session identity one LLM gateway request runs as, derived from an API key or the internal key.",
-      "canonical": "apps/server/src/platform/llm-gateway.ts",
-      "types": [
-        "GatewayCredential",
-        "GatewayTraceHeaders"
-      ],
-      "aliases": [
-        "proxy-credential"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/llm-gateway.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/http/openai.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/http/anthropic.ts",
-          "role": "wire"
-        }
-      ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/openai.ts"
-        }
-      ]
-    },
-    {
       "id": "trace",
       "definition": "A Run and its LLM and tool spans exported over OTLP, with call facts in ClickHouse for analytics.",
       "canonical": "apps/server/src/platform/trace.ts",
@@ -589,46 +508,6 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/platform/provider/types.ts",
-      "concept": "message",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/platform/http/openai.ts",
-      "concept": "message",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/platform/http/anthropic.ts",
-      "concept": "message",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/platform/http/openai.ts",
-      "concept": "tool-call",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/platform/http/anthropic.ts",
-      "concept": "tool-call",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/platform/llm-gateway.ts",
-      "concept": "usage-event",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/platform/llm-gateway.ts",
-      "concept": "gateway-route",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/platform/llm-gateway.ts",
-      "concept": "api-key",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/platform/skill-reads.ts",
       "concept": "skill",
       "role": "db"
@@ -677,6 +556,10 @@
   "no_concept": [
     {
       "where": "apps/server/src/platform/http/register.ts",
+      "reason": "infrastructure"
+    },
+    {
+      "where": "apps/server/src/platform/provider/sse.ts",
       "reason": "infrastructure"
     }
   ],

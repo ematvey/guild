@@ -1,7 +1,6 @@
 import { Button } from "@guild/ui/components/button";
 import { useTheme, useWorkAppearance, workFonts, workPalettes, type Theme } from "../../theme";
 import { PageHeader } from "../../components/page-header";
-import { GatewaySection } from "./sections/GatewaySection";
 import { MachineSection } from "./sections/MachineSection";
 import { AboutSection } from "./sections/AboutSection";
 import { NotificationsSection } from "./sections/NotificationsSection";
@@ -27,7 +26,6 @@ export function SettingsSectionPane({
     account: <AccountSection email={email} role={role} />,
     appearance: <AppearanceSection />,
     notifications: <NotificationsSection />,
-    gateway: <GatewaySection />,
     mcp: onDetailChange ? <McpSection detail={detail} onDetailChange={onDetailChange} /> : null,
     machine: <MachineSection onSetupDevice={onSetupDevice} />,
     about: <AboutSection />,

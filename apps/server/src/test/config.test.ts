@@ -72,7 +72,6 @@ describe("loadConfig", () => {
       clickhouseDatabase: "guild",
       clickhouseUser: "",
       clickhousePassword: "",
-      internalKey: null,
       selfBaseUrl: "http://127.0.0.1:8080",
       faroUrl: DEFAULT_FARO_URL,
       webDistDir: path.resolve(process.cwd(), "../desktop/dist"),

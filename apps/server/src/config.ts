@@ -62,15 +62,7 @@ export interface Config {
   clickhouseDatabase: string;
   clickhouseUser: string;
   clickhousePassword: string;
-  /** Static internal API key accepted by the gateway auth path (both LLM
-   *  endpoint shapes). Never issued or returned by the public API; the
-   *  pi-durable harness calls /openai/v1 over loopback with it.
-   *  Internal calls are org-scoped via the x-guild-org-id request header
-   *  and metered like external clients (platform/usage.ts). */
-  internalKey: string | null;
-  /** Base URL this process reaches ITSELF at (GUILD_SELF_BASE_URL, default
-   *  http://127.0.0.1:<bindPort>) — the model provider's loopback target
-   *  (spec decision 7). */
+  /** Loopback URL used by the Skill runtime (GUILD_SELF_BASE_URL). */
   selfBaseUrl: string;
   /** Upstream Faro receiver for browser telemetry proxying (/faro/collect)
    *  (GUILD_FARO_URL). Empty disables the endpoint. */
@@ -281,8 +273,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   rejectPlaceholder(masterKeyHex, "GUILD_MASTER_KEY_HEX", production);
   rejectPlaceholder(jwtSecret, "GUILD_JWT_SECRET", production);
   const apiUrl = (env.GUILD_API_URL ?? DEFAULT_API_URL).replace(/\/+$/, "");
-  const internalKey = env.GUILD_INTERNAL_KEY ?? null;
-  if (internalKey !== null) rejectPlaceholder(internalKey, "GUILD_INTERNAL_KEY", production);
   const selfBaseUrl = parseUrl(env.GUILD_SELF_BASE_URL ?? `http://127.0.0.1:${bind.port}`, "GUILD_SELF_BASE_URL");
   const faroUrl = env.GUILD_FARO_URL ?? DEFAULT_FARO_URL;
   const webDistDir =
@@ -320,7 +310,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     faroUrl,
     webDistDir,
     controlDistDir: env.GUILD_CONTROL_DIST || path.resolve(process.cwd(), "../control-center/dist"),
-    internalKey,
     selfBaseUrl,
     clickhouseUrl,
     clickhouseDatabase: env.GUILD_CLICKHOUSE_DATABASE ?? DEFAULT_CLICKHOUSE_DATABASE,

@@ -1,13 +1,12 @@
 // Platform route registration: every /api/v1 route group, the script-facing
-// integration tool API, and the LLM gateway surfaces, each in an
+// integration tool API, each in an
 // encapsulated Fastify plugin so its error rendering and content parsers
 // stay scoped to it.
 
 import type { FastifyInstance } from "fastify";
 import type { PlatformContext } from "../../composition.js";
 import type { ChatsCtx, GatewayCtx, IdentityCtx, InfraContext } from "../route-contexts.js";
-import { ApiError, TextError } from "../errors.js";
-import { JSON_REJECTION_PREFIX } from "../llm-gateway.js";
+import { ApiError } from "../errors.js";
 import { installErrorHandling, jsonContentParser } from "./error.js";
 import { registerClientContracts } from "./client-contract.js";
 import { registerAuthRoutes } from "./auth.js";
@@ -16,15 +15,13 @@ import { registerEventRoutes } from "./events.js";
 import { registerAttachmentRoutes } from "./attachments.js";
 import { registerPreviewLinkRoutes } from "./preview-link.js";
 import { registerOidcRoutes } from "./oidc.js";
-import { registerGatewayAdminRoutes } from "./gateway.js";
+import { registerModelCatalogRoutes } from "./gateway.js";
 import { registerApiKeyRoutes } from "./api-keys.js";
 import { registerPushRoutes } from "./push.js";
 import { registerUsageRoutes } from "./usage.js";
 import { registerActivityRoutes } from "./activity.js";
 import { registerChatsRoutes } from "./chats.js";
 import { registerToolArtifactRoutes } from "./tool-artifacts.js";
-import { registerOpenAiRoutes, renderOpenAiError } from "./openai.js";
-import { registerAnthropicRoutes, renderAnthropicError } from "./anthropic.js";
 import { registerMachineRoutes } from "./machines.js";
 import { registerWsRoutes } from "./ws.js";
 import { registerRegistryRoutes } from "./registry.js";
@@ -69,7 +66,7 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     registerEventRoutes(scope, auth);
     registerAttachmentRoutes(scope, auth, infra, chats.chats);
     registerOidcRoutes(scope, auth);
-    registerGatewayAdminRoutes(scope, gateway, auth);
+    registerModelCatalogRoutes(scope, gateway, auth);
     registerApiKeyRoutes(scope, auth);
     registerPushRoutes(scope, auth, ctx.pushNotifier);
     registerUsageRoutes(scope, auth, infra);
@@ -131,27 +128,5 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
       done(null, body);
     });
     registerIntegrationToolRoutes(scope, auth, gateway);
-  });
-
-  // The LLM gateway surfaces (/openai/v1, /anthropic/v1) render errors in
-  // their own wire contracts, so they live in a separate encapsulated
-  // plugin with a per-shape error handler — not the /api/v1 envelope. The
-  // shape follows the request path.
-  await app.register(async (scope) => {
-    installErrorHandling(scope, (error, path) =>
-      path.startsWith("/anthropic") ? renderAnthropicError(error) : renderOpenAiError(error),
-    );
-    // The raw body text is kept: it is the request payload the trace
-    // captures, and a parse failure is a plain-text rejection.
-    scope.addContentTypeParser(
-      "application/json",
-      { parseAs: "string" },
-      jsonContentParser((detail) => new TextError(400, `${JSON_REJECTION_PREFIX}${detail}`)),
-    );
-    scope.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => {
-      done(null, body);
-    });
-    registerOpenAiRoutes(scope, gateway);
-    registerAnthropicRoutes(scope, gateway);
   });
 }

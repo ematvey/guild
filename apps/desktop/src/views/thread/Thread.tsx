@@ -859,7 +859,7 @@ function ThreadView(props: ThreadProps) {
       }}
       onOpenControl={() => {
         if (isMobile) setOpen(false);
-        pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: role === "admin" ? "general" : "gateway", gatewayInControl: role !== "admin" });
+        pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: "users" });
       }}
       onOpenHelp={() => {
         if (isMobile) setOpen(false);

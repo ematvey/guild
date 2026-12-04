@@ -243,19 +243,9 @@
         {
           "where": "crates/protocol/src/api.rs",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/provider/openai.ts",
-          "role": "domain"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/platform/provider/openai.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "usage",
@@ -302,28 +292,9 @@
         {
           "where": "crates/protocol/src/api.rs",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/provider/openai.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/provider/anthropic.ts",
-          "role": "db"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/platform/provider/openai.ts"
-        },
-        {
-          "from": "domain",
-          "to": "db",
-          "at": "apps/server/src/platform/provider/anthropic.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "rest-dto",

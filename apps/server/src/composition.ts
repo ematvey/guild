@@ -13,7 +13,6 @@ import { createPlatformPool, type PlatformPool } from "./platform/db.js";
 import { applyPlatformMigrations } from "./platform/migrations.js";
 import { ObjectStore } from "./platform/s3.js";
 import { createStores, type PlatformStores } from "./platform/stores.js";
-import { MediaResolver } from "./platform/media-ref.js";
 import { seedRecoveryBoundary } from "./storage/postgres/queries.js";
 import { applyPostgresMigrations } from "./storage/postgres/index.js";
 import { SharedPoolDatabase } from "./chats/durable-mapping.js";
@@ -36,8 +35,6 @@ import { UsageReports } from "./platform/store/usage.js";
 import { TraceStore } from "./platform/trace.js";
 import { masterKeyBytes } from "./platform/crypto.js";
 import { IdpRecheck } from "./platform/idp-recheck.js";
-import { gatewayCredential } from "./platform/http/auth.js";
-import type { GatewayCredential } from "./platform/llm-gateway.js";
 import type { SocketSeams } from "./platform/route-contexts.js";
 import pino, { type Logger } from "pino";
 
@@ -100,9 +97,6 @@ export class PlatformContext implements PlatformStores {
   /** The ClickHouse skill-read sink (read_skill analytics; the skill
    *  detail page reads the query side). */
   readonly skillReads: SkillReadSink;
-  /** Image references resolve to bytes here, cached per process: a durable
-   *  entry names its images and never carries them (chats/media-ref.ts). */
-  readonly media: MediaResolver;
   readonly clickhouse: ClickhouseClient;
   /** Postgres LISTEN hub — one dedicated connection shared by all
    *  subscribers. */
@@ -175,11 +169,6 @@ export class PlatformContext implements PlatformStores {
     });
     this.clickhouse = clickhouseFromConfig(config);
     this.usage = new UsageSink(this.clickhouse);
-    this.media = new MediaResolver({
-      objects: this.objects,
-      artifacts: this.toolArtifacts,
-      attachments: this.attachments,
-    });
     this.usageReports = new UsageReports(this.clickhouse);
     this.trace = new TraceStore(this.clickhouse, config.tracePayloads, config.otlpTraceEndpoint, this.pool, config.otlpTraceUserEmail);
     this.conversationHistory = stores.conversationHistory;
@@ -273,12 +262,6 @@ export class PlatformContext implements PlatformStores {
 
   pushKeys(): Promise<VapidKeys> {
     return vapidKeys(this.kv);
-  }
-
-  /** Resolves a gateway bearer token to the credential the LLM gateway
-   *  endpoints meter against (platform/http/auth.ts). */
-  gatewayCredential(req: { headers: Record<string, unknown> }): Promise<GatewayCredential> {
-    return gatewayCredential(this, req);
   }
 
   /** The bootstrap: every migration, the boot repairs (a send interrupted

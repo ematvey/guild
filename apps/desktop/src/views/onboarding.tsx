@@ -14,7 +14,6 @@ import {
   Bot,
   Check,
   FolderKanban,
-  KeyRound,
   MessagesSquare,
   MonitorSmartphone,
   Package,
@@ -31,7 +30,7 @@ import { installOffered, installState, installSurface, type InstallState } from 
 /** Where the guide should land the user when it closes; null = the plain
  *  close (Done, skip, Esc, ✕). WebChat completes onboarding and pushes the
  *  matching route. */
-export type OnboardingExit = "device" | "gateway" | null;
+export type OnboardingExit = "device" | null;
 
 function Step({ n, children }: { n: number; children: React.ReactNode }) {
   return (
@@ -278,26 +277,6 @@ function DesktopSection() {
   );
 }
 
-function GatewaySection() {
-  return (
-    <div className="space-y-2 text-sm text-muted-foreground">
-      <p>
-        A gateway key is like a password that lets another app or script use Guild's AI. You only need this if you want
-        to connect something of yours to Guild — normal chatting never needs a key.
-      </p>
-      <Step n={1}>
-        Open <b>Settings → Gateway</b> and click <b>New API key</b>. Copy the key it gives you — it starts with{" "}
-        <code>gk_</code> and is shown only once.
-      </Step>
-      <Step n={2}>
-        The same page shows the exact address and ready-made examples to paste into the app you're connecting. Follow
-        those.
-      </Step>
-      <p>Lost a key or done with it? You can delete it any time on the same page and make a new one.</p>
-    </div>
-  );
-}
-
 function ChatSection() {
   return (
     <div className="space-y-2 text-sm text-muted-foreground">
@@ -405,14 +384,13 @@ const SECTIONS: {
         </p>
         <p>
           You're already set up to chat. Pick any topic on the right to learn the things people add later: an app for
-          their own computer, a way to connect their other tools, ready-made skills, and projects to keep work
+          their own computer, ready-made skills, and projects to keep work
           organized. You can skip all of it.
         </p>
       </div>
     ),
   },
   { id: "desktop", label: "Desktop app", icon: MonitorSmartphone, body: () => <DesktopSection /> },
-  { id: "gateway", label: "Connect other tools", icon: KeyRound, body: () => <GatewaySection /> },
   { id: "chat", label: "Chatting", icon: MessagesSquare, body: () => <ChatSection /> },
   { id: "skills", label: "Skills", icon: Package, body: () => <SkillsSection /> },
   { id: "projects", label: "Projects", icon: FolderKanban, body: () => <ProjectsSection /> },
@@ -470,11 +448,6 @@ export function OnboardingGuide({
               {section.id === "desktop" && (
                 <Button variant="outline" onClick={() => onDone("device")}>
                   Set it up now
-                </Button>
-              )}
-              {section.id === "gateway" && (
-                <Button variant="outline" onClick={() => onDone("gateway")}>
-                  Create a key
                 </Button>
               )}
               {step > 0 && (
