@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { kagentAnswer, setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
 import { assistantMessageEvent, userMessageEvent } from "../platform/domain/thread-events.js";
+import { generateThreadTitle } from "../harness/title.js";
 import { waitFor } from "./support/wait.js";
 
 const MODEL = "Mode-Test-Model";
@@ -63,6 +64,25 @@ describe("turn flow", () => {
       (c) => c.id === chatId,
     )?.generating;
   }
+
+  it("uses the configured gateway and model alias for semantic titles", async () => {
+    const fake = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
+      choices: [{ message: { content: 'Title: "Connector migration coverage"' } }],
+    })));
+    try {
+      const route = { url: "https://gateway.example.test/v1/chat/completions", model: "title-model" };
+      const title = await generateThreadTitle("How much work is left to replace our adapters?", route, new AbortController().signal);
+      expect(title).toBe("Connector migration coverage");
+      const [url, options] = fake.mock.calls[0]!;
+      expect(url).toBe(route.url);
+      expect(JSON.parse(String(options?.body))).toMatchObject({
+        model: "title-model",
+        messages: [{ role: "system" }, { role: "user", content: "How much work is left to replace our adapters?" }],
+      });
+    } finally {
+      fake.mockRestore();
+    }
+  });
 
   it("names an untitled Thread from its first message without another Task", async () => {
     const created = await stack.env.app.inject({

@@ -3,6 +3,7 @@ secretName: guild-experiment
 remoteImages: auto
 # Canonical HTTPS origin when an external proxy serves this installation.
 publicOrigin: ""
+titleModel: {}
 kagentNamespace: kagent
 substrateNamespace: ate-system
 data:

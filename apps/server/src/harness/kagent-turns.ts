@@ -14,6 +14,8 @@ import { modalityOf } from "../platform/domain/mime.js";
 import { sortedJson } from "../platform/domain/json.js";
 import { ApiError } from "../platform/errors.js";
 import type { createStores } from "../platform/stores.js";
+import { deriveTitleFromMessage } from "../agents/store.js";
+import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
 import { HITL_EXTENSION, Kagent, taskUsage, type A2aMessage, type A2aTask } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
@@ -28,6 +30,7 @@ export class KagentTurns {
   private readonly resuming = new Set<string>();
   private readonly live = new Map<string, LiveBuffers & { commandId: string }>();
   private readonly settling = new Set<string>();
+  private readonly naming = new Set<string>();
   private readonly shutdown = new AbortController();
   private readonly watching = new Set<Promise<void>>();
   sink: GenerationStreamSink | null = null;
@@ -70,6 +73,23 @@ export class KagentTurns {
     const command = await this.stores.turnCommands.admitKagent(chatId, orgId, input.requestId, agent.id, upstreamAgent);
     this.observe(this.send(command, input, agent.id, upstreamAgent, session.sessionId));
     return Number(command.position);
+  }
+
+  private async nameThread(command: KagentCommand): Promise<void> {
+    const chat = command.chat_id;
+    if (this.naming.has(chat)) return;
+    this.naming.add(chat);
+    try {
+      const first = await this.stores.chats.firstMessageForTitle(command.org_id, chat);
+      if (!first) return;
+      const title = await generateThreadTitle(first, this.config.titleModel, this.shutdown.signal).catch((err: unknown) => {
+        this.log.warn({ err, chat }, "Thread title gateway unavailable");
+        return deriveTitleFromMessage(first);
+      });
+      if (!this.shutdown.signal.aborted) await this.stores.chats.setGeneratedTitle(command.org_id, chat, title);
+    } finally {
+      this.naming.delete(chat);
+    }
   }
 
   private async quotePriorMessages(command: KagentCommand): Promise<string | undefined> {
@@ -124,9 +144,7 @@ export class KagentTurns {
     try {
       await this.projectRun(command);
       await this.stores.threads.appendEvent(chat, userMessageEvent(message?.text ?? input.content, message?.attachments), command.id);
-      await this.stores.chats.nameFromFirstMessage(command.org_id, chat).catch((err: unknown) => {
-        this.log.warn({ err, chat }, "Thread title projection unavailable");
-      });
+      this.observe(this.nameThread(command));
       for await (const event of client.send({
         messageId: command.id,
         role: "ROLE_USER",

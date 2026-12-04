@@ -22,6 +22,7 @@ export function oidcProviderKey(provider: OidcProviderConfig): string {
 export interface KagentConfig {
   url: string;
   personalAgent: string;
+  titleModel?: { url: string; model: string };
   agents: ReadonlyMap<string, string>;
 }
 
@@ -209,10 +210,19 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
     }
     agents.set(id, agent);
   }
+  const titleUrl = env.GUILD_TITLE_MODEL_URL?.trim();
+  const titleModel = env.GUILD_TITLE_MODEL?.trim();
+  if (!!titleUrl !== !!titleModel) throw new Error("Title generation requires GUILD_TITLE_MODEL_URL and GUILD_TITLE_MODEL");
+  const completionUrl = titleUrl ? new URL(titleUrl) : undefined;
+  if (completionUrl && (!["http:", "https:"].includes(completionUrl.protocol) || completionUrl.username
+      || completionUrl.password || completionUrl.search || completionUrl.hash)) {
+    throw new Error("GUILD_TITLE_MODEL_URL must be an HTTP(S) chat-completions URL");
+  }
   return {
     url: parseUrl(env.GUILD_KAGENT_URL || "http://kagent-controller.kagent.svc.cluster.local:8083", "GUILD_KAGENT_URL"),
     personalAgent,
     agents,
+    ...(completionUrl && titleModel ? { titleModel: { url: completionUrl.href, model: titleModel } } : {}),
   };
 }
 

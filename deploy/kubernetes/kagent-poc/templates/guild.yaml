@@ -42,6 +42,12 @@ spec:
             {{- end }}
             - name: GUILD_KAGENT_URL
               value: http://kagent-controller.{{ .Values.kagentNamespace }}.svc.cluster.local:8083
+            {{- with .Values.titleModel }}
+            - name: GUILD_TITLE_MODEL_URL
+              value: {{ required "titleModel.url is required" .url | quote }}
+            - name: GUILD_TITLE_MODEL
+              value: {{ required "titleModel.model is required" .model | quote }}
+            {{- end }}
             - name: GUILD_HINDSIGHT_URL
               value: http://hindsight:8888
             - name: GUILD_REMOTE_IMAGES

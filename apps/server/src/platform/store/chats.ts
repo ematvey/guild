@@ -922,24 +922,31 @@ export class ChatStore {
     );
   }
 
-  /** Names an untitled Member Thread from its first nonblank message. */
-  async nameFromFirstMessage(orgId: string, chatId: string): Promise<void> {
+  async firstMessageForTitle(orgId: string, chatId: string): Promise<string | null> {
+    const found = await this.pool.query<{ text: string }>(
+      `SELECT e.payload->>'content' AS text FROM chats c
+       JOIN thread_events e ON e.chat_id = c.id
+       WHERE c.org_id = $1 AND c.id = $2 AND (c.title IS NULL OR c.title = '') AND c.deleted_at IS NULL
+         AND e.type = 'user_message' AND (e.payload->>'content') ~ '[^[:space:]]'
+         AND EXISTS (SELECT 1 FROM agent_threads t WHERE t.chat_id = c.id
+           AND t.type = 'user' AND t.title_locked = false AND (t.title IS NULL OR t.title = ''))
+       ORDER BY e.seq LIMIT 1`,
+      [orgId, chatId],
+    );
+    return found.rows[0]?.text ?? null;
+  }
+
+  /** A concurrent manual rename takes precedence over a generated title. */
+  async setGeneratedTitle(orgId: string, chatId: string, title: string): Promise<void> {
+    if (title === "") return;
     const ownerId = await withTransaction(this.pool, async (client) => {
       const found = await client.query<{ user_id: string; title: string }>(
-        `UPDATE chats c SET title = CASE WHEN char_length(first.text) > 72
-           THEN rtrim(left(first.text, 71)) || '…' ELSE first.text END
-         FROM LATERAL (
-           SELECT btrim(regexp_replace(payload->>'content', '[[:space:]]+', ' ', 'g')) AS text
-           FROM thread_events WHERE chat_id = $2 AND type = 'user_message'
-             AND (payload->>'content') ~ '[^[:space:]]'
-           ORDER BY seq LIMIT 1
-         ) first
-         WHERE c.org_id = $1 AND c.id = $2 AND (c.title IS NULL OR c.title = '')
-           AND c.deleted_at IS NULL
+        `UPDATE chats c SET title = $3
+         WHERE c.org_id = $1 AND c.id = $2 AND (c.title IS NULL OR c.title = '') AND c.deleted_at IS NULL
            AND EXISTS (SELECT 1 FROM agent_threads t WHERE t.chat_id = c.id
              AND t.type = 'user' AND t.title_locked = false AND (t.title IS NULL OR t.title = ''))
          RETURNING c.user_id, c.title`,
-        [orgId, chatId],
+        [orgId, chatId, title],
       );
       const row = found.rows[0];
       if (!row) return null;
