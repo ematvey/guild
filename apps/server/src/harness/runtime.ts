@@ -1,3 +1,4 @@
+import { KagentTurns } from "./kagent-turns.js";
 import { uuidv7 } from "../platform/time.js";
 import { ApiError } from "../platform/errors.js";
 import { readWorkerOrigin, recordWorkerOutcome } from "../agents/store/coordination.js";
@@ -181,6 +182,7 @@ export class GuildRuntime {
   private readonly turnTools: TurnTools;
   private readonly host: ConversationHost;
   private readonly turns: TurnBackend;
+  private readonly kagentTurns?: KagentTurns;
   private readonly watchOpening = new SingleFlight<string, void>();
   private readonly admissions = new ConversationAdmissions();
   private get watches(): Map<string, ConversationEvents> {
@@ -246,6 +248,8 @@ export class GuildRuntime {
     this.pool = pool;
     this.log = log;
     this.stores = stores;
+    const kagentUrl = process.env.GUILD_KAGENT_URL;
+    if (kagentUrl) this.kagentTurns = new KagentTurns(kagentUrl, pool, stores, log, process.env.GUILD_HINDSIGHT_URL);
     this.hub = deps.hub;
     this.trace = deps.trace;
     this.agents = deps.agents;
@@ -678,6 +682,7 @@ export class GuildRuntime {
     await this.starting;
     await this.reopening;
     if (this.stopped) throw new Error("runtime is closed");
+    if (this.kagentTurns) return;
     // Runs left open by a dead process are failed once the harness is up, so
     // the stop path can reach it. Only the process that owns the whole
     // database sweeps.
@@ -716,6 +721,7 @@ export class GuildRuntime {
     // Startup must not come up on a stale schema: the composition root
     // migrates before the runtime starts.
     await assertPlatformSchema(this.pool);
+    if (this.kagentTurns) return this.kagentTurns.recover();
     if ((await durableSchemaVersion(this.pool)) !== CURRENT_POSTGRES_SCHEMA_VERSION) {
       throw new Error("durable schema requires server migration");
     }
@@ -960,7 +966,7 @@ export class GuildRuntime {
    *  turn is left alone. Returns the admitted submission id, or null when
    *  the turn was discarded. */
   async discardUnsent(chatId: string, requestId: string): Promise<number | null> {
-    const admitted = await this.admittedSubmission(chatId, requestId);
+    const admitted = this.kagentTurns ? null : await this.admittedSubmission(chatId, requestId);
     if (admitted !== null) return admitted;
     await this.stores.turnCommands.discardUnsubmitted(requestId);
     await this.stores.chats.reconcileGenerating(await this.stores.chats.requireOrgOf(chatId), chatId);
@@ -1271,6 +1277,7 @@ export class GuildRuntime {
    *  configured, and the input is durably admitted (queued in the inbox when
    *  busy — steering/follow-up semantics). */
   submitTurn(chatId: string, orgId: string, input: SubmitTurnInput): Promise<number> {
+    if (this.kagentTurns) return this.kagentTurns.submit(chatId, orgId, input);
     // A fresh turn starts a new run (the caller creates it before this
     // call), so the cached run id from the previous turn is stale.
     this.orgModels.forgetRun(chatId);
@@ -1442,6 +1449,7 @@ export class GuildRuntime {
    *  call. Explicitly named threads (title_locked), non-chat threads, and
    *  threads that already carry a title are left alone. */
   async generateThreadTitle(chatId: string, threadId: string): Promise<void> {
+    if (this.kagentTurns) return;
     const source = await this.binding.titleSource(chatId, threadId);
     if (source === null) return;
     const title = await this.orgModels.title(source);
@@ -1459,6 +1467,7 @@ export class GuildRuntime {
    *  the ordinary ownership scope, and waits until it is idle. A child
    *  chat's stop is delivered to its parent as a cancellation. */
   async stopChat(chatId: string): Promise<void> {
+    if (this.kagentTurns) return this.kagentTurns.stop(chatId);
     this.admissions.cancel(chatId);
     await this.agentRuns.cancelChildOnStop(chatId).catch((error: unknown) => {
       this.log.warn({ err: error, chatId }, "child cancel marking failed");
@@ -1527,6 +1536,7 @@ export class GuildRuntime {
   /** Wires the live-frame fan-out (the member-socket feed forwarder). The
    *  bridge emits into it; without a sink the frames are dropped. */
   setStreamSink(sink: GenerationStreamSink | null): void {
+    if (this.kagentTurns) this.kagentTurns.sink = sink;
     this.bridge.setStream(sink);
     this.turns.setStreamSink(sink);
   }
@@ -1535,6 +1545,7 @@ export class GuildRuntime {
    *  notification is worth sending). A turn that ends in a worker is
    *  forwarded here. */
   setTurnEnded(hook: ((chatId: string, failed: boolean) => Promise<void>) | null): void {
+    if (this.kagentTurns) this.kagentTurns.ended = hook;
     this.bridge.setTurnEnded(hook);
     this.turns.setTurnEnded(hook);
   }
@@ -1542,7 +1553,7 @@ export class GuildRuntime {
   /** Live streaming buffers of a conversation (the ThreadState frame's
    *  text/thinking). */
   liveBuffers(chatId: string): LiveBuffers {
-    return this.turns.liveBuffers(chatId);
+    return this.kagentTurns?.buffers(chatId) ?? this.turns.liveBuffers(chatId);
   }
 
   private liveBuffersInProcess(chatId: string): LiveBuffers {
@@ -1560,6 +1571,7 @@ export class GuildRuntime {
     this.stopped = true;
     if (this.reconcileTimer !== undefined) clearInterval(this.reconcileTimer);
     this.reconcileTimer = undefined;
+    await this.kagentTurns?.close();
     await this.admissions.close();
     await this.turns.close();
     await this.host.close();

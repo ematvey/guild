@@ -348,8 +348,10 @@ export class PlatformContext implements PlatformStores {
       this.log.warn({ err: error }, "skill_reads table ensure failed");
     }
     await this.runtime.start();
-    this.scheduler.start();
-    this.coordination.start();
+    if (!process.env.GUILD_KAGENT_URL) {
+      this.scheduler.start();
+      this.coordination.start();
+    }
   }
 
   /** A turn ended for a chat: the notifier decides, after its grace period,

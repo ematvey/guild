@@ -15,6 +15,7 @@ export interface SseDecoder {
 }
 
 export function createSseDecoder(): SseDecoder {
+  const decoder = new TextDecoder();
   let buffer = "";
   let dataLines: string[] = [];
   const frames: string[] = [];
@@ -41,7 +42,7 @@ export function createSseDecoder(): SseDecoder {
 
   return {
     push(chunk: Uint8Array): string[] {
-      buffer += new TextDecoder().decode(chunk);
+      buffer += decoder.decode(chunk, { stream: true });
       for (;;) {
         const nl = buffer.indexOf("\n");
         if (nl === -1) break;
@@ -53,6 +54,7 @@ export function createSseDecoder(): SseDecoder {
       return out;
     },
     end(): string[] {
+      buffer += decoder.decode();
       if (buffer !== "") {
         consumeLine(buffer.replace(/\r$/, ""));
         buffer = "";

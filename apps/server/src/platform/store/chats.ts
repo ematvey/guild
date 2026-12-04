@@ -856,7 +856,8 @@ export class ChatStore {
     await this.pool.query(
       withStatusNotify(
         `WITH work AS (
-          SELECT EXISTS (SELECT 1 FROM chat_conversations c WHERE c.chat_id=$2 AND (${generationWorkSql})) AS generating
+          SELECT (EXISTS (SELECT 1 FROM chat_conversations c WHERE c.chat_id=$2 AND (${generationWorkSql}))
+            OR EXISTS (SELECT 1 FROM turn_commands tc WHERE tc.chat_id=$2 AND tc.status='running' AND tc.invocation_id LIKE 'kagent:%')) AS generating
         ) UPDATE chats c SET generating=work.generating FROM work
           WHERE c.org_id=$1 AND c.id=$2 AND c.generating IS DISTINCT FROM work.generating
           RETURNING c.org_id, c.user_id, c.id, c.generating`,
@@ -875,6 +876,8 @@ export class ChatStore {
         `WITH work AS (
           SELECT ch.id, EXISTS (
             SELECT 1 FROM chat_conversations c WHERE c.chat_id = ch.id AND (${generationWorkSql})
+          ) OR EXISTS (
+            SELECT 1 FROM turn_commands tc WHERE tc.chat_id=ch.id AND tc.status='running' AND tc.invocation_id LIKE 'kagent:%'
           ) AS generating
           FROM chats ch WHERE ch.generating
         ) UPDATE chats c SET generating = work.generating FROM work

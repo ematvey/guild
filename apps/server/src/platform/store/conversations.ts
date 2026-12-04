@@ -15,6 +15,51 @@ export interface SubmissionProjection {
 export class ConversationMapStore {
   constructor(private readonly pool: PlatformPool) {}
 
+  /** Resolves a Thread only under the Member whose upstream principal owns its Session. */
+  async sessionOf(chatId: string, orgId: string, memberId: string): Promise<{
+    agent: string | null;
+    sessionId: string | null;
+  } | null> {
+    const result = await this.pool.query<{ agent: string | null; sessionId: string | null }>(
+      `SELECT kagent_agent AS agent, kagent_session_id AS "sessionId"
+       FROM chats WHERE id = $1 AND org_id = $2 AND user_id = $3 AND deleted_at IS NULL`,
+      [chatId, orgId, memberId],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  /** Commits an upstream admission under the original product command.
+   * A recovered acknowledgement can confirm the same link but cannot replace it. */
+  async linkTask(input: {
+    chatId: string;
+    orgId: string;
+    memberId: string;
+    commandId: string;
+    agent: string;
+    sessionId: string;
+    taskId: string;
+  }): Promise<void> {
+    await withTransaction(this.pool, async (client) => {
+      const linked = await client.query(
+        `UPDATE chats
+         SET kagent_agent = $4, kagent_session_id = $5
+         WHERE id = $1 AND org_id = $2 AND user_id = $3 AND deleted_at IS NULL
+           AND (kagent_agent IS NULL OR kagent_agent = $4)
+           AND (kagent_session_id IS NULL OR kagent_session_id = $5)`,
+        [input.chatId, input.orgId, input.memberId, input.agent, input.sessionId],
+      );
+      if (linked.rowCount !== 1) throw new Error("Thread does not own this kagent Session");
+
+      const command = await client.query(
+        `UPDATE turn_commands SET kagent_task_id = $5
+         WHERE id = $1 AND chat_id = $2 AND org_id = $3 AND user_id = $4
+           AND (kagent_task_id IS NULL OR kagent_task_id = $5)`,
+        [input.commandId, input.chatId, input.orgId, input.memberId, input.taskId],
+      );
+      if (command.rowCount !== 1) throw new Error("Command does not own this kagent Task");
+    });
+  }
+
   /** `create` commits the conversation and its chat link together. */
   async ensure(chatId: string, create: () => Promise<number>): Promise<number> {
     const existing = await this.conversationOf(chatId);

@@ -85,6 +85,10 @@
         {
           "where": "apps/server/src/platform/store/conversations.ts",
           "role": "domain"
+        },
+        {
+          "where": "apps/server/migrations/0146_kagent_threads.sql",
+          "role": "db"
         }
       ],
       "translations": [
@@ -92,6 +96,11 @@
           "from": "db",
           "to": "domain",
           "at": "apps/server/src/harness/runtime.ts"
+        },
+        {
+          "from": "db",
+          "to": "domain",
+          "at": "apps/server/src/platform/store/conversations.ts"
         }
       ]
     },
