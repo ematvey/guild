@@ -25,7 +25,6 @@ let adminId: string;
 let memberId: string;
 const adminEmail = "admin@example.test";
 const memberEmail = "member@example.test";
-let adminToken = "";
 
 async function login(email: string, password: string): Promise<{ status: number; token?: string; user?: unknown }> {
   const res = await env.app.inject({
@@ -545,6 +544,8 @@ describe("activity-driven IdP revalidation", () => {
 
 describe("events feed", () => {
   it("lists newest-first and emits LISTEN/NOTIFY on guild_events", async () => {
+    const { status, token: adminToken } = await login(adminEmail, PASSWORD);
+    expect(status).toBe(200);
     const client = await ctx.pool.connect();
     const notifications: unknown[] = [];
     const listener = (msg: { channel: string; payload?: string }): void => {
