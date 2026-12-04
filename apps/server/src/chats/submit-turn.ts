@@ -177,11 +177,6 @@ export async function submitTurn(
       entry: memberMessageEntry({ message_id: commandId, text: content, attachments: chips }),
     });
     await chats.turnCommands.submitted(commandId, `sub:${submissionId}`);
-    // Name the thread from the first message while the turn runs; the run
-    // lifecycle retries once if this call fails.
-    if (adopted !== null && (chat.title ?? "").trim() === "") {
-      void chats.runtime.generateThreadTitle(chatId, adopted.thread_id).catch(() => {});
-    }
   } catch (error) {
     // The delivery failed after the accept committed. A turn the
     // conversation admitted stands (the failure came after it); one it never

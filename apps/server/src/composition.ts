@@ -1,4 +1,3 @@
-import { AgentCoordination } from "./agents/coordination.js";
 // The composition root. It builds the per-process Postgres pool, object
 // store, ClickHouse sinks, typed store facades and the services above them
 // (runtime, hub, feed, scheduler, push) once, then hands each route group a
@@ -28,7 +27,6 @@ import { FeedForwarder } from "./hub/feed.js";
 import { machineDispatch, type MachineDispatch } from "./machines/dispatch.js";
 import { GuildRuntime } from "./harness/runtime.js";
 import { AgentStore } from "./agents/store.js";
-import { AgentScheduler } from "./agents/scheduler.js";
 import { NotifyHub } from "./platform/notify.js";
 import { clickhouseFromConfig, type ClickhouseClient } from "./platform/clickhouse.js";
 import { reportMalformedEventRows } from "./hub/protocol.js";
@@ -113,9 +111,6 @@ export class PlatformContext implements PlatformStores {
    *  the agent feed read through it. */
   readonly agents: AgentStore;
   readonly runtime: GuildRuntime;
-  /** The routine scheduler loop (started after the runtime opens). */
-  readonly scheduler: AgentScheduler;
-  readonly coordination: AgentCoordination;
   /** The member-socket feed forwarder: notify fan-in → thread views, live
    *  generation frames, chat status, org events and workspace lists, to the
    *  chat owner's sinks. */
@@ -203,35 +198,9 @@ export class PlatformContext implements PlatformStores {
       log,
       stores,
       agents: this.agents,
-      masterKey: () => this.masterKey(),
-      objects: this.objects,
       hub: this.hub,
-      skillReads: this.skillReads,
-      trace: this.trace,
-      usageReports: this.usageReports,
     });
     this.runtime.setTurnEnded((chatId, failed) => this.pushTurnEnded(chatId, failed));
-    this.coordination = new AgentCoordination({
-      identity: this.identity,
-      threads: this.threads,
-      maxDepth: config.agentMaxDepth,
-      maxChildrenPerNode: config.agentMaxChildrenPerNode,
-      databaseUrl: config.databaseUrl,
-      pool: this.pool,
-      store: this.agents,
-      runtime: this.runtime,
-      routeSupportsImages: this.runtime.routeSupportsImages,
-      log,
-    });
-    this.scheduler = new AgentScheduler({
-      pool: this.pool,
-      store: this.agents,
-      threads: this.threads,
-      runtime: this.runtime,
-      log,
-      enabled: config.agentsScheduler,
-      workspaceRoot: config.agentWorkspaceWriteRoot,
-    });
     // The machine dispatch registry settles pending tool waiters when a
     // machine's slot dies (the unknown-outcome sweep).
     this.hub.onMachineDisconnected = (_machineId, connId) => this.machineDispatch.unregisterConnection(connId);
@@ -327,10 +296,7 @@ export class PlatformContext implements PlatformStores {
       this.log.warn({ err: error }, "skill_reads table ensure failed");
     }
     await this.runtime.start();
-    if (!process.env.GUILD_KAGENT_URL) {
-      this.scheduler.start();
-      this.coordination.start();
-    }
+
   }
 
   /** A turn ended for a chat: the notifier decides, after its grace period,
@@ -364,8 +330,6 @@ export class PlatformContext implements PlatformStores {
   /** Closes everything the constructor opened, in dependency order. Safe
    *  after a failed start. */
   async close(): Promise<void> {
-    this.scheduler.stop();
-    this.coordination.stop();
     this.feed.stop();
     await this.runtime.close();
     await this.trace.drain(4_000);

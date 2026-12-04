@@ -56,20 +56,14 @@
     },
     {
       "id": "conversation-mapping",
-      "definition": "The chat-to-durable-conversation mapping, created once per chat and serialized across processes.",
-      "canonical": "apps/server/src/harness/conversation-directory.ts",
-      "types": [
-        "ConversationDirectory"
-      ],
+      "definition": "A Guild Thread's link to the kagent Session that runs its conversation.",
+      "canonical": "apps/server/src/platform/store/conversations.ts",
+      "types": [],
       "aliases": [
         "chat-conversation",
         "chat-conversations-table"
       ],
       "representations": [
-        {
-          "where": "apps/server/src/harness/conversation-directory.ts",
-          "role": "db"
-        },
         {
           "where": "apps/server/src/chats/durable-mapping.ts",
           "role": "db"
@@ -101,30 +95,6 @@
       ]
     },
     {
-      "id": "harness-lifetime",
-      "definition": "One open scheduler lifetime of a conversation: its harness, storage and event watches, replaced as a unit on reopen.",
-      "canonical": "apps/server/src/harness/conversation-host.ts",
-      "types": [
-        "ConversationHost",
-        "ConversationLifetime"
-      ],
-      "aliases": [
-        "conversation-host",
-        "scheduler-lifetime"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/harness/conversation-host.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/harness/runtime.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
-    },
-    {
       "id": "admission",
       "definition": "The serialized acceptance of one turn into a chat, with a cancellation signal for a stop.",
       "canonical": "apps/server/src/harness/operations.ts",
@@ -150,48 +120,23 @@
     },
     {
       "id": "inbox",
-      "definition": "The queued inputs of a conversation (pi-durable submissions and the pi.inbox document): member messages, posted turns, child results and writes, placed as write, steer or follow-up at a turn boundary. It is the only queue: a thread row exists once its input is placed, and the ThreadState frame lists the rest as QueuedInput.",
-      "canonical": "apps/server/src/harness/queue-recovery.ts",
+      "definition": "The pending input fields of the ThreadState wire contract. kagent-backed Threads carry an empty pending list.",
+      "canonical": "apps/server/src/chats/thread-state.ts",
       "types": [
         "QueuedInput",
         "QueuedInputKind",
         "QueuedInputMode"
       ],
       "aliases": [
-        "inbox-doc",
         "queued-input"
       ],
       "representations": [
         {
-          "where": "apps/server/src/harness/queue-recovery.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/chats/child-result.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/harness/runtime.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/inbox.ts",
-          "role": "storage"
-        },
-        {
-          "where": "apps/server/src/chats/queue.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/chats/member-message.ts",
-          "role": "domain"
-        },
-        {
-          "where": "crates/protocol/src/ws.rs",
+          "where": "packages/wire/src/types.ts",
           "role": "wire"
         },
         {
-          "where": "packages/wire/src/types.ts",
+          "where": "crates/protocol/src/ws.rs",
           "role": "wire"
         },
         {
@@ -200,16 +145,6 @@
         }
       ],
       "translations": [
-        {
-          "from": "storage",
-          "to": "domain",
-          "at": "apps/server/src/chats/queue.ts"
-        },
-        {
-          "from": "domain",
-          "to": "wire",
-          "at": "apps/server/src/chats/queue.ts"
-        },
         {
           "from": "wire",
           "to": "ui",
@@ -220,21 +155,6 @@
   ],
   "attaches": [
     {
-      "where": "apps/server/src/harness/agent-tools.ts",
-      "concept": "tool",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/chat-files.ts",
-      "concept": "attachment",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/codemode-lint.ts",
-      "concept": "tool",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/harness/extension.ts",
       "concept": "tool",
       "role": "domain"
@@ -242,36 +162,6 @@
     {
       "where": "apps/server/src/harness/tool-schema.ts",
       "concept": "tool",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/guide-text.ts",
-      "concept": "skill",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/instructions.ts",
-      "concept": "agent",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/integrations.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/models.ts",
-      "concept": "gateway-route",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/harness/thread-history.ts",
-      "concept": "thread-event",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/title.ts",
-      "concept": "chat",
       "role": "domain"
     },
     {

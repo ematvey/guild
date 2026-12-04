@@ -32,11 +32,11 @@ Group index:
 ## 1. Architecture invariants
 
 **SRS-1 — One agent loop.**
-Exactly one agent loop exists: the durable gateway workflow (the
-pi-durable `Harness` owned by `GuildRuntime` in
-`apps/server/src/harness/runtime.ts`). Tool looping, model-turn sequencing,
-exec policy, approval gating, history persistence, compaction, and quota
-enforcement all live in that workflow and nowhere else.
+kagent owns the agent loop, Session history, tool execution, approval pauses
+and task recovery. Agent Substrate hosts each Session in an isolated Actor.
+Guild authorizes Thread ingress, correlates commands with kagent Tasks and
+projects the result to the member socket. Agentgateway routes model and MCP
+traffic. Hindsight retains and retrieves Member-scoped memory.
 
 **SRS-2 — Frontends carry no agent semantics.**
 A frontend (desktop webview, browser tab, engine stdio client) sends

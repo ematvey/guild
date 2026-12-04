@@ -232,10 +232,6 @@
           "role": "domain"
         },
         {
-          "where": "apps/server/src/agents/coordinator-tools.ts",
-          "role": "domain"
-        },
-        {
           "where": "apps/server/src/agents/store/coordination.ts",
           "role": "db"
         }

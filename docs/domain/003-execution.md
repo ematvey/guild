@@ -154,24 +154,15 @@ A delivered message is an entry in the receiving Thread's conversation, written 
 
 ## Durability and recovery
 
-**The journal is the truth.** Each Thread maps to one durable conversation. Guild saves the conversation and the link in one database transaction. Every Input, Step, Tool call and result is a journal entry before it has effects. Thread events are a projection of that journal: each entry is copied once, behind a stored cursor. **What a Thread shows as conversation, the Agent has in its conversation:** a message is written to the journal and projected; it is never appended to Thread events alone. Display-only rows (Approval cards, Turn failures) carry no message. A child-spawn row in the caller's own Thread shows the caller's `spawn` or `send` call. Clients cannot append Thread events. The Run and Turn command rows are reconciled from it the same way.
+kagent owns the Session transcript and Task state. Guild stores the Thread's
+Session link and each command's Task link. Thread events are the Guild
+projection of messages, tool approvals and outcomes. Guild uses the member
+socket for live output and committed events.
 
-**Hosts reopen.** A conversation's host reopens after a failure with backoff (0, 1 s, 5 s, 30 s) and resumes.
-
-**Restart.** At start the server:
-
-1. Repairs damaged projections.
-2. Attaches only Threads that hold journal work, and resumes them.
-3. Drains idle Inputs.
-4. Recomputes `generating`.
-5. Fails expired Turn commands.
-6. Exports the terminal trace of every Run whose settlement held it back (see below).
-
-**A Run settled before its Turn ends.** A Turn's Inputs only grow, so a Run whose Thread takes on a Run for Inputs it does not hold has already ended: it settles at once, even before its `run_end` arrives. Its status is then provisional, and its terminal trace span waits. The Run row records that the span is pending, with the Inputs and the text the span needs. The `run_end` that follows fixes the status and exports the span once. A restart exports the spans still pending, with the status each row carries, before the interval sweep starts: a `run_end` still in flight must not export twice.
-
-A Turn cut off mid-Step resumes from its last recorded entry. A Tool call cut off on a Machine settles as unknown (see above).
-
-**Orphans.** Every five minutes, a sweep fails Runs that are still queued or running, whose Thread has had no event for ten minutes and holds no journal work. Such a Run ends `failed` with `orphaned`. An orphaned child also delivers a failed result to its parent. A child Run that ended more than two minutes ago and whose result is in neither the parent's inbox nor its Thread is delivered again, rebuilt from the Run.
+On restart Guild reads the linked kagent Tasks and resumes observation.
+A recorded approval can resume the same paused Task. An interrupted send
+with no known Task is shown as interrupted. Guild never redispatches the
+agent's model or tool steps.
 
 ## Rejected
 

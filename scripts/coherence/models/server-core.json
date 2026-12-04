@@ -241,18 +241,9 @@
         {
           "where": "packages/wire/src/rest.ts",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/agents/trace-hook.ts",
-          "role": "domain"
         }
       ],
       "translations": [
-        {
-          "from": "db",
-          "to": "domain",
-          "at": "apps/server/src/agents/trace-hook.ts"
-        },
         {
           "from": "db",
           "to": "wire",
@@ -310,10 +301,6 @@
         {
           "where": "apps/server/src/sandbox/client.ts",
           "role": "db"
-        },
-        {
-          "where": "apps/server/src/harness/executors.ts",
-          "role": "domain"
         }
       ],
       "translations": [
@@ -594,10 +581,6 @@
         {
           "where": "apps/desktop/src/lib/models-store.ts",
           "role": "ui"
-        },
-        {
-          "where": "apps/server/src/harness/org-models.ts",
-          "role": "db"
         }
       ],
       "translations": [
@@ -695,10 +678,6 @@
           "role": "wire"
         },
         {
-          "where": "apps/server/src/harness/user-mcp.ts",
-          "role": "domain"
-        },
-        {
           "where": "apps/server/src/integrations/mcp-url.ts",
           "role": "domain"
         },
@@ -713,14 +692,14 @@
       ],
       "translations": [
         {
-          "from": "db",
-          "to": "domain",
-          "at": "apps/server/src/harness/user-mcp.ts"
-        },
-        {
           "from": "wire",
           "to": "ui",
           "at": "apps/desktop/src/views/settings/sections/McpSection.tsx"
+        },
+        {
+          "from": "db",
+          "to": "wire",
+          "at": "apps/server/src/platform/http/user-mcp.ts"
         }
       ]
     }

@@ -2,14 +2,12 @@
 // cover the reference format, the artifact write that replaces image parts,
 // the install-time tool wrapper, and the resolver's per-process cache.
 
-import { describe, expect, it } from "vitest";
-import { MediaResolver, mediaRefOf, parseMediaRef, type MediaStores } from "../platform/media-ref.js";
-import { storeImageParts, type MediaArtifactStores } from "../chats/media-artifacts.js";
-import { mediaArtifactRegistry } from "../harness/media-registry.js";
-import type { Registry, ToolRegistration } from "@earendil-works/pi-durable";
+import { describe,expect,it } from "vitest";
+import { MediaResolver,mediaRefOf,parseMediaRef,type MediaStores } from "../platform/media-ref.js";
+import { randomUUID } from "node:crypto";
 import { ApiError } from "../platform/errors.js";
-import { afterAll, beforeAll } from "vitest";
-import { setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
+import { afterAll,beforeAll } from "vitest";
+import { setupGatewayStack,type GatewayStack } from "./support/gateway-stack.js";
 import type { PlatformContext } from "../composition.js";
 
 const ORG = "01a0e855-3892-7e02-bc92-736061fd5cca";
@@ -17,9 +15,9 @@ const CHAT = "01a1ac73-2464-7f09-beeb-dcba7a7c0704";
 const CALL = "call-1";
 const ARTIFACT = "01a1acfc-8391-70cd-9f6e-3a2b1c4d5e6f";
 
-function fakeStores(): { stores: MediaArtifactStores; objects: Map<string, Buffer> } {
+function fakeStores(): { stores: { artifacts: MediaStores["artifacts"] & { create: PlatformContext["toolArtifacts"]["create"] }; objects: MediaStores["objects"] }; objects: Map<string, Buffer> } {
   const objects = new Map<string, Buffer>();
-  const rows = new Map<string, { id: string; org_id: string; chat_id: string; filename: string; content_type: string; size_bytes: number; tool_name: string; call_id: string; created_at: string }>();
+  const rows = new Map<string, { id: string; org_id: string; chat_id: string; filename: string; content_type: string; size_bytes: number; tool_name: string; call_id: string; object_key: string; created_at: string }>();
   const artifacts = {
     async get(_orgId: string, id: string) {
       const row = rows.get(id);
@@ -30,8 +28,8 @@ function fakeStores(): { stores: MediaArtifactStores; objects: Map<string, Buffe
     async listForChat(_orgId: string, _chatId: string) {
       return [...rows.values()];
     },
-    async create(id: string, orgId: string, chatId: string, filename: string, contentType: string, sizeBytes: number, _objectKey: string, toolName: string, callId: string) {
-      const row = { id, org_id: orgId, chat_id: chatId, filename, content_type: contentType, size_bytes: sizeBytes, tool_name: toolName, call_id: callId, created_at: "t" };
+    async create(id: string, orgId: string, chatId: string, filename: string, contentType: string, sizeBytes: number, objectKey: string, toolName: string, callId: string) {
+      const row = { id, org_id: orgId, chat_id: chatId, filename, content_type: contentType, size_bytes: sizeBytes, tool_name: toolName, call_id: callId, object_key: objectKey, created_at: "t" };
       rows.set(id, row);
       return row;
     },
@@ -64,37 +62,11 @@ describe("media references", () => {
     expect(parseMediaRef("guild-media:artifact:not-a-uuid")).toBeNull();
   });
 
-  it("replaces every image part with a reference and keeps text parts", async () => {
-    const { stores, objects } = fakeStores();
-    const parts = [
-      { type: "text" as const, text: "two screenshots" },
-      { type: "image" as const, mimeType: "image/png", data: png(64) },
-      { type: "image" as const, mimeType: "image/png", data: png(128) },
-    ];
-    const out = await storeImageParts(stores, { orgId: ORG, chatId: CHAT, callId: CALL, toolName: "read" }, parts);
-    expect(out.parts[0]).toEqual(parts[0]);
-    const refs = out.parts.slice(1).map((part) => parseMediaRef((part as { data: string }).data));
-    expect(refs.every((ref) => ref?.store === "artifact")).toBe(true);
-    // Distinct rows per image of one call, and the bytes are in storage.
-    expect(new Set(refs.map((ref) => ref!.id)).size).toBe(2);
-    expect(out.stored.map((row) => row.size_bytes)).toEqual([64, 128]);
-    expect([...objects.values()].map((bytes) => bytes.length)).toEqual([64, 128]);
-  });
-
-  it("leaves a part that already names a reference alone", async () => {
-    const { stores } = fakeStores();
-    const part = { type: "image" as const, mimeType: "image/png", data: mediaRefOf("artifact", ARTIFACT) };
-    const out = await storeImageParts(stores, { orgId: ORG, chatId: CHAT, callId: CALL, toolName: "read" }, [part]);
-    expect(out.parts[0]).toEqual(part);
-    expect(out.stored).toEqual([]);
-  });
-
   it("resolves a reference to bytes once, then serves it from the cache", async () => {
     const { stores, objects } = fakeStores();
-    const parts = await storeImageParts(stores, { orgId: ORG, chatId: CHAT, callId: CALL, toolName: "read" }, [
-      { type: "image" as const, mimeType: "image/png", data: png(16) },
-    ]);
-    const ref = (parts.parts[0] as { data: string }).data;
+    const ref = mediaRefOf("artifact", ARTIFACT);
+    await stores.artifacts.create(ARTIFACT, ORG, CHAT, "fixture.png", "image/png", 16, "fixture.png", "read", CALL);
+    objects.set("fixture.png", Buffer.from(png(16), "base64"));
     let reads = 0;
     const counted: MediaStores = {
       objects: {
@@ -127,61 +99,6 @@ describe("media references", () => {
   });
 });
 
-describe("the install-time tool wrapper", () => {
-  function fakeRegistry(): { registry: Registry; installed: () => ToolRegistration[] } {
-    let tools: ToolRegistration[] = [];
-    const inner = {
-      install: (extension: { tools?: readonly ToolRegistration[] }) => {
-        tools = [...tools, ...(extension.tools ?? [])];
-      },
-      uninstall: () => {},
-      snapshot: () => ({ extension: () => undefined, tools: () => [] }) as never,
-      subscribe: () => () => {},
-    } as unknown as Registry;
-    const { stores } = fakeStores();
-    const registry = mediaArtifactRegistry(inner, {
-      stores,
-      scopeOf: async () => ({ orgId: ORG, chatId: CHAT }),
-    });
-    return { registry, installed: () => tools };
-  }
-
-  const imageTool = (): ToolRegistration =>
-    ({
-      name: "read",
-      description: "reads a file",
-      parameters: { type: "object", properties: {} },
-      execute: async () => ({
-        output: [
-          { type: "text", text: "the image is attached" },
-          { type: "image", mimeType: "image/png", data: png(32) },
-        ],
-      }),
-    }) as unknown as ToolRegistration;
-
-  it("stores a tool's image parts at the install boundary", async () => {
-    const { registry, installed } = fakeRegistry();
-    registry.install({ name: "coding", tools: [imageTool()] } as never);
-    const tool = installed()[0]!;
-    const result = await tool.execute({}, { conversationId: 1, callId: CALL } as never, {} as never);
-    const output = (result as { output: { type: string; data?: string }[] }).output;
-    expect(output[0]).toEqual({ type: "text", text: "the image is attached" });
-    expect(parseMediaRef(output[1]!.data!)).toEqual({ store: "artifact", id: expect.any(String) });
-  });
-
-  it("passes a text-only result through as the same object", async () => {
-    const { registry, installed } = fakeRegistry();
-    const tool = {
-      ...imageTool(),
-      name: "bash",
-      execute: async () => ({ output: [{ type: "text", text: "ok" }] }),
-    } as unknown as ToolRegistration;
-    registry.install({ name: "coding", tools: [tool] } as never);
-    const result = await installed()[0]!.execute({}, { conversationId: 1, callId: CALL } as never, {} as never);
-    expect(result).toEqual({ output: [{ type: "text", text: "ok" }] });
-  });
-});
-
 describe("against the real stores", () => {
   let stack: GatewayStack;
   let platform: PlatformContext;
@@ -198,12 +115,11 @@ describe("against the real stores", () => {
 
   it("round-trips bytes through object storage and the worker cache", async () => {
     const bytes = Buffer.alloc(4096, 3);
-    const stored = await storeImageParts(
-      { artifacts: platform.toolArtifacts, objects: platform.objects },
-      { orgId: stack.orgId, chatId, callId: "call-real", toolName: "read" },
-      [{ type: "image" as const, mimeType: "image/png", data: bytes.toString("base64") }],
-    );
-    const ref = (stored.parts[0] as { data: string }).data;
+    const artifactId = randomUUID();
+    const key = `fixtures/${artifactId}.png`;
+    await platform.objects.put(key, bytes);
+    await platform.toolArtifacts.create(artifactId, stack.orgId, chatId, "fixture.png", "image/png", bytes.length, key, "read", "call-real");
+    const ref = mediaRefOf("artifact", artifactId);
     expect(parseMediaRef(ref)?.store).toBe("artifact");
     const uri = await platform.media.resolve(stack.orgId, `data:image/png;base64,${ref}`);
     expect(uri).toBe(`data:image/png;base64,${bytes.toString("base64")}`);
