@@ -267,6 +267,8 @@ export class UserMcpStore {
     };
     return {
       serverName: connection.peer.serverName,
+      ...(connection.peer.description === undefined ? {} : { description: connection.peer.description }),
+      ...(connection.peer.instructions === undefined ? {} : { instructions: connection.peer.instructions }),
       listTools: () => call((target) => target.listTools()),
       callTool: (...args: Parameters<McpPeer["callTool"]>) => call((target) => target.callTool(...args)),
     };

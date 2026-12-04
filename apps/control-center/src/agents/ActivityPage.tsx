@@ -23,6 +23,8 @@ import { PreviewProvider } from "../../../desktop/src/views/thread/preview/Previ
 import type { PreviewRef } from "../../../desktop/src/views/thread/route";
 
 const PERIODS: ActivityPeriod[] = ["24h", "7d", "30d"];
+/** How long typing pauses before the search moves the route. */
+const SEARCH_DEBOUNCE_MS = 300;
 
 export function ActivityPage({
   filters, onFiltersChange, onNavigate, agentId, embedded = false, role,
@@ -44,6 +46,15 @@ export function ActivityPage({
   const activityReturn = agentsRoutePath(listRoute);
   const changeFilters = (next: ActivityFilters, options?: { replace?: boolean }) =>
     onFiltersChange({ ...next, limit: undefined }, options);
+  // Typing moves the route, and a route move resyncs the socket: wait for a
+  // pause so one search does not queue a query per keystroke.
+  const [search, setSearch] = useState(filters.q);
+  useEffect(() => setSearch(filters.q), [filters.q]);
+  useEffect(() => {
+    if (search === filters.q) return;
+    const timer = setTimeout(() => changeFilters({ ...filters, q: search }, { replace: true }), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search, filters.q]);
 
   const content = (
     <div className="space-y-4">
@@ -56,8 +67,8 @@ export function ActivityPage({
             placeholder="Search conversations"
             className="h-9 min-w-0 bg-transparent text-sm outline-none"
             maxLength={256}
-            value={filters.q}
-            onChange={(event) => changeFilters({ ...filters, q: event.target.value }, { replace: true })}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
           />
         </label>
         <Select value={filters.period} onValueChange={(period) => changeFilters({ ...filters, period: period as ActivityPeriod })}>
@@ -129,7 +140,7 @@ export function ActivityPage({
 }
 
 export function ConversationPage({
-  chatId, onNavigate, preview, previewFull, activityReturn,
+  chatId, onNavigate, preview, previewFull, activityReturn, onResync,
 }: {
   chatId: string;
   activityReturn?: string;
@@ -235,7 +246,13 @@ export function ConversationPage({
         )}
       </div>
       {snapshot?.detail === null || (snapshot === null && error !== null) ? (
-        <div className="p-4"><ErrorState title="Conversation unavailable" message={error ?? "This conversation is unavailable."} /></div>
+        <div className="p-4">
+          <ErrorState
+            title="Conversation unavailable"
+            message={error ?? "This conversation is unavailable."}
+            onRetry={onResync}
+          />
+        </div>
       ) : (
         <div className="flex min-h-0 flex-1">
           <div className={previewFull ? "hidden" : "flex min-w-0 flex-1 flex-col"}>
