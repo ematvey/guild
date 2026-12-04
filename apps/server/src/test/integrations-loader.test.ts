@@ -129,25 +129,17 @@ describe("validatePluginManifest", () => {
   });
 });
 
-describe("HubSpot investigation tools", () => {
-  it("declares every investigation entry as read without widening raw API access", () => {
-    validatePluginManifest(hubspot.manifest);
-    const names = [
-      "list_marketing_emails",
-      "get_marketing_email",
-      "get_email_events",
-      "search_lists",
-      "get_list",
-      "get_list_members",
-      "get_list_memberships",
-      "list_campaigns",
-      "get_campaign",
-      "list_campaign_assets",
-      "list_workflows",
-      "get_workflow",
-      "check_capabilities",
-    ];
-    for (const name of names) expect(hubspot.manifest.tools.find((t) => t.name === name)?.class).toBe("read");
-    expect(hubspot.manifest.tools.find((t) => t.name === "api")?.class).toBe("write");
+describe("HubSpot MCP integration", () => {
+  it("requires write access for CRM mutations and directory reads", () => {
+    const connector = loadBuiltinMcp([hubspot])[0]!;
+    expect(connector.manifest.tools).toMatchObject({ classes: {
+      search_deals: "read",
+      batch_read_associations: "read",
+      get_email_events: "read",
+      create_object: "write",
+      batch_upsert: "write",
+      list_hubspot_users: "write",
+      list_object_schemas: "write",
+    } });
   });
 });

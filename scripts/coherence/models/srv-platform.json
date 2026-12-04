@@ -438,11 +438,6 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/integrations/hubspot/execute.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/integrations/hubspot/integration.ts",
       "concept": "integration",
       "role": "domain"

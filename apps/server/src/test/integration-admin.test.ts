@@ -804,7 +804,7 @@ describe("admin integration save path", () => {
   });
 
   it("enabling without the declared secrets is a 409 missing_secrets", async () => {
-    await seedIntegration("hubspot", { base_url: connectorBase() }, false);
+    await seedIntegration("hubspot", {}, false);
     const rows = JSON.parse(
       (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
     ) as {

@@ -30,10 +30,6 @@ export function gitlabBaseUrl(config: JsonObject): string {
   return hasUrlPath ? trimmed : `${trimmed}/api/v4`;
 }
 
-export function hubspotBaseUrl(config: JsonObject): string {
-  return trimTrailingSlash(configString(config, "base_url") ?? "https://api.hubapi.com");
-}
-
 export function langfuseBaseUrl(config: JsonObject, secrets: [string, string][]): string {
   // The config base_url wins; the legacy `host` secret of pre-schema
   // deployments is the fallback; else the public cloud.
