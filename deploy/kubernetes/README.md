@@ -31,3 +31,7 @@ curl -fsS "$BASE/api/v1/health"
 ```
 
 Verify the returned commit and version, load Work and Control Center, and confirm a hosted turn reaches the configured kagent Agent. For OIDC installations, complete a sign-in through the external origin before opening access.
+
+## Recover a crashed hosted Session
+
+kagent stores the Task outcome and owns recovery. If a Task remains `WORKING` after its Substrate Actor crashes, invoke `kagent.api.v1.SessionService/RevertSession` with the linked Session ID using a principal authorized to update that Session. This asks kagent to restore its last snapshot and settle interrupted work without resending the turn. Re-read the original Task before sending another turn. A worker Pod replacement by itself leaves the Task's recorded state intact.
