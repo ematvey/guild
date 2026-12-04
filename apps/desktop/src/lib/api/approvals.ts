@@ -31,9 +31,11 @@ export async function postApproval(
   approved: boolean,
   reason?: string,
 ): Promise<ApprovalPostResult> {
+  // Gateways can redirect encoded slashes, which breaks desktop CORS preflights.
+  const approvalPath = callId.split("/").map(encodeURIComponent).join("/");
   const v = await request<ApprovalPostResult | undefined>(
     "POST",
-    `${threadPath(chatId)}/approvals/${encodeURIComponent(callId)}`,
+    `${threadPath(chatId)}/approvals/${approvalPath}`,
     reason === undefined ? { approved } : { approved, reason },
   );
   return v ?? { ok: true };
