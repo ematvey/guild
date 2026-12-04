@@ -676,7 +676,6 @@ export function registerAgentRoutes(
    *  deleting): its runs are cancelled and each chat they drove is stopped. */
   const stopAgentWork = async (agentId: string): Promise<void> => {
     for (const chatId of await store.lifecycle.cancelAgentRuns(agentId)) {
-      if (!chats.runtime.canStopChat(chatId)) continue;
       await chats.runtime.stopChat(chatId).catch((error: unknown) => {
         app.log.warn({ err: error, chatId }, "stopping an agent's turn failed");
       });

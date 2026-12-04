@@ -26,12 +26,11 @@ async function makeUser(orgId: string, email: string, role = "member"): Promise<
   };
 }
 
-function fakeRuntime(canStopChat: () => boolean = () => true) {
+function fakeRuntime() {
   const stopped: string[] = [];
   return {
     stopped,
     runtime: {
-      canStopChat,
       stopChat: async (chatId: string) => {
         stopped.push(chatId);
       },
@@ -103,19 +102,6 @@ dbDescribe("thread tree actions", () => {
     expect((await store.threads.threadById(child.id))?.closed_at).toBeNull();
     expect((await store.threads.threadById(grandchildThread.id))?.closed_at).toBeNull();
     expect(new Set(fake.stopped)).toEqual(new Set([childThread!.chat_id, grandchildThread.chat_id]));
-  });
-
-  it("cancel marks a turn it cannot interrupt as cancelled and delivers nothing", async () => {
-    const thread = await store.threads.createThread(parentAgent.id, owner.id, "Cancel remote");
-    const fake = fakeRuntime(() => false);
-    const context = { pool: env!.db, store, runtime: fake.runtime };
-    const child = await store.threads.createChildThread(thread.id, parentAgent.id, owner.id, "Child");
-    const childRun = await makeRun({ agentId: parentAgent.id, threadId: child.id });
-
-    const result = await cancelThread(context, child.id);
-    expect(result.cancelled).toBe(1);
-    expect((await store.runs.getRun(childRun.id)).status).toBe("cancelled");
-    expect(fake.stopped).toHaveLength(0);
   });
 
   it("close cancels the subtree and stamps closed_at on every node", async () => {

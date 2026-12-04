@@ -2,7 +2,6 @@ import type { Logger } from "pino";
 import type { AgentStore } from "../agents/store.js";
 import { ThreadBinding } from "../agents/thread-binding.js";
 import type { GenerationStreamSink } from "../chats/bridge.js";
-import type { QueuedInput } from "@guild/wire/types";
 import type { LiveHub } from "../hub/index.js";
 import type { Config } from "../config.js";
 import type { PlatformPool } from "../platform/db.js";
@@ -79,12 +78,6 @@ export class GuildRuntime {
   chatAgent(chatId: string) { return this.binding.agentOf(chatId); }
   agentSwitchAllowed(chatId: string) { return this.binding.switchAllowed(chatId); }
   closeChatSubtree(chatId: string) { return this.binding.closeSubtree(chatId); }
-
-  async chatQueue(_chatId: string): Promise<QueuedInput[]> { return []; }
-  async steerQueued(_chatId: string, _submissionId: number): Promise<boolean> { return false; }
-  async withdrawQueued(_chatId: string, _submissionId: number): Promise<string> { return "not_found"; }
-  async compactChat(_chatId: string): Promise<number | null> { return null; }
-  canStopChat(_chatId: string): boolean { return true; }
 
   stopChat(chatId: string): Promise<void> { return this.turns.stop(chatId); }
   resolveKagentApproval(chatId: string, callId: string): Promise<void> {

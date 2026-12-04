@@ -18,7 +18,7 @@ import type { UserRow } from "../platform/store/identity.js";
 export interface ThreadStateReads {
   readonly chats: Pick<ChatStore, "getChat" | "projectOf" | "generatingOf">;
   readonly threads: Pick<ThreadStore, "listEventPage" | "watermark">;
-  readonly runtime: { liveBuffers(chatId: string): LiveBuffers; chatQueue(chatId: string): Promise<QueuedInput[]> };
+  readonly runtime: { liveBuffers(chatId: string): LiveBuffers };
 }
 
 export interface ThreadStateCapture {
@@ -69,9 +69,8 @@ function fitWindow(rows: ThreadEventRow[], hasMore: boolean): { rows: ThreadEven
 
 /** One atomic capture: history + the unpersisted model buffers + the chat
  *  status, with the watermark reserved AFTER the event read (seq is always
- *  newer than every row it carries). `pool` reads the durable compaction
- *  state. `caller` omitted = the org-scoped path (the notify-driven
- *  republish, and the socket's sync bracket, which gates first): no
+ *  newer than every row it carries). Omitting `caller` selects the org-scoped path used by
+ *  the notify-driven republish and the socket sync bracket. This path has no
  *  per-user gate; the payload is org-gated by construction. */
 export async function captureThreadState(
   chats: ThreadStateReads,
@@ -80,9 +79,6 @@ export async function captureThreadState(
   caller?: UserRow,
 ): Promise<ThreadStateCapture> {
   if (caller !== undefined) await chats.chats.getChat(orgId, chatId, caller);
-  // The queue is read before the events: an input placed between the two
-  // reads then shows as its row, never as neither.
-  const queue = await chats.runtime.chatQueue(chatId);
   const page = await chats.threads.listEventPage(orgId, chatId, { limit: THREAD_STATE_EVENT_LIMIT });
   const window = fitWindow(page.rows, page.hasMore);
   const seq = await chats.threads.watermark();
@@ -102,7 +98,7 @@ export async function captureThreadState(
     projectMachineLabel: project?.label ?? undefined,
     hasMoreEvents: window.hasMore,
     compacting: false,
-    queue,
+    queue: [],
   };
 }
 

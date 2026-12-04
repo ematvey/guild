@@ -26,7 +26,6 @@ interface ThreadActions {
   pool: PlatformPool;
   store: AgentStore;
   runtime: {
-    canStopChat(chatId: string): boolean;
     stopChat(chatId: string): Promise<void>;
   };
 }
@@ -38,7 +37,6 @@ async function stopSubtree(
   const active = await context.store.tree.activeRunsInSubtree(threadId);
   const cancelled = await context.store.tree.cancelSubtree(threadId);
   for (const chatId of new Set(active.map((run) => run.chat_id))) {
-    if (!context.runtime.canStopChat(chatId)) continue;
     await context.runtime.stopChat(chatId);
   }
   return cancelled;

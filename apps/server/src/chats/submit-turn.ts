@@ -112,14 +112,6 @@ export async function submitTurn(
   const attachmentRows = await auth.attachments.list(user.org_id, chatId);
   const { chips, inline, images } = await buildTurnText(objects, user.org_id, attachmentIds, attachmentRows);
   const content = [userMessageText, inline].filter((part) => part !== "").join("\n\n");
-  // The machine turn's client-assembled skills index (additive wire field;
-  // the desktop sends it, browser clients do not).
-  const skillsIndex = typeof body["skills_index"] === "string" ? body["skills_index"] : undefined;
-  // The desktop's project instruction chain (global config-dir file + the
-  // project's AGENTS.md chain). Additive like skills_index: the server
-  // appends it to the agent's workspace instructions under its own cap.
-  const agentsMd = typeof body["agents_md"] === "string" ? body["agents_md"] : undefined;
-
   const payload = {
     user_message_id: commandId,
     org_id: user.org_id,
@@ -140,8 +132,6 @@ export async function submitTurn(
   // the flag from durable work, so it never clears a turn another request
   // started meanwhile.
   await chats.chats.reserveGenerating(user.org_id, chatId);
-  const sendMode =
-    body["send_mode"] === "steer" ? ("steer" as const) : body["send_mode"] === "queue" ? ("queue" as const) : undefined;
   let command;
   try {
     command = await chats.turnCommands.accept(commandId, user.org_id, user.id, chatId, request, payload);
@@ -151,11 +141,6 @@ export async function submitTurn(
       content,
       images,
       model,
-      ...(sendMode !== undefined ? { sendMode } : {}),
-      ...(skillsIndex !== undefined ? { skillsIndex } : {}),
-      ...(agentsMd !== undefined ? { agentsMd } : {}),
-      // The thread row is projected from this entry when the inbox places
-      // the message; until then it is in the chat's queue.
       entry: memberMessageEntry({ message_id: commandId, text: content, attachments: chips }),
     });
   } catch (error) {
