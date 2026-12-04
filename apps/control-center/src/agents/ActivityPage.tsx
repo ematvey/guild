@@ -50,11 +50,17 @@ export function ActivityPage({
   // pause so one search does not queue a query per keystroke.
   const [search, setSearch] = useState(filters.q);
   useEffect(() => setSearch(filters.q), [filters.q]);
+  // A period or background change inside the pause must survive it.
+  const latestFilters = useRef(filters);
+  latestFilters.current = filters;
   useEffect(() => {
-    if (search === filters.q) return;
-    const timer = setTimeout(() => changeFilters({ ...filters, q: search }, { replace: true }), SEARCH_DEBOUNCE_MS);
+    if (search === latestFilters.current.q) return;
+    const timer = setTimeout(
+      () => changeFilters({ ...latestFilters.current, q: search }, { replace: true }),
+      SEARCH_DEBOUNCE_MS,
+    );
     return () => clearTimeout(timer);
-  }, [search, filters.q]);
+  }, [search]);
 
   const content = (
     <div className="space-y-4">
