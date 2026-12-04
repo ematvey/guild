@@ -222,20 +222,6 @@ function route(
       body: JSON.stringify({ id: "9", title: "New page", _links: { webui: "/spaces/PROJ/pages/9" } }),
     };
   }
-  // Slack.
-  if (p === "/api/chat.postMessage") {
-    return { status: 200, body: JSON.stringify({ ok: true, channel: "C1", ts: "1760000000.000100" }) };
-  }
-  if (p === "/api/conversations.list") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        ok: true,
-        channels: [{ id: "C1", name: "general", is_private: false, is_member: true, topic: { value: "everything" } }],
-        response_metadata: { next_cursor: "cur-1" },
-      }),
-    };
-  }
   // GitHub.
   if (p === "/repos/o/r/issues") {
     return {
@@ -964,22 +950,6 @@ describe("atlassian execute (mock backend)", () => {
 // ---------- the other connectors (spot checks) ----------
 
 describe("connector execute spot checks (mock backend)", () => {
-  it("slack post_message posts through chat.postMessage and tolerates the ok envelope", async () => {
-    const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
-      "slack",
-      { base_url: `${vendorBase}/api` },
-      "post_message",
-      { channel: "C1", text: "hi" },
-      [["bot_token", "xoxb-1"]],
-      null,
-    );
-    expect(lastHit("/api/chat.postMessage").headers["authorization"]).toBe("Bearer xoxb-1");
-    expect(JSON.parse(lastHit("/api/chat.postMessage").body)).toEqual({ channel: "C1", text: "hi" });
-    expect(JSON.parse(out.content)).toMatchObject({ channel: "C1", ts: "1760000000.000100" });
-  });
-
   it("github list_issues skips pull requests", async () => {
     const out = await executeConnectorTool(
       NO_REGISTRY,

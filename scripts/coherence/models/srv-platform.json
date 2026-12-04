@@ -483,11 +483,6 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/integrations/slack/execute.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/integrations/slack/integration.ts",
       "concept": "integration",
       "role": "domain"

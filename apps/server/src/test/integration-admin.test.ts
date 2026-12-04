@@ -590,18 +590,17 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
     await seedIntegration(
       "slack",
       {
-        base_url: connectorBase(),
-        tools: { post_message: { enabled: true, approval: "always_ask" } },
+        mcp: { url: mcpUrl(), envelope: false },
+        tools: { echo: { enabled: true, approval: "always_ask" } },
       },
       true,
-      { bot_token: "xoxb" },
+      { caller_token: "fixture-key" },
     );
     const res = await call(
       "POST",
-      "/api/v1/integrations/slack/tools/post_message",
+      "/api/v1/integrations/slack/tools/echo",
       e.adminToken,
       {
-        channel: "C1",
         text: "hi",
       },
     );
@@ -823,22 +822,22 @@ describe("admin integration save path", () => {
   });
 
   it("a broken config is a 400 with the connector's validation text", async () => {
-    await seedIntegration("slack", {}, false);
+    await seedIntegration("posthog", {}, false);
     const rows = JSON.parse(
       (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
     ) as {
       items: { id: string; name: string }[];
     };
-    const id = rows.items.find((r) => r.name === "slack")!.id;
+    const id = rows.items.find((r) => r.name === "posthog")!.id;
     const res = await call(
       "PUT",
       `/api/v1/admin/integrations/${id}`,
       e.adminToken,
-      { config: { base_url: 42 } },
+      { config: { base_url: connectorBase(), project_id: -1 } },
     );
     expect(res.statusCode).toBe(400);
-    expect(JSON.parse(res.body).error.message).toBe(
-      "invalid integration config: slack config base_url must be a string",
+    expect(JSON.parse(res.body).error.message).toContain(
+      "invalid integration config: posthog config requires a numeric project_id",
     );
   });
 

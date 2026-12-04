@@ -680,8 +680,8 @@ describe("M6 admin integrations (read paths)", () => {
     // storefront metadata.
     expect(body.items.map((r) => r["name"])).toContain("searxng");
     const slack = body.items.find((a) => a["name"] === "slack") as Record<string, unknown>;
-    expect(slack).toMatchObject({ configured: false, categories: ["messaging"], secret_names: ["bot_token"] });
-    expect(slack["summary"]).toBe("Slack: list channels and users, read channel history, post messages");
+    expect(slack).toMatchObject({ configured: false, categories: ["mcp", "messaging"], secret_names: ["caller_token"] });
+    expect(slack["summary"]).toBe("List Slack channels, read channel history, and find users through Slack MCP");
     expect(String(slack["logo"])).toContain("<svg");
   });
 

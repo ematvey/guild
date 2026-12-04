@@ -44,10 +44,6 @@ export function langfuseBaseUrl(config: JsonObject, secrets: [string, string][])
   return "https://cloud.langfuse.com";
 }
 
-export function slackBaseUrl(config: JsonObject): string {
-  return trimTrailingSlash(configString(config, "base_url") ?? "https://slack.com/api");
-}
-
 export function googleApiBase(config: JsonObject): string {
   const v = configString(config, "api_base");
   return v !== undefined ? v.replace(/\/+$/, "") : GOOGLE_DEFAULT_API_BASE;
