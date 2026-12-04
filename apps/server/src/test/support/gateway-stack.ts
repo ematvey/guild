@@ -163,7 +163,7 @@ export interface MockUpstreamResponse {
   status?: number;
   contentType?: string;
   /** The whole body in one write, optionally generated when the request arrives. */
-  body?: string | (() => Promise<string>);
+  body?: string | ((request: MockUpstreamRequest) => string | Promise<string>);
   /** Body pieces written with `chunkDelayMs` between them — a slow stream
    *  (the durable partial commits at most every 100 ms, so a fast mock
    *  never produces an in-flight partial). */
@@ -196,7 +196,8 @@ export async function startMockUpstream(responses: MockUpstreamResponse[]): Prom
       } catch {
         body = { raw };
       }
-      requests.push({ path: req.url ?? "/", headers: req.headers, body });
+      const request = { path: req.url ?? "/", headers: req.headers, body };
+      requests.push(request);
       const scripted = responses[Math.min(call, responses.length - 1)]!;
       call += 1;
       res.writeHead(scripted.status ?? 200, {
@@ -217,13 +218,14 @@ export async function startMockUpstream(responses: MockUpstreamResponse[]): Prom
         writeNext();
         return;
       }
-      if (typeof scripted.body === "function") {
-        void scripted.body().then(
+      const responseBody = scripted.body;
+      if (typeof responseBody === "function") {
+        void Promise.resolve().then(() => responseBody(request)).then(
           (body) => res.end(body),
           (error: Error) => res.destroy(error),
         );
       } else {
-        res.end(scripted.body);
+        res.end(responseBody);
       }
     });
   });
@@ -243,6 +245,26 @@ export async function startMockUpstream(responses: MockUpstreamResponse[]): Prom
       new Promise<void>((resolve) => {
         server.close(() => resolve());
       }),
+  };
+}
+
+/** A kagent stream whose final Task holds the committed response. */
+export function kagentAnswer(text: string): MockUpstreamResponse {
+  return {
+    body({ body }) {
+      const message = (body.params as { message?: { messageId: string; contextId?: string } })?.message;
+      if (body.method !== "SendStreamingMessage" || !message) {
+        throw new Error("Expected a kagent SendStreamingMessage request");
+      }
+      const contextId = message.contextId ?? crypto.randomUUID();
+      const taskId = crypto.randomUUID();
+      const artifact = { artifactId: crypto.randomUUID(), parts: [{ text }] };
+      const task = { id: taskId, contextId };
+      const frame = (result: object) => "data: " + JSON.stringify({ jsonrpc: "2.0", id: body.id, result }) + "\n\n";
+      return frame({ task: { ...task, status: { state: "TASK_STATE_WORKING" } } })
+        + frame({ artifactUpdate: { taskId, contextId, artifact } })
+        + frame({ task: { ...task, status: { state: "TASK_STATE_COMPLETED" }, artifacts: [artifact] } });
+    },
   };
 }
 
@@ -279,14 +301,18 @@ export interface GatewayStack {
   close(): Promise<void>;
 }
 
-/** Full stack: disposable PG + CH + app + org/users/session/key + mock
- *  provider. The provider row is registered against the mock upstream.
- *  `configOverrides` pass through to loadConfig (e.g. GUILD_SELF_BASE_URL). */
+/** Full stack with disposable stores, members, and a scripted kagent endpoint. */
 export async function setupGatewayStack(
   configOverrides: Record<string, string> = {},
   opts: { dbPrefix?: string; logLevel?: string } = {},
 ): Promise<GatewayStack> {
-  const env = await createGatewayTestEnv(true, opts.logLevel ?? "error", configOverrides, opts.dbPrefix);
+  const mock = await startMockUpstream([kagentAnswer("hello")]);
+  const env = await createGatewayTestEnv(
+    true, opts.logLevel ?? "error", { GUILD_KAGENT_URL: mock.url, ...configOverrides }, opts.dbPrefix,
+  ).catch(async (error: unknown) => {
+    await mock.stop();
+    throw error;
+  });
   const db = env.db;
   const orgId = crypto.randomUUID();
   const adminEmail = `gateway-admin-${testSuffix()}@example.test`;
@@ -315,19 +341,6 @@ export async function setupGatewayStack(
   });
   if (keyRes.statusCode !== 200) throw new Error(`api key mint failed: ${keyRes.body}`);
   const keyBody = JSON.parse(keyRes.body) as { key: { id: string }; plaintext: string };
-
-  // Default scripted response: a minimal OpenAI SSE turn (used whenever a
-  // test doesn't install its own script).
-  const mock = await startMockUpstream([
-    {
-      body:
-        'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n' +
-        'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n' +
-        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
-        'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n' +
-        "data: [DONE]\n\n",
-    },
-  ]);
 
   const stack: GatewayStack = {
     env,
@@ -405,8 +418,7 @@ export async function setupGatewayStack(
         .map((l) => JSON.parse(l) as Record<string, unknown>);
     },
     async close() {
-      await mock.stop();
-      await env.cleanup();
+      await env.cleanup().finally(() => mock.stop());
     },
   };
   return stack;

@@ -1,39 +1,16 @@
 // A Thread accepts a turn, handles a follow-up, and stops when requested.
 
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
+import { kagentAnswer, setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
 import { waitFor } from "./support/wait.js";
 
 const MODEL = "Mode-Test-Model";
-
-const sseDelta = (content: string): string => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`;
-const sseDone = (): string =>
-  'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
-  'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n' +
-  "data: [DONE]\n\n";
-const answer = (text: string) => ({
-  body: `data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n${sseDelta(text)}${sseDone()}`,
-});
-
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>((resolve, reject) =>
-    probe.close((error) => (error === undefined ? resolve() : reject(error))),
-  );
-  return port;
-}
 
 describe("turn flow", () => {
   let stack: GatewayStack;
 
   beforeAll(async () => {
-    const port = await freePort();
-    stack = await setupGatewayStack({ GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}` });
-    await stack.env.app.listen({ port, host: "127.0.0.1" });
+    stack = await setupGatewayStack();
     await stack.routeModel(MODEL);
   });
 
@@ -46,8 +23,6 @@ describe("turn flow", () => {
     "content-type": "application/json",
   });
 
-  /** A titled chat: a fresh untitled thread spends a model call on its
-   *  name, which would take a scripted answer. */
   async function createChat(): Promise<string> {
     const created = await stack.env.app.inject({
       method: "POST",
@@ -90,7 +65,7 @@ describe("turn flow", () => {
 
   it("answers a turn and settles the chat", async () => {
     const chatId = await createChat();
-    stack.mock.setResponses([answer("first answer")]);
+    stack.mock.setResponses([kagentAnswer("first answer")]);
     await submit(chatId, "first question");
     await waitFor(async () => (await assistantTexts(chatId)).includes("first answer"));
     await waitFor(async () => (await generating(chatId)) === false);
@@ -98,18 +73,25 @@ describe("turn flow", () => {
 
   it("runs a follow-up turn after the first", async () => {
     const chatId = await createChat();
-    stack.mock.setResponses([answer("one"), answer("two")]);
+    stack.mock.setResponses([kagentAnswer("one"), kagentAnswer("two")]);
+    const firstRequestIndex = stack.mock.requests.length;
     await submit(chatId, "first");
     await waitFor(async () => (await assistantTexts(chatId)).includes("one"));
     await waitFor(async () => (await generating(chatId)) === false);
     await submit(chatId, "second");
     await waitFor(async () => (await assistantTexts(chatId)).includes("two"));
     expect(await assistantTexts(chatId)).toEqual(["one", "two"]);
+    const first = stack.mock.requests[firstRequestIndex]?.body.params as { message: { contextId?: string } };
+    const second = stack.mock.requests[firstRequestIndex + 1]?.body.params as { message: { contextId?: string } };
+    expect(first.message.contextId).toBeUndefined();
+    const pinned = await stack.env.db.query("SELECT kagent_session_id FROM chats WHERE id = $1", [chatId]);
+    expect(second.message.contextId).toEqual(expect.any(String));
+    expect(second.message.contextId).toBe(pinned.rows[0]?.kagent_session_id);
   }, 90_000);
 
   it("stops an idle chat without error", async () => {
     const chatId = await createChat();
-    stack.mock.setResponses([answer("done")]);
+    stack.mock.setResponses([kagentAnswer("done")]);
     await submit(chatId, "then stop");
     await waitFor(async () => (await generating(chatId)) === false);
     await stack.env.app.platform.runtime.stopChat(chatId);
