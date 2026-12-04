@@ -1,14 +1,14 @@
 # 004 Capabilities
 
-Capabilities are what a Turn can use: the model behind each Step, the Tools it can call, the Skills it can load, the Generated UI it can write and the Apps it can publish. The Org supplies all of them. This document builds on [001 Domain model](001-domain.md) through [003 Execution](003-execution.md).
+Capabilities include the configured model, tool bindings, Skills, Generated UI and Apps. This document builds on [001 Domain model](001-domain.md) through [003 Execution](003-execution.md).
 
 ## Concepts
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Provider | One model vendor account: a protocol (`openai` or `anthropic`) and an encrypted key | Per Org. The key never leaves the server | The Org holds its own provider contracts |
-| Model route | One model name mapped to a Provider, with prices, limits and an optional monthly quota | Unique per (Org, model). Disabled or keyless routes refuse calls. The model id is the wire identifier; the alias is only a display name | The Org decides which models exist and what they cost |
-| Usage event | One model request's tokens and cost, attributed to Org, Member, Team and key | Written for every gateway call, including a stream aborted after its first frame | Spend is visible and enforceable |
+| Provider | An upstream model service | Configured at deployment through agentgateway | A model endpoint and its credential |
+| ModelConfig | A kagent model resource | Links the AgentTemplate to an upstream route | The model used by a hosted Turn |
+| Usage event | Tokens and cost attributed to work | Hosted Task tokens are projected when kagent reports them. Historical usage retains its stored amounts | Activity and usage reporting |
 | Tool | One capability the model can call | Is a built-in tool, an Integration tool, a Member's MCP tool or a Skill tool. Reaches a Turn only through the access rules of 002 | Everything an Agent does outside the model |
 | Integration | A third-party service the Org connects: built in, an installed Plugin, or served by MCP | Off until an admin enables it. Has an audience that decides who may add it to an Agent (see 002). Its secrets are encrypted and resolved at call time. Every Tool it declares has a class | Org data sources, under Org control |
 | Trait | A capability Guild names and an Integration implements: `web_search`, `web_fetch` | The provider prefixes the callable Tool name. Guild supplies the description and schema | Agents keep the same allowlist entry when the Org swaps vendors |
@@ -41,42 +41,11 @@ folder under the paired Machine's account with a ten-second limit.
 
 ### The tools of a Turn
 
-A Turn's tool set is assembled at admission, in this order:
+The mapped kagent AgentTemplate declares the hosted tool set. Org and personal MCP tools can expose connection names and descriptions for the active Thread, then dispatch through agentgateway. Guild checks current Agent and Member access and the applicable approval receipt before dispatch.
 
-1. **Base tools,** narrowed by the Agent's allowlist. Code mode is always kept.
-2. **Integration tools:** the Integrations in the Agent's Integration list, each narrowed to the classes within its entry's ceiling. Trait tools follow the allowlist instead. An Integration with no offered tool disappears.
-3. **The Member's own MCP servers.**
-4. **Conversation tools,** narrowed by the allowlist.
+### Integration reach
 
-Workspace file, shell, and Skill tools are called directly. Namespaced tools are called through code mode: the model writes a short script that calls `tools.<name>`, and each nested call is gated on its own.
-
-Before a code-mode script executes, its static check refuses straight-line loops of independent Integration reads and batches of four consecutive independent reads, with a correction asking for `Promise.all`. Read effects come from the admitted Integration declarations; known HubSpot GET and CRM search requests also qualify. Pagination, ordered writes and uncertain dependencies remain sequential. A post-execution timing hint covers serial batches the static check cannot establish.
-
-Each conversation has at most eight tool operations in flight. Installed tool implementations and the approval classifier's Integration discovery share this limit, including dynamically installed tools. A queued operation cancelled before execution is removed; authorization is checked when its classification runs. The timing hint is conditional because combined durations do not establish whether calls overlapped, and its batching advice preserves dependencies on both results and side effects.
-
-Integration calls compare their approval classification with fresh policy when execution begins. A stricter policy ends the call with a retry instruction so it can pass the approval gate again; it never opens an interactive approval while holding an execution slot. The static check declines scripts with shadowed capabilities, duplicate function declarations or unknown object mutations, and excludes file-producing reads from batching advice.
-
-The Code Mode system section lists eligible namespaces by name and short description. A namespace groups Guild tools, an Integration’s tools under its slug, or a personal MCP server’s tools. Scripts use `describeNamespace` for tool names and server usage guidance, `describeTool` for a selected declaration, and `tools.<name>` for execution.
-
-### The allowlist
-
-An Agent's allowlist is `all` or `selected`. `all` means every built-in tool and Trait tool, resolved at each Turn, so a tool added in a later release reaches the Agent without an edit. It also covers Integrations, through a derived Integration list that follows the Integrations' audiences: an Integration an admin enables or opens up reaches every `all` Agent whose users it covers (see 002). A `selected` Agent's Integrations are an explicit list. A personal Agent starts with `all`.
-
-| Group | Tools |
-| --- | --- |
-| Files and shell | `read`, `write`, `edit`, `list`, `bash` |
-| Web | The `web_search` and `web_fetch` Trait IDs grant access to the selected providers’ tools |
-| Skills | `read_skill`, `search_skills` |
-| Conversations | `conversations_search`, `conversations_list`, `conversation_read` |
-| Messaging | `send_message`, `send_file` |
-| Apps | `list_apps`, `read_app`, `publish_app`, `set_app_access`, `call_app` |
-| Routines | `schedule_reminder`, `list_routines`, `create_routine`, `update_routine`, `delete_routine` |
-| Agent tree | `subagents` (one entry for spawn, send, read, list, cancel and close) |
-| Org (admin only) | `guild_overview`, `guild_members`, `guild_usage`, `guild_threads`, `guild_thread_read`, `guild_agents` |
-
-The tree tools are one entry because an Agent that can spawn but not cancel or close leaves trees it cannot clean up.
-
-The org tools are the admin's read of the whole Org: member counts and teams, the usage events, every member's Thread and its transcript, and every Agent. They reach a Turn only when the Agent is its owner's personal Agent and the owner is an admin; every other Agent's Turn has none of them. They read the same stores the admin's HTTP surfaces read, so a Member's Thread that the sidebar list never shows an admin is still listed and readable there. They are script-callable only, under the `guild` namespace of code mode.
+Guild's Integration list records the connectors available to an Agent and their class ceilings. An `all` Agent follows enabled Integrations within the derived audience. A `selected` Agent uses explicit grants. The hosted MCP connector enforces current grants at dispatch. kagent configuration controls which connector tools the Agent can call.
 
 ### Integrations
 
@@ -182,15 +151,6 @@ An Agent's `call_app` runs the same function through the same rules, for the Mem
 
 An App's Access list decides who may open it and who may edit it: an `edit` entry publishes a new version, renames the App and changes its list. The owner, or an admin, deletes it. A new App starts with an empty list, so only its owner opens it.
 
-## Org prompts
-
-An admin can replace two built-in prompts, each up to 10,000 characters; an empty value restores the default:
-
-| Prompt | Used by |
-| --- | --- |
-| Assistant prompt | The Guild section of every Turn's system prompt |
-| Auto-approval policy | The judge that decides Approvals (see 002) |
-
 ## Rejected
 
 | Rejected | Reason |
@@ -233,7 +193,3 @@ Release workflows run on develop and master pushes. Stable version increments
 originate on master and synchronize to develop through a version-only PR after
 publication. Develop release retention keeps the newest ten, those younger than
 fourteen days, and installation pins; stable releases are retained.
-
-## Coordinator capability surface
-
-Coordinator and reflection roles are provisioned before Integration or MCP resolution. No external capability is registered for either role. Coordinator Workspace tools reject a Machine target. Its `spawn` starts a worker on the same Agent and requires a trusted Input ID. Workers discover their available tools progressively using the existing Integration catalog and disclosure tools, without a coordinator-selected schema whitelist. Reflection receives read/edit/write only, with an enforced operation budget.

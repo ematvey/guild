@@ -127,7 +127,7 @@ build version. Desktop clients invalidate pending update offers when it changes.
 
 ## Assistant visibility
 
-The Member's assistant is an ordinary Thread at its canonical `/thread/<chat-id>` address, and the Chats tab opens on it: the tab root asks the server for the Member's inbox Thread and replaces the address with that Thread. A rail entry, a page and an activity view of their own do not exist. The inbox composer hides the Thread approval control because the coordinator executes its requests. Internal coordinator and reflection Threads are visible only in admin Activity and never send Web Push.
+The Member's assistant is an ordinary Thread at its canonical `/thread/<chat-id>` address. The Chats tab resolves the Member's inbox Thread and replaces its root address with that Thread. Activity can display historical internal Threads according to the viewer's access.
 
 Chats opens the regular chat composer. A new chat runs with the Member’s personal Assistant. Existing chats keep their Agent. Shared Agent inboxes appear in Recent and carry `shared_agent_inbox` in `thread_list` and `chat_row` frames. Their composer omits context usage, and their header and sidebar row omit Thread actions.
 
