@@ -77,7 +77,9 @@ kagent RemoteMCPServer to request the `guild-personal-mcp` and
 `kagent-agent-info` Actor audiences. Use separate AgentTemplate tool bindings
 for discovery and dispatch, and require approval on the `personal_mcp_call` binding.
 The organization tools use the `guild-org-mcp` and `kagent-agent-info` Actor
-audiences and require approval on the `org_mcp_call` binding.
+audiences and require approval on the `org_mcp_call` binding. Give the personal
+and organization RemoteMCPServers distinct origins so kagent can install
+separate Actor credentials for each authority.
 
 ## OIDC sign-in
 
