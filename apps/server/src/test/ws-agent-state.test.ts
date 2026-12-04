@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
 import { ScriptedClient } from "./platform/ws-driver.js";
-import type { PlatformContext } from "../composition.js";
+import { clickhouseDateTime64 } from "../platform/clickhouse.js";
 import { AgentStateFeed, BURST_MAX_MS, BURST_QUIET_MS, type AgentStateDeps } from "../hub/agent-state.js";
 
 const TEST_TIMEOUT = 30_000;
@@ -375,11 +375,14 @@ describe("agent and skill state frames", () => {
       const expanded = await waitFrame(admin, (frame) => isList(frame) && rows(frame).length === 2);
       expect(rows(expanded).map((row) => row.id)).toEqual([first.id, second.id]);
 
-      await stack.env.app.platform.trace.recordSpan({
+      await stack.env.app.platform.clickhouse.insert("agent_spans", [{
         span_id: crypto.randomUUID(), trace_id: crypto.randomUUID(), org_id: stack.orgId,
-        session_id: first.id, name: "Model call", span_type: "llm", status: "error",
-        start_time: new Date(), cost_usd: 0.01,
-      });
+        session_id: first.id, span_type: "llm", status: "error",
+        start_time: clickhouseDateTime64(new Date()), cost_usd: 0.01,
+      }]);
+      await stack.env.db.query(
+        "SELECT pg_notify('guild_activity_list', json_build_object('org_id', $1::text)::text)", [stack.orgId],
+      );
       const updated = await waitFrame(admin, (frame) => isList(frame) && rows(frame)[0]?.calls === 1);
       expect(rows(updated)[0]).toMatchObject({ id: first.id, errors: 1, cost_usd: 0.01 });
 
@@ -547,19 +550,13 @@ describe("agent and skill state frames", () => {
       const runId = await insertRun(agentId, stack.memberId, "running");
       const running = await waitFrame(owner, (f) => f.type === "agent_run" && (f.run as { id: string }).id === runId);
       expect(running.run).not.toHaveProperty("call_count");
-      const platform = (stack.env.app as unknown as { platform: PlatformContext }).platform;
-      const spans: ("llm" | "tool")[] = ["llm", "tool", "llm", "llm"];
-      for (const [index, spanType] of spans.entries()) {
-        await platform.trace.recordSpan({
-          span_id: crypto.randomUUID(),
-          trace_id: runId,
-          run_id: runId,
-          org_id: stack.orgId,
-          name: `${spanType}-${index}`,
-          span_type: spanType,
-          start_time: new Date(),
-        });
-      }
+      await stack.env.app.platform.clickhouse.insert("agent_spans", ["llm", "tool", "llm", "llm"].map((spanType) => ({
+        span_id: crypto.randomUUID(),
+        trace_id: runId,
+        org_id: stack.orgId,
+        span_type: spanType,
+        start_time: clickhouseDateTime64(new Date()),
+      })));
       await stack.env.db.query("UPDATE agent_runs SET status = 'succeeded', finished_at = now() WHERE id = $1", [
         runId,
       ]);

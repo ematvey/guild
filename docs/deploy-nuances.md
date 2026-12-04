@@ -18,11 +18,12 @@ stops collecting live.
 
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the installation’s OpenTelemetry
-Collector base URL. Guild exports GenAI spans over OTLP/HTTP JSON under
-the `guild.genai` instrumentation scope. The Collector routes traces and
-holds backend credentials. Guild records call counts, outcomes, token usage and cost in ClickHouse for analytics. The exporter sends Run, model and tool spans with
-OpenTelemetry GenAI attributes. `GUILD_TRACE_PAYLOADS=0` disables OTLP
-message content and tool arguments and results.
+Collector base URL. Guild exports Run spans over OTLP/HTTP JSON under
+the `guild.genai` instrumentation scope. kagent and agentgateway export their
+own model, tool and transport observations. The Collector routes traces and
+holds backend credentials. Activity reads historical call facts from ClickHouse.
+`GUILD_TRACE_PAYLOADS=0` disables content capture on Guild spans. Configure
+payload capture for kagent and agentgateway on their respective runtimes.
 GenAI traces include the originating member's email as `user.email` by
 default. Set `GUILD_OTLP_TRACE_USER_EMAIL=0` in the installation Secret to
 omit it. The member UUID remains `user.id`. Internal root Runs have neither

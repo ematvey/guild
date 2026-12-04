@@ -74,15 +74,11 @@
     },
     {
       "id": "trace",
-      "definition": "A Run and its LLM and tool spans exported over OTLP, with call facts in ClickHouse for analytics.",
+      "definition": "A Run span exported by Guild over OTLP and correlated with runtime and connector observations.",
       "canonical": "apps/server/src/platform/trace.ts",
       "types": [
         "TraceStore",
-        "TraceRecordInput",
-        "TraceSpanInput",
-        "LlmTraceCall",
-        "SpanType",
-        "SpanStatus"
+        "TraceRecordInput"
       ],
       "aliases": [
         "agent-trace",
