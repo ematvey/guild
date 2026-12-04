@@ -9,6 +9,7 @@ import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
 import { memberMessageOf } from "../chats/member-message.js";
 import type { PlatformPool } from "../platform/db.js";
 import { approvalRequestEvent, assistantMessageEvent, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
+import { sortedJson } from "../platform/domain/json.js";
 import { ApiError } from "../platform/errors.js";
 import type { createStores } from "../platform/stores.js";
 import { AgentMemory } from "./memory.js";
@@ -156,7 +157,7 @@ export class KagentTurns {
       const id = this.callId(task, call.id);
       await this.stores.threads.appendEvent(
         command.chat_id,
-        approvalRequestEvent(id, call.name, JSON.stringify(call.args)),
+        approvalRequestEvent(id, call.name, JSON.stringify(sortedJson(call.args))),
         eventId(`approval:${id}`),
       );
     }

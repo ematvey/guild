@@ -38,7 +38,10 @@ export class TurnCommandStore {
     const found = await withTransaction(this.pool, async (client) => {
       await client.query("SELECT id FROM chats WHERE id = $1 FOR UPDATE", [chatId]);
       return client.query<KagentCommand>(
-      `UPDATE turn_commands tc SET status = 'running', invocation_id = 'kagent:' || tc.position
+      `UPDATE turn_commands tc SET status = 'running', invocation_id = 'kagent:' || tc.position,
+         payload = tc.payload || jsonb_build_object('machine_binding', (
+           SELECT jsonb_build_array(p.id, p.machine_id, p.folder) FROM projects p WHERE p.id = c.project_id
+         ))
        FROM chats c WHERE tc.id = $1 AND tc.chat_id = $2 AND tc.org_id = $3
          AND c.id = tc.chat_id AND c.user_id = tc.user_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
          AND tc.status = 'pending'

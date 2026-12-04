@@ -444,6 +444,7 @@ const CAPABILITIES: &[&str] = &[
     "fs_list",
     RAW_READ_OP,
     PROJECT_READ_OP,
+    PROJECT_WRITE_OP,
     RAW_STAT_OP,
     RAW_FETCH_OP,
 ];
@@ -531,6 +532,7 @@ struct ExecOutcome {
 /// like `read_file`; a failure's content is `{"code", "message"}`.
 const RAW_READ_OP: &str = "fs.read_raw_v1";
 const PROJECT_READ_OP: &str = "fs.read_project_v1";
+const PROJECT_WRITE_OP: &str = "fs.write_project_v1";
 const RAW_STAT_OP: &str = "fs.stat_v1";
 const RAW_FETCH_OP: &str = "fs.fetch_v1";
 
@@ -583,7 +585,7 @@ async fn execute_raw_file_op(
                 let encoded = guild_core::tools::fs::encode_bytes(&bytes);
                 write_raw(Path::new(dir), path, &encoded).await
             }
-            PROJECT_READ_OP => {
+            PROJECT_READ_OP | PROJECT_WRITE_OP => {
                 if path.is_empty()
                     || Path::new(path).is_absolute()
                     || path.contains(':')
@@ -593,7 +595,18 @@ async fn execute_raw_file_op(
                 {
                     return Err(invalid("expected a relative Project file path".into()));
                 }
-                read_raw(Path::new(dir), &[], path, 64 * 1024).await
+                if name == PROJECT_READ_OP {
+                    read_raw(Path::new(dir), &[], path, 64 * 1024).await
+                } else {
+                    let content = args["content"]
+                        .as_str()
+                        .ok_or_else(|| invalid("missing content".into()))?;
+                    if content.len() > 64 * 1024 || content.contains('\0') {
+                        return Err(invalid("expected at most 64 KiB of text".into()));
+                    }
+                    let encoded = guild_core::tools::fs::encode_bytes(content.as_bytes());
+                    write_raw(Path::new(dir), path, &encoded).await
+                }
             }
             RAW_READ_OP => {
                 let roots = read_roots(dir).await.map_err(invalid)?;
@@ -628,7 +641,7 @@ async fn execute_client_tool(
 ) -> ExecOutcome {
     if matches!(
         name,
-        RAW_READ_OP | PROJECT_READ_OP | RAW_STAT_OP | RAW_FETCH_OP
+        RAW_READ_OP | PROJECT_READ_OP | PROJECT_WRITE_OP | RAW_STAT_OP | RAW_FETCH_OP
     ) {
         return execute_raw_file_op(name, arguments, workdir, cloud).await;
     }
@@ -1609,6 +1622,7 @@ mod tests {
                 "fs_list",
                 "fs.read_raw_v1",
                 "fs.read_project_v1",
+                "fs.write_project_v1",
                 "fs.stat_v1",
                 "fs.fetch_v1"
             ])
@@ -1629,7 +1643,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn project_read_checks_the_root_and_size_on_the_machine() {
+    async fn project_file_ops_check_the_root_and_size_on_the_machine() {
         let root = temp_scoped_dir("project-read");
         let outside = temp_scoped_dir("project-read-outside");
         std::fs::write(root.join("inside.txt"), b"fixture").unwrap();
@@ -1648,6 +1662,21 @@ mod tests {
             let result = execute_client_tool(PROJECT_READ_OP, &args, Some(workdir), None).await;
             assert_eq!(!result.is_error, allowed, "{path}: {}", result.content);
         }
+
+        for (path, allowed) in [
+            ("inside.txt", true),
+            ("link.txt", false),
+            ("../private.txt", false),
+        ] {
+            let args = serde_json::json!({ "path": path, "content": "updated" }).to_string();
+            let result = execute_client_tool(PROJECT_WRITE_OP, &args, Some(workdir), None).await;
+            assert_eq!(!result.is_error, allowed, "{path}: {}", result.content);
+        }
+        assert_eq!(std::fs::read(root.join("inside.txt")).unwrap(), b"updated");
+        assert_eq!(
+            std::fs::read(outside.join("private.txt")).unwrap(),
+            b"outside"
+        );
 
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(outside).unwrap();

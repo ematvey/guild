@@ -6,6 +6,7 @@ import protobuf from "protobufjs";
 import { z } from "zod";
 import type { AgentStore } from "../../agents/store.js";
 import type { ChatsCtx, IdentityCtx } from "../route-contexts.js";
+import { sortedJson } from "../domain/json.js";
 import { isUuid } from "../time.js";
 
 const AUDIENCE = "guild-machine-tools";
@@ -57,7 +58,7 @@ async function authenticateActor(client: Client, authorization: string | undefin
 
 export function registerMachineTools(
   app: FastifyInstance,
-  ctx: Pick<IdentityCtx, "config" | "identity"> & Pick<ChatsCtx, "chats" | "machineDispatch">
+  ctx: Pick<IdentityCtx, "config" | "identity"> & Pick<ChatsCtx, "chats" | "machineDispatch" | "threads">
     & { agents: Pick<AgentStore, "requireAccess"> },
 ): void {
   const controller = new URL(ctx.config.kagent.url);
@@ -67,7 +68,7 @@ export function registerMachineTools(
   );
   app.addHook("onClose", async () => grpc.close());
 
-  app.post("/api/v1/internal/machine-tools", { bodyLimit: 32_768 }, async (req, reply) => {
+  app.post("/api/v1/internal/machine-tools", { bodyLimit: 512 * 1024 }, async (req, reply) => {
     const actor = await authenticateActor(grpc, req.headers.authorization);
     if (actor === null) return reply.code(401).send({ error: "Actor identity required" });
     const server = new McpServer({ name: "guild-machine", version: "1.0.0" });
@@ -77,7 +78,9 @@ export function registerMachineTools(
       isError,
     });
     const dispatch = async (
-      name: "fs.stat_v1" | "fs.read_project_v1", path: string, signal: AbortSignal,
+      name: "fs.stat_v1" | "fs.read_project_v1" | "fs.write_project_v1",
+      args: { path: string; content?: string },
+      signal: AbortSignal,
     ): Promise<{ error: string } | { value: unknown }> => {
       const project = await ctx.chats.machineProjectForSession(actor.sessionId, actor.agent.namespace, actor.agent.name);
       if (!project) return { error: "No active machine Project is available for this Thread." };
@@ -88,12 +91,18 @@ export function registerMachineTools(
       } catch {
         return { error: "The Thread no longer has Agent access." };
       }
+      if (name === "fs.write_project_v1") {
+        signal.throwIfAborted();
+        if (!project.write_bound || !await ctx.threads.claimMachineWrite(
+          project.chat_id, project.task_id, JSON.stringify(sortedJson(args)),
+        )) return { error: "This write needs a new approval for this Project and these arguments." };
+      }
       const outcome = await ctx.machineDispatch.dispatch({
         machineId: project.machine_id,
         orgId: project.org_id,
         chatId: project.chat_id,
         name,
-        args: { path },
+        args,
         workdir: project.folder,
         timeoutMs: 8_000,
       }, signal);
@@ -109,7 +118,7 @@ export function registerMachineTools(
       description: "Check whether the Project folder bound to this Thread is available on the paired machine.",
       annotations: readOnly,
     }, async ({ signal }) => {
-      const result = await dispatch("fs.stat_v1", ".", signal);
+      const result = await dispatch("fs.stat_v1", { path: "." }, signal);
       if ("error" in result) return response(result.error, true);
       const stat = z.object({ exists: z.boolean(), kind: z.string().optional() }).safeParse(result.value);
       if (!stat.success) return response("The paired machine returned an invalid Project status.", true);
@@ -117,14 +126,15 @@ export function registerMachineTools(
         ? "Project folder available on the paired machine."
         : "Project folder unavailable on the paired machine.");
     });
+    const projectPath = z.string().min(1).max(1024).refine((path) =>
+      !/[:\0]/.test(path) && path.split(/[\\/]/).every((part) => part !== "" && part !== ".."),
+      "Expected a path relative to the Project folder");
     server.registerTool("project_read_text", {
       description: "Read a UTF-8 file of at most 64 KiB in the Project folder on the paired machine.",
-      inputSchema: { path: z.string().min(1).max(1024).refine((path) =>
-        !/[:\0]/.test(path) && path.split(/[\\/]/).every((part) => part !== "" && part !== ".."),
-        "Expected a path relative to the Project folder") },
+      inputSchema: { path: projectPath },
       annotations: readOnly,
     }, async ({ path }, { signal }) => {
-      const result = await dispatch("fs.read_project_v1", path, signal);
+      const result = await dispatch("fs.read_project_v1", { path }, signal);
       if ("error" in result) return response(result.error, true);
       const data = z.object({ data_b64: z.base64().max(87_384) }).safeParse(result.value);
       if (!data.success) return response("The paired machine returned an invalid file.", true);
@@ -135,6 +145,18 @@ export function registerMachineTools(
       } catch {
         return response("This file is not valid UTF-8.", true);
       }
+    });
+    server.registerTool("project_write_text", {
+      description: "Write up to 64 KiB of UTF-8 text to a Project file on the paired machine after approval.",
+      inputSchema: { path: projectPath, content: z.string().max(64 * 1024).refine(
+        (text) => Buffer.byteLength(text) <= 64 * 1024 && !text.includes("\0"),
+        "Expected at most 64 KiB of text",
+      ) },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    }, async ({ path, content }, { signal }) => {
+      const result = await dispatch("fs.write_project_v1", { path, content }, signal);
+      if ("error" in result) return response(result.error, true);
+      return response("Project file written.");
     });
     try {
       await server.connect(transport);

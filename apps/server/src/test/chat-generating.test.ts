@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ThreadStore } from "../platform/store/thread.js";
+import { approvalDecisionEvent, approvalRequestEvent } from "../platform/domain/thread-events.js";
 import { ChatStore } from "../platform/store/chats.js";
 import { createAgentsTestEnv } from "./agents/harness.js";
 
@@ -63,5 +65,42 @@ describe.skipIf(env === null)("chat generating flag", () => {
     await chats.reconcileGenerating(orgId, chat.id);
     expect(await chats.isGenerating(orgId, chat.id)).toBe(false);
     expect((await db.query("SELECT status FROM submissions WHERE id = 903")).rows[0]?.status).toBe("queued");
+  });
+
+  it("claims a write approval once for the exact Task, arguments and Project binding", async () => {
+    const chat = await chats.createChat(orgId, userId, "write approval fixture", null);
+    const db = env!.db;
+    const threads = new ThreadStore(db);
+    const project = randomUUID();
+    const command = randomUUID();
+    const task = randomUUID();
+    const call = `kagent:${task}:write-fixture`;
+    const args = '{"content":"fixture","path":"work.txt"}';
+    await db.query("INSERT INTO machines(machine_id, org_id, user_id) VALUES ('write-machine', $1, $2)", [orgId, userId]);
+    await db.query(
+      "INSERT INTO projects(id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Fixture', '/fixture', 'write-machine')",
+      [project, orgId, userId],
+    );
+    await db.query("UPDATE chats SET project_id = $1 WHERE id = $2", [project, chat.id]);
+    await db.query(
+      `INSERT INTO turn_commands(id, org_id, user_id, chat_id, request, payload, status, invocation_id, kagent_task_id)
+       VALUES ($1, $2, $3, $4, '{}', $5, 'running', 'kagent:write-fixture', $6)`,
+      [command, orgId, userId, chat.id, { machine_binding: [project, "write-machine", "/fixture"] }, task],
+    );
+    await threads.appendEvent(chat.id, approvalRequestEvent(call, "project_write_text", args));
+    expect(await threads.claimMachineWrite(chat.id, task, args)).toBe(false);
+
+    await threads.appendEvent(chat.id, approvalDecisionEvent(call, true));
+    expect(await threads.claimMachineWrite(chat.id, randomUUID(), args)).toBe(false);
+    expect(await threads.claimMachineWrite(chat.id, task, args.replace("fixture", "changed"))).toBe(false);
+    await db.query("UPDATE projects SET folder = '/other' WHERE id = $1", [project]);
+    expect(await threads.claimMachineWrite(chat.id, task, args)).toBe(false);
+    await db.query("UPDATE projects SET folder = '/fixture' WHERE id = $1", [project]);
+    const claims = await Promise.all([
+      threads.claimMachineWrite(chat.id, task, args),
+      threads.claimMachineWrite(chat.id, task, args),
+    ]);
+    expect(claims.sort()).toEqual([false, true]);
+    expect(await threads.claimMachineWrite(chat.id, task, args)).toBe(false);
   });
 });

@@ -220,6 +220,32 @@ export class ThreadStore {
     return res.rows.map(toRow).filter((row): row is ThreadEventRow => row !== undefined);
   }
 
+  /** Claims one exact write approval. A dispatch with an uncertain outcome
+   * requires a fresh approval rather than replaying the original write. */
+  async claimMachineWrite(chatId: string, taskId: string, args: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `INSERT INTO machine_write_approvals(request_event_id)
+       SELECT req.id
+       FROM thread_events req
+       JOIN thread_events decision ON decision.chat_id = req.chat_id AND decision.type = 'approval_decision'
+         AND decision.payload->>'call_id' = req.payload->>'call_id' AND decision.seq > req.seq
+       JOIN chats c ON c.id = req.chat_id
+       JOIN projects p ON p.id = c.project_id AND p.org_id = c.org_id AND p.user_id = c.user_id
+       JOIN turn_commands tc ON tc.chat_id = c.id AND tc.kagent_task_id = $2 AND tc.status = 'running'
+       WHERE req.chat_id = $1 AND req.type = 'approval_request'
+         AND starts_with(req.payload->>'call_id', 'kagent:' || $2 || ':')
+         AND req.payload->>'name' = 'project_write_text' AND req.payload->>'arguments' = $3
+         AND decision.payload->>'approved' = 'true' AND decision.payload->>'expired' = 'false'
+         AND c.archived_at IS NULL AND c.deleted_at IS NULL AND p.archived_at IS NULL
+         AND tc.payload->'machine_binding' = jsonb_build_array(p.id, p.machine_id, p.folder)
+         AND NOT EXISTS (SELECT 1 FROM machine_write_approvals claimed WHERE claimed.request_event_id = req.id)
+       ORDER BY req.seq LIMIT 1
+       ON CONFLICT DO NOTHING`,
+      [chatId, taskId, args],
+    );
+    return result.rowCount === 1;
+  }
+
   /** The latest decision journaled for one approval call, if any. */
   async latestApprovalDecision(
     chatId: string,

@@ -30,7 +30,10 @@ kagent, matches its Session and Agent to an active Thread, verifies current
 Agent access and Project ownership, and uses the recorded Project root as
 the machine request's workdir. The `project_read_text` tool reads UTF-8 files
 up to 64 KiB. The paired Machine scopes this operation to the Project root
-and rejects symlinks that resolve outside it.
+and rejects symlinks that resolve outside it. The `project_write_text` tool
+claims a Member's approval for the exact arguments and the Project binding
+captured at Turn admission. Each approval permits one dispatch. The paired
+Machine confines the write to that Project and caps the content at 64 KiB.
 
 ### The tools of a Turn
 
