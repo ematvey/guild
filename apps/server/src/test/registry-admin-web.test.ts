@@ -661,18 +661,18 @@ describe("M6 admin users", () => {
 
 describe("M6 admin integrations (read paths)", () => {
   it("lists configured rows and the available catalog", async () => {
-    // A configured compiled-in row (github) and an MCP-plugin row
+    // A configured compiled-in row (gitlab) and an MCP-plugin row
     // (installed via the registry suite above).
     await e.env.db.query(
-      "INSERT INTO integrations (id, org_id, name, kind, config, enabled) VALUES ($1, $2, 'github', 'github', $3, true) ON CONFLICT (org_id, name) DO NOTHING",
+      "INSERT INTO integrations (id, org_id, name, kind, config, enabled) VALUES ($1, $2, 'gitlab', 'gitlab', $3, true) ON CONFLICT (org_id, name) DO NOTHING",
       [crypto.randomUUID(), e.orgId, JSON.stringify({ token_config: "x" })],
     );
     const list = await inject("GET", "/api/v1/admin/integrations", e.adminToken);
     expect(list.statusCode).toBe(200);
     const body = json(list) as unknown as { items: Record<string, unknown>[] };
-    const githubRow = body.items.find((r) => r["name"] === "github");
-    expect(githubRow).toMatchObject({ configured: true, enabled: true, categories: ["code"], secret_names: ["token"] });
-    expect((githubRow!["settings"] as { fields: unknown[] }).fields.length).toBe(2);
+    const gitlabRow = body.items.find((r) => r["name"] === "gitlab");
+    expect(gitlabRow).toMatchObject({ configured: true, enabled: true, categories: ["code"], secret_names: ["token"] });
+    expect((gitlabRow!["settings"] as { fields: unknown[] }).fields.length).toBe(2);
     const mcpRow = body.items.find((r) => r["name"] === "test-mcp");
     expect(mcpRow).toMatchObject({ categories: ["mcp"], configured: true });
 
@@ -686,12 +686,12 @@ describe("M6 admin integrations (read paths)", () => {
   });
 
   it("lists secrets masked (values never appear) and curates tools", async () => {
-    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'github'", [e.orgId]);
+    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'gitlab'", [e.orgId]);
     const rowId = rows.rows[0]!.id as string;
     // A current-format masked preview (all bullet characters) is served
     // as stored — the fake ciphertext below is never decrypted.
     await e.env.db.query(
-      "INSERT INTO integration_secrets (org_id, integration, name, secret_enc, masked) VALUES ($1, 'github', 'token', 'ZmFrZS1jaXBoZXJ0ZXh0', '••••••••') " +
+      "INSERT INTO integration_secrets (org_id, integration, name, secret_enc, masked) VALUES ($1, 'gitlab', 'token', 'ZmFrZS1jaXBoZXJ0ZXh0', '••••••••') " +
         "ON CONFLICT (org_id, integration, name) DO UPDATE SET masked = EXCLUDED.masked",
       [e.orgId],
     );
@@ -708,18 +708,18 @@ describe("M6 admin integrations (read paths)", () => {
   });
 
   it("curates one tool's per-tool config idempotently", async () => {
-    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'github'", [e.orgId]);
+    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'gitlab'", [e.orgId]);
     const rowId = rows.rows[0]!.id as string;
-    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/search_repositories`, e.adminToken, {
+    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/list_projects`, e.adminToken, {
       enabled: true,
       approval: "always_ask",
     });
     expect(put.statusCode).toBe(200);
-    expect(json(put)).toEqual({ name: "search_repositories", enabled: true, approval: "always_ask" });
+    expect(json(put)).toEqual({ name: "list_projects", enabled: true, approval: "always_ask" });
 
     const stored = await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [rowId]);
     expect(
-      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["search_repositories"],
+      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["list_projects"],
     ).toEqual({
       enabled: true,
       approval: "always_ask",
@@ -730,7 +730,7 @@ describe("M6 admin integrations (read paths)", () => {
       "SELECT payload FROM events WHERE org_id = $1 AND kind = 'integration.tool_curated' ORDER BY created_at DESC LIMIT 1",
       [e.orgId],
     );
-    expect((events.rows[0]!.payload as Record<string, unknown>)["tool"]).toBe("search_repositories");
+    expect((events.rows[0]!.payload as Record<string, unknown>)["tool"]).toBe("list_projects");
 
     const badName = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/bad%2Fname`, e.adminToken, {
       enabled: true,
@@ -739,18 +739,18 @@ describe("M6 admin integrations (read paths)", () => {
   });
 
   it("curates a tool to always_allow and reads the curation back", async () => {
-    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'github'", [e.orgId]);
+    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'gitlab'", [e.orgId]);
     const rowId = rows.rows[0]!.id as string;
-    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/get_file`, e.adminToken, {
+    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/list_issues`, e.adminToken, {
       enabled: true,
       approval: "always_allow",
     });
     expect(put.statusCode).toBe(200);
-    expect(json(put)).toEqual({ name: "get_file", enabled: true, approval: "always_allow" });
+    expect(json(put)).toEqual({ name: "list_issues", enabled: true, approval: "always_allow" });
 
     const stored = await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [rowId]);
     expect(
-      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["get_file"],
+      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["list_issues"],
     ).toEqual({
       enabled: true,
       approval: "always_allow",
@@ -758,22 +758,22 @@ describe("M6 admin integrations (read paths)", () => {
 
     // The curated tool list echoes the value back (not collapsed to default).
     const list = await inject("GET", `/api/v1/admin/integrations/${rowId}/tools`, e.adminToken);
-    const tool = ((json(list)["tools"] ?? []) as Record<string, unknown>[]).find((t) => t["name"] === "get_file");
+    const tool = ((json(list)["tools"] ?? []) as Record<string, unknown>[]).find((t) => t["name"] === "list_issues");
     expect(tool!["approval"]).toBe("always_allow");
   });
 
   it("deletes an integration row with its secrets", async () => {
-    const delGithub = await inject(
+    const delGitLab = await inject(
       "DELETE",
-      `/api/v1/admin/integrations/${(await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'github'", [e.orgId])).rows[0]!.id}`,
+      `/api/v1/admin/integrations/${(await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'gitlab'", [e.orgId])).rows[0]!.id}`,
       e.adminToken,
     );
-    expect(delGithub.statusCode).toBe(200);
-    // Deleting the configured row puts github back on the available list.
+    expect(delGitLab.statusCode).toBe(200);
+    // Deleting the configured row puts gitlab back on the available list.
     const after = json(await inject("GET", "/api/v1/admin/integrations", e.adminToken)) as unknown as {
       items: { name: string; configured: boolean }[];
     };
-    expect(after.items.find((a) => a.name === "github")!.configured).toBe(false);
+    expect(after.items.find((a) => a.name === "gitlab")!.configured).toBe(false);
 
     const ins = await e.env.db.query(
       "INSERT INTO integrations (id, org_id, name, kind, config, enabled) VALUES ($1, $2, 'slack', 'slack', '{}', false) RETURNING id",

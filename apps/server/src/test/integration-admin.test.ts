@@ -192,7 +192,10 @@ beforeAll(async () => {
             jsonrpc: "2.0",
             id: msg.id,
             result: {
-              tools: [
+              tools: req.url === "/github-tools" ? [
+                { name: "get_file", description: "Read a file", inputSchema: { type: "object" } },
+                { name: "create_issue", description: "Create an issue", inputSchema: { type: "object" } },
+              ] : [
                 {
                   name: req.url === "/prefixed-tool" ? "test-mcp-m7b_echo" : "echo",
                   description: "Echo the input.",
@@ -431,38 +434,18 @@ describe("GET /api/v1/integrations + /{slug}/tools", () => {
     );
   });
 
-  it("a member sees only the tools the class rule allows", async () => {
-    await seedIntegration("github", { api_url: connectorBase() }, true, {
+  it("discovers GitHub MCP tools and limits Members to reads", async () => {
+    await seedIntegration("github", { mcp: { url: new URL("/github-tools", mcpUrl()).href } }, true, {
       token: "gh-token",
+      caller_token: "caller-token",
     });
-    const admin = await call(
-      "GET",
-      "/api/v1/integrations/github/tools",
-      e.adminToken,
-    );
-    const member = await call(
-      "GET",
-      "/api/v1/integrations/github/tools",
-      e.memberToken,
-    );
-    expect(
-      JSON.parse(admin.body)
-        .tools.map((t: { name: string }) => t.name)
-        .sort(),
-    ).toEqual([
-      "github_api",
-      "github_create_issue",
-      "github_get_file",
-      "github_list_issues",
-      "github_list_pulls",
-      "github_search_repositories",
-    ]);
-    const memberNames = JSON.parse(member.body).tools.map(
-      (t: { name: string }) => t.name,
-    );
-    expect(memberNames).not.toContain("github_api");
-    expect(memberNames).not.toContain("github_create_issue");
-    expect(memberNames).toHaveLength(4);
+    const url = "/api/v1/integrations/github/tools";
+    const admin = await call("GET", url, e.adminToken);
+    const member = await call("GET", url, e.memberToken);
+    expect(JSON.parse(admin.body).tools.map((tool: { name: string }) => tool.name).sort())
+      .toEqual(["github_create_issue", "github_get_file"]);
+    expect(JSON.parse(member.body).tools.map((tool: { name: string }) => tool.name))
+      .toEqual(["github_get_file"]);
   });
 
   it("per-tool curation hides a disabled tool from the catalog", async () => {
@@ -614,33 +597,16 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
     });
   });
 
-  it("a write-class tool is member-forbidden; the raw connector name is accepted alongside the namespaced one", async () => {
-    await seedIntegration("github", { api_url: connectorBase() }, true, {
+  it("blocks GitHub issue creation for Members and accepts raw read tool names", async () => {
+    await seedIntegration("github", { mcp: { url: new URL("/github-tools", mcpUrl()).href } }, true, {
       token: "gh-token",
+      caller_token: "caller-token",
     });
-    const member = await call(
-      "POST",
-      "/api/v1/integrations/github/tools/create_issue",
-      e.memberToken,
-      {},
-    );
-    expect(member.statusCode).toBe(403);
-    const adminRaw = await call(
-      "POST",
-      "/api/v1/integrations/github/tools/api",
-      e.adminToken,
-      { path: "/x" },
-    );
-    expect(adminRaw.statusCode).toBe(200);
-    // Real dispatch: the fake backend answers GET /x with {"ok": true}.
-    const adminParsed = JSON.parse(adminRaw.body) as {
-      ok: boolean;
-      content: string;
-      meta: Record<string, unknown> | null;
-    };
-    expect(adminParsed.ok).toBe(true);
-    expect(adminParsed.content).toBe('{"ok": true}');
-    expect(adminParsed.meta).toMatchObject({ card: "api", status: 200 });
+    const denied = await call("POST", "/api/v1/integrations/github/tools/create_issue", e.memberToken, {});
+    expect(denied.statusCode).toBe(403);
+    const allowed = await call("POST", "/api/v1/integrations/github/tools/get_file", e.adminToken, { text: "file" });
+    expect(allowed.statusCode).toBe(200);
+    expect(JSON.parse(allowed.body)).toMatchObject({ ok: true, content: "echo:file" });
   });
 
   it("a member with a mapped email passes the impersonating-connector gate (acts as themselves)", async () => {
@@ -761,9 +727,9 @@ describe("admin integration save path", () => {
   it("a failing connection test is a 400 and nothing is persisted (a broken connection is never stored)", async () => {
     await seedIntegration(
       "github",
-      { api_url: `${connectorBase()}/unauthorized` },
+      { mcp: { url: new URL("/auth-mcp", mcpUrl()).href } },
       false,
-      { token: "old" },
+      { token: "old", caller_token: "caller-token" },
     );
     const rows = JSON.parse(
       (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
@@ -781,9 +747,7 @@ describe("admin integration save path", () => {
       },
     );
     expect(res.statusCode).toBe(400);
-    expect(JSON.parse(res.body).error.message).toBe(
-      "github rejected the connection (401 Unauthorized)",
-    );
+    expect(JSON.parse(res.body).error.message).toContain("401");
     const row = (
       await e.env.db.query("SELECT enabled FROM integrations WHERE id = $1", [
         id,

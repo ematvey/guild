@@ -408,11 +408,6 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/integrations/github/execute.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/integrations/github/integration.ts",
       "concept": "integration",
       "role": "domain"

@@ -733,22 +733,6 @@ describe("google_workspace execute (mock backend)", () => {
 // ---------- the other connectors (spot checks) ----------
 
 describe("connector execute spot checks (mock backend)", () => {
-  it("github list_issues skips pull requests", async () => {
-    const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
-      "github",
-      { api_url: vendorBase },
-      "list_issues",
-      { owner: "o", repo: "r" },
-      [["token", "gh-1"]],
-      null,
-    );
-    expect(lastHit("/repos/o/r/issues").headers["user-agent"]).toBe("guild-integration-github");
-    expect(out.content).toContain("#1 [open] Real issue (@alice)");
-    expect(out.content).not.toContain("A pull");
-  });
-
   it("gitlab list_issues renders the mr-style lines", async () => {
     console.log(
       "DEBUG-GITLAB-PATHS",
