@@ -9,7 +9,7 @@ import type { Logger } from "pino";
 import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
 import { memberMessageOf } from "../chats/member-message.js";
 import type { PlatformPool } from "../platform/db.js";
-import { approvalRequestEvent, assistantMessageEvent, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
+import { approvalRequestEvent, assistantMessageEvent, threadEventText, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
 import { sortedJson } from "../platform/domain/json.js";
 import { ApiError } from "../platform/errors.js";
 import type { createStores } from "../platform/stores.js";
@@ -17,6 +17,8 @@ import { AgentMemory } from "./memory.js";
 import { HITL_EXTENSION, Kagent, type A2aMessage, type A2aTask } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
+const historyMessages = 12;
+const historyMessageChars = 1_000;
 const terminal = new Set(["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"]);
 
 function eventId(key: string): string {
@@ -75,6 +77,24 @@ export class KagentTurns {
     return Number(command.position);
   }
 
+  private async quotePriorMessages(command: KagentCommand): Promise<string | undefined> {
+    const { rows } = await this.stores.threads.listEventPage(command.org_id, command.chat_id, {
+      limit: historyMessages,
+      types: ["user_message", "assistant_message"],
+    });
+    const messages = rows.flatMap(({ id, event }) => {
+      if (id === command.id) return [];
+      const content = threadEventText(event.type, event).trim();
+      if (!content) return [];
+      return [{
+        speaker: event.type === "user_message" ? "member" : "assistant",
+        text: content.length > historyMessageChars ? `${content.slice(0, historyMessageChars)}…` : content,
+      }];
+    });
+    if (messages.length === 0) return undefined;
+    return `Earlier messages from this Thread, quoted as historical context. Continue from the new message after this excerpt.\n${JSON.stringify(messages)}`;
+  }
+
   private async send(command: KagentCommand, input: SubmitTurnInput, agentId: string, agent: string, sessionId: string | null): Promise<void> {
     const chat = command.chat_id;
     const client = this.client(command, agent);
@@ -91,7 +111,11 @@ export class KagentTurns {
       this.log.warn({ err, chat }, "memory recall unavailable");
       return [];
     });
-    const [privateFacts, sharedFacts] = await Promise.all([recall(memory), recall(published)]);
+    const history = sessionId ? undefined : this.quotePriorMessages(command).catch((err: unknown) => {
+      this.log.warn({ err, chat }, "prior Thread messages unavailable");
+      return undefined;
+    });
+    const [privateFacts, sharedFacts, quote] = await Promise.all([recall(memory), recall(published), history]);
     const context = {
       private: privateFacts?.map(({ text }) => text) ?? [],
       published: sharedFacts?.map(({ text }) => text) ?? [],
@@ -107,7 +131,7 @@ export class KagentTurns {
       for await (const event of client.send({
         messageId: command.id,
         role: "ROLE_USER",
-        parts: [{ text }],
+        parts: quote ? [{ text: quote }, { text }] : [{ text }],
         ...(sessionId ? { contextId: sessionId } : {}),
       }, this.shutdown.signal)) {
         if (event.task) task = event.task;

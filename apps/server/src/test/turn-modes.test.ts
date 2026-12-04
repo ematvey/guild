@@ -2,6 +2,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { kagentAnswer, setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
+import { assistantMessageEvent, userMessageEvent } from "../platform/domain/thread-events.js";
 import { waitFor } from "./support/wait.js";
 
 const MODEL = "Mode-Test-Model";
@@ -70,6 +71,38 @@ describe("turn flow", () => {
     await waitFor(async () => (await assistantTexts(chatId)).includes("first answer"));
     await waitFor(async () => (await generating(chatId)) === false);
   }, 90_000);
+
+  it("quotes imported Thread messages once when creating its first Session", async () => {
+    const chatId = await createChat();
+    const { threads } = stack.env.app.platform;
+    await threads.appendEvent(chatId, userMessageEvent("A previous Member message"));
+    await threads.appendEvent(chatId, assistantMessageEvent(
+      1, 1, [{ type: "text", text: "A previous assistant answer" }],
+      { tokens_in: 0, tokens_out: 0, cost_usd: 0 }, MODEL,
+    ));
+    stack.mock.setResponses([kagentAnswer("first"), kagentAnswer("second")]);
+    const before = stack.mock.requests.length;
+    const messageAt = (index: number) => (stack.mock.requests[index]?.body.params as {
+      message: { contextId?: string; parts: { text: string }[] };
+    }).message;
+
+    await submit(chatId, "Please continue");
+    await waitFor(async () => (await assistantTexts(chatId)).includes("first"));
+    await waitFor(async () => (await generating(chatId)) === false);
+    const initial = messageAt(before);
+    expect(initial.contextId).toBeUndefined();
+    expect(initial.parts).toHaveLength(2);
+    expect(initial.parts[0]?.text).toContain('"speaker":"member","text":"A previous Member message"');
+    expect(initial.parts[0]?.text).toContain('"speaker":"assistant","text":"A previous assistant answer"');
+    expect(initial.parts[1]?.text).toBe("Please continue");
+
+    await submit(chatId, "Then continue again");
+    await waitFor(async () => (await assistantTexts(chatId)).includes("second"));
+    await waitFor(async () => (await generating(chatId)) === false);
+    const next = messageAt(before + 1);
+    expect(next.contextId).toEqual(expect.any(String));
+    expect(next.parts).toEqual([{ text: "Then continue again" }]);
+  });
 
   it("runs a follow-up turn after the first", async () => {
     const chatId = await createChat();

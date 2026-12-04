@@ -48,6 +48,10 @@ mapping Guild Agent UUIDs to kagent Agent names in the same form.
 Guild checks the Member's Agent grants and pins the target when kagent
 creates the Session. A different mapping applies to new Threads.
 
+Set kagent Helm’s `config.sessions.idleTtl` to `0s` for installations
+that retain live Sessions with their Guild Threads. kagent owns the durable
+Session and its checkpoint storage. Guild reads and projects the Task state.
+
 Set `GUILD_HINDSIGHT_URL` for private recall and explicit Agent memory
 publication. Supply `GUILD_HINDSIGHT_API_KEY` from a Secret when the service
 requires a credential. Agent managers publish and remove documents at

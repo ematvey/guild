@@ -158,7 +158,10 @@ kagent owns the Session transcript and Task state. Guild stores the Thread's
 Session link and each command's Task link. Thread events are the Guild
 projection of messages, tool approvals and outcomes. Each hosted command
 projects one Run under its command ID for Activity and Routine status. Guild uses the member
-socket for live output and committed events.
+socket for live output and committed events. When a Thread first starts a
+kagent Session, Guild may quote a bounded excerpt of its previous Member and
+assistant text alongside the new message. Subsequent Turns rely on the kagent
+Session transcript.
 
 On restart Guild reads the linked kagent Tasks and resumes observation.
 A recorded approval can resume the same paused Task. An interrupted send
@@ -171,7 +174,7 @@ agent's model or tool steps.
 | --- | --- |
 | A delivery that aborts the parent's running generation | A steer waits for the next tool boundary, so no work is thrown away |
 | A debounce or timer that batches child results | The batch is durable state: results stay unconsumed until a Run takes them |
-| Replaying Thread history into a lost durable conversation | The journal is the truth. A missing conversation starts empty instead of being reconstructed from a projection |
+| Replaying completed Turns to construct a Session | A new Session may receive quoted history. Only the new Member message starts a Task |
 | Retrying a Machine Tool call whose outcome is unknown | It may have run. The Agent checks before acting again |
 | A Routine Run reading the default Thread's transcript | Routine context is isolated. The Agent searches its conversations when it needs them |
 | One Thread per Routine message by default | An hourly Routine would fill the sidebar. The feed Thread holds them |
