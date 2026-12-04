@@ -466,9 +466,11 @@ export class AgentStateFeed {
         total = result.total;
       } catch (error) {
         // The page offers a retry instead of waiting for a frame that will
-        // not come. The chain still reports the failure to the log.
+        // not come. It shares the list's key, so the next list that reads
+        // whole replaces it even when its content is unchanged. The chain
+        // still reports the failure to the log.
         if (sink.activityList === query) {
-          sendChanged(sink, "activity_list:error", { type: "activity_list_unavailable", query }, seed);
+          sendChanged(sink, "activity_list", { type: "activity_list_unavailable", query }, seed);
         }
         throw error;
       }

@@ -294,6 +294,11 @@ pub enum WsServerMsg {
         conversations: Vec<serde_json::Value>,
         total: u32,
     },
+    /// The requested Activity list could not be read; the client offers a
+    /// retry.
+    ActivityListUnavailable {
+        query: serde_json::Value,
+    },
     /// The newest Activity Conversation page visible to the selected viewer.
     ActivityConversation {
         chat_id: Uuid,
