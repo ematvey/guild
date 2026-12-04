@@ -194,7 +194,7 @@ beforeAll(async () => {
             result: {
               tools: [
                 {
-                  name: "echo",
+                  name: req.url === "/prefixed-tool" ? "test-mcp-m7b_echo" : "echo",
                   description: "Echo the input.",
                   inputSchema: {
                     type: "object",
@@ -1092,7 +1092,7 @@ describe("MCP plugin rows", () => {
   });
 
   it("the script API resolves an MCP row through live discovery and serves the policy-filtered catalog", async () => {
-    await installMcpPlugin("test-mcp-m7b", mcpUrl());
+    await installMcpPlugin("test-mcp-m7b", new URL("/prefixed-tool", mcpUrl()).href);
     const rows = JSON.parse(
       (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
     ) as {
@@ -1106,7 +1106,7 @@ describe("MCP plugin rows", () => {
     // Curate: echo on, write_thing (write class) admin-only by class.
     await call(
       "PUT",
-      `/api/v1/admin/integrations/${id}/tools/echo`,
+      `/api/v1/admin/integrations/${id}/tools/test-mcp-m7b_echo`,
       e.adminToken,
       {
         enabled: true,
@@ -1125,7 +1125,7 @@ describe("MCP plugin rows", () => {
     }[];
     // Discovered tools are on unless an admin turned them off.
     expect(tools.map((t) => t.name)).toEqual([
-      "test-mcp-m7b_echo",
+      "test-mcp-m7b_test-mcp-m7b_echo",
       "test-mcp-m7b_write_thing",
     ]);
     const closed = await call(
@@ -1142,7 +1142,7 @@ describe("MCP plugin rows", () => {
     );
     expect(
       JSON.parse(member.body).tools.map((t: { name: string }) => t.name),
-    ).toEqual(["test-mcp-m7b_echo"]);
+    ).toEqual(["test-mcp-m7b_test-mcp-m7b_echo"]);
     const list = await call("GET", "/api/v1/integrations", e.memberToken);
     const item = (
       JSON.parse(list.body).items as { slug: string; tool_count: number }[]
@@ -1150,21 +1150,11 @@ describe("MCP plugin rows", () => {
     expect(item!.tool_count).toBe(1);
     // Execute: the runtime dispatches through the MCP peer with the
     // identity envelope; the fake server echoes the arguments.
-    const exec = await call(
-      "POST",
-      "/api/v1/integrations/test-mcp-m7b/tools/echo",
-      e.adminToken,
-      { text: "hi" },
-    );
-    expect(exec.statusCode).toBe(200);
-    const parsed = JSON.parse(exec.body) as {
-      ok: boolean;
-      content: string;
-      meta: unknown;
-    };
-    expect(parsed.ok).toBe(true);
-    expect(parsed.content).toBe("echo:hi");
-    expect(parsed.meta).toBeNull();
+    for (const tool of ["test-mcp-m7b_echo", "test-mcp-m7b_test-mcp-m7b_echo", "int_test-mcp-m7b_test-mcp-m7b_echo"]) {
+      const exec = await call("POST", `/api/v1/integrations/test-mcp-m7b/tools/${tool}`, e.adminToken, { text: "hi" });
+      expect(exec.statusCode).toBe(200);
+      expect(JSON.parse(exec.body)).toMatchObject({ ok: true, content: "echo:hi", meta: null });
+    }
   });
 });
 

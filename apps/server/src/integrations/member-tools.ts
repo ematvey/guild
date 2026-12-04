@@ -68,17 +68,16 @@ export async function memberTool(
 ): Promise<{ turn: IntegrationTurn; raw: string; class: string; alwaysAsk: boolean }> {
   const turn = (await turns(gateway, caller.org)).find((t) => t.slug === slug);
   if (turn === undefined) throw ApiError.notFound("no such integration");
-  const info = turn.tools.find((i) => {
-    const callRaw = unnamespacedTool(turn.slug, tool) ?? tool;
-    const specRaw = unnamespacedTool(turn.slug, i.spec.name) ?? i.spec.name;
-    return callRaw === specRaw;
-  });
+  const namespaced = unnamespacedTool(turn.slug, tool);
+  const info = turn.tools.find((entry) => entry.spec.name === tool)
+    ?? turn.tools.find((entry) => entry.raw === tool)
+    ?? turn.tools.find((entry) => entry.raw === namespaced);
   if (info === undefined) throw ApiError.notFound("no such tool");
   const scope = await callerScope(access, caller);
   if (!toolOffered(turn, info, scopeCeiling(scope, turn.slug, info), caller.role)) {
     throw ApiError.forbidden("this tool is not available to you");
   }
-  const raw = unnamespacedTool(turn.slug, info.spec.name) ?? info.spec.name;
+  const raw = info.raw;
   return {
     turn,
     raw,
