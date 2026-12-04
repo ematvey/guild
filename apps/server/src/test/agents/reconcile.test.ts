@@ -115,7 +115,10 @@ dbDescribe("stale run reconciliation", () => {
   it("exports the terminal span a lost run_end left pending", async () => {
     const shown = await fixture({ ageMs: null });
     await finishRun(shown.runId, 0);
-    await env!.db.query("UPDATE agent_runs SET trace_pending = true WHERE id = $1", [shown.runId]);
+    await env!.db.query(
+      "UPDATE agent_runs SET trace_pending = true, trace_pending_inputs = '{7}', trace_pending_text = 'the answer' WHERE id = $1",
+      [shown.runId],
+    );
     const exported: { id: string; terminal: boolean }[] = [];
     const trace = {
       capturesOtlpContent: false,

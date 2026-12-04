@@ -37,15 +37,22 @@ const DEFAULT_UNDELIVERED_MS = 2 * 60 * 1000;
  *  waiting on an approval or a long tool call — or is resumed by startup
  *  recovery, so it is never failed here. */
 /** Exports the terminal span of every run whose settle held it back for a
- *  `run_end` that a restart lost. The row carries the outcome the process
- *  knew; a later `run_end` overrides it. */
+ *  `run_end` that a restart lost, then clears the marker. The process that
+ *  owns the run calls this at startup only: a `run_end` still in flight
+ *  would otherwise export twice. */
 export async function exportPendingTraces(pool: PlatformPool, trace: TraceStore | undefined): Promise<number> {
   if (trace === undefined) return 0;
-  const pending = await pool.query<{ id: string }>(
-    "SELECT id FROM agent_runs WHERE trace_pending ORDER BY finished_at LIMIT 100",
+  const pending = await pool.query<{
+    id: string;
+    trace_pending_inputs: string[] | null;
+    trace_pending_text: string | null;
+  }>(
+    `SELECT id, trace_pending_inputs, trace_pending_text FROM agent_runs
+     WHERE trace_pending ORDER BY finished_at LIMIT 100`,
   );
   for (const row of pending.rows) {
-    mirrorFinishedRun(pool, trace, row.id);
+    const inputs = (row.trace_pending_inputs ?? []).map(Number);
+    await mirrorFinishedRun(pool, trace, row.id, inputs, row.trace_pending_text ?? "");
     await pool.query("UPDATE agent_runs SET trace_pending = false WHERE id = $1", [row.id]);
   }
   return pending.rows.length;

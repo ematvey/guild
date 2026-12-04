@@ -84,20 +84,38 @@ export interface RunOutcome {
   error_message: string | null;
 }
 
-/** Writes the run's terminal state; false when it was already terminal. */
+/** What a terminal span still needs when its export waits for `run_end`. */
+export interface PendingTrace {
+  inputs: readonly number[];
+  finalText: string;
+}
+
+/** Writes the run's terminal state; false when it was already terminal. A
+ *  `pendingTrace` holds the terminal span back and keeps what it needs. */
 export async function settleRun(
   pool: PlatformPool,
   runId: string,
   outcome: RunOutcome,
-  tracePending = false,
+  pendingTrace?: PendingTrace,
 ): Promise<boolean> {
   const updated = await pool.query<{ id: string }>(
     `UPDATE agent_runs
      SET status = $2, summary = $3, tokens = $4, finished_at = now(),
-         error_code = $5, error_message = $6, trace_pending = $7
+         error_code = $5, error_message = $6,
+         trace_pending = $7, trace_pending_inputs = $8, trace_pending_text = $9
      WHERE id = $1 AND status IN ('queued', 'running')
      RETURNING id`,
-    [runId, outcome.status, outcome.summary, outcome.tokens, outcome.error_code, outcome.error_message, tracePending],
+    [
+      runId,
+      outcome.status,
+      outcome.summary,
+      outcome.tokens,
+      outcome.error_code,
+      outcome.error_message,
+      pendingTrace !== undefined,
+      pendingTrace === undefined ? null : [...pendingTrace.inputs],
+      pendingTrace === undefined ? null : pendingTrace.finalText,
+    ],
   );
   return updated.rowCount !== 0;
 }
@@ -137,7 +155,8 @@ export async function runTraceRow(pool: PlatformPool, runId: string): Promise<Re
   return res.rows[0] ?? null;
 }
 
-/** Mirrors a committed terminal transition without blocking the caller.
+/** Mirrors a committed terminal transition. The caller may ignore the
+ *  promise; recovery awaits it before it clears the pending marker.
  *  `exportTerminal` holds the OTLP span back when the run's real outcome is
  *  not known yet; the export then happens once it is. */
 export function mirrorFinishedRun(
@@ -147,9 +166,9 @@ export function mirrorFinishedRun(
   inputs: readonly number[] = [],
   finalText = "",
   exportTerminal = true,
-): void {
-  if (trace === undefined) return;
-  void trace.trackWrite(runTraceRow(pool, runId).then(async (row) => {
+): Promise<void> {
+  if (trace === undefined) return Promise.resolve();
+  return trace.trackWrite(runTraceRow(pool, runId).then(async (row) => {
     if (row === null) return;
     const chatId = row["chat_id"] === null ? null : String(row["chat_id"]);
     const input = trace.capturesOtlpContent && chatId !== null && inputs.length > 0

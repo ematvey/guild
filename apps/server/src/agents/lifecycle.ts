@@ -257,7 +257,7 @@ export class AgentRunLifecycle {
         tokens,
         error_code: failure === null ? null : "run_error",
         error_message: failure,
-      }, !exportTerminal);
+      }, exportTerminal ? undefined : { inputs, finalText });
       if (!settled) return finalText;
       mirrorFinishedRun(pool, this.deps.trace, run.id, inputs, finalText, exportTerminal);
       await notifySubagentTree(pool, run.thread_id);

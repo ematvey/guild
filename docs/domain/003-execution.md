@@ -165,6 +165,9 @@ A delivered message is an entry in the receiving Thread's conversation, written 
 3. Drains idle Inputs.
 4. Recomputes `generating`.
 5. Fails expired Turn commands.
+6. Exports the terminal trace of every Run whose settlement held it back (see below).
+
+**A Run settled before its Turn ends.** A Turn's Inputs only grow, so a Run whose Thread takes on a Run for Inputs it does not hold has already ended: it settles at once, even before its `run_end` arrives. Its status is then provisional, and its terminal trace span waits. The Run row records that the span is pending, with the Inputs and the text the span needs. The `run_end` that follows fixes the status and exports the span once. A restart exports the spans still pending, with the status each row carries, before the interval sweep starts: a `run_end` still in flight must not export twice.
 
 A Turn cut off mid-Step resumes from its last recorded entry. A Tool call cut off on a Machine settles as unknown (see above).
 

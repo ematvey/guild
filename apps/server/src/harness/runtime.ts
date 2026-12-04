@@ -683,6 +683,11 @@ export class GuildRuntime {
     // database sweeps.
     if (this.turns.ownsDatabase && !this.reconcileStarted) {
       this.reconcileStarted = true;
+      // Only startup recovers a span whose run_end a dead process lost: a
+      // run_end still in flight must not export twice.
+      await exportPendingTraces(this.pool, this.trace).catch((error: unknown) => {
+        this.log.warn({ err: error }, "pending trace export failed");
+      });
       await this.reconcileStaleRuns();
       this.reconcileTimer = setInterval(() => {
         void this.reconcileStaleRuns();
@@ -692,9 +697,6 @@ export class GuildRuntime {
   }
 
   private async reconcileStaleRuns(): Promise<void> {
-    await exportPendingTraces(this.pool, this.trace).catch((error: unknown) => {
-      this.log.warn({ err: error }, "pending trace export failed");
-    });
     await failStaleRuns({
       pool: this.pool,
       trace: this.trace,
