@@ -83,9 +83,25 @@ beforeAll(async () => {
   files = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = req.url ?? "";
     served.push({ url, auth: req.headers["authorization"] as string | undefined });
-    if (url === "/gh/user") {
-      res.writeHead(req.headers["authorization"] === "Bearer gh-token" ? 200 : 401);
-      res.end("{}");
+    if (url === "/gh/mcp") {
+      if (req.headers["x-github-mcp-caller"] !== "caller-token" || req.headers["x-github-upstream-token"] !== "gh-token") {
+        res.writeHead(401).end();
+        return;
+      }
+      let body = "";
+      req.on("data", (chunk: Buffer) => { body += chunk; });
+      req.on("end", () => {
+        const msg = JSON.parse(body) as { method: string; id?: string };
+        if (msg.method === "notifications/initialized") {
+          res.writeHead(202).end();
+          return;
+        }
+        const result = msg.method === "initialize"
+          ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fixture", version: "1" } }
+          : { tools: [] };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+      });
       return;
     }
     if (url.startsWith("/gh/repos/")) {
@@ -327,8 +343,8 @@ describe("catalogs", () => {
 
     const gh = await api("POST", "/api/v1/admin/integrations", {
       name: "github",
-      config: { api_url: `${filesBase}/gh` },
-      secrets: { token: "gh-token" },
+      config: { api_url: `${filesBase}/gh`, mcp: { url: `${filesBase}/gh/mcp`, headers: { "X-GitHub-MCP-Caller": "{caller_token}", "X-GitHub-Upstream-Token": "{token}" } } },
+      secrets: { token: "gh-token", caller_token: "caller-token" },
       enabled: true,
     });
     expect(gh.status).toBe(200);
