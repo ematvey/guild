@@ -96,10 +96,15 @@ export async function discoverMcpOAuth(raw: string, signal: AbortSignal) {
   throw new Error("MCP authorization server did not publish OAuth metadata");
 }
 
-export async function oauthPost(url: string, body: URLSearchParams | JsonObject, signal: AbortSignal) {
+export async function oauthPost(
+  url: string,
+  body: URLSearchParams | JsonObject,
+  signal: AbortSignal,
+  route?: (endpoint: string) => string,
+) {
   const endpoint = await oauthUrl(url);
   const form = body instanceof URLSearchParams;
-  const response = await fetch(endpoint, {
+  const response = await fetch(route?.(endpoint.href) ?? endpoint, {
     method: "POST",
     headers: {
       accept: "application/json",

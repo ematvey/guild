@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Server, ServerCredentials, type ServerUnaryCall, type sendUnaryData } from "@grpc/grpc-js";
 import Fastify from "fastify";
 import protobuf from "protobufjs";
@@ -24,6 +25,7 @@ describe("paired Project execution", () => {
   const activeMember = vi.fn();
   const requireAccess = vi.fn();
   const listConnections = vi.fn();
+  const connectionHeaders = vi.fn();
   let port: number;
 
   beforeAll(async () => {
@@ -67,11 +69,12 @@ describe("paired Project execution", () => {
       machineDispatch: { dispatch },
     } as unknown as Parameters<typeof registerMachineTools>[1]);
     registerPersonalMcpTools(app, {
-      config: { kagent: { url: `http://127.0.0.1:${port}` } },
+      config: { personalMcpGateway: "http://gateway.example.test", kagent: { url: `http://127.0.0.1:${port}` } },
+      masterKey: () => Buffer.alloc(32),
       identity: { getUser: async (userId: string) => ({ id: userId }) },
       agents: { requireAccess },
       chats: { activeMemberForSession: activeMember },
-      userMcp: { listEnabled: listConnections },
+      userMcp: { listEnabled: listConnections, connectionHeaders },
     } as unknown as Parameters<typeof registerPersonalMcpTools>[1]);
   });
 
@@ -141,6 +144,49 @@ describe("paired Project execution", () => {
     expect(activeMember).toHaveBeenCalledWith(sessionId, "kagent", "fixture");
     expect(requireAccess).toHaveBeenCalledWith({ id: "member" }, "agent", "use");
     expect(listConnections).toHaveBeenCalledExactlyOnceWith("org", "member");
+  });
+
+  it("describes a Member connection through its exact gateway route", async () => {
+    const endpoint = "https://connector.example.test/mcp";
+    const route = "http://gateway.example.test/personal-mcp/" + createHash("sha256").update(endpoint).digest("hex");
+    activeMember.mockResolvedValue({ org_id: "org", user_id: "member", agent_id: "agent" });
+    requireAccess.mockResolvedValue({ agent: { status: "active" } });
+    listConnections.mockResolvedValue([{ name: "fixture", url: endpoint, oauth_enc: null }]);
+    connectionHeaders.mockResolvedValue({ authorization: "Bearer fixture", Host: "override.example.test" });
+    const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, opts) => {
+      expect(url).toBe(route);
+      expect(opts?.redirect).toBe("error");
+      const headers = new Headers(opts?.headers);
+      expect(headers.get("authorization")).toBe("Bearer fixture");
+      expect(headers.has("host")).toBe(false);
+      const { method, id } = JSON.parse(String(opts?.body));
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      const result = method === "initialize"
+        ? { serverInfo: { name: "fixture" }, instructions: "Fixture usage guide" }
+        : { tools: [{ name: "sample", inputSchema: { type: "object" } }] };
+      return Response.json({ jsonrpc: "2.0", id, result });
+    });
+    const describe = (connection: string) => app.inject({
+      method: "POST",
+      url: "/api/v1/internal/personal-mcp",
+      headers: { authorization: personalAuthorization, accept: "application/json, text/event-stream" },
+      payload: {
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "personal_mcp_describe_connection", arguments: { connection } },
+      },
+    });
+    try {
+      expect((await describe("unknown")).json().result.isError).toBe(true);
+      expect(upstream).not.toHaveBeenCalled();
+      const result = (await describe("fixture")).json().result;
+      expect(result.isError).toBe(false);
+      expect(JSON.parse(result.content[0].text)).toMatchObject({
+        instructions: "Fixture usage guide", tools: [{ name: "sample" }],
+      });
+      expect(upstream).toHaveBeenCalledTimes(3);
+    } finally {
+      upstream.mockRestore();
+    }
   });
 
 });

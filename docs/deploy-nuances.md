@@ -59,6 +59,21 @@ under the command ID. The same handoff applies after approvals and restart
 recovery. Attachment bytes and routine-generated input stay outside this
 automatic retention path.
 
+## Personal MCP gateway
+
+Set `GUILD_PERSONAL_MCP_GATEWAY_URL` to an internal agentgateway origin to
+enable tool descriptions for a Member's enabled connections. Give this listener
+its own ingress policy admitting Guild. For each allowed MCP endpoint and OAuth
+token endpoint, configure an exact POST route at `/personal-mcp/<sha256>`. The
+hash is lowercase hex over the UTF-8 canonical URL (`new URL(endpoint).href`).
+The URL may contain a path. Credentials, query strings, and fragments are
+excluded from this route form. Use a static backend and rewrite the authority
+and path to that same endpoint. Enable backend TLS for HTTPS endpoints.
+
+Guild selects the route after checking the active Session and the Member's
+Agent access. The gateway forwards the Member's credential with the request.
+A connector whose route is missing stays unavailable to the Turn.
+
 ## OIDC sign-in
 
 Set `GUILD_OIDC_ISSUER`, `GUILD_OIDC_CLIENT_ID` and
