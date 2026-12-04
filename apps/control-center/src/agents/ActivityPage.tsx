@@ -60,7 +60,7 @@ export function ActivityPage({
       SEARCH_DEBOUNCE_MS,
     );
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, agentId, filters.q, filters.period, filters.background]);
 
   const content = (
     <div className="space-y-4">
