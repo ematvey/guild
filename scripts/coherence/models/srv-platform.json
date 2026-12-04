@@ -398,11 +398,6 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/integrations/atlassian/execute.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/integrations/atlassian/integration.ts",
       "concept": "integration",
       "role": "domain"

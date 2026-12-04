@@ -905,8 +905,8 @@ describe("admin integration save path", () => {
 
   it("the tools curation listing reads the connector declarations with classes", async () => {
     await seedIntegration(
-      "atlassian",
-      { site: "https://x.atlassian.net", email: "a@b.c" },
+      "gitlab",
+      {},
       false,
       { token: "t" },
     );
@@ -915,7 +915,7 @@ describe("admin integration save path", () => {
     ) as {
       items: { id: string; name: string }[];
     };
-    const id = rows.items.find((r) => r.name === "atlassian")!.id;
+    const id = rows.items.find((r) => r.name === "gitlab")!.id;
     const res = await call(
       "GET",
       `/api/v1/admin/integrations/${id}/tools`,
@@ -936,13 +936,13 @@ describe("admin integration save path", () => {
     expect(parsed.resolved).toBe(true);
     expect(parsed.kind).toBe("connector");
     const names = parsed.tools.map((t) => t.name);
-    expect(names).toContain("jira_search");
+    expect(names).toContain("list_projects");
     expect(names).toContain("api");
     expect(parsed.tools.find((t) => t.name === "api")!.class).toBe("write");
-    expect(parsed.tools.find((t) => t.name === "jira_search")!.tool).toBe(
-      "atlassian_jira_search",
+    expect(parsed.tools.find((t) => t.name === "list_projects")!.tool).toBe(
+      "gitlab_list_projects",
     );
-    expect(parsed.tools.find((t) => t.name === "jira_search")!.approval).toBe(
+    expect(parsed.tools.find((t) => t.name === "list_projects")!.approval).toBe(
       "default",
     );
   });
