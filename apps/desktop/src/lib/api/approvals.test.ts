@@ -38,6 +38,9 @@ describe("approval decisions", () => {
   it.each([
     ["call-123", "call-123"],
     ["call-123/c1", "call-123/c1"],
+    ["call-123/../c1", "call-123%2F..%2Fc1"],
+    ["call-123/./c1", "call-123%2F.%2Fc1"],
+    ["call-123//c1", "call-123%2F%2Fc1"],
     ["call-123/c1?value#fragment", "call-123/c1%3Fvalue%23fragment"],
   ])("posts approval for %s using the expected URL", async (callId, approvalPath) => {
     const { postApproval } = await import("./approvals");
