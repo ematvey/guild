@@ -22,7 +22,7 @@ If Guild loses the admission response, it searches kagent Task history for the e
 
 The kagent AgentTemplate declares the hosted tool servers and tool bindings. Substrate runs the Agent's Actor. agentgateway routes external MCP and model traffic. Guild supplies connectors for approved Org and personal MCP tools and tools for a Member's paired Machine.
 
-A native kagent approval pauses the Task. Guild projects the request to the Thread, records the Member's decision and delivers it to that Task. The connector checks the current Member, Agent and resource access. Where an exact-call approval is required, the connector consumes one receipt before dispatch. Unknown outcomes can leave external side effects, so Guild does not retry a dispatched tool invocation. Guild sends approved and denied counts as A2A request metadata so the resumed Task trace identifies the approval outcome.
+A native kagent approval pauses the Task. Guild projects the request to the Thread, records the Member's decision and delivers it to that Task. The connector checks the current Member, Agent and resource access. Where an exact-call approval is required, the connector consumes one receipt before dispatch. Unknown outcomes can leave external side effects, so Guild does not retry a dispatched tool invocation. The Run trace records approval outcomes from the Thread journal.
 
 A paired Machine executes within the Thread's recorded Project binding. Guild checks current ownership and the binding captured at Turn admission. The Machine confines file paths to the Project root. Shell execution also uses the static execution policy. [004 Capabilities](004-capabilities.md) names the exposed Machine tools and limits.
 

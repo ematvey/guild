@@ -288,11 +288,7 @@ export class KagentTurns {
       role: "ROLE_USER",
       extensions: [HITL_EXTENSION],
       parts: [{ text: "The Thread owner answered the tool approval request." }],
-      metadata: {
-        [HITL_EXTENSION]: { type: "tool_approval_response", approvals },
-        "guild.approvals.approved": approvals.filter((decision) => decision.approved).length,
-        "guild.approvals.denied": approvals.filter((decision) => !decision.approved).length,
-      },
+      metadata: { [HITL_EXTENSION]: { type: "tool_approval_response", approvals } },
     };
     if (this.resuming.has(task.id)) return;
     this.resuming.add(task.id);
@@ -459,6 +455,7 @@ export class KagentTurns {
       tokens: reportedUsage?.total,
       taskId: task?.id,
       sessionId: task?.contextId,
+      approvals: task ? await this.stores.threads.hostedApprovalCounts(chat, `kagent:${task.id}:`) : undefined,
     });
     // Hand off retention before the local command becomes terminal. Recovery
     // can repeat this handoff under the same Hindsight document ID.

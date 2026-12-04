@@ -25,6 +25,15 @@ import { notifySubagentTree } from "./tree.js";
 import { visiblePredicate } from "./access.js";
 import { RUN_COLUMNS, toRun } from "./rows.js";
 
+type HostedRunOutcome = {
+  status: "succeeded" | "failed" | "cancelled";
+  detail: string;
+  tokens?: number;
+  taskId?: string;
+  sessionId?: string;
+  approvals?: { approved: number; denied: number };
+};
+
 export interface RunFilters {
   userId?: string;
   status?: AgentRunStatus;
@@ -300,7 +309,7 @@ export class AgentRunStore {
 
   async projectHostedRun(
     identity: { id: string; agent_id: string; user_id: string; thread_id: string; started_at: Date },
-    outcome?: { status: "succeeded" | "failed" | "cancelled"; detail: string; tokens?: number; taskId?: string; sessionId?: string },
+    outcome?: HostedRunOutcome,
   ): Promise<void> {
     const { rows } = await this.pool.query<Record<string, unknown>>(
       `WITH r AS (
@@ -461,7 +470,7 @@ export class AgentRunStore {
   }
 
   /** Mirrors one run row into ClickHouse; best-effort and never blocking. */
-  private mirrorRun(run: AgentRun, exportTerminal: boolean, hosted?: { taskId?: string; sessionId?: string }): void {
+  private mirrorRun(run: AgentRun, exportTerminal: boolean, hosted?: HostedRunOutcome): void {
     const trace = this.trace;
     if (trace === undefined) return;
     void trace.trackWrite(this.mirrorContext(run.agent_id, run.thread_id)
@@ -479,6 +488,7 @@ export class AgentRunStore {
           routine_id: run.routine_id,
           kagent_task_id: hosted?.taskId,
           kagent_session_id: hosted?.sessionId,
+          approvals: hosted?.approvals,
           trigger: run.trigger,
           status: run.status,
           name: ctx.agent_name,

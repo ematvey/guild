@@ -56,6 +56,7 @@ export interface TraceRecordInput {
   parent_trace_id?: string | null;
   kagent_task_id?: string;
   kagent_session_id?: string;
+  approvals?: { approved: number; denied: number };
   routine_id?: string | null;
   trigger?: string;
   status?: string;
@@ -187,6 +188,8 @@ export class TraceStore {
           "guild.turn.id": trace.kagent_task_id ? trace.trace_id : undefined,
           "a2a.task.id": trace.kagent_task_id,
           "guild.kagent.session.id": trace.kagent_session_id,
+          "guild.approvals.approved": trace.approvals?.approved,
+          "guild.approvals.denied": trace.approvals?.denied,
           "guild.parent_run.id": trace.parent_trace_id,
           "guild.run.trigger": trace.trigger,
           "guild.routine.id": trace.routine_id,

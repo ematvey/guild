@@ -252,6 +252,17 @@ export class ThreadStore {
     return result.rowCount === 1;
   }
 
+  async hostedApprovalCounts(chatId: string, callPrefix: string): Promise<{ approved: number; denied: number }> {
+    const { rows } = await this.pool.query<{ approved: number; denied: number }>(
+      `SELECT count(*) FILTER (WHERE payload->>'approved' = 'true')::int AS approved,
+              count(*) FILTER (WHERE payload->>'approved' = 'false')::int AS denied
+       FROM thread_events WHERE chat_id = $1 AND type = 'approval_decision'
+         AND starts_with(payload->>'call_id', $2)`,
+      [chatId, callPrefix],
+    );
+    return rows[0]!;
+  }
+
   /** The latest decision journaled for one approval call, if any. */
   async latestApprovalDecision(
     chatId: string,
