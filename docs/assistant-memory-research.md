@@ -4,7 +4,7 @@ This research note concerns the existing Agent Workspace and Thread concepts. [D
 
 ## Current Guild behavior
 
-An Agent has one Workspace. [Workspace resolution](../apps/server/src/agents/workspace.ts) keys its sandbox and directory by Org and Agent, not Thread. Two Threads using the same Agent therefore reach the same files. [Spawn](../apps/server/src/agents/subagents.ts) creates a child Thread in the parent Agent’s Workspace. The worker shares that Agent’s permissions and has its own transcript.
+An Agent has one Workspace. [Workspace resolution](../apps/server/src/agents/workspace.ts) keys its sandbox and directory by Org and Agent, not Thread. Two Threads using the same Agent therefore reach the same files. In that design, spawning a subagent creates a child Thread in the parent Agent’s Workspace. The worker shares that Agent’s permissions and has its own transcript.
 
 [Workspace configuration](../apps/server/src/agents/workspace-config.ts) reads `AGENTS.md` and `MEMORY.md` from that directory, and [Turn tool composition](../apps/server/src/harness/turn-tools.ts) loads them for the Thread’s Agent. File and shell tools can write the Workspace when allowed. A worker is not inherently restricted to read-only memory.
 

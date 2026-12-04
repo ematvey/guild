@@ -35,7 +35,7 @@ An Agent is visible to a Member when the Member owns it, when the Member is an a
 | Level | Who | Allows |
 | --- | --- | --- |
 | manage | The owner, an admin, and an `edit` entry | Edit the Agent and its Access list, archive, delete and restore it; create and run its Routines |
-| use | Anyone else who sees it | Start Threads with it and spawn it |
+| use | Anyone else who sees it | Start Threads with it |
 
 A personal Agent is visible to its owner and to admins, and reaches no other Member. Its Access list stays empty.
 
@@ -56,11 +56,10 @@ Status limits use. Only an `active` Agent starts Runs. Archiving cancels its in-
 
 A Thread is readable by its Member and by admins, and writable only by its Member: Turns, renames, archive, delete, project binding, approval mode, approval answers, stop, steer and compact. An archived or deleted Thread refuses new Turns.
 
-Child Threads follow the tree:
+Guild preserves child Threads and their tree relationships for existing conversations. Hosted delegation runs inside kagent.
 
-- A child Thread belongs to the Member whose Run spawned it.
-- An Agent's tree tools reach only strict descendants of the calling Thread, and `send` needs the target open.
-- The Member reads a child Thread and can cancel or delete it, along with its subtree. They can post into their own worker Thread; its unattended policy and coordinator result delivery remain in force.
+- A child Thread belongs to the Member of its parent Run.
+- The Member can read and act on their own child Thread, including cancelling or closing its subtree.
 - The root of a tree cannot be closed. Archiving or deleting a Thread closes its whole subtree first.
 
 A Thread binds only to a Project its Member owns. The Thread's Machine follows from the Project.

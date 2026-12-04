@@ -119,7 +119,7 @@ Specialist instructions and tool bindings live in the deployment’s kagent Agen
 
 ## Generated UI
 
-An Agent with `generative_ui` on gets a `<generated_ui>` section in its instructions: when a UI block helps, the OpenUI Lang syntax and the signature of every component in the library (`packages/genui`). The section is static, so prompt caching holds across Turns. A spawned child's reply goes to its parent Agent, not a person, so its Threads never get the section.
+An Agent with `generative_ui` on gets a `<generated_ui>` section in its instructions: when a UI block helps, the OpenUI Lang syntax and the signature of every component in the library (`packages/genui`). The section is static, so prompt caching holds across Turns.
 
 The reply stays Markdown. A fenced block tagged `openui` renders in place as components, streaming as it arrives; every other fence stays code. The library is layout (Stack, Card, Grid, Tabs, Accordion, Modal, Carousel), content (Text, Metric, Callout, List, Facts, Tags, Progress, Steps, EntityList, CodeBlock, Image, ImageGallery), data (Table, BarChart, LineChart, PieChart, ScatterChart, RadarChart, RadialChart, StackedBar) and interaction (Buttons, FollowUps, Form and its fields: Input, TextArea, Select, Checkbox, RadioGroup, CheckBoxGroup, Switch, Slider, DatePicker, OptionCards, Chips, EditableTable). Programs may use `$variables` with `@Set`/`@Reset` and the built-in data functions; those act inside the block and send nothing. A program can only instantiate those components:
 

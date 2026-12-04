@@ -24,10 +24,6 @@
           "role": "domain"
         },
         {
-          "where": "apps/server/src/agents/subagents.ts",
-          "role": "domain"
-        },
-        {
           "where": "apps/server/src/agents/tree.ts",
           "role": "wire"
         },
@@ -359,16 +355,6 @@
       "where": "apps/server/src/agents/routine-run.ts",
       "concept": "routine",
       "role": "domain"
-    },
-    {
-      "where": "apps/server/src/agents/subagents.ts",
-      "concept": "agent",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/agents/thread-read.ts",
-      "concept": "thread-event",
-      "role": "report"
     },
     {
       "where": "apps/server/src/chats/turn-text.ts",

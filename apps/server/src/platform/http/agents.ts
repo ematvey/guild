@@ -39,8 +39,7 @@ import {
   type RunFilters,
   type UpdateAgentInput,
 } from "../../agents/store.js";
-import { cancelThread, closeThread } from "../../agents/subagents.js";
-import { chatSubagentNodes, chatTreeFacts } from "../../agents/tree.js";
+import { cancelThread, closeThread, chatSubagentNodes, chatTreeFacts } from "../../agents/tree.js";
 import { MAX_AGENT_DESCRIPTION_CHARS } from "../../agents/types.js";
 import { noticeEntry } from "../../chats/notice.js";
 import type {
