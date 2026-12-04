@@ -3,18 +3,18 @@
   "updated": "2026-12-04",
   "counts": {
     "seams": 5,
-    "shims": 16,
+    "shims": 15,
     "duplicate_files": 0,
     "translation_gaps": 15,
     "unmodeled_types": 0,
     "milestone_tags": 4
   },
   "report": {
-    "files": 504,
-    "loc": 97436,
-    "test_files": 196,
-    "test_loc": 37013,
-    "unmapped_files": 106
+    "files": 498,
+    "loc": 95350,
+    "test_files": 190,
+    "test_loc": 35951,
+    "unmapped_files": 107
   },
   "declared_seams": 5
 }

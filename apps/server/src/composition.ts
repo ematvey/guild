@@ -13,7 +13,6 @@ import { createPlatformPool, type PlatformPool } from "./platform/db.js";
 import { applyPlatformMigrations } from "./platform/migrations.js";
 import { ObjectStore } from "./platform/s3.js";
 import { createStores, type PlatformStores } from "./platform/stores.js";
-import { seedRecoveryBoundary } from "./storage/postgres/queries.js";
 import { applyPostgresMigrations } from "./storage/postgres/migrations.js";
 import { syncSeams } from "./chats/ws-sync.js";
 import { PushNotifier, turnEndPushTarget } from "./push/notifier.js";
@@ -38,12 +37,10 @@ import type { SocketSeams } from "./platform/route-contexts.js";
 import pino, { type Logger } from "pino";
 
 /** Every schema step, in order: the platform migrations (which create the
- *  chat ↔ conversation mapping), the historical Pi schema, then
- *  the boundary for imported task failures. Idempotent. */
+ *  chat ↔ conversation mapping), then the historical Pi schema. */
 export async function migrateSchema(pool: PlatformPool, log: Logger): Promise<void> {
   await applyPlatformMigrations(pool, { log });
   await applyPostgresMigrations(pool);
-  await seedRecoveryBoundary(pool);
 }
 
 export class PlatformContext implements PlatformStores {

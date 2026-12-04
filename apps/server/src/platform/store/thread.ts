@@ -1,23 +1,10 @@
-// Thread event log store: the
-// append-only `thread_events` table stays the client-render surface and the
-// chat_reads read-marker space. The durable pi-durable conversation is the
-// agent state; the bridge (chats/bridge.ts) appends the equivalent events
-// here so GET /thread, the member WS, and unread derivation keep their
-// exact contracts.
+// Thread events back history, the member socket and read markers.
 
 import { ApiError } from "../errors.js";
 import { withTransaction, type PlatformPool, type PoolClient } from "../db.js";
 import { jsonbText } from "../domain/text.js";
-import { pgTimestampToRfc3339, utcText, uuidv5, uuidv7 } from "../time.js";
+import { pgTimestampToRfc3339, utcText, uuidv7 } from "../time.js";
 import { normalizeThreadEvent, type ThreadEvent, type ThreadEventRow } from "../domain/thread-events.js";
-
-export interface ProjectionCursor {
-  entryId: number;
-  turn: number;
-  step: number;
-  runOpen: boolean;
-  legacyThrough?: number;
-}
 
 interface EventRowDb {
   id: string;
@@ -126,7 +113,14 @@ export class ThreadStore {
    *  Notifies `guild_thread_committed` in the same transaction (the
    *  member-socket sync channel). */
   appendEvent(chatId: string, event: ThreadEvent, id?: string): Promise<ThreadEventRow> {
-    return this.persistEvent({ chatId, event, id });
+    return withTransaction(this.pool, async (client) => {
+      if (event.type === "approval_decision") {
+        await client.query("SELECT id FROM chats WHERE id = $1 FOR UPDATE", [chatId]);
+        const recorded = await recordedDecision(client, chatId, event.call_id);
+        if (recorded !== undefined) return recorded;
+      }
+      return insertEvent(client, chatId, id ?? uuidv7(), event);
+    });
   }
 
   /** Settles one approval call from the client's decision. Under the chat
@@ -150,156 +144,6 @@ export class ThreadStore {
       const row = await insertEvent(client, chatId, uuidv7(), decide(chat.rows[0]!.generating));
       return { row, appended: true };
     });
-  }
-
-  private async persistEvent(input: {
-    chatId: string;
-    event: ThreadEvent;
-    id?: string;
-    source?: { kind: "entry" | "task"; id: number; adoptLegacy: boolean };
-  }): Promise<ThreadEventRow> {
-    const { chatId, event, id } = input;
-    const sourceId = input.source?.id;
-    const adoptLegacy = input.source?.adoptLegacy ?? false;
-    const table = input.source?.kind === "task" ? "chat_task_projections" : "chat_entry_projections";
-    const column = input.source?.kind === "task" ? "task_id" : "entry_id";
-    const payload = jsonbText(event);
-    const eventType = event.type;
-    const eventId = id ?? uuidv7();
-    return withTransaction(this.pool, async (client) => {
-      if (event.type === "approval_decision" && sourceId === undefined) {
-        await client.query("SELECT id FROM chats WHERE id=$1 FOR UPDATE", [chatId]);
-        const recorded = await recordedDecision(client, chatId, event.call_id);
-        if (recorded !== undefined) return recorded;
-      }
-      if (sourceId !== undefined) {
-        // The chat lock serializes adoption of pre-projection legacy rows.
-        await client.query("SELECT id FROM chats WHERE id=$1 FOR UPDATE", [chatId]);
-        const existing = await client.query<EventRowDb>(
-          `SELECT e.id,e.chat_id,e.seq,e.payload,${utcText("e.created_at")} AS created_at FROM thread_events e
-           JOIN ${table} p ON p.event_id=e.id WHERE p.${column}=$1 AND p.chat_id=$2`,
-          [sourceId, chatId],
-        );
-        const legacy =
-          existing.rows[0] || !adoptLegacy
-            ? existing
-            : await client.query<EventRowDb>(
-                `SELECT e.id,e.chat_id,e.seq,e.payload,${utcText("e.created_at")} AS created_at FROM thread_events e
-           WHERE e.chat_id=$1 AND e.type=$2 AND NOT EXISTS
-             (SELECT 1 FROM ${table} p WHERE p.event_id=e.id)
-             AND ((e.payload - 'turn' - 'step') = ($3::jsonb - 'turn' - 'step')
-               OR ($2='tool_result' AND e.payload->>'call_id'=$3::jsonb->>'call_id'))
-           ORDER BY e.seq LIMIT 1`,
-                [chatId, eventType, payload],
-              );
-        const found = legacy.rows[0];
-        if (found) {
-          await client.query(
-            `INSERT INTO ${table}(${column},chat_id,event_id) VALUES($1,$2,$3) ON CONFLICT(${column}) DO NOTHING`,
-            [sourceId, chatId, found.id],
-          );
-          const normalized = toRow(found);
-          if (!normalized) throw ApiError.internal("projected event does not parse");
-          return normalized;
-        }
-      }
-      const row = await insertEvent(client, chatId, eventId, event);
-      if (sourceId !== undefined) {
-        await client.query(`INSERT INTO ${table}(${column},chat_id,event_id) VALUES($1,$2,$3)`, [
-          sourceId,
-          chatId,
-          eventId,
-        ]);
-      }
-      return row;
-    });
-  }
-
-  /** Appends the row an entry projects, once per entry. `id` names the row
-   *  (a member message keeps its message id); by default it derives from
-   *  the entry. */
-  appendProjectedEntry(input: {
-    chatId: string;
-    entryId: number;
-    event: ThreadEvent;
-    adoptLegacy: boolean;
-    id?: string;
-  }): Promise<ThreadEventRow> {
-    const { chatId, entryId, event, adoptLegacy } = input;
-    const id = input.id ?? uuidv5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", `guild-entry:${entryId}`);
-    return this.persistEvent({ chatId, event, id, source: { kind: "entry", id: entryId, adoptLegacy } });
-  }
-
-  async appendTaskFailure(chatId: string, taskId: number, event: ThreadEvent): Promise<ThreadEventRow> {
-    const boundary = await this.pool.query<{ legacy_task_id: number }>(
-      "SELECT legacy_task_id FROM chat_recovery_metadata WHERE singleton=true",
-    );
-    return this.persistEvent({
-      chatId,
-      event,
-      id: uuidv5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", `guild-task-failure:${taskId}`),
-      source: { kind: "task", id: taskId, adoptLegacy: taskId <= Number(boundary.rows[0]?.legacy_task_id ?? 0) },
-    });
-  }
-
-  async projectionCursor(chatId: string, conversationId: number): Promise<ProjectionCursor> {
-    const res = await this.pool.query<{
-      entry_id: number;
-      turn: number;
-      step: number;
-      run_open: boolean;
-      legacy_through_entry_id: number;
-    }>(
-      "SELECT entry_id,turn,step,run_open,legacy_through_entry_id FROM chat_projection_cursors WHERE chat_id=$1 AND conversation_id=$2",
-      [chatId, conversationId],
-    );
-    const row = res.rows[0];
-    return row
-      ? {
-          entryId: Number(row.entry_id),
-          turn: row.turn,
-          step: row.step,
-          runOpen: row.run_open,
-          legacyThrough: Number(row.legacy_through_entry_id),
-        }
-      : { entryId: 0, turn: 0, step: 0, runOpen: false };
-  }
-
-  async advanceProjection(chatId: string, conversationId: number, cursor: ProjectionCursor): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO chat_projection_cursors(chat_id,conversation_id,entry_id,turn,step,run_open,legacy_through_entry_id)
-      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(chat_id) DO UPDATE SET
-      conversation_id=EXCLUDED.conversation_id,entry_id=EXCLUDED.entry_id,turn=EXCLUDED.turn,step=EXCLUDED.step,run_open=EXCLUDED.run_open,legacy_through_entry_id=EXCLUDED.legacy_through_entry_id
-      WHERE chat_projection_cursors.conversation_id<>EXCLUDED.conversation_id OR chat_projection_cursors.entry_id<EXCLUDED.entry_id`,
-      [chatId, conversationId, cursor.entryId, cursor.turn, cursor.step, cursor.runOpen, cursor.legacyThrough ?? 0],
-    );
-  }
-
-  /** The attachment ids of the inputs one run has taken: every member
-   *  message and child result placed since the previous run's last answer.
-   *  An input placed mid-run (a steer, a child result) is included once its
-   *  row is projected. */
-  async turnAttachmentIds(chatId: string, startedAt: string): Promise<string[]> {
-    const inputs = await this.pool.query<{ payload: Record<string, unknown> }>(
-      `SELECT payload FROM thread_events
-       WHERE chat_id = $1 AND type IN ('user_message', 'child_result')
-         AND seq > COALESCE((SELECT max(seq) FROM thread_events
-                             WHERE chat_id = $1 AND type = 'assistant_message'
-                               AND created_at < $2::timestamptz), 0)
-       ORDER BY seq`,
-      [chatId, startedAt],
-    );
-    const ids = new Set<string>();
-    for (const row of inputs.rows) {
-      const list = Array.isArray(row.payload.attachments) ? row.payload.attachments : [];
-      for (const item of list) {
-        if (typeof item === "string") ids.add(item);
-        else if (item !== null && typeof item === "object" && typeof (item as { id?: unknown }).id === "string") {
-          ids.add((item as { id: string }).id);
-        }
-      }
-    }
-    return [...ids];
   }
 
   /** The type of the chat's newest durable event; undefined for an empty

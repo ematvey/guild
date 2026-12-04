@@ -1,12 +1,5 @@
-// The durable tables' named reads: every query outside the storage engine
-// that touches tasks, entries, submissions, documents or durable_* goes
-// through a function here. Records are JSON text and are returned as text;
-// decoding them is the caller's (chats/, harness/). The joins name the
-// Guild-side chat ↔ conversation mapping (chat_conversations, alias c).
-// A leaf module: it imports nothing from the server tree, so the DAL may
-// use it.
+// Reads of imported Pi journal records, kept as JSON text.
 
-/** The slice of a pg pool or client these reads take. */
 export interface DurableQueryable {
   query<R extends Record<string, unknown> = Record<string, unknown>>(
     text: string,
@@ -14,51 +7,6 @@ export interface DurableQueryable {
   ): Promise<{ rows: R[] }>;
 }
 
-/** Records the legacy task boundary once: tasks up to the current maximum
- *  predate the task-failure projection. */
-export async function seedRecoveryBoundary(db: DurableQueryable): Promise<void> {
-  await db.query(
-    "INSERT INTO chat_recovery_metadata(singleton,legacy_task_id) SELECT true,COALESCE(max(id),0) FROM tasks ON CONFLICT DO NOTHING",
-  );
-}
-
-/** Submissions of the conversation the chat has not reconciled yet: those
- *  past the chat's cursor, and projected ones whose status moved. */
-export async function changedSubmissions(
-  db: DurableQueryable,
-  chatId: string,
-  conversationId: number | string,
-): Promise<string[]> {
-  const result = await db.query<{ record: string }>(
-    `SELECT record FROM (
-      SELECT s.id,s.record FROM submissions s WHERE s.conversation_id=$1
-        AND s.id>COALESCE((SELECT submission_id FROM chat_reconciliation_cursors WHERE chat_id=$2 AND conversation_id=$1),0)
-      UNION
-      SELECT s.id,s.record FROM chat_submission_projections p JOIN submissions s ON s.id=p.submission_id
-        WHERE p.chat_id=$2 AND p.status IN ('queued','placed') AND s.status<>p.status
-    ) changed ORDER BY id`,
-    [conversationId, chatId],
-  );
-  return result.rows.map((row) => row.record);
-}
-
-/** Failed generation tasks of the conversation not projected yet. */
-export async function unprojectedFailedGenerations(
-  db: DurableQueryable,
-  conversationId: number | string,
-): Promise<{ id: number; record: string }[]> {
-  const result = await db.query<{ id: number; record: string }>(
-    `SELECT t.id,t.record FROM tasks t
-    WHERE t.conversation_id=$1 AND t.kind='"pi.generation"' AND t.status='terminal'
-      AND t.outcome_status IN ('failed','faulted','orphaned')
-      AND NOT EXISTS(SELECT 1 FROM chat_task_projections p WHERE p.task_id=t.id) ORDER BY t.id`,
-    [conversationId],
-  );
-  return result.rows.map((row) => ({ id: Number(row.id), record: row.record }));
-}
-
-/** One compaction task of the chat's conversation; null when it is not
- *  one. */
 export async function compactionTask(
   db: DurableQueryable,
   chatId: string,
@@ -73,7 +21,6 @@ export async function compactionTask(
   return result.rows[0] ?? null;
 }
 
-/** One submission of the chat's conversation; null when it is not one. */
 export async function chatSubmission(
   db: DurableQueryable,
   chatId: string,
@@ -88,36 +35,6 @@ export async function chatSubmission(
   return result.rows[0] ?? null;
 }
 
-/** The request ids of a run's input submissions (JSON text unwrapped),
- *  in submission order. */
-export async function inputRequestIds(db: DurableQueryable, submissionIds: readonly number[]): Promise<string[]> {
-  if (submissionIds.length === 0) return [];
-  const result = await db.query<{ request_id: string }>(
-    `SELECT request_id::jsonb #>> '{}' AS request_id FROM submissions
-     WHERE id = ANY($1::bigint[]) AND request_id IS NOT NULL ORDER BY id`,
-    [submissionIds],
-  );
-  return result.rows.map((row) => row.request_id);
-}
-
-/** The submission a chat's conversation admitted under a request id; null
- *  when the conversation never admitted it. */
-export async function admittedSubmission(
-  db: DurableQueryable,
-  chatId: string,
-  requestId: string,
-): Promise<number | null> {
-  const result = await db.query<{ id: string }>(
-    `SELECT s.id FROM submissions s JOIN chat_conversations c ON c.conversation_id = s.conversation_id
-     WHERE c.chat_id = $1 AND s.request_id = $2 LIMIT 1`,
-    [chatId, JSON.stringify(requestId)],
-  );
-  const id = result.rows[0]?.id;
-  return id === undefined ? null : Number(id);
-}
-
-/** The request id a submission carries (its JSON text unwrapped); null
- *  when the submission is gone or has none. */
 export async function submissionRequestId(db: DurableQueryable, submissionId: number): Promise<string | null> {
   const result = await db.query<{ request_id: string | null }>(
     "SELECT request_id::jsonb #>> '{}' AS request_id FROM submissions WHERE id=$1",
@@ -126,19 +43,6 @@ export async function submissionRequestId(db: DurableQueryable, submissionId: nu
   return result.rows[0]?.request_id ?? null;
 }
 
-/** Whether an abort was requested for a task; null when the task is gone. */
-export async function taskAbortRequested(db: DurableQueryable, taskId: number): Promise<boolean | null> {
-  const result = await db.query<{ abort_requested: boolean }>("SELECT abort_requested FROM tasks WHERE id = $1", [
-    taskId,
-  ]);
-  return result.rows[0]?.abort_requested ?? null;
-}
-
-/** The newest assistant entries of the chat's conversation since its last
- *  head change (reset or compaction), newest first, as record text. */
-/** The chat's entries after `afterId` in the active range (since the newest
- *  head marker), oldest first: the messages a measured request did not
- *  include yet. */
 export async function entriesSinceHeadAfter(
   db: DurableQueryable,
   orgId: string,
@@ -177,49 +81,4 @@ export async function assistantEntriesSinceHead(
     [orgId, chatId, limit],
   );
   return result.rows.map((row) => row.record);
-}
-
-/** Child runs that ended but whose result never reached the parent's
- *  conversation: no submission keyed by the run id there, and no card from
- *  before results were inputs. Neither side is closed, the run ended more
- *  than `olderThanMs` ago (a normal delivery is never raced) and less than a
- *  day ago. `chatId` narrows to one parent chat. */
-const UNDELIVERED_SQL = `
-     FROM agent_runs r
-     JOIN agent_threads t ON t.id = r.thread_id
-     JOIN agent_threads pt ON pt.id = t.parent_thread_id
-     LEFT JOIN chat_conversations cc ON cc.chat_id = pt.chat_id
-     WHERE r.status IN ('succeeded', 'failed', 'silent', 'cancelled')
-       AND r.finished_at < now() - ($1::bigint * interval '1 millisecond')
-       AND r.finished_at > now() - interval '1 day'
-       AND t.closed_at IS NULL AND pt.closed_at IS NULL
-       AND ($2::uuid IS NULL OR pt.chat_id = $2::uuid)
-       AND NOT EXISTS (SELECT 1 FROM submissions s
-                       WHERE s.conversation_id = cc.conversation_id AND s.request_id = '"' || r.id::text || '"')
-       AND NOT EXISTS (SELECT 1 FROM thread_events e
-                       WHERE e.chat_id = pt.chat_id AND e.type = 'child_result' AND e.payload->>'run_id' = r.id::text)`;
-
-export type UndeliveredRun = {
-  run_id: string;
-  child_thread_id: string;
-  child_chat_id: string;
-  parent_chat_id: string;
-  status: string;
-  error_code: string | null;
-  started_at: string;
-};
-
-export async function undeliveredChildRuns(
-  db: DurableQueryable,
-  olderThanMs: number,
-  chatId: string | null,
-): Promise<UndeliveredRun[]> {
-  const res = await db.query<UndeliveredRun>(
-    `SELECT r.id AS run_id, t.id AS child_thread_id, t.chat_id AS child_chat_id, pt.chat_id AS parent_chat_id,
-            r.status, r.error_code, to_char(COALESCE(r.started_at, r.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started_at
-     ${UNDELIVERED_SQL}
-     ORDER BY r.finished_at`,
-    [olderThanMs, chatId],
-  );
-  return res.rows;
 }
