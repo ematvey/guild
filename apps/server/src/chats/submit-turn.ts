@@ -1,11 +1,10 @@
 // Turn submission: validates a turn request, adopts or binds the chat's
-// agent, resolves the route and project binding, journals the turn command,
-// and submits the message to the durable conversation as a member-message
-// input; its thread row is projected when the inbox places it.
+// agent, resolves the project binding, journals the turn command, and
+// submits the member message to the kagent-backed Thread.
 // The thread routes (POST /api/v1/threads/:id/turns and its
 // /api/v1/gateway/chat alias) and the agent turn routes share it.
 
-import type { ChatsCtx, GatewayCtx, IdentityCtx } from "../platform/route-contexts.js";
+import type { ChatsCtx, IdentityCtx } from "../platform/route-contexts.js";
 import type { ObjectStore } from "../platform/s3.js";
 import { ApiError } from "../platform/errors.js";
 import { sortedJson } from "../platform/domain/json.js";
@@ -13,12 +12,11 @@ import { isUuid, uuidv7 } from "../platform/time.js";
 import type { UserRow } from "../platform/store/identity.js";
 import type { ChatRow } from "../platform/store/chats.js";
 import { ThreadAgentLocked } from "../harness/runtime.js";
-import { buildTurnText, loadMediaMap, mediaPartsFor } from "./turn-text.js";
+import { buildTurnText } from "./turn-text.js";
 import { memberMessageEntry } from "./member-message.js";
 
 export async function submitTurn(
   chats: ChatsCtx,
-  gateway: GatewayCtx,
   auth: IdentityCtx,
   objects: ObjectStore,
   user: UserRow,
@@ -44,7 +42,7 @@ export async function submitTurn(
   const chatId = chatIdRaw.toLowerCase();
   // Every conversation belongs to an agent. A plain chat is adopted by the
   // caller's personal agent on its first turn; from then on the turn runs
-  // with the agent's model and tools, and each pi-durable run is an agent run.
+  // with the mapped kagent Agent's model and tools.
   const chat = preloadedChat ?? (await chats.chats.getOwnChat(user.org_id, chatId, user));
   const requestedAgent = typeof body["agent_id"] === "string" ? body["agent_id"] : null;
   const messages = body["messages"] as { role?: unknown; content?: unknown }[];
@@ -78,11 +76,7 @@ export async function submitTurn(
             }
             throw error;
           });
-  const model = await resolveTurnModel(
-    gateway,
-    user.org_id,
-    adopted === null ? (body["model"] as string) : adopted.model,
-  );
+  const model = adopted?.model ?? (body["model"] as string);
 
   const userMessage = [...messages].reverse().find((m) => m?.role === "user")?.content ?? "";
   const userMessageText = typeof userMessage === "string" ? userMessage : "";
@@ -114,22 +108,10 @@ export async function submitTurn(
     }
   }
 
-  // Arrival-turn user event (chips + inlined document text), gated by the
-  // resolved route's modalities.
   const attachmentIds = optionalUuidArrayField(body, "attachment_ids");
-  let routeModalities: string[] = [];
-  try {
-    const route = await gateway.gatewayStore.resolveRoute(user.org_id, model, gateway.masterKey());
-    routeModalities = route.modalities;
-  } catch {
-    // A missing route fails later at submission time; the visible message must
-    // not depend on it.
-  }
   const attachmentRows = await auth.attachments.list(user.org_id, chatId);
-  const media = await loadMediaMap(objects, user.org_id, attachmentRows, [], attachmentIds);
-  const { chips, inline } = buildTurnText(attachmentIds, media, attachmentRows, routeModalities);
+  const { chips, inline } = await buildTurnText(objects, user.org_id, attachmentIds, attachmentRows);
   const content = [userMessageText, inline].filter((part) => part !== "").join("\n\n");
-  const { images } = mediaPartsFor(routeModalities, chips);
   // The machine turn's client-assembled skills index (additive wire field;
   // the desktop sends it, browser clients do not).
   const skillsIndex = typeof body["skills_index"] === "string" ? body["skills_index"] : undefined;
@@ -167,7 +149,7 @@ export async function submitTurn(
       orgId: user.org_id,
       requestId: commandId,
       content,
-      images,
+      images: [],
       model,
       ...(sendMode !== undefined ? { sendMode } : {}),
       ...(skillsIndex !== undefined ? { skillsIndex } : {}),
@@ -207,19 +189,6 @@ function commandAck(command: { id: string; status: string; invocation_id: string
       status: command.status,
     }),
   );
-}
-
-/** The route this turn runs on: the requested model while the org still has
- *  it, else the default (first enabled) route. A chat carries no pinned
- *  model, so a client whose catalog predates an admin's route change — an
- *  open tab, an older desktop bundle — keeps working instead of failing the
- *  turn on a model that no longer exists. An org with no routes keeps the
- *  request as sent, so the submission fails with the route error. */
-async function resolveTurnModel(gateway: GatewayCtx, orgId: string, requested: string): Promise<string> {
-  const routes = await gateway.gatewayStore.listModels(orgId);
-  if (routes.length === 0) return requested;
-  if (routes.some((route) => route.model === requested)) return requested;
-  return routes[0]!.model;
 }
 
 /** The request in canonical form (fixed field order, defaults filled,

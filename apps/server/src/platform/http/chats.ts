@@ -307,7 +307,7 @@ export function registerChatsRoutes(
     return reply
       .status(200)
       .type("application/json")
-      .send(await submitTurn(chats, gateway, auth, objects, user, body));
+      .send(await submitTurn(chats, auth, objects, user, body));
   });
   // The composer's agent picker: reads and sets the chat's agent. Setting it
   // before the first turn binds the chat; afterwards it moves the existing
@@ -351,7 +351,7 @@ export function registerChatsRoutes(
     return reply
       .status(200)
       .type("application/json")
-      .send(await submitTurn(chats, gateway, auth, objects, user, body, chatId));
+      .send(await submitTurn(chats, auth, objects, user, body, chatId));
   });
 
   /** Withdraws one queued (not yet placed) mid-turn send — the desktop
