@@ -50,7 +50,6 @@ export function ThreadHeader({
   onOpenChat,
   onRename,
   onArchiveToggle,
-  onMakeRecurring,
   onDelete,
 }: {
   onOpenDrawer?: () => void;
@@ -74,7 +73,6 @@ export function ThreadHeader({
   onOpenChat: (chatId: string) => void;
   onRename: (title: string) => Promise<void>;
   onArchiveToggle: () => Promise<void>;
-  onMakeRecurring?: () => void;
   onDelete: () => Promise<void>;
 }) {
   // The menu's rename: a popup dialog around the sidebar's rename
@@ -158,7 +156,7 @@ export function ThreadHeader({
           <ThreadTitle chatId={chatId} title={title} loading={titleLoading} />
         </div>
       )}
-      {(showMenu || onMakeRecurring) && (
+      {showMenu && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -189,9 +187,6 @@ export function ThreadHeader({
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
               </>
-            )}
-            {onMakeRecurring && (
-              <DropdownMenuItem onSelect={onMakeRecurring}>Schedule as a task</DropdownMenuItem>
             )}
             <DropdownMenuItem
               onSelect={() =>
