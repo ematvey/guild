@@ -293,26 +293,27 @@ export class AgentRunStore {
 
   async projectHostedRun(
     identity: { id: string; agent_id: string; user_id: string; thread_id: string; started_at: Date },
-    outcome?: { status: "succeeded" | "failed" | "cancelled"; detail: string },
+    outcome?: { status: "succeeded" | "failed" | "cancelled"; detail: string; tokens?: number },
   ): Promise<void> {
     const { rows } = await this.pool.query<Record<string, unknown>>(
       `WITH r AS (
          INSERT INTO agent_runs
-           (id, agent_id, user_id, thread_id, trigger, status, started_at, finished_at, summary, error_message)
+           (id, agent_id, user_id, thread_id, trigger, status, started_at, finished_at, summary, error_message, tokens)
          VALUES ($1, $2, $3, $4, 'message', $5, $6, CASE WHEN $5 <> 'running' THEN now() END,
-                 CASE WHEN $5 = 'succeeded' THEN $7::text END, CASE WHEN $5 = 'failed' THEN $7::text END)
+                 CASE WHEN $5 = 'succeeded' THEN $7::text END, CASE WHEN $5 = 'failed' THEN $7::text END, COALESCE($8::bigint, 0))
          ON CONFLICT (id) DO UPDATE SET
            status = EXCLUDED.status,
            started_at = COALESCE(agent_runs.started_at, EXCLUDED.started_at),
            finished_at = EXCLUDED.finished_at,
            summary = COALESCE(EXCLUDED.summary, agent_runs.summary),
-           error_message = EXCLUDED.error_message
+           error_message = EXCLUDED.error_message,
+           tokens = COALESCE($8::bigint, agent_runs.tokens)
          WHERE agent_runs.agent_id = EXCLUDED.agent_id AND agent_runs.thread_id = EXCLUDED.thread_id
            AND agent_runs.status IN ('queued', 'running') AND agent_runs.status <> EXCLUDED.status
          RETURNING *)
        SELECT ${RUN_COLUMNS} FROM r`,
       [identity.id, identity.agent_id, identity.user_id, identity.thread_id,
-        outcome?.status ?? "running", identity.started_at, outcome?.detail ?? null],
+        outcome?.status ?? "running", identity.started_at, outcome?.detail ?? null, outcome?.tokens ?? null],
     );
     const row = rows[0];
     if (row === undefined) return;

@@ -1,5 +1,6 @@
 import { createSseDecoder } from "../platform/provider/sse.js";
 
+const USAGE_EXTENSION = "https://kagent.dev/extensions/usage/v1";
 export const HITL_EXTENSION = "https://kagent.dev/extensions/hitl/v1";
 
 export interface A2aPart {
@@ -34,12 +35,36 @@ export interface A2aTask {
   status: TaskStatus;
   history?: A2aMessage[];
   artifacts?: Artifact[];
+  metadata?: Record<string, unknown>;
 }
 
 export interface A2aUpdate {
   task?: A2aTask;
-  statusUpdate?: { taskId: string; contextId: string; status: TaskStatus };
+  statusUpdate?: { taskId: string; contextId: string; status: TaskStatus; metadata?: Record<string, unknown> };
   artifactUpdate?: { taskId: string; contextId: string; artifact: Artifact; append?: boolean };
+}
+
+/** The extension reports cumulative counts for the whole Task, including
+ * executions before an approval pause. Stream totals are never summed. */
+export function taskUsage(metadata?: Record<string, unknown>) {
+  const report = metadata?.[USAGE_EXTENSION];
+  if (typeof report !== "object" || report === null) return undefined;
+  const read = (field: string) => {
+    const n = (report as Record<string, unknown>)[field];
+    return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  };
+  const input = read("inputTokens");
+  const output = read("outputTokens");
+  const reasoning = read("reasoningTokens");
+  const total = read("totalTokens");
+  if (input === undefined && output === undefined && reasoning === undefined && total === undefined) return undefined;
+  const tokensIn = input ?? 0;
+  const tokensOut = Math.min(Number.MAX_SAFE_INTEGER, (output ?? 0) + (reasoning ?? 0));
+  return {
+    tokensIn,
+    tokensOut,
+    total: total ?? Math.min(Number.MAX_SAFE_INTEGER, tokensIn + tokensOut),
+  };
 }
 
 interface TaskPage {
@@ -76,7 +101,7 @@ export class Kagent {
         "Content-Type": "application/json",
         Accept: stream ? "text/event-stream" : "application/json",
         "A2A-Version": "1.0",
-        "A2A-Extensions": HITL_EXTENSION,
+        "A2A-Extensions": `${HITL_EXTENSION}, ${USAGE_EXTENSION}`,
         "X-User-Id": this.member,
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, params }),

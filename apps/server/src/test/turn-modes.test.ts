@@ -64,12 +64,35 @@ describe("turn flow", () => {
     )?.generating;
   }
 
-  it("answers a turn and settles the chat", async () => {
+  it("projects the latest cumulative usage into the assistant message and Run", async () => {
     const chatId = await createChat();
-    stack.mock.setResponses([kagentAnswer("first answer")]);
+    const task = { id: crypto.randomUUID(), contextId: crypto.randomUUID() };
+    const usage = (inputTokens: number, outputTokens: number, reasoningTokens: number, totalTokens: number) => ({
+      "https://kagent.dev/extensions/usage/v1": { inputTokens, outputTokens, reasoningTokens, totalTokens },
+    });
+    stack.mock.setResponses([{
+      body: ({ body }) => [
+        { statusUpdate: { taskId: task.id, contextId: task.contextId,
+          status: { state: "TASK_STATE_WORKING" }, metadata: usage(30, 4, 0, 34) } },
+        { statusUpdate: { taskId: task.id, contextId: task.contextId,
+          status: { state: "TASK_STATE_COMPLETED" }, metadata: usage(100, 14, 6, 120) } },
+        { task: { ...task, status: { state: "TASK_STATE_COMPLETED" },
+          artifacts: [{ artifactId: crypto.randomUUID(), parts: [{ text: "first answer" }] }] } },
+      ].map((result) => `data: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`).join(""),
+    }]);
     await submit(chatId, "first question");
     await waitFor(async () => (await assistantTexts(chatId)).includes("first answer"));
     await waitFor(async () => (await generating(chatId)) === false);
+    const { rows: events } = await stack.env.app.platform.threads.listEventPage(stack.orgId, chatId, {
+      limit: 1, types: ["assistant_message"],
+    });
+    expect(events[0]?.event).toMatchObject({ usage: { tokens_in: 100, tokens_out: 20 } });
+    const { rows: runs } = await stack.env.db.query(
+      "SELECT r.tokens FROM agent_runs r JOIN agent_threads t ON t.id=r.thread_id WHERE t.chat_id=$1",
+      [chatId],
+    );
+    expect(runs).toHaveLength(1);
+    expect(Number(runs[0]?.tokens)).toBe(120);
   }, 90_000);
 
   it("quotes imported Thread messages once when creating its first Session", async () => {
@@ -187,6 +210,7 @@ describe("turn flow", () => {
             result: {
               ...task,
               status: { state: "TASK_STATE_COMPLETED" },
+              metadata: { "https://kagent.dev/extensions/usage/v1": { inputTokens: 40, outputTokens: 7, totalTokens: 47 } },
               artifacts: [{ artifactId: crypto.randomUUID(), parts: [{ text: "recovered response" }] }],
             },
           });
@@ -209,6 +233,10 @@ describe("turn flow", () => {
     await waitFor(async () => (await assistantTexts(chatId)).includes("recovered response"));
     await waitFor(async () => (await generating(chatId)) === false);
     expect(await chats.activeMemberForSession(contextId, namespace, agent)).toBeUndefined();
+    const { rows } = await stack.env.app.platform.threads.listEventPage(stack.orgId, chatId, {
+      limit: 1, types: ["assistant_message"],
+    });
+    expect(rows[0]?.event).toMatchObject({ usage: { tokens_in: 40, tokens_out: 7 } });
     expect(stack.mock.requests.slice(baseline).map((request) => request.body.method))
       .toEqual(["SendStreamingMessage", "GetTask", "GetTask"]);
   });

@@ -161,7 +161,8 @@ projects one Run under its command ID for Activity and Routine status. Guild use
 socket for live output and committed events. When a Thread first starts a
 kagent Session, Guild may quote a bounded excerpt of its previous Member and
 assistant text alongside the new message. Subsequent Turns rely on the kagent
-Session transcript.
+Session transcript. When kagent reports cumulative Task usage, Guild projects its
+tokens onto the assistant message and Run.
 
 On restart Guild reads the linked kagent Tasks and resumes observation.
 A recorded approval can resume the same paused Task. An interrupted send
