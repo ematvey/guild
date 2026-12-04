@@ -71,6 +71,7 @@ describe("agents and skills address normalisation", () => {
 
   it("rewrites a segment the parser read past to the page shown", () => {
     expect(fix("/agents/a1/bogus")).toBe("/agents/a1");
+    expect(fix("/agents/a1/files/docs/a%20b.md")).toBe("/agents/a1");
     expect(fix("/agents/a1/settings/extra")).toBe("/agents/a1/settings");
     expect(fix("/agents/new/bogus")).toBe("/agents/new");
     expect(fix("/skills/foo/bogus")).toBe("/skills/foo");
@@ -80,7 +81,6 @@ describe("agents and skills address normalisation", () => {
 
   it("leaves canonical addresses and other surfaces alone", () => {
     expect(fix("/agents/a1")).toBeNull();
-    expect(fix("/agents/a1/files/docs/a%20b.md")).toBeNull();
     expect(fix("/agents/new/model")).toBeNull();
     expect(fix("/skills")).toBeNull();
     expect(fix("/skills/foo/edit")).toBeNull();

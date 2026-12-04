@@ -314,11 +314,6 @@
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/agents/AgentFiles.tsx",
-      "concept": "agent-workspace-file",
-      "role": "ui"
-    },
-    {
       "where": "apps/control-center/src/agents/AgentThreadList.tsx",
       "concept": "agent-thread",
       "role": "ui"

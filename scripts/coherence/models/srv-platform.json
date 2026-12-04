@@ -309,19 +309,9 @@
         {
           "where": "apps/server/src/integrations/plugins.ts",
           "role": "domain"
-        },
-        {
-          "where": "apps/control-center/src/integrations/installed.tsx",
-          "role": "ui"
         }
       ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "ui",
-          "at": "apps/control-center/src/integrations/installed.tsx"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "push-subscription",

@@ -9,7 +9,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { kagentAnswer, setupGatewayStack, type GatewayStack } from "../support/gateway-stack.js";
-import { agentWorkspaceSubpath } from "../../agents/workspace.js";
+import { agentWorkspaceSubpath } from "../../agents/workspace-config.js";
 import { waitFor } from "../support/wait.js";
 
 let stack: GatewayStack;

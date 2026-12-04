@@ -1,5 +1,5 @@
 // Per-org and server-wide key/value settings: migration-free settings —
-// the admin-configured assistant prompts and release-channel approvals.
+// release-channel approvals.
 
 import { traitNames } from "@guild/integration-sdk";
 import type { PlatformPool, PoolClient } from "../db.js";
@@ -28,10 +28,6 @@ export async function lockTraitBindings(client: PoolClient, orgId: string): Prom
   await client.query("SELECT id FROM orgs WHERE id = $1 FOR NO KEY UPDATE", [orgId]);
 }
 
-/** Org KV key holding the admin-configured assistant persona prompt. */
-export const ASSISTANT_PROMPT_KEY = "assistant_system_prompt";
-/** Org KV key holding the admin-configured "Approve for me" policy prompt. */
-export const APPROVAL_POLICY_PROMPT_KEY = "assistant_approval_policy_prompt";
 /** Org KV key holding the admin-controlled telemetry switch. Absent = on;
  *  "0" = off. Clients never choose this themselves. */
 export const TELEMETRY_ENABLED_KEY = "telemetry_enabled";

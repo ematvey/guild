@@ -5,16 +5,16 @@
     "seams": 5,
     "shims": 15,
     "duplicate_files": 0,
-    "translation_gaps": 15,
+    "translation_gaps": 14,
     "unmodeled_types": 0,
     "milestone_tags": 4
   },
   "report": {
-    "files": 498,
-    "loc": 95350,
-    "test_files": 190,
-    "test_loc": 35951,
-    "unmapped_files": 107
+    "files": 484,
+    "loc": 91278,
+    "test_files": 183,
+    "test_loc": 35583,
+    "unmapped_files": 100
   },
   "declared_seams": 5
 }

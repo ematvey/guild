@@ -238,9 +238,9 @@ Notes:
 
 - Bootstrap (once, until an admin exists):
   `POST /api/v1/auth/bootstrap` with `{"email","password"}`.
-- Provider keys & model routes are configured via the admin API (see
-  `deploy/README.md` for copy-paste examples) or the admin Settings sections
-  in the app at `/settings/<section>`.
+- Configure hosted model routes in agentgateway and Agent instructions in the
+  kagent AgentTemplate. Control Center manages Guild access, Agents, Skills,
+  Apps, registry approvals, and Activity.
 - Desktop pairing: generate a code in the web app (Settings → Connect
   desktop app); the desktop client pairs against the public host.
 

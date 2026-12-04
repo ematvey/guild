@@ -39,23 +39,6 @@ export interface AgentRoutineOccurrence {
   last_error?: string | null;
 }
 
-export interface AgentFileEntry {
-  name: string;
-  path: string;
-  kind: "file" | "dir" | "symlink";
-  size: number | null;
-  mtime: string | null;
-  symlink?: boolean;
-  hidden?: boolean;
-}
-
-export interface AgentDirListing {
-  path: string;
-  entries: AgentFileEntry[];
-  /** Present when the requested path named a file; `path` is then its parent. */
-  file?: string;
-}
-
 export interface AgentToolInfo {
   name: string;
   label: string;
@@ -87,14 +70,6 @@ export interface UpdateAgentInput {
   generative_ui?: boolean;
   /** The agent's whole Integration list; omitted leaves it unchanged. */
   integrations?: { slug: string; ceiling: "read" | "write" | "admin" }[];
-}
-
-export interface AgentFileContent {
-  text?: string;
-  language?: string | null;
-  content_type?: string | null;
-  size?: number | null;
-  truncated?: boolean;
 }
 
 const agentBase = (id: string) => `/api/v1/agents/${encodeURIComponent(id)}`;
@@ -272,45 +247,6 @@ export async function listRoutineRuns(
       `${agentBase(id)}/routines/${encodeURIComponent(routineId)}/runs`,
     )
   ).runs;
-}
-
-export async function listAgentFiles(
-  id: string,
-  path: string,
-  hidden = false,
-): Promise<AgentFileEntry[]> {
-  return (await listAgentDir(id, path, hidden)).entries;
-}
-
-/** One listing request for any path. A file path answers with its parent
- *  folder's entries plus `file`, so a file deep link needs no second call. */
-export async function listAgentDir(
-  id: string,
-  path: string,
-  hidden = false,
-): Promise<AgentDirListing> {
-  const query = new URLSearchParams({ path });
-  if (hidden) query.set("hidden", "1");
-  return request<AgentDirListing>("GET", `${agentBase(id)}/files?${query}`);
-}
-
-export async function getAgentFileContent(
-  id: string,
-  path: string,
-): Promise<AgentFileContent> {
-  const query = new URLSearchParams({ path });
-  return request<AgentFileContent>(
-    "GET",
-    `${agentBase(id)}/files/content?${query}`,
-  );
-}
-
-export function agentFileContentUrl(id: string, path: string): string {
-  return `${agentBase(id)}/files/content?${new URLSearchParams({ path })}`;
-}
-
-export function agentFileDownloadUrl(id: string, path: string): string {
-  return `${agentBase(id)}/files/download?${new URLSearchParams({ path })}`;
 }
 
 /** The org's tool catalog. Servers that predate the endpoint answer 404;

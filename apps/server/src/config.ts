@@ -80,12 +80,7 @@ export interface Config {
   /** Server-side data dir (GUILD_DATA_DIR, default ./data): the workspace
    *  session root (workspaces/<org>/<name>) lives under it. */
   dataDir: string;
-  /** Root of the agent workspace volume as the server sees it
-   *  (GUILD_AGENT_WORKSPACE_ROOT, default /workspaces): agent subpaths
-   *  resolve under it for the file browser. */
-  agentWorkspaceRoot: string;
-  /** The same workspace volume mounted read-write, used only for delegation
-   *  artifact transfer (the file browser and runtime reads stay read-only). */
+  /** Workspace path used for delegation artifacts and stored agent files. */
   agentWorkspaceWriteRoot: string;
   /** Whether server-side executors may run shell tools at all
    *  (GUILD_ALLOW_SHELL_TOOLS; default on with a sandbox runner, off
@@ -333,7 +328,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     releaseRepository: env.GUILD_RELEASE_REPOSITORY || null,
     poolMax,
     dataDir,
-    agentWorkspaceRoot: env.GUILD_AGENT_WORKSPACE_ROOT || "/workspaces",
     agentWorkspaceWriteRoot: env.GUILD_AGENT_WORKSPACE_WRITE_ROOT || env.GUILD_AGENT_WORKSPACE_ROOT || "/workspaces",
     allowShellTools,
     sandbox,

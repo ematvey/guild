@@ -108,6 +108,10 @@ The HubSpot Integration offers read-class tools for marketing emails, delivery e
 
 A Member adds their own MCP servers in Settings by URL. Guild uses the server name reported during initialization to assign a slug, which the Member can rename. A connection can use static headers or browser authorization. Guild discovers the authorization server from the remote MCP endpoint and registers a client when dynamic registration is available. The Member enters a one-time code from the consent browser. Guild verifies tool discovery before saving the connection, stores credentials encrypted, and refreshes expired or rejected credentials on the saved connection probe. Hosted Turns discover the tools configured on the mapped kagent Agent through agentgateway. Member-owned connector records and their discovery probes remain available in Settings. The personal connection directory lists enabled names for the Member of the active Thread after kagent verifies the Actor's Session and Guild rechecks Agent access. Host deployments can enable on-demand tool descriptions for those connections. The deployment gateway owns the exact remote routes, and Guild resolves and forwards only the current Member's credentials. A personal MCP call claims one Member approval for the active Task, exact connection revision, tool name, and arguments. The receipt is consumed before dispatch, including when the remote outcome is uncertain.
 
+Hosted agent instructions come from the kagent AgentTemplate and durable
+recall comes from Hindsight. File access for a paired Project uses its paired
+Machine and scope.
+
 ## Skills
 
 A Skill's slug, description and body are English. Members read the catalog

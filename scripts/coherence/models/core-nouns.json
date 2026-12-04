@@ -52,7 +52,7 @@
     {
       "id": "approval",
       "definition": "A tool call waiting for the user's answer in this client.",
-      "canonical": "apps/server/src/harness/approvals.ts",
+      "canonical": "apps/server/src/platform/domain/thread-events.ts",
       "types": [
         "Approval",
         "ApprovalPolicy",
@@ -79,7 +79,7 @@
           "role": "ui"
         },
         {
-          "where": "apps/server/src/harness/approvals.ts",
+          "where": "apps/server/src/platform/domain/thread-events.ts",
           "role": "domain"
         },
         {
@@ -96,7 +96,7 @@
         {
           "from": "domain",
           "to": "wire",
-          "at": "apps/server/src/harness/approvals.ts"
+          "at": "apps/server/src/platform/domain/thread-events.ts"
         },
         {
           "from": "domain",

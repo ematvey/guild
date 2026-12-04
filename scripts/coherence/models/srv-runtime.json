@@ -98,11 +98,6 @@
   ],
   "attaches": [
     {
-      "where": "apps/server/src/harness/extension.ts",
-      "concept": "tool",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/harness/tool-schema.ts",
       "concept": "tool",
       "role": "domain"

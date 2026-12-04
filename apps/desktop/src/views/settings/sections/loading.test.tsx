@@ -12,10 +12,6 @@ vi.mock("../../../lib/session", () => ({
 vi.mock("../../../lib/api/approvals", () => ({
   getApproval: vi.fn(),
   setApproval: vi.fn(),
-  getAssistantPrompt: vi.fn(),
-  setAssistantPrompt: vi.fn(),
-  getApprovalPolicyPrompt: vi.fn(),
-  setApprovalPolicyPrompt: vi.fn(),
 }));
 vi.mock("../../../lib/telemetry", () => ({
   traceEvent: vi.fn(),

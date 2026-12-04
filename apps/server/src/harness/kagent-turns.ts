@@ -1,4 +1,4 @@
-import { agentThreadForChat } from "../agents/workspace.js";
+import { agentThreadForChat } from "../agents/store/bindings.js";
 import type { AgentRunStore } from "../agents/store/runs.js";
 import type { AgentStore } from "../agents/store.js";
 import type { Config, KagentConfig } from "../config.js";

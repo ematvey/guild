@@ -24,7 +24,6 @@ import { submitTurn } from "../../chats/submit-turn.js";
 import type { ObjectStore } from "../s3.js";
 import { rm } from "node:fs/promises";
 import { agentWorkspaceDir } from "../../agents/workspace-config.js";
-import { AgentFiles } from "../../agents/files.js";
 import { runRoutineNow } from "../../agents/scheduler.js";
 import { createRoutine, deleteRoutine, getRoutine, updateRoutine } from "../../agents/routines.js";
 import { search } from "../../agents/search.js";
@@ -387,11 +386,6 @@ function limitParam(req: FastifyRequest): number | undefined {
   return parsed;
 }
 
-function showHidden(req: FastifyRequest): boolean {
-  const value = queryParam(req, "show_hidden");
-  return value === "1" || value === "true";
-}
-
 function booleanField(body: Record<string, unknown>, name: string): boolean | undefined {
   const value = body[name];
   if (value === undefined) return undefined;
@@ -426,7 +420,6 @@ export function registerAgentRoutes(
   objects: ObjectStore,
 ): void {
   const store = chats.runtime.agents;
-  const files = new AgentFiles(infra.config.agentWorkspaceRoot);
   const integrationAccess = new IntegrationAccessStore(infra.pool);
 
   const publishedMemory = async (req: FastifyRequest) => {
@@ -938,35 +931,6 @@ export function registerAgentRoutes(
   };
   app.post("/api/v1/threads/:id/cancel", threadAction("cancel"));
   app.post("/api/v1/threads/:id/close", threadAction("close"));
-
-  app.get("/api/v1/agents/:id/files", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const agentId = parseUuidParam(req, "id");
-    const { agent } = await store.requireAccess(user, agentId, "use");
-    const listing = await files.listDir(agent.org_id, agentId, queryParam(req, "path"), showHidden(req));
-    return sendJson(reply, listing);
-  });
-
-  app.get("/api/v1/agents/:id/files/content", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const agentId = parseUuidParam(req, "id");
-    const { agent } = await store.requireAccess(user, agentId, "use");
-    const file = await files.readText(agent.org_id, agentId, queryParam(req, "path"));
-    return sendJson(reply, file);
-  });
-
-  app.get("/api/v1/agents/:id/files/download", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const agentId = parseUuidParam(req, "id");
-    const { agent } = await store.requireAccess(user, agentId, "use");
-    const download = await files.streamDownload(agent.org_id, agentId, queryParam(req, "path"));
-    const safeName = download.name.replace(/["\\\r\n]/g, "_");
-    reply
-      .type("application/octet-stream")
-      .header("content-length", download.size)
-      .header("content-disposition", `attachment; filename="${safeName}"`);
-    return reply.send(download.stream);
-  });
 
   const requireRoutineAccess = async (
     req: FastifyRequest,

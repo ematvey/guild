@@ -14,7 +14,7 @@ import type {
 import { parsePreview, type PreviewRef } from "../thread/route";
 
 export type AgentTab =
-  "overview" | "threads" | "routines" | "files" | "activity" | "settings";
+  "overview" | "threads" | "routines" | "activity" | "settings";
 
 export type ActivityPeriod = WireActivityPeriod;
 
@@ -51,7 +51,6 @@ export type AgentsRoute =
       routineId?: string;
       routineRunId?: string;
       personalRoutines?: true;
-      filePath?: string;
       filters?: ActivityFilters;
     }
   | { view: "activity"; filters: ActivityFilters }
@@ -118,7 +117,6 @@ export const AGENT_TABS: ReadonlyArray<readonly [AgentTab, string]> = [
   ["overview", "Overview"],
   ["threads", "Threads"],
   ["routines", "Scheduled tasks"],
-  ["files", "Files"],
   ["activity", "Activity"],
   ["settings", "Settings"],
 ];
@@ -199,12 +197,6 @@ export function parseAgentsRoute(url: string): AgentsRoute | null {
       ? { view: "agent", agentId, tab: "routines", routineId: rest[1] }
       : { view: "agent", agentId, tab: "routines" };
   }
-  if (head === "files") {
-    const filePath = rest.slice(1).join("/");
-    return filePath
-      ? { view: "agent", agentId, tab: "files", filePath }
-      : { view: "agent", agentId, tab: "files" };
-  }
   if (head === "activity")
     return {
       view: "agent",
@@ -252,8 +244,6 @@ export function agentsRoutePath(route: AgentsRoute): string {
       if (route.tab === "overview") return base;
       if (route.tab === "routines" && route.routineId)
         return `${base}/routines/${segment(route.routineId)}`;
-      if (route.tab === "files" && route.filePath)
-        return `${base}/files/${route.filePath.split("/").filter(Boolean).map(segment).join("/")}`;
       if (route.tab === "activity")
         return `${base}/activity${filtersSearch(route.filters ?? DEFAULT_ACTIVITY_FILTERS)}`;
       return `${base}/${route.tab}`;

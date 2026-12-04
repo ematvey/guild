@@ -209,10 +209,6 @@
           "role": "wire"
         },
         {
-          "where": "apps/control-center/src/integrations/integrations-api.ts",
-          "role": "ui"
-        },
-        {
           "where": "apps/server/src/integrations/admin.ts",
           "role": "db"
         }

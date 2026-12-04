@@ -22,8 +22,6 @@ const routes: AgentsRoute[] = [
   { view: "agent", agentId: "a1", tab: "threads" },
   { view: "agent", agentId: "a1", tab: "routines" },
   { view: "agent", agentId: "a1", tab: "routines", routineId: "r1" },
-  { view: "agent", agentId: "a1", tab: "files" },
-  { view: "agent", agentId: "a1", tab: "files", filePath: "notes/today.md" },
   {
     view: "agent",
     agentId: "a1",
@@ -84,7 +82,7 @@ describe("agents route contract", () => {
     expect(agentsRailTab({ view: "trace", traceId: "t" })).toBe("activity");
     expect(agentsRailTab({ view: "chat", chatId: "c" })).toBe("activity");
     expect(agentsRailTab({ view: "directory" })).toBe("agents");
-    expect(agentsRailTab({ view: "agent", agentId: "a", tab: "files" })).toBe(
+    expect(agentsRailTab({ view: "agent", agentId: "a", tab: "settings" })).toBe(
       "agents",
     );
     expect(
@@ -118,16 +116,15 @@ describe("agents route contract", () => {
     expect(parseAgentsRoute("/")).toBeNull();
   });
 
-  it("decodes ids and file segments with reserved characters", () => {
+  it("canonicalizes a retired file link to its Agent overview", () => {
     const route = parseAgentsRoute("/agents/a%2Fb/files/my%20notes/a%3Fb.md");
     expect(route).toEqual({
       view: "agent",
       agentId: "a/b",
-      tab: "files",
-      filePath: "my notes/a?b.md",
+      tab: "overview",
     });
     expect(agentsRoutePath(route!)).toBe(
-      "/agents/a%2Fb/files/my%20notes/a%3Fb.md",
+      "/agents/a%2Fb",
     );
   });
 

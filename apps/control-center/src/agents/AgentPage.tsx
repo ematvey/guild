@@ -1,9 +1,6 @@
 import {
   ArrowRight,
-  Clock,
-  FileText,
   MessageSquare,
-  Pencil,
   Plus,
   Wrench,
 } from "lucide-react";
@@ -35,7 +32,6 @@ import {
 } from "../../../desktop/src/views/agents/agent-ui";
 import { PageHeader } from "../../../desktop/src/components/page-header";
 import { ActivityPage } from "./ActivityPage";
-import { AgentFiles } from "./AgentFiles";
 import { AgentRoutinesPage } from "../../../desktop/src/views/agents/AgentRoutines";
 import { ModelName } from "../../../desktop/src/views/agents/agent-model";
 import { ThreadList } from "./AgentThreadList";
@@ -57,7 +53,6 @@ export function AgentPage({
   agentId,
   tab,
   routineId,
-  filePath,
   filters,
   viewer,
   onNavigate,
@@ -66,7 +61,6 @@ export function AgentPage({
   agentId: string;
   tab: AgentTab;
   routineId?: string;
-  filePath?: string;
   filters?: ActivityFilters;
   viewer: Viewer;
   onNavigate: (route: AgentsRoute, options?: { replace?: boolean }) => void;
@@ -208,68 +202,59 @@ export function AgentPage({
           />
         }
       />
-      {tab === "files" ? (
-        <AgentFiles
-          agentId={agent.id}
-          filePath={filePath}
-          onNavigate={onNavigate}
-          onOpenChat={onOpenChat}
-        />
-      ) : (
-        <PageBody>
-          {tab === "overview" && (
-            <AgentOverview
-              agent={agent}
-              onOpenThread={openExistingThread}
-              onNavigate={onNavigate}
-              onNewThread={newThread}
-            />
-          )}
-          {tab === "threads" && (
-            <ThreadList
-              agent={agent}
-              onOpenThread={openExistingThread}
-              onNewThread={newThread}
-            />
-          )}
-          {tab === "routines" && (
-            <AgentRoutinesPage
+      <PageBody>
+        {tab === "overview" && (
+          <AgentOverview
+            agent={agent}
+            onOpenThread={openExistingThread}
+            onNavigate={onNavigate}
+            onNewThread={newThread}
+          />
+        )}
+        {tab === "threads" && (
+          <ThreadList
+            agent={agent}
+            onOpenThread={openExistingThread}
+            onNewThread={newThread}
+          />
+        )}
+        {tab === "routines" && (
+          <AgentRoutinesPage
+            agentId={agent.id}
+            routineId={routineId}
+            canManage={manage}
+            onNavigate={onNavigate}
+            onOpenChat={(chatId) => onOpenChat?.(chatId)}
+          />
+        )}
+        {tab === "activity" && (
+          <>
+            <ActivityPage
+              embedded
+              role={viewer.role}
               agentId={agent.id}
-              routineId={routineId}
-              canManage={manage}
+              filters={filters ?? DEFAULT_ACTIVITY_FILTERS}
+              onFiltersChange={(next, options) =>
+                onNavigate(
+                  { view: "agent", agentId, tab: "activity", filters: next },
+                  options,
+                )
+              }
               onNavigate={onNavigate}
-              onOpenChat={(chatId) => onOpenChat?.(chatId)}
-            />
-          )}
-          {tab === "activity" && (
-            <>
-              <ActivityPage
-                embedded
-                role={viewer.role}
-                agentId={agent.id}
-                filters={filters ?? DEFAULT_ACTIVITY_FILTERS}
-                onFiltersChange={(next, options) =>
-                  onNavigate(
-                    { view: "agent", agentId, tab: "activity", filters: next },
-                    options,
-                  )
-                }
-                onNavigate={onNavigate}
-                onOpenChat={onOpenChat}
-              />
-            </>
-          )}
-          {tab === "settings" && (
-            <AgentSettings
-              agent={agent}
-              manage={manage}
-              viewer={viewer}
               onOpenChat={onOpenChat}
-              onDeleted={() => onNavigate({ view: "directory" })}
             />
-          )}
-        </PageBody>
-      )}
+          </>
+        )}
+        {tab === "settings" && (
+          <AgentSettings
+            agent={agent}
+            manage={manage}
+            viewer={viewer}
+            onOpenChat={onOpenChat}
+            onDeleted={() => onNavigate({ view: "directory" })}
+          />
+        )}
+      </PageBody>
     </div>
   );
 }
@@ -297,28 +282,6 @@ function AgentOverview({
             <p className="text-sm text-muted-foreground">{agent.description}</p>
           </Section>
         ) : null}
-        <Section
-          title="Configuration files"
-          description="AGENTS.md and MEMORY.md live in the workspace and load into every thread."
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                onNavigate({ view: "agent", agentId: agent.id, tab: "files" })
-              }
-            >
-              <Pencil />
-              Edit files
-            </Button>
-          }
-        >
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            The agent reads these files at the start of each thread and can edit
-            them itself. Changes apply on the next turn.
-          </p>
-        </Section>
-
         <Section
           title="Recent threads"
         >
@@ -436,34 +399,6 @@ function AgentOverview({
           )}
         </Section>
 
-        <Section title="Workspace">
-          <div className="flex flex-col gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() =>
-                onNavigate({ view: "agent", agentId: agent.id, tab: "files" })
-              }
-            >
-              <FileText />
-              Browse files
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                onNavigate({
-                  view: "agent",
-                  agentId: agent.id,
-                  tab: "routines",
-                })
-              }
-            >
-              <Clock />
-              Routines
-            </Button>
-          </div>
-        </Section>
       </div>
     </div>
   );

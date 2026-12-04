@@ -28,10 +28,6 @@
           "role": "domain"
         },
         {
-          "where": "apps/server/src/agents/workspace.ts",
-          "role": "domain"
-        },
-        {
           "where": "apps/server/src/agents/tree.ts",
           "role": "wire"
         },
@@ -114,27 +110,6 @@
           "at": "apps/server/src/agents/store/notices.ts"
         }
       ]
-    },
-    {
-      "id": "agent-workspace-file",
-      "definition": "One file or folder inside an agent's workspace, as the read-only browser reports it: relative path, kind, size, mtime and a symlink flag.",
-      "canonical": "apps/server/src/agents/files.ts",
-      "types": [
-        "AgentFileEntry",
-        "AgentDirListing",
-        "AgentTextFile",
-        "AgentDownload"
-      ],
-      "aliases": [
-        "agent-file"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/agents/files.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
     },
     {
       "id": "agent-workspace-config",
@@ -442,11 +417,6 @@
     },
     {
       "where": "apps/server/src/agents/specialists.ts",
-      "concept": "agent",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/agents/workspace.ts",
       "concept": "agent",
       "role": "domain"
     },

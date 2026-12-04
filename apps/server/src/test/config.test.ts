@@ -78,7 +78,6 @@ describe("loadConfig", () => {
       controlDistDir: path.resolve(process.cwd(), "../control-center/dist"),
       poolMax: 10,
       dataDir: path.resolve("./data"),
-      agentWorkspaceRoot: "/workspaces",
       agentWorkspaceWriteRoot: "/workspaces",
       allowShellTools: false,
       sandbox: { mode: "inprocess-unsafe" },
@@ -177,7 +176,7 @@ describe("loadConfig", () => {
         GUILD_MASTER_KEY_HEX: "11".repeat(32),
         GUILD_JWT_SECRET: "s",
         GUILD_AGENT_WORKSPACE_ROOT: "/mnt/agents",
-      }).agentWorkspaceRoot,
+      }).agentWorkspaceWriteRoot,
     ).toBe("/mnt/agents");
   });
 

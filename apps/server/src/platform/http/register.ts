@@ -32,7 +32,7 @@ import { registerSkillRoutes } from "./skills.js";
 import { registerReleaseRoutes } from "./releases.js";
 import { registerProjectRoutes } from "./projects.js";
 import { registerTeamRoutes } from "./teams.js";
-import { registerAdminUserRoutes, registerAdminPromptRoutes, registerAdminIntegrationRoutes } from "./admin.js";
+import { registerAdminUserRoutes, registerAdminIntegrationRoutes } from "./admin.js";
 import { registerPluginCatalogRoutes } from "./plugin-catalogs.js";
 import { registerIntegrationToolRoutes } from "./integration-tools.js";
 import { registerUserMcpRoutes } from "./user-mcp.js";
@@ -93,7 +93,6 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     registerProjectRoutes(scope, gateway, auth);
     registerTeamRoutes(scope, auth);
     registerAdminUserRoutes(scope, auth);
-    registerAdminPromptRoutes(scope, auth);
     registerAdminIntegrationRoutes(scope, gateway, auth, ctx.objects);
     registerPluginCatalogRoutes(scope, gateway, auth);
     registerUserMcpRoutes(scope, auth);

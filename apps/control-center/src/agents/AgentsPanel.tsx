@@ -31,7 +31,6 @@ export function AgentsPanel({
           agentId={route.agentId}
           tab={route.tab}
           routineId={route.routineId}
-          filePath={route.filePath}
           filters={route.filters}
           viewer={viewer}
           onNavigate={onNavigate}

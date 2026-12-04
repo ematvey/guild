@@ -232,8 +232,7 @@ describe("parseChatRoute / chatRoutePath", () => {
     expect(deep.agents).toEqual({
       view: "agent",
       agentId: "a1",
-      tab: "files",
-      filePath: "notes/today.md",
+      tab: "overview",
     });
     expect(
       chatRoutePath(
@@ -247,7 +246,7 @@ describe("parseChatRoute / chatRoutePath", () => {
         deep.newChat,
         deep.agents,
       ),
-    ).toBe("/agents/a1/files/notes/today.md");
+    ).toBe("/agents/a1");
     expect(parseChatRoute("/inbox").agents).toBeNull();
     expect(parseChatRoute("/inbox").tab).toBe("chats");
     expect(parseChatRoute("/activity").agents).toEqual(AGENTS_ACTIVITY);
