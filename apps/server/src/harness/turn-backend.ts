@@ -1,5 +1,3 @@
-import type { JsonValue } from "@earendil-works/chord";
-
 /** A turn submitted into a chat's conversation. The HTTP routes assemble
  *  it after authorizing the Member. */
 export interface SubmitTurnInput {
@@ -27,5 +25,5 @@ export interface SubmitTurnInput {
   agentsMd?: string;
   /** Place the input as this entry instead of `pi.user` (a child result, a
    *  posted turn); the transcript row is projected from it. */
-  entry?: { kind: string; data?: JsonValue };
+  entry?: { kind: string; data?: unknown };
 }

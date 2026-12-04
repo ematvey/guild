@@ -1,6 +1,5 @@
-import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { describe, expect, it, vi } from "vitest";
-import { MachineDispatch, MachineExecutionEnv, type MachineDispatchHost } from "../machines/dispatch.js";
+import { MachineDispatch, type MachineDispatchHost } from "../machines/dispatch.js";
 
 function fixture() {
   let dispatched: { call_id: string } | undefined;
@@ -14,27 +13,26 @@ function fixture() {
     sendMachineToolCancel: cancel,
   } as unknown as MachineDispatchHost;
   const dispatch = new MachineDispatch(hub);
-  const env = new MachineExecutionEnv({
+  const execute = (signal: AbortSignal) => dispatch.dispatch({
     machineId: "machine",
     orgId: "org",
     chatId: "chat",
+    name: "execute",
+    args: {},
     workdir: "/tmp",
     timeoutMs: 1000,
-    dispatch,
-    stage: async () => "artifact",
-  });
-  return { dispatch, env, cancel, frame: () => dispatched! };
+  }, signal);
+  return { dispatch, execute, cancel, frame: () => dispatched! };
 }
 
 describe("machine tool lifetime", () => {
   it("propagates a real caller context cancellation and ignores the late result", async () => {
     const f = fixture();
     const controller = new AbortController();
-    const pending = f.env.exec("sleep 30", undefined, withAbortSignal(controller.signal, BACKGROUND_CONTEXT));
+    const pending = f.execute(controller.signal);
     controller.abort();
     const result = await pending;
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.code).toBe("aborted");
+    expect(result).toMatchObject({ is_error: true, content: "machine tool cancelled" });
     expect(f.cancel).toHaveBeenCalledExactlyOnceWith("machine", "org", "connection", f.frame().call_id);
     expect(
       f.dispatch.resolveToolResult(
@@ -48,8 +46,7 @@ describe("machine tool lifetime", () => {
     const f = fixture();
     const controller = new AbortController();
     controller.abort();
-    const result = await f.env.exec("sleep 30", undefined, withAbortSignal(controller.signal, BACKGROUND_CONTEXT));
-    expect(result.ok).toBe(false);
+    await expect(f.execute(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
     expect(f.frame()).toBeUndefined();
   });
 
