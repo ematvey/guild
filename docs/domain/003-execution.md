@@ -38,4 +38,4 @@ A manual Run from Guild opens an isolated execution Thread owned by the Routine 
 
 Guild checks access before reading remembered context and passes it to the mapped Agent. A private bank is scoped to the Org, Agent and Member. A published bank is scoped to the Org and Agent. The published scope is explicit. Successful Member Turns can retain their own input in their private bank under a stable document ID. Hindsight owns memory extraction, indexing, storage and recall.
 
-A paired Project's working files stay on its Machine. Attachments are stored as Guild objects and accessed under their Thread's authorization. Guild appends bounded document text to an arriving message and sends PNG, JPEG, WebP and GIF attachments as kagent file parts, up to 8 MiB of image bytes per Turn.
+A paired Project's working files stay on its Machine. Attachments are stored as Guild objects and accessed under their Thread's authorization. Guild reads a prefix of each document and caps the total text appended to an arriving message and sends PNG, JPEG, WebP and GIF attachments as kagent file parts, up to 8 MiB of image bytes per Turn.
