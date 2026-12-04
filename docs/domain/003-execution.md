@@ -16,7 +16,7 @@ Guild sends an admitted message once. It uses the authenticated Org and Member a
 
 Guild observes the Task and projects generation state, approval requests, terminal output and usage into the Thread and Run. The member WebSocket carries live changes and snapshots. The terminal projection settles the Run once. The hosted Thread reports an empty Guild input queue and no Guild compaction Task. Reported token counts come from kagent's Task usage. Historical records preserve stored model labels and usage.
 
-If Guild loses the admission response, it searches kagent Task history for the exact Member message ID under the same principal and restores the Task and Session link. On startup Guild reattaches to linked work and looks up admissions without a Task ID. It observes a known Task through interrupted connections and never resends the original model request. An admission with no recoverable Task becomes interrupted. A stop targets the linked Task through kagent.
+If Guild loses the admission response, it searches kagent Task history for the exact Member message ID under the same principal and restores the Task and Session link. On startup Guild reattaches to linked work and looks up admissions without a Task ID. It observes a known Task through interrupted connections and never resends the original model request. An admission with no recoverable Task becomes interrupted. A Member can withdraw a command before Guild claims it for kagent admission. Once claimed, a stop targets the linked Task through kagent.
 
 ## Tools and approval
 

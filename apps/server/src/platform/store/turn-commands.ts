@@ -248,14 +248,15 @@ export class TurnCommandStore {
     return res.rows[0];
   }
 
-  /** Marks one unfinished command cancelled regardless of its submission
-   *  identity (the withdraw path: a never-submitted command has no
-   *  invocation; a settled row keeps its outcome). */
-  async settleCancelledById(id: string, chat: string): Promise<void> {
-    await this.pool.query(
-      "UPDATE turn_commands SET status = 'cancelled', finished_at = coalesce(finished_at, now()) WHERE id = $1 AND chat_id = $2 AND finished_at IS NULL",
+  /** Withdraws an accepted command only while it can still be kept out of kagent. */
+  async withdrawPending(id: string, chat: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE turn_commands SET status = 'cancelled', finished_at = now()
+       WHERE id = $1 AND chat_id = $2 AND status = 'pending'
+         AND invocation_id IS NULL AND finished_at IS NULL`,
       [id, chat],
     );
+    return result.rowCount === 1;
   }
 
   /** Marks one command failed when its delivery into the durable

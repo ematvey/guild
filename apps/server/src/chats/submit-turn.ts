@@ -144,14 +144,14 @@ export async function submitTurn(
       entry: memberMessageEntry({ message_id: commandId, text: content, attachments: chips }),
     });
   } catch (error) {
-    // A concurrent retry can win admission while this request is preparing input.
-    // Keep its command and return the same acknowledgement.
+    // Admission by a concurrent retry or withdrawal settles this request
+    // even if this process did not claim the command.
     await chats.turnCommands.discardUnsubmitted(commandId).catch(async () => {
       await chats.turnCommands.failUnsubmitted(commandId).catch(() => {});
     });
     await chats.chats.reconcileGenerating(user.org_id, chatId).catch(() => {});
     const accepted = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
-    if (accepted?.invocation_id?.startsWith("kagent:")) return commandAck(accepted);
+    if (accepted?.status === "cancelled" || accepted?.invocation_id?.startsWith("kagent:")) return commandAck(accepted);
     throw error;
   }
   await chats.chats.reconcileGenerating(user.org_id, chatId);

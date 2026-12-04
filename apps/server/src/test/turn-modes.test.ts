@@ -360,6 +360,37 @@ describe("turn flow", () => {
     expect(linked.rows[0]).toEqual({ kagent_session_id: contextId, kagent_task_id: taskId });
   });
 
+  it("allows withdrawal and kagent admission to claim a command only once", async () => {
+    const chatId = await createChat();
+    const id = crypto.randomUUID();
+    const { runtime, turnCommands } = stack.env.app.platform;
+    const agent = await runtime.adoptChatAgent(chatId, stack.orgId, stack.memberId, "withdrawal");
+    expect(agent).not.toBeNull();
+    await turnCommands.accept(id, stack.orgId, stack.memberId, chatId, {}, { model: MODEL });
+    const withdraw = () => stack.env.app.inject({
+      method: "DELETE",
+      url: `/api/v1/threads/${chatId}/pending/${id}`,
+      headers: { authorization: headers().authorization },
+    });
+    const [response, admission] = await Promise.all([
+      withdraw(),
+      turnCommands.admitKagent(chatId, stack.orgId, id, agent!.agent_id, "kagent/assistant")
+        .then(() => true, () => false),
+    ]);
+    expect(response.statusCode).toBe(admission ? 409 : 200);
+    expect(await turnCommands.byId(id, chatId)).toMatchObject({
+      status: admission ? "running" : "cancelled",
+    });
+    if (admission) {
+      expect(response.json()).toMatchObject({ error: { code: "already_placed" } });
+      expect((await turnCommands.activeKagent(chatId)).map((command) => command.id)).toEqual([id]);
+    } else {
+      expect(response.json()).toEqual({ withdrawn: true });
+      expect(await turnCommands.activeKagent(chatId)).toEqual([]);
+    }
+    expect((await withdraw()).statusCode).toBe(409);
+  });
+
   it("admits one active Task and allows a new turn after failure", async () => {
     const chatId = await createChat();
     const first = Promise.withResolvers<void>();
@@ -386,6 +417,14 @@ describe("turn flow", () => {
     try {
       await submit(chatId, "first turn");
       await first.promise;
+      const [active] = await stack.env.app.platform.turnCommands.activeKagent(chatId);
+      const withdrawal = await stack.env.app.inject({
+        method: "DELETE",
+        url: `/api/v1/threads/${chatId}/pending/${active!.id}`,
+        headers: { authorization: headers().authorization },
+      });
+      expect(withdrawal.statusCode).toBe(409);
+      expect(withdrawal.json()).toMatchObject({ error: { code: "already_placed" } });
       const overlapping = await stack.env.app.inject({
         method: "POST",
         url: `/api/v1/threads/${chatId}/turns`,

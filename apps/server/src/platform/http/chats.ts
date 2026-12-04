@@ -353,22 +353,21 @@ export function registerChatsRoutes(
       .send(await submitTurn(chats, auth, objects, user, body, chatId));
   });
 
-  /** Withdraws one queued (not yet placed) mid-turn send — the desktop
-   *  queued-chip trash button. It leaves the chat's queue, and never had a
-   *  thread row; a placed or settled input is reported 409 (the chip is
-   *  already transitioning to a delivered message on the client). */
+  /** Withdraws one command before the hosted runtime claims admission. */
   const withdrawPending = async (req: FastifyRequest, reply: FastifyReply) => {
     const user = await requireUser(auth, req);
     const chatId = parseUuidParam(req, "id");
     const messageId = parseUuidParam(req, "messageId");
     await chats.chats.getOwnChat(user.org_id, chatId, user);
+    if (await chats.turnCommands.withdrawPending(messageId, chatId)) {
+      return sendJson(reply, { withdrawn: true });
+    }
     const command = await chats.turnCommands.byId(messageId, chatId);
     if (!command) throw ApiError.notFound("no such message");
-    if (command.status !== "pending" && command.status !== "submitted") {
-      throw ApiError.conflict("already_settled", "message already settled");
+    if (command.status === "running" || command.status === "submitted") {
+      throw ApiError.conflict("already_placed", "message already placed — refresh to see it delivered");
     }
-    await chats.turnCommands.settleCancelledById(messageId, chatId);
-    return sendJson(reply, { withdrawn: true });
+    throw ApiError.conflict("already_settled", "message already settled");
   };
   // Deprecated alias: DELETE /api/v1/gateway/chat/:id/pending/:messageId.
   app.delete("/api/v1/gateway/chat/:id/pending/:messageId", withdrawPending);
