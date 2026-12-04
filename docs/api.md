@@ -11,7 +11,7 @@ HTTP examples for the org server. They assume the server runs on
 | Guild, including the desktop webview | `/api/v1` | `POST /api/v1/ws/ticket` and `GET /api/v1/ws` |
 | Guild Control Center | `/api/v1/control` | `POST /api/v1/control/ws/ticket` and `GET /api/v1/control/ws` |
 
-Guild serves chat, projects, machine use and pairing, approvals, member app use, skill installation, and personal routines. Control serves agent setup, integration and registry management, skill publishing, workspace policy, usage and activity. Identity and the catalog operations used by both clients have an address in each contract. Each route applies the permissions of the same signed-in member. The Guild client sends `X-Guild-Client-Surface: guild` on member requests to select its contract. Control Center routes are registered under their own prefix.
+Guild serves chat, projects, machine use and pairing, approvals, member app use, skill installation, and personal routines. Control serves Agent access and configuration, integration and registry management, skill publishing, usage and activity. Identity and the catalog operations used by both clients have an address in each contract. Each route applies the permissions of the same signed-in member. The Guild client sends `X-Guild-Client-Surface: guild` on member requests to select its contract. Control Center routes are registered under their own prefix.
 
 A socket ticket is valid on its issuing contract. Work receives chat, project and machine state. Control receives management state and selected Activity views. Both receive the member, workspace, models, agents, Apps and skills relevant to their surfaces. The `WorkClientFrame`, `WorkServerFrame`, `ControlClientFrame`, and `ControlServerFrame` definitions in [the socket schema](../protocol/socket.schema.json) specify the frames each contract accepts and sends.
 
@@ -26,6 +26,15 @@ cargo run -p guild-app-server -- login --url http://localhost:8080 \
   --email admin@example.org --password '<password>'
 cargo run -p guild-app-server -- chat --model gpt-4o-mini "hello"
 ```
+
+## Published Agent memory
+
+An Agent manager can publish a note to a shared Agent. The document ID is a UUID. Reusing it replaces that note. The request accepts nonempty UTF-8 text up to 16 KiB.
+
+- `PUT /api/v1/agents/:id/memory/:documentId` accepts `{"content":"Note to share with members who use this agent."}` and returns the document ID.
+- `DELETE /api/v1/agents/:id/memory/:documentId` removes the note and returns `204`.
+
+Hosted Turns can recall published notes after Guild verifies Agent access. Private Member notes use a different Hindsight bank.
 
 ## Agent routines
 
