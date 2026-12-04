@@ -1,3 +1,5 @@
+import { agentThreadForChat } from "../agents/workspace.js";
+import type { KagentCommand } from "../platform/store/turn-commands.js";
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
 import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
@@ -9,17 +11,6 @@ import type { createStores } from "../platform/stores.js";
 import { AgentMemory } from "./memory.js";
 import { HITL_EXTENSION, Kagent, type A2aMessage, type A2aTask } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
-
-interface Command {
-  id: string;
-  chat_id: string;
-  org_id: string;
-  user_id: string;
-  invocation_id: string;
-  kagent_task_id: string | null;
-  position: string;
-  model: string;
-}
 
 const terminal = new Set(["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"]);
 
@@ -46,7 +37,7 @@ export class KagentTurns {
     private readonly memoryUrl?: string,
   ) {}
 
-  private client(command: Command, agent: string): Kagent {
+  private client(command: KagentCommand, agent: string): Kagent {
     return new Kagent(this.base, "kagent", agent, `${command.org_id}:${command.user_id}`);
   }
 
@@ -58,36 +49,19 @@ export class KagentTurns {
 
   async submit(chatId: string, orgId: string, input: SubmitTurnInput): Promise<number> {
     if (input.images.length > 0) throw ApiError.badRequest("Image input is unavailable for this agent");
-    const found = await this.pool.query<Command>(
-      `UPDATE turn_commands tc SET status = 'running', invocation_id = 'kagent:' || tc.position
-       FROM chats c WHERE tc.id = $1 AND tc.chat_id = $2 AND tc.org_id = $3
-         AND c.id = tc.chat_id AND c.user_id = tc.user_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
-         AND tc.status = 'pending'
-         AND NOT EXISTS (SELECT 1 FROM turn_commands a WHERE a.chat_id = c.id AND a.status = 'running')
-       RETURNING tc.*, COALESCE(tc.payload->>'model', 'assistant') AS model`,
-      [input.requestId, chatId, orgId],
-    ).catch((error: unknown) => {
-      if ((error as { code?: string }).code === "23505") throw ApiError.conflict("thread_busy", "Wait for the current turn to finish");
-      throw error;
-    });
-    const command = found.rows[0];
-    if (!command) throw ApiError.conflict("thread_busy", "This thread cannot start another turn");
+    const command = await this.stores.turnCommands.admitKagent(chatId, orgId, input.requestId);
     this.observe(this.send(command, input));
     return Number(command.position);
   }
 
-  private async send(command: Command, input: SubmitTurnInput): Promise<void> {
+  private async send(command: KagentCommand, input: SubmitTurnInput): Promise<void> {
     const chat = command.chat_id;
     const session = await this.stores.conversations.sessionOf(chat, command.org_id, command.user_id);
     if (!session) return this.settle(command, null);
     const agent = session.agent ?? "guild-assistant";
     const client = this.client(command, agent);
     const message = memberMessageOf(input.entry);
-    const scope = await this.pool.query<{ agent_id: string }>(
-      "SELECT agent_id FROM agent_threads WHERE chat_id = $1",
-      [chat],
-    );
-    const agentId = scope.rows[0]?.agent_id;
+    const agentId = (await agentThreadForChat(this.pool, chat))?.agent_id;
     const memory = this.memoryUrl && agentId ? new AgentMemory(this.memoryUrl, {
       kind: "private", orgId: command.org_id, agentId, memberId: command.user_id,
     }, process.env.GUILD_HINDSIGHT_API_KEY) : undefined;
@@ -160,7 +134,7 @@ export class KagentTurns {
     return `kagent:${task.id}:${id}`;
   }
 
-  private async projectPause(command: Command, task: A2aTask): Promise<void> {
+  private async projectPause(command: KagentCommand, task: A2aTask): Promise<void> {
     for (const call of this.approvalCalls(task)) {
       const id = this.callId(task, call.id);
       await this.stores.threads.appendEvent(
@@ -174,7 +148,7 @@ export class KagentTurns {
   /** The HTTP route verifies Thread ownership and records each decision.
    * Only resume the same upstream request once every displayed call has a decision. */
   async approval(chatId: string, callId: string): Promise<void> {
-    const [command] = await this.active(chatId);
+    const [command] = await this.stores.turnCommands.activeKagent(chatId);
     if (!command?.kagent_task_id) return;
     const session = await this.stores.conversations.sessionOf(chatId, command.org_id, command.user_id);
     if (!session?.agent) return;
@@ -203,7 +177,7 @@ export class KagentTurns {
     this.observe(this.resume(command, client, message).finally(() => this.resuming.delete(task.id)));
   }
 
-  private async resume(command: Command, client: Kagent, message: A2aMessage): Promise<void> {
+  private async resume(command: KagentCommand, client: Kagent, message: A2aMessage): Promise<void> {
     let task: A2aTask | undefined;
     try {
       for await (const update of client.send(message, this.shutdown.signal)) {
@@ -217,7 +191,7 @@ export class KagentTurns {
     else await this.follow(command, client);
   }
 
-  private async follow(command: Command, client: Kagent): Promise<void> {
+  private async follow(command: KagentCommand, client: Kagent): Promise<void> {
     const id = command.kagent_task_id;
     if (!id) return this.settle(command, null);
     let task = await client.task(id, AbortSignal.timeout(15_000));
@@ -233,7 +207,7 @@ export class KagentTurns {
     else if (task.status.state === "TASK_STATE_INPUT_REQUIRED") await this.projectPause(command, task);
   }
 
-  private async settle(command: Command, task: A2aTask | null): Promise<void> {
+  private async settle(command: KagentCommand, task: A2aTask | null): Promise<void> {
     const chat = command.chat_id;
     const id = eventId(`result:${command.id}`);
     const failed = task?.status.state !== "TASK_STATE_COMPLETED";
@@ -258,25 +232,15 @@ export class KagentTurns {
     await this.ended?.(chat, failed);
   }
 
-  private async active(chatId?: string): Promise<Command[]> {
-    const result = await this.pool.query<Command>(
-      `SELECT tc.*, COALESCE(tc.payload->>'model', 'assistant') AS model
-       FROM turn_commands tc WHERE tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
-         AND ($1::uuid IS NULL OR tc.chat_id = $1)`,
-      [chatId ?? null],
-    );
-    return result.rows;
-  }
-
   async recover(): Promise<void> {
-    for (const command of await this.active()) {
+    for (const command of await this.stores.turnCommands.activeKagent()) {
       const session = await this.stores.conversations.sessionOf(command.chat_id, command.org_id, command.user_id);
       this.observe(session?.agent ? this.follow(command, this.client(command, session.agent)) : this.settle(command, null));
     }
   }
 
   async stop(chatId: string): Promise<void> {
-    for (const command of await this.active(chatId)) {
+    for (const command of await this.stores.turnCommands.activeKagent(chatId)) {
       const session = await this.stores.conversations.sessionOf(chatId, command.org_id, command.user_id);
       if (session?.agent && command.kagent_task_id) {
         const task = await this.client(command, session.agent).cancel(command.kagent_task_id, AbortSignal.timeout(15_000));

@@ -24,8 +24,47 @@ export interface TurnCommand {
   position: number | null;
 }
 
+export interface KagentCommand {
+  id: string;
+  chat_id: string;
+  org_id: string;
+  user_id: string;
+  invocation_id: string;
+  kagent_task_id: string | null;
+  position: string;
+  model: string;
+}
+
 export class TurnCommandStore {
   constructor(private readonly pool: PlatformPool) {}
+
+  async admitKagent(chatId: string, orgId: string, requestId: string): Promise<KagentCommand> {
+    const found = await this.pool.query<KagentCommand>(
+      `UPDATE turn_commands tc SET status = 'running', invocation_id = 'kagent:' || tc.position
+       FROM chats c WHERE tc.id = $1 AND tc.chat_id = $2 AND tc.org_id = $3
+         AND c.id = tc.chat_id AND c.user_id = tc.user_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
+         AND tc.status = 'pending'
+         AND NOT EXISTS (SELECT 1 FROM turn_commands a WHERE a.chat_id = c.id AND a.status = 'running')
+       RETURNING tc.*, COALESCE(tc.payload->>'model', 'assistant') AS model`,
+      [requestId, chatId, orgId],
+    ).catch((error: unknown) => {
+      if ((error as { code?: string }).code === "23505") throw ApiError.conflict("thread_busy", "Wait for the current turn to finish");
+      throw error;
+    });
+    const command = found.rows[0];
+    if (!command) throw ApiError.conflict("thread_busy", "This thread cannot start another turn");
+    return command;
+  }
+
+  async activeKagent(chatId?: string): Promise<KagentCommand[]> {
+    const result = await this.pool.query<KagentCommand>(
+      `SELECT tc.*, COALESCE(tc.payload->>'model', 'assistant') AS model
+       FROM turn_commands tc WHERE tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+         AND ($1::uuid IS NULL OR tc.chat_id = $1)`,
+      [chatId ?? null],
+    );
+    return result.rows;
+  }
 
   /** The command row when `id` was accepted for exactly this
    *  (org, user, chat, request); a reused id with a different command is a
