@@ -9,6 +9,24 @@ import {
 } from "../config.js";
 
 describe("loadConfig", () => {
+  it("loads OIDC from complete deployment settings and preserves issuer paths", () => {
+    const base = { GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "test-secret" };
+    expect(loadConfig(base).oidc).toBeUndefined();
+    expect(() => loadConfig({ ...base, GUILD_OIDC_ISSUER: "https://idp.example.test" })).toThrow(/OIDC requires/);
+    const env = {
+      ...base,
+      GUILD_OIDC_ISSUER: "https://idp.example.test/realms/example/",
+      GUILD_OIDC_CLIENT_ID: "guild",
+      GUILD_OIDC_CLIENT_SECRET: "fixture-secret",
+    };
+    expect(loadConfig(env).oidc).toEqual({
+      issuer: "https://idp.example.test/realms/example",
+      clientId: "guild",
+      clientSecret: "fixture-secret",
+    });
+    expect(() => loadConfig({ ...env, GUILD_OIDC_ISSUER: "http://idp.example.test" })).toThrow(/HTTPS issuer/);
+  });
+
   it("allows deployments to opt out of OTLP email enrichment", () => {
     const cfg = loadConfig({
       GUILD_MASTER_KEY_HEX: "00".repeat(32),

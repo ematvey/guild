@@ -1,3 +1,4 @@
+import { oidcProviderKey } from "../config.js";
 // Activity-driven IdP revalidation. A login proves the account exists at the
 // IdP; nothing after it does. So an OIDC user's stored refresh token is
 // replayed against the org's token endpoint — at most once per interval, and
@@ -21,7 +22,7 @@ const RECHECK_TIMEOUT_MS = 10_000;
 export interface IdpRecheckDeps {
   readonly oidc: OidcStore;
   readonly identity: IdentityStore;
-  readonly config: Pick<Config, "idpRecheckSeconds">;
+  readonly config: Pick<Config, "idpRecheckSeconds" | "oidc">;
   masterKey(): Buffer;
   log?(message: string): void;
 }
@@ -66,21 +67,22 @@ export class IdpRecheck {
     if (interval <= 0 || user.identity_type !== "oidc") return;
     const link = await this.deps.oidc.identity(user.id);
     if (link === null) return;
-    const org = await this.deps.oidc.get(user.org_id);
-    if (org === null) return;
+    const org = this.deps.config.oidc;
+    if (!org || link.provider_key !== oidcProviderKey(org)) return;
     if (!(await this.deps.oidc.claimRecheck(user.id, interval))) return;
 
     const key = this.deps.masterKey();
     const body = new URLSearchParams({
       grant_type: "refresh_token",
       refresh_token: decryptSecret(key, link.encrypted_refresh_token),
-      client_id: org.client_id,
-      client_secret: decryptSecret(key, org.encrypted_client_secret),
+      client_id: org.clientId,
+      client_secret: org.clientSecret,
     });
     let res: Response;
     try {
       res = await fetch(link.token_endpoint, {
         method: "POST",
+        redirect: "error",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: body.toString(),
         signal: AbortSignal.timeout(RECHECK_TIMEOUT_MS),

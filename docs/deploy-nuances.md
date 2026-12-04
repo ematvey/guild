@@ -39,6 +39,14 @@ gitignored `test.env` at the repository root.
 
 ---
 
+## OIDC sign-in
+
+Set `GUILD_OIDC_ISSUER`, `GUILD_OIDC_CLIENT_ID` and
+`GUILD_OIDC_CLIENT_SECRET` on the server. Supply the client secret from the
+installation's Secret. Register `/api/v1/auth/oidc/callback` at the public
+origin configured by `GUILD_API_URL`. Leaving all three settings empty
+disables OIDC. A partial configuration fails startup.
+
 ## 1. Build and deploy the server
 
 The image builds and embeds the Work frontend and the Control Center independently. The server serves Work at `/` and Control Center at `/control`. For local builds, run `npm run build --workspace apps/desktop` and `npm run build:control`. The Tauri build embeds the Work output.

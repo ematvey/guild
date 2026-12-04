@@ -742,56 +742,7 @@
       "response": {
         "status": 200,
         "headers": {},
-        "body": "{\"configured\":true,\"org_id\":\"11111111-1111-4111-8111-111111111111\"}"
-      }
-    },
-    {
-      "name": "oidc-admin-config-get",
-      "request": {
-        "method": "GET",
-        "path": "/api/v1/admin/oidc",
-        "headers": {
-          "authorization": "Bearer REDACTED-ADMIN1"
-        }
-      },
-      "response": {
-        "status": 200,
-        "headers": {},
-        "body": "{\"configured\":false,\"redirect_uri\":\"https://guild.example.com/api/v1/auth/oidc/callback\"}"
-      }
-    },
-    {
-      "name": "oidc-admin-config-put-missing-issuer",
-      "request": {
-        "method": "PUT",
-        "path": "/api/v1/admin/oidc",
-        "headers": {
-          "content-type": "application/json",
-          "authorization": "Bearer REDACTED-ADMIN1"
-        },
-        "body": "{\"client_id\":\"cid\"}"
-      },
-      "response": {
-        "status": 400,
-        "headers": {},
-        "body": "{\"error\":{\"code\":\"bad_request\",\"message\":\"missing issuer\"}}"
-      }
-    },
-    {
-      "name": "oidc-admin-config-put-member",
-      "request": {
-        "method": "PUT",
-        "path": "/api/v1/admin/oidc",
-        "headers": {
-          "content-type": "application/json",
-          "authorization": "Bearer REDACTED-MEMBER1"
-        },
-        "body": "{\"issuer\":\"https://idp.example.test\",\"client_id\":\"cid\"}"
-      },
-      "response": {
-        "status": 403,
-        "headers": {},
-        "body": "{\"error\":{\"code\":\"forbidden\",\"message\":\"admin role required\"}}"
+        "body": "{\"configured\":false,\"org_id\":\"11111111-1111-4111-8111-111111111111\"}"
       }
     },
     {

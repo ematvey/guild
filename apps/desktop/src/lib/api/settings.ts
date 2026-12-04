@@ -8,7 +8,6 @@ import { request, requestResponse } from "./request";
 /** The fixed GET paths the settings sections cache. */
 export const SETTINGS_PATHS = {
   org: "/api/v1/org",
-  oidc: "/api/v1/admin/oidc",
   users: "/api/v1/admin/users",
   teams: "/api/v1/admin/teams",
   integrations: "/api/v1/admin/integrations",
@@ -94,16 +93,6 @@ export async function uploadOrgLogo(file: File): Promise<{ logo_url: string }> {
 
 export function deleteOrgLogo(): Promise<void> {
   return request<void>("DELETE", `${SETTINGS_PATHS.org}/logo`);
-}
-
-// ---- SSO ----
-
-export function deleteOidc(): Promise<void> {
-  return request<void>("DELETE", SETTINGS_PATHS.oidc);
-}
-
-export function putOidc(body: Record<string, string>): Promise<void> {
-  return request<void>("PUT", SETTINGS_PATHS.oidc, body);
 }
 
 // ---- users ----

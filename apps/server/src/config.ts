@@ -8,7 +8,18 @@ import { createRequire } from "node:module";
 const serverManifest = createRequire(import.meta.url)("../package.json");
 export const GUILD_TS_SERVER_VERSION: string = serverManifest.version;
 
+export interface OidcProviderConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+}
+
+export function oidcProviderKey(provider: OidcProviderConfig): string {
+  return JSON.stringify([provider.issuer, provider.clientId]);
+}
+
 export interface Config {
+  oidc?: OidcProviderConfig;
   /** Version baked into this server image, including temporary develop stamps. */
   serverVersion: string;
   serverCommit?: string;
@@ -211,6 +222,23 @@ function rejectPlaceholder(value: string, label: string, production: boolean): v
   }
 }
 
+function parseOidcProvider(env: NodeJS.ProcessEnv): OidcProviderConfig | undefined {
+  const issuer = env.GUILD_OIDC_ISSUER?.trim();
+  const clientId = env.GUILD_OIDC_CLIENT_ID?.trim();
+  const clientSecret = env.GUILD_OIDC_CLIENT_SECRET;
+  if (!issuer && !clientId && !clientSecret) return undefined;
+  if (!issuer || !clientId || !clientSecret) {
+    throw new Error("OIDC requires GUILD_OIDC_ISSUER, GUILD_OIDC_CLIENT_ID and GUILD_OIDC_CLIENT_SECRET");
+  }
+  const url = new URL(issuer);
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+      || url.username || url.password || url.hash || url.search) {
+    throw new Error("GUILD_OIDC_ISSUER must be an HTTPS issuer URL (HTTP is allowed on loopback)");
+  }
+  return { issuer: issuer.replace(/\/+$/, ""), clientId, clientSecret };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const bind = parseBindAddr(env.GUILD_BIND_ADDR ?? DEFAULT_BIND_ADDR);
   const clickhouseUrl = parseUrl(env.GUILD_CLICKHOUSE_URL ?? DEFAULT_CLICKHOUSE_URL, "GUILD_CLICKHOUSE_URL");
@@ -242,6 +270,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const dataDir = path.resolve(env.GUILD_DATA_DIR ?? "./data");
   const tracePayloads = env.GUILD_TRACE_PAYLOADS !== "0";
   return {
+    oidc: parseOidcProvider(env),
     serverVersion: GUILD_TS_SERVER_VERSION,
     serverCommit: serverManifest.guildBuildCommit,
     faroUrl,
