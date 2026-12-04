@@ -14,8 +14,7 @@ import { applyPlatformMigrations } from "./platform/migrations.js";
 import { ObjectStore } from "./platform/s3.js";
 import { createStores, type PlatformStores } from "./platform/stores.js";
 import { seedRecoveryBoundary } from "./storage/postgres/queries.js";
-import { applyPostgresMigrations } from "./storage/postgres/index.js";
-import { SharedPoolDatabase } from "./chats/durable-mapping.js";
+import { applyPostgresMigrations } from "./storage/postgres/migrations.js";
 import { syncSeams } from "./chats/ws-sync.js";
 import { PushNotifier, turnEndPushTarget } from "./push/notifier.js";
 import { webPushSender } from "./push/sender.js";
@@ -39,11 +38,11 @@ import type { SocketSeams } from "./platform/route-contexts.js";
 import pino, { type Logger } from "pino";
 
 /** Every schema step, in order: the platform migrations (which create the
- *  chat ↔ conversation mapping), the durable storage migrations, then the
- *  legacy task boundary the task-failure projection reads. Idempotent. */
+ *  chat ↔ conversation mapping), the historical Pi schema, then
+ *  the boundary for imported task failures. Idempotent. */
 export async function migrateSchema(pool: PlatformPool, log: Logger): Promise<void> {
   await applyPlatformMigrations(pool, { log });
-  await applyPostgresMigrations(new SharedPoolDatabase(pool));
+  await applyPostgresMigrations(pool);
   await seedRecoveryBoundary(pool);
 }
 

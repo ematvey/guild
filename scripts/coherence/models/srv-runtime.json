@@ -2,59 +2,6 @@
   "model_roots": [],
   "concepts": [
     {
-      "id": "durable-store",
-      "definition": "The Postgres implementation of the pi-durable Storage contract: records, revisions, tasks, submissions and one shared id space.",
-      "canonical": "apps/server/src/storage/postgres/storage.ts",
-      "types": [
-        "PostgresDurableStorage",
-        "ScopedDurableStorage",
-        "PgPoolDatabase",
-        "SharedPoolDatabase",
-        "PostgresDatabase",
-        "PostgresExecutor",
-        "PostgresRow",
-        "PostgresValue",
-        "DURABLE_POSTGRES_MIGRATIONS"
-      ],
-      "aliases": [
-        "journal-store",
-        "durable-storage"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/storage/postgres/storage.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/migrations.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/pg.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/live-projection.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/chats/durable-mapping.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/executor.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "db",
-          "at": "apps/server/src/storage/postgres/pg.ts"
-        }
-      ]
-    },
-    {
       "id": "conversation-mapping",
       "definition": "A Guild Thread's link to the kagent Session that runs its conversation.",
       "canonical": "apps/server/src/platform/store/conversations.ts",
@@ -64,10 +11,6 @@
         "chat-conversations-table"
       ],
       "representations": [
-        {
-          "where": "apps/server/src/chats/durable-mapping.ts",
-          "role": "db"
-        },
         {
           "where": "apps/server/src/harness/runtime.ts",
           "role": "domain"
@@ -213,10 +156,6 @@
   "no_concept": [
     {
       "where": "apps/server/src/importer/cli.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/test/storage/benchmark.ts",
       "reason": "infrastructure"
     },
     {

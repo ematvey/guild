@@ -25,5 +25,4 @@ stack unless the task is explicitly about prod.
 | Script | What it does |
 | --- | --- |
 | `agents-reinit.ts` | Resets every agent's `AGENTS.md` from the template (`--org`, `--dry-run`). |
-| `durable-repair.mjs` | Audits pi-durable document chains; `--fix` rebuilds a damaged live projection from the durable tasks. |
 | `entry-images-to-artifacts.mjs` | Moves image bytes that older tool results carry inline out of the database into tool artifacts and leaves references behind (`--dry-run`). |

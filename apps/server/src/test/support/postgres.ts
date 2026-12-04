@@ -4,7 +4,6 @@
 
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import type { PostgresExecutor } from "../../storage/postgres/executor.js";
 import { applyPlatformMigrations } from "../../platform/migrations.js";
 
 /**
@@ -127,24 +126,5 @@ export async function dropDisposableDatabase(name: string): Promise<void> {
     await dropTestDatabase(admin, name);
   } finally {
     await admin.end();
-  }
-}
-
-/** Drop every durable table so migrations rebuild a pristine schema in place. */
-export async function resetDurableTables(executor: PostgresExecutor): Promise<void> {
-  for (const table of [
-    "live_projection_repairs",
-    "document_revisions",
-    "documents",
-    "submissions",
-    "tasks",
-    "entries",
-    "conversations",
-    "record_ids",
-    "durable_commits",
-    "durable_metadata",
-    "durable_schema",
-  ]) {
-    await executor.query(`DROP TABLE IF EXISTS ${table} CASCADE`);
   }
 }

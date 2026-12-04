@@ -801,10 +801,6 @@
     {
       "where": "apps/server/src/execpolicy/rule-parser.ts",
       "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/storage/postgres/index.ts",
-      "reason": "barrel"
     }
   ],
   "shared_canonical": [

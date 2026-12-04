@@ -1,4 +1,4 @@
-import type { PostgresDatabase } from "./executor.js";
+import { withTransaction, type PlatformPool } from "../../platform/db.js";
 
 /**
  * Durable_* tables live in the same database as the platform tables
@@ -94,7 +94,7 @@ const INITIAL_SCHEMA = [
 ];
 
 /** Immutable, ordered schema history. Append new migrations after the initial schema ships. */
-export const DURABLE_POSTGRES_MIGRATIONS = [
+const DURABLE_POSTGRES_MIGRATIONS = [
   { version: 1, statements: INITIAL_SCHEMA },
   {
     version: 2,
@@ -197,34 +197,25 @@ export const DURABLE_POSTGRES_MIGRATIONS = [
   },
 ];
 
-export const CURRENT_POSTGRES_SCHEMA_VERSION = DURABLE_POSTGRES_MIGRATIONS.at(-1)?.version ?? 0;
-
-/** Apply all pending schema migrations atomically; idempotent across reopen. */
-export async function applyPostgresMigrations(
-  database: PostgresDatabase,
-  migrations = DURABLE_POSTGRES_MIGRATIONS,
-): Promise<void> {
-  for (let index = 0; index < migrations.length; index++) {
-    if (migrations[index]?.version !== index + 1) {
-      throw new Error("Durable Postgres migrations must have contiguous versions starting at 1");
-    }
-  }
-  await database.transaction(async (tx) => {
+/** Preserve the schema used by historical Pi reads on fresh and imported databases. */
+export async function applyPostgresMigrations(pool: PlatformPool): Promise<void> {
+  await withTransaction(pool, async (tx) => {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtext('guild_imported_pi_schema'))");
     await tx.query(`CREATE TABLE IF NOT EXISTS durable_schema (
 			singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
 			version INTEGER NOT NULL CHECK (version >= 0)
 		)`);
     await tx.query("INSERT INTO durable_schema (singleton, version) VALUES (1, 0) ON CONFLICT (singleton) DO NOTHING");
-    const rows = await tx.query<{ version: number }>("SELECT version FROM durable_schema WHERE singleton = 1");
+    const { rows } = await tx.query<{ version: number }>("SELECT version FROM durable_schema WHERE singleton = 1");
     if (rows.length === 0) throw new Error("Durable Postgres schema metadata is missing");
-    const currentVersion = migrations.at(-1)?.version ?? 0;
+    const currentVersion = DURABLE_POSTGRES_MIGRATIONS.at(-1)?.version ?? 0;
     const appliedVersion = rows[0]!.version;
     if (appliedVersion > currentVersion) {
       throw new Error(
         `Durable Postgres schema version ${appliedVersion} is newer than supported version ${currentVersion}`,
       );
     }
-    for (const migration of migrations) {
+    for (const migration of DURABLE_POSTGRES_MIGRATIONS) {
       if (migration.version <= appliedVersion) continue;
       for (const statement of migration.statements) await tx.query(statement);
       await tx.query("UPDATE durable_schema SET version = $1 WHERE singleton = 1", [migration.version]);
