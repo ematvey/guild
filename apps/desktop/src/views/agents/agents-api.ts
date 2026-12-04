@@ -249,102 +249,14 @@ export async function listRoutineRuns(
   ).runs;
 }
 
-/** The org's tool catalog. Servers that predate the endpoint answer 404;
- *  the caller falls back to the safe baseline so creation still works. */
+/** The org's tool catalog. */
 export async function listAgentTools(): Promise<AgentToolInfo[]> {
   return (
     await request<{ tools: AgentToolInfo[] }>("GET", "/api/v1/agents/tools")
   ).tools;
 }
 
-/** The spec's safe baseline: workspace read/write/list, conversation search,
- *  send_message and schedule_reminder. */
-export const SAFE_BASELINE_TOOLS: AgentToolInfo[] = [
-  {
-    name: "read",
-    label: "Read file",
-    group: "Workspace",
-    description: "Read a file from the agent workspace.",
-    safe: true,
-  },
-  {
-    name: "write",
-    label: "Write file",
-    group: "Workspace",
-    description: "Create or overwrite a workspace file.",
-    safe: true,
-  },
-  {
-    name: "bash",
-    label: "Shell / list files",
-    group: "Workspace",
-    description:
-      "Run shell commands in the workspace (includes listing files).",
-    safe: true,
-  },
-  {
-    name: "conversations_search",
-    label: "Search conversations",
-    group: "Memory",
-    description: "Search this agent's own thread history.",
-    safe: true,
-  },
-  {
-    name: "conversations_list",
-    label: "List conversations",
-    group: "Memory",
-    description:
-      "List this agent's own threads with type and archive filters, sorted and paginated.",
-    safe: true,
-  },
-  {
-    name: "send_message",
-    label: "Send message",
-    group: "Messaging",
-    description: "Open a new thread with a message to the user.",
-    safe: true,
-  },
-  {
-    name: "schedule_reminder",
-    label: "Schedule reminder",
-    group: "Scheduled tasks",
-    description: "Schedule a one-shot reminder for this agent.",
-    safe: true,
-  },
-  {
-    name: "list_routines",
-    label: "List routines",
-    group: "Scheduled tasks",
-    description: "List this agent's routines and their schedules.",
-    safe: true,
-  },
-  {
-    name: "create_routine",
-    label: "Create routine",
-    group: "Scheduled tasks",
-    description: "Create a recurring routine from a cron or interval schedule.",
-    safe: true,
-  },
-  {
-    name: "update_routine",
-    label: "Update routine",
-    group: "Scheduled tasks",
-    description: "Change a routine's schedule, prompt or enabled state.",
-    safe: true,
-  },
-  {
-    name: "delete_routine",
-    label: "Delete routine",
-    group: "Scheduled tasks",
-    description: "Delete a routine and stop its schedule.",
-    safe: true,
-  },
-];
-
-/** Baseline names, for the creation form's preselection. */
-export const SAFE_BASELINE_NAMES = SAFE_BASELINE_TOOLS.map((t) => t.name);
-
-/** Group tools for the creation/settings checklists, stable by group order
+/** Group tools for the settings checklist, stable by group order
  *  of first appearance. */
 export function groupTools(
   tools: AgentToolInfo[],

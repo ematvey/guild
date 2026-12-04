@@ -133,7 +133,7 @@ A parent never waits on a child; it ends its Turn and is woken by the delivery. 
 
 ## Routines
 
-A Routine is `cron` (a five-field expression with a timezone; "every N" is written as cron, at least one minute apart) or `once`. An Agent sets a reminder with `schedule_reminder`, which creates a `once` Routine. At most 20 reminders can be pending per Agent.
+Guild reads recurring Routines and historical one-time Routines. Recurring Routines use a five-field cron expression and a timezone.
 
 A Member-initiated Routine Run opens an isolated execution Thread owned by
 the Routine creator. The caller receives the execution Thread ID when they
@@ -143,8 +143,7 @@ from the kagent Task. A successful one-time Routine retires.
 Recurring schedules can be provisioned against kagent’s Scheduled Run API.
 kagent owns those schedules and their execution records. Guild links the
 Routine to its upstream schedule ID and pushes the projected pause state and
-next execution over the existing Routine feed. Operators manage linked
-schedules through kagent. Guild imports each terminal execution once, records
+next execution over the existing Routine feed. Operators configure recurrence, prompts and pause state in kagent. Guild displays the schedule, delivery destination and Run history and supports manual Runs. Guild imports each terminal execution once, records
 its Run and occurrence and delivers nonempty successful Task output to the
 Routine feed or a new Thread according to the Routine’s delivery setting.
 Failures remain in Routine history. In-progress scheduled executions are
