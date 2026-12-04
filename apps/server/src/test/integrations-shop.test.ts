@@ -140,40 +140,6 @@ describe("trait tools", () => {
     expect(tool.raw).toBe("web_search");
   });
 
-  it("are provided by one integration only, first in catalog order", async () => {
-    const turns = await resolveIntegrations(
-      gateway([
-        { name: "searxng", config: { base_url: "http://searx.test" }, enabled: true },
-        { name: "firecrawl", config: {}, enabled: true },
-      ]),
-      "org-1",
-    );
-    const searx = turns.find((t) => t.slug === "searxng")!;
-    const firecrawl = turns.find((t) => t.slug === "firecrawl")!;
-    expect(searx.tools.map((t) => t.spec.name)).toContain("searxng_web_search");
-    // firecrawl keeps its own tools but loses the trait the earlier
-    // integration provides.
-    expect(firecrawl.tools.map((t) => t.spec.name)).not.toContain("firecrawl_web_search");
-    expect(firecrawl.tools.map((t) => t.spec.name)).toContain("firecrawl_map");
-  });
-
-  it("go to the org's bound provider over the catalog order", async () => {
-    const turns = await resolveIntegrations(
-      gateway(
-        [
-          { name: "searxng", config: { base_url: "http://searx.test" }, enabled: true },
-          { name: "firecrawl", config: {}, enabled: true },
-        ],
-        { web_search: "firecrawl" },
-      ),
-      "org-1",
-    );
-    const searx = turns.find((t) => t.slug === "searxng")!;
-    const firecrawl = turns.find((t) => t.slug === "firecrawl")!;
-    expect(firecrawl.tools.map((t) => t.spec.name)).toContain("firecrawl_web_search");
-    expect(searx.tools.map((t) => t.spec.name)).not.toContain("searxng_web_search");
-  });
-
   it("fall back to catalog order when the bound provider is not enabled", async () => {
     const turns = await resolveIntegrations(
       gateway([{ name: "searxng", config: { base_url: "http://searx.test" }, enabled: true }], {
@@ -184,11 +150,12 @@ describe("trait tools", () => {
     expect(turns[0]!.tools.map((t) => t.spec.name)).toContain("searxng_web_search");
   });
 
-  it("name the provider's raw tool for dispatch", async () => {
-    const turns = await resolveIntegrations(gateway([{ name: "firecrawl", config: {}, enabled: true }]), "org-1");
-    const trait = turns[0]!.tools.find((t) => t.trait === "web_fetch")!;
-    expect(trait.spec.name).toBe("firecrawl_web_fetch");
-    expect(trait.raw).toBe("web_fetch");
+  it("declares Firecrawl's native traits and read-only tools", () => {
+    const firecrawl = builtinMcpByName("firecrawl")!.manifest;
+    expect(firecrawl["traits"]).toEqual({ web_search: "firecrawl_search", web_fetch: "firecrawl_scrape" });
+    expect(firecrawl["tools"]).toEqual({ classes: {
+      firecrawl_scrape: "read", firecrawl_search: "read", firecrawl_map: "read",
+    } });
   });
 });
 

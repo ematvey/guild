@@ -6,10 +6,6 @@ import { configString, secretOrNull, trimTrailingSlash, type JsonObject } from "
 
 export * from "@guild/integration-sdk";
 
-export const SCRAPE_EXCERPT_CHARS = 2_000;
-export const MAP_LINK_LIMIT = 500;
-export const FIRECRAWL_DEFAULT_BASE_URL = "http://host.docker.internal:13002";
-
 // ---------- vendor base-URL resolvers (the runtime path) ----------
 
 const GITHUB_DEFAULT_API = "https://api.github.com";
@@ -50,11 +46,6 @@ export function langfuseBaseUrl(config: JsonObject, secrets: [string, string][])
 
 export function slackBaseUrl(config: JsonObject): string {
   return trimTrailingSlash(configString(config, "base_url") ?? "https://slack.com/api");
-}
-
-export function firecrawlBaseUrl(config: JsonObject): string {
-  const fromConfig = configString(config, "base_url");
-  return trimTrailingSlash(fromConfig !== undefined && fromConfig !== "" ? fromConfig : FIRECRAWL_DEFAULT_BASE_URL);
 }
 
 export function googleApiBase(config: JsonObject): string {

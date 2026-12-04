@@ -8,7 +8,8 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assertPublicFetchTarget } from "@guild/integration-sdk";
 import { readBodyCapped, requestJson, jsonErrors } from "../integrations/shared.js";
-import { firecrawlExecute } from "../integrations/firecrawl/execute.js";
+import { callPlugin } from "../integrations/execute.js";
+import type { IntegrationTurn } from "../integrations/plugins.js";
 
 describe("assertPublicFetchTarget", () => {
   it.each([
@@ -39,24 +40,15 @@ describe("assertPublicFetchTarget", () => {
   });
 
   it("firecrawl refuses a private target before calling the service", async () => {
-    let calls = 0;
-    const server = createServer((_req, res) => {
-      calls += 1;
-      res.end("{}");
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    try {
-      await expect(
-        firecrawlExecute({ base_url: base }, "web_fetch", { url: "http://127.0.0.1:5432/" }, [], null),
-      ).rejects.toThrow(/not allowed/);
-      await expect(
-        firecrawlExecute({ base_url: base }, "map", { url: "file:///etc/passwd" }, [], null),
-      ).rejects.toThrow(/http\(s\)/);
-      expect(calls).toBe(0);
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    const turn = { executor: "mcp", kind: "firecrawl" } as IntegrationTurn;
+    const source = {} as Parameters<typeof callPlugin>[0];
+    const identity = { orgId: "org", callerId: "member", callId: "call", actingAs: null };
+    await expect(
+      callPlugin(source, turn, "firecrawl_scrape", { url: "http://127.0.0.1:5432/" }, identity),
+    ).rejects.toThrow(/not allowed/);
+    await expect(
+      callPlugin(source, turn, "firecrawl_map", { url: "file:///etc/passwd" }, identity),
+    ).rejects.toThrow(/http\(s\)/);
   });
 });
 

@@ -9,7 +9,7 @@ import type { McpPeer } from "./mcp.js";
 import { connectMcp, mcpEndpoint } from "./mcp-gateway.js";
 import type { PluginSecretSource, IntegrationTurn } from "./plugins.js";
 import { mcpRequestHeaders } from "./mcp-headers.js";
-import { callSignals, type JsonObject, type ToolOutcome } from "./shared.js";
+import { assertPublicFetchTarget, callSignals, type JsonObject, type ToolOutcome } from "./shared.js";
 import { connectorFor, type ConnectorSource } from "./connectors.js";
 
 // ---------- the plugin dispatcher (call_plugin) ----------
@@ -55,6 +55,9 @@ export async function callPlugin(
   signal?: AbortSignal,
 ): Promise<ToolOutcome> {
   signal?.throwIfAborted();
+  if (turn.executor === "mcp" && turn.kind === "firecrawl" && (rawTool === "firecrawl_scrape" || rawTool === "firecrawl_map")) {
+    await assertPublicFetchTarget(typeof args["url"] === "string" ? args["url"] : "");
+  }
   const masterKey = source.masterKey();
   if (turn.executor === "connector") {
     // Every stored secret of the slug rides to execute — the connector

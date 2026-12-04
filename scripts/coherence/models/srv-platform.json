@@ -408,11 +408,6 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/integrations/firecrawl/execute.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/integrations/firecrawl/integration.ts",
       "concept": "integration",
       "role": "domain"
