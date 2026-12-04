@@ -201,6 +201,61 @@ describe("turn flow", () => {
     expect(linked.rows[0]).toEqual({ kagent_session_id: contextId, kagent_task_id: taskId });
   });
 
+  it("admits one active Task and allows a new turn after failure", async () => {
+    const chatId = await createChat();
+    const first = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const contextId = crypto.randomUUID();
+    const taskId = crypto.randomUUID();
+    const baseline = stack.mock.requests.length;
+    stack.mock.setResponses([
+      {
+        async body({ body }) {
+          first.resolve();
+          await release.promise;
+          return "data: " + JSON.stringify({
+            jsonrpc: "2.0", id: body.id, result: { task: {
+              id: taskId, contextId,
+              status: { state: "TASK_STATE_FAILED", message: { parts: [{ text: "scripted failure" }] } },
+            } },
+          }) + "\n\n";
+        },
+      },
+      kagentAnswer("follow-up answer"),
+    ]);
+
+    try {
+      await submit(chatId, "first turn");
+      await first.promise;
+      const overlapping = await stack.env.app.inject({
+        method: "POST",
+        url: `/api/v1/threads/${chatId}/turns`,
+        headers: headers(),
+        payload: { model: MODEL, messages: [{ role: "user", content: "overlapping turn" }] },
+      });
+      expect(overlapping.statusCode).toBe(409);
+      expect(overlapping.json()).toMatchObject({ error: { code: "thread_busy" } });
+      expect(stack.mock.requests.slice(baseline)).toHaveLength(1);
+    } finally {
+      release.resolve();
+    }
+    await waitFor(async () => (await generating(chatId)) === false);
+    await submit(chatId, "follow-up");
+    await waitFor(async () => (await assistantTexts(chatId)).includes("follow-up answer"));
+    await waitFor(async () => (await generating(chatId)) === false);
+    const { rows } = await stack.env.db.query(
+      `SELECT r.status, r.error_message FROM agent_threads t
+       JOIN agent_runs r ON r.thread_id = t.id WHERE t.chat_id = $1 ORDER BY r.created_at`,
+      [chatId],
+    );
+    expect(rows).toEqual([
+      { status: "failed", error_message: "scripted failure" },
+      { status: "succeeded", error_message: null },
+    ]);
+    expect(stack.mock.requests.slice(baseline).map(({ body }) => body.method))
+      .toEqual(["SendStreamingMessage", "SendStreamingMessage"]);
+  });
+
   it("stops an idle chat without error", async () => {
     const chatId = await createChat();
     stack.mock.setResponses([kagentAnswer("done")]);

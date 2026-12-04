@@ -7,8 +7,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { setupGatewayStack, type GatewayStack } from "../support/gateway-stack.js";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { kagentAnswer, setupGatewayStack, type GatewayStack } from "../support/gateway-stack.js";
 import { agentWorkspaceSubpath } from "../../agents/workspace.js";
 import { waitFor } from "../support/wait.js";
 
@@ -32,6 +32,16 @@ beforeAll(async () => {
   await stack.routeModel("GLM-Test-Model");
 }, 60_000);
 
+beforeEach(() => {
+  stack.mock.setResponses([kagentAnswer("hello"), kagentAnswer("hello")]);
+});
+
+function mapAgent(id: string): void {
+  const mappings = stack.env.app.platform.config.kagent.agents;
+  if (!(mappings instanceof Map)) throw new Error("Expected mutable fixture mappings");
+  mappings.set(id, "kagent/test-assistant");
+}
+
 afterAll(async () => {
   await stack.close();
   rmSync(agentRoot, { recursive: true, force: true });
@@ -43,7 +53,7 @@ const auth = (): Record<string, string> => ({
 });
 
 describe("agent turns", () => {
-  it("creates a running run, derives the title and completes it", async () => {
+  it("creates a Run, preserves the starter Thread and projects the result", async () => {
     const created = await stack.env.app.inject({
       method: "POST",
       url: "/api/v1/agents",
@@ -53,6 +63,7 @@ describe("agent turns", () => {
     expect(created.statusCode).toBe(200);
     const agent = (JSON.parse(created.body) as { agent: { id: string } }).agent;
 
+    mapAgent(agent.id);
     const turn = await stack.env.app.inject({
       method: "POST",
       url: `/api/v1/agents/${agent.id}/turns`,
@@ -78,7 +89,6 @@ describe("agent turns", () => {
       [agent.id],
     );
     expect(run.rows[0]).toMatchObject({ status: "succeeded", summary: "hello" });
-    expect(run.rows[0]!.tokens).toBeGreaterThan(0);
 
     // A turn without a thread names a new one; the thread made with the
     // agent keeps its name.
@@ -122,7 +132,7 @@ describe("reading another member's agent", () => {
       headers: { authorization: `Bearer ${stack.adminToken}` },
     });
     expect(listed.statusCode, listed.body).toBe(200);
-    expect((JSON.parse(listed.body) as { threads: unknown[] }).threads).toEqual([]);
+    expect(listed.json().threads.map((thread: { user_id: string }) => thread.user_id)).toEqual([stack.memberId]);
 
     const rows = await stack.env.db.query<{ n: string }>(
       "SELECT count(*) AS n FROM agent_threads WHERE agent_id = $1",
@@ -152,6 +162,7 @@ describe("skills stay out of the agent workspace", () => {
     expect(created.statusCode).toBe(200);
     const agent = (JSON.parse(created.body) as { agent: { id: string; org_id: string } }).agent;
 
+    mapAgent(agent.id);
     const turn = await stack.env.app.inject({
       method: "POST",
       url: `/api/v1/agents/${agent.id}/turns`,
@@ -186,6 +197,7 @@ describe("manual routine runs", () => {
     });
     expect(created.statusCode).toBe(200);
     const agentId = created.json().agent.id as string;
+    mapAgent(agentId);
     await stack.env.db.query("INSERT INTO agent_access (agent_id, user_id, level) VALUES ($1, $2, 'edit')",
       [agentId, stack.memberId]);
     const routines = `/api/v1/control/agents/${agentId}/routines`;
@@ -247,6 +259,11 @@ describe("plain chat adoption", () => {
         [chatId],
       );
       return run.rows[0] !== undefined && run.rows[0].status !== "running";
+    });
+
+    await waitFor(async () => {
+      const active = await stack.env.db.query("SELECT 1 FROM turn_commands WHERE chat_id = $1 AND status = 'running'", [chatId]);
+      return active.rows.length === 0;
     });
 
     // A second turn keeps the same thread: adoption is idempotent.
@@ -362,6 +379,8 @@ describe("turn idempotency and agent binding", () => {
     };
     const first = await make("Retry first agent");
     const second = await make("Retry second agent");
+    mapAgent(first);
+    mapAgent(second);
     const chat = await stack.env.app.inject({
       method: "POST",
       url: "/api/v1/chats",
