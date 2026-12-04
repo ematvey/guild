@@ -52,8 +52,12 @@ spec:
               value: http://hindsight:8888
             - name: GUILD_REMOTE_IMAGES
               value: {{ .Values.remoteImages | quote }}
+            {{- with .Values.telemetry.collector }}
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: {{ printf "http://%s:4318/v1/traces" . | quote }}
+            {{- end }}
             - name: GUILD_TRACE_PAYLOADS
-              value: "0"
+              value: {{ ternary "1" "0" .Values.telemetry.captureContent | quote }}
           ports:
             - containerPort: 8080
           readinessProbe:
@@ -103,6 +107,14 @@ spec:
         - {port: 8123, protocol: TCP}
         - {port: 9000, protocol: TCP}
         - {port: 4000, protocol: TCP}
+    {{- with .Values.telemetry.collector }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ . | quote }}
+      ports:
+        - {port: 4318, protocol: TCP}
+    {{- end }}
     {{- with .Values.oidcEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

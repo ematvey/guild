@@ -294,9 +294,13 @@ export class AgentRunStore {
     return run;
   }
 
+  hostedTraceparent(runId: string): Promise<string | undefined> {
+    return this.trace?.runTraceparent(runId) ?? Promise.resolve(undefined);
+  }
+
   async projectHostedRun(
     identity: { id: string; agent_id: string; user_id: string; thread_id: string; started_at: Date },
-    outcome?: { status: "succeeded" | "failed" | "cancelled"; detail: string; tokens?: number },
+    outcome?: { status: "succeeded" | "failed" | "cancelled"; detail: string; tokens?: number; taskId?: string; sessionId?: string },
   ): Promise<void> {
     const { rows } = await this.pool.query<Record<string, unknown>>(
       `WITH r AS (
@@ -333,7 +337,7 @@ export class AgentRunStore {
     const row = rows[0];
     if (row === undefined) return;
     const run = toRun(row);
-    this.mirrorRun(run, outcome !== undefined);
+    this.mirrorRun(run, outcome !== undefined, outcome);
     await notifySubagentTree(this.pool, identity.thread_id);
   }
 
@@ -457,7 +461,7 @@ export class AgentRunStore {
   }
 
   /** Mirrors one run row into ClickHouse; best-effort and never blocking. */
-  private mirrorRun(run: AgentRun, exportTerminal: boolean): void {
+  private mirrorRun(run: AgentRun, exportTerminal: boolean, hosted?: { taskId?: string; sessionId?: string }): void {
     const trace = this.trace;
     if (trace === undefined) return;
     void trace.trackWrite(this.mirrorContext(run.agent_id, run.thread_id)
@@ -473,6 +477,8 @@ export class AgentRunStore {
           thread_id: run.thread_id,
           parent_trace_id: run.parent_run_id,
           routine_id: run.routine_id,
+          kagent_task_id: hosted?.taskId,
+          kagent_session_id: hosted?.sessionId,
           trigger: run.trigger,
           status: run.status,
           name: ctx.agent_name,

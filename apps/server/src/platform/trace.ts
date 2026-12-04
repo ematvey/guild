@@ -6,6 +6,8 @@ import { clickhouseDateTime64, type ClickhouseClient } from "./clickhouse.js";
 import type { PlatformPool } from "./db.js";
 import { errorText, primaryTeamId } from "./usage.js";
 
+const otlpId = (value: string, length: number) => createHash("sha256").update(value).digest("hex").slice(0, length);
+
 export type SpanType = "llm" | "tool" | "run";
 export type SpanStatus = "ok" | "error" | "running";
 
@@ -52,6 +54,8 @@ export interface TraceRecordInput {
   session_id?: string | null;
   thread_id?: string | null;
   parent_trace_id?: string | null;
+  kagent_task_id?: string;
+  kagent_session_id?: string;
   routine_id?: string | null;
   trigger?: string;
   status?: string;
@@ -180,6 +184,9 @@ export class TraceStore {
           "gen_ai.output.messages": this.capturesOtlpContent ? trace.output : undefined,
           "gen_ai.conversation.id": trace.session_id,
           "guild.run.id": trace.trace_id,
+          "guild.turn.id": trace.kagent_task_id ? trace.trace_id : undefined,
+          "a2a.task.id": trace.kagent_task_id,
+          "guild.kagent.session.id": trace.kagent_session_id,
           "guild.parent_run.id": trace.parent_trace_id,
           "guild.run.trigger": trace.trigger,
           "guild.routine.id": trace.routine_id,
@@ -235,28 +242,14 @@ export class TraceStore {
     return this.trackWrite(this.writeSpan(span));
   }
 
-  private exportSpan(
-    traceId: string,
-    spanId: string,
-    parentId: string | null | undefined,
-    name: string,
-    start: Date,
-    end: Date,
-    failed: boolean,
-    attributes: Record<string, string | number | string[] | null | undefined>,
-    kind = 1,
-  ): void {
-    if (!this.otlpEndpoint) return;
-    if (this.exportQueue.length >= 256) {
-      console.warn("OTLP trace export queue full");
-      return;
-    }
-    const endpoint = this.otlpEndpoint;
-    const id = (value: string, length: number) => createHash("sha256").update(value).digest("hex").slice(0, length);
-    const timestamp = (value: Date) => String(BigInt(value.getTime()) * 1_000_000n);
-    const send = async () => {
-      const headers = new Headers({ "content-type": "application/json" });
-      const identity = await this.pool?.query<{
+  async runTraceparent(runId: string): Promise<string | undefined> {
+    if (!this.otlpEndpoint) return undefined;
+    const identity = await this.runIdentity(runId);
+    return `00-${otlpId(identity?.root_id ?? runId, 32)}-${otlpId(runId, 16)}-01`;
+  }
+
+  private async runIdentity(traceId: string) {
+    return this.pool?.query<{
         root_id: string;
         user_id: string | null;
         user_email: string | null;
@@ -290,6 +283,29 @@ export class TraceStore {
          LEFT JOIN agent_threads t ON t.id = root.thread_id
          LEFT JOIN agent_threads current_thread ON current_thread.id = current_run.thread_id`, [traceId, this.includeUserEmail])
         .then((result) => result.rows[0]).catch(() => undefined);
+  }
+
+  private exportSpan(
+    traceId: string,
+    spanId: string,
+    parentId: string | null | undefined,
+    name: string,
+    start: Date,
+    end: Date,
+    failed: boolean,
+    attributes: Record<string, string | number | string[] | null | undefined>,
+    kind = 1,
+  ): void {
+    if (!this.otlpEndpoint) return;
+    if (this.exportQueue.length >= 256) {
+      console.warn("OTLP trace export queue full");
+      return;
+    }
+    const endpoint = this.otlpEndpoint;
+    const timestamp = (value: Date) => String(BigInt(value.getTime()) * 1_000_000n);
+    const send = async () => {
+      const headers = new Headers({ "content-type": "application/json" });
+      const identity = await this.runIdentity(traceId);
       const teamId = identity?.user_id
         ? await primaryTeamId(this.pool ?? null, identity.user_id, identity.org_id).catch(() => null)
         : null;
@@ -334,9 +350,9 @@ export class TraceStore {
             scopeSpans: [{
               scope: { name: "guild.genai" },
               spans: [{
-                traceId: id(identity?.root_id ?? traceId, 32),
-                spanId: id(spanId, 16),
-                parentSpanId: parentId ? id(parentId, 16) : undefined,
+                traceId: otlpId(identity?.root_id ?? traceId, 32),
+                spanId: otlpId(spanId, 16),
+                parentSpanId: parentId ? otlpId(parentId, 16) : undefined,
                 name,
                 kind,
                 startTimeUnixNano: timestamp(start),

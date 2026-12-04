@@ -158,6 +158,7 @@ export class KagentTurns {
       await this.projectRun(command);
       await this.stores.threads.appendEvent(chat, userMessageEvent(message?.text ?? input.content, message?.attachments), command.id);
       this.observe(this.nameThread(command));
+      const traceparent = await this.agents.runs.hostedTraceparent(command.id);
       for await (const event of client.send({
         messageId: command.id,
         role: "ROLE_USER",
@@ -167,7 +168,7 @@ export class KagentTurns {
           ...input.images.map(({ data, mimeType, filename }) => ({ raw: data, mediaType: mimeType, filename })),
         ],
         ...(sessionId ? { contextId: sessionId } : {}),
-      }, this.shutdown.signal)) {
+      }, this.shutdown.signal, traceparent)) {
         if (event.task) task = event.task;
         const status = event.statusUpdate;
         if (status && terminal.has(status.status.state)) updateUsage = taskUsage(status.metadata);
@@ -297,7 +298,8 @@ export class KagentTurns {
   private async resume(command: KagentCommand, client: Kagent, message: A2aMessage): Promise<void> {
     let task: A2aTask | undefined;
     try {
-      for await (const update of client.send(message, this.shutdown.signal)) {
+      const traceparent = await this.agents.runs.hostedTraceparent(command.id);
+      for await (const update of client.send(message, this.shutdown.signal, traceparent)) {
         if (update.task) task = update.task;
         await this.projectUpdate(command, update);
       }
@@ -451,6 +453,8 @@ export class KagentTurns {
       status: task?.status.state === "TASK_STATE_CANCELED" ? "cancelled" : failed ? "failed" : "succeeded",
       detail: failed ? detail : text.slice(0, 1_000),
       tokens: reportedUsage?.total,
+      taskId: task?.id,
+      sessionId: task?.contextId,
     });
     // Hand off retention before the local command becomes terminal. Recovery
     // can repeat this handoff under the same Hindsight document ID.

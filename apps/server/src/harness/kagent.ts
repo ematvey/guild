@@ -96,7 +96,7 @@ export class Kagent {
     this.url = new URL(`/agents/${encodeURIComponent(namespace)}/${encodeURIComponent(agent)}`, base);
   }
 
-  private async request(method: Method, params: object, signal: AbortSignal, stream = false): Promise<Response> {
+  private async request(method: Method, params: object, signal: AbortSignal, stream = false, traceparent?: string): Promise<Response> {
     const response = await fetch(this.url, {
       method: "POST",
       redirect: "error",
@@ -106,6 +106,7 @@ export class Kagent {
         "A2A-Version": "1.0",
         "A2A-Extensions": `${HITL_EXTENSION}, ${USAGE_EXTENSION}`,
         "X-User-Id": this.member,
+        ...(traceparent ? { traceparent } : {}),
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, params }),
       signal,
@@ -117,8 +118,8 @@ export class Kagent {
     return response;
   }
 
-  private async *stream(method: "SendStreamingMessage" | "SubscribeToTask", params: object, signal: AbortSignal) {
-    const response = await this.request(method, params, signal, true);
+  private async *stream(method: "SendStreamingMessage" | "SubscribeToTask", params: object, signal: AbortSignal, traceparent?: string) {
+    const response = await this.request(method, params, signal, true, traceparent);
     if (!response.headers.get("content-type")?.startsWith("text/event-stream") || !response.body) {
       unwrap(await response.json());
       throw new Error("kagent did not return an event stream");
@@ -138,8 +139,8 @@ export class Kagent {
     }
   }
 
-  send(message: A2aMessage, signal: AbortSignal): AsyncIterable<A2aUpdate> {
-    return this.stream("SendStreamingMessage", { message }, signal);
+  send(message: A2aMessage, signal: AbortSignal, traceparent?: string): AsyncIterable<A2aUpdate> {
+    return this.stream("SendStreamingMessage", { message }, signal, traceparent);
   }
 
   subscribe(id: string, signal: AbortSignal): AsyncIterable<A2aUpdate> {

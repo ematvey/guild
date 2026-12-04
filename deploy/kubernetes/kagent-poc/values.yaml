@@ -4,6 +4,9 @@ remoteImages: auto
 # Canonical HTTPS origin when an external proxy serves this installation.
 publicOrigin: ""
 titleModel: {}
+telemetry:
+  collector: ""
+  captureContent: false
 kagentNamespace: kagent
 substrateNamespace: ate-system
 data:
