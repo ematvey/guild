@@ -85,8 +85,10 @@ export async function buildTurnText(
     } catch (error) {
       const name = (error as { name?: string }).name;
       if (name !== "NoSuchKey" && name !== "NotFound") throw error;
+      blocks.push(`${label} — file missing from storage]`);
+      continue;
     }
-    blocks.push(`${label} — stored; content unavailable to this Agent]`);
+    blocks.push(`${label} — original bytes available through hosted file transfer]`);
   }
   return { chips, inline: blocks.join("\n\n"), images };
 }

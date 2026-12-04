@@ -35,3 +35,19 @@ Verify the returned commit and version, load Work and Control Center, and confir
 ## Recover a crashed hosted Session
 
 kagent stores the Task outcome and owns recovery. If a Task remains `WORKING` after its Substrate Actor crashes, invoke `kagent.api.v1.SessionService/RevertSession` with the linked Session ID using a principal authorized to update that Session. This asks kagent to restore its last snapshot and settle interrupted work without resending the turn. Re-read the original Task before sending another turn. A worker Pod replacement by itself leaves the Task's recorded state intact. If turns in the reverted Session fail at the model transport, start a new Guild Thread for a fresh kagent Session and keep the original Thread as the record of the interrupted work.
+
+## Hosted Attachment files
+
+Use an Agent egress policy for the private file gateway origin. The policy
+replaces the placeholder `Authorization` header with an Actor JWT carrying
+`guild-hosted-files` and `kagent-agent-info`. The gateway forwards only the
+hosted file routes to Guild. Set the same origin in the AgentTemplate's file
+instructions. The packaged `guild-files` helper is available at
+`/api/v1/internal/hosted-files/helper` during an active hosted Turn.
+
+The helper's `stage` command prints the current file paths under
+`/tmp/attachments/<command>/<attachment>/`. Use `list` to discover Thread
+attachments, `fetch ATTACHMENT_ID` to retrieve one, and `send PATH` to attach
+a file from the workspace or the current staging directory. Include the
+gateway origin as the first helper argument. Agent instructions tell the
+Agent to stage its current files before using them.

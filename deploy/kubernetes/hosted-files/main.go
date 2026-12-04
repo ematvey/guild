@@ -2,6 +2,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,7 +91,11 @@ func stage(base string, root *os.Root, command string, file attachment) error {
 		return err
 	}
 	dest := filepath.Join(dir, file.Name)
-	partial := dest + ".partial"
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return err
+	}
+	partial := fmt.Sprintf("%s.%x.partial", dest, suffix)
 	body, err := request(http.MethodGet, base+"/"+file.ID, nil, 0)
 	if err != nil {
 		return err
@@ -170,8 +175,8 @@ func send(base string, command string, input string) error {
 }
 
 func run(args []string) error {
-	if len(args) < 2 || len(args) > 3 || len(args) == 2 && args[1] != "stage" || len(args) == 3 && args[1] != "fetch" && args[1] != "send" {
-		return errors.New("usage: guild-files ORIGIN {stage|fetch ATTACHMENT_ID|send PATH}")
+	if len(args) < 2 || len(args) > 3 || len(args) == 2 && args[1] != "stage" && args[1] != "list" || len(args) == 3 && args[1] != "fetch" && args[1] != "send" {
+		return errors.New("usage: guild-files ORIGIN {list|stage|fetch ATTACHMENT_ID|send PATH}")
 	}
 	origin, err := url.Parse(args[0])
 	if err != nil || origin == nil || (origin.Scheme != "http" && origin.Scheme != "https") || origin.Host == "" ||
@@ -182,6 +187,9 @@ func run(args []string) error {
 	files, err := list(base)
 	if err != nil {
 		return err
+	}
+	if args[1] == "list" {
+		return json.NewEncoder(os.Stdout).Encode(files)
 	}
 	if args[1] == "send" {
 		return send(base, files.Command, args[2])

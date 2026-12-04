@@ -68,6 +68,6 @@ describe("attachment document prefixes", () => {
     expect(consumed).toBe(0);
     expect(result.inline).toContain("é".repeat(80_000) + "\n…[truncated]");
     expect(result.inline).not.toContain("�");
-    expect(result.inline).toContain("[Attachment: file-4.txt (text/plain, 400000 bytes) — stored;");
+    expect(result.inline).toContain("[Attachment: file-4.txt (text/plain, 400000 bytes) — original bytes available through hosted file transfer]");
   });
 });
