@@ -486,14 +486,21 @@ export class AgentStateFeed {
     this.coalesce(`activity-list-refresh:${orgId ?? "all"}`, async () => {
       const users = await this.ctx.identity.getUsers(readers.map((member) => member.userId)).catch(() => {
         // No viewer row, so every watching socket hears that its list could
-        // not be read rather than keeping a stale one.
+        // not be read rather than keeping a stale one. The report joins the
+        // user's list chain, so a newer sync still wins.
         for (const member of readers) {
-          for (const sink of this.ctx.hub.memberSinksOfUser(member.userId)) {
-            const query = sink.activityList;
-            if (query !== null) {
-              sendChanged(sink, "activity_list", { type: "activity_list_unavailable", query });
+          const sinks = this.ctx.hub
+            .memberSinksOfUser(member.userId)
+            .filter((sink) => sink.activityList !== null);
+          if (sinks.length === 0) continue;
+          void this.chains.run(`activity-list:${member.userId}`, "activity_list", async () => {
+            for (const sink of sinks) {
+              const query = sink.activityList;
+              if (query !== null) {
+                sendChanged(sink, "activity_list", { type: "activity_list_unavailable", query });
+              }
             }
-          }
+          });
         }
         return [];
       });
