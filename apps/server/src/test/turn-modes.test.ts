@@ -1,6 +1,6 @@
 // A Thread accepts a turn, handles a follow-up, and stops when requested.
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { kagentAnswer, setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
 import { waitFor } from "./support/wait.js";
 
@@ -88,6 +88,40 @@ describe("turn flow", () => {
     expect(second.message.contextId).toEqual(expect.any(String));
     expect(second.message.contextId).toBe(pinned.rows[0]?.kagent_session_id);
   }, 90_000);
+
+  it("closes the completed stream before admitting a follow-up", async () => {
+    const chatId = await createChat();
+    const { runtime, turnCommands, feed } = stack.env.app.platform;
+    const transitions: string[] = [];
+    runtime.setStreamSink({
+      open: () => { transitions.push("open"); },
+      close: () => { transitions.push("close"); },
+      dirty() {},
+      event() {},
+    });
+    const finish = turnCommands.finish.bind(turnCommands);
+    const { promise: committed, resolve: didCommit } = Promise.withResolvers<void>();
+    const { promise: release, resolve: resume } = Promise.withResolvers<void>();
+    const hook = vi.spyOn(turnCommands, "finish").mockImplementationOnce(async (...args) => {
+      await finish(...args);
+      didCommit();
+      await release;
+    });
+    try {
+      stack.mock.setResponses([kagentAnswer("first"), kagentAnswer("second")]);
+      await submit(chatId, "first");
+      await committed;
+      expect(transitions).toEqual(["open", "close"]);
+      await submit(chatId, "second");
+      await waitFor(async () => (await assistantTexts(chatId)).includes("second"));
+      await waitFor(() => transitions.length === 4);
+      expect(transitions).toEqual(["open", "close", "open", "close"]);
+    } finally {
+      resume();
+      hook.mockRestore();
+      runtime.setStreamSink(feed);
+    }
+  });
 
   it("stops an idle chat without error", async () => {
     const chatId = await createChat();
