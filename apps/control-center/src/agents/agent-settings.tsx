@@ -103,17 +103,17 @@ export function AgentSettings({
 
   return (
     <div className="space-y-4">
-      <Section title="Assistant">
+      <Section title="Agent inbox">
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
             checked={Boolean(assistantEnabled)}
             onChange={(e) => setAssistant({ ...assistant, enabled: e.target.checked })}
           />
-          Persistent coordination
+          Enable inbox
         </label>
         <p className="mt-2 text-xs text-muted-foreground">
-          Enables a dedicated assistant conversation for this agent.
+          Opens a dedicated conversation for this agent.
         </p>
         {assistantEnabled && (
           <>
@@ -130,23 +130,6 @@ export function AgentSettings({
               >
                 Open assistant
               </Button>
-            )}
-            {!agent.is_personal && (
-              <label className="mt-3 block space-y-1 text-xs">
-                Access scope
-                <Select
-                  value={assistant["scope"] === "member" ? "member" : "agent"}
-                  onValueChange={(v) => setAssistant({ ...assistant, scope: v })}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="agent">Agent grants</SelectItem>
-                    <SelectItem value="member">Member scope</SelectItem>
-                  </SelectContent>
-                </Select>
-              </label>
             )}
             <p className="mt-3 text-xs text-muted-foreground">
               Shared agents use their granted integrations and do not support account impersonation. New integration
