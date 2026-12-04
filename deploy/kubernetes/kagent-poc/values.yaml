@@ -1,6 +1,7 @@
 image: ""
 secretName: guild-experiment
 kagentNamespace: kagent
+substrateNamespace: ate-system
 data:
   enabled: true
   secretName: guild-experiment
