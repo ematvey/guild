@@ -372,6 +372,14 @@ function requireActiveAgent(agent: Agent): void {
   if (agent.status !== "active") throw ApiError.conflict("agent_not_active", "agent is not active");
 }
 
+function routineRequestKey(req: FastifyRequest): string | undefined {
+  const key = req.headers["idempotency-key"];
+  if (key !== undefined && (typeof key !== "string" || key.length > 128 || !key.trim())) {
+    throw ApiError.badRequest("Idempotency-Key must contain 1 to 128 characters");
+  }
+  return key;
+}
+
 export function registerAgentRoutes(
   app: FastifyInstance,
   auth: IdentityCtx,
@@ -379,7 +387,7 @@ export function registerAgentRoutes(
   chats: ChatsCtx,
   gateway: GatewayCtx,
   objects: ObjectStore,
-  schedules: Pick<KagentSchedules, "createRoutine" | "updateRoutine">,
+  schedules: Pick<KagentSchedules, "createRoutine" | "updateRoutine" | "triggerRoutine" | "deleteRoutine">,
 ): void {
   const store = chats.runtime.agents;
   const integrationAccess = new IntegrationAccessStore(infra.pool);
@@ -884,10 +892,7 @@ export function registerAgentRoutes(
     requireActiveAgent(agent);
     const body = jsonBody(req);
     const kind = routineKindField(body) ?? "cron";
-    const key = req.headers["idempotency-key"];
-    if (key !== undefined && (typeof key !== "string" || key.length > 128 || !key.trim())) {
-      throw ApiError.badRequest("Idempotency-Key must contain 1 to 128 characters");
-    }
+    const key = routineRequestKey(req);
     const routine = await schedules.createRoutine(user.org_id, agent, {
       created_by_user_id: user.id,
       name: requiredString(body, "name"),
@@ -933,7 +938,10 @@ export function registerAgentRoutes(
     const user = await requireUser(auth, req);
     const agentId = parseUuidParam(req, "id");
     await requireRoutineAccess(req, user, agentId, "manage");
-    await deleteRoutine(infra.pool, agentId, parseUuidParam(req, "rid"));
+    const routineId = parseUuidParam(req, "rid");
+    if (!await schedules.deleteRoutine(user.org_id, user.id, agentId, routineId)) {
+      await deleteRoutine(infra.pool, agentId, routineId);
+    }
     return sendJson(reply, { deleted: true });
   });
 
@@ -943,6 +951,10 @@ export function registerAgentRoutes(
     const { agent } = await requireRoutineAccess(req, user, agentId, "manage");
     requireActiveAgent(agent);
     const routine = await getRoutine(infra.pool, agentId, parseUuidParam(req, "rid"));
+    if (routine.schedule_managed_by === "kagent") {
+      const run = await schedules.triggerRoutine(user.org_id, user.id, agentId, routine.id, routineRequestKey(req));
+      return sendJson(reply, { run, chat_id: null });
+    }
     const result = await runRoutineNow(
       {
         pool: infra.pool,

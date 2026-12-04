@@ -12,6 +12,10 @@ export interface A2aPart {
   metadata?: Record<string, unknown>;
 }
 
+export function answerText(parts: A2aPart[]): string {
+  return parts.map((part) => part.metadata?.["kagent.dev/a2a/thought"] === true ? "" : part.text ?? "").join("");
+}
+
 export interface A2aMessage {
   messageId: string;
   role: string;

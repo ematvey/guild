@@ -17,16 +17,12 @@ import type { createStores } from "../platform/stores.js";
 import { deriveTitleFromMessage } from "../agents/store.js";
 import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
-import { HITL_EXTENSION, Kagent, taskUsage, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
+import { answerText, HITL_EXTENSION, Kagent, taskUsage, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 const historyMessages = 12;
 const historyMessageChars = 1_000;
 const terminal = new Set(["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"]);
-
-function answerText(parts: A2aPart[]): string {
-  return parts.map((part) => part.metadata?.["kagent.dev/a2a/thought"] === true ? "" : part.text ?? "").join("");
-}
 
 function messageActivity(message?: A2aMessage): A2aPart[] {
   return message?.role === "ROLE_AGENT" && !message.metadata?.[HITL_EXTENSION] ? message.parts : [];

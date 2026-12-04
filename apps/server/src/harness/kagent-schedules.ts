@@ -11,7 +11,7 @@ import type { AgentStore } from "../agents/store.js";
 import type { KagentConfig } from "../config.js";
 import type { ChatsCtx, IdentityCtx } from "../platform/route-contexts.js";
 import { isUuid } from "../platform/time.js";
-import { Kagent, taskUsage } from "./kagent.js";
+import { answerText, Kagent, taskUsage } from "./kagent.js";
 import type { PlatformPool } from "../platform/db.js";
 
 const service = "/kagent.api.v1.ScheduledRunService/";
@@ -41,6 +41,10 @@ const schema = protobuf.parse(`
     ScheduledRunConfig config = 3;
   }
   message UpdateScheduledRunResponse { ScheduledRun scheduled_run = 1; }
+  message DeleteScheduledRunRequest { string scheduled_run_id = 1; }
+  message DeleteScheduledRunResponse { ScheduledRun scheduled_run = 1; }
+  message TriggerScheduledRunRequest { string scheduled_run_id = 1; string request_id = 2; }
+  message TriggerScheduledRunResponse { ScheduledRunExecution execution = 1; }
   message ScheduledRun {
     string id = 1;
     string creator = 2;
@@ -84,7 +88,7 @@ interface ScheduleResponse {
     config?: { name: string; schedule: string; timeZone: string; prompt: string; paused: boolean; executionTimeout?: Timestamp };
     nextExecutionTime?: Timestamp;
     agent?: { namespace: string; name: string };
-    deletedAt?: object;
+    deletedAt?: Timestamp;
   };
 }
 
@@ -147,7 +151,7 @@ export class KagentSchedules {
     }
   }
 
-  private request<T>(method: "CreateScheduledRun" | "GetScheduledRun" | "UpdateScheduledRun" | "ListScheduledRunExecutions", owner: string, payload: object): Promise<T | null> {
+  private request<T>(method: "CreateScheduledRun" | "GetScheduledRun" | "UpdateScheduledRun" | "ListScheduledRunExecutions" | "DeleteScheduledRun" | "TriggerScheduledRun", owner: string, payload: object): Promise<T | null> {
     const md = new Metadata();
     md.set("x-user-id", owner);
     const requestType = schema.lookupType(method + "Request");
@@ -264,6 +268,57 @@ export class KagentSchedules {
     return updateRoutine(this.pool, agentId, routineId, { delivery });
   }
 
+  private async ownedSchedule(orgId: string, userId: string, agentId: string, routineId: string) {
+    const [link] = await linkedRoutineSchedules(this.pool, routineId);
+    if (!link) return undefined;
+    if (link.org_id !== orgId || link.agent_id !== agentId) throw ApiError.notFound("no such routine");
+    if (link.user_id !== userId) throw ApiError.forbidden("Only the schedule creator can act on its kagent schedule");
+    return link;
+  }
+
+  async triggerRoutine(orgId: string, userId: string, agentId: string, routineId: string, key?: string) {
+    const link = await this.ownedSchedule(orgId, userId, agentId, routineId);
+    if (!link) throw ApiError.notFound("no such kagent schedule");
+    const owner = `${orgId}:${userId}`;
+    const requestId = key ? createHash("sha256").update(JSON.stringify([link.schedule_id, key])).digest("hex") : randomUUID();
+    const response = await this.request<{ execution?: Execution }>("TriggerScheduledRun", owner, {
+      scheduledRunId: link.schedule_id, requestId,
+    }).catch((error: unknown) => this.scheduleActionError(error));
+    const execution = response?.execution;
+    if (!execution) throw ApiError.notFound("no such kagent schedule");
+    const created = date(execution.createdAt);
+    if (!created || !isUuid(execution.id) || execution.creator !== owner || execution.scheduledRunId !== link.schedule_id) {
+      throw new ApiError(502, "schedule_unavailable", "Could not verify the kagent execution");
+    }
+    return this.deps.agents.runs.projectTriggeredRun(link, execution.id, created);
+  }
+
+  async deleteRoutine(orgId: string, userId: string, agentId: string, routineId: string): Promise<boolean> {
+    const link = await this.ownedSchedule(orgId, userId, agentId, routineId);
+    if (!link) return false;
+    const owner = `${orgId}:${userId}`;
+    const response = await this.request<ScheduleResponse>("DeleteScheduledRun", owner, {
+      scheduledRunId: link.schedule_id,
+    }).catch((error: unknown) => this.scheduleActionError(error));
+    const schedule = response?.scheduledRun;
+    if (!schedule) throw ApiError.notFound("no such kagent schedule");
+    const deleted = date(schedule.deletedAt);
+    if (!deleted || schedule.id !== link.schedule_id || schedule.creator !== owner) {
+      throw new ApiError(502, "schedule_unavailable", "Could not verify deletion in kagent");
+    }
+    await projectRoutineSchedule(this.pool, link, true, null, schedule.config, deleted);
+    return true;
+  }
+
+  private scheduleActionError(error: unknown): never {
+    const code = (error as { code?: unknown })?.code;
+    if (code === status.PERMISSION_DENIED) throw ApiError.forbidden("kagent denied schedule access");
+    if (code === status.FAILED_PRECONDITION || code === status.ALREADY_EXISTS) {
+      throw ApiError.conflict("schedule_conflict", "kagent rejected the schedule action");
+    }
+    throw new ApiError(502, "schedule_unavailable", "Could not confirm the schedule action with kagent");
+  }
+
   private async refreshOne(link: LinkedRoutineSchedule): Promise<void> {
     const owner = `${link.org_id}:${link.user_id}`;
     const response = await this.request<ScheduleResponse>("GetScheduledRun", owner, { scheduledRunId: link.schedule_id });
@@ -276,7 +331,7 @@ export class KagentSchedules {
       throw new Error("Unexpected kagent Scheduled Run owner or identifier");
     }
     const paused = schedule.config.paused || Boolean(schedule.deletedAt);
-    await projectRoutineSchedule(this.pool, link, paused, paused ? null : date(schedule.nextExecutionTime), schedule.config);
+    await projectRoutineSchedule(this.pool, link, paused, paused ? null : date(schedule.nextExecutionTime), schedule.config, date(schedule.deletedAt));
     const expected = this.config.agents.get(link.agent_id) ?? (link.personal ? this.config.personalAgent : undefined);
     if (schedule.agent && `${schedule.agent.namespace}/${schedule.agent.name}` === expected) {
       await this.projectExecutions(link, owner, schedule.agent);
@@ -327,7 +382,7 @@ export class KagentSchedules {
       if (task.contextId !== execution.sessionId || task.id !== execution.taskId || task.status.state !== "TASK_STATE_COMPLETED") {
         throw new Error("kagent execution Task did not match");
       }
-      result = task.artifacts?.flatMap(({ parts }) => parts.map(({ text }) => text ?? "")).join("") ?? "";
+      result = task.artifacts?.map(({ parts }) => answerText(parts)).join("") ?? "";
       usage = taskUsage(task.metadata);
     }
     const scheduled = date(execution.scheduledTime);

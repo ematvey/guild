@@ -28,11 +28,11 @@ A paired Machine executes within the Thread's recorded Project binding. Guild ch
 
 ## Routines
 
-kagent owns recurring schedules and their executions. Guild creates a recurring Routine through kagent under the Member’s principal and uses the accepted schedule ID for the Routine projection. The creator edits or pauses a linked schedule through Guild, which submits the change to kagent with the current schedule etag. Guild stores the delivery setting. Deployment operators delete native schedules in kagent. Guild checks the creator and Agent access and projects the native settings, pause status and next execution time over the member WebSocket.
+kagent owns recurring schedules and their executions. Guild creates a recurring Routine through kagent under the Member’s principal and uses the accepted schedule ID for the Routine projection. The creator edits or pauses a linked schedule through Guild, which submits the change to kagent with the current schedule etag. Guild stores the delivery setting. The creator triggers and deletes a linked schedule through kagent. Deleted schedules leave the active Routine list and retain their Run history. Guild checks the creator and Agent access and projects the native settings, pause status and next execution time over the member WebSocket.
 
 Guild imports a terminal execution once under its upstream execution ID. It records the Run and occurrence. Successful nonempty output reaches the Routine feed or a new Thread according to the delivery setting. Failures remain in Run history. In-progress native scheduled executions and their approvals remain in kagent.
 
-A manual Run from Guild opens an isolated execution Thread owned by the Routine creator and follows the same hosted Task path as a direct Turn. Guild preserves historical one-time Routines and their Run history.
+For a linked Routine, a manual trigger returns a queued Run keyed by the native execution ID. Guild projects the terminal execution and its delivery under that same identity. A manual Run of a historical unlinked Routine opens an isolated execution Thread owned by the Routine creator and follows the hosted Task path. Guild preserves historical one-time Routines and their Run history.
 
 ## Memory and files
 

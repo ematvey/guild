@@ -352,8 +352,25 @@ export class AgentRunStore {
 
   async projectedScheduledRunIds(ids: string[]): Promise<Set<string>> {
     if (ids.length === 0) return new Set();
-    const { rows } = await this.pool.query<{ id: string }>("SELECT id FROM agent_runs WHERE id = ANY($1::uuid[])", [ids]);
+    const { rows } = await this.pool.query<{ id: string }>("SELECT id FROM agent_runs WHERE id = ANY($1::uuid[]) AND finished_at IS NOT NULL", [ids]);
     return new Set(rows.map(({ id }) => id));
+  }
+
+  async projectTriggeredRun(link: LinkedRoutineSchedule, id: string, created: Date): Promise<AgentRun> {
+    await this.pool.query(
+      `INSERT INTO agent_runs (id, agent_id, user_id, routine_id, trigger, status, summary, created_at)
+       SELECT $1, r.agent_id, $2, r.id, 'manual', 'queued', r.name, $3
+         FROM agent_routines r JOIN agents a ON a.id = r.agent_id
+        WHERE r.id = $4 AND r.kagent_schedule_id = $5 AND a.org_id = $6 AND a.id = $7
+          AND COALESCE(r.created_by_user_id, a.owner_user_id) = $2
+       ON CONFLICT (id) DO NOTHING`,
+      [id, link.user_id, created, link.id, link.schedule_id, link.org_id, link.agent_id],
+    );
+    const run = await this.getRun(id);
+    if (run.routine_id !== link.id || run.agent_id !== link.agent_id || run.user_id !== link.user_id) {
+      throw ApiError.notFound("no such Routine Run");
+    }
+    return run;
   }
 
   /** Publish a terminal upstream execution and its delivery in one commit.
@@ -378,7 +395,10 @@ export class AgentRunStore {
       );
       const routine = routines[0];
       if (!routine) return undefined;
-      if ((await db.query("SELECT 1 FROM agent_runs WHERE id = $1", [outcome.id])).rows.length) return undefined;
+      const { rows: [existing] } = await db.query<{ finished_at: string | null; routine_id: string | null }>(
+        "SELECT finished_at, routine_id FROM agent_runs WHERE id = $1", [outcome.id],
+      );
+      if (existing && (existing.finished_at !== null || existing.routine_id !== link.id)) return undefined;
 
       const title = `${routine.name} — ${outcome.created.toISOString()}`;
       const execution = await chats.createChatOn(db, link.org_id, link.user_id, title, null);
@@ -425,6 +445,11 @@ export class AgentRunStore {
            INSERT INTO agent_runs (id, agent_id, user_id, thread_id, routine_id, trigger, status, summary,
                                    error_message, tokens, started_at, finished_at, created_at)
            VALUES ($1, $2, $3, $1, $4, $5, $6, $7, $8, $9, $10, $11, $10)
+           ON CONFLICT (id) DO UPDATE SET thread_id = EXCLUDED.thread_id, status = EXCLUDED.status,
+             summary = EXCLUDED.summary, error_message = EXCLUDED.error_message, tokens = EXCLUDED.tokens,
+             started_at = EXCLUDED.started_at, finished_at = EXCLUDED.finished_at
+           WHERE agent_runs.finished_at IS NULL AND agent_runs.routine_id = EXCLUDED.routine_id
+             AND agent_runs.user_id = EXCLUDED.user_id
            RETURNING *)
          SELECT ${RUN_COLUMNS} FROM r`,
         [outcome.id, link.agent_id, link.user_id, link.id, outcome.trigger,
@@ -438,7 +463,8 @@ export class AgentRunStore {
          ON CONFLICT (routine_id, scheduled_for) DO NOTHING`,
         [outcome.id, link.id, outcome.scheduled, outcome.succeeded ? "done" : "failed", outcome.error || null],
       );
-      return toRun(rows[0]!);
+      if (!rows[0]) throw ApiError.conflict("schedule_conflict", "Scheduled Run identity changed");
+      return toRun(rows[0]);
     });
     if (run) this.mirrorRun(run, true);
   }

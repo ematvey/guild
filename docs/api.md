@@ -58,9 +58,13 @@ curl localhost:8080/api/v1/agents/$AGENT/routines/$ROUTINE/delivery-chat -H "aut
 
 `GET /api/v1/agents/:id/routines/:rid` reads a Routine. The creator can
 use `PATCH` to edit a linked schedule or pause it by setting `enabled` to
-`false`. A Routine manager can update its Guild `delivery` setting. Delete
-native schedules through kagent. Guild retains the local `PATCH` and
-`DELETE` operations for historical unlinked Routines.
+`false`. A Routine manager can update its Guild `delivery` setting. The creator can
+trigger a linked schedule through `POST .../run` and reuse `Idempotency-Key`
+for retries. The response includes the Run identified by the native execution
+ID and `chat_id: null` while Guild projects the completed execution. `DELETE`
+removes the native schedule from the active list and preserves the Routine
+and its Run history by ID. Guild retains local operations for historical
+unlinked Routines.
 
 ## SSO
 

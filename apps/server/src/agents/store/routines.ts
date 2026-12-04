@@ -73,7 +73,7 @@ export interface RoutineFields {
 export async function listRoutines(pool: PlatformPool, agentId: string): Promise<AgentRoutine[]> {
   const res = await pool.query<Record<string, unknown>>(
     `SELECT ${ROUTINE_COLUMNS} FROM agent_routines r
-     WHERE r.agent_id = $1 ORDER BY r.created_at DESC, r.id DESC`,
+     WHERE r.agent_id = $1 AND r.kagent_schedule_deleted_at IS NULL ORDER BY r.created_at DESC, r.id DESC`,
     [agentId],
   );
   return res.rows.map(toRoutine);
@@ -253,19 +253,24 @@ export async function writeRoutineDelivery(
 export async function projectRoutineSchedule(
   pool: PlatformPool, link: LinkedRoutineSchedule, paused: boolean, next: Date | null,
   config?: { name: string; schedule: string; timeZone: string; prompt: string },
+  deletedAt?: Date | null,
 ): Promise<void> {
   await pool.query(
     `UPDATE agent_routines r
-       SET kagent_schedule_paused = $3, kagent_next_execution_at = $4,
+       SET kagent_schedule_paused = CASE WHEN $11::timestamptz IS NOT NULL THEN true ELSE $3 END,
+           kagent_next_execution_at = CASE WHEN $11::timestamptz IS NULL THEN $4::timestamptz END,
+           kagent_schedule_deleted_at = $11::timestamptz,
            name = COALESCE($7, r.name), schedule = COALESCE($8, r.schedule),
            timezone = COALESCE($9, r.timezone), prompt = COALESCE($10, r.prompt)
      FROM agents a
      WHERE r.id = $1 AND r.kagent_schedule_id = $2 AND a.id = r.agent_id AND a.org_id = $5
        AND COALESCE(r.created_by_user_id, a.owner_user_id) = $6
-       AND (r.kagent_schedule_paused, r.kagent_next_execution_at, r.name, r.schedule, r.timezone, r.prompt)
+       AND r.kagent_schedule_deleted_at IS NULL
+       AND ($11::timestamptz IS NOT NULL OR
+            (r.kagent_schedule_paused, r.kagent_next_execution_at, r.name, r.schedule, r.timezone, r.prompt)
            IS DISTINCT FROM ($3::boolean, $4::timestamptz, COALESCE($7, r.name), COALESCE($8, r.schedule),
-                             COALESCE($9, r.timezone), COALESCE($10, r.prompt))`,
+                             COALESCE($9, r.timezone), COALESCE($10, r.prompt)))`,
     [link.id, link.schedule_id, paused, next, link.org_id, link.user_id,
-      config?.name || null, config?.schedule || null, config?.timeZone || null, config?.prompt || null],
+      config?.name || null, config?.schedule || null, config?.timeZone || null, config?.prompt || null, deletedAt ?? null],
   );
 }

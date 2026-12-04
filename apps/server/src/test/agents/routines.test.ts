@@ -215,7 +215,11 @@ dbDescribe("routine store", () => {
       trigger: "routine" as const, prompt: routine.prompt, result, succeeded, error: succeeded ? "" : "fixture failure",
       usage: { tokensIn: 40, tokensOut: 10, total: 50 },
     });
-    const first = make(1, "First result");
+    const first = { ...make(1, "First result"), trigger: "manual" as const };
+    expect(await store.runs.projectTriggeredRun(link, first.id, first.created)).toMatchObject({
+      id: first.id, status: "queued", thread_id: null,
+    });
+    expect(await store.runs.projectedScheduledRunIds([first.id])).toEqual(new Set());
     const second = make(2, "Second result");
     const failed = make(3, "", false);
     await Promise.all([
@@ -238,6 +242,12 @@ dbDescribe("routine store", () => {
       .toEqual([{ status: "failed", tokens: 50 }, { status: "succeeded", tokens: 50 }, { status: "succeeded", tokens: 50 }]);
     expect((await db.query("SELECT status FROM agent_routine_occurrences WHERE routine_id=$1 ORDER BY scheduled_for", [routine.id])).rows)
       .toEqual([{ status: "done" }, { status: "done" }, { status: "failed" }]);
+    expect(await store.runs.projectTriggeredRun(link, first.id, first.created)).toMatchObject({ status: "succeeded" });
+    await projectRoutineSchedule(db, link, true, null, undefined, new Date());
+    await projectRoutineSchedule(db, link, false, new Date());
+    expect((await store.runs.listRoutines(agentId)).map(({ id }) => id)).not.toContain(routine.id);
+    expect(await getRoutine(db, agentId, routine.id)).toMatchObject({ enabled: false, next_run_at: null });
+    expect(await store.runs.listRoutineRuns(agentId, routine.id)).toHaveLength(3);
   });
 
 });
