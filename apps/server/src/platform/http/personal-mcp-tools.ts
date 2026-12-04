@@ -21,7 +21,7 @@ export function registerPersonalMcpTools(
     path: "/api/v1/internal/personal-mcp",
     name: "guild-personal-mcp",
     bodyLimit: 32 * 1024,
-  }, (server, actor) => {
+  }, (server, actor, traceparent) => {
     const memberScope = async () => (await activeActorMember(ctx, actor))?.scope;
     const unavailable = text("No active Member Thread is available.", true);
     server.registerTool("personal_mcp_list_connections", {
@@ -38,7 +38,9 @@ export function registerPersonalMcpTools(
       oauthPost(endpoint, body, requestSignal, route);
     const openConnection = async (row: UserMcpRow, signal: AbortSignal) => {
       const key = ctx.masterKey();
-      const open = (headers: Record<string, string>) => connectMcp(gateway, row.url, headers, signal);
+      const open = (headers: Record<string, string>) => connectMcp(
+        gateway, row.url, traceparent ? { ...headers, traceparent } : headers, signal,
+      );
       const headers = await ctx.userMcp.connectionHeaders(row, key, requestToken, signal);
       try {
         return await open(headers);

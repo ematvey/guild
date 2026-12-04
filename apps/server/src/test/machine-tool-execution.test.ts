@@ -277,8 +277,10 @@ describe("paired Project execution", () => {
     orgReach.mockResolvedValue({ entries: [{ slug: "fixture", ceiling: "read" }] });
     claim.mockClear().mockResolvedValue(false);
     const discover = vi.spyOn(plugins, "resolveIntegrations").mockResolvedValue([turn]);
+    const traceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
     const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, opts) => {
       expect(new Headers(opts?.headers).get("x-guild-acting-as")).toBe("user@example.test");
+      expect(new Headers(opts?.headers).get("traceparent")).toBe(traceparent);
       const { method, id } = JSON.parse(String(opts?.body));
       if (method === "notifications/initialized") return new Response(null, { status: 202 });
       const result = method === "initialize" ? { serverInfo: { name: "fixture" } }
@@ -288,7 +290,7 @@ describe("paired Project execution", () => {
     const invoke = (name: string, args: Record<string, unknown>, authorization = orgAuthorization) => app.inject({
       method: "POST",
       url: "/api/v1/internal/org-mcp",
-      headers: { authorization, accept: "application/json, text/event-stream" },
+      headers: { authorization, traceparent, accept: "application/json, text/event-stream" },
       payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
     });
     try {

@@ -85,7 +85,7 @@ export function actorAuthenticator(app: FastifyInstance, controllerUrl: string, 
 export function registerActorMcp(
   app: FastifyInstance,
   options: { controllerUrl: string; audience: string; path: string; name: string; bodyLimit: number },
-  configure: (server: McpServer, actor: ActorIdentity) => void,
+  configure: (server: McpServer, actor: ActorIdentity, traceparent?: string) => void,
 ): void {
   const { controllerUrl, audience, path, name, bodyLimit } = options;
   const authenticate = actorAuthenticator(app, controllerUrl, audience);
@@ -95,7 +95,10 @@ export function registerActorMcp(
     const server = new McpServer({ name, version: "1.0.0" });
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
     try {
-      configure(server, actor);
+      const traceparent = req.headers.traceparent;
+      configure(server, actor, typeof traceparent === "string"
+        && /^00-(?!0{32}-)[a-f0-9]{32}-(?!0{16}-)[a-f0-9]{16}-[a-f0-9]{2}$/.test(traceparent)
+        ? traceparent : undefined);
       await server.connect(transport);
       const response = await transport.handleRequest(new Request(
         `http://guild${path}`,

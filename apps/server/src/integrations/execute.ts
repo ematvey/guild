@@ -40,6 +40,7 @@ export interface IntegrationCallIdentity {
   callerId: string;
   callId: string;
   actingAs: string | null;
+  traceparent?: string;
 }
 
 /** Executes one call against a resolved plugin (call_plugin): re-resolves
@@ -88,6 +89,7 @@ export async function callPlugin(
     { callId: identity.callId, orgId: identity.orgId, caller: identity.callerId, actingAs: identity.actingAs },
     secrets,
   );
+  if (source.config?.mcpGateway && identity.traceparent) headers.traceparent = identity.traceparent;
   let peer: McpPeer;
   try {
     peer = await connectMcp(source.config?.mcpGateway, mcpUrl, headers, signal);

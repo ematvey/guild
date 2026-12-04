@@ -28,7 +28,7 @@ export function registerOrgMcpTools(
     path: "/api/v1/internal/org-mcp",
     name: "guild-org-mcp",
     bodyLimit: 32 * 1024,
-  }, (server, actor) => {
+  }, (server, actor, traceparent) => {
     const unavailable = text("No authorized organization connection is available.", true);
     const scopeFor = async () => {
       const current = await activeActorMember(ctx, actor);
@@ -90,7 +90,7 @@ export function registerOrgMcpTools(
       }
       const result = await runMemberTool(ctx, ctx.events, {
         org: scope.org_id, userId: member.id, email: member.email, role: member.role,
-      }, turn, input.tool, input.args, member.email, { via: "hosted" }, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
+      }, turn, input.tool, input.args, member.email, { via: "hosted" }, AbortSignal.any([signal, AbortSignal.timeout(20_000)]), traceparent);
       return result.ok ? text(result.content.slice(0, 32_768)) : text("The organization tool outcome could not be confirmed.", true);
     });
   });

@@ -103,6 +103,7 @@ export async function runMemberTool(
   actingAs: string | null,
   audit: { via: "script" | "app" | "hosted"; app_id?: string; function?: string },
   signal?: AbortSignal,
+  traceparent?: string,
 ): Promise<MemberToolResult> {
   const callId = crypto.randomUUID();
   const started = Date.now();
@@ -113,6 +114,7 @@ export async function runMemberTool(
       callerId: caller.userId,
       callId,
       actingAs,
+      traceparent,
     }, signal);
     body = { ok: true, content: outcome.content, meta: outcome.meta ?? null };
   } catch (error) {
