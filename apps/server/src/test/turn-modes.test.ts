@@ -123,6 +123,33 @@ describe("turn flow", () => {
     }
   });
 
+  it("rechecks a known Task after a read failure without resending the turn", async () => {
+    const chatId = await createChat();
+    const taskId = crypto.randomUUID();
+    const contextId = crypto.randomUUID();
+    const task = { id: taskId, contextId, status: { state: "TASK_STATE_WORKING" } };
+    const baseline = stack.mock.requests.length;
+    stack.mock.setResponses([
+      { body: `data: ${JSON.stringify({ result: { task } })}\n\n` },
+      { status: 503, body: "controller not ready" },
+      {
+        contentType: "application/json",
+        body: JSON.stringify({
+          result: {
+            ...task,
+            status: { state: "TASK_STATE_COMPLETED" },
+            artifacts: [{ artifactId: crypto.randomUUID(), parts: [{ text: "recovered response" }] }],
+          },
+        }),
+      },
+    ]);
+    await submit(chatId, "recover this turn");
+    await waitFor(async () => (await assistantTexts(chatId)).includes("recovered response"));
+    await waitFor(async () => (await generating(chatId)) === false);
+    expect(stack.mock.requests.slice(baseline).map((request) => request.body.method))
+      .toEqual(["SendStreamingMessage", "GetTask", "GetTask"]);
+  });
+
   it("stops an idle chat without error", async () => {
     const chatId = await createChat();
     stack.mock.setResponses([kagentAnswer("done")]);

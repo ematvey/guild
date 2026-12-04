@@ -3,6 +3,7 @@ import type { AgentStore } from "../agents/store.js";
 import type { Config, KagentConfig } from "../config.js";
 import type { KagentCommand } from "../platform/store/turn-commands.js";
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
 import { memberMessageOf } from "../chats/member-message.js";
@@ -214,19 +215,34 @@ export class KagentTurns {
   private async follow(command: KagentCommand, client: Kagent, recoverDecision = false): Promise<void> {
     const id = command.kagent_task_id;
     if (!id) return this.settle(command, null);
-    let task = await client.task(id, AbortSignal.timeout(15_000));
-    if (task.status.state !== "TASK_STATE_INPUT_REQUIRED" && !terminal.has(task.status.state)) {
-      for await (const event of client.subscribe(id, this.shutdown.signal)) {
-        if (event.task) task = event.task;
-        if (terminal.has(task.status.state) || task.status.state === "TASK_STATE_INPUT_REQUIRED") break;
+    const signal = this.shutdown.signal;
+    let backoff = 250;
+    while (!signal.aborted) {
+      try {
+        const current = await this.stores.turnCommands.byId(command.id, command.chat_id);
+        if (current?.status !== "running" || current.invocation_id !== command.invocation_id) return;
+        const task = await client.task(id, AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+        if (terminal.has(task.status.state)) {
+          await this.settle(command, task);
+          return;
+        }
+        if (task.status.state === "TASK_STATE_INPUT_REQUIRED") {
+          await this.projectPause(command, task);
+          const first = this.approvalCalls(task)[0];
+          if (recoverDecision && first) await this.approval(command.chat_id, this.callId(task, first.id));
+          return;
+        }
+        for await (const event of client.subscribe(id, signal)) {
+          const state = event.task?.status.state ?? event.statusUpdate?.status.state;
+          if (state && (terminal.has(state) || state === "TASK_STATE_INPUT_REQUIRED")) break;
+        }
+        backoff = 250;
+      } catch (err) {
+        if (signal.aborted) return;
+        this.log.warn({ err, chat: command.chat_id }, "kagent Task observation interrupted");
       }
-      if (!terminal.has(task.status.state)) task = await client.task(id, AbortSignal.timeout(15_000));
-    }
-    if (terminal.has(task.status.state)) await this.settle(command, task);
-    else if (task.status.state === "TASK_STATE_INPUT_REQUIRED") {
-      await this.projectPause(command, task);
-      const first = this.approvalCalls(task)[0];
-      if (recoverDecision && first) await this.approval(command.chat_id, this.callId(task, first.id));
+      await delay(backoff, undefined, { signal }).catch(() => {});
+      backoff = Math.min(backoff * 2, 5_000);
     }
   }
 
