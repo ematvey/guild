@@ -54,6 +54,11 @@ requires a credential. Agent managers publish and remove documents at
 `/api/v1/agents/:id/memory/:documentId`. Publication accepts JSON with
 a `content` field and a stable document UUID.
 
+Successful hosted turns submit the Member's typed text to the private bank
+under the command ID. The same handoff applies after approvals and restart
+recovery. Attachment bytes and routine-generated input stay outside this
+automatic retention path.
+
 ## OIDC sign-in
 
 Set `GUILD_OIDC_ISSUER`, `GUILD_OIDC_CLIENT_ID` and

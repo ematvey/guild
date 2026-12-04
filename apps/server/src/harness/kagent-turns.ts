@@ -74,7 +74,7 @@ export class KagentTurns {
     const chat = command.chat_id;
     const client = this.client(command, agent);
     const message = memberMessageOf(input.entry);
-    const privateText = message?.text ?? input.content;
+    const query = command.member_text ?? message?.text ?? input.content;
     const memoryConfig = this.memoryConfig;
     const memory = memoryConfig && new AgentMemory(memoryConfig.url, {
       kind: "private", orgId: command.org_id, agentId, memberId: command.user_id,
@@ -82,7 +82,7 @@ export class KagentTurns {
     const published = memoryConfig && new AgentMemory(memoryConfig.url, {
       kind: "published", orgId: command.org_id, agentId,
     }, memoryConfig.apiKey);
-    const recall = (bank?: AgentMemory) => bank?.recall(privateText).catch((err: unknown) => {
+    const recall = (bank?: AgentMemory) => bank?.recall(query).catch((err: unknown) => {
       this.log.warn({ err, chat }, "memory recall unavailable");
       return [];
     });
@@ -128,11 +128,6 @@ export class KagentTurns {
     if (this.shutdown.signal.aborted) return;
     if (task && terminal.has(task.status.state)) {
       await this.settle(command, task);
-      if (memory && privateText.trim() && task.status.state === "TASK_STATE_COMPLETED") {
-        await memory.retain(command.id, privateText).catch((err: unknown) => {
-          this.log.warn({ err, chat }, "private retain unavailable");
-        });
-      }
       return;
     }
     if (command.kagent_task_id) return this.follow(command, client);
@@ -246,6 +241,23 @@ export class KagentTurns {
     } else {
       const turn = (await this.stores.threads.latestTurn(chat)) + 1;
       await this.stores.threads.appendEvent(chat, assistantMessageEvent(turn, 1, [{ type: "text", text }], usage, command.model), id);
+    }
+    // Hand off retention before the local command becomes terminal. Recovery
+    // can repeat this handoff under the same Hindsight document ID.
+    if (!failed && this.memoryConfig && command.member_text?.trim()) {
+      const { url, apiKey } = this.memoryConfig;
+      const memberText = command.member_text;
+      try {
+        const thread = await agentThreadForChat(this.pool, chat);
+        if (thread?.org_id === command.org_id && thread.user_id === command.user_id) {
+          const memory = new AgentMemory(url, {
+            kind: "private", orgId: command.org_id, agentId: thread.agent_id, memberId: command.user_id,
+          }, apiKey);
+          await memory.retain(command.id, memberText);
+        }
+      } catch (err) {
+        this.log.warn({ err, chat }, "private retain unavailable");
+      }
     }
     if (task?.status.state === "TASK_STATE_CANCELED") {
       await this.stores.turnCommands.settleCancelled(command.id, command.invocation_id);
