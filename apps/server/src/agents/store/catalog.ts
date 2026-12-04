@@ -83,27 +83,7 @@ export class AgentCatalog {
     private readonly pool: PlatformPool,
     private readonly chats: Pick<ChatStore, "createChatOn">,
     private readonly agentGrants: AgentGrants,
-    /** Seeds a new agent's workspace config files; absent: none seeded. */
-    private readonly seedFiles?: (agent: {
-      id: string;
-      org_id: string;
-    }) => Promise<unknown>,
   ) {}
-
-  /** Seeds the workspace config files for a new agent. Best-effort: a
-   *  missing volume or a permission error must not fail the create. */
-  private async seedWorkspace(agent: {
-    id: string;
-    org_id: string;
-    name: string;
-  }): Promise<void> {
-    if (this.seedFiles === undefined) return;
-    try {
-      await this.seedFiles(agent);
-    } catch {
-      // The next turn seeds it again through the runtime path.
-    }
-  }
 
   /** Creates the agent, its first thread and that thread's chat journal
    *  row in one transaction. The owner is the caller. */
@@ -163,7 +143,6 @@ export class AgentCatalog {
     }
     const agent = await this.fetchById(user.org_id, id);
     if (agent === null) throw ApiError.internal("agent insert lost its row");
-    await this.seedWorkspace(agent);
     return agent;
   }
 
@@ -219,9 +198,7 @@ export class AgentCatalog {
     } catch (error) {
       if ((error as { code?: string }).code !== "23505") throw error;
     }
-    const created = await find();
-    if (created !== null) await this.seedWorkspace(created);
-    return created;
+    return find();
   }
 
   /** Visibility-filtered list, newest first. */

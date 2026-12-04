@@ -22,8 +22,6 @@ import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, queryParam, requireUser } from "./error.js";
 import { submitTurn } from "../../chats/submit-turn.js";
 import type { ObjectStore } from "../s3.js";
-import { rm } from "node:fs/promises";
-import { agentWorkspaceDir } from "../../agents/workspace-config.js";
 import { runRoutineNow } from "../../agents/scheduler.js";
 import { createRoutine, deleteRoutine, getRoutine, updateRoutine } from "../../agents/routines.js";
 import { search } from "../../agents/search.js";
@@ -44,7 +42,6 @@ import {
 import { cancelThread, closeThread } from "../../agents/subagents.js";
 import { chatSubagentNodes, chatTreeFacts } from "../../agents/tree.js";
 import { MAX_AGENT_DESCRIPTION_CHARS } from "../../agents/types.js";
-import { installSpecialists } from "../../agents/specialists.js";
 import { noticeEntry } from "../../chats/notice.js";
 import type {
   Agent,
@@ -592,28 +589,6 @@ export function registerAgentRoutes(
     });
   });
 
-  /** Installs the org-wide specialist pack. Admin or owner only; the model
-   *  defaults to the first enabled route, the same default personal agents
-   *  and new chats resolve to. */
-  app.post("/api/v1/agents/specialists", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    if (user.role !== "admin") throw ApiError.adminRequired();
-    const body = jsonBody(req);
-    const requested = optionalString(body, "model");
-    if (requested !== undefined && requested.trim() === "") throw ApiError.badRequest("model must not be empty");
-    const model = requested ?? (await gateway.gatewayStore.listModels(user.org_id))[0]?.model;
-    if (model === undefined) throw ApiError.badRequest("no enabled model for this org");
-    const result = await installSpecialists(
-      {
-        store,
-        workspaceRoot: infra.config.agentWorkspaceWriteRoot,
-        access: integrationAccess,
-      },
-      { orgId: user.org_id, ownerUserId: user.id, model },
-    );
-    return sendJson(reply, result);
-  });
-
   async function agentTurn(
     req: FastifyRequest,
     reply: FastifyReply,
@@ -784,12 +759,6 @@ export function registerAgentRoutes(
     const due = agent.purge_after === null || Date.parse(agent.purge_after) <= Date.now();
     if (!due && !force) throw ApiError.badRequest("the deletion grace period has not elapsed");
     await store.lifecycle.purge(user, agentId);
-    await rm(agentWorkspaceDir(infra.config.agentWorkspaceWriteRoot, agent.org_id, agentId), {
-      recursive: true,
-      force: true,
-    }).catch((error: unknown) => {
-      app.log.warn({ err: error, agentId }, "agent workspace removal failed");
-    });
     return sendJson(reply, { purged: true });
   });
 

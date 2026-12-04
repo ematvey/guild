@@ -175,7 +175,6 @@ export class PlatformContext implements PlatformStores {
       pool: this.pool,
       chats: stores.chats,
       trace: this.trace,
-      workspaceRoot: config.agentWorkspaceWriteRoot,
     });
     this.runtime = new GuildRuntime({
       config,

@@ -10,11 +10,11 @@
     "milestone_tags": 4
   },
   "report": {
-    "files": 484,
-    "loc": 91278,
-    "test_files": 183,
-    "test_loc": 35583,
-    "unmapped_files": 100
+    "files": 480,
+    "loc": 90446,
+    "test_files": 179,
+    "test_loc": 35089,
+    "unmapped_files": 99
   },
   "declared_seams": 5
 }

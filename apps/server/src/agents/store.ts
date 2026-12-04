@@ -16,7 +16,6 @@ import { AgentNoticeStore } from "./store/notices.js";
 import { AgentRunStore } from "./store/runs.js";
 import { AgentTreeStore } from "./store/subtree.js";
 import { AgentThreadStore } from "./store/threads.js";
-import { agentWorkspaceDir, seedAgentWorkspace } from "./workspace-config.js";
 
 export { AgentGrants } from "./store/access.js";
 export {
@@ -54,8 +53,6 @@ export interface AgentStoreDeps {
   chats: Pick<ChatStore, "createChatOn">;
   /** Exports terminal Run spans over OTLP. */
   trace?: TraceStore;
-  /** The server-writable workspace root; absent: no config files seeded. */
-  workspaceRoot?: string;
 }
 
 export class AgentStore extends AgentCatalog {
@@ -69,16 +66,7 @@ export class AgentStore extends AgentCatalog {
 
   constructor(deps: AgentStoreDeps) {
     const grants = new AgentGrants(deps.pool, new AccessStore(deps.pool));
-    const root = deps.workspaceRoot;
-    super(
-      deps.pool,
-      deps.chats,
-      grants,
-      root === undefined
-        ? undefined
-        : (agent) =>
-            seedAgentWorkspace(agentWorkspaceDir(root, agent.org_id, agent.id)),
-    );
+    super(deps.pool, deps.chats, grants);
     this.grants = grants;
     this.threads = new AgentThreadStore(deps.pool, deps.chats, (agentId) =>
       this.fetchAgent(agentId),

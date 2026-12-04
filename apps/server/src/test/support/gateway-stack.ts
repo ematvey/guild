@@ -5,9 +5,6 @@
 
 import { createTestDatabase, testSuffix } from "./postgres.js";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import type pg from "pg";
 import { buildApp } from "../../app.js";
 import { loadConfig } from "../../config.js";
@@ -89,7 +86,6 @@ export async function createGatewayTestEnv(
   });
   await ch.ensureUsageTable();
 
-  const agentRoot = mkdtempSync(path.join(tmpdir(), "guild-gateway-agents-"));
   const config = loadConfig({
     GUILD_DATABASE_URL: databaseUrl.toString(),
     GUILD_MASTER_KEY_HEX: "22".repeat(32),
@@ -104,13 +100,6 @@ export async function createGatewayTestEnv(
     GUILD_S3_URL: TEST_S3_URL,
     GUILD_S3_ACCESS_KEY_ID: TEST_S3_ACCESS_KEY_ID,
     GUILD_S3_SECRET_ACCESS_KEY: TEST_S3_SECRET_ACCESS_KEY,
-    // Every chat is adopted by a personal agent, so coding tools write into
-    // the agent workspace. A per-suite temp root keeps it writable.
-    GUILD_AGENT_WORKSPACE_ROOT: agentRoot,
-    GUILD_AGENT_WORKSPACE_WRITE_ROOT: agentRoot,
-    // A retryable failure (a provider 404 wrapped as 502) otherwise costs
-    // 2+4+8 seconds per occurrence. The policy is the same; only the delay
-    // shrinks, so recovery tests observe the same transitions quickly.
     GUILD_RETRY_BASE_DELAY_MS: "20",
     ...configOverrides,
   });

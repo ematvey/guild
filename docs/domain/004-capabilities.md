@@ -146,7 +146,7 @@ The Machine converges its folder to the list: it verifies each bundle's sha256, 
 
 ### Specialists
 
-The specialist pack is a set of ordinary Org Agents: Source, Ops and Clients. Each has a fixed tool list and a playbook written into its `AGENTS.md`. Installing the pack is admin-only. It creates a missing file and never overwrites an existing one.
+Specialist instructions and tool bindings live in the deployment’s kagent AgentTemplate. Guild stores the Agent’s identity and access.
 
 ## Generated UI
 

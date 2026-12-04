@@ -77,11 +77,8 @@ export interface Config {
    *  harnesses set it lower so the shared dev server's connection budget
    *  fits several suites. */
   poolMax: number;
-  /** Server-side data dir (GUILD_DATA_DIR, default ./data): the workspace
-   *  session root (workspaces/<org>/<name>) lives under it. */
+  /** Server-side data directory (GUILD_DATA_DIR, default ./data). */
   dataDir: string;
-  /** Workspace path used for delegation artifacts and stored agent files. */
-  agentWorkspaceWriteRoot: string;
   /** Whether server-side executors may run shell tools at all
    *  (GUILD_ALLOW_SHELL_TOOLS; default on with a sandbox runner, off
    *  otherwise — machine `execute` calls ride the exec policy instead). */
@@ -328,7 +325,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     releaseRepository: env.GUILD_RELEASE_REPOSITORY || null,
     poolMax,
     dataDir,
-    agentWorkspaceWriteRoot: env.GUILD_AGENT_WORKSPACE_WRITE_ROOT || env.GUILD_AGENT_WORKSPACE_ROOT || "/workspaces",
     allowShellTools,
     sandbox,
     approvalTimeoutMs,

@@ -112,51 +112,6 @@
       ]
     },
     {
-      "id": "agent-workspace-config",
-      "definition": "The small set of files at an agent workspace root (AGENTS.md, MEMORY.md) that seed the workspace and ride the system prompt.",
-      "canonical": "apps/server/src/agents/workspace-config.ts",
-      "types": [
-        "AgentConfigFiles"
-      ],
-      "aliases": [
-        "workspace-config",
-        "workspace-prompt-files"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/agents/workspace-config.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/agents/templates.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/agents/specialists.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
-    },
-    {
-      "id": "specialist",
-      "definition": "One member of the installable specialist pack: a named org agent with a fixed tool list, a playbook and a notes index.",
-      "canonical": "apps/server/src/agents/specialists.ts",
-      "types": [
-        "SpecialistDefinition"
-      ],
-      "aliases": [
-        "specialist-pack"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/agents/specialists.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
-    },
-    {
       "id": "connect-ticket",
       "definition": "A single-use, short-lived string that a client mints before a socket connect and spends on that connect.",
       "canonical": "apps/server/src/hub/tickets.ts",
@@ -412,16 +367,6 @@
     },
     {
       "where": "apps/server/src/agents/subagents.ts",
-      "concept": "agent",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/agents/specialists.ts",
-      "concept": "agent",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/agents/workspace-config.ts",
       "concept": "agent",
       "role": "domain"
     },

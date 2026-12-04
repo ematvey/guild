@@ -2,14 +2,13 @@
 // canonical chat path, derives the thread title from the first message, and
 // the run completes through the transcript projection.
 
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { readdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { kagentAnswer, setupGatewayStack, type GatewayStack } from "../support/gateway-stack.js";
-import { agentWorkspaceSubpath } from "../../agents/workspace-config.js";
 import { waitFor } from "../support/wait.js";
 
 let stack: GatewayStack;
@@ -181,8 +180,7 @@ describe("skills stay out of the agent workspace", () => {
     // work to do; the agent workspace must still hold no skill files.
     const install = await stack.env.db.query("SELECT 1 FROM skill_installs WHERE slug = 'workspace-isolation'");
     expect(install.rows).toHaveLength(1);
-    const workspace = path.join(agentRoot, agentWorkspaceSubpath(agent.org_id, agent.id));
-    expect(existsSync(path.join(workspace, "skills"))).toBe(false);
+    expect(readdirSync(agentRoot)).toEqual([]);
   }, 40_000);
 });
 
