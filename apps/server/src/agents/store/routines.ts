@@ -13,8 +13,9 @@ import type {
 } from "../types.js";
 
 const ROUTINE_COLUMNS = `r.id, r.agent_id, r.created_by_user_id, r.name, r.kind, r.schedule, r.timezone,
-  ${utcText("r.run_at")} AS run_at, r.prompt, r.context, r.delivery, r.enabled,
-  ${utcText("r.next_run_at")} AS next_run_at,
+  ${utcText("r.run_at")} AS run_at, r.prompt, r.context, r.delivery, r.kagent_schedule_id,
+  CASE WHEN r.kagent_schedule_id IS NULL THEN r.enabled ELSE NOT COALESCE(r.kagent_schedule_paused, true) END AS enabled,
+  ${utcText("(CASE WHEN r.kagent_schedule_id IS NULL THEN r.next_run_at ELSE r.kagent_next_execution_at END)")} AS next_run_at,
   ${utcText("r.created_at")} AS created_at, ${utcText("r.updated_at")} AS updated_at`;
 
 export const OCCURRENCE_COLUMNS = `o.id, o.routine_id, ${utcText("o.scheduled_for")} AS scheduled_for,
@@ -33,6 +34,7 @@ export function toRoutine(row: Record<string, unknown>): AgentRoutine {
     prompt: row.prompt as string,
     context: "isolated",
     delivery: row.delivery === "new_chat" ? "new_chat" : "thread",
+    ...(row.kagent_schedule_id ? { schedule_managed_by: "kagent" as const } : {}),
     enabled: Boolean(row.enabled),
     next_run_at:
       row.next_run_at === null || row.next_run_at === undefined
@@ -159,7 +161,7 @@ export async function writeRoutine(
 }
 
 /** Deletes one routine; false when the agent has no such routine. */
-export async function deleteRoutineRow(pool: PlatformPool, agentId: string, routineId: string): Promise<boolean> {
+export async function deleteRoutineRow(pool: PlatformPool | PoolClient, agentId: string, routineId: string): Promise<boolean> {
   const res = await pool.query("DELETE FROM agent_routines WHERE agent_id = $1 AND id = $2", [agentId, routineId]);
   return res.rowCount !== 0;
 }
@@ -220,4 +222,37 @@ export async function countPendingReminders(pool: PlatformPool, agentId: string)
     [agentId],
   );
   return Number(res.rows[0]?.count ?? 0);
+}
+
+export interface LinkedRoutineSchedule {
+  id: string;
+  schedule_id: string;
+  org_id: string;
+  user_id: string;
+}
+
+export async function linkedRoutineSchedules(pool: PlatformPool): Promise<LinkedRoutineSchedule[]> {
+  const { rows } = await pool.query<LinkedRoutineSchedule>(
+    `SELECT r.id, r.kagent_schedule_id AS schedule_id, a.org_id,
+            COALESCE(r.created_by_user_id, a.owner_user_id) AS user_id
+       FROM agent_routines r
+       JOIN agents a ON a.id = r.agent_id
+       WHERE r.kagent_schedule_id IS NOT NULL`,
+  );
+  return rows;
+}
+
+/** A changed upstream snapshot enters the existing Routine NOTIFY path. */
+export async function projectRoutineSchedule(
+  pool: PlatformPool, link: LinkedRoutineSchedule, paused: boolean, next: Date | null,
+): Promise<void> {
+  await pool.query(
+    `UPDATE agent_routines r
+       SET kagent_schedule_paused = $3, kagent_next_execution_at = $4
+     FROM agents a
+     WHERE r.id = $1 AND r.kagent_schedule_id = $2 AND a.id = r.agent_id AND a.org_id = $5
+       AND COALESCE(r.created_by_user_id, a.owner_user_id) = $6
+       AND (r.kagent_schedule_paused, r.kagent_next_execution_at) IS DISTINCT FROM ($3::boolean, $4::timestamptz)`,
+    [link.id, link.schedule_id, paused, next, link.org_id, link.user_id],
+  );
 }

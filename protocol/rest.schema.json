@@ -1194,6 +1194,7 @@
           "enum": ["thread", "new_chat"],
           "description": "Where a run's send_message lands: `thread` appends to the routine's one conversation per user; `new_chat` opens a conversation per message."
         },
+        "schedule_managed_by": { "const": "kagent" },
         "enabled": { "type": "boolean" },
         "next_run_at": { "type": ["string", "null"], "format": "date-time" },
         "created_at": { "$ref": "#/$defs/DateTime" },

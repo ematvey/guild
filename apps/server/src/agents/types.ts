@@ -191,6 +191,7 @@ export interface AgentRoutine {
   prompt: string;
   context: AgentRoutineContext;
   delivery: AgentRoutineDelivery;
+  schedule_managed_by?: "kagent";
   enabled: boolean;
   next_run_at: string | null;
   created_at: string;

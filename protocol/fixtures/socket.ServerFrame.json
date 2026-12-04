@@ -490,6 +490,7 @@
         "prompt": "Summarize yesterday's filings.",
         "context": "isolated",
         "delivery": "thread",
+        "schedule_managed_by": "kagent",
         "enabled": true,
         "next_run_at": "2026-11-03T08:00:00Z",
         "created_at": "2026-11-01T10:00:00Z",

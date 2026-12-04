@@ -141,9 +141,11 @@ can read it. Guild records the occurrence and projects its terminal outcome
 from the kagent Task. A successful one-time Routine retires.
 
 Recurring schedules can be provisioned against kagent’s Scheduled Run API.
-kagent owns those schedules and their execution records. Guild’s cloned
-Schedule records remain available as product data. Scheduled Run activation
-and delivery into Guild require their own integration.
+kagent owns those schedules and their execution records. Guild links the
+Routine to its upstream schedule ID and pushes the projected pause state and
+next execution over the existing Routine feed. Operators manage linked
+schedules through kagent. Scheduled Run delivery into Guild requires its own
+integration.
 
 ## Durability and recovery
 

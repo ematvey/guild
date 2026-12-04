@@ -28,6 +28,7 @@ import { NotifyHub } from "./platform/notify.js";
 import { clickhouseFromConfig, type ClickhouseClient } from "./platform/clickhouse.js";
 import { reportMalformedEventRows } from "./hub/protocol.js";
 import { SkillReadSink } from "./platform/skill-reads.js";
+import { KagentSchedules } from "./harness/kagent-schedules.js";
 import { UsageSink } from "./platform/usage.js";
 import { UsageReports } from "./platform/store/usage.js";
 import { TraceStore } from "./platform/trace.js";
@@ -84,6 +85,7 @@ export class PlatformContext implements PlatformStores {
    *  credentials. */
   readonly idpRecheck: IdpRecheck;
   readonly usage: UsageSink;
+  private readonly kagentSchedules: KagentSchedules;
   /** The org usage reads the admin assistant's guild tools make. */
   readonly usageReports: UsageReports;
   /** GenAI trace export and call analytics. */
@@ -165,6 +167,7 @@ export class PlatformContext implements PlatformStores {
     });
     this.clickhouse = clickhouseFromConfig(config);
     this.usage = new UsageSink(this.clickhouse);
+    this.kagentSchedules = new KagentSchedules(config.kagent.url, this.pool, log);
     this.usageReports = new UsageReports(this.clickhouse);
     this.trace = new TraceStore(this.clickhouse, config.tracePayloads, config.otlpTraceEndpoint, this.pool, config.otlpTraceUserEmail);
     this.conversationHistory = stores.conversationHistory;
@@ -273,6 +276,7 @@ export class PlatformContext implements PlatformStores {
       this.log.warn({ err: error }, "skill_reads table ensure failed");
     }
     await this.runtime.start();
+    this.kagentSchedules.start();
 
   }
 
@@ -308,6 +312,7 @@ export class PlatformContext implements PlatformStores {
    *  after a failed start. */
   async close(): Promise<void> {
     this.feed.stop();
+    await this.kagentSchedules.close();
     await this.runtime.close();
     await this.trace.drain(4_000);
     await this.notify.close();

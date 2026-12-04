@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { UserRow } from "../../platform/store/identity.js";
+import { linkedRoutineSchedules, projectRoutineSchedule } from "../../agents/store/routines.js";
 import { AgentStore } from "../../agents/store.js";
 import { ChatStore } from "../../platform/store/chats.js";
 import {
@@ -189,4 +190,33 @@ dbDescribe("routine store", () => {
       }),
     ).rejects.toMatchObject({ status: 400 });
   });
+  it("projects linked kagent state while preserving the original Routine settings", async () => {
+    const db = env!.db;
+    const routine = await createRoutine(db, agentId, {
+      name: "Linked schedule", kind: "cron", schedule: "0 9 * * *", timezone: "UTC",
+      prompt: "Prepare the fixture report.", enabled: true, created_by_user_id: owner.id,
+    });
+    const scheduleId = randomUUID();
+    await db.query("UPDATE agent_routines SET kagent_schedule_id=$2 WHERE id=$1", [routine.id, scheduleId]);
+    const link = (await linkedRoutineSchedules(db)).find(({ id }) => id === routine.id)!;
+    expect(link).toMatchObject({ org_id: orgId, user_id: owner.id, schedule_id: scheduleId });
+
+    await projectRoutineSchedule(db, link, true, null);
+    expect(await getRoutine(db, agentId, routine.id)).toMatchObject({
+      schedule_managed_by: "kagent", enabled: false, next_run_at: null,
+    });
+    await expect(updateRoutine(db, agentId, routine.id, { enabled: true })).rejects.toThrow("kagent configuration");
+    await expect(deleteRoutine(db, agentId, routine.id)).rejects.toThrow("kagent configuration");
+
+    const next = new Date("2031-02-03T09:00:00Z");
+    await projectRoutineSchedule(db, { ...link, user_id: randomUUID() }, false, next);
+    expect((await getRoutine(db, agentId, routine.id)).enabled).toBe(false);
+    await projectRoutineSchedule(db, link, false, next);
+    expect(await getRoutine(db, agentId, routine.id)).toMatchObject({
+      schedule_managed_by: "kagent", enabled: true, next_run_at: "2031-02-03T09:00:00Z",
+    });
+    const { rows } = await db.query("SELECT enabled, prompt FROM agent_routines WHERE id=$1", [routine.id]);
+    expect(rows[0]).toEqual({ enabled: true, prompt: "Prepare the fixture report." });
+  });
+
 });

@@ -226,6 +226,7 @@ export async function updateRoutine(
   return withTransaction(pool, async (client) => {
     const existing = await selectRoutine(client, agentId, routineId, true);
     if (existing === null) throw ApiError.notFound("no such routine");
+    if (existing.schedule_managed_by === "kagent") throw ApiError.conflict("managed_schedule", "Edit this schedule in the kagent configuration");
     const kind = patch.kind ?? existing.kind;
     if (kind !== "cron" && kind !== "once") throw ApiError.badRequest("kind must be cron or once");
     const timezone = cleanTimezone(patch.timezone ?? existing.timezone);
@@ -265,7 +266,12 @@ export async function updateRoutine(
 }
 
 export async function deleteRoutine(pool: PlatformPool, agentId: string, routineId: string): Promise<void> {
-  if (!(await deleteRoutineRow(pool, agentId, routineId))) throw ApiError.notFound("no such routine");
+  await withTransaction(pool, async (db) => {
+    const routine = await selectRoutine(db, agentId, routineId, true);
+    if (!routine) throw ApiError.notFound("no such routine");
+    if (routine.schedule_managed_by === "kagent") throw ApiError.conflict("managed_schedule", "Delete this schedule in the kagent configuration");
+    await deleteRoutineRow(db, agentId, routineId);
+  });
 }
 
 /** Inserts one occurrence. `(routine_id, scheduled_for)` is the idempotency

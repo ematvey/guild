@@ -217,6 +217,7 @@ function RoutineList({
                     <span className="truncate text-sm font-medium">{routine.name}</span>
                     {!routine.enabled && <ToneBadge tone="neutral">Paused</ToneBadge>}
                     {routine.kind === "once" && <ToneBadge tone="info">Reminder</ToneBadge>}
+                    {routine.schedule_managed_by && <ToneBadge tone="neutral">Managed by kagent</ToneBadge>}
                   </span>
                   <span
                     className="mt-0.5 block truncate text-xs text-muted-foreground"
@@ -417,30 +418,32 @@ function RoutineDetail({
                 {running ? <Loader2 className="animate-spin" /> : <Play />}
                 Run now
               </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label="Scheduled task actions" title="Scheduled task actions">
-                    <Ellipsis />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => void edit()} disabled={editing}>
-                    <Pencil /> Edit in chat
-                  </DropdownMenuItem>
-                  {routine.kind === "cron" && (
-                    <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
-                      {routine.enabled ? "Pause schedule" : "Resume schedule"}
+              {!routine.schedule_managed_by && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" aria-label="Scheduled task actions" title="Scheduled task actions">
+                      <Ellipsis />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => void edit()} disabled={editing}>
+                      <Pencil /> Edit in chat
                     </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
+                    {routine.kind === "cron" && (
+                      <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
+                        {routine.enabled ? "Pause schedule" : "Resume schedule"}
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </div>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <label htmlFor="routine-delivery" className="text-muted-foreground">Messages go to</label>
-          <Select value={routine.delivery} disabled={!canManage}
+          <Select value={routine.delivery} disabled={!canManage || Boolean(routine.schedule_managed_by)}
             onValueChange={(value) => void changeDelivery(value as AgentRoutine["delivery"])}>
             <SelectTrigger id="routine-delivery" className="w-fit max-w-full">
               <SelectValue />

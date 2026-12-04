@@ -476,6 +476,7 @@ export interface AgentRoutine {
   /** Where a run's send_message lands: `thread` appends to the routine's one
    *  conversation per user; `new_chat` opens a conversation per message. */
   delivery: "thread" | "new_chat";
+  schedule_managed_by?: "kagent";
   enabled: boolean;
   next_run_at: string | null;
   created_at: string;
