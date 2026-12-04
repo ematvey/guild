@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
 import { memberMessageOf } from "../chats/member-message.js";
-import { withTransaction, type PlatformPool, type PoolClient } from "../platform/db.js";
+import { withTransaction, type PlatformPool } from "../platform/db.js";
 import { insertEvent } from "../platform/store/thread.js";
 import { approvalRequestEvent, assistantMessageEvent, threadEventText, toolResultEvent, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
 import { modalityOf } from "../platform/domain/mime.js";
@@ -386,15 +386,6 @@ export class KagentTurns {
     this.sink?.dirty(command.chat_id);
   }
 
-  private async activityAnchor(command: KagentCommand, db: PoolClient) {
-    return (await db.query<{ turn: number; call_id: string; type: string }>(
-      `SELECT (payload->>'turn')::int AS turn, type,
-        coalesce(payload->>'call_id', payload->'blocks'->0->>'id') AS call_id
-        FROM thread_events WHERE chat_id = $1 AND id = $2`,
-      [command.chat_id, kagentEventId(`activity:${command.id}`)],
-    )).rows[0];
-  }
-
   private async projectActivity(command: KagentCommand, parts: A2aPart[]): Promise<void> {
     const activity = parts.flatMap((part) => {
       const kind = part.metadata?.["kagent.dev/a2a/part-type"];
@@ -408,7 +399,7 @@ export class KagentTurns {
     const chat = command.chat_id;
     await withTransaction(this.pool, async (db) => {
       await this.stores.turnCommands.lockHostedCommand(chat, command.id, db);
-      let anchor = await this.activityAnchor(command, db);
+      let anchor = await this.stores.threads.projectedActivityAnchor(chat, kagentEventId(`activity:${command.id}`), db);
       const turn = anchor?.turn ?? (await this.stores.threads.latestTurn(chat, db)) + 1;
       for (const { kind, id, name, data } of activity) {
         const response = data.response;
@@ -443,7 +434,7 @@ export class KagentTurns {
         await insertEvent(db, chat, id, turnErrorEvent(detail));
         return;
       }
-      const anchor = await this.activityAnchor(command, db);
+      const anchor = await this.stores.threads.projectedActivityAnchor(chat, kagentEventId(`activity:${command.id}`), db);
       const turn = anchor?.turn ?? (await this.stores.threads.latestTurn(chat, db)) + 1;
       const files = await this.stores.attachments.hostedFiles(chat, command.id, db);
       const attachments = files.map(({ id, filename, content_type, size_bytes }) => ({

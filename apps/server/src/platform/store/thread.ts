@@ -332,6 +332,15 @@ export class ThreadStore {
   }
 
   /** Highest `turn` value in the chat's log (0 when empty). */
+  async projectedActivityAnchor(chatId: string, eventId: string, db: PoolClient) {
+    return (await db.query<{ turn: number; call_id: string; type: string }>(
+      `SELECT (payload->>'turn')::int AS turn, type,
+        coalesce(payload->>'call_id', payload->'blocks'->0->>'id') AS call_id
+        FROM thread_events WHERE chat_id = $1 AND id = $2`,
+      [chatId, eventId],
+    )).rows[0];
+  }
+
   async latestTurn(chatId: string, db: PlatformPool | PoolClient = this.pool): Promise<number> {
     const res = await db.query<{ max: number | null }>(
       "SELECT max((payload->>'turn')::int) AS max FROM thread_events WHERE chat_id = $1",
