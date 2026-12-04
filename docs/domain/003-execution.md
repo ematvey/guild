@@ -144,8 +144,11 @@ Recurring schedules can be provisioned against kagent’s Scheduled Run API.
 kagent owns those schedules and their execution records. Guild links the
 Routine to its upstream schedule ID and pushes the projected pause state and
 next execution over the existing Routine feed. Operators manage linked
-schedules through kagent. Scheduled Run delivery into Guild requires its own
-integration.
+schedules through kagent. Guild imports each terminal execution once, records
+its Run and occurrence and delivers nonempty successful Task output to the
+Routine feed or a new Thread according to the Routine’s delivery setting.
+Failures remain in Routine history. In-progress scheduled executions are
+handled in kagent.
 
 ## Durability and recovery
 

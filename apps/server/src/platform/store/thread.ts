@@ -62,7 +62,7 @@ function pageOf(rows: readonly MessageEventDb[], limit: number): { rows: Message
 
 /** Inserts one event row (an id conflict returns the existing row) and
  *  notifies `guild_thread_committed` inside the caller's transaction. */
-async function insertEvent(
+export async function insertEvent(
   client: PoolClient,
   chatId: string,
   eventId: string,
@@ -332,8 +332,8 @@ export class ThreadStore {
   }
 
   /** Highest `turn` value in the chat's log (0 when empty). */
-  async latestTurn(chatId: string): Promise<number> {
-    const res = await this.pool.query<{ max: number | null }>(
+  async latestTurn(chatId: string, db: PlatformPool | PoolClient = this.pool): Promise<number> {
+    const res = await db.query<{ max: number | null }>(
       "SELECT max((payload->>'turn')::int) AS max FROM thread_events WHERE chat_id = $1",
       [chatId],
     );

@@ -227,13 +227,15 @@ export async function countPendingReminders(pool: PlatformPool, agentId: string)
 export interface LinkedRoutineSchedule {
   id: string;
   schedule_id: string;
+  agent_id: string;
+  personal: boolean;
   org_id: string;
   user_id: string;
 }
 
 export async function linkedRoutineSchedules(pool: PlatformPool): Promise<LinkedRoutineSchedule[]> {
   const { rows } = await pool.query<LinkedRoutineSchedule>(
-    `SELECT r.id, r.kagent_schedule_id AS schedule_id, a.org_id,
+    `SELECT r.id, r.kagent_schedule_id AS schedule_id, a.id AS agent_id, a.is_personal AS personal, a.org_id,
             COALESCE(r.created_by_user_id, a.owner_user_id) AS user_id
        FROM agent_routines r
        JOIN agents a ON a.id = r.agent_id

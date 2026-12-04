@@ -219,4 +219,45 @@ dbDescribe("routine store", () => {
     expect(rows[0]).toEqual({ enabled: true, prompt: "Prepare the fixture report." });
   });
 
+  it("delivers each terminal kagent result once and preserves failed executions", async () => {
+    const db = env!.db;
+    const chats = new ChatStore(db);
+    const threads = env!.app.platform.threads;
+    const routine = await createRoutine(db, agentId, {
+      name: "kagent reports", kind: "cron", schedule: "0 9 * * *", timezone: "UTC",
+      prompt: "Prepare a fixture report.", enabled: true, created_by_user_id: owner.id,
+    });
+    await db.query("UPDATE agent_routines SET kagent_schedule_id=$2 WHERE id=$1", [routine.id, randomUUID()]);
+    const link = (await linkedRoutineSchedules(db)).find(({ id }) => id === routine.id)!;
+    const make = (day: number, result: string, succeeded = true) => ({
+      id: randomUUID(), created: new Date(`2031-02-0${day}T09:00:00Z`),
+      completed: new Date(`2031-02-0${day}T09:00:01Z`), scheduled: new Date(`2031-02-0${day}T09:00:00Z`),
+      trigger: "routine" as const, prompt: routine.prompt, result, succeeded, error: succeeded ? "" : "fixture failure",
+      usage: { tokensIn: 40, tokensOut: 10, total: 50 },
+    });
+    const first = make(1, "First result");
+    const second = make(2, "Second result");
+    const failed = make(3, "", false);
+    await Promise.all([
+      store.runs.projectScheduledRun(chats, threads, link, first),
+      store.runs.projectScheduledRun(chats, threads, link, first),
+    ]);
+    await store.runs.projectScheduledRun(chats, threads, link, second);
+    await store.runs.projectScheduledRun(chats, threads, { ...link, user_id: randomUUID() }, failed);
+    expect(await store.runs.projectedScheduledRunIds([failed.id])).toEqual(new Set());
+    await store.runs.projectScheduledRun(chats, threads, link, failed);
+
+    const feed = await store.threads.scheduledTaskDeliveryChat(agentId, owner.id, routine.id, "thread");
+    expect(feed).not.toBeNull();
+    const result = await threads.listEvents(orgId, feed!);
+    expect(result.map(({ event }) => event)).toMatchObject([
+      { type: "assistant_message", turn: 1, blocks: [{ text: "First result" }] },
+      { type: "assistant_message", turn: 2, blocks: [{ text: "Second result" }] },
+    ]);
+    expect((await store.runs.listRoutineRuns(agentId, routine.id)).map(({ status, tokens }) => ({ status, tokens })))
+      .toEqual([{ status: "failed", tokens: 50 }, { status: "succeeded", tokens: 50 }, { status: "succeeded", tokens: 50 }]);
+    expect((await db.query("SELECT status FROM agent_routine_occurrences WHERE routine_id=$1 ORDER BY scheduled_for", [routine.id])).rows)
+      .toEqual([{ status: "done" }, { status: "done" }, { status: "failed" }]);
+  });
+
 });

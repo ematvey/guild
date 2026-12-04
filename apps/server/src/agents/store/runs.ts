@@ -5,7 +5,10 @@ import type { AgentRunStep as WireAgentRunStep } from "@guild/wire/rest";
 // routine list with each routine's last run.
 
 import { ApiError } from "../../platform/errors.js";
-import type { PlatformPool } from "../../platform/db.js";
+import { withTransaction, type PlatformPool } from "../../platform/db.js";
+import type { ChatStore } from "../../platform/store/chats.js";
+import { insertEvent, type ThreadStore } from "../../platform/store/thread.js";
+import { assistantMessageEvent, postedMessageEvent, userMessageEvent } from "../../platform/domain/thread-events.js";
 import { uuidv7 } from "../../platform/time.js";
 import type { TraceStore } from "../../platform/trace.js";
 import type { UserRow } from "../../platform/store/identity.js";
@@ -17,7 +20,7 @@ import type {
   AgentRunStep,
   AgentTrigger,
 } from "../types.js";
-import { listRoutines } from "./routines.js";
+import { listRoutines, type LinkedRoutineSchedule } from "./routines.js";
 import { notifySubagentTree } from "./tree.js";
 import { visiblePredicate } from "./access.js";
 import { RUN_COLUMNS, toRun } from "./rows.js";
@@ -332,6 +335,99 @@ export class AgentRunStore {
     const run = toRun(row);
     this.mirrorRun(run, outcome !== undefined);
     await notifySubagentTree(this.pool, identity.thread_id);
+  }
+
+  async projectedScheduledRunIds(ids: string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const { rows } = await this.pool.query<{ id: string }>("SELECT id FROM agent_runs WHERE id = ANY($1::uuid[])", [ids]);
+    return new Set(rows.map(({ id }) => id));
+  }
+
+  /** Publish a terminal upstream execution and its delivery in one commit.
+   * The upstream execution ID identifies the Run across repeated reads. */
+  async projectScheduledRun(
+    chats: Pick<ChatStore, "createChatOn">,
+    threads: Pick<ThreadStore, "latestTurn">,
+    link: LinkedRoutineSchedule,
+    outcome: {
+      id: string; created: Date; completed: Date; scheduled: Date; trigger: "routine" | "manual";
+      succeeded: boolean; prompt: string; result: string; error: string;
+      usage: { tokensIn: number; tokensOut: number; total: number } | undefined;
+    },
+  ): Promise<void> {
+    const run = await withTransaction(this.pool, async (db) => {
+      const { rows: routines } = await db.query<{ name: string; delivery: "thread" | "new_chat"; model: string }>(
+        `SELECT r.name, r.delivery, a.model FROM agent_routines r JOIN agents a ON a.id = r.agent_id
+          WHERE r.id = $1 AND r.kagent_schedule_id = $2 AND a.id = $3 AND a.org_id = $4
+            AND a.status = 'active' AND COALESCE(r.created_by_user_id,a.owner_user_id) = $5
+          FOR UPDATE OF r`,
+        [link.id, link.schedule_id, link.agent_id, link.org_id, link.user_id],
+      );
+      const routine = routines[0];
+      if (!routine) return undefined;
+      if ((await db.query("SELECT 1 FROM agent_runs WHERE id = $1", [outcome.id])).rows.length) return undefined;
+
+      const title = `${routine.name} — ${outcome.created.toISOString()}`;
+      const execution = await chats.createChatOn(db, link.org_id, link.user_id, title, null);
+      await db.query(
+        `INSERT INTO agent_threads (id, agent_id, user_id, chat_id, title, type, routine_id)
+         VALUES ($1, $2, $3, $4, $5, 'routine', $6)`,
+        [outcome.id, link.agent_id, link.user_id, execution.id, title, link.id],
+      );
+      await insertEvent(db, execution.id, uuidv7(), userMessageEvent(outcome.prompt));
+      const usage = { tokens_in: outcome.usage?.tokensIn ?? 0, tokens_out: outcome.usage?.tokensOut ?? 0, cost_usd: 0 };
+      if (outcome.succeeded && outcome.result.trim()) {
+        await insertEvent(db, execution.id, uuidv7(),
+          assistantMessageEvent(1, 1, [{ type: "text", text: outcome.result }], usage, routine.model));
+        const { rows: feeds } = await db.query<{ id: string; chat_id: string; live: boolean; generating: boolean }>(
+          `SELECT t.id, t.chat_id, c.generating,
+                  (c.deleted_at IS NULL AND c.archived_at IS NULL AND t.closed_at IS NULL) AS live
+             FROM agent_threads t JOIN chats c ON c.id = t.chat_id
+            WHERE t.routine_id = $1 AND t.agent_id = $2 AND t.user_id = $3 AND t.routine_feed
+              AND $4::boolean FOR UPDATE OF t, c`,
+          [link.id, link.agent_id, link.user_id, routine.delivery === "thread"],
+        );
+        const feed = feeds[0];
+        if (feed && !feed.live) await db.query("UPDATE agent_threads SET routine_feed = false WHERE id = $1", [feed.id]);
+        let destination: string;
+        if (feed?.live && !feed.generating) {
+          destination = feed.chat_id;
+          await db.query("UPDATE agent_threads SET origin_thread_id = $2 WHERE id = $1", [feed.id, outcome.id]);
+        } else {
+          const output = await chats.createChatOn(db, link.org_id, link.user_id, routine.name, null);
+          destination = output.id;
+          await db.query(
+            `INSERT INTO agent_threads (id, agent_id, user_id, chat_id, title, type, routine_id, routine_feed, origin_thread_id)
+             VALUES ($1, $2, $3, $4, $5, 'user', $6, $7, $8)`,
+            [uuidv7(), link.agent_id, link.user_id, destination, routine.name, link.id,
+              routine.delivery === "thread" && !feed?.live, outcome.id],
+          );
+        }
+        const turn = (await threads.latestTurn(destination, db)) + 1;
+        await insertEvent(db, destination, outcome.id, postedMessageEvent(turn, outcome.result, routine.model));
+      }
+
+      const { rows } = await db.query<Record<string, unknown>>(
+        `WITH r AS (
+           INSERT INTO agent_runs (id, agent_id, user_id, thread_id, routine_id, trigger, status, summary,
+                                   error_message, tokens, started_at, finished_at, created_at)
+           VALUES ($1, $2, $3, $1, $4, $5, $6, $7, $8, $9, $10, $11, $10)
+           RETURNING *)
+         SELECT ${RUN_COLUMNS} FROM r`,
+        [outcome.id, link.agent_id, link.user_id, link.id, outcome.trigger,
+          outcome.succeeded ? outcome.result.trim() ? "succeeded" : "silent" : "failed",
+          outcome.result.slice(0, 1_000) || routine.name, outcome.error || null,
+          outcome.usage?.total ?? 0, outcome.created, outcome.completed],
+      );
+      await db.query(
+        `INSERT INTO agent_routine_occurrences (id, routine_id, run_id, scheduled_for, status, attempts, last_error)
+         VALUES ($1, $2, $1, $3, $4, 1, $5)
+         ON CONFLICT (routine_id, scheduled_for) DO NOTHING`,
+        [outcome.id, link.id, outcome.scheduled, outcome.succeeded ? "done" : "failed", outcome.error || null],
+      );
+      return toRun(rows[0]!);
+    });
+    if (run) this.mirrorRun(run, true);
   }
 
   async updateRun(runId: string, patch: UpdateRunInput): Promise<AgentRun> {

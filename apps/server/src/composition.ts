@@ -167,7 +167,6 @@ export class PlatformContext implements PlatformStores {
     });
     this.clickhouse = clickhouseFromConfig(config);
     this.usage = new UsageSink(this.clickhouse);
-    this.kagentSchedules = new KagentSchedules(config.kagent.url, this.pool, log);
     this.usageReports = new UsageReports(this.clickhouse);
     this.trace = new TraceStore(this.clickhouse, config.tracePayloads, config.otlpTraceEndpoint, this.pool, config.otlpTraceUserEmail);
     this.conversationHistory = stores.conversationHistory;
@@ -178,6 +177,9 @@ export class PlatformContext implements PlatformStores {
       pool: this.pool,
       chats: stores.chats,
       trace: this.trace,
+    });
+    this.kagentSchedules = new KagentSchedules(config.kagent, this.pool, log, {
+      chats: this.chats, threads: this.threads, identity: this.identity, agents: this.agents,
     });
     this.runtime = new GuildRuntime({
       config,
