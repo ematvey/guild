@@ -484,7 +484,19 @@ export class AgentStateFeed {
       this.ctx.hub.memberSinksOfUser(member.userId).some((sink) => sink.activityList !== null));
     if (readers.length === 0) return;
     this.coalesce(`activity-list-refresh:${orgId ?? "all"}`, async () => {
-      const users = await this.ctx.identity.getUsers(readers.map((member) => member.userId));
+      const users = await this.ctx.identity.getUsers(readers.map((member) => member.userId)).catch(() => {
+        // No viewer row, so every watching socket hears that its list could
+        // not be read rather than keeping a stale one.
+        for (const member of readers) {
+          for (const sink of this.ctx.hub.memberSinksOfUser(member.userId)) {
+            const query = sink.activityList;
+            if (query !== null) {
+              sendChanged(sink, "activity_list", { type: "activity_list_unavailable", query });
+            }
+          }
+        }
+        return [];
+      });
       const orgByUser = new Map(readers.map(({ userId, orgId }) => [userId, orgId]));
       await Promise.all(users.flatMap((user) =>
         orgByUser.get(user.id) === user.org_id
