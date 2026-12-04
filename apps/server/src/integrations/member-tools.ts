@@ -102,7 +102,8 @@ export async function runMemberTool(
   raw: string,
   args: JsonObject,
   actingAs: string | null,
-  audit: { via: "script" | "app"; app_id?: string; function?: string },
+  audit: { via: "script" | "app" | "hosted"; app_id?: string; function?: string },
+  signal?: AbortSignal,
 ): Promise<MemberToolResult> {
   const callId = crypto.randomUUID();
   const started = Date.now();
@@ -113,7 +114,7 @@ export async function runMemberTool(
       callerId: caller.userId,
       callId,
       actingAs,
-    });
+    }, signal);
     body = { ok: true, content: outcome.content, meta: outcome.meta ?? null };
   } catch (error) {
     body = { ok: false, error: (error as Error).message };

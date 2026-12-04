@@ -16,7 +16,7 @@ import { connectorToolClass, mcpToolClass } from "./policy.js";
 import { singleLineDescription } from "../platform/registry-manifest.js";
 import type { Config } from "../config.js";
 import type { McpTool } from "./mcp.js";
-import { connectMcp } from "./mcp-gateway.js";
+import { connectMcp, mcpEndpoint } from "./mcp-gateway.js";
 import type { JsonObject } from "./shared.js";
 
 /** The narrow store surface the dispatcher re-resolves secrets through
@@ -217,20 +217,20 @@ export async function resolveIntegrations(
   gateway: IntegrationGateway,
   orgId: string,
   warn: (message: string) => void = () => {},
+  onlyMcpSlug?: string,
 ): Promise<IntegrationTurn[]> {
   const rows = await gateway.integrations.listEnabled(orgId);
   const masterKey = gateway.masterKey();
   const out: IntegrationTurn[] = [];
   for (const row of rows) {
+    if (onlyMcpSlug !== undefined && row.name !== onlyMcpSlug) continue;
     const config = (row.config ?? {}) as JsonObject;
     // An installed v2 bundle is the admin's explicit choice — a row
     // carrying an mcp.url resolves as MCP even when a compiled-in connector
     // of the same kind exists.
-    const mcpUrl =
-      config["mcp"] !== null && typeof config["mcp"] === "object" && !Array.isArray(config["mcp"])
-        ? (config["mcp"] as JsonObject)["url"]
-        : undefined;
-    if (typeof mcpUrl !== "string" || mcpUrl === "") {
+    const mcpUrl = mcpEndpoint(config);
+    if (mcpUrl === undefined) {
+      if (onlyMcpSlug !== undefined) continue;
       let connector: Connector | undefined;
       try {
         connector = await connectorFor(gateway, orgId, row.kind);

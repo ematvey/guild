@@ -3,6 +3,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { FastifyInstance } from "fastify";
 import protobuf from "protobufjs";
+import type { AgentStore } from "../../agents/store.js";
+import type { ChatsCtx, IdentityCtx } from "../route-contexts.js";
 import { isUuid } from "../time.js";
 
 const resolveIdentity = "/kagent.api.v1.AgentIdentityService/ResolveAgentIdentity";
@@ -24,6 +26,25 @@ const identityResponse = protobuf.parse(`
 interface ActorIdentity {
   sessionId: string;
   agent: { namespace: string; name: string };
+}
+
+export async function activeActorMember(
+  ctx: Pick<ChatsCtx, "chats"> & Pick<IdentityCtx, "identity"> & { agents: Pick<AgentStore, "requireAccess"> },
+  actor: ActorIdentity,
+) {
+  const scope = await ctx.chats.activeMemberForSession(actor.sessionId, actor.agent.namespace, actor.agent.name);
+  if (!scope) return undefined;
+  try {
+    const member = await ctx.identity.getUser(scope.user_id);
+    const { agent } = await ctx.agents.requireAccess(member, scope.agent_id, "use");
+    return agent.status === "active" ? { scope, member, agent } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function mcpText(value: unknown, isError = false) {
+  return { isError, content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) }] };
 }
 
 async function authenticateActor(client: Client, audience: string, authorization: string | undefined): Promise<ActorIdentity | null> {

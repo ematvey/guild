@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { mcpConnect } from "./mcp.js";
 
+export function mcpEndpoint(config: unknown): string | undefined {
+  if (!config || typeof config !== "object" || !("mcp" in config)) return undefined;
+  const mcp = config.mcp;
+  if (!mcp || typeof mcp !== "object" || !("url" in mcp)) return undefined;
+  return typeof mcp.url === "string" && mcp.url !== "" ? mcp.url : undefined;
+}
+
 export function mcpGatewayRoute(gateway: string, endpoint: string): string {
   const url = new URL(endpoint);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash || url.search) {

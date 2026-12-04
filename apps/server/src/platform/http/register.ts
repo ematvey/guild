@@ -24,6 +24,7 @@ import { registerChatsRoutes } from "./chats.js";
 import { registerToolArtifactRoutes } from "./tool-artifacts.js";
 import { registerMachineTools } from "./machine-tools.js";
 import { registerPersonalMcpTools } from "./personal-mcp-tools.js";
+import { registerOrgMcpTools } from "./org-mcp-tools.js";
 import { registerMachineRoutes } from "./machines.js";
 import { registerWsRoutes } from "./ws.js";
 import { registerRegistryRoutes } from "./registry.js";
@@ -78,6 +79,7 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     registerMachineRoutes(scope, chats, auth);
     registerMachineTools(scope, ctx);
     registerPersonalMcpTools(scope, ctx);
+    registerOrgMcpTools(scope, ctx);
     registerWsRoutes(scope, chats, auth);
     registerChatsRoutes(scope, chats, gateway, auth, ctx.objects);
     registerToolArtifactRoutes(scope, chats, auth, infra);

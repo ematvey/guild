@@ -7,11 +7,7 @@ import type { UserMcpRow } from "../store/user-mcp.js";
 import { sortedJson } from "../domain/json.js";
 import type { AgentStore } from "../../agents/store.js";
 import type { ChatsCtx, IdentityCtx } from "../route-contexts.js";
-import { registerActorMcp } from "./actor-mcp.js";
-
-function text(value: unknown, isError = false) {
-  return { isError, content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) }] };
-}
+import { activeActorMember, mcpText as text, registerActorMcp } from "./actor-mcp.js";
 
 export function registerPersonalMcpTools(
   app: FastifyInstance,
@@ -26,17 +22,7 @@ export function registerPersonalMcpTools(
     name: "guild-personal-mcp",
     bodyLimit: 32 * 1024,
   }, (server, actor) => {
-    const memberScope = async () => {
-      const scope = await ctx.chats.activeMemberForSession(actor.sessionId, actor.agent.namespace, actor.agent.name);
-      if (!scope) return undefined;
-      try {
-        const member = await ctx.identity.getUser(scope.user_id);
-        const { agent } = await ctx.agents.requireAccess(member, scope.agent_id, "use");
-        return agent.status === "active" ? scope : undefined;
-      } catch {
-        return undefined;
-      }
-    };
+    const memberScope = async () => (await activeActorMember(ctx, actor))?.scope;
     const unavailable = text("No active Member Thread is available.", true);
     server.registerTool("personal_mcp_list_connections", {
       description: "List the current Member's enabled personal MCP connections by name.",

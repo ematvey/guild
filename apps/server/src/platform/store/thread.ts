@@ -223,7 +223,7 @@ export class ThreadStore {
   /** Claims one exact hosted tool approval. A dispatch with an uncertain outcome
    * requires a fresh approval rather than replaying the original operation. */
   async claimKagentDispatch(
-    chatId: string, taskId: string, tool: "project_write_text" | "project_execute" | "personal_mcp_call", args: string,
+    chatId: string, taskId: string, tool: "project_write_text" | "project_execute" | "personal_mcp_call" | "org_mcp_call", args: string,
   ): Promise<boolean> {
     const result = await this.pool.query(
       `INSERT INTO kagent_dispatch_approvals(request_event_id)
@@ -239,7 +239,7 @@ export class ThreadStore {
          AND req.payload->>'name' = $3 AND req.payload->>'arguments' = $4
          AND decision.payload->>'approved' = 'true' AND decision.payload->>'expired' = 'false'
          AND c.archived_at IS NULL AND c.deleted_at IS NULL
-         AND CASE WHEN $3 = 'personal_mcp_call' THEN NOT c.internal ELSE EXISTS (
+         AND CASE WHEN $3 IN ('personal_mcp_call', 'org_mcp_call') THEN NOT c.internal ELSE EXISTS (
            SELECT 1 FROM projects p WHERE p.id = c.project_id AND p.org_id = c.org_id
              AND p.user_id = c.user_id AND p.archived_at IS NULL
              AND tc.payload->'machine_binding' = jsonb_build_array(p.id, p.machine_id, p.folder)

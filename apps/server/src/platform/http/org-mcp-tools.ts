@@ -1,0 +1,97 @@
+import { createHash } from "node:crypto";
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import type { AgentStore } from "../../agents/store.js";
+import { mcpEndpoint } from "../../integrations/mcp-gateway.js";
+import { runMemberTool } from "../../integrations/member-tools.js";
+import { resolveIntegrations, type IntegrationTurn } from "../../integrations/plugins.js";
+import { toolOffered } from "../../integrations/policy.js";
+import { sortedJson } from "../domain/json.js";
+import type { ChatsCtx, GatewayCtx, IdentityCtx } from "../route-contexts.js";
+import { IntegrationAccessStore } from "../store/integration-access.js";
+import { activeActorMember, mcpText as text, registerActorMcp } from "./actor-mcp.js";
+
+function integrationRef(turn: IntegrationTurn): string {
+  return createHash("sha256").update(JSON.stringify(sortedJson([turn.identityKey, turn.rowConfig]))).digest("hex");
+}
+
+export function registerOrgMcpTools(
+  app: FastifyInstance,
+  ctx: GatewayCtx & Pick<IdentityCtx, "config" | "identity" | "events">
+    & Pick<ChatsCtx, "chats" | "threads"> & { agents: Pick<AgentStore, "requireAccess"> },
+  access: Pick<IntegrationAccessStore, "chatAgentReach"> = new IntegrationAccessStore(ctx.integrations.pool),
+): void {
+  if (!ctx.config.mcpGateway) return;
+  registerActorMcp(app, {
+    controllerUrl: ctx.config.kagent.url,
+    audience: "guild-org-mcp",
+    path: "/api/v1/internal/org-mcp",
+    name: "guild-org-mcp",
+    bodyLimit: 32 * 1024,
+  }, (server, actor) => {
+    const unavailable = text("No authorized organization connection is available.", true);
+    const scopeFor = async () => {
+      const current = await activeActorMember(ctx, actor);
+      if (!current) return undefined;
+      const reach = await access.chatAgentReach(current.scope.chat_id);
+      if (!reach) return undefined;
+      return { ...current, ceilings: new Map(reach.entries.map(({ slug, ceiling }) => [slug, ceiling])) };
+    };
+    const lookup = async (slug: string) => {
+      const current = await scopeFor();
+      const ceiling = current?.ceilings.get(slug);
+      if (!current || !ceiling) return undefined;
+      const [turn] = await resolveIntegrations(ctx, current.scope.org_id, undefined, slug);
+      if (!turn) return undefined;
+      const tools = turn.tools.filter((info) => toolOffered(turn, info, ceiling, current.member.role, !current.agent.is_personal));
+      return { ...current, turn, tools };
+    };
+    const slug = z.string().min(1).max(64);
+    server.registerTool("org_mcp_list_connections", {
+      description: "List enabled organization MCP connections granted to this Agent.",
+      annotations: { readOnlyHint: true },
+    }, async () => {
+      const current = await scopeFor();
+      if (!current) return unavailable;
+      const rows = await ctx.integrations.listEnabled(current.scope.org_id);
+      return text(rows.filter((row) => current.ceilings.has(row.name) && mcpEndpoint(row.config) !== undefined)
+        .map(({ name }) => name));
+    });
+    server.registerTool("org_mcp_describe_connection", {
+      description: "Describe the tools this Agent can use on one organization MCP connection and return its current integration_ref.",
+      inputSchema: { integration: slug },
+      annotations: { readOnlyHint: true },
+    }, async ({ integration }) => {
+      const resolved = await lookup(integration);
+      if (!resolved) return unavailable;
+      return text({
+        integration_ref: integrationRef(resolved.turn),
+        tools: resolved.tools.map(({ raw, spec }) => ({ name: raw, description: spec.description, inputSchema: spec.parameters })),
+      });
+    });
+    server.registerTool("org_mcp_call", {
+      description: "Invoke a tool on an organization MCP connection after Member approval of the exact call.",
+      inputSchema: {
+        integration: slug,
+        integration_ref: z.string().regex(/^[0-9a-f]{64}$/),
+        tool: z.string().min(1).max(256),
+        args: z.record(z.string(), z.unknown()),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    }, async (input, { signal }) => {
+      const resolved = await lookup(input.integration);
+      if (!resolved?.tools.some(({ raw }) => raw === input.tool) || input.integration_ref !== integrationRef(resolved.turn)) {
+        return unavailable;
+      }
+      const { member, scope, turn } = resolved;
+      signal.throwIfAborted();
+      if (!await ctx.threads.claimKagentDispatch(scope.chat_id, scope.task_id, "org_mcp_call", JSON.stringify(sortedJson(input)))) {
+        return text("This organization tool call requires a new approval for the exact connection, tool and arguments.", true);
+      }
+      const result = await runMemberTool(ctx, ctx.events, {
+        org: scope.org_id, userId: member.id, email: member.email, role: member.role,
+      }, turn, input.tool, input.args, member.email, { via: "hosted" }, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
+      return result.ok ? text(result.content.slice(0, 32_768)) : text("The organization tool outcome could not be confirmed.", true);
+    });
+  });
+}

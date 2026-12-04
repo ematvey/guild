@@ -5,12 +5,16 @@ import protobuf from "protobufjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { registerMachineTools } from "../platform/http/machine-tools.js";
 import { registerPersonalMcpTools } from "../platform/http/personal-mcp-tools.js";
+import { registerOrgMcpTools } from "../platform/http/org-mcp-tools.js";
+import * as plugins from "../integrations/plugins.js";
 
 const sessionId = "00000000-0000-4000-8000-000000000001";
 const audience = Buffer.from(JSON.stringify({ aud: ["guild-machine-tools"] })).toString("base64url");
 const authorization = `Bearer test.${audience}.credential`;
 const personalAudience = Buffer.from(JSON.stringify({ aud: "guild-personal-mcp" })).toString("base64url");
 const personalAuthorization = `Bearer test.${personalAudience}.credential`;
+const orgAudience = Buffer.from(JSON.stringify({ aud: "guild-org-mcp" })).toString("base64url");
+const orgAuthorization = `Bearer test.${orgAudience}.credential`;
 const identity = protobuf.parse(`
   syntax = "proto3";
   message Agent { string namespace = 1; string name = 2; }
@@ -26,6 +30,8 @@ describe("paired Project execution", () => {
   const requireAccess = vi.fn();
   const listConnections = vi.fn();
   const connectionHeaders = vi.fn();
+  const orgReach = vi.fn();
+  const audit = vi.fn();
   let port: number;
 
   beforeAll(async () => {
@@ -41,7 +47,7 @@ describe("paired Project execution", () => {
       },
     }, {
       resolve: (call: ServerUnaryCall<object, object>, callback: sendUnaryData<object>) => {
-        if (![authorization, personalAuthorization].includes(String(call.metadata.get("authorization")[0]))) {
+        if (![authorization, personalAuthorization, orgAuthorization].includes(String(call.metadata.get("authorization")[0]))) {
           callback({ code: 16 });
           return;
         }
@@ -77,6 +83,17 @@ describe("paired Project execution", () => {
       userMcp: { listEnabled: listConnections, connectionHeaders },
       threads: { claimKagentDispatch: claim },
     } as unknown as Parameters<typeof registerPersonalMcpTools>[1]);
+    registerOrgMcpTools(app, {
+      config: { mcpGateway: "http://gateway.example.test", kagent: { url: `http://127.0.0.1:${port}` } },
+      masterKey: () => Buffer.alloc(32),
+      identity: { getUser: async (userId: string) => ({ id: userId, role: "member", email: "user@example.test" }) },
+      agents: { requireAccess },
+      chats: { activeMemberForSession: activeMember },
+      threads: { claimKagentDispatch: claim },
+      events: { emit: audit },
+      integrationSecrets: { resolve: async () => [] },
+    } as unknown as Parameters<typeof registerOrgMcpTools>[1], { chatAgentReach: orgReach });
+
   });
 
   afterAll(async () => {
@@ -209,6 +226,63 @@ describe("paired Project execution", () => {
       expect(calls).toEqual([{ name: "sample", arguments: { a: 1, b: 2 } }]);
     } finally {
       upstream.mockRestore();
+    }
+  });
+
+  it("honors hosted Agent integration ceilings, impersonation policy, and exact approval", async () => {
+    const turn: plugins.IntegrationTurn = {
+      executor: "mcp", slug: "fixture", kind: "fixture", description: "Fixture", guide: null,
+      rowConfig: { mcp: { url: "https://connector.example.test/mcp" } }, secretNames: [], identityKey: "email",
+      tools: [
+        { raw: "read", class: "read", spec: { name: "fixture_read", description: "", parameters: {} } },
+        { raw: "write", class: "write", spec: { name: "fixture_write", description: "", parameters: {} } },
+        { raw: "manage", class: "admin", spec: { name: "fixture_manage", description: "", parameters: {} } },
+      ],
+    };
+    activeMember.mockResolvedValue({ chat_id: "chat", task_id: "task", org_id: "org", user_id: "member", agent_id: "agent" });
+    requireAccess.mockResolvedValue({ agent: { status: "active", is_personal: false } });
+    orgReach.mockResolvedValue({ entries: [{ slug: "fixture", ceiling: "read" }] });
+    claim.mockClear().mockResolvedValue(false);
+    const discover = vi.spyOn(plugins, "resolveIntegrations").mockResolvedValue([turn]);
+    const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, opts) => {
+      expect(new Headers(opts?.headers).get("x-guild-acting-as")).toBe("user@example.test");
+      const { method, id } = JSON.parse(String(opts?.body));
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      const result = method === "initialize" ? { serverInfo: { name: "fixture" } }
+        : { content: [{ type: "text", text: "organization result" }] };
+      return Response.json({ jsonrpc: "2.0", id, result });
+    });
+    const invoke = (name: string, args: Record<string, unknown>, authorization = orgAuthorization) => app.inject({
+      method: "POST",
+      url: "/api/v1/internal/org-mcp",
+      headers: { authorization, accept: "application/json, text/event-stream" },
+      payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    });
+    try {
+      expect((await invoke("org_mcp_describe_connection", { integration: "fixture" }, personalAuthorization)).statusCode).toBe(401);
+      expect((await invoke("org_mcp_describe_connection", { integration: "denied" })).json().result.isError).toBe(true);
+      expect(discover).not.toHaveBeenCalled();
+      const described = (await invoke("org_mcp_describe_connection", { integration: "fixture" })).json().result;
+      const descriptor = JSON.parse(described.content[0].text);
+      expect(descriptor.tools.map((tool: { name: string }) => tool.name)).toEqual(["read"]);
+      const input = { integration: "fixture", integration_ref: descriptor.integration_ref, tool: "read", args: {} };
+      expect((await invoke("org_mcp_call", { ...input, tool: "write" })).json().result.isError).toBe(true);
+      discover.mockResolvedValueOnce([{ ...turn, impersonated: true }]);
+      expect((await invoke("org_mcp_call", input)).json().result.isError).toBe(true);
+      expect(claim).not.toHaveBeenCalled();
+      expect((await invoke("org_mcp_call", input)).json().result.isError).toBe(true);
+      expect(upstream).not.toHaveBeenCalled();
+
+      claim.mockResolvedValueOnce(true);
+      expect((await invoke("org_mcp_call", input)).json().result).toMatchObject({
+        isError: false, content: [{ text: "organization result" }],
+      });
+      expect(claim).toHaveBeenLastCalledWith("chat", "task", "org_mcp_call",
+        JSON.stringify({ args: {}, integration: "fixture", integration_ref: descriptor.integration_ref, tool: "read" }));
+      expect(audit).toHaveBeenCalledWith("org", "integration.tool_called", expect.objectContaining({ via: "hosted", ok: true }));
+    } finally {
+      upstream.mockRestore();
+      discover.mockRestore();
     }
   });
 

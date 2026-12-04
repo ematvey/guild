@@ -6,7 +6,7 @@
 // `api` tool in integrations/api-tool.ts).
 
 import type { McpPeer } from "./mcp.js";
-import { connectMcp } from "./mcp-gateway.js";
+import { connectMcp, mcpEndpoint } from "./mcp-gateway.js";
 import type { PluginSecretSource, IntegrationTurn } from "./plugins.js";
 import { mcpRequestHeaders } from "./mcp-headers.js";
 import { callSignals, type JsonObject, type ToolOutcome } from "./shared.js";
@@ -78,9 +78,8 @@ export async function callPlugin(
   // MCP plugin: a short-lived call connection keeps caller and call ID
   // exact.
   const secrets = await source.integrationSecrets.resolve(identity.orgId, turn.slug, turn.secretNames, masterKey);
-  const url = (turn.rowConfig as JsonObject)["mcp"];
-  const mcpUrl = url !== null && typeof url === "object" ? (url as JsonObject)["url"] : undefined;
-  if (typeof mcpUrl !== "string") throw new Error("mcp url missing");
+  const mcpUrl = mcpEndpoint(turn.rowConfig);
+  if (!mcpUrl) throw new Error("mcp url missing");
   const headers = mcpRequestHeaders(
     turn.rowConfig,
     { callId: identity.callId, orgId: identity.orgId, caller: identity.callerId, actingAs: identity.actingAs },
