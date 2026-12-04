@@ -824,52 +824,11 @@ describe("admin integration save path", () => {
     expect(JSON.parse(res.body).error.code).toBe("missing_secrets");
   });
 
-  it("a broken config is a 400 with the connector's validation text", async () => {
-    await seedIntegration("posthog", {}, false);
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
-      items: { id: string; name: string }[];
-    };
-    const id = rows.items.find((r) => r.name === "posthog")!.id;
-    const res = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      { config: { base_url: connectorBase(), project_id: -1 } },
-    );
-    expect(res.statusCode).toBe(400);
-    expect(JSON.parse(res.body).error.message).toContain(
-      "invalid integration config: posthog config requires a numeric project_id",
-    );
-  });
-
-  it("a required number setting is filled by a number, not only by a string", async () => {
+  it("refuses enabling a PostHog MCP row without a configured URL", async () => {
     const id = await seedIntegration("posthog", {}, false);
-    const saved = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      {
-        config: { base_url: connectorBase(), project_id: 7 },
-        secrets: { api_key: "phx_test" },
-      },
-    );
-    expect(saved.statusCode).toBe(200);
-    const row = (
-      await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [id])
-    ).rows[0]!;
-    expect(row.config.project_id).toBe(7);
-    const missing = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      { config: { base_url: connectorBase() } },
-    );
-    expect(missing.statusCode).toBe(400);
-    expect(JSON.parse(missing.body).error.message).toBe(
-      "invalid integration config: posthog config requires a numeric project_id",
-    );
+    const res = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, { enabled: true });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).error.message).toBe("mcp plugin needs an mcp.url before enabling");
   });
 
   it("a settings save never touches the tools curation map (the PUT tools endpoint is its only writer)", async () => {
