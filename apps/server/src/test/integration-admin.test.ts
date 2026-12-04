@@ -807,13 +807,13 @@ describe("admin integration save path", () => {
   });
 
   it("enabling without the declared secrets is a 409 missing_secrets", async () => {
-    await seedIntegration("gitlab", { base_url: connectorBase() }, false);
+    await seedIntegration("hubspot", { mcp: { url: "https://api.hubapi.com/guild-mcp" } }, false);
     const rows = JSON.parse(
       (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
     ) as {
       items: { id: string; name: string }[];
     };
-    const id = rows.items.find((r) => r.name === "gitlab")!.id;
+    const id = rows.items.find((r) => r.name === "hubspot")!.id;
     const res = await call(
       "PUT",
       `/api/v1/admin/integrations/${id}`,
