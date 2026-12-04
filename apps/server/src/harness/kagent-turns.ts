@@ -288,7 +288,11 @@ export class KagentTurns {
       role: "ROLE_USER",
       extensions: [HITL_EXTENSION],
       parts: [{ text: "The Thread owner answered the tool approval request." }],
-      metadata: { [HITL_EXTENSION]: { type: "tool_approval_response", approvals } },
+      metadata: {
+        [HITL_EXTENSION]: { type: "tool_approval_response", approvals },
+        "guild.approvals.approved": approvals.filter((decision) => decision.approved).length,
+        "guild.approvals.denied": approvals.filter((decision) => !decision.approved).length,
+      },
     };
     if (this.resuming.has(task.id)) return;
     this.resuming.add(task.id);
