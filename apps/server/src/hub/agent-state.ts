@@ -451,12 +451,12 @@ export class AgentStateFeed {
     if (query === null) return;
     await this.chains.run(`activity-list:${user.id}`, "activity_list", async () => {
       if (sink.activityList !== query) return;
-      const viewer = seed ? (await this.ctx.identity.getUsers([user.id]))[0] : user;
-      if (viewer?.org_id !== user.org_id) return;
       const days = query.period === "24h" ? 1 : query.period === "7d" ? 7 : 30;
       let conversations: ActivityConversationRow[];
       let total: number;
       try {
+        const viewer = seed ? (await this.ctx.identity.getUsers([user.id]))[0] : user;
+        if (viewer?.org_id !== user.org_id) return;
         const result = await this.ctx.conversationHistory.list({
           orgId: viewer.org_id, userId: ownerScope(viewer), from: new Date(Date.now() - days * 86_400_000),
           includeBackground: query.background && readsWholeOrg(viewer),

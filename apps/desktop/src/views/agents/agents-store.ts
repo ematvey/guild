@@ -201,6 +201,7 @@ function dropSeeds(): void {
  *  connect push replaces it. */
 export function resetAgentSlices(): void {
   activityList.set(null);
+  activityListError.set(null);
   dropSeeds();
   agentStore.update((state) => ({ ...state, runs: {}, threads: {}, routines: {}, coordination: {}, errors: {}, epoch: ++epochCounter }));
 }
@@ -209,6 +210,7 @@ export function resetAgentSlices(): void {
  *  the next session. */
 export function clearAgentState(): void {
   dropSeeds();
+  activityListError.set(null);
   agentStore.set({ ...EMPTY, epoch: ++epochCounter });
 }
 registerSessionReset(clearAgentState);
