@@ -15,6 +15,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { UserMcpRow } from "../store/user-mcp.js";
 import type { IdentityCtx } from "../route-contexts.js";
 import { ApiError } from "../errors.js";
 import { requireUser, parseUuidParam, requireJsonBody, sendJson } from "./error.js";
@@ -97,7 +98,7 @@ export async function probeServer(server: {
   usedNames?: ReadonlySet<string>;
   url: string;
   headers?: Record<string, string>;
-  connect?: () => Promise<McpPeer>;
+  connect?: () => Promise<Pick<McpPeer, "serverName" | "listTools">>;
   oauth?: boolean;
 }): Promise<
   | { ok: true; name: string; tools: { name: string; call_name: string; description: string }[] }
@@ -120,6 +121,25 @@ export async function probeServer(server: {
     };
   } catch (error) {
     return { ok: false, error: (error as Error).message };
+  }
+}
+
+async function connectOAuthProbe(auth: IdentityCtx, row: UserMcpRow) {
+  await validateUrl(row.url);
+  const signal = AbortSignal.timeout(20_000);
+  const key = auth.masterKey();
+  const headers = await auth.userMcp.connectionHeaders(row, key, oauthPost, signal);
+  const inspect = async (credentials: Record<string, string>) => {
+    const peer = await mcpConnect(row.url, credentials, signal, "error");
+    const tools = await peer.listTools();
+    return { serverName: peer.serverName, listTools: async () => tools };
+  };
+  try {
+    return await inspect(headers);
+  } catch (error) {
+    if (!(error instanceof Error) || error.cause !== 401) throw error;
+    const renewed = await auth.userMcp.connectionHeaders(row, key, oauthPost, signal, headers.Authorization);
+    return inspect(renewed);
   }
 }
 
@@ -258,7 +278,7 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
     const { org_id: orgId, id: userId } = user;
     const key = auth.masterKey();
     try {
-      const draft = await auth.userMcp.exchangeOAuthCompletion(completion, orgId, userId, key);
+      const draft = await auth.userMcp.exchangeOAuthCompletion(completion, orgId, userId, key, oauthPost);
       if (!draft) throw new Error("This authorization code expired or was already used");
       const existing = await auth.userMcp.list(orgId, userId);
       const probe = await probeServer({
@@ -371,7 +391,7 @@ export function registerUserMcpRoutes(app: FastifyInstance, auth: IdentityCtx): 
     const connection =
       row.oauth_enc === null
         ? { headers: auth.userMcp.resolveHeaders(row.headers_enc, auth.masterKey()) }
-        : { connect: () => auth.userMcp.connect(row, auth.masterKey(), AbortSignal.timeout(20_000)) };
+        : { connect: () => connectOAuthProbe(auth, row) };
     sendJson(reply, await probeServer({ name: row.name, url: row.url, ...connection }));
     return reply;
   };

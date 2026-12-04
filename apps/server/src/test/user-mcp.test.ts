@@ -379,8 +379,13 @@ describe("user mcp routes", () => {
       expect(await store.get(orgId, member2Id, row.id)).toBeNull();
       expect(row.oauth_enc?.toString()).not.toContain("initial-token");
       rejectInitial = true;
-      const peers = await Promise.all([store.connect(row, master), store.connect(row, master)]);
-      for (const peer of peers) expect(await peer.listTools()).toMatchObject([{ name: "sample" }]);
+      const probe = () => stack.env.app.inject({
+        method: "GET", url: `/api/v1/mcp/servers/${row.id}/tools`, headers: auth(),
+      });
+      for (const response of await Promise.all([probe(), probe()])) {
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({ ok: true, tools: [{ name: "sample" }] });
+      }
       expect(refreshes).toBe(1);
       await store.delete(orgId, stack.memberId, row.id);
     } finally {
