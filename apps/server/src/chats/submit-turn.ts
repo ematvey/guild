@@ -110,7 +110,7 @@ export async function submitTurn(
 
   const attachmentIds = optionalUuidArrayField(body, "attachment_ids");
   const attachmentRows = await auth.attachments.list(user.org_id, chatId);
-  const { chips, inline } = await buildTurnText(objects, user.org_id, attachmentIds, attachmentRows);
+  const { chips, inline, images } = await buildTurnText(objects, user.org_id, attachmentIds, attachmentRows);
   const content = [userMessageText, inline].filter((part) => part !== "").join("\n\n");
   // The machine turn's client-assembled skills index (additive wire field;
   // the desktop sends it, browser clients do not).
@@ -149,7 +149,7 @@ export async function submitTurn(
       orgId: user.org_id,
       requestId: commandId,
       content,
-      images: [],
+      images,
       model,
       ...(sendMode !== undefined ? { sendMode } : {}),
       ...(skillsIndex !== undefined ? { skillsIndex } : {}),

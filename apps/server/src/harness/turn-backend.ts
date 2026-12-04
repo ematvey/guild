@@ -9,8 +9,8 @@ export interface SubmitTurnInput {
   requestId: string;
   /** Composed user turn content (typed message + inlined attachment text). */
   content: string;
-  /** Model-facing image parts (data URIs), when the route supports them. */
-  images: { mimeType: string; data: string }[];
+  /** Image attachments carried by kagent file parts. */
+  images: { filename?: string; mimeType: string; data: string }[];
   model: string | null;
   /** Requested placement when the conversation is busy: "steer" places the
    *  input after the current tool round and joins the running turn;

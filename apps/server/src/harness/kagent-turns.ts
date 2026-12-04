@@ -58,7 +58,6 @@ export class KagentTurns {
   }
 
   async submit(chatId: string, orgId: string, input: SubmitTurnInput): Promise<number> {
-    if (input.images.length > 0) throw ApiError.badRequest("Image input is unavailable for this agent");
     const owner = await this.stores.chats.ownerOf(chatId);
     if (!owner || owner.org_id !== orgId) throw ApiError.notFound("no such thread");
     const ref = await agentThreadForChat(this.pool, chatId);
@@ -132,7 +131,11 @@ export class KagentTurns {
       for await (const event of client.send({
         messageId: command.id,
         role: "ROLE_USER",
-        parts: quote ? [{ text: quote }, { text }] : [{ text }],
+        parts: [
+          ...(quote ? [{ text: quote }] : []),
+          { text },
+          ...input.images.map(({ data, mimeType, filename }) => ({ raw: data, mediaType: mimeType, filename })),
+        ],
         ...(sessionId ? { contextId: sessionId } : {}),
       }, this.shutdown.signal)) {
         if (event.task) task = event.task;

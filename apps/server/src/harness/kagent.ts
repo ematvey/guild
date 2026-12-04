@@ -5,6 +5,9 @@ export const HITL_EXTENSION = "https://kagent.dev/extensions/hitl/v1";
 
 export interface A2aPart {
   text?: string;
+  raw?: string;
+  filename?: string;
+  mediaType?: string;
   data?: unknown;
   metadata?: Record<string, unknown>;
 }
