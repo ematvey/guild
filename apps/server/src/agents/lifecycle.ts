@@ -114,7 +114,12 @@ export class AgentRunLifecycle {
   private readonly opened = new Map<string, readonly number[]>();
   /** Per chat, a run this process settled when the next run started, with
    *  its rows: its own run_end, still on the way, only adds a failure. */
-  private readonly settledEarly = new Map<string, { inputs: readonly number[]; runIds: string[] }>();
+  /** Runs settled when the next one started, with the text each produced:
+   *  their terminal span waits for the real `run_end`. */
+  private readonly settledEarly = new Map<
+    string,
+    { inputs: readonly number[]; runs: { id: string; finalText: string }[] }
+  >();
 
   constructor(private readonly deps: AgentRunLifecycleDeps) {}
 
@@ -133,8 +138,11 @@ export class AgentRunLifecycle {
       // start the next run at once). Settle it now, or its open row would
       // swallow this run.
       const running = await runningRunsForChat(this.deps.pool, chatId);
-      for (const run of running) await this.finish(run, null, current);
-      this.settledEarly.set(chatId, { inputs: current, runIds: running.map((run) => run.id) });
+      const settled: { id: string; finalText: string }[] = [];
+      for (const run of running) {
+        settled.push({ id: run.id, finalText: await this.finish(run, null, current, false) });
+      }
+      this.settledEarly.set(chatId, { inputs: current, runs: settled });
     }
     await this.open(chatId, inputs, true);
     this.opened.set(chatId, inputs);
@@ -159,10 +167,13 @@ export class AgentRunLifecycle {
     const early = this.settledEarly.get(chatId);
     if (early !== undefined && includesAll(inputs, early.inputs)) {
       this.settledEarly.delete(chatId);
-      if (failure !== null) {
-        for (const id of early.runIds) {
-          await this.deps.runs.updateRun(id, { status: "failed", error_code: "run_error", error_message: failure });
+      for (const run of early.runs) {
+        if (failure !== null) {
+          await this.deps.runs.updateRun(run.id, { status: "failed", error_code: "run_error", error_message: failure });
         }
+        // The early settle held the terminal span back: the outcome is known
+        // now, and the export happens once.
+        mirrorFinishedRun(pool, this.deps.trace, run.id, early.inputs, run.finalText);
       }
       return;
     }
@@ -203,12 +214,19 @@ export class AgentRunLifecycle {
     await bindCoordinationFollowupRun(pool, thread.id, run.id, followupIds);
   }
 
-  private async finish(run: OpenChatRun, error: string | null, inputs: readonly number[]): Promise<void> {
+  /** Settles the run's rows and returns the final text it produced. */
+  private async finish(
+    run: OpenChatRun,
+    error: string | null,
+    inputs: readonly number[],
+    exportTerminal = true,
+  ): Promise<string> {
     const { pool } = this.deps;
+    let finalText = "";
     try {
       const since = run.started_at;
       const answer = await terminalAssistantSince(pool, run.chat_id, since);
-      const finalText = answer === null ? "" : textOf(answer.payload).trim();
+      finalText = answer === null ? "" : textOf(answer.payload).trim();
       const answerError = typeof answer?.payload.error === "string" ? answer.payload.error : null;
       const failure = error ?? answerError;
       const tokens = await assistantTokensSince(pool, run.chat_id, since);
@@ -230,8 +248,8 @@ export class AgentRunLifecycle {
         error_code: failure === null ? null : "run_error",
         error_message: failure,
       });
-      if (!settled) return;
-      mirrorFinishedRun(pool, this.deps.trace, run.id, inputs, finalText);
+      if (!settled) return finalText;
+      mirrorFinishedRun(pool, this.deps.trace, run.id, inputs, finalText, exportTerminal);
       await notifySubagentTree(pool, run.thread_id);
       if (status === "succeeded" && this.deps.title !== undefined) {
         void this.deps.title(run.chat_id, run.thread_id).catch((titleError: unknown) => {
@@ -273,6 +291,7 @@ export class AgentRunLifecycle {
     } catch (finishError) {
       this.deps.log.warn({ err: finishError, runId: run.id, chatId: run.chat_id }, "agent run completion failed");
     }
+    return finalText;
   }
 
   /** send_message opens a new thread; that row is the run's durable signal

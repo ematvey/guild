@@ -132,13 +132,16 @@ export async function runTraceRow(pool: PlatformPool, runId: string): Promise<Re
   return res.rows[0] ?? null;
 }
 
-/** Mirrors a committed terminal transition without blocking the caller. */
+/** Mirrors a committed terminal transition without blocking the caller.
+ *  `exportTerminal` holds the OTLP span back when the run's real outcome is
+ *  not known yet; the export then repeats once it is. */
 export function mirrorFinishedRun(
   pool: PlatformPool,
   trace: TraceStore | undefined,
   runId: string,
   inputs: readonly number[] = [],
   finalText = "",
+  exportTerminal = true,
 ): void {
   if (trace === undefined) return;
   void trace.trackWrite(runTraceRow(pool, runId).then(async (row) => {
@@ -168,7 +171,7 @@ export function mirrorFinishedRun(
       error: String(row["error_message"] ?? ""),
       started_at: new Date((row["started_at"] ?? row["created_at"]) as string | Date),
       finished_at: row["finished_at"] === null ? null : new Date(row["finished_at"] as string | Date),
-    });
+    }, exportTerminal);
   }).catch(() => {}));
 }
 
