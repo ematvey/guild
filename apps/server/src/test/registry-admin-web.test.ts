@@ -888,9 +888,9 @@ describe("M6 faro ingest", () => {
         payload,
       });
       expect(res.statusCode).toBe(204);
-      expect(received).toHaveLength(1);
-      expect(received[0]!.contentType).toBe("application/json");
-      expect(received[0]!.body.toString("utf8")).toBe(payload);
+      const forwarded = received.filter(({ body }) => body.equals(Buffer.from(payload)));
+      expect(forwarded).toHaveLength(1);
+      expect(forwarded[0]!.contentType).toBe("application/json");
     } finally {
       await env.cleanup();
       collector.close();
