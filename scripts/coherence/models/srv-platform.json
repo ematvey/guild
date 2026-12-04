@@ -528,11 +528,6 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/integrations/grafana/execute.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/integrations/grafana/integration.ts",
       "concept": "integration",
       "role": "domain"
