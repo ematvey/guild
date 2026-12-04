@@ -136,6 +136,11 @@ dbDescribe("stale run reconciliation", () => {
       [shown.runId],
     );
     expect(left.rows[0]!.trace_pending).toBe(false);
+    const cleared = await env!.db.query<{ trace_pending_inputs: string[] | null; trace_pending_text: string | null }>(
+      "SELECT trace_pending_inputs, trace_pending_text FROM agent_runs WHERE id = $1",
+      [shown.runId],
+    );
+    expect(cleared.rows[0]).toEqual({ trace_pending_inputs: null, trace_pending_text: null });
   });
 
   /** The results the sweep handed to delivery for one child run. */

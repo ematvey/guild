@@ -42,20 +42,30 @@ const DEFAULT_UNDELIVERED_MS = 2 * 60 * 1000;
  *  would otherwise export twice. */
 export async function exportPendingTraces(pool: PlatformPool, trace: TraceStore | undefined): Promise<number> {
   if (trace === undefined) return 0;
-  const pending = await pool.query<{
-    id: string;
-    trace_pending_inputs: string[] | null;
-    trace_pending_text: string | null;
-  }>(
-    `SELECT id, trace_pending_inputs, trace_pending_text FROM agent_runs
-     WHERE trace_pending ORDER BY finished_at LIMIT 100`,
-  );
-  for (const row of pending.rows) {
-    const inputs = (row.trace_pending_inputs ?? []).map(Number);
-    await mirrorFinishedRun(pool, trace, row.id, inputs, row.trace_pending_text ?? "");
-    await pool.query("UPDATE agent_runs SET trace_pending = false WHERE id = $1", [row.id]);
+  let exported = 0;
+  // Page until no pending row is left: a crash can leave more than one batch.
+  for (;;) {
+    const pending = await pool.query<{
+      id: string;
+      trace_pending_inputs: string[] | null;
+      trace_pending_text: string | null;
+    }>(
+      `SELECT id, trace_pending_inputs, trace_pending_text FROM agent_runs
+       WHERE trace_pending ORDER BY finished_at LIMIT 100`,
+    );
+    if (pending.rows.length === 0) return exported;
+    for (const row of pending.rows) {
+      const inputs = (row.trace_pending_inputs ?? []).map(Number);
+      await mirrorFinishedRun(pool, trace, row.id, inputs, row.trace_pending_text ?? "");
+      await pool.query(
+        `UPDATE agent_runs
+         SET trace_pending = false, trace_pending_inputs = NULL, trace_pending_text = NULL
+         WHERE id = $1`,
+        [row.id],
+      );
+    }
+    exported += pending.rows.length;
   }
-  return pending.rows.length;
 }
 
 export async function failStaleRuns(

@@ -141,7 +141,9 @@ export class AgentRunLifecycle {
       const running = await runningRunsForChat(this.deps.pool, chatId);
       const settled: { id: string; finalText: string }[] = [];
       for (const run of running) {
-        settled.push({ id: run.id, finalText: await this.finish(run, null, current, false) });
+        // A run another transition already settled keeps its own outcome.
+        const finalText = await this.finish(run, null, current, false);
+        if (finalText !== undefined) settled.push({ id: run.id, finalText });
       }
       const pending = this.settledEarly.get(chatId) ?? [];
       pending.push({ inputs: current, runs: settled });
@@ -182,7 +184,9 @@ export class AgentRunLifecycle {
         mirrorFinishedRun(pool, this.deps.trace, run.id, early.inputs, run.finalText);
       }
       await pool.query(
-        "UPDATE agent_runs SET trace_pending = false WHERE id = ANY($1::uuid[])",
+        `UPDATE agent_runs
+         SET trace_pending = false, trace_pending_inputs = NULL, trace_pending_text = NULL
+         WHERE id = ANY($1::uuid[])`,
         [early.runs.map((run) => run.id)],
       );
       return;
@@ -224,13 +228,14 @@ export class AgentRunLifecycle {
     await bindCoordinationFollowupRun(pool, thread.id, run.id, followupIds);
   }
 
-  /** Settles the run's rows and returns the final text it produced. */
+  /** Settles the run's rows and returns the final text it produced, or
+   *  undefined when another transition had already settled it. */
   private async finish(
     run: OpenChatRun,
     error: string | null,
     inputs: readonly number[],
     exportTerminal = true,
-  ): Promise<string> {
+  ): Promise<string | undefined> {
     const { pool } = this.deps;
     let finalText = "";
     try {
@@ -258,8 +263,10 @@ export class AgentRunLifecycle {
         error_code: failure === null ? null : "run_error",
         error_message: failure,
       }, exportTerminal ? undefined : { inputs, finalText });
-      if (!settled) return finalText;
-      mirrorFinishedRun(pool, this.deps.trace, run.id, inputs, finalText, exportTerminal);
+      if (!settled) return undefined;
+      // A held-back span has nothing to export yet; the row already keeps
+      // what the export will need.
+      if (exportTerminal) mirrorFinishedRun(pool, this.deps.trace, run.id, inputs, finalText);
       await notifySubagentTree(pool, run.thread_id);
       if (status === "succeeded" && this.deps.title !== undefined) {
         void this.deps.title(run.chat_id, run.thread_id).catch((titleError: unknown) => {
