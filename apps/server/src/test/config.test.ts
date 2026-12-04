@@ -27,6 +27,12 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...env, GUILD_OIDC_ISSUER: "http://idp.example.test" })).toThrow(/HTTPS issuer/);
   });
 
+  it("validates the deployment remote-image policy", () => {
+    const base = { GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "test-secret" };
+    expect(loadConfig({ ...base, GUILD_REMOTE_IMAGES: "never" }).remoteImages).toBe("never");
+    expect(() => loadConfig({ ...base, GUILD_REMOTE_IMAGES: "sometimes" })).toThrow(/GUILD_REMOTE_IMAGES/);
+  });
+
   it("validates deployment-owned kagent mappings", () => {
     const base = { GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "test-secret" };
     const id = "00000000-0000-4000-8000-000000000001";
@@ -48,6 +54,7 @@ describe("loadConfig", () => {
     const cfg = loadConfig({ GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "s" });
     expect(cfg).toEqual({
       kagent: { url: "http://kagent-controller.kagent.svc.cluster.local:8083", personalAgent: "kagent/guild-assistant", agents: new Map() },
+      remoteImages: "auto",
       serverVersion: GUILD_TS_SERVER_VERSION,
       bindHost: "0.0.0.0",
       bindPort: 8080,
