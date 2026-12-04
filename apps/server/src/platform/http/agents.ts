@@ -24,7 +24,7 @@ import { submitTurn } from "../../chats/submit-turn.js";
 import type { ObjectStore } from "../s3.js";
 import { runRoutineNow } from "../../agents/routine-run.js";
 import type { KagentSchedules } from "../../harness/kagent-schedules.js";
-import { deleteRoutine, getRoutine, updateRoutine } from "../../agents/routines.js";
+import { deleteRoutine, getRoutine } from "../../agents/routines.js";
 import { search } from "../../agents/search.js";
 import { resolveIntegrations } from "../../integrations/plugins.js";
 import { toolCurate } from "../../integrations/policy.js";
@@ -379,7 +379,7 @@ export function registerAgentRoutes(
   chats: ChatsCtx,
   gateway: GatewayCtx,
   objects: ObjectStore,
-  schedules: Pick<KagentSchedules, "createRoutine">,
+  schedules: Pick<KagentSchedules, "createRoutine" | "updateRoutine">,
 ): void {
   const store = chats.runtime.agents;
   const integrationAccess = new IntegrationAccessStore(infra.pool);
@@ -916,7 +916,7 @@ export function registerAgentRoutes(
     const agentId = parseUuidParam(req, "id");
     await requireRoutineAccess(req, user, agentId, "manage");
     const body = jsonBody(req);
-    const routine = await updateRoutine(infra.pool, agentId, parseUuidParam(req, "rid"), {
+    const routine = await schedules.updateRoutine(user.org_id, user.id, agentId, parseUuidParam(req, "rid"), {
       name: optionalString(body, "name"),
       kind: routineKindField(body),
       schedule: optionalString(body, "schedule"),

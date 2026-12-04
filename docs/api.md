@@ -56,9 +56,11 @@ curl localhost:8080/api/v1/agents/$AGENT/routines/$ROUTINE/runs -H "authorizatio
 curl localhost:8080/api/v1/agents/$AGENT/routines/$ROUTINE/delivery-chat -H "authorization: Bearer $TOKEN"
 ```
 
-`GET /api/v1/agents/:id/routines/:rid` reads a Routine. Edit or delete
-kagent-managed schedules through kagent. Guild retains the local
-`PATCH` and `DELETE` operations for historical unlinked Routines.
+`GET /api/v1/agents/:id/routines/:rid` reads a Routine. The creator can
+use `PATCH` to edit a linked schedule or pause it by setting `enabled` to
+`false`. A Routine manager can update its Guild `delivery` setting. Delete
+native schedules through kagent. Guild retains the local `PATCH` and
+`DELETE` operations for historical unlinked Routines.
 
 ## SSO
 

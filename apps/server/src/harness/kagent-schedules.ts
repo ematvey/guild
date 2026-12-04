@@ -5,7 +5,7 @@ import protobuf from "protobufjs";
 import {
   insertRoutine, linkedRoutineSchedules, projectRoutineSchedule, type LinkedRoutineSchedule,
 } from "../agents/store/routines.js";
-import { routineFields, type CreateRoutineInput } from "../agents/routines.js";
+import { getRoutine, routineFields, updateRoutine, type CreateRoutineInput, type UpdateRoutineInput } from "../agents/routines.js";
 import { ApiError } from "../platform/errors.js";
 import type { AgentStore } from "../agents/store.js";
 import type { KagentConfig } from "../config.js";
@@ -20,12 +20,14 @@ const schema = protobuf.parse(`
   message GetScheduledRunRequest { string scheduled_run_id = 1; }
   message Timestamp { int64 seconds = 1; int32 nanos = 2; }
   message ResourceReference { string namespace = 1; string name = 2; }
+  message Duration { int64 seconds = 1; int32 nanos = 2; }
   message ScheduledRunConfig {
     string name = 1;
     string schedule = 2;
     string time_zone = 3;
     string prompt = 4;
     bool paused = 5;
+    Duration execution_timeout = 6;
   }
   message CreateScheduledRunRequest {
     string request_id = 3;
@@ -33,10 +35,17 @@ const schema = protobuf.parse(`
     ResourceReference agent = 5;
   }
   message CreateScheduledRunResponse { ScheduledRun scheduled_run = 1; }
+  message UpdateScheduledRunRequest {
+    string scheduled_run_id = 1;
+    string etag = 2;
+    ScheduledRunConfig config = 3;
+  }
+  message UpdateScheduledRunResponse { ScheduledRun scheduled_run = 1; }
   message ScheduledRun {
     string id = 1;
     string creator = 2;
     ScheduledRunConfig config = 5;
+    string etag = 6;
     Timestamp next_execution_time = 7;
     Timestamp deleted_at = 10;
     ResourceReference agent = 11;
@@ -71,7 +80,8 @@ interface ScheduleResponse {
   scheduledRun?: {
     id: string;
     creator: string;
-    config?: { paused: boolean };
+    etag: string;
+    config?: { name: string; schedule: string; timeZone: string; prompt: string; paused: boolean; executionTimeout?: Timestamp };
     nextExecutionTime?: Timestamp;
     agent?: { namespace: string; name: string };
     deletedAt?: object;
@@ -137,7 +147,7 @@ export class KagentSchedules {
     }
   }
 
-  private request<T>(method: "CreateScheduledRun" | "GetScheduledRun" | "ListScheduledRunExecutions", owner: string, payload: object): Promise<T | null> {
+  private request<T>(method: "CreateScheduledRun" | "GetScheduledRun" | "UpdateScheduledRun" | "ListScheduledRunExecutions", owner: string, payload: object): Promise<T | null> {
     const md = new Metadata();
     md.set("x-user-id", owner);
     const requestType = schema.lookupType(method + "Request");
@@ -199,6 +209,61 @@ export class KagentSchedules {
     return routine;
   }
 
+  async updateRoutine(orgId: string, userId: string, agentId: string, routineId: string, patch: UpdateRoutineInput) {
+    const [link] = await linkedRoutineSchedules(this.pool, routineId);
+    if (!link) return updateRoutine(this.pool, agentId, routineId, patch);
+    if (link.agent_id !== agentId || link.org_id !== orgId) throw ApiError.notFound("no such routine");
+    const { delivery, ...timing } = patch;
+    if (!Object.values(timing).some((value) => value !== undefined)) {
+      return updateRoutine(this.pool, agentId, routineId, { delivery });
+    }
+    if (link.user_id !== userId) throw ApiError.forbidden("Only the schedule creator can edit its kagent settings");
+    if ((timing.kind !== undefined && timing.kind !== "cron") || timing.run_at != null) {
+      throw ApiError.badRequest("kagent Routines require a recurring schedule");
+    }
+    // Validate delivery before changing the upstream schedule.
+    if (delivery != null && delivery !== "thread" && delivery !== "new_chat") {
+      throw ApiError.badRequest("delivery must be thread or new_chat");
+    }
+    const owner = `${orgId}:${userId}`;
+    const respond = async (method: "GetScheduledRun" | "UpdateScheduledRun", payload: object) => {
+      const response = await this.request<ScheduleResponse>(method, owner, payload).catch((error: unknown) => {
+        const code = (error as { code?: unknown })?.code;
+        if (code === status.INVALID_ARGUMENT) throw ApiError.badRequest("kagent rejected the schedule");
+        if (code === status.ABORTED || code === status.FAILED_PRECONDITION) {
+          throw ApiError.conflict("schedule_conflict", "The kagent schedule changed. Retry with the latest settings");
+        }
+        if (code === status.PERMISSION_DENIED) throw ApiError.forbidden("kagent denied schedule access");
+        throw new ApiError(502, "schedule_unavailable", "Could not confirm the schedule with kagent");
+      });
+      const schedule = response?.scheduledRun;
+      if (!schedule?.config || schedule.deletedAt) throw ApiError.notFound("no such kagent schedule");
+      if (schedule.id !== link.schedule_id || schedule.creator !== owner || !isUuid(schedule.etag)) {
+        throw new ApiError(502, "schedule_unavailable", "Could not verify the kagent schedule");
+      }
+      return { ...schedule, config: schedule.config };
+    };
+    const current = await respond("GetScheduledRun", { scheduledRunId: link.schedule_id });
+    const existing = await getRoutine(this.pool, agentId, routineId);
+    const fields = routineFields({
+      created_by_user_id: userId, kind: "cron",
+      name: timing.name ?? (current.config.name || existing.name),
+      schedule: timing.schedule ?? current.config.schedule,
+      timezone: timing.timezone ?? current.config.timeZone,
+      prompt: timing.prompt ?? current.config.prompt,
+      enabled: timing.enabled ?? !current.config.paused,
+      delivery: delivery ?? existing.delivery,
+    }, timing.schedule == null ? current.config.schedule : undefined);
+    const updated = await respond("UpdateScheduledRun", {
+      scheduledRunId: current.id, etag: current.etag,
+      config: { ...current.config, name: fields.name, schedule: fields.schedule, timeZone: fields.timezone,
+        prompt: fields.prompt, paused: !fields.enabled },
+    });
+    const paused = updated.config.paused;
+    await projectRoutineSchedule(this.pool, link, paused, paused ? null : date(updated.nextExecutionTime), updated.config);
+    return updateRoutine(this.pool, agentId, routineId, { delivery });
+  }
+
   private async refreshOne(link: LinkedRoutineSchedule): Promise<void> {
     const owner = `${link.org_id}:${link.user_id}`;
     const response = await this.request<ScheduleResponse>("GetScheduledRun", owner, { scheduledRunId: link.schedule_id });
@@ -211,7 +276,7 @@ export class KagentSchedules {
       throw new Error("Unexpected kagent Scheduled Run owner or identifier");
     }
     const paused = schedule.config.paused || Boolean(schedule.deletedAt);
-    await projectRoutineSchedule(this.pool, link, paused, paused ? null : date(schedule.nextExecutionTime));
+    await projectRoutineSchedule(this.pool, link, paused, paused ? null : date(schedule.nextExecutionTime), schedule.config);
     const expected = this.config.agents.get(link.agent_id) ?? (link.personal ? this.config.personalAgent : undefined);
     if (schedule.agent && `${schedule.agent.namespace}/${schedule.agent.name}` === expected) {
       await this.projectExecutions(link, owner, schedule.agent);

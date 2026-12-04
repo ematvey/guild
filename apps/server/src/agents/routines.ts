@@ -14,6 +14,7 @@ import {
   insertRoutine,
   selectRoutine,
   writeRoutine,
+  writeRoutineDelivery,
 } from "./store/routines.js";
 import type { AgentRoutine, AgentRoutineDelivery, AgentRoutineKind, AgentRoutineOccurrence } from "./types.js";
 
@@ -175,14 +176,14 @@ export async function getRoutine(pool: PlatformPool, agentId: string, routineId:
   return routine;
 }
 
-export function routineFields(input: CreateRoutineInput) {
+export function routineFields(input: CreateRoutineInput, nativeSchedule?: string) {
   const kind = input.kind;
   if (kind !== "cron" && kind !== "once") throw ApiError.badRequest("kind must be cron or once");
   const timezone = cleanTimezone(input.timezone);
   const enabled = input.enabled ?? true;
   const name = cleanName(input.name);
   const prompt = cleanPrompt(input.prompt);
-  const schedule = kind === "cron" ? normalizeRoutineSchedule(input.schedule ?? "", timezone) : null;
+  const schedule = kind === "cron" ? nativeSchedule ?? normalizeRoutineSchedule(input.schedule ?? "", timezone) : null;
   const runAt = kind === "once" ? parseRunAt(input.run_at ?? "").toISOString() : null;
   return { name, prompt, kind, timezone, enabled, schedule, run_at: runAt,
     delivery: cleanDelivery(input.delivery, "thread") };
@@ -211,7 +212,12 @@ export async function updateRoutine(
   return withTransaction(pool, async (client) => {
     const existing = await selectRoutine(client, agentId, routineId, true);
     if (existing === null) throw ApiError.notFound("no such routine");
-    if (existing.schedule_managed_by === "kagent") throw ApiError.conflict("managed_schedule", "Edit this schedule in the kagent configuration");
+    if (existing.schedule_managed_by === "kagent") {
+      const hasSchedulePatch = Object.entries(patch).some(([key, value]) => key !== "delivery" && value !== undefined);
+      if (hasSchedulePatch) throw ApiError.conflict("managed_schedule", "Edit this schedule in the kagent configuration");
+      if (patch.delivery === undefined) return existing;
+      return writeRoutineDelivery(client, agentId, routineId, cleanDelivery(patch.delivery, existing.delivery));
+    }
     const kind = patch.kind ?? existing.kind;
     if (kind !== "cron" && kind !== "once") throw ApiError.badRequest("kind must be cron or once");
     const timezone = cleanTimezone(patch.timezone ?? existing.timezone);

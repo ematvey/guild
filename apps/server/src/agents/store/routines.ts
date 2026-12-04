@@ -224,28 +224,48 @@ export interface LinkedRoutineSchedule {
   user_id: string;
 }
 
-export async function linkedRoutineSchedules(pool: PlatformPool): Promise<LinkedRoutineSchedule[]> {
+export async function linkedRoutineSchedules(pool: PlatformPool, routineId?: string): Promise<LinkedRoutineSchedule[]> {
   const { rows } = await pool.query<LinkedRoutineSchedule>(
     `SELECT r.id, r.kagent_schedule_id AS schedule_id, a.id AS agent_id, a.is_personal AS personal, a.org_id,
             COALESCE(r.created_by_user_id, a.owner_user_id) AS user_id
        FROM agent_routines r
        JOIN agents a ON a.id = r.agent_id
-       WHERE r.kagent_schedule_id IS NOT NULL`,
+       WHERE r.kagent_schedule_id IS NOT NULL AND ($1::uuid IS NULL OR r.id = $1)`,
+    [routineId ?? null],
   );
   return rows;
+}
+
+export async function writeRoutineDelivery(
+  db: PoolClient, agentId: string, routineId: string, delivery: AgentRoutineDelivery,
+): Promise<AgentRoutine> {
+  const { rows } = await db.query<Record<string, unknown>>(
+    `WITH r AS (
+       UPDATE agent_routines SET delivery = $3, updated_at = now()
+       WHERE agent_id = $1 AND id = $2 RETURNING *
+     ) SELECT ${ROUTINE_COLUMNS} FROM r`,
+    [agentId, routineId, delivery],
+  );
+  return toRoutine(rows[0]!);
 }
 
 /** A changed upstream snapshot enters the existing Routine NOTIFY path. */
 export async function projectRoutineSchedule(
   pool: PlatformPool, link: LinkedRoutineSchedule, paused: boolean, next: Date | null,
+  config?: { name: string; schedule: string; timeZone: string; prompt: string },
 ): Promise<void> {
   await pool.query(
     `UPDATE agent_routines r
-       SET kagent_schedule_paused = $3, kagent_next_execution_at = $4
+       SET kagent_schedule_paused = $3, kagent_next_execution_at = $4,
+           name = COALESCE($7, r.name), schedule = COALESCE($8, r.schedule),
+           timezone = COALESCE($9, r.timezone), prompt = COALESCE($10, r.prompt)
      FROM agents a
      WHERE r.id = $1 AND r.kagent_schedule_id = $2 AND a.id = r.agent_id AND a.org_id = $5
        AND COALESCE(r.created_by_user_id, a.owner_user_id) = $6
-       AND (r.kagent_schedule_paused, r.kagent_next_execution_at) IS DISTINCT FROM ($3::boolean, $4::timestamptz)`,
-    [link.id, link.schedule_id, paused, next, link.org_id, link.user_id],
+       AND (r.kagent_schedule_paused, r.kagent_next_execution_at, r.name, r.schedule, r.timezone, r.prompt)
+           IS DISTINCT FROM ($3::boolean, $4::timestamptz, COALESCE($7, r.name), COALESCE($8, r.schedule),
+                             COALESCE($9, r.timezone), COALESCE($10, r.prompt))`,
+    [link.id, link.schedule_id, paused, next, link.org_id, link.user_id,
+      config?.name || null, config?.schedule || null, config?.timeZone || null, config?.prompt || null],
   );
 }
