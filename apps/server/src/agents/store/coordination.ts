@@ -557,10 +557,6 @@ export function coordinatorAgentForChat<T extends QueryResultRow = QueryResultRo
   return db.query<T>(`SELECT agent_id FROM agent_threads WHERE chat_id=$1 AND execution_role='coordinator'`, values);
 }
 
-export function readWorkerCoordination<T extends QueryResultRow = QueryResultRow>(db: Database, values: unknown[]) {
-  return db.query<T>(`SELECT coordinator_managed,source_input_id FROM agent_threads WHERE id=$1`, values);
-}
-
 export function isRoutineChat<T extends QueryResultRow = QueryResultRow>(db: Database, values: unknown[]) {
   return db.query<T>(`SELECT 1 FROM agent_threads WHERE chat_id=$1 AND type='routine'`, values);
 }
