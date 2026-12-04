@@ -122,16 +122,20 @@ export class Kagent {
     return unwrap(await (await this.request("GetTask", { id }, signal)).json());
   }
 
-  async tasks(contextId: string, signal: AbortSignal): Promise<A2aTask[]> {
-    const tasks: A2aTask[] = [];
+  async findTask(
+    contextId: string | null, messageId: string, statusTimestampAfter: string, signal: AbortSignal,
+  ): Promise<A2aTask | undefined> {
     let pageToken: string | undefined;
     do {
-      const response = await this.request("ListTasks", { contextId, pageToken, includeArtifacts: true }, signal);
+      const params = { contextId: contextId ?? undefined, statusTimestampAfter, pageToken };
+      const response = await this.request("ListTasks", params, signal);
       const page = unwrap<TaskPage>(await response.json());
-      tasks.push(...page.tasks);
+      const match = page.tasks.find((task) =>
+        task.history?.some((message) => message.role === "ROLE_USER" && message.messageId === messageId),
+      );
+      if (match) return match;
       pageToken = page.nextPageToken || undefined;
     } while (pageToken);
-    return tasks;
   }
 
   async cancel(id: string, signal: AbortSignal): Promise<A2aTask> {

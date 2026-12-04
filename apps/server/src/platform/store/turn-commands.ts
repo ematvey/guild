@@ -26,6 +26,8 @@ export interface KagentCommand {
   user_id: string;
   invocation_id: string;
   kagent_task_id: string | null;
+  kagent_target: string | null;
+  created_at: Date;
   position: string;
   model: string;
   member_text: string | null;
@@ -34,12 +36,14 @@ export interface KagentCommand {
 export class TurnCommandStore {
   constructor(private readonly pool: PlatformPool) {}
 
-  async admitKagent(chatId: string, orgId: string, requestId: string, agentId: string): Promise<KagentCommand> {
+  async admitKagent(
+    chatId: string, orgId: string, requestId: string, agentId: string, target: string,
+  ): Promise<KagentCommand> {
     const found = await withTransaction(this.pool, async (client) => {
       await client.query("SELECT id FROM chats WHERE id = $1 FOR UPDATE", [chatId]);
       return client.query<KagentCommand>(
       `UPDATE turn_commands tc SET status = 'running', invocation_id = 'kagent:' || tc.position,
-         payload = tc.payload || jsonb_build_object('machine_binding', (
+         payload = tc.payload || jsonb_build_object('kagent_target', $5::text, 'machine_binding', (
            SELECT jsonb_build_array(p.id, p.machine_id, p.folder) FROM projects p WHERE p.id = c.project_id
          ))
        FROM chats c WHERE tc.id = $1 AND tc.chat_id = $2 AND tc.org_id = $3
@@ -51,8 +55,8 @@ export class TurnCommandStore {
              AND a.status = 'running' AND a.invocation_id LIKE 'kagent:%'
          )
        RETURNING tc.*, COALESCE(tc.payload->>'model', 'assistant') AS model,
-         tc.payload->>'user_message' AS member_text`,
-      [requestId, chatId, orgId, agentId],
+         tc.payload->>'user_message' AS member_text, tc.payload->>'kagent_target' AS kagent_target`,
+      [requestId, chatId, orgId, agentId, target],
       );
     }).catch((error: unknown) => {
       if ((error as { code?: string }).code === "23505") throw ApiError.conflict("thread_busy", "Wait for the current turn to finish");
@@ -66,7 +70,7 @@ export class TurnCommandStore {
   async activeKagent(chatId?: string): Promise<KagentCommand[]> {
     const result = await this.pool.query<KagentCommand>(
       `SELECT tc.*, COALESCE(tc.payload->>'model', 'assistant') AS model,
-         tc.payload->>'user_message' AS member_text
+         tc.payload->>'user_message' AS member_text, tc.payload->>'kagent_target' AS kagent_target
        FROM turn_commands tc WHERE tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
          AND ($1::uuid IS NULL OR tc.chat_id = $1)`,
       [chatId ?? null],

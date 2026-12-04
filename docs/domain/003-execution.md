@@ -201,3 +201,5 @@ Background compaction retains token-size safeguards and also starts after 60 new
 An Agent’s Activity shows Coordination outcomes, including admission decisions, reply delivery and the current worker report. A Member can retry their failed or blocked Work. Agent managers control pause and re-evaluation from Activity. The member socket seeds and updates Coordination for the Agent’s open Activity view and reapplies member access when it changes.
 
 A hosted Thread projects live generation from its active kagent command. Imported Pi task and submission records support historical reads. kagent owns compaction during hosted execution.
+
+Guild records the kagent target and message ID at Turn admission. When the send acknowledgement is lost, Guild looks up that message in kagent Task history under the same Member principal and restores the Task and Session link. Guild sends each admitted message once.

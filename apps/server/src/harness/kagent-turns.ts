@@ -68,8 +68,9 @@ export class KagentTurns {
     if (!session) throw ApiError.notFound("no such thread");
     const pinned = session.agent && (session.agent.includes("/") ? session.agent : `kagent/${session.agent}`);
     if (pinned && pinned !== target) throw ApiError.conflict("agent_session_locked", "Start a new Thread to use the new Agent mapping");
-    const command = await this.stores.turnCommands.admitKagent(chatId, orgId, input.requestId, agent.id);
-    this.observe(this.send(command, input, agent.id, session.agent ?? target, session.sessionId));
+    const upstreamAgent = session.agent ?? target;
+    const command = await this.stores.turnCommands.admitKagent(chatId, orgId, input.requestId, agent.id, upstreamAgent);
+    this.observe(this.send(command, input, agent.id, upstreamAgent, session.sessionId));
     return Number(command.position);
   }
 
@@ -107,15 +108,12 @@ export class KagentTurns {
         parts: [{ text }],
         ...(sessionId ? { contextId: sessionId } : {}),
       }, this.shutdown.signal)) {
-        if (event.task) {
-          task = event.task;
-          if (command.kagent_task_id === null) {
-            await this.stores.conversations.linkTask({
-              chatId: chat, orgId: command.org_id, memberId: command.user_id,
-              commandId: command.id, agent, sessionId: task.contextId, taskId: task.id,
-            });
-            command.kagent_task_id = task.id;
-          }
+        if (event.task) task = event.task;
+        const update = event.artifactUpdate ?? event.statusUpdate;
+        const taskId = event.task?.id ?? update?.taskId;
+        const contextId = event.task?.contextId ?? update?.contextId;
+        if (!command.kagent_task_id && taskId && contextId) {
+          await this.link(command, agent, contextId, taskId);
         }
         const stream = this.live.get(chat);
         if (event.artifactUpdate && stream?.commandId === command.id && !this.settling.has(command.id)) {
@@ -129,12 +127,49 @@ export class KagentTurns {
       this.log.warn({ err, chat }, "kagent send stream interrupted");
     }
     if (this.shutdown.signal.aborted) return;
-    if (task && terminal.has(task.status.state)) {
+    if (command.kagent_task_id && task && terminal.has(task.status.state)) {
       await this.settle(command, task);
       return;
     }
     if (command.kagent_task_id) return this.follow(command, client);
-    await this.settle(command, null);
+    await this.recoverAdmission(command, client, agent, sessionId);
+  }
+
+  private async link(command: KagentCommand, agent: string, sessionId: string, taskId: string): Promise<void> {
+    await this.stores.conversations.linkTask({
+      chatId: command.chat_id, orgId: command.org_id, memberId: command.user_id,
+      commandId: command.id, agent, sessionId, taskId,
+    });
+    command.kagent_task_id = taskId;
+  }
+
+  /** After an uncertain send, recover its Task from kagent's stored message
+   * identity. A successful empty lookup may precede delayed admission. */
+  private async recoverAdmission(command: KagentCommand, client: Kagent, agent: string, sessionId: string | null): Promise<void> {
+    const signal = this.shutdown.signal;
+    const since = new Date(command.created_at.getTime() - 60_000).toISOString();
+    let absentSince: number | undefined;
+    let backoff = 250;
+    while (!signal.aborted) {
+      try {
+        const task = await client.findTask(sessionId, command.id, since, AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+        if (task) {
+          await this.link(command, agent, task.contextId, task.id);
+          return this.follow(command, client, true);
+        }
+        absentSince ??= Date.now();
+        if (Date.now() - absentSince >= 30_000) {
+          await this.settle(command, null);
+          return;
+        }
+      } catch (err) {
+        if (signal.aborted) return;
+        absentSince = undefined;
+        this.log.warn({ err, chat: command.chat_id }, "kagent Task lookup interrupted");
+      }
+      await delay(backoff, undefined, { signal }).catch(() => {});
+      backoff = Math.min(backoff * 2, 5_000);
+    }
   }
 
   private approvalCalls(task: A2aTask): { id: string; name: string; args: unknown }[] {
@@ -309,7 +344,15 @@ export class KagentTurns {
     for (const command of await this.stores.turnCommands.activeKagent()) {
       this.openStream(command);
       const session = await this.stores.conversations.sessionOf(command.chat_id, command.org_id, command.user_id);
-      this.observe(session?.agent ? this.follow(command, this.client(command, session.agent), true) : this.settle(command, null));
+      const agent = session?.agent ?? command.kagent_target;
+      if (!agent) {
+        this.observe(this.settle(command, null));
+        continue;
+      }
+      const client = this.client(command, agent);
+      this.observe(command.kagent_task_id
+        ? this.follow(command, client, true)
+        : this.recoverAdmission(command, client, agent, session?.sessionId ?? null));
     }
   }
 

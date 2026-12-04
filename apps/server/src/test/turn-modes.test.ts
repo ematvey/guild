@@ -150,6 +150,46 @@ describe("turn flow", () => {
       .toEqual(["SendStreamingMessage", "GetTask", "GetTask"]);
   });
 
+  it("recovers the first Task and Session by message ID when the send response is lost", async () => {
+    const chatId = await createChat();
+    const taskId = crypto.randomUUID();
+    const contextId = crypto.randomUUID();
+    const baseline = stack.mock.requests.length;
+    const task = {
+      id: taskId, contextId,
+      status: { state: "TASK_STATE_COMPLETED" },
+      artifacts: [{ artifactId: crypto.randomUUID(), parts: [{ text: "recovered first response" }] }],
+    };
+    stack.mock.setResponses([
+      { status: 503, body: "response lost" },
+      {
+        contentType: "application/json",
+        body: JSON.stringify({ result: { tasks: [{ ...task, history: [] }], nextPageToken: "next" } }),
+      },
+      {
+        contentType: "application/json",
+        body: () => {
+          const sent = stack.mock.requests[baseline]!.body.params as { message: { messageId: string } };
+          return JSON.stringify({
+            result: { tasks: [{ ...task, history: [{ role: "ROLE_USER", messageId: sent.message.messageId }] }] },
+          });
+        },
+      },
+      { contentType: "application/json", body: JSON.stringify({ result: task }) },
+    ]);
+    await submit(chatId, "recover the initial response");
+    await waitFor(async () => (await assistantTexts(chatId)).includes("recovered first response"));
+    await waitFor(async () => (await generating(chatId)) === false);
+    const requests = stack.mock.requests.slice(baseline).map((request) => request.body);
+    expect(requests.map((request) => request.method)).toEqual(["SendStreamingMessage", "ListTasks", "ListTasks", "GetTask"]);
+    expect(requests[2]?.params).toMatchObject({ pageToken: "next" });
+    const linked = await stack.env.db.query(
+      "SELECT kagent_session_id, kagent_task_id FROM chats JOIN turn_commands ON chat_id = chats.id WHERE chats.id = $1",
+      [chatId],
+    );
+    expect(linked.rows[0]).toEqual({ kagent_session_id: contextId, kagent_task_id: taskId });
+  });
+
   it("stops an idle chat without error", async () => {
     const chatId = await createChat();
     stack.mock.setResponses([kagentAnswer("done")]);
