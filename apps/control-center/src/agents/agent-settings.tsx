@@ -25,7 +25,6 @@ import {
 import { Input } from "@guild/ui/components/input";
 import { Textarea } from "@guild/ui/components/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
-import { modelLabel } from "../../../desktop/src/lib/api/models";
 import {
   archiveAgent,
   deleteAgent,
@@ -40,7 +39,7 @@ import {
 } from "../../../desktop/src/views/agents/agents-api";
 import { AccessPanel } from "../../../desktop/src/views/access/AccessPanel";
 import { Mono, Section } from "../../../desktop/src/views/agents/agent-ui";
-import { ModelName, useModelOptions } from "../../../desktop/src/views/agents/agent-model";
+import { ModelName } from "../../../desktop/src/views/agents/agent-model";
 import { AgentIntegrationsEditor, CLASS_LABEL, IntegrationWarnings } from "./agent-integrations";
 import { useAttachableIntegrations } from "../../../desktop/src/views/agents/agents-store";
 import type { AgentIntegration } from "@guild/wire/rest";
@@ -68,13 +67,11 @@ export function AgentSettings({
   const assistantEnabled = typeof assistant["enabled"] === "boolean" ? assistant["enabled"] : agent.is_personal;
   const [name, setName] = useState(agent.name);
   const [description, setDescription] = useState(agent.description);
-  const [model, setModel] = useState(agent.model);
   const [tools, setTools] = useState<string[]>(agent.tools);
   const [toolsMode, setToolsMode] = useState<"selected" | "all">(agent.tools_mode ?? "selected");
   const [generativeUi, setGenerativeUi] = useState<boolean>(agent.generative_ui ?? true);
   const [integrations, setIntegrations] = useState<AgentIntegration[]>(agent.integrations);
   const attachable = useAttachableIntegrations();
-  const models = useModelOptions();
   const [catalog, setCatalog] = useState<AgentToolInfo[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,7 +93,6 @@ export function AgentSettings({
       await updateAgent(agent.id, {
         name: name.trim(),
         description: description.trim(),
-        model,
         tools,
         tools_mode: toolsMode,
         generative_ui: generativeUi,
@@ -134,8 +130,7 @@ export function AgentSettings({
           Persistent coordination
         </label>
         <p className="mt-2 text-xs text-muted-foreground">
-          Keeps track of conversations and ongoing work, delegates tasks and follows up. Scheduled checks and
-          responsibilities use this agent's workspace.
+          Enables a dedicated assistant conversation for this agent.
         </p>
         {assistantEnabled && (
           <>
@@ -170,33 +165,6 @@ export function AgentSettings({
                 </Select>
               </label>
             )}
-            <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              {["coordinator", "worker", "reflection", "compaction"].map((role) => (
-                <label key={role} className="space-y-1 text-xs">
-                  <span className="capitalize">{role} model</span>
-                  <Select
-                    value={
-                      typeof assistant[`${role}_model`] === "string" && assistant[`${role}_model`] !== ""
-                        ? String(assistant[`${role}_model`])
-                        : "inherit"
-                    }
-                    onValueChange={(v) => setAssistant({ ...assistant, [`${role}_model`]: v === "inherit" ? "" : v })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="inherit">Use agent model</SelectItem>
-                      {(models ?? []).map((m) => (
-                        <SelectItem key={m.id} value={m.id}>
-                          {modelLabel(m)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </label>
-              ))}
-            </div>
             <p className="mt-3 text-xs text-muted-foreground">
               Shared agents use their granted integrations and do not support account impersonation. New integration
               grants start read-only.
@@ -209,24 +177,6 @@ export function AgentSettings({
           <label className="space-y-1.5">
             <span className="text-xs font-medium">Name</span>
             <Input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <label className="space-y-1.5">
-            <span className="text-xs font-medium">Model</span>
-            <Select value={model} onValueChange={setModel}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {(models ?? []).map((option) => (
-                  <SelectItem key={option.id} value={option.id}>
-                    {modelLabel(option)}
-                  </SelectItem>
-                ))}
-                {models !== null && !models.some((m) => m.id === model) && (
-                  <SelectItem value={model}>{model}</SelectItem>
-                )}
-              </SelectContent>
-            </Select>
           </label>
           <label className="space-y-1.5 sm:col-span-2">
             <span className="text-xs font-medium">Description</span>
@@ -577,7 +527,7 @@ export function AgentActions({ agent, manage, onDeleted }: { agent: Agent; manag
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {agent.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              The agent stops now and disappears from the directory. Its workspace, threads and runs stay recoverable
+              The agent stops now and disappears from the directory. Its threads and runs stay recoverable
               during the organization&apos;s grace period (30 days by default); after that they are purged. Download an
               export first if you need the definitions and run history.
             </AlertDialogDescription>

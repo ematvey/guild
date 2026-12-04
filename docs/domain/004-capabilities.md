@@ -146,7 +146,7 @@ The Machine converges its folder to the list: it verifies each bundle's sha256, 
 
 ### Specialists
 
-Specialist instructions and tool bindings live in the deployment’s kagent AgentTemplate. Guild stores the Agent’s identity and access.
+Specialist instructions and tool bindings live in the deployment’s kagent AgentTemplate. Guild stores the Agent’s identity and access. Control Center lists provisioned Agents and manages their Guild access. Deployment operators provision and configure hosted Agent definitions.
 
 ## Generated UI
 

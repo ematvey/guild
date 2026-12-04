@@ -17,7 +17,6 @@ import {
 
 const routes: AgentsRoute[] = [
   { view: "directory" },
-  { view: "new" },
   { view: "agent", agentId: "a1", tab: "overview" },
   { view: "agent", agentId: "a1", tab: "threads" },
   { view: "agent", agentId: "a1", tab: "routines" },
@@ -41,13 +40,11 @@ const routes: AgentsRoute[] = [
   { view: "run", runId: "run-1" },
   { view: "trace", traceId: "trace-1" },
   { view: "chat", chatId: "chat-1" },
-  { view: "new", step: "model" },
-  { view: "new", step: "tools" },
   { view: "run", runId: "run-1", traceView: "tree" },
   { view: "trace", traceId: "trace-1", traceView: "timeline" },
 ];
 
-describe("trace view and create step addresses", () => {
+describe("trace and legacy addresses", () => {
   it("puts the trace view in the query, transcript being the bare URL", () => {
     expect(agentsRoutePath({ view: "run", runId: "r" })).toBe("/runs/r");
     expect(
@@ -59,12 +56,10 @@ describe("trace view and create step addresses", () => {
     });
   });
 
-  it("gives each wizard step its own path; unknown steps start over", () => {
-    expect(agentsRoutePath({ view: "new" })).toBe("/agents/new");
-    expect(agentsRoutePath({ view: "new", step: "tools" })).toBe(
-      "/agents/new/tools",
-    );
-    expect(parseAgentsRoute("/agents/new/bogus")).toEqual({ view: "new" });
+  it("resolves legacy creation links to the agent directory", () => {
+    const route = parseAgentsRoute("/agents/new/tools");
+    expect(route).toEqual({ view: "directory" });
+    expect(route && agentsRoutePath(route)).toBe("/agents");
   });
 });
 

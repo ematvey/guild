@@ -224,11 +224,6 @@
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/agents/AgentCreate.tsx",
-      "concept": "agent",
-      "role": "ui"
-    },
-    {
       "where": "apps/desktop/src/views/agents/AgentRoutines.tsx",
       "concept": "routine",
       "role": "ui"

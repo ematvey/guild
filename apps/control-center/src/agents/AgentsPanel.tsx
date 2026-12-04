@@ -1,5 +1,4 @@
 import { AgentsDirectory } from "./AgentsDirectory";
-import { AgentCreate } from "./AgentCreate";
 import { AgentPage, type Viewer } from "./AgentPage";
 import { ActivityPage, ConversationPage, ActivityRunLink } from "./ActivityPage";
 import type { AgentsRoute } from "../../../desktop/src/views/agents/agents-route";
@@ -23,8 +22,6 @@ export function AgentsPanel({
   switch (route.view) {
     case "directory":
       return <AgentsDirectory onNavigate={onNavigate} />;
-    case "new":
-      return <AgentCreate step={route.step ?? "name"} onNavigate={onNavigate} />;
     case "agent":
       return (
         <AgentPage

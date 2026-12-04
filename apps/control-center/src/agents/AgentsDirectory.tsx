@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
-import { Bot, Lock, Plus, Search, Sparkles } from "lucide-react";
-import { Button } from "@guild/ui/components/button";
+import { Bot, Lock, Search } from "lucide-react";
 import { Input } from "@guild/ui/components/input";
 import { relativeTime } from "../../../desktop/src/lib/relative-time";
 import type { AgentsRoute } from "../../../desktop/src/views/agents/agents-route";
@@ -66,7 +65,7 @@ export function AgentsDirectory({
       <PageHeader
         variant="bar"
         title="Agents"
-        description="Named teammates with their own workspace, threads and scheduled tasks."
+        description="Browse agents, their access, conversations and routines."
         actions={
           <>
             <div className="relative w-full sm:w-[260px]">
@@ -80,10 +79,6 @@ export function AgentsDirectory({
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
-            <Button size="sm" onClick={() => onNavigate({ view: "new" })}>
-              <Plus />
-              Create agent
-            </Button>
           </>
         }
       />
@@ -99,16 +94,8 @@ export function AgentsDirectory({
             }
             hint={
               query.trim() === ""
-                ? "Create an agent to give it instructions, tools and a durable workspace."
+                ? "Agent definitions are configured in kagent."
                 : "Try a name, owner, model or visibility."
-            }
-            action={
-              query.trim() === "" ? (
-                <Button onClick={() => onNavigate({ view: "new" })}>
-                  <Sparkles />
-                  Create agent
-                </Button>
-              ) : undefined
             }
           />
         )}

@@ -43,7 +43,7 @@ export function ThreadList({
     <div className="space-y-3">
       <div className="flex items-center gap-2">
         <p className="text-sm text-muted-foreground">
-          Threads are independent conversations over one shared workspace.
+          Threads are separate conversations with this agent.
         </p>
         <div className="flex-1" />
         <Button size="sm" onClick={() => void create()} disabled={creating || agent.status === "deleting"}>

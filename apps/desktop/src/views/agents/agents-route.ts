@@ -36,14 +36,8 @@ export const DEFAULT_ACTIVITY_FILTERS: ActivityFilters = {
 /** The reading a trace page shows its spans in. */
 export type TraceView = "transcript" | "tree" | "timeline";
 
-/** The agent-create wizard's steps, in order. */
-export type CreateStep = "name" | "model" | "tools";
-export const CREATE_STEPS: readonly CreateStep[] = ["name", "model", "tools"];
-
 export type AgentsRoute =
   | { view: "directory" }
-  /** `step` absent = the first step. */
-  | { view: "new"; step?: CreateStep }
   | {
       view: "agent";
       agentId: string;
@@ -179,10 +173,7 @@ export function parseAgentsRoute(url: string): AgentsRoute | null {
     }
   if (parts[0] !== "agents") return null;
   if (parts.length === 1) return AGENTS_DIRECTORY;
-  if (parts[1] === "new" && parts.length <= 3) {
-    const step = CREATE_STEPS.find((s) => s === parts[2] && s !== "name");
-    return step === undefined ? { view: "new" } : { view: "new", step };
-  }
+  if (parts[1] === "new") return AGENTS_DIRECTORY;
 
   const agentId = parts[1];
   if (!agentId) return AGENTS_DIRECTORY;
@@ -214,10 +205,6 @@ export function agentsRoutePath(route: AgentsRoute): string {
   switch (route.view) {
     case "directory":
       return "/agents";
-    case "new":
-      return route.step === undefined || route.step === "name"
-        ? "/agents/new"
-        : `/agents/new/${route.step}`;
     case "activity":
       return `/activity${filtersSearch(route.filters)}`;
     case "run":
@@ -251,7 +238,7 @@ export function agentsRoutePath(route: AgentsRoute): string {
   }
 }
 
-/** The agent tab a route renders; directory/new/global views have none. */
+/** The agent tab a route renders; directory/global views have none. */
 export function agentsRouteTab(route: AgentsRoute): AgentTab | null {
   return route.view === "agent" ? route.tab : null;
 }
