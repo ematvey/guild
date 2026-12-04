@@ -2,6 +2,7 @@
 // from config.env): bind address, Postgres, ClickHouse, S3, secrets, the
 // sandbox runner, and the runtime tunables.
 
+import type { RemoteImagesPolicy } from "@guild/wire/types";
 import path from "node:path";
 import { createRequire } from "node:module";
 
@@ -26,6 +27,7 @@ export interface KagentConfig {
 
 export interface Config {
   oidc?: OidcProviderConfig;
+  remoteImages: RemoteImagesPolicy;
   kagent: KagentConfig;
   hindsight?: { url: string; apiKey?: string };
   /** Version baked into this server image, including temporary develop stamps. */
@@ -300,8 +302,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // server process's cwd (pi-durable re-resolves tool cwds against it).
   const dataDir = path.resolve(env.GUILD_DATA_DIR ?? "./data");
   const tracePayloads = env.GUILD_TRACE_PAYLOADS !== "0";
+  const remoteImages = env.GUILD_REMOTE_IMAGES ?? "auto";
+  if (remoteImages !== "auto" && remoteImages !== "click" && remoteImages !== "never") {
+    throw new Error("GUILD_REMOTE_IMAGES must be auto, click or never");
+  }
+
   return {
     oidc: parseOidcProvider(env),
+    remoteImages,
     kagent: parseKagentConfig(env),
     hindsight: env.GUILD_HINDSIGHT_URL ? {
       url: parseUrl(env.GUILD_HINDSIGHT_URL, "GUILD_HINDSIGHT_URL"),

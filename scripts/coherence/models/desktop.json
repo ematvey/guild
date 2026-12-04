@@ -277,7 +277,7 @@
     },
     {
       "id": "workspace-identity",
-      "definition": "The workspace's pushed identity: its name and logo, the admin's telemetry switch, and the web bundle the server serves.",
+      "definition": "The workspace's pushed identity: its name and logo, the telemetry switch, the deployment's remote-image policy, and the web bundle the server serves.",
       "canonical": "apps/desktop/src/lib/workspace-store.ts",
       "types": [
         "WorkspaceIdentity"

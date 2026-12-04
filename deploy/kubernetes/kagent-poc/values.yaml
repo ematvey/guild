@@ -1,5 +1,6 @@
 image: ""
 secretName: guild-experiment
+remoteImages: auto
 kagentNamespace: kagent
 substrateNamespace: ate-system
 data:

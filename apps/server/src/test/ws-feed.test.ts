@@ -39,7 +39,10 @@ beforeAll(async () => {
   await new Promise<void>((resolve, reject) =>
     probe.close((error) => (error === undefined ? resolve() : reject(error))),
   );
-  stack = await setupGatewayStack({ GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}` }, { dbPrefix: "guild_fix_test_" });
+  stack = await setupGatewayStack(
+    { GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}`, GUILD_REMOTE_IMAGES: "click" },
+    { dbPrefix: "guild_fix_test_" },
+  );
   await stack.env.app.listen({ port, host: "127.0.0.1" });
   base = `http://127.0.0.1:${port}`;
   platform = (stack.env.app as unknown as { platform: PlatformContext }).platform;
@@ -837,28 +840,22 @@ describe("member-socket feed", () => {
     ws.end();
   });
 
-  it("carries the admin remote-image policy to every member socket", { timeout: TEST_TIMEOUT }, async () => {
+  it("delivers the deployment remote-image policy to the member socket", { timeout: TEST_TIMEOUT }, async () => {
     const ws = await memberSocket();
     const initial = await waitFrame(ws, (f) => f.type === "workspace_identity");
-    expect(initial.remote_images).toBe("auto");
+    expect(initial.remote_images).toBe("click");
 
-    const put = (token: string, policy: unknown) =>
-      stack.env.app.inject({
-        method: "PUT",
-        url: "/api/v1/org/remote-images",
-        headers: auth(token),
-        payload: { policy },
-      });
-    expect((await put(stack.memberToken, "never")).statusCode).toBe(403);
-    expect((await put(stack.adminToken, "sometimes")).statusCode).toBe(400);
-    expect((await put(stack.adminToken, "click")).statusCode).toBe(200);
-    const pushed = await waitFrame(ws, (f) => f.type === "workspace_identity" && f.remote_images === "click");
-    expect(pushed.remote_images).toBe("click");
+    const write = await stack.env.app.inject({
+      method: "PUT",
+      url: "/api/v1/org/remote-images",
+      headers: auth(stack.adminToken),
+      payload: { policy: "auto" },
+    });
+    expect(write.statusCode).toBe(404);
 
     const org = await stack.env.app.inject({ method: "GET", url: "/api/v1/org", headers: auth(stack.memberToken) });
     expect(JSON.parse(org.body).remote_images).toBe("click");
 
-    await put(stack.adminToken, "auto");
     ws.end();
   });
 

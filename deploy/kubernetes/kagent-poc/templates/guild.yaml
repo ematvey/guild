@@ -37,6 +37,8 @@ spec:
               value: http://kagent-controller.{{ .Values.kagentNamespace }}.svc.cluster.local:8083
             - name: GUILD_HINDSIGHT_URL
               value: http://hindsight:8888
+            - name: GUILD_REMOTE_IMAGES
+              value: {{ .Values.remoteImages | quote }}
             - name: GUILD_TRACE_PAYLOADS
               value: "0"
           ports:

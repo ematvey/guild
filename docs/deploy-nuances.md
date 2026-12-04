@@ -62,6 +62,13 @@ installation's Secret. Register `/api/v1/auth/oidc/callback` at the public
 origin configured by `GUILD_API_URL`. Leaving all three settings empty
 disables OIDC. A partial configuration fails startup.
 
+## Remote images
+
+Set `GUILD_REMOTE_IMAGES` to `auto`, `click`, or `never` on the server.
+The default is `auto`. The selected policy applies to every Org in the
+deployment. Set it explicitly when importing an Org that requires click
+to load or blocks remote images.
+
 ## 1. Build and deploy the server
 
 The image builds and embeds the Work frontend and the Control Center independently. The server serves Work at `/` and Control Center at `/control`. For local builds, run `npm run build --workspace apps/desktop` and `npm run build:control`. The Tauri build embeds the Work output.
