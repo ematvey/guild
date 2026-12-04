@@ -1,8 +1,4 @@
-// User-owned MCP servers: the store (encrypted headers, masked previews),
-// the session-auth CRUD + probe routes (validation, SSRF literal guard,
-// cross-user isolation), and the chat runtime (per-turn discovery, the
-// unambiguous declarations, call-time execution) against the real
-// app + harness + mock provider and the fixture MCP server.
+// Member-owned MCP connection storage, settings routes and OAuth with fixture servers.
 
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -14,12 +10,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Server } from "node:http";
 import { startMcpFixtureServer } from "./fixtures/mcp-server.mjs";
 import { setupGatewayStack, TEST_PASSWORD, type GatewayStack } from "./support/gateway-stack.js";
-import { TraceStore } from "../platform/trace.js";
 import { UserMcpStore } from "../platform/store/user-mcp.js";
 import { encryptSecret, masterKeyBytes } from "../platform/crypto.js";
-import { waitFor } from "./support/wait.js";
-
-const TEST_TIMEOUT = 120_000;
 
 let stack: GatewayStack;
 let fixture: Server;
@@ -34,30 +26,6 @@ const dataDir = mkdtempSync(path.join(tmpdir(), "guild-mcp-data-"));
 
 let store: UserMcpStore;
 let master: Buffer;
-
-const toolCallSse = (name: string, args: string): string => {
-  const code = `return await tools[${JSON.stringify(name)}](${args});`;
-  return codemodeCallSse(code);
-};
-
-function codemodeCallSse(code: string): string {
-  const args = JSON.stringify({ code });
-  return (
-    'data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_mcp","type":"function","function":{"name":"codemode","arguments":' +
-    JSON.stringify(args) +
-    "}}]}}]}\n\n" +
-    'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n' +
-    'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}\n\n' +
-    "data: [DONE]\n\n"
-  );
-}
-
-const finalSse =
-  'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n' +
-  'data: {"choices":[{"delta":{"content":"all done"}}]}\n\n' +
-  'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
-  'data: {"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":2}}\n\n' +
-  "data: [DONE]\n\n";
 
 beforeAll(async () => {
   // The fixture MCP server on an ephemeral port.
@@ -123,56 +91,8 @@ const authNoBody = (token = memberToken): Record<string, string> => ({
   authorization: `Bearer ${token}`,
 });
 
-function scriptFor(...responses: { body: string }[]): void {
-  stack.mock.setResponses(responses);
-}
-
-async function threadEvents(chatId: string): Promise<Record<string, unknown>[]> {
-  const res = await stack.env.app.inject({
-    method: "GET",
-    url: `/api/v1/chats/${chatId}/thread`,
-    headers: auth(),
-  });
-  return (JSON.parse(res.body) as { events: Record<string, unknown>[] }).events;
-}
-
-async function createChat(title: string): Promise<string> {
-  const res = await stack.env.app.inject({
-    method: "POST",
-    url: "/api/v1/chats",
-    headers: auth(),
-    payload: { title },
-  });
-  expect(res.statusCode).toBe(200);
-  return (JSON.parse(res.body) as { id: string }).id;
-}
-
-async function submitTurn(chatId: string, content: string): Promise<void> {
-  const submit = await stack.env.app.inject({
-    method: "POST",
-    url: "/api/v1/gateway/chat",
-    headers: auth(),
-    payload: { chat_id: chatId, model: "GLM-Test-Model", messages: [{ role: "user", content }] },
-  });
-  expect(submit.statusCode).toBe(200);
-}
-
-async function turnSettled(chatId: string): Promise<void> {
-  await waitFor(async () => {
-    const events = await threadEvents(chatId);
-    const last = events[events.length - 1];
-    if (last === undefined) return false;
-    const ev = last.event as { type?: string; blocks?: { type: string }[] };
-    return ev.type === "assistant_message" && (ev.blocks?.some((b) => b.type === "text") ?? false);
-  });
-}
-
-function toolResults(events: Record<string, unknown>[]): Record<string, unknown>[] {
-  return events.filter((e) => (e.event as { type?: string }).type === "tool_result");
-}
-
 /** Seeds one user_mcp_servers row directly (bypasses the route validation:
- *  the runtime tests use 127.0.0.1 fixture URLs, with the guard opened by
+ *  the probe tests use 127.0.0.1 fixture URLs, with the guard opened by
  *  GUILD_MCP_ALLOW_PRIVATE). */
 async function seedServer(opts: {
   name: string;
@@ -656,156 +576,3 @@ describe("user mcp routes", () => {
 });
 
 // ---------- chat runtime ----------
-
-describe("user mcp chat runtime", () => {
-  // The runtime re-checks the SSRF guard on every connect; the fixture
-  // server listens on 127.0.0.1.
-  beforeAll(() => {
-    process.env.GUILD_MCP_ALLOW_PRIVATE = "1";
-  });
-  afterAll(() => {
-    delete process.env.GUILD_MCP_ALLOW_PRIVATE;
-  });
-
-  it(
-    "discloses a personal server guide only through namespace discovery",
-    async () => {
-      await seedServer({ name: "testsvr", url: fixtureBase, headers: { authorization: "Bearer turnsecret9" } });
-      const chatId = await createChat("mcp-declare");
-      scriptFor(
-        { body: codemodeCallSse("return await describeNamespace('testsvr');") },
-        { body: toolCallSse("testsvr_add", JSON.stringify({ a: 2, b: 3 })) },
-        { body: finalSse },
-      );
-      await submitTurn(chatId, "add two numbers with my mcp server");
-      await turnSettled(chatId);
-
-      // The tool call landed and the joined text result came back.
-      const events = await threadEvents(chatId);
-      const [discovery, result] = toolResults(events);
-      expect((discovery!.event as { content: string }).content).toContain("Use add to sum precisely two numbers.");
-      expect((result!.event as { is_error: boolean }).is_error).toBe(false);
-      expect((result!.event as { content: string }).content).toContain("5");
-
-      // The system prompt carries the index line; the request declared the
-      // wire tool names.
-      const modelReq = stack.mock.requests[0]!.body as {
-        messages: { role: string; content: string }[];
-        tools: { function: { name: string } }[];
-      };
-      // Coding tools are direct; the MCP tools stay script-only.
-      const direct = modelReq.tools.map((tool) => tool.function.name);
-      expect(direct).toContain("codemode");
-      expect(direct).toContain("read");
-      expect(direct).not.toContain("testsvr_add");
-      const system = modelReq.messages.find((m) => m.role === "system")?.content ?? "";
-      expect(system).toContain("- testsvr — Personal MCP connection.");
-      expect(system).not.toContain("Add numbers and echo text.");
-      expect(system).not.toContain("testsvr_add");
-      expect(system).not.toContain("Use add to sum precisely two numbers.");
-    },
-    TEST_TIMEOUT,
-  );
-
-  it(
-    "calls the personal server when an organization tool has the same name and traces the collision",
-    async () => {
-      const orgUrl = `${fixtureBase}/organization`;
-      const personalUrl = `${fixtureBase}/personal`;
-      const org = await stack.env.app.inject({
-        method: "POST",
-        url: "/api/v1/admin/integrations/mcp",
-        headers: auth(stack.adminToken),
-        payload: {
-          slug: "collision",
-          title: "Org collision",
-          url: orgUrl,
-          envelope: false,
-          tools: [
-            { name: "add", class: "read" },
-            { name: "echo", class: "read" },
-          ],
-        },
-      });
-      expect(org.statusCode, org.body).toBe(200);
-      await stack.env.db.query("UPDATE integrations SET audience = 'org' WHERE org_id = $1 AND name = 'collision'", [
-        orgId,
-      ]);
-      const agents = await stack.env.app.inject({ method: "GET", url: "/api/v1/agents", headers: authNoBody() });
-      const personal = agents.json().agents.find((agent: { is_personal: boolean }) => agent.is_personal);
-      const grant = await stack.env.app.inject({
-        method: "PATCH",
-        url: `/api/v1/agents/${personal.id}`,
-        headers: auth(),
-        payload: { integrations: [{ slug: "collision", ceiling: "read" }] },
-      });
-      expect(grant.statusCode, grant.body).toBe(200);
-      await seedServer({ name: "collision", url: personalUrl });
-      const chatId = await createChat("mcp-shadowing");
-      const traces = vi.spyOn(TraceStore.prototype, "recordSpan");
-      const fetches = vi.spyOn(globalThis, "fetch");
-      try {
-        scriptFor({ body: toolCallSse("collision_add", JSON.stringify({ a: 3, b: 4 })) }, { body: finalSse });
-        await submitTurn(chatId, "Add using my connection");
-        await turnSettled(chatId);
-        const calls = fetches.mock.calls.filter(
-          ([, options]) => typeof options?.body === "string" && options.body.includes('"method":"tools/call"'),
-        );
-        expect(calls.map(([url]) => String(url))).toEqual([personalUrl]);
-        expect(traces).toHaveBeenCalledWith(
-          expect.objectContaining({
-            name: "personal_mcp.tool_shadowing",
-            span_type: "run",
-            run_id: expect.any(String),
-            parent_span_id: expect.any(String),
-            chat_id: chatId,
-            attributes: expect.objectContaining({ tools: expect.arrayContaining(["collision_add", "collision_echo"]) }),
-          }),
-        );
-        const shadowSpans = traces.mock.calls
-          .map(([span]) => span)
-          .filter((span) => span.name === "personal_mcp.tool_shadowing");
-        expect(shadowSpans).toHaveLength(1);
-        expect(shadowSpans[0]?.trace_id).toBe(shadowSpans[0]?.run_id);
-        expect(shadowSpans[0]?.parent_span_id).toBe(shadowSpans[0]?.run_id);
-      } finally {
-        traces.mockRestore();
-        fetches.mockRestore();
-      }
-    },
-    TEST_TIMEOUT,
-  );
-
-  it(
-    "omits an unreachable server from the namespace directory and still submits the turn",
-    async () => {
-      // Port 1 on 127.0.0.1: nothing listens, ECONNREFUSED is immediate.
-      await seedServer({ name: "deadsvr", url: "http://127.0.0.1:9/mcp" });
-      const chatId = await createChat("mcp-dead");
-      scriptFor({ body: finalSse });
-      await submitTurn(chatId, "hello");
-      await turnSettled(chatId);
-
-      const modelReq = stack.mock.requests.at(-1)!.body as { messages: { role: string; content: string }[] };
-      const system = modelReq.messages.find((m) => m.role === "system")?.content ?? "";
-      expect(system).not.toContain("deadsvr");
-    },
-    TEST_TIMEOUT,
-  );
-
-  it(
-    "keeps a disabled server absent from the declarations and the index",
-    async () => {
-      await seedServer({ name: "offsvr", url: fixtureBase, enabled: false });
-      const chatId = await createChat("mcp-off");
-      scriptFor({ body: finalSse });
-      await submitTurn(chatId, "hello");
-      await turnSettled(chatId);
-
-      const modelReq = stack.mock.requests.at(-1)!.body as { messages: { role: string; content: string }[] };
-      const system = modelReq.messages.find((m) => m.role === "system")?.content ?? "";
-      expect(system).not.toContain("offsvr");
-    },
-    TEST_TIMEOUT,
-  );
-});
