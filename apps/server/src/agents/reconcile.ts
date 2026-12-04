@@ -36,6 +36,21 @@ const DEFAULT_UNDELIVERED_MS = 2 * 60 * 1000;
  *  chat with a non-terminal task or a queued submission is alive — a turn
  *  waiting on an approval or a long tool call — or is resumed by startup
  *  recovery, so it is never failed here. */
+/** Exports the terminal span of every run whose settle held it back for a
+ *  `run_end` that a restart lost. The row carries the outcome the process
+ *  knew; a later `run_end` overrides it. */
+export async function exportPendingTraces(pool: PlatformPool, trace: TraceStore | undefined): Promise<number> {
+  if (trace === undefined) return 0;
+  const pending = await pool.query<{ id: string }>(
+    "SELECT id FROM agent_runs WHERE trace_pending ORDER BY finished_at LIMIT 100",
+  );
+  for (const row of pending.rows) {
+    mirrorFinishedRun(pool, trace, row.id);
+    await pool.query("UPDATE agent_runs SET trace_pending = false WHERE id = $1", [row.id]);
+  }
+  return pending.rows.length;
+}
+
 export async function failStaleRuns(
   deps: ReconcileDeps,
   options?: { idleMs?: number; undeliveredMs?: number },

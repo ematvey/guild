@@ -115,10 +115,11 @@ export class AgentRunLifecycle {
   /** Per chat, a run this process settled when the next run started, with
    *  its rows: its own run_end, still on the way, only adds a failure. */
   /** Runs settled when the next one started, with the text each produced:
-   *  their terminal span waits for the real `run_end`. */
+   *  their terminal span waits for the real `run_end`. One entry per run that
+   *  settled that way, oldest first, because a bridge can fall behind. */
   private readonly settledEarly = new Map<
     string,
-    { inputs: readonly number[]; runs: { id: string; finalText: string }[] }
+    { inputs: readonly number[]; runs: { id: string; finalText: string }[] }[]
   >();
 
   constructor(private readonly deps: AgentRunLifecycleDeps) {}
@@ -142,7 +143,9 @@ export class AgentRunLifecycle {
       for (const run of running) {
         settled.push({ id: run.id, finalText: await this.finish(run, null, current, false) });
       }
-      this.settledEarly.set(chatId, { inputs: current, runs: settled });
+      const pending = this.settledEarly.get(chatId) ?? [];
+      pending.push({ inputs: current, runs: settled });
+      this.settledEarly.set(chatId, pending);
     }
     await this.open(chatId, inputs, true);
     this.opened.set(chatId, inputs);
@@ -164,9 +167,12 @@ export class AgentRunLifecycle {
       ]);
       await settleUnansweredCoordinationCandidates(pool, [chatId, requestIds]);
     }
-    const early = this.settledEarly.get(chatId);
-    if (early !== undefined && includesAll(inputs, early.inputs)) {
-      this.settledEarly.delete(chatId);
+    const queue = this.settledEarly.get(chatId);
+    const index = queue?.findIndex((entry) => includesAll(inputs, entry.inputs)) ?? -1;
+    const early = index >= 0 ? queue![index] : undefined;
+    if (early !== undefined) {
+      queue!.splice(index, 1);
+      if (queue!.length === 0) this.settledEarly.delete(chatId);
       for (const run of early.runs) {
         if (failure !== null) {
           await this.deps.runs.updateRun(run.id, { status: "failed", error_code: "run_error", error_message: failure });
@@ -175,6 +181,10 @@ export class AgentRunLifecycle {
         // now, and the export happens once.
         mirrorFinishedRun(pool, this.deps.trace, run.id, early.inputs, run.finalText);
       }
+      await pool.query(
+        "UPDATE agent_runs SET trace_pending = false WHERE id = ANY($1::uuid[])",
+        [early.runs.map((run) => run.id)],
+      );
       return;
     }
     const current = this.opened.get(chatId);
@@ -247,7 +257,7 @@ export class AgentRunLifecycle {
         tokens,
         error_code: failure === null ? null : "run_error",
         error_message: failure,
-      });
+      }, !exportTerminal);
       if (!settled) return finalText;
       mirrorFinishedRun(pool, this.deps.trace, run.id, inputs, finalText, exportTerminal);
       await notifySubagentTree(pool, run.thread_id);

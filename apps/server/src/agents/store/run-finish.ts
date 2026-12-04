@@ -85,14 +85,19 @@ export interface RunOutcome {
 }
 
 /** Writes the run's terminal state; false when it was already terminal. */
-export async function settleRun(pool: PlatformPool, runId: string, outcome: RunOutcome): Promise<boolean> {
+export async function settleRun(
+  pool: PlatformPool,
+  runId: string,
+  outcome: RunOutcome,
+  tracePending = false,
+): Promise<boolean> {
   const updated = await pool.query<{ id: string }>(
     `UPDATE agent_runs
      SET status = $2, summary = $3, tokens = $4, finished_at = now(),
-         error_code = $5, error_message = $6
+         error_code = $5, error_message = $6, trace_pending = $7
      WHERE id = $1 AND status IN ('queued', 'running')
      RETURNING id`,
-    [runId, outcome.status, outcome.summary, outcome.tokens, outcome.error_code, outcome.error_message],
+    [runId, outcome.status, outcome.summary, outcome.tokens, outcome.error_code, outcome.error_message, tracePending],
   );
   return updated.rowCount !== 0;
 }
@@ -134,7 +139,7 @@ export async function runTraceRow(pool: PlatformPool, runId: string): Promise<Re
 
 /** Mirrors a committed terminal transition without blocking the caller.
  *  `exportTerminal` holds the OTLP span back when the run's real outcome is
- *  not known yet; the export then repeats once it is. */
+ *  not known yet; the export then happens once it is. */
 export function mirrorFinishedRun(
   pool: PlatformPool,
   trace: TraceStore | undefined,

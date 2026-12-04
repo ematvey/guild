@@ -58,7 +58,7 @@ import type { AgentStore } from "../agents/store.js";
 import type { Agent } from "../agents/types.js";
 import { AgentRunLifecycle } from "../agents/lifecycle.js";
 import { ChildResultDelivery, type ChildRunFinished } from "../agents/delivery.js";
-import { failStaleRuns } from "../agents/reconcile.js";
+import { exportPendingTraces, failStaleRuns } from "../agents/reconcile.js";
 import { AgentConflictJournal, createConflictHook } from "../agents/conflict.js";
 import { createRunHook, createCoordinationCompactionHook } from "../agents/run-hook.js";
 import { createTraceHook } from "../agents/trace-hook.js";
@@ -692,6 +692,9 @@ export class GuildRuntime {
   }
 
   private async reconcileStaleRuns(): Promise<void> {
+    await exportPendingTraces(this.pool, this.trace).catch((error: unknown) => {
+      this.log.warn({ err: error }, "pending trace export failed");
+    });
     await failStaleRuns({
       pool: this.pool,
       trace: this.trace,
