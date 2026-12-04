@@ -12,8 +12,8 @@ export default mcpIntegration({
   mcp: {
     url: "https://api.hubapi.com/guild-mcp",
     headers: {
-      "X-Guild-HubSpot-Caller": "{caller_token}",
-      "X-Guild-Upstream-Token": "{token}",
+      "X-HubSpot-MCP-Caller": "{caller_token}",
+      "X-HubSpot-Upstream-Token": "{token}",
     },
     envelope: false,
   },
