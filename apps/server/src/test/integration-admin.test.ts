@@ -686,14 +686,17 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
 // ---------- admin integration CRUD (save path + tools listing) ----------
 
 describe("admin integration save path", () => {
-  it("a create-stub (name only) registers the row disabled and empty — byte-identical response shape to Rust", async () => {
+  it("a HubSpot create-stub registers the row disabled with its MCP settings", async () => {
     const res = await call("POST", "/api/v1/admin/integrations", e.adminToken, {
       name: "hubspot",
     });
     expect(res.statusCode).toBe(200);
     const parsed = JSON.parse(res.body) as Record<string, unknown>;
     expect(parsed["enabled"]).toBe(false);
-    expect(parsed["config"]).toEqual({});
+    expect(parsed["config"]).toMatchObject({
+      mcp: { url: "https://api.hubapi.com/guild-mcp", envelope: false },
+      auth: { secret_names: ["caller_token", "token"] },
+    });
     expect(typeof parsed["id"]).toBe("string");
   });
 
@@ -804,13 +807,13 @@ describe("admin integration save path", () => {
   });
 
   it("enabling without the declared secrets is a 409 missing_secrets", async () => {
-    await seedIntegration("hubspot", {}, false);
+    await seedIntegration("gitlab", { base_url: connectorBase() }, false);
     const rows = JSON.parse(
       (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
     ) as {
       items: { id: string; name: string }[];
     };
-    const id = rows.items.find((r) => r.name === "hubspot")!.id;
+    const id = rows.items.find((r) => r.name === "gitlab")!.id;
     const res = await call(
       "PUT",
       `/api/v1/admin/integrations/${id}`,
