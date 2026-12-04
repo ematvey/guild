@@ -23,7 +23,8 @@ import { parseUuidParam, queryParam, requireUser } from "./error.js";
 import { submitTurn } from "../../chats/submit-turn.js";
 import type { ObjectStore } from "../s3.js";
 import { runRoutineNow } from "../../agents/routine-run.js";
-import { createRoutine, deleteRoutine, getRoutine, updateRoutine } from "../../agents/routines.js";
+import type { KagentSchedules } from "../../harness/kagent-schedules.js";
+import { deleteRoutine, getRoutine, updateRoutine } from "../../agents/routines.js";
 import { search } from "../../agents/search.js";
 import { resolveIntegrations } from "../../integrations/plugins.js";
 import { toolCurate } from "../../integrations/policy.js";
@@ -378,6 +379,7 @@ export function registerAgentRoutes(
   chats: ChatsCtx,
   gateway: GatewayCtx,
   objects: ObjectStore,
+  schedules: Pick<KagentSchedules, "createRoutine">,
 ): void {
   const store = chats.runtime.agents;
   const integrationAccess = new IntegrationAccessStore(infra.pool);
@@ -878,10 +880,15 @@ export function registerAgentRoutes(
   app.post("/api/v1/agents/:id/routines", async (req, reply) => {
     const user = await requireUser(auth, req);
     const agentId = parseUuidParam(req, "id");
-    await requireRoutineAccess(req, user, agentId, "manage");
+    const { agent } = await requireRoutineAccess(req, user, agentId, "manage");
+    requireActiveAgent(agent);
     const body = jsonBody(req);
     const kind = routineKindField(body) ?? "cron";
-    const routine = await createRoutine(infra.pool, agentId, {
+    const key = req.headers["idempotency-key"];
+    if (key !== undefined && (typeof key !== "string" || key.length > 128 || !key.trim())) {
+      throw ApiError.badRequest("Idempotency-Key must contain 1 to 128 characters");
+    }
+    const routine = await schedules.createRoutine(user.org_id, agent, {
       created_by_user_id: user.id,
       name: requiredString(body, "name"),
       kind,
@@ -891,7 +898,7 @@ export function registerAgentRoutes(
       prompt: requiredString(body, "prompt"),
       delivery: routineDeliveryField(body),
       enabled: booleanField(body, "enabled"),
-    });
+    }, key);
     return sendJson(reply, { routine });
   });
 

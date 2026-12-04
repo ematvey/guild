@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
 import { ScriptedClient } from "./platform/ws-driver.js";
+import { createRoutine } from "../agents/routines.js";
 import { clickhouseDateTime64 } from "../platform/clickhouse.js";
 import { AgentStateFeed, BURST_MAX_MS, BURST_QUIET_MS, type AgentStateDeps } from "../hub/agent-state.js";
 
@@ -582,25 +583,21 @@ describe("agent and skill state frames", () => {
     const admin = await memberSocket(stack.adminToken);
     try {
       const agentId = await createAgent(stack.memberToken, `routines-${crypto.randomUUID().slice(0, 8)}`, "org");
-      const routine = await api<{ routine: { id: string } }>(
-        stack.memberToken,
-        "POST",
-        `/api/v1/agents/${agentId}/routines`,
-        {
-          name: "Morning digest",
-          kind: "cron",
-          schedule: "0 9 * * 1-5",
-          timezone: "UTC",
-          prompt: "Summarize yesterday.",
-        },
-      );
+      const routine = await createRoutine(stack.env.db, agentId, {
+        created_by_user_id: stack.memberId,
+        name: "Morning digest",
+        kind: "cron",
+        schedule: "0 9 * * 1-5",
+        timezone: "UTC",
+        prompt: "Summarize yesterday.",
+      });
       for (const ws of [owner, peer]) {
         const frame = await waitFrame(
           ws,
           (f) =>
             f.type === "agent_routines" &&
             f.agent_id === agentId &&
-            (f.routines as { id: string }[]).some((r) => r.id === routine.routine.id),
+            (f.routines as { id: string }[]).some((r) => r.id === routine.id),
         );
         expect((frame.routines as { name: string }[])[0]!.name).toBe("Morning digest");
       }

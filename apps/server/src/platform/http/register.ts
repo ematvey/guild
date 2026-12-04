@@ -97,7 +97,7 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     registerAdminIntegrationRoutes(scope, gateway, auth, ctx.objects);
     registerPluginCatalogRoutes(scope, gateway, auth);
     registerUserMcpRoutes(scope, auth);
-    registerAgentRoutes(scope, auth, infra, chats, gateway, ctx.objects);
+    registerAgentRoutes(scope, auth, infra, chats, gateway, ctx.objects, ctx.kagentSchedules);
     registerAppRoutes(scope, auth, gateway, ctx.apps);
     registerAccessRoutes(scope, auth, ctx.access, {
       agent: {

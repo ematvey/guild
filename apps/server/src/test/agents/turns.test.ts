@@ -9,6 +9,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { kagentAnswer, setupGatewayStack, type GatewayStack } from "../support/gateway-stack.js";
+import { createRoutine } from "../../agents/routines.js";
 import { waitFor } from "../support/wait.js";
 
 let stack: GatewayStack;
@@ -199,14 +200,11 @@ describe("manual routine runs", () => {
     await stack.env.db.query("INSERT INTO agent_access (agent_id, user_id, level) VALUES ($1, $2, 'edit')",
       [agentId, stack.memberId]);
     const routines = `/api/v1/control/agents/${agentId}/routines`;
-    const scheduled = await stack.env.app.inject({
-      method: "POST",
-      url: routines,
-      headers: adminHeaders,
-      payload: { name: "Shared digest", schedule: "0 8 * * 1-5", prompt: "Write a digest.", enabled: false },
+    const scheduled = await createRoutine(stack.env.db, agentId, {
+      created_by_user_id: stack.adminId,
+      kind: "cron", name: "Shared digest", schedule: "0 8 * * 1-5", prompt: "Write a digest.", enabled: false,
     });
-    expect(scheduled.statusCode).toBe(200);
-    const url = `${routines}/${scheduled.json().routine.id}/run`;
+    const url = `${routines}/${scheduled.id}/run`;
 
     const editorRun = await stack.env.app.inject({ method: "POST", url, headers: { authorization: auth().authorization! } });
     expect(editorRun.statusCode).toBe(200);

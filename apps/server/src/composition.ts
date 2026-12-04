@@ -85,7 +85,7 @@ export class PlatformContext implements PlatformStores {
    *  credentials. */
   readonly idpRecheck: IdpRecheck;
   readonly usage: UsageSink;
-  private readonly kagentSchedules: KagentSchedules;
+  readonly kagentSchedules: KagentSchedules;
   /** The org usage reads the admin assistant's guild tools make. */
   readonly usageReports: UsageReports;
   /** GenAI trace export and call analytics. */

@@ -38,15 +38,17 @@ Hosted Turns can recall published notes after Guild verifies Agent access. Priva
 
 ## Agent routines
 
-A routine belongs to a persistent agent: a prompt on a schedule. `kind` is
-`cron` (a five-field cron expression, or interval sugar such as
-`every 30m`, minimum one minute, in `timezone`, default UTC) or `once`
-(`run_at`). The scheduler in the server process claims each due occurrence
-and starts an isolated agent run. There are no webhook triggers.
+A new Routine uses `kind: "cron"` and belongs to a mapped kagent Agent.
+The schedule is a five-field cron expression or an interval such as `every 30m`,
+with a minimum of one minute. Use `timezone` to select the timezone, which
+defaults to UTC. Guild returns the Routine after kagent accepts the schedule.
+Send the same `Idempotency-Key` when retrying the same creation request.
+Historical one-time Routines stay readable.
 
 ```bash
 curl -X POST localhost:8080/api/v1/agents/$AGENT/routines \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -H 'idempotency-key: inbox-digest-example' \
   -d '{"name":"digest","kind":"cron","schedule":"0 9 * * 1-5","prompt":"Digest the inbox."}'
 # run it now, and read its runs:
 curl -X POST localhost:8080/api/v1/agents/$AGENT/routines/$ROUTINE/run -H "authorization: Bearer $TOKEN"
@@ -54,8 +56,9 @@ curl localhost:8080/api/v1/agents/$AGENT/routines/$ROUTINE/runs -H "authorizatio
 curl localhost:8080/api/v1/agents/$AGENT/routines/$ROUTINE/delivery-chat -H "authorization: Bearer $TOKEN"
 ```
 
-`GET`/`PATCH`/`DELETE /api/v1/agents/:id/routines/:rid` read, change and
-remove one routine (`apps/server/src/platform/http/agents.ts`).
+`GET /api/v1/agents/:id/routines/:rid` reads a Routine. Edit or delete
+kagent-managed schedules through kagent. Guild retains the local
+`PATCH` and `DELETE` operations for historical unlinked Routines.
 
 ## SSO
 

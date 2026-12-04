@@ -1,9 +1,12 @@
+import { createHash, randomUUID } from "node:crypto";
 import { Client, credentials, Metadata, status } from "@grpc/grpc-js";
 import type { Logger } from "pino";
 import protobuf from "protobufjs";
 import {
-  linkedRoutineSchedules, projectRoutineSchedule, type LinkedRoutineSchedule,
+  insertRoutine, linkedRoutineSchedules, projectRoutineSchedule, type LinkedRoutineSchedule,
 } from "../agents/store/routines.js";
+import { routineFields, type CreateRoutineInput } from "../agents/routines.js";
+import { ApiError } from "../platform/errors.js";
 import type { AgentStore } from "../agents/store.js";
 import type { KagentConfig } from "../config.js";
 import type { ChatsCtx, IdentityCtx } from "../platform/route-contexts.js";
@@ -17,7 +20,19 @@ const schema = protobuf.parse(`
   message GetScheduledRunRequest { string scheduled_run_id = 1; }
   message Timestamp { int64 seconds = 1; int32 nanos = 2; }
   message ResourceReference { string namespace = 1; string name = 2; }
-  message ScheduledRunConfig { bool paused = 5; }
+  message ScheduledRunConfig {
+    string name = 1;
+    string schedule = 2;
+    string time_zone = 3;
+    string prompt = 4;
+    bool paused = 5;
+  }
+  message CreateScheduledRunRequest {
+    string request_id = 3;
+    ScheduledRunConfig config = 4;
+    ResourceReference agent = 5;
+  }
+  message CreateScheduledRunResponse { ScheduledRun scheduled_run = 1; }
   message ScheduledRun {
     string id = 1;
     string creator = 2;
@@ -79,8 +94,7 @@ interface Execution {
 
 interface ExecutionPage { executions: Execution[]; page?: { nextPageToken: string } }
 
-/** Samples the upstream status for Guild's Routine feed. It never creates,
- * starts or retries an execution. */
+/** Creates native schedules and projects their status and terminal executions into Guild. */
 export class KagentSchedules {
   private readonly client: Client;
   private timer?: NodeJS.Timeout;
@@ -123,7 +137,7 @@ export class KagentSchedules {
     }
   }
 
-  private read<T>(method: "GetScheduledRun" | "ListScheduledRunExecutions", owner: string, payload: object): Promise<T | null> {
+  private request<T>(method: "CreateScheduledRun" | "GetScheduledRun" | "ListScheduledRunExecutions", owner: string, payload: object): Promise<T | null> {
     const md = new Metadata();
     md.set("x-user-id", owner);
     const requestType = schema.lookupType(method + "Request");
@@ -138,9 +152,56 @@ export class KagentSchedules {
     });
   }
 
+  async createRoutine(orgId: string, agent: { id: string; is_personal: boolean }, input: CreateRoutineInput, key?: string) {
+    if (input.kind !== "cron") {
+      throw ApiError.badRequest("New Routines require a recurring kagent schedule");
+    }
+    const target = this.config.agents.get(agent.id) ?? (agent.is_personal ? this.config.personalAgent : undefined);
+    if (!target) throw ApiError.conflict("agent_not_configured", "This Agent has no kagent mapping");
+    const [namespace, name] = target.split("/");
+    const owner = `${orgId}:${input.created_by_user_id}`;
+    const fields = routineFields(input);
+    const requestId = key
+      ? createHash("sha256").update(JSON.stringify([agent.id, key])).digest("hex")
+      : randomUUID();
+    const response = await this.request<ScheduleResponse>("CreateScheduledRun", owner, {
+      requestId,
+      agent: { namespace, name },
+      config: { name: fields.name, prompt: fields.prompt, schedule: fields.schedule,
+        timeZone: fields.timezone, paused: !fields.enabled },
+    }).catch((error: unknown) => {
+      const code = (error as { code?: unknown })?.code;
+      if (code === status.INVALID_ARGUMENT) throw ApiError.badRequest("kagent rejected the schedule");
+      if (code === status.ALREADY_EXISTS || code === status.FAILED_PRECONDITION) {
+        throw ApiError.conflict("schedule_conflict", "kagent could not accept this schedule request");
+      }
+      if (code === status.PERMISSION_DENIED) throw ApiError.forbidden("kagent denied schedule creation");
+      throw new ApiError(502, "schedule_unavailable", "Could not confirm schedule creation with kagent");
+    });
+    const upstream = response?.scheduledRun;
+    if (!upstream?.config || !isUuid(upstream.id) || upstream.creator !== owner ||
+      upstream.deletedAt || upstream.agent?.namespace !== namespace || upstream.agent?.name !== name) {
+      throw new ApiError(502, "schedule_unavailable", "Could not confirm schedule creation with kagent");
+    }
+    const paused = upstream.config.paused;
+    const routine = await insertRoutine(this.pool, agent.id, {
+      ...fields,
+      id: upstream.id,
+      kagent_schedule_id: upstream.id,
+      created_by_user_id: input.created_by_user_id,
+      enabled: !paused,
+      next_run_at: paused ? null : date(upstream.nextExecutionTime)?.toISOString() ?? null,
+    });
+    if (routine.agent_id !== agent.id || routine.created_by_user_id !== input.created_by_user_id ||
+      routine.schedule_managed_by !== "kagent" || routine.delivery !== fields.delivery) {
+      throw ApiError.conflict("schedule_conflict", "The schedule request already identifies a different Routine");
+    }
+    return routine;
+  }
+
   private async refreshOne(link: LinkedRoutineSchedule): Promise<void> {
     const owner = `${link.org_id}:${link.user_id}`;
-    const response = await this.read<ScheduleResponse>("GetScheduledRun", owner, { scheduledRunId: link.schedule_id });
+    const response = await this.request<ScheduleResponse>("GetScheduledRun", owner, { scheduledRunId: link.schedule_id });
     if (response === null) {
       await projectRoutineSchedule(this.pool, link, true, null);
       return;
@@ -163,7 +224,7 @@ export class KagentSchedules {
     do {
       if (seen.has(pageToken)) throw new Error("kagent repeated an execution page");
       seen.add(pageToken);
-      const page = await this.read<ExecutionPage>("ListScheduledRunExecutions", owner, {
+      const page = await this.request<ExecutionPage>("ListScheduledRunExecutions", owner, {
         scheduledRunId: link.schedule_id, page: { limit: 50, pageToken },
       });
       if (!page) return;

@@ -249,7 +249,7 @@
     },
     {
       "id": "routine",
-      "definition": "A saved prompt an agent runs on a webhook or an interval.",
+      "definition": "A saved Agent prompt with a kagent schedule and a Guild delivery setting.",
       "canonical": "apps/server/src/agents/routines.ts",
       "types": [],
       "aliases": [

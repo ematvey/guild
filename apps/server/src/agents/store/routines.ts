@@ -98,14 +98,16 @@ export async function selectRoutine(
 export async function insertRoutine(
   pool: PlatformPool,
   agentId: string,
-  fields: RoutineFields & { created_by_user_id: string; id?: string },
+  fields: RoutineFields & { created_by_user_id: string; id?: string; kagent_schedule_id?: string },
 ): Promise<AgentRoutine> {
   const res = await pool.query<Record<string, unknown>>(
     `WITH r AS (
        INSERT INTO agent_routines
          (id, agent_id, created_by_user_id, name, kind, schedule, timezone, run_at, prompt, context, enabled, next_run_at,
-          delivery)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9, 'isolated', $10, $11::timestamptz, $12)
+          delivery, kagent_schedule_id, kagent_schedule_paused, kagent_next_execution_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9, 'isolated', $10, $11::timestamptz, $12,
+               $13::uuid, CASE WHEN $13::uuid IS NOT NULL THEN NOT $10::boolean END,
+               CASE WHEN $13::uuid IS NOT NULL THEN $11::timestamptz END)
        ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id
        RETURNING *)
      SELECT ${ROUTINE_COLUMNS} FROM r`,
@@ -122,6 +124,7 @@ export async function insertRoutine(
       fields.enabled,
       fields.next_run_at,
       fields.delivery,
+      fields.kagent_schedule_id ?? null,
     ],
   );
   return toRoutine(res.rows[0]!);

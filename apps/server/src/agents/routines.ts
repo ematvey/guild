@@ -175,11 +175,7 @@ export async function getRoutine(pool: PlatformPool, agentId: string, routineId:
   return routine;
 }
 
-export async function createRoutine(
-  pool: PlatformPool,
-  agentId: string,
-  input: CreateRoutineInput,
-): Promise<AgentRoutine> {
+export function routineFields(input: CreateRoutineInput) {
   const kind = input.kind;
   if (kind !== "cron" && kind !== "once") throw ApiError.badRequest("kind must be cron or once");
   const timezone = cleanTimezone(input.timezone);
@@ -188,19 +184,21 @@ export async function createRoutine(
   const prompt = cleanPrompt(input.prompt);
   const schedule = kind === "cron" ? normalizeRoutineSchedule(input.schedule ?? "", timezone) : null;
   const runAt = kind === "once" ? parseRunAt(input.run_at ?? "").toISOString() : null;
-  const next = nextRunAt({ kind, schedule, timezone, run_at: runAt, enabled });
+  return { name, prompt, kind, timezone, enabled, schedule, run_at: runAt,
+    delivery: cleanDelivery(input.delivery, "thread") };
+}
+
+export async function createRoutine(
+  pool: PlatformPool,
+  agentId: string,
+  input: CreateRoutineInput,
+): Promise<AgentRoutine> {
+  const fields = routineFields(input);
   return insertRoutine(pool, agentId, {
-    ...(input.id === undefined ? {} : { id: input.id }),
+    ...fields,
+    id: input.id,
     created_by_user_id: input.created_by_user_id,
-    name,
-    kind,
-    schedule,
-    timezone,
-    run_at: runAt,
-    prompt,
-    delivery: cleanDelivery(input.delivery, "thread"),
-    enabled,
-    next_run_at: next,
+    next_run_at: nextRunAt(fields),
   });
 }
 
