@@ -1,4 +1,5 @@
 import { agentThreadForChat } from "../agents/workspace.js";
+import type { AgentRunStore } from "../agents/store/runs.js";
 import type { AgentStore } from "../agents/store.js";
 import type { Config, KagentConfig } from "../config.js";
 import type { KagentCommand } from "../platform/store/turn-commands.js";
@@ -38,7 +39,7 @@ export class KagentTurns {
     private readonly config: KagentConfig,
     private readonly pool: PlatformPool,
     private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity">,
-    private readonly agents: Pick<AgentStore, "requireAccess">,
+    private readonly agents: Pick<AgentStore, "requireAccess" | "runs">,
     private readonly log: Logger,
     private readonly memoryConfig?: Config["hindsight"],
   ) {}
@@ -101,6 +102,7 @@ export class KagentTurns {
     let task: A2aTask | undefined;
     this.openStream(command);
     try {
+      await this.projectRun(command);
       await this.stores.threads.appendEvent(chat, userMessageEvent(message?.text ?? input.content, message?.attachments), command.id);
       for await (const event of client.send({
         messageId: command.id,
@@ -128,8 +130,12 @@ export class KagentTurns {
     }
     if (this.shutdown.signal.aborted) return;
     if (command.kagent_task_id && task && terminal.has(task.status.state)) {
-      await this.settle(command, task);
-      return;
+      try {
+        await this.settle(command, task);
+        return;
+      } catch (err) {
+        this.log.warn({ err, chat }, "kagent terminal projection interrupted");
+      }
     }
     if (command.kagent_task_id) return this.follow(command, client);
     await this.recoverAdmission(command, client, agent, sessionId);
@@ -262,6 +268,7 @@ export class KagentTurns {
           await this.settle(command, task);
           return;
         }
+        await this.projectRun(command);
         if (task.status.state === "TASK_STATE_INPUT_REQUIRED") {
           await this.projectPause(command, task);
           const first = this.approvalCalls(task)[0];
@@ -295,19 +302,36 @@ export class KagentTurns {
     }
   }
 
+  private async projectRun(command: KagentCommand, outcome?: Parameters<AgentRunStore["projectHostedRun"]>[1]): Promise<void> {
+    const thread = await agentThreadForChat(this.pool, command.chat_id);
+    if (thread?.org_id !== command.org_id || thread.user_id !== command.user_id) return;
+    await this.agents.runs.projectHostedRun({
+      id: command.id,
+      agent_id: thread.agent_id,
+      user_id: thread.user_id,
+      thread_id: thread.thread_id,
+      started_at: command.created_at,
+    }, outcome);
+  }
+
   private async projectOutcome(command: KagentCommand, task: A2aTask | null): Promise<void> {
     const chat = command.chat_id;
     const id = eventId(`result:${command.id}`);
     const failed = task?.status.state !== "TASK_STATE_COMPLETED";
     const text = task?.artifacts?.flatMap((artifact) => artifact.parts.map((part) => part.text ?? "")).join("") ?? "";
     const usage = { tokens_in: 0, tokens_out: 0, cost_usd: 0 };
+    const detail = task?.status.message?.parts.map((part) => part.text ?? "").join("")
+      || "Turn interrupted. Check any external actions before retrying.";
     if (failed) {
-      const detail = task?.status.message?.parts.map((part) => part.text ?? "").join("");
-      await this.stores.threads.appendEvent(chat, turnErrorEvent(detail || "Turn interrupted. Check any external actions before retrying."), id);
+      await this.stores.threads.appendEvent(chat, turnErrorEvent(detail), id);
     } else {
       const turn = (await this.stores.threads.latestTurn(chat)) + 1;
       await this.stores.threads.appendEvent(chat, assistantMessageEvent(turn, 1, [{ type: "text", text }], usage, command.model), id);
     }
+    await this.projectRun(command, {
+      status: task?.status.state === "TASK_STATE_CANCELED" ? "cancelled" : failed ? "failed" : "succeeded",
+      detail: failed ? detail : text.slice(0, 1_000),
+    });
     // Hand off retention before the local command becomes terminal. Recovery
     // can repeat this handoff under the same Hindsight document ID.
     if (!failed && this.memoryConfig && command.member_text?.trim()) {

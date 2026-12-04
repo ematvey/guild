@@ -156,7 +156,8 @@ A delivered message is an entry in the receiving Thread's conversation, written 
 
 kagent owns the Session transcript and Task state. Guild stores the Thread's
 Session link and each command's Task link. Thread events are the Guild
-projection of messages, tool approvals and outcomes. Guild uses the member
+projection of messages, tool approvals and outcomes. Each hosted command
+projects one Run under its command ID for Activity and Routine status. Guild uses the member
 socket for live output and committed events.
 
 On restart Guild reads the linked kagent Tasks and resumes observation.

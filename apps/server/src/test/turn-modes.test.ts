@@ -87,6 +87,17 @@ describe("turn flow", () => {
     const pinned = await stack.env.db.query("SELECT kagent_session_id FROM chats WHERE id = $1", [chatId]);
     expect(second.message.contextId).toEqual(expect.any(String));
     expect(second.message.contextId).toBe(pinned.rows[0]?.kagent_session_id);
+    await waitFor(async () => (await generating(chatId)) === false);
+    const { rows } = await stack.env.db.query(
+      `SELECT r.id, r.trigger, r.status, r.summary, c.id AS command_id
+       FROM agent_threads t JOIN agent_runs r ON r.thread_id = t.id
+       JOIN turn_commands c ON c.id = r.id
+       WHERE t.chat_id = $1 ORDER BY c.position`,
+      [chatId],
+    );
+    expect(rows).toEqual(["one", "two"].map((summary) => ({
+      id: expect.any(String), command_id: expect.any(String), trigger: "message", status: "succeeded", summary,
+    })));
   }, 90_000);
 
   it("closes the completed stream before admitting a follow-up", async () => {
