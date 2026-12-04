@@ -2,7 +2,7 @@
 // journal row, the user thread a first turn inserts, an agent switch, and
 // the context, tree and title facts a turn reads.
 
-import type { PlatformPool } from "../../platform/db.js";
+import { withTransaction, type PlatformPool } from "../../platform/db.js";
 import { uuidv7 } from "../../platform/time.js";
 
 export interface AgentThreadRef {
@@ -42,21 +42,31 @@ export async function insertUserThread(
 }
 
 /** Moves the chat's thread to another agent. */
-export async function moveChatThread(pool: PlatformPool, chatId: string, agentId: string): Promise<void> {
-  await pool.query(
-    `UPDATE agent_threads SET agent_id = $2, last_activity_at = now()
-     WHERE chat_id = $1`,
-    [chatId, agentId],
-  );
+export async function moveChatThread(pool: PlatformPool, chatId: string, agentId: string): Promise<boolean> {
+  return withTransaction(pool, async (client) => {
+    const locked = await client.query<{ kagent_session_id: string | null }>(
+      "SELECT kagent_session_id FROM chats WHERE id = $1 FOR UPDATE",
+      [chatId],
+    );
+    if (!locked.rows[0] || locked.rows[0].kagent_session_id !== null) return false;
+    const moved = await client.query(
+      `UPDATE agent_threads SET agent_id = $2, last_activity_at = now()
+       WHERE chat_id = $1 AND NOT EXISTS (
+         SELECT 1 FROM turn_commands WHERE chat_id = $1 AND status = 'running'
+       )`,
+      [chatId, agentId],
+    );
+    return moved.rowCount === 1;
+  });
 }
 
 /** The chat thread's type and the coordination role that owns it. */
 export async function chatThreadKind(
   pool: PlatformPool,
   chatId: string,
-): Promise<{ type: string; execution_role: string } | null> {
-  const res = await pool.query<{ type: string; execution_role: string }>(
-    "SELECT type, execution_role FROM agent_threads WHERE chat_id = $1",
+): Promise<{ type: string; execution_role: string; kagent_session_id: string | null } | null> {
+  const res = await pool.query<{ type: string; execution_role: string; kagent_session_id: string | null }>(
+    "SELECT t.type, t.execution_role, c.kagent_session_id FROM agent_threads t JOIN chats c ON c.id=t.chat_id WHERE t.chat_id = $1",
     [chatId],
   );
   return res.rows[0] ?? null;

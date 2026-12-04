@@ -27,6 +27,14 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...env, GUILD_OIDC_ISSUER: "http://idp.example.test" })).toThrow(/HTTPS issuer/);
   });
 
+  it("validates deployment-owned kagent mappings", () => {
+    const base = { GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "test-secret" };
+    const id = "00000000-0000-4000-8000-000000000001";
+    const cfg = loadConfig({ ...base, GUILD_KAGENT_AGENTS: JSON.stringify({ [id]: "kagent/specialist" }) });
+    expect(cfg.kagent.agents.get(id)).toBe("kagent/specialist");
+    expect(() => loadConfig({ ...base, GUILD_KAGENT_AGENTS: JSON.stringify({ [id]: "https://example.test" }) })).toThrow(/Agent IDs/);
+  });
+
   it("allows deployments to opt out of OTLP email enrichment", () => {
     const cfg = loadConfig({
       GUILD_MASTER_KEY_HEX: "00".repeat(32),
@@ -39,6 +47,7 @@ describe("loadConfig", () => {
   it("uses defaults on empty env", () => {
     const cfg = loadConfig({ GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "s" });
     expect(cfg).toEqual({
+      kagent: { url: "http://kagent-controller.kagent.svc.cluster.local:8083", personalAgent: "kagent/guild-assistant", agents: new Map() },
       serverVersion: GUILD_TS_SERVER_VERSION,
       bindHost: "0.0.0.0",
       bindPort: 8080,

@@ -45,10 +45,10 @@ export class AgentMemory {
     return result.results;
   }
 
-  async retain(documentId: string, content: string): Promise<void> {
+  async retain(documentId: string, content: string, asynchronous = true): Promise<void> {
     const response = await this.request("memories", "POST", {
       items: [{ content, document_id: documentId }],
-      async: true,
+      async: asynchronous,
     });
     await response.body?.cancel();
   }

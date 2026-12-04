@@ -38,16 +38,20 @@ export interface KagentCommand {
 export class TurnCommandStore {
   constructor(private readonly pool: PlatformPool) {}
 
-  async admitKagent(chatId: string, orgId: string, requestId: string): Promise<KagentCommand> {
-    const found = await this.pool.query<KagentCommand>(
+  async admitKagent(chatId: string, orgId: string, requestId: string, agentId: string): Promise<KagentCommand> {
+    const found = await withTransaction(this.pool, async (client) => {
+      await client.query("SELECT id FROM chats WHERE id = $1 FOR UPDATE", [chatId]);
+      return client.query<KagentCommand>(
       `UPDATE turn_commands tc SET status = 'running', invocation_id = 'kagent:' || tc.position
        FROM chats c WHERE tc.id = $1 AND tc.chat_id = $2 AND tc.org_id = $3
          AND c.id = tc.chat_id AND c.user_id = tc.user_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
          AND tc.status = 'pending'
+         AND EXISTS (SELECT 1 FROM agent_threads t WHERE t.chat_id = c.id AND t.agent_id = $4)
          AND NOT EXISTS (SELECT 1 FROM turn_commands a WHERE a.chat_id = c.id AND a.status = 'running')
        RETURNING tc.*, COALESCE(tc.payload->>'model', 'assistant') AS model`,
-      [requestId, chatId, orgId],
-    ).catch((error: unknown) => {
+      [requestId, chatId, orgId, agentId],
+      );
+    }).catch((error: unknown) => {
       if ((error as { code?: string }).code === "23505") throw ApiError.conflict("thread_busy", "Wait for the current turn to finish");
       throw error;
     });

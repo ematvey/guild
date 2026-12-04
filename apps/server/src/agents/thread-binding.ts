@@ -103,7 +103,7 @@ export class ThreadBinding {
     if (existing !== null) {
       if (existing.agent_id !== agent.id) {
         if (!(await this.switchAllowed(chatId))) throw new ThreadAgentLocked();
-        await moveChatThread(this.pool, chatId, agent.id);
+        if (!(await moveChatThread(this.pool, chatId, agent.id))) throw new ThreadAgentLocked();
       }
       return { agent_id: agent.id, thread_id: existing.thread_id, model: agent.model };
     }
@@ -128,7 +128,7 @@ export class ThreadBinding {
   async switchAllowed(chatId: string): Promise<boolean> {
     const row = await chatThreadKind(this.pool, chatId);
     if (row === null) return true;
-    if (row.execution_role !== "thread") return false;
+    if (row.execution_role !== "thread" || row.kagent_session_id !== null) return false;
     return row.type === "user";
   }
 

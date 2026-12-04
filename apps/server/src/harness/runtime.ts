@@ -40,8 +40,7 @@ export class GuildRuntime {
       maxChildrenPerNode: config.agentMaxChildrenPerNode,
     });
     this.turns = new KagentTurns(
-      process.env.GUILD_KAGENT_URL ?? "http://kagent-controller.kagent.svc.cluster.local:8083",
-      pool, stores, log, process.env.GUILD_HINDSIGHT_URL,
+      config.kagent, pool, stores, agents, log, config.hindsight,
     );
     this.skillsRuntime = new SkillRuntime({
       log,

@@ -39,6 +39,21 @@ gitignored `test.env` at the repository root.
 
 ---
 
+## Agent execution and memory
+
+Set `GUILD_KAGENT_URL` to the private kagent controller URL.
+`GUILD_KAGENT_PERSONAL_AGENT` names the default kagent Agent for personal
+Threads in `namespace/name` form. `GUILD_KAGENT_AGENTS` is a JSON object
+mapping Guild Agent UUIDs to kagent Agent names in the same form.
+Guild checks the Member's Agent grants and pins the target when kagent
+creates the Session. A different mapping applies to new Threads.
+
+Set `GUILD_HINDSIGHT_URL` for private recall and explicit Agent memory
+publication. Supply `GUILD_HINDSIGHT_API_KEY` from a Secret when the service
+requires a credential. Agent managers publish and remove documents at
+`/api/v1/agents/:id/memory/:documentId`. Publication accepts JSON with
+a `content` field and a stable document UUID.
+
 ## OIDC sign-in
 
 Set `GUILD_OIDC_ISSUER`, `GUILD_OIDC_CLIENT_ID` and

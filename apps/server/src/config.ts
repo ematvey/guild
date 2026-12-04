@@ -18,8 +18,16 @@ export function oidcProviderKey(provider: OidcProviderConfig): string {
   return JSON.stringify([provider.issuer, provider.clientId]);
 }
 
+export interface KagentConfig {
+  url: string;
+  personalAgent: string;
+  agents: ReadonlyMap<string, string>;
+}
+
 export interface Config {
   oidc?: OidcProviderConfig;
+  kagent: KagentConfig;
+  hindsight?: { url: string; apiKey?: string };
   /** Version baked into this server image, including temporary develop stamps. */
   serverVersion: string;
   serverCommit?: string;
@@ -239,6 +247,29 @@ function parseOidcProvider(env: NodeJS.ProcessEnv): OidcProviderConfig | undefin
   return { issuer: issuer.replace(/\/+$/, ""), clientId, clientSecret };
 }
 
+function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
+  const name = "[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?";
+  const endpoint = new RegExp(`^${name}/${name}$`);
+  const personalAgent = env.GUILD_KAGENT_PERSONAL_AGENT?.trim() || "kagent/guild-assistant";
+  if (!endpoint.test(personalAgent)) throw new Error("GUILD_KAGENT_PERSONAL_AGENT must be namespace/name");
+  const configured: unknown = JSON.parse(env.GUILD_KAGENT_AGENTS || "{}");
+  if (!configured || typeof configured !== "object" || Array.isArray(configured)) {
+    throw new Error("GUILD_KAGENT_AGENTS must map Guild Agent IDs to kagent namespace/name");
+  }
+  const agents = new Map<string, string>();
+  for (const [id, agent] of Object.entries(configured)) {
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || typeof agent !== "string" || !endpoint.test(agent)) {
+      throw new Error("GUILD_KAGENT_AGENTS must map canonical Guild Agent IDs to kagent namespace/name");
+    }
+    agents.set(id, agent);
+  }
+  return {
+    url: parseUrl(env.GUILD_KAGENT_URL || "http://kagent-controller.kagent.svc.cluster.local:8083", "GUILD_KAGENT_URL"),
+    personalAgent,
+    agents,
+  };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const bind = parseBindAddr(env.GUILD_BIND_ADDR ?? DEFAULT_BIND_ADDR);
   const clickhouseUrl = parseUrl(env.GUILD_CLICKHOUSE_URL ?? DEFAULT_CLICKHOUSE_URL, "GUILD_CLICKHOUSE_URL");
@@ -271,6 +302,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const tracePayloads = env.GUILD_TRACE_PAYLOADS !== "0";
   return {
     oidc: parseOidcProvider(env),
+    kagent: parseKagentConfig(env),
+    hindsight: env.GUILD_HINDSIGHT_URL ? {
+      url: parseUrl(env.GUILD_HINDSIGHT_URL, "GUILD_HINDSIGHT_URL"),
+      apiKey: env.GUILD_HINDSIGHT_API_KEY || undefined,
+    } : undefined,
     serverVersion: GUILD_TS_SERVER_VERSION,
     serverCommit: serverManifest.guildBuildCommit,
     faroUrl,
