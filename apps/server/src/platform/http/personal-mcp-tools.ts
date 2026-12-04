@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { mcpConnect } from "../../integrations/mcp.js";
+import { connectMcp, mcpGatewayRoute } from "../../integrations/mcp-gateway.js";
 import { oauthPost } from "../../integrations/mcp-oauth.js";
 import type { UserMcpRow } from "../store/user-mcp.js";
 import { sortedJson } from "../domain/json.js";
@@ -13,33 +13,12 @@ function text(value: unknown, isError = false) {
   return { isError, content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) }] };
 }
 
-function gatewayRoute(gateway: string, endpoint: string): string {
-  const url = new URL(endpoint);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash || url.search) {
-    throw new Error("Invalid personal MCP endpoint");
-  }
-  const id = createHash("sha256").update(url.href).digest("hex");
-  return `${gateway}/personal-mcp/${id}`;
-}
-
-const reservedHeaders = new Set([
-  "host", "connection", "content-length", "transfer-encoding", "proxy-authorization", "forwarded", "upgrade",
-  "te", "trailer", "keep-alive", "accept", "content-type", "mcp-session-id", "mcp-protocol-version",
-]);
-
-function connectorHeaders(headers: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.entries(headers).filter(([name]) => {
-    const lower = name.trim().toLowerCase();
-    return !reservedHeaders.has(lower) && !lower.startsWith("x-forwarded-") && !lower.startsWith("x-envoy-");
-  }));
-}
-
 export function registerPersonalMcpTools(
   app: FastifyInstance,
   ctx: Pick<IdentityCtx, "config" | "identity" | "userMcp" | "masterKey"> & Pick<ChatsCtx, "chats" | "threads">
     & { agents: Pick<AgentStore, "requireAccess"> },
 ): void {
-  const gateway = ctx.config.personalMcpGateway;
+  const gateway = ctx.config.mcpGateway;
   registerActorMcp(app, {
     controllerUrl: ctx.config.kagent.url,
     audience: "guild-personal-mcp",
@@ -68,13 +47,12 @@ export function registerPersonalMcpTools(
       return text((await ctx.userMcp.listEnabled(scope.org_id, scope.user_id)).map(({ name }) => name));
     });
     if (!gateway) return;
-    const route = (endpoint: string) => gatewayRoute(gateway, endpoint);
+    const route = (endpoint: string) => mcpGatewayRoute(gateway, endpoint);
     const requestToken: typeof oauthPost = (endpoint, body, requestSignal) =>
       oauthPost(endpoint, body, requestSignal, route);
     const openConnection = async (row: UserMcpRow, signal: AbortSignal) => {
       const key = ctx.masterKey();
-      const address = route(row.url);
-      const open = (headers: Record<string, string>) => mcpConnect(address, connectorHeaders(headers), signal, "error");
+      const open = (headers: Record<string, string>) => connectMcp(gateway, row.url, headers, signal);
       const headers = await ctx.userMcp.connectionHeaders(row, key, requestToken, signal);
       try {
         return await open(headers);

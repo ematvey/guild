@@ -5,7 +5,8 @@
 // vendor; shared request helpers in integrations/shared.ts, the generic
 // `api` tool in integrations/api-tool.ts).
 
-import { mcpConnect, type McpPeer } from "./mcp.js";
+import type { McpPeer } from "./mcp.js";
+import { connectMcp } from "./mcp-gateway.js";
 import type { PluginSecretSource, IntegrationTurn } from "./plugins.js";
 import { mcpRequestHeaders } from "./mcp-headers.js";
 import { callSignals, type JsonObject, type ToolOutcome } from "./shared.js";
@@ -87,7 +88,7 @@ export async function callPlugin(
   );
   let peer: McpPeer;
   try {
-    peer = await mcpConnect(mcpUrl, headers, signal);
+    peer = await connectMcp(source.config?.mcpGateway, mcpUrl, headers, signal);
   } catch (error) {
     throw new Error(`integration ${turn.slug} unreachable: ${(error as Error).message}`);
   }

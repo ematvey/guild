@@ -69,7 +69,7 @@ describe("paired Project execution", () => {
       machineDispatch: { dispatch },
     } as unknown as Parameters<typeof registerMachineTools>[1]);
     registerPersonalMcpTools(app, {
-      config: { personalMcpGateway: "http://gateway.example.test", kagent: { url: `http://127.0.0.1:${port}` } },
+      config: { mcpGateway: "http://gateway.example.test", kagent: { url: `http://127.0.0.1:${port}` } },
       masterKey: () => Buffer.alloc(32),
       identity: { getUser: async (userId: string) => ({ id: userId }) },
       agents: { requireAccess },
@@ -149,7 +149,7 @@ describe("paired Project execution", () => {
 
   it("describes and calls a Member connection through its exact gateway route", async () => {
     const endpoint = "https://connector.example.test/mcp";
-    const route = "http://gateway.example.test/personal-mcp/" + createHash("sha256").update(endpoint).digest("hex");
+    const route = "http://gateway.example.test/connectors/" + createHash("sha256").update(endpoint).digest("hex");
     activeMember.mockResolvedValue({ chat_id: "chat", task_id: "task", org_id: "org", user_id: "member", agent_id: "agent" });
     claim.mockClear().mockResolvedValue(false);
     requireAccess.mockResolvedValue({ agent: { status: "active" } });

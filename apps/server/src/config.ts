@@ -27,7 +27,7 @@ export interface KagentConfig {
 
 export interface Config {
   oidc?: OidcProviderConfig;
-  personalMcpGateway?: string;
+  mcpGateway?: string;
   remoteImages: RemoteImagesPolicy;
   kagent: KagentConfig;
   hindsight?: { url: string; apiKey?: string };
@@ -300,8 +300,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   return {
     oidc: parseOidcProvider(env),
-    personalMcpGateway: env.GUILD_PERSONAL_MCP_GATEWAY_URL
-      ? parseUrl(env.GUILD_PERSONAL_MCP_GATEWAY_URL, "GUILD_PERSONAL_MCP_GATEWAY_URL")
+    mcpGateway: env.GUILD_MCP_GATEWAY_URL
+      ? parseUrl(env.GUILD_MCP_GATEWAY_URL, "GUILD_MCP_GATEWAY_URL")
       : undefined,
     remoteImages,
     kagent: parseKagentConfig(env),

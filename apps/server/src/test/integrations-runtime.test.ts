@@ -1651,7 +1651,7 @@ import type { IntegrationToolSpec } from "../integrations/loader.js";
 describe("MCP tools/call (stub peer)", () => {
   let mcp: Server;
   let mcpUrl = "";
-  const seen: { headers: Record<string, string>; methods: string[]; calls: { tool: string; args: unknown }[] } = {
+  const seen: { path?: string; headers: Record<string, string>; methods: string[]; calls: { tool: string; args: unknown }[] } = {
     headers: {},
     methods: [],
     calls: [],
@@ -1659,6 +1659,11 @@ describe("MCP tools/call (stub peer)", () => {
 
   beforeAll(async () => {
     mcp = createServer((req, res) => {
+      seen.path = req.url;
+      if (req.url !== "/mcp" && !req.url?.startsWith("/connectors/")) {
+        res.writeHead(404).end();
+        return;
+      }
       let body = "";
       req.on("data", (c: Buffer) => (body += c));
       req.on("end", () => {
@@ -1732,9 +1737,10 @@ describe("MCP tools/call (stub peer)", () => {
     expect(result.content).toBe("boom");
   });
 
-  it("callPlugin dispatches the MCP turn with re-resolved secrets and the call identity", async () => {
+  it("callPlugin sends the organization tool and re-resolved identity through agentgateway", async () => {
     const resolved: string[][] = [];
     const source: PluginSecretSource = {
+      config: { mcpGateway: new URL(mcpUrl).origin },
       integrationSecrets: {
         names: async () => ["api_key"],
         resolve: async (_org, _slug, names) => {
@@ -1756,7 +1762,7 @@ describe("MCP tools/call (stub peer)", () => {
       description: "test",
       guide: null,
       tools: [{ spec, class: "read", raw: "echo" }],
-      rowConfig: { mcp: { url: mcpUrl } },
+      rowConfig: { mcp: { url: "https://remote.example.test/mcp" } },
       secretNames: ["api_key"],
       identityKey: "test-mcp",
     };
@@ -1767,6 +1773,7 @@ describe("MCP tools/call (stub peer)", () => {
       actingAs: "member@example.test",
     };
     const out = await callPlugin({ ...source, ...NO_REGISTRY }, turn, "echo", { text: "hi" }, identity);
+    expect(seen.path).toMatch(/^\/connectors\/[a-f0-9]{64}$/);
     expect(out.content).toBe('echo:{"text":"hi"}');
     expect(out.meta).toBeUndefined();
     // Secrets were re-resolved at call time (snapshots never carry values).

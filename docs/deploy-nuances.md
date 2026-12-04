@@ -59,12 +59,12 @@ under the command ID. The same handoff applies after approvals and restart
 recovery. Attachment bytes and routine-generated input stay outside this
 automatic retention path.
 
-## Personal MCP gateway
+## MCP gateway
 
-Set `GUILD_PERSONAL_MCP_GATEWAY_URL` to an internal agentgateway origin to
-enable tool descriptions and approved calls for a Member's enabled connections. Give this listener
+Set `GUILD_MCP_GATEWAY_URL` to an internal agentgateway origin to
+route organization MCP discovery and calls, and the hosted tools for a Member's enabled connections. Give this listener
 its own ingress policy admitting Guild. For each allowed MCP endpoint and OAuth
-token endpoint, configure an exact POST route at `/personal-mcp/<sha256>`. The
+token endpoint, configure an exact POST route at `/connectors/<sha256>`. The
 hash is lowercase hex over the UTF-8 canonical URL (`new URL(endpoint).href`).
 The URL may contain a path. Credentials, query strings, and fragments are
 excluded from this route form. Use a static backend and rewrite the authority

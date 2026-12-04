@@ -149,6 +149,7 @@ export interface SocketSeams {
 
 /** The model catalog, registry, projects and integration stores. */
 export interface GatewayCtx {
+  readonly config?: Pick<Config, "mcpGateway">;
   readonly gatewayStore: GatewayStore;
   readonly trace: TraceStore;
   masterKey(): Buffer;

@@ -18,7 +18,8 @@ import { BUILTIN_MCP, builtinByName, builtinMcpByName, isBuiltinSlug } from "./l
 import { connectorFor, orgConnectors } from "./connectors.js";
 import { isCodeManifest } from "./code-plugins.js";
 import type { ObjectStore } from "../platform/s3.js";
-import { mcpConnect } from "./mcp.js";
+import type { Config } from "../config.js";
+import { connectMcp } from "./mcp-gateway.js";
 import {
   approvedManifest,
   mcpSecretNames,
@@ -32,6 +33,7 @@ import { parseBundle, readBundleFile } from "../platform/bundle.js";
 
 /** The stores the admin paths read and write. */
 export interface IntegrationAdminDeps {
+  readonly config?: Pick<Config, "mcpGateway">;
   readonly integrations: IntegrationStore;
   readonly integrationSecrets: IntegrationSecretStore;
   readonly registry: RegistryStore;
@@ -407,7 +409,7 @@ export async function integrationTools(
   const headers = mcpRequestHeaders(rowConfig, { callId: randomUUID(), orgId, caller: null, actingAs: null }, secrets);
   let peer;
   try {
-    peer = await mcpConnect(mcpUrl, headers);
+    peer = await connectMcp(gateway.config?.mcpGateway, mcpUrl, headers);
   } catch (error) {
     throw ApiError.badRequest(`MCP server unreachable: ${(error as Error).message}`);
   }
@@ -469,6 +471,7 @@ function validateMcpConfig(config: Record<string, unknown>): void {
 /** Connection test for an MCP plugin: a full pool connect plus tools/list
  *  handshake with the would-be secret headers. */
 async function mcpTestConnection(
+  gateway: IntegrationAdminDeps,
   config: Record<string, unknown>,
   url: string,
   secrets: [string, string][],
@@ -477,7 +480,7 @@ async function mcpTestConnection(
   const headers = mcpRequestHeaders(config, { callId: randomUUID(), orgId, caller: null, actingAs: null }, secrets);
   let peer;
   try {
-    peer = await mcpConnect(url, headers);
+    peer = await connectMcp(gateway.config?.mcpGateway, url, headers);
   } catch (error) {
     throw ApiError.badRequest(`MCP server unreachable: ${(error as Error).message}`);
   }
@@ -585,7 +588,7 @@ export async function saveIntegration(
         if (missing.length > 0) {
           throw ApiError.conflict("missing_secrets", `missing secrets: ${missing.join(", ")}`);
         }
-        await mcpTestConnection(config, readMcpUrl(config) ?? "", secrets, orgId);
+        await mcpTestConnection(gateway, config, readMcpUrl(config) ?? "", secrets, orgId);
       }
     }
     await gateway.integrations.saveWithSecrets(
@@ -738,7 +741,7 @@ export async function testIntegration(
         `missing secrets: ${secretLabels(manifest ?? {}, missing).join(", ")}`,
       );
     }
-    await mcpTestConnection(config, mcpUrl, secrets, orgId);
+    await mcpTestConnection(gateway, config, mcpUrl, secrets, orgId);
     return Date.now() - started;
   }
   const config = draft.config ?? stored;

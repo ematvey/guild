@@ -200,7 +200,7 @@ export function registerAdminIntegrationRoutes(
   // approves the manifest and stores the enabled row in one step.
   app.post("/api/v1/admin/integrations/mcp/probe", async (req, reply) => {
     const admin = await requireAdminUser(identity, req);
-    const tools = await probeOrgMcp(admin.org_id, requireJsonBody(req));
+    const tools = await probeOrgMcp(admin.org_id, requireJsonBody(req), gateway.config?.mcpGateway);
     sendJson(reply, { tools });
     return reply;
   });
@@ -209,6 +209,7 @@ export function registerAdminIntegrationRoutes(
     const admin = await requireAdminUser(identity, req);
     const slug = await createOrgMcp(
       {
+        config: gateway.config,
         integrations: gateway.integrations,
         integrationSecrets: gateway.integrationSecrets,
         registry: gateway.registry,

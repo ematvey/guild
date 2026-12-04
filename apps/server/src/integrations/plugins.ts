@@ -14,12 +14,15 @@ import type { OrgKvStore } from "../platform/store/org-kv.js";
 import { mcpRequestHeaders } from "./mcp-headers.js";
 import { connectorToolClass, mcpToolClass } from "./policy.js";
 import { singleLineDescription } from "../platform/registry-manifest.js";
-import { mcpConnect, type McpTool } from "./mcp.js";
+import type { Config } from "../config.js";
+import type { McpTool } from "./mcp.js";
+import { connectMcp } from "./mcp-gateway.js";
 import type { JsonObject } from "./shared.js";
 
 /** The narrow store surface the dispatcher re-resolves secrets through
  *  (structurally the GatewayCtx slice; no store values ride the snapshot). */
 export interface PluginSecretSource {
+  readonly config?: Pick<Config, "mcpGateway">;
   integrationSecrets: {
     names(orgId: string, integration: string): Promise<string[]>;
     resolve(orgId: string, integration: string, names: string[], masterKey: Buffer): Promise<[string, string][]>;
@@ -296,8 +299,8 @@ export async function resolveIntegrations(
     }
     let peer;
     try {
-      peer = await mcpConnect(
-        mcpUrl,
+      peer = await connectMcp(
+        gateway.config?.mcpGateway, mcpUrl,
         mcpRequestHeaders(config, { callId: randomUUID(), orgId, caller: null, actingAs: null }, secrets),
       );
     } catch {
