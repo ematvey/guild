@@ -11,9 +11,9 @@
   },
   "report": {
     "files": 480,
-    "loc": 90446,
-    "test_files": 179,
-    "test_loc": 35089,
+    "loc": 90067,
+    "test_files": 178,
+    "test_loc": 34845,
     "unmapped_files": 99
   },
   "declared_seams": 5

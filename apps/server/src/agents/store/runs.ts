@@ -310,7 +310,19 @@ export class AgentRunStore {
            tokens = COALESCE($8::bigint, agent_runs.tokens)
          WHERE agent_runs.agent_id = EXCLUDED.agent_id AND agent_runs.thread_id = EXCLUDED.thread_id
            AND agent_runs.status IN ('queued', 'running') AND agent_runs.status <> EXCLUDED.status
-         RETURNING *)
+         RETURNING *
+       ), settled AS (
+         UPDATE agent_routine_occurrences o
+         SET status = CASE WHEN r.status = 'succeeded' THEN 'done' ELSE 'failed' END,
+             last_error = CASE WHEN r.status <> 'succeeded' THEN $7::text END
+         FROM r WHERE o.run_id = r.id AND o.status = 'claimed' AND r.status <> 'running'
+           AND r.trigger = 'manual'
+         RETURNING o.routine_id, o.status
+       ), retired AS (
+         UPDATE agent_routines routine SET enabled = false, next_run_at = NULL, updated_at = now()
+         FROM settled WHERE routine.id = settled.routine_id AND settled.status = 'done' AND routine.kind = 'once'
+         RETURNING routine.id
+       )
        SELECT ${RUN_COLUMNS} FROM r`,
       [identity.id, identity.agent_id, identity.user_id, identity.thread_id,
         outcome?.status ?? "running", identity.started_at, outcome?.detail ?? null, outcome?.tokens ?? null],

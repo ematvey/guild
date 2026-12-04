@@ -1,6 +1,6 @@
 // The composition root. It builds the per-process Postgres pool, object
 // store, ClickHouse sinks, typed store facades and the services above them
-// (runtime, hub, feed, scheduler, push) once, then hands each route group a
+// (runtime, hub, feed, push) once, then hands each route group a
 // narrow slice from platform/route-contexts.ts. It sits above every layer,
 // so platform/ never imports the services it wires. `start()` is the one
 // bootstrap: every migration, the boot repairs, then the runtime.
@@ -97,7 +97,7 @@ export class PlatformContext implements PlatformStores {
   /** Postgres LISTEN hub — one dedicated connection shared by all
    *  subscribers. */
   readonly notify: NotifyHub;
-  /** The process's one agent store: routes, the runtime, the scheduler and
+  /** The process's one agent store: routes, the runtime and
    *  the agent feed read through it. */
   readonly agents: AgentStore;
   readonly runtime: GuildRuntime;
@@ -261,8 +261,7 @@ export class PlatformContext implements PlatformStores {
 
   /** The bootstrap: every migration, the boot repairs (a send interrupted
    *  by the previous shutdown left its chat flagged as generating; the
-   *  journal decides the truth), the skill_reads table, then the runtime
-   *  and the routine loop (a no-op when the scheduler flag is off). */
+   *  journal decides the truth), the skill_reads table, then the runtime. */
   async start(): Promise<void> {
     await migrateSchema(this.pool, this.log);
     await this.chats.reconcileAllGenerating();

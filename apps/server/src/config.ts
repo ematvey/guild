@@ -113,9 +113,6 @@ export interface Config {
   /** Host root of plain chats' in-process sandbox dirs
    *  (GUILD_SANDBOX_ROOT, default /tmp/guild-sandboxes). */
   sandboxRoot: string;
-  /** Routine scheduler loop (GUILD_AGENTS_SCHEDULER=off disables it).
-   *  Default: on in the server, off under NODE_ENV=test. */
-  agentsScheduler: boolean;
   /** Deepest agent-tree node a spawn may create (GUILD_AGENT_MAX_DEPTH,
    *  default 3). A root thread has depth 0. */
   agentMaxDepth: number;
@@ -337,14 +334,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     otlpTraceEndpoint: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() ||
       (env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim().replace(/\/+$/, "") || undefined)?.concat("/v1/traces"),
     sandboxRoot: env.GUILD_SANDBOX_ROOT || "/tmp/guild-sandboxes",
-    // Routine scheduler: explicit off wins; explicit on wins; tests default
-    // off so a suite never starts a loop unless it asks for one.
-    agentsScheduler:
-      env.GUILD_AGENTS_SCHEDULER === "off"
-        ? false
-        : env.GUILD_AGENTS_SCHEDULER === "on"
-          ? true
-          : (env.NODE_ENV ?? process.env.NODE_ENV) !== "test",
     agentMaxDepth: positiveInt(env, "GUILD_AGENT_MAX_DEPTH", 3),
     agentMaxChildrenPerNode: positiveInt(env, "GUILD_AGENT_MAX_CHILDREN", 16),
   };

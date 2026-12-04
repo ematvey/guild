@@ -138,14 +138,6 @@ export function nextOccurrence(schedule: string, timezone: string, from: Date = 
   return next;
 }
 
-/** The latest scheduled instant before `from`, used when a long gap would
- *  otherwise materialize an unbounded number of occurrences. */
-export function previousOccurrence(schedule: string, timezone: string, from: Date = new Date()): Date | null {
-  if (!isValidTimeZone(timezone)) throw ApiError.badRequest(`invalid timezone: ${timezone}`);
-  const cron = new Cron(schedule, { timezone, mode: "5-part" });
-  return cron.previousRuns(1, from)[0] ?? null;
-}
-
 function parseRunAt(raw: string): Date {
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) throw ApiError.badRequest("run_at must be an ISO timestamp");

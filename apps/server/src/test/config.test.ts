@@ -88,7 +88,6 @@ describe("loadConfig", () => {
       tracePayloads: true,
       otlpTraceUserEmail: true,
       sandboxRoot: "/tmp/guild-sandboxes",
-      agentsScheduler: false,
       agentMaxDepth: 3,
       agentMaxChildrenPerNode: 16,
     });

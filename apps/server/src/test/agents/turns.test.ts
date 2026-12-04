@@ -220,6 +220,12 @@ describe("manual routine runs", () => {
     const chat = `/api/v1/threads/${ownerChatId}`;
     expect((await stack.env.app.inject({ url: chat, headers: adminHeaders })).statusCode).toBe(200);
     expect((await stack.env.app.inject({ url: chat, headers: auth() })).statusCode).toBe(404);
+    const runId = ownerRun.json().run.id as string;
+    await waitFor(async () => {
+      const { rows } = await stack.env.db.query("SELECT status FROM agent_routine_occurrences WHERE run_id = $1", [runId]);
+      return rows[0]?.status === "done";
+    });
+
   });
 });
 

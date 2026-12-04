@@ -135,22 +135,15 @@ A parent never waits on a child; it ends its Turn and is woken by the delivery. 
 
 A Routine is `cron` (a five-field expression with a timezone; "every N" is written as cron, at least one minute apart) or `once`. An Agent sets a reminder with `schedule_reminder`, which creates a `once` Routine. At most 20 reminders can be pending per Agent.
 
-The scheduler ticks every 15 seconds. For each due instant it creates an Occurrence. If several instants were missed, only the latest runs and the older ones are `skipped`. Claiming an Occurrence locks it, so it runs once across processes. A claim with no Run after two minutes returns to `pending`.
+A Member-initiated Routine Run opens an isolated execution Thread owned by
+the Routine creator. The caller receives the execution Thread ID when they
+can read it. Guild records the occurrence and projects its terminal outcome
+from the kagent Task. A successful one-time Routine retires.
 
-| Run outcome | Occurrence |
-| --- | --- |
-| succeeded, silent, skipped | `done`; a `once` Routine retires |
-| failed | Retried after 30 s, 1 min and 5 min; after three attempts `failed`, with a `routine_failed` Notice |
-| Refused at start (lost access, inactive Agent) | `failed` at once, with a Notice |
-
-Ten failed Occurrences in a row disable the Routine and write a `routine_disabled` Notice.
-
-Each Routine Run gets a new, hidden `routine` Thread, owned by the creator. A manual run returns the execution Thread’s chat ID only if the caller can read it. It sees the Routine prompt, the Workspace and the conversation tools, not any other Thread's transcript. Its final text goes nowhere: the Agent speaks only through `send_message`. A Run that sends nothing ends `silent` and shows only in Activity. Each message lands by the Routine's delivery:
-
-- `thread` (default): appended to the Routine's one feed Thread for that Member. If the feed is archived, deleted or closed, a new feed opens. If the feed is mid-Turn, the message goes to a separate marked Thread.
-- `new_chat`: one new Thread per message.
-
-A delivered message is an entry in the receiving Thread's conversation, written like a compaction summary: at once when the Thread is idle, else at the Turn's next boundary. The Agent reads it there as its own reply, it counts toward context usage, and compaction summarizes it. Every `send_message`, inside a Routine or not, lands this way. Each message also writes an `agent_message` Notice.
+Recurring schedules can be provisioned against kagent’s Scheduled Run API.
+kagent owns those schedules and their execution records. Guild’s cloned
+Schedule records remain available as product data. Scheduled Run activation
+and delivery into Guild require their own integration.
 
 ## Durability and recovery
 

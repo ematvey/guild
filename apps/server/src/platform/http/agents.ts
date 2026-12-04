@@ -22,7 +22,7 @@ import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, queryParam, requireUser } from "./error.js";
 import { submitTurn } from "../../chats/submit-turn.js";
 import type { ObjectStore } from "../s3.js";
-import { runRoutineNow } from "../../agents/scheduler.js";
+import { runRoutineNow } from "../../agents/routine-run.js";
 import { createRoutine, deleteRoutine, getRoutine, updateRoutine } from "../../agents/routines.js";
 import { search } from "../../agents/search.js";
 import { resolveIntegrations } from "../../integrations/plugins.js";
