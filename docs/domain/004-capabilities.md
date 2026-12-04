@@ -28,7 +28,9 @@ The hosted `project_status` tool checks the existing Project folder on the
 Thread owner's paired Machine. Guild resolves the Actor credential through
 kagent, matches its Session and Agent to an active Thread, verifies current
 Agent access and Project ownership, and uses the recorded Project root as
-the machine request's workdir.
+the machine request's workdir. The `project_read_text` tool reads UTF-8 files
+up to 64 KiB. The paired Machine scopes this operation to the Project root
+and rejects symlinks that resolve outside it.
 
 ### The tools of a Turn
 

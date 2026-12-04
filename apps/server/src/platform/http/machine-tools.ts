@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { FastifyInstance } from "fastify";
 import protobuf from "protobufjs";
+import { z } from "zod";
 import type { AgentStore } from "../../agents/store.js";
 import type { ChatsCtx, IdentityCtx } from "../route-contexts.js";
 import { isUuid } from "../time.js";
@@ -71,45 +72,69 @@ export function registerMachineTools(
     if (actor === null) return reply.code(401).send({ error: "Actor identity required" });
     const server = new McpServer({ name: "guild-machine", version: "1.0.0" });
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-    server.registerTool("project_status", {
-      description: "Check whether the Project folder bound to this Thread is available on the paired machine.",
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-    }, async () => {
+    const response = (text: string, isError = false) => ({
+      content: [{ type: "text" as const, text }],
+      isError,
+    });
+    const dispatch = async (
+      name: "fs.stat_v1" | "fs.read_project_v1", path: string, signal: AbortSignal,
+    ): Promise<{ error: string } | { value: unknown }> => {
       const project = await ctx.chats.machineProjectForSession(actor.sessionId, actor.agent.namespace, actor.agent.name);
-      const response = (text: string, isError = false) => ({
-        content: [{ type: "text" as const, text }],
-        isError,
-      });
-      if (!project) return response("No active machine Project is available for this Thread.", true);
-      let active = false;
+      if (!project) return { error: "No active machine Project is available for this Thread." };
       try {
         const member = await ctx.identity.getUser(project.user_id);
         const { agent } = await ctx.agents.requireAccess(member, project.agent_id, "use");
-        active = agent.status === "active";
+        if (agent.status !== "active") return { error: "The Agent is inactive." };
       } catch {
-        return response("The Thread no longer has Agent access.", true);
+        return { error: "The Thread no longer has Agent access." };
       }
-      if (!active) return response("The Agent is inactive.", true);
-
       const outcome = await ctx.machineDispatch.dispatch({
         machineId: project.machine_id,
         orgId: project.org_id,
         chatId: project.chat_id,
-        name: "fs.stat_v1",
-        args: { path: "." },
+        name,
+        args: { path },
         workdir: project.folder,
         timeoutMs: 8_000,
-      });
-      if (outcome.is_error) return response("The paired machine could not check the Project folder.", true);
-      let stat: { exists?: boolean; kind?: string };
+      }, signal);
+      if (outcome.is_error) return { error: "The paired machine could not complete this Project request." };
       try {
-        stat = JSON.parse(outcome.content) ?? {};
+        return { value: JSON.parse(outcome.content) as unknown };
       } catch {
-        return response("The paired machine returned an invalid Project status.", true);
+        return { error: "The paired machine returned an invalid result." };
       }
-      return response(stat.exists === true && stat.kind === "directory"
+    };
+    const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
+    server.registerTool("project_status", {
+      description: "Check whether the Project folder bound to this Thread is available on the paired machine.",
+      annotations: readOnly,
+    }, async ({ signal }) => {
+      const result = await dispatch("fs.stat_v1", ".", signal);
+      if ("error" in result) return response(result.error, true);
+      const stat = z.object({ exists: z.boolean(), kind: z.string().optional() }).safeParse(result.value);
+      if (!stat.success) return response("The paired machine returned an invalid Project status.", true);
+      return response(stat.data.exists && stat.data.kind === "directory"
         ? "Project folder available on the paired machine."
         : "Project folder unavailable on the paired machine.");
+    });
+    server.registerTool("project_read_text", {
+      description: "Read a UTF-8 file of at most 64 KiB in the Project folder on the paired machine.",
+      inputSchema: { path: z.string().min(1).max(1024).refine((path) =>
+        !/[:\0]/.test(path) && path.split(/[\\/]/).every((part) => part !== "" && part !== ".."),
+        "Expected a path relative to the Project folder") },
+      annotations: readOnly,
+    }, async ({ path }, { signal }) => {
+      const result = await dispatch("fs.read_project_v1", path, signal);
+      if ("error" in result) return response(result.error, true);
+      const data = z.object({ data_b64: z.base64().max(87_384) }).safeParse(result.value);
+      if (!data.success) return response("The paired machine returned an invalid file.", true);
+      const bytes = Buffer.from(data.data.data_b64, "base64");
+      if (bytes.length > 64 * 1024 || bytes.includes(0)) return response("This file exceeds the text read limits.", true);
+      try {
+        return response(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      } catch {
+        return response("This file is not valid UTF-8.", true);
+      }
     });
     try {
       await server.connect(transport);

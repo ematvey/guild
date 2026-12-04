@@ -443,6 +443,7 @@ const CAPABILITIES: &[&str] = &[
     "fs_home",
     "fs_list",
     RAW_READ_OP,
+    PROJECT_READ_OP,
     RAW_STAT_OP,
     RAW_FETCH_OP,
 ];
@@ -529,6 +530,7 @@ struct ExecOutcome {
 /// (paged, text-only, capped) cannot carry. Both take `{"path"}` scoped
 /// like `read_file`; a failure's content is `{"code", "message"}`.
 const RAW_READ_OP: &str = "fs.read_raw_v1";
+const PROJECT_READ_OP: &str = "fs.read_project_v1";
 const RAW_STAT_OP: &str = "fs.stat_v1";
 const RAW_FETCH_OP: &str = "fs.fetch_v1";
 
@@ -581,6 +583,18 @@ async fn execute_raw_file_op(
                 let encoded = guild_core::tools::fs::encode_bytes(&bytes);
                 write_raw(Path::new(dir), path, &encoded).await
             }
+            PROJECT_READ_OP => {
+                if path.is_empty()
+                    || Path::new(path).is_absolute()
+                    || path.contains(':')
+                    || path
+                        .split(['/', '\\'])
+                        .any(|part| part == ".." || part.is_empty())
+                {
+                    return Err(invalid("expected a relative Project file path".into()));
+                }
+                read_raw(Path::new(dir), &[], path, 64 * 1024).await
+            }
             RAW_READ_OP => {
                 let roots = read_roots(dir).await.map_err(invalid)?;
                 read_raw(Path::new(dir), &roots, path, MAX_RAW_READ_BYTES).await
@@ -612,7 +626,10 @@ async fn execute_client_tool(
     workdir: Option<&str>,
     cloud: Option<&CloudClient>,
 ) -> ExecOutcome {
-    if matches!(name, RAW_READ_OP | RAW_STAT_OP | RAW_FETCH_OP) {
+    if matches!(
+        name,
+        RAW_READ_OP | PROJECT_READ_OP | RAW_STAT_OP | RAW_FETCH_OP
+    ) {
         return execute_raw_file_op(name, arguments, workdir, cloud).await;
     }
     let result = async {
@@ -1591,6 +1608,7 @@ mod tests {
                 "fs_home",
                 "fs_list",
                 "fs.read_raw_v1",
+                "fs.read_project_v1",
                 "fs.stat_v1",
                 "fs.fetch_v1"
             ])
@@ -1607,6 +1625,32 @@ mod tests {
                 "{retired}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_read_checks_the_root_and_size_on_the_machine() {
+        let root = temp_scoped_dir("project-read");
+        let outside = temp_scoped_dir("project-read-outside");
+        std::fs::write(root.join("inside.txt"), b"fixture").unwrap();
+        std::fs::write(root.join("large.txt"), vec![b'a'; 64 * 1024 + 1]).unwrap();
+        std::fs::write(outside.join("private.txt"), b"outside").unwrap();
+        std::os::unix::fs::symlink(outside.join("private.txt"), root.join("link.txt")).unwrap();
+
+        let workdir = root.to_str().unwrap();
+        for (path, allowed) in [
+            ("inside.txt", true),
+            ("large.txt", false),
+            ("link.txt", false),
+            ("../private.txt", false),
+        ] {
+            let args = serde_json::json!({ "path": path }).to_string();
+            let result = execute_client_tool(PROJECT_READ_OP, &args, Some(workdir), None).await;
+            assert_eq!(!result.is_error, allowed, "{path}: {}", result.content);
+        }
+
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
     }
 
     /// The raw file ops over the dispatch path: exact bytes (CRLF, no final
