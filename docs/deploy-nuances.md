@@ -131,7 +131,7 @@ docker build -f Dockerfile.server-ts \
 ```
 
 Publish the image to the installation's registry, or load it onto the eligible
-nodes when the installation uses preloaded images. Set `images.server` to the
+nodes when the installation uses preloaded images. Set `image` to the
 image reference in the installation's managed Helm values. For a first
 installation, follow the [Helm setup guide](../deploy/kubernetes/README.md#apply-and-verify).
 For an existing installation, set `chart`, `context`, `namespace`, and
@@ -203,10 +203,6 @@ Compare the served asset hash with the bundle in the new image.
 | `webui` | node:22 | `npm ci --workspace apps/desktop` + `vite build` (chat SPA, needs `packages/ui/src` + `packages/wire/src`) |
 | runtime | node:22-slim + Bun | production `node_modules` + the server sources + the SPA dist + the static exec-policy rules + migrations; `bun src/index.ts` |
 
-`Dockerfile.sandbox` is the one image that compiles server code: its build
-stage runs `npm run build --workspace apps/server` (`tsc`) and copies only
-the sandbox agent's emitted files.
-
 Notes:
 
 - npm deps are hoisted via root workspaces; each stage copies
@@ -220,21 +216,9 @@ Notes:
 
 ## 4. Cluster specifics
 
-- The chart (`deploy/kubernetes/chart`) installs the server, the fetch
-  service, the Substrate adapter, the actor worker pool, JuiceFS and the
-  workspace CSI. `deploy/kubernetes/README.md` is the install and upgrade
-  procedure.
-- Server-side tools run in gVisor sandboxes created by the Substrate actor
-  workers, never in the server pod; see `docs/domain/003-execution.md`.
-- Agent workspaces and plain chats mount through the workspace CSI.
-- `curl-fetch` (`deploy/curl-fetch`, python + curl_cffi) is `web_fetch`'s
-  fallback transport, reached at `GUILD_CURL_FETCH_URL`. It replays a Chrome
-  TLS and HTTP/2 fingerprint for URLs firecrawl cannot return: JSON and
-  plain-text endpoints, and pages whose text is too thin for firecrawl's
-  content heuristics. It is never published outside the cluster.
-- Registry bundles live in the installation's S3 bucket.
-- Server-side agent sessions store under `GUILD_DATA_DIR`
-  (`workspaces/<org>/<name>`, plain chats `chats/<org>/<id>`).
+- The chart at `deploy/kubernetes/kagent-poc` installs Guild and its network policies and can provision ClickHouse and object storage. The [Helm guide](../deploy/kubernetes/README.md) describes its dependencies.
+- kagent runs hosted Tasks and Sessions on Substrate. Hindsight stores scoped memory.
+- Registry bundles and attachments live in the installation's S3 bucket.
 
 ---
 

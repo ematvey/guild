@@ -106,26 +106,6 @@
       "where": "apps/server/src/harness/runtime.ts",
       "concept": "agent",
       "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/agent.ts",
-      "concept": "sandbox",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/env.ts",
-      "concept": "sandbox",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/protocol.ts",
-      "concept": "sandbox",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/sandbox/serve.ts",
-      "concept": "sandbox",
-      "role": "domain"
     }
   ],
   "no_concept": [

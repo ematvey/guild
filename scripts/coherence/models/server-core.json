@@ -283,7 +283,7 @@
     },
     {
       "id": "executor",
-      "definition": "The place one tool call runs: a bound machine or the server sandbox.",
+      "definition": "The bound Machine where a paired Machine tool call runs.",
       "canonical": "apps/server/src/machines/dispatch.ts",
       "types": [],
       "aliases": [
@@ -293,29 +293,19 @@
         {
           "where": "apps/server/src/machines/dispatch.ts",
           "role": "domain"
-        },
-        {
-          "where": "apps/server/src/sandbox/client.ts",
-          "role": "db"
         }
       ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "db",
-          "at": "apps/server/src/machines/dispatch.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "sandbox",
       "definition": "A Substrate Actor that isolates hosted tool execution.",
-      "canonical": "apps/server/src/sandbox/client.ts",
+      "canonical": "docs/domain/003-execution.md",
       "types": [],
       "aliases": [],
       "representations": [
         {
-          "where": "apps/server/src/sandbox/client.ts",
+          "where": "docs/domain/003-execution.md",
           "role": "domain"
         }
       ],

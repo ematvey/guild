@@ -3,7 +3,7 @@
 //   composition root (app.ts, composition.ts, index.ts)
 //     → platform/http/* (routes, the member socket, web serving)
 //     → services (agents, chats, execpolicy, harness, hub, integrations,
-//                 machines, push, sandbox)
+//                 machines, push)
 //     → DAL (platform/store/*, platform/domain/*, platform/provider/*, the
 //            platform root modules, and the agents lane's agents/store/*)
 //     → durable storage (storage/postgres) and infra (platform/db, …)
@@ -35,7 +35,6 @@ const SERVICE_DIRS = [
   "integrations",
   "machines",
   "push",
-  "sandbox",
 ] as const;
 
 /** Every top-level entry of src/ and the layer it belongs to: a new folder
