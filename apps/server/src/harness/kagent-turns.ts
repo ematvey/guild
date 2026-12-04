@@ -296,6 +296,7 @@ export class KagentTurns {
   }
 
   private async resume(command: KagentCommand, client: Kagent, message: A2aMessage): Promise<void> {
+    this.openStream(command);
     let task: A2aTask | undefined;
     try {
       const traceparent = await this.agents.runs.hostedTraceparent(command.id);
@@ -333,6 +334,7 @@ export class KagentTurns {
           if (recoverDecision && first) await this.approval(command.chat_id, this.callId(task, first.id));
           return;
         }
+        this.openStream(command);
         for await (const event of client.subscribe(id, signal)) {
           await this.projectUpdate(command, event);
           const state = event.task?.status.state ?? event.statusUpdate?.status.state;
@@ -516,6 +518,7 @@ export class KagentTurns {
   }
 
   private openStream(command: KagentCommand): void {
+    if (this.live.get(command.chat_id)?.commandId === command.id) return;
     this.live.set(command.chat_id, { commandId: command.id, text: "", thinking: "" });
     this.sink?.open(command.chat_id, command.id);
   }
