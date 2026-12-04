@@ -293,10 +293,6 @@
         {
           "where": "apps/desktop/src/lib/socket-client.ts",
           "role": "wire"
-        },
-        {
-          "where": "apps/control-center/src/settings/GeneralSection.tsx",
-          "role": "ui"
         }
       ],
       "translations": [

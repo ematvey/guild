@@ -24,10 +24,6 @@
           "role": "domain"
         },
         {
-          "where": "apps/control-center/src/settings/GeneralSection.tsx",
-          "role": "ui"
-        },
-        {
           "where": "crates/protocol/src/api.rs",
           "role": "wire"
         },

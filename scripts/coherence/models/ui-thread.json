@@ -186,16 +186,6 @@
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/settings/AssistantSection.tsx",
-      "concept": "approval",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/AssistantSection.tsx",
-      "concept": "admin-prompt",
-      "role": "ui"
-    },
-    {
       "where": "apps/desktop/src/lib/api/approvals.ts",
       "concept": "admin-prompt",
       "role": "ui"
@@ -217,21 +207,6 @@
     },
     {
       "where": "apps/desktop/src/views/settings/sections/GatewaySection.tsx",
-      "concept": "gateway-route",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/ModelsSection.tsx",
-      "concept": "gateway-route",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/model-providers.tsx",
-      "concept": "gateway-route",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/model-routes.tsx",
       "concept": "gateway-route",
       "role": "ui"
     },
@@ -263,11 +238,6 @@
     {
       "where": "apps/control-center/src/settings/RegistrySection.tsx",
       "concept": "registry-item",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/SsoSection.tsx",
-      "concept": "oidc-config",
       "role": "ui"
     },
     {

@@ -631,18 +631,18 @@
     },
     {
       "id": "oidc-config",
-      "definition": "The org's single identity provider settings.",
-      "canonical": "apps/server/src/platform/store/oidc.ts",
+      "definition": "The deployment's configured identity provider and client.",
+      "canonical": "apps/server/src/config.ts",
       "types": [
-        "OidcConfigRow"
+        "OidcProviderConfig"
       ],
       "aliases": [
         "sso"
       ],
       "representations": [
         {
-          "where": "apps/server/src/platform/store/oidc.ts",
-          "role": "db"
+          "where": "apps/server/src/config.ts",
+          "role": "config"
         },
         {
           "where": "apps/server/src/platform/http/oidc.ts",
@@ -651,7 +651,7 @@
       ],
       "translations": [
         {
-          "from": "db",
+          "from": "config",
           "to": "wire",
           "at": "apps/server/src/platform/http/oidc.ts"
         }
