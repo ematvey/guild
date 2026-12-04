@@ -140,6 +140,48 @@ describe("turn flow", () => {
     expect(activity[1].call_id).toBe(activity[0].blocks[0].id);
   });
 
+  it("preserves artifact order, replaces interim text and excludes thoughts from live deltas", async () => {
+    const chatId = await createChat();
+    const { feed, runtime } = stack.env.app.platform;
+    const publish = feed.dirty.bind(feed);
+    const snapshots: string[] = [];
+    const dirty = vi.spyOn(feed, "dirty").mockImplementation((chat) => {
+      if (chat === chatId) snapshots.push(runtime.liveBuffers(chat).text);
+      publish(chat);
+    });
+    const events = vi.spyOn(feed, "event");
+    const task = { id: crypto.randomUUID(), contextId: crypto.randomUUID() };
+    const artifact = (artifactId: string, text: string): { artifactId: string; parts: { text: string; metadata?: Record<string, unknown> }[] } =>
+      ({ artifactId, parts: [{ text }] });
+    const update = (item: ReturnType<typeof artifact>, append = false) => ({
+      artifactUpdate: { taskId: task.id, contextId: task.contextId, artifact: item, append },
+    });
+    const complete = [artifact("first", "Corrected"), artifact("second", " note complete")];
+    const frames = [
+      { task: { ...task, status: { state: "TASK_STATE_WORKING" }, artifacts: [artifact("first", "Draft")] } },
+      update(artifact("second", " note")),
+      update(artifact("first", "Corrected")),
+      update(artifact("second", " complete"), true),
+      update({ artifactId: "thought", parts: [{ text: "private", metadata: { "kagent.dev/a2a/thought": true } }] }),
+      { task: { ...task, status: { state: "TASK_STATE_COMPLETED" }, artifacts: complete } },
+    ];
+    stack.mock.setResponses([{
+      body: ({ body }) => frames.map((result) =>
+        `data: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`).join(""),
+    }]);
+    try {
+      await submit(chatId, "Draft and revise");
+      await waitFor(async () => (await generating(chatId)) === false);
+      expect(snapshots).toEqual(["Draft", "Draft note", "Corrected note", "Corrected note complete"]);
+      expect(events.mock.calls.filter(([id, event]) => id === chatId && event.type === "delta").map(([, event]) => event))
+        .toEqual([{ type: "delta", content: "Draft" }, { type: "delta", content: " note" }, { type: "delta", content: " complete" }]);
+      expect(await assistantTexts(chatId)).toEqual(["Corrected note complete"]);
+    } finally {
+      events.mockRestore();
+      dirty.mockRestore();
+    }
+  });
+
   it("projects the latest cumulative usage into the assistant message and Run", async () => {
     const chatId = await createChat();
     const task = { id: crypto.randomUUID(), contextId: crypto.randomUUID() };

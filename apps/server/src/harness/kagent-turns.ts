@@ -37,7 +37,7 @@ function taskActivity(task: A2aTask): A2aPart[] {
  * An interrupted stream is reconciled with kagent and is never resent. */
 export class KagentTurns {
   private readonly resuming = new Set<string>();
-  private readonly live = new Map<string, LiveBuffers & { commandId: string }>();
+  private readonly live = new Map<string, LiveBuffers & { commandId: string; artifacts: Map<string, string> }>();
   private readonly settling = new Set<string>();
   private readonly naming = new Set<string>();
   private readonly shutdown = new AbortController();
@@ -323,14 +323,15 @@ export class KagentTurns {
           return;
         }
         await this.projectRun(command);
-        await this.projectActivity(command, taskActivity(task));
         if (task.status.state === "TASK_STATE_INPUT_REQUIRED") {
+          await this.projectActivity(command, taskActivity(task));
           await this.projectPause(command, task);
           const first = this.approvalCalls(task)[0];
           if (recoverDecision && first) await this.approval(command.chat_id, this.callId(task, first.id));
           return;
         }
         this.openStream(command);
+        await this.projectUpdate(command, { task });
         for await (const event of client.subscribe(id, signal)) {
           await this.projectUpdate(command, event);
           const state = event.task?.status.state ?? event.statusUpdate?.status.state;
@@ -378,11 +379,22 @@ export class KagentTurns {
       ...messageActivity(event.statusUpdate?.status.message), ...(event.artifactUpdate?.artifact.parts ?? []),
     ]);
     const stream = this.live.get(command.chat_id);
-    if (!event.artifactUpdate || stream?.commandId !== command.id || this.settling.has(command.id)) return;
-    const delta = answerText(event.artifactUpdate.artifact.parts);
-    if (!delta) return;
-    stream.text = event.artifactUpdate.append ? stream.text + delta : delta;
-    this.sink?.event(command.chat_id, { type: "delta", content: delta });
+    if (stream?.commandId !== command.id || this.settling.has(command.id)) return;
+    if (event.task?.artifacts) {
+      stream.artifacts = new Map(event.task.artifacts.map(({ artifactId, parts }) => [artifactId, answerText(parts)]));
+    } else if (event.artifactUpdate) {
+      const { artifact, append } = event.artifactUpdate;
+      const previous = append ? stream.artifacts.get(artifact.artifactId) ?? "" : "";
+      stream.artifacts.set(artifact.artifactId, previous + answerText(artifact.parts));
+    } else return;
+
+    const previous = stream.text;
+    stream.text = [...stream.artifacts.values()].join("");
+    if (stream.text === previous) return;
+    // The live delta is append-only. A revised earlier artifact requires the next Thread snapshot.
+    if (stream.text.startsWith(previous)) {
+      this.sink?.event(command.chat_id, { type: "delta", content: stream.text.slice(previous.length) });
+    }
     this.sink?.dirty(command.chat_id);
   }
 
@@ -515,7 +527,7 @@ export class KagentTurns {
 
   private openStream(command: KagentCommand): void {
     if (this.live.get(command.chat_id)?.commandId === command.id) return;
-    this.live.set(command.chat_id, { commandId: command.id, text: "", thinking: "" });
+    this.live.set(command.chat_id, { commandId: command.id, text: "", thinking: "", artifacts: new Map() });
     this.sink?.open(command.chat_id, command.id);
   }
 
