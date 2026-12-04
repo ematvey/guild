@@ -72,11 +72,36 @@ export function useActivityRunUpdates(listener: (frame: ActivityRunFrame, epoch:
 }
 
 const activityList = createStore<Extract<ServerFrame, { type: "activity_list" }> | null>(null);
+const activityListError = createStore<ActivityListQuery | null>(null);
 
-export const applyActivityList = activityList.set;
+/** A list for this query arrived: it replaces the failure, if any. */
+export function applyActivityList(frame: Extract<ServerFrame, { type: "activity_list" }> | null): void {
+  if (frame !== null) activityListError.set(null);
+  activityList.set(frame);
+}
+
+/** The list read failed; the page offers a retry. */
+export const applyActivityListUnavailable = (frame: Extract<ServerFrame, { type: "activity_list_unavailable" }>): void =>
+  activityListError.set(frame.query);
 
 export function useActivityList(query: ActivityListQuery) {
   return activityList.use((frame) => JSON.stringify(frame?.query) === JSON.stringify(query) ? frame : null);
+}
+
+/** Whether the newest read of this query failed. */
+export function useActivityListError(query: ActivityListQuery): boolean {
+  return activityListError.use((failed) => failed !== null && JSON.stringify(failed) === JSON.stringify(query));
+}
+
+let resyncSocket: (() => void) | null = null;
+
+/** The socket's resync, so a failed list read can ask again. */
+export function registerSocketResync(resync: () => void): void {
+  resyncSocket = resync;
+}
+
+export function retryActivityList(): void {
+  resyncSocket?.();
 }
 
 type ActivityConversationFrame = Extract<ServerFrame, { type: "activity_conversation" }>;
@@ -176,6 +201,7 @@ function dropSeeds(): void {
  *  connect push replaces it. */
 export function resetAgentSlices(): void {
   activityList.set(null);
+  activityListError.set(null);
   dropSeeds();
   agentStore.update((state) => ({ ...state, runs: {}, threads: {}, routines: {}, coordination: {}, errors: {}, epoch: ++epochCounter }));
 }
@@ -184,6 +210,7 @@ export function resetAgentSlices(): void {
  *  the next session. */
 export function clearAgentState(): void {
   dropSeeds();
+  activityListError.set(null);
   agentStore.set({ ...EMPTY, epoch: ++epochCounter });
 }
 registerSessionReset(clearAgentState);

@@ -27,7 +27,7 @@ import type {
   AgentRoutine as StoreRoutine,
   AgentRun as StoreRun,
 } from "../agents/types.js";
-import { ACTIVITY_CONVERSATION_PAGE, type Agent, type AgentRoutine, type AgentRun } from "@guild/wire/rest";
+import { ACTIVITY_CONVERSATION_PAGE, type ActivityConversationRow, type Agent, type AgentRoutine, type AgentRun } from "@guild/wire/rest";
 import { ApiError } from "../platform/errors.js";
 import type { OrgPayload } from "../platform/notify.js";
 import { canReadOwned, ownerScope, readsWholeOrg } from "../platform/domain/access.js";
@@ -451,17 +451,31 @@ export class AgentStateFeed {
     if (query === null) return;
     await this.chains.run(`activity-list:${user.id}`, "activity_list", async () => {
       if (sink.activityList !== query) return;
-      const viewer = seed ? (await this.ctx.identity.getUsers([user.id]))[0] : user;
-      if (viewer?.org_id !== user.org_id) return;
       const days = query.period === "24h" ? 1 : query.period === "7d" ? 7 : 30;
-      const result = await this.ctx.conversationHistory.list({
-        orgId: viewer.org_id, userId: ownerScope(viewer), from: new Date(Date.now() - days * 86_400_000),
-        includeBackground: query.background && readsWholeOrg(viewer),
-        agentId: query.agent_id, query: query.query, limit: query.limit, offset: 0,
-      });
-      const conversations = await withConversationTotals(this.ctx.trace, user.org_id, result.rows);
+      let conversations: ActivityConversationRow[];
+      let total: number;
+      try {
+        const viewer = seed ? (await this.ctx.identity.getUsers([user.id]))[0] : user;
+        if (viewer?.org_id !== user.org_id) return;
+        const result = await this.ctx.conversationHistory.list({
+          orgId: viewer.org_id, userId: ownerScope(viewer), from: new Date(Date.now() - days * 86_400_000),
+          includeBackground: query.background && readsWholeOrg(viewer),
+          agentId: query.agent_id, query: query.query, limit: query.limit, offset: 0,
+        });
+        conversations = await withConversationTotals(this.ctx.trace, user.org_id, result.rows);
+        total = result.total;
+      } catch (error) {
+        // The page offers a retry instead of waiting for a frame that will
+        // not come. It shares the list's key, so the next list that reads
+        // whole replaces it even when its content is unchanged. The chain
+        // still reports the failure to the log.
+        if (sink.activityList === query) {
+          sendChanged(sink, "activity_list", { type: "activity_list_unavailable", query }, seed);
+        }
+        throw error;
+      }
       if (sink.activityList !== query) return;
-      sendChanged(sink, "activity_list", { type: "activity_list", query, conversations, total: result.total }, seed);
+      sendChanged(sink, "activity_list", { type: "activity_list", query, conversations, total }, seed);
     });
   }
 
@@ -470,7 +484,26 @@ export class AgentStateFeed {
       this.ctx.hub.memberSinksOfUser(member.userId).some((sink) => sink.activityList !== null));
     if (readers.length === 0) return;
     this.coalesce(`activity-list-refresh:${orgId ?? "all"}`, async () => {
-      const users = await this.ctx.identity.getUsers(readers.map((member) => member.userId));
+      const users = await this.ctx.identity.getUsers(readers.map((member) => member.userId)).catch(() => {
+        // No viewer row, so every watching socket hears that its list could
+        // not be read rather than keeping a stale one. The report joins the
+        // user's list chain, so a newer sync still wins.
+        for (const member of readers) {
+          const sinks = this.ctx.hub
+            .memberSinksOfUser(member.userId)
+            .filter((sink) => sink.activityList !== null);
+          if (sinks.length === 0) continue;
+          void this.chains.run(`activity-list:${member.userId}`, "activity_list", async () => {
+            for (const sink of sinks) {
+              const query = sink.activityList;
+              if (query !== null) {
+                sendChanged(sink, "activity_list", { type: "activity_list_unavailable", query });
+              }
+            }
+          });
+        }
+        return [];
+      });
       const orgByUser = new Map(readers.map(({ userId, orgId }) => [userId, orgId]));
       await Promise.all(users.flatMap((user) =>
         orgByUser.get(user.id) === user.org_id

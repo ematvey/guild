@@ -391,6 +391,27 @@ describe("agent and skill state frames", () => {
     }
   });
 
+  it("reports a failed Activity list read so the page can offer a retry", async () => {
+    const admin = await memberSocket(stack.adminToken);
+    const query = { period: "7d", query: `activity-fail-${crypto.randomUUID()}`, background: false };
+    const failure = vi
+      .spyOn(stack.env.app.platform.conversationHistory, "list")
+      .mockRejectedValueOnce(new Error("database is down"));
+    try {
+      admin.send(JSON.stringify({ type: "sync", activity_list: { ...query, limit: 10 } }));
+      const frame = await waitFrame(admin, (candidate) => candidate.type === "activity_list_unavailable");
+      expect(frame.query).toMatchObject(query);
+      // The next read that works replaces the failure, even when its
+      // content is what the socket already held.
+      admin.send(JSON.stringify({ type: "sync", activity_list: { ...query, limit: 10 } }));
+      const listed = await waitFrame(admin, (candidate) => candidate.type === "activity_list");
+      expect(listed.total).toBe(0);
+    } finally {
+      failure.mockRestore();
+      admin.end();
+    }
+  });
+
   it("watches authorized background Conversations and seeds missed changes on a new socket", async () => {
     const admin = await memberSocket(stack.adminToken);
     const owner = await memberSocket(stack.memberToken);
