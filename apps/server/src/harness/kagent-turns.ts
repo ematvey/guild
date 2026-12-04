@@ -147,9 +147,9 @@ export class KagentTurns {
 
   private approvalCalls(task: A2aTask): { id: string; name: string; args: unknown }[] {
     if (task.status.state !== "TASK_STATE_INPUT_REQUIRED") return [];
-    const pause = task.status.message?.metadata?.[HITL_EXTENSION] as { type?: string; calls?: unknown[] } | undefined;
-    if (pause?.type !== "tool_approval_request" || !Array.isArray(pause.calls)) return [];
-    return pause.calls.flatMap((raw) => {
+    const pause = task.status.message?.metadata?.[HITL_EXTENSION] as { type?: string; tools?: unknown[] } | undefined;
+    if (pause?.type !== "tool_approval_request" || !Array.isArray(pause.tools)) return [];
+    return pause.tools.flatMap((raw) => {
       if (typeof raw !== "object" || raw === null || !("id" in raw) || !("name" in raw)
         || typeof raw.id !== "string" || typeof raw.name !== "string") return [];
       return [{ id: raw.id, name: raw.name, args: "args" in raw ? raw.args : {} }];
