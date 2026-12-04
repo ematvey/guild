@@ -7,9 +7,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
 import { memberMessageOf } from "../chats/member-message.js";
-import { withTransaction, type PlatformPool } from "../platform/db.js";
+import { withTransaction, type PlatformPool, type PoolClient } from "../platform/db.js";
 import { insertEvent } from "../platform/store/thread.js";
-import { approvalRequestEvent, assistantMessageEvent, threadEventText, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
+import { approvalRequestEvent, assistantMessageEvent, threadEventText, toolResultEvent, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
 import { modalityOf } from "../platform/domain/mime.js";
 import { sortedJson } from "../platform/domain/json.js";
 import { ApiError } from "../platform/errors.js";
@@ -17,12 +17,25 @@ import type { createStores } from "../platform/stores.js";
 import { deriveTitleFromMessage } from "../agents/store.js";
 import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
-import { HITL_EXTENSION, Kagent, taskUsage, type A2aMessage, type A2aTask } from "./kagent.js";
+import { HITL_EXTENSION, Kagent, taskUsage, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 const historyMessages = 12;
 const historyMessageChars = 1_000;
 const terminal = new Set(["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"]);
+
+function answerText(parts: A2aPart[]): string {
+  return parts.map((part) => part.metadata?.["kagent.dev/a2a/thought"] === true ? "" : part.text ?? "").join("");
+}
+
+function messageActivity(message?: A2aMessage): A2aPart[] {
+  return message?.role === "ROLE_AGENT" && !message.metadata?.[HITL_EXTENSION] ? message.parts : [];
+}
+
+function taskActivity(task: A2aTask): A2aPart[] {
+  return [...(task.history ?? []).flatMap(messageActivity), ...messageActivity(task.status.message),
+    ...(task.artifacts ?? []).flatMap((artifact) => artifact.parts)];
+}
 
 /** Projects kagent's task into Guild's Thread and existing member feed.
  * An interrupted stream is reconciled with kagent and is never resent. */
@@ -164,13 +177,7 @@ export class KagentTurns {
         if (!command.kagent_task_id && taskId && contextId) {
           await this.link(command, agent, contextId, taskId);
         }
-        const stream = this.live.get(chat);
-        if (event.artifactUpdate && stream?.commandId === command.id && !this.settling.has(command.id)) {
-          const delta = event.artifactUpdate.artifact.parts.map((part) => part.text ?? "").join("");
-          stream.text = event.artifactUpdate.append ? stream.text + delta : delta;
-          if (delta) this.sink?.event(chat, { type: "delta", content: delta });
-          this.sink?.dirty(chat);
-        }
+        await this.projectUpdate(command, event);
       }
     } catch (err) {
       this.log.warn({ err, chat }, "kagent send stream interrupted");
@@ -292,6 +299,7 @@ export class KagentTurns {
     try {
       for await (const update of client.send(message, this.shutdown.signal)) {
         if (update.task) task = update.task;
+        await this.projectUpdate(command, update);
       }
     } catch (err) {
       this.log.warn({ err, chat: command.chat_id }, "kagent approval stream interrupted");
@@ -316,6 +324,7 @@ export class KagentTurns {
           return;
         }
         await this.projectRun(command);
+        await this.projectActivity(command, taskActivity(task));
         if (task.status.state === "TASK_STATE_INPUT_REQUIRED") {
           await this.projectPause(command, task);
           const first = this.approvalCalls(task)[0];
@@ -323,6 +332,7 @@ export class KagentTurns {
           return;
         }
         for await (const event of client.subscribe(id, signal)) {
+          await this.projectUpdate(command, event);
           const state = event.task?.status.state ?? event.statusUpdate?.status.state;
           if (state && (terminal.has(state) || state === "TASK_STATE_INPUT_REQUIRED")) break;
         }
@@ -363,15 +373,69 @@ export class KagentTurns {
     }, outcome);
   }
 
+  private async projectUpdate(command: KagentCommand, event: A2aUpdate): Promise<void> {
+    await this.projectActivity(command, event.task ? taskActivity(event.task) : [
+      ...messageActivity(event.statusUpdate?.status.message), ...(event.artifactUpdate?.artifact.parts ?? []),
+    ]);
+    const stream = this.live.get(command.chat_id);
+    if (!event.artifactUpdate || stream?.commandId !== command.id || this.settling.has(command.id)) return;
+    const delta = answerText(event.artifactUpdate.artifact.parts);
+    if (!delta) return;
+    stream.text = event.artifactUpdate.append ? stream.text + delta : delta;
+    this.sink?.event(command.chat_id, { type: "delta", content: delta });
+    this.sink?.dirty(command.chat_id);
+  }
+
+  private async activityAnchor(command: KagentCommand, db: PoolClient) {
+    return (await db.query<{ turn: number; call_id: string; type: string }>(
+      `SELECT (payload->>'turn')::int AS turn, type,
+        coalesce(payload->>'call_id', payload->'blocks'->0->>'id') AS call_id
+        FROM thread_events WHERE chat_id = $1 AND id = $2`,
+      [command.chat_id, kagentEventId(`activity:${command.id}`)],
+    )).rows[0];
+  }
+
+  private async projectActivity(command: KagentCommand, parts: A2aPart[]): Promise<void> {
+    const activity = parts.flatMap((part) => {
+      const kind = part.metadata?.["kagent.dev/a2a/part-type"];
+      if ((kind !== "function_call" && kind !== "function_response")
+        || typeof part.data !== "object" || part.data === null) return [];
+      const data = part.data as Record<string, unknown>;
+      if (typeof data.id !== "string" || !data.id || typeof data.name !== "string" || !data.name) return [];
+      return [{ kind, id: kagentEventId(`tool:${command.id}:${data.id}`), name: data.name, data }];
+    });
+    if (!activity.length) return;
+    const chat = command.chat_id;
+    await withTransaction(this.pool, async (db) => {
+      await this.stores.turnCommands.lockHostedCommand(chat, command.id, db);
+      let anchor = await this.activityAnchor(command, db);
+      const turn = anchor?.turn ?? (await this.stores.threads.latestTurn(chat, db)) + 1;
+      for (const { kind, id, name, data } of activity) {
+        const response = data.response;
+        const fields = typeof response === "object" && response !== null ? response as Record<string, unknown> : undefined;
+        const error = fields?.isError === true || Boolean(fields?.error);
+        const event = kind === "function_call"
+          ? assistantMessageEvent(turn, 1, [{ type: "tool_call", id, name, arguments: JSON.stringify(data.args ?? {}) }],
+            { tokens_in: 0, tokens_out: 0, cost_usd: 0 }, command.model)
+          : toolResultEvent(turn, 1, id, name, typeof response === "string" ? response : JSON.stringify(response ?? null), error);
+        if (anchor?.call_id === id && anchor.type === event.type) continue;
+        const eventId = kagentEventId(anchor ? `${event.type}:${id}` : `activity:${command.id}`);
+        await insertEvent(db, chat, eventId, event);
+        anchor ??= { turn, call_id: id, type: event.type };
+      }
+    });
+  }
+
   private async projectOutcome(
     command: KagentCommand, task: A2aTask | null, reportedUsage: ReturnType<typeof taskUsage>,
   ): Promise<void> {
     const chat = command.chat_id;
     const id = kagentEventId(`result:${command.id}`);
     const failed = task?.status.state !== "TASK_STATE_COMPLETED";
-    const text = task?.artifacts?.flatMap((artifact) => artifact.parts.map((part) => part.text ?? "")).join("") ?? "";
+    if (task) await this.projectActivity(command, taskActivity(task));
+    const text = task?.artifacts?.map((artifact) => answerText(artifact.parts)).join("") ?? "";
     const usage = { tokens_in: reportedUsage?.tokensIn ?? 0, tokens_out: reportedUsage?.tokensOut ?? 0, cost_usd: 0 };
-    const detail = task?.status.message?.parts.map((part) => part.text ?? "").join("")
+    const detail = answerText(task?.status.message?.parts ?? [])
       || "Turn interrupted. Check any external actions before retrying.";
     await withTransaction(this.pool, async (db) => {
       await this.stores.turnCommands.lockHostedCommand(chat, command.id, db);
@@ -379,13 +443,14 @@ export class KagentTurns {
         await insertEvent(db, chat, id, turnErrorEvent(detail));
         return;
       }
-      const turn = (await this.stores.threads.latestTurn(chat, db)) + 1;
+      const anchor = await this.activityAnchor(command, db);
+      const turn = anchor?.turn ?? (await this.stores.threads.latestTurn(chat, db)) + 1;
       const files = await this.stores.attachments.hostedFiles(chat, command.id, db);
       const attachments = files.map(({ id, filename, content_type, size_bytes }) => ({
         id, filename, content_type, size_bytes, modality: modalityOf(content_type),
       }));
       const result = await insertEvent(
-        db, chat, id, assistantMessageEvent(turn, 1, [{ type: "text", text }], usage, command.model, undefined, undefined, attachments),
+        db, chat, id, assistantMessageEvent(turn, anchor ? 2 : 1, [{ type: "text", text }], usage, command.model, undefined, undefined, attachments),
       );
       if (result.event.type === "assistant_message") {
         await this.stores.attachments.publishHostedFiles(chat, command.id, id, result.event.attachments?.map(file => file.id) ?? [], db);

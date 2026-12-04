@@ -57,6 +57,7 @@ Two streams reach a shown Thread:
 
 - `thread_events` carries durable rows past the client's sequence number.
 - `live_frame` carries a running Step's text, thinking and tool progress. It is never stored. It comes straight from the running Turn and is stamped with the current sequence number.
+- Hosted kagent tool calls and results are durable Thread events. Guild projects them from the Task stream and reconciles them against the Task snapshot. The tool events and final answer share a Turn.
 
 Both go through the Thread's one ordered chain, so a durable row never overtakes its own live frames. A client drops a `thread_state` that is not newer than the one it holds.
 

@@ -106,6 +106,40 @@ describe("turn flow", () => {
       .toEqual(["SendStreamingMessage", "SendStreamingMessage"]);
   });
 
+  it("journals kagent tool activity once per call and excludes private thought text", async () => {
+    const chatId = await createChat();
+    const task = { id: crypto.randomUUID(), contextId: crypto.randomUUID() };
+    const call = { data: { id: "tool-1", name: "read_example", args: { limit: 2 } },
+      metadata: { "kagent.dev/a2a/part-type": "function_call" } };
+    const result = { data: { id: "tool-1", name: "read_example", response: { count: 2 } },
+      metadata: { "kagent.dev/a2a/part-type": "function_response" } };
+    const history = { messageId: crypto.randomUUID(), role: "ROLE_AGENT", parts: [call, result] };
+    const artifact = { artifactId: crypto.randomUUID(), parts: [
+      { text: "private reasoning", metadata: { "kagent.dev/a2a/thought": true } }, { text: "Found two examples" },
+    ] };
+    stack.mock.setResponses([{
+      body: ({ body }) => [
+        { statusUpdate: { taskId: task.id, contextId: task.contextId, status: { state: "TASK_STATE_WORKING", message: history } } },
+        { artifactUpdate: { taskId: task.id, contextId: task.contextId, artifact } },
+        { task: { ...task, status: { state: "TASK_STATE_COMPLETED" }, history: [history], artifacts: [artifact] } },
+      ].map((item) => `data: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result: item })}\n\n`).join(""),
+    }]);
+    await submit(chatId, "Find examples");
+    await waitFor(async () => (await generating(chatId)) === false);
+    const { rows } = await stack.env.db.query(
+      "SELECT payload FROM thread_events WHERE chat_id=$1 ORDER BY seq", [chatId],
+    );
+    const activity = rows.map(({ payload }) => payload).filter(({ type }) => type !== "user_message");
+    expect(activity).toMatchObject([
+      { type: "assistant_message", turn: 1, step: 1, blocks: [
+        { type: "tool_call", name: "read_example", arguments: '{"limit":2}' },
+      ] },
+      { type: "tool_result", turn: 1, step: 1, name: "read_example", content: '{"count":2}', is_error: false },
+      { type: "assistant_message", turn: 1, step: 2, blocks: [{ type: "text", text: "Found two examples" }] },
+    ]);
+    expect(activity[1].call_id).toBe(activity[0].blocks[0].id);
+  });
+
   it("projects the latest cumulative usage into the assistant message and Run", async () => {
     const chatId = await createChat();
     const task = { id: crypto.randomUUID(), contextId: crypto.randomUUID() };
