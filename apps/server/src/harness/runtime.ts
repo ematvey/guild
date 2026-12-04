@@ -58,7 +58,7 @@ import type { AgentStore } from "../agents/store.js";
 import type { Agent } from "../agents/types.js";
 import { AgentRunLifecycle } from "../agents/lifecycle.js";
 import { ChildResultDelivery, type ChildRunFinished } from "../agents/delivery.js";
-import { failStaleRuns } from "../agents/reconcile.js";
+import { exportPendingTraces, failStaleRuns } from "../agents/reconcile.js";
 import { AgentConflictJournal, createConflictHook } from "../agents/conflict.js";
 import { createRunHook, createCoordinationCompactionHook } from "../agents/run-hook.js";
 import { createTraceHook } from "../agents/trace-hook.js";
@@ -683,6 +683,11 @@ export class GuildRuntime {
     // database sweeps.
     if (this.turns.ownsDatabase && !this.reconcileStarted) {
       this.reconcileStarted = true;
+      // Only startup recovers a span whose run_end a dead process lost: a
+      // run_end still in flight must not export twice.
+      await exportPendingTraces(this.pool, this.trace).catch((error: unknown) => {
+        this.log.warn({ err: error }, "pending trace export failed");
+      });
       await this.reconcileStaleRuns();
       this.reconcileTimer = setInterval(() => {
         void this.reconcileStaleRuns();
