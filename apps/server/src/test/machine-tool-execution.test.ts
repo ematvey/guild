@@ -3,10 +3,13 @@ import Fastify from "fastify";
 import protobuf from "protobufjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { registerMachineTools } from "../platform/http/machine-tools.js";
+import { registerPersonalMcpTools } from "../platform/http/personal-mcp-tools.js";
 
 const sessionId = "00000000-0000-4000-8000-000000000001";
 const audience = Buffer.from(JSON.stringify({ aud: ["guild-machine-tools"] })).toString("base64url");
 const authorization = `Bearer test.${audience}.credential`;
+const personalAudience = Buffer.from(JSON.stringify({ aud: "guild-personal-mcp" })).toString("base64url");
+const personalAuthorization = `Bearer test.${personalAudience}.credential`;
 const identity = protobuf.parse(`
   syntax = "proto3";
   message Agent { string namespace = 1; string name = 2; }
@@ -18,6 +21,9 @@ describe("paired Project execution", () => {
   const app = Fastify();
   const dispatch = vi.fn(async () => ({ content: "/fixture/project", is_error: false, meta: null, images: [] }));
   const claim = vi.fn<(...args: unknown[]) => Promise<boolean>>();
+  const activeMember = vi.fn();
+  const requireAccess = vi.fn();
+  const listConnections = vi.fn();
   let port: number;
 
   beforeAll(async () => {
@@ -33,7 +39,7 @@ describe("paired Project execution", () => {
       },
     }, {
       resolve: (call: ServerUnaryCall<object, object>, callback: sendUnaryData<object>) => {
-        if (call.metadata.get("authorization")[0] !== authorization) {
+        if (![authorization, personalAuthorization].includes(String(call.metadata.get("authorization")[0]))) {
           callback({ code: 16 });
           return;
         }
@@ -60,6 +66,13 @@ describe("paired Project execution", () => {
       threads: { claimMachineDispatch: claim },
       machineDispatch: { dispatch },
     } as unknown as Parameters<typeof registerMachineTools>[1]);
+    registerPersonalMcpTools(app, {
+      config: { kagent: { url: `http://127.0.0.1:${port}` } },
+      identity: { getUser: async (userId: string) => ({ id: userId }) },
+      agents: { requireAccess },
+      chats: { activeMemberForSession: activeMember },
+      userMcp: { listEnabled: listConnections },
+    } as unknown as Parameters<typeof registerPersonalMcpTools>[1]);
   });
 
   afterAll(async () => {
@@ -98,4 +111,36 @@ describe("paired Project execution", () => {
     expect((await execute("pwd")).json().result.isError).toBe(true);
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
+
+  it("exposes only enabled connection names to the Thread's current Member", async () => {
+    const list = (token: string) => app.inject({
+      method: "POST",
+      url: "/api/v1/internal/personal-mcp",
+      headers: { authorization: token, accept: "application/json, text/event-stream" },
+      payload: {
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "personal_mcp_list_connections", arguments: {} },
+      },
+    });
+    expect((await list(authorization)).statusCode).toBe(401);
+    expect(activeMember).not.toHaveBeenCalled();
+
+    activeMember.mockResolvedValueOnce(undefined).mockResolvedValue({
+      org_id: "org", user_id: "member", agent_id: "agent",
+    });
+    expect((await list(personalAuthorization)).json().result.isError).toBe(true);
+    requireAccess.mockRejectedValueOnce(new Error("revoked")).mockResolvedValue({ agent: { status: "active" } });
+    expect((await list(personalAuthorization)).json().result.isError).toBe(true);
+    expect(listConnections).not.toHaveBeenCalled();
+
+    listConnections.mockResolvedValue([{ name: "fixture", url: "https://example.test/mcp", headers_enc: "fixture secret" }]);
+    const allowed = await list(personalAuthorization);
+    expect(allowed.json().result).toMatchObject({ content: [{ text: '["fixture"]' }] });
+    expect(allowed.body).not.toContain("example.test");
+    expect(allowed.body).not.toContain("fixture secret");
+    expect(activeMember).toHaveBeenCalledWith(sessionId, "kagent", "fixture");
+    expect(requireAccess).toHaveBeenCalledWith({ id: "member" }, "agent", "use");
+    expect(listConnections).toHaveBeenCalledExactlyOnceWith("org", "member");
+  });
+
 });

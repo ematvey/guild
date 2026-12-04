@@ -1,80 +1,26 @@
-import { Client, credentials, Metadata } from "@grpc/grpc-js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { FastifyInstance } from "fastify";
-import protobuf from "protobufjs";
 import { z } from "zod";
 import { evaluateExecute, execPolicy } from "../../execpolicy/matcher.js";
 import type { AgentStore } from "../../agents/store.js";
 import type { ChatsCtx, IdentityCtx } from "../route-contexts.js";
 import { sortedJson } from "../domain/json.js";
-import { isUuid } from "../time.js";
+import { registerActorMcp } from "./actor-mcp.js";
 
 const AUDIENCE = "guild-machine-tools";
-const resolveIdentity = "/kagent.api.v1.AgentIdentityService/ResolveAgentIdentity";
-
-// Fields used from kagent.api.v1.ResolveAgentIdentityResponse. Protobuf
-// deliberately skips unneeded fields such as the Agent's labels.
-const identityResponse = protobuf.parse(`
-  syntax = "proto3";
-  message AgentIdentity {
-    string namespace = 1;
-    string name = 2;
-  }
-  message ResolveAgentIdentityResponse {
-    AgentIdentity agent = 1;
-    string session_id = 2;
-  }
-`).root.lookupType("ResolveAgentIdentityResponse");
-
-interface ActorIdentity {
-  sessionId: string;
-  agent: { namespace: string; name: string };
-}
-
-async function authenticateActor(client: Client, authorization: string | undefined): Promise<ActorIdentity | null> {
-  if (!authorization?.startsWith("Bearer ") || authorization.length > 8192) return null;
-  try {
-    const payload = authorization.slice(7).split(".")[1];
-    if (!payload) return null;
-    const { aud } = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { aud: unknown };
-    if (aud !== AUDIENCE && !(Array.isArray(aud) && aud.includes(AUDIENCE))) return null;
-    const metadata = new Metadata();
-    metadata.set("authorization", authorization);
-    // The controller verifies the complete credential and resolves its live
-    // Agent and Session. The decoded audience alone authorizes nothing.
-    const actor = await new Promise<ActorIdentity | undefined>((resolve) => {
-      client.makeUnaryRequest<null, ActorIdentity>(
-        resolveIdentity, () => Buffer.alloc(0),
-        (body) => identityResponse.decode(body) as unknown as ActorIdentity,
-        null, metadata, { deadline: Date.now() + 4_000 },
-        (error, response) => resolve(error ? undefined : response),
-      );
-    });
-    return actor?.agent?.namespace && actor.agent.name && isUuid(actor.sessionId) ? actor : null;
-  } catch {
-    return null;
-  }
-}
-
 export function registerMachineTools(
   app: FastifyInstance,
   ctx: Pick<IdentityCtx, "config" | "identity"> & Pick<ChatsCtx, "chats" | "machineDispatch" | "threads">
     & { agents: Pick<AgentStore, "requireAccess"> },
 ): void {
-  const controller = new URL(ctx.config.kagent.url);
-  const grpc = new Client(
-    controller.host,
-    controller.protocol === "https:" ? credentials.createSsl() : credentials.createInsecure(),
-  );
-  app.addHook("onClose", async () => grpc.close());
   const policy = ctx.config.allowShellTools ? execPolicy(ctx.config.execPolicyRulesPath ?? undefined) : null;
 
-  app.post("/api/v1/internal/machine-tools", { bodyLimit: 512 * 1024 }, async (req, reply) => {
-    const actor = await authenticateActor(grpc, req.headers.authorization);
-    if (actor === null) return reply.code(401).send({ error: "Actor identity required" });
-    const server = new McpServer({ name: "guild-machine", version: "1.0.0" });
-    const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+  registerActorMcp(app, {
+    controllerUrl: ctx.config.kagent.url,
+    audience: AUDIENCE,
+    path: "/api/v1/internal/machine-tools",
+    name: "guild-machine",
+    bodyLimit: 512 * 1024,
+  }, (server, actor) => {
     const response = (text: string, isError = false) => ({
       content: [{ type: "text" as const, text }],
       isError,
@@ -178,17 +124,6 @@ export function registerMachineTools(
         const result = await dispatch("execute", { command }, signal);
         return "error" in result ? response(result.error, true) : response(String(result.value));
       });
-    }
-    try {
-      await server.connect(transport);
-      const response = await transport.handleRequest(new Request(
-        "http://guild/api/v1/internal/machine-tools",
-        { method: "POST", headers: new Headers(req.headers as Record<string, string>) },
-      ), { parsedBody: req.body });
-      for (const [key, value] of response.headers) reply.header(key, value);
-      return reply.code(response.status).send(response.body === null ? undefined : await response.text());
-    } finally {
-      await server.close();
     }
   });
 }
