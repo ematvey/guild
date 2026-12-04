@@ -1,7 +1,7 @@
 // The agent's Settings tab: the editable configuration for managers, the
 // read-only configuration for everyone else.
 
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import type { Viewer } from "./AgentPage";
 import { Archive, ArchiveRestore, Download, Loader2, MoreHorizontal, Trash2 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
@@ -29,17 +29,13 @@ import {
   archiveAgent,
   deleteAgent,
   exportAgent,
-  groupTools,
-  listAgentTools,
   openAssistant,
   restoreAgent,
   updateAgent,
   type Agent,
-  type AgentToolInfo,
 } from "../../../desktop/src/views/agents/agents-api";
 import { AccessPanel } from "../../../desktop/src/views/access/AccessPanel";
 import { Mono, Section } from "../../../desktop/src/views/agents/agent-ui";
-import { ModelName } from "../../../desktop/src/views/agents/agent-model";
 import { AgentIntegrationsEditor, CLASS_LABEL, IntegrationWarnings } from "./agent-integrations";
 import { useAttachableIntegrations } from "../../../desktop/src/views/agents/agents-store";
 import type { AgentIntegration } from "@guild/wire/rest";
@@ -67,23 +63,12 @@ export function AgentSettings({
   const assistantEnabled = typeof assistant["enabled"] === "boolean" ? assistant["enabled"] : agent.is_personal;
   const [name, setName] = useState(agent.name);
   const [description, setDescription] = useState(agent.description);
-  const [tools, setTools] = useState<string[]>(agent.tools);
   const [toolsMode, setToolsMode] = useState<"selected" | "all">(agent.tools_mode ?? "selected");
-  const [generativeUi, setGenerativeUi] = useState<boolean>(agent.generative_ui ?? true);
-  const [integrations, setIntegrations] = useState<AgentIntegration[]>(agent.integrations);
+  const [integrations, setIntegrations] = useState<AgentIntegration[]>(agent.tools_mode === "all" ? [] : agent.integrations);
   const attachable = useAttachableIntegrations();
-  const [catalog, setCatalog] = useState<AgentToolInfo[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    void listAgentTools()
-      .then(setCatalog)
-      .catch(() => setCatalog([]));
-  }, []);
-
-  const groups = useMemo(() => groupTools(catalog), [catalog]);
 
   const save = async () => {
     setSaving(true);
@@ -93,9 +78,7 @@ export function AgentSettings({
       await updateAgent(agent.id, {
         name: name.trim(),
         description: description.trim(),
-        tools,
         tools_mode: toolsMode,
-        generative_ui: generativeUi,
         resources: { ...agentResources, assistant },
         ...(toolsMode === "selected" ? { integrations } : {}),
       });
@@ -194,135 +177,23 @@ export function AgentSettings({
           <span className="text-xs font-medium">Access</span>
           <AccessPanel kind="agent" id={agent.id} />
         </div>
-        <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-border px-3 py-2">
-          <input
-            type="checkbox"
-            className="mt-0.5 size-4 accent-foreground"
-            checked={generativeUi}
-            onChange={(e) => setGenerativeUi(e.target.checked)}
-          />
-          <span className="min-w-0">
-            <span className="block text-sm font-medium">Generated UI</span>
-            <span className="block text-xs text-muted-foreground">
-              Replies can include interactive cards, tables, charts, forms and buttons.
-            </span>
-          </span>
+      </Section>
+
+      <Section title="Integrations">
+        <label className="mb-3 block max-w-xs space-y-1.5">
+          <span className="text-xs font-medium">Grant source</span>
+          <Select value={toolsMode} onValueChange={(value) => setToolsMode(value === "all" ? "all" : "selected")}>
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Organization grants</SelectItem>
+              <SelectItem value="selected">Agent grants</SelectItem>
+            </SelectContent>
+          </Select>
         </label>
-      </Section>
-
-      <Section
-        title="Tools"
-        description={toolsMode === "all" ? "All available tools" : `${tools.length} selected`}
-        action={
-          toolsMode === "selected" && catalog.length > 0 ? (
-            <Button variant="outline" size="sm" onClick={() => setTools(catalog.map((t) => t.name))}>
-              Select all tools
-            </Button>
-          ) : undefined
-        }
-      >
-        <div className="mb-3 space-y-1.5">
-          <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-border px-3 py-2">
-            <input
-              type="radio"
-              name="tools-mode"
-              className="mt-0.5 size-4 accent-foreground"
-              checked={toolsMode === "all"}
-              onChange={() => setToolsMode("all")}
-            />
-            <span className="min-w-0">
-              <span className="block text-sm font-medium">All available tools</span>
-              <span className="block text-xs text-muted-foreground">
-                Every built-in tool and every integration an admin makes available to the people who use this agent, at
-                the access the admin grants. Nothing else to set.
-              </span>
-            </span>
-          </label>
-          <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-border px-3 py-2">
-            <input
-              type="radio"
-              name="tools-mode"
-              className="mt-0.5 size-4 accent-foreground"
-              checked={toolsMode === "selected"}
-              onChange={() => setToolsMode("selected")}
-            />
-            <span className="min-w-0">
-              <span className="block text-sm font-medium">Choose tools</span>
-              <span className="block text-xs text-muted-foreground">Only the tools selected below.</span>
-            </span>
-          </label>
-        </div>
-        <p className="mb-3 text-xs text-muted-foreground">
-          {toolsMode === "all"
-            ? "Codemode is always available."
-            : "Codemode is always available. Integrations are chosen in their own section."}
-        </p>
-        {toolsMode === "all" ? (
-          <div className="space-y-1.5">
-            <p className="text-sm text-muted-foreground">
-              This agent uses every built-in tool and these integrations, as an admin set them up:
-            </p>
-            <DerivedIntegrations entries={agent.integrations} />
-          </div>
-        ) : groups.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            The org tool catalog did not load. The current allowlist is shown below.
-          </p>
-        ) : (
-          <div className="space-y-3">
-            {groups.map((group) => (
-              <div key={group.group} className="space-y-1.5">
-                <p className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{group.group}</p>
-                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                  {group.tools.map((tool) => {
-                    const checked = tools.includes(tool.name);
-                    return (
-                      <label
-                        key={tool.name}
-                        className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 ${
-                          checked ? "border-ring bg-accent/60" : "border-border"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          className="mt-0.5 size-4 accent-foreground"
-                          checked={checked}
-                          onChange={() =>
-                            setTools((current) =>
-                              current.includes(tool.name)
-                                ? current.filter((n) => n !== tool.name)
-                                : [...current, tool.name],
-                            )
-                          }
-                        />
-                        <span className="min-w-0">
-                          <span className="block text-sm font-medium">{tool.label || tool.name}</span>
-                          <span className="block text-xs text-muted-foreground">{tool.description}</span>
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-        {groups.length === 0 && tools.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {tools.map((tool) => (
-              <span key={tool} className="rounded-md border border-border px-2 py-0.5 font-mono text-2xs">
-                {tool}
-              </span>
-            ))}
-          </div>
-        )}
-      </Section>
-
-      {toolsMode === "selected" && (
-        <Section title="Integrations" description={integrations.length === 0 ? "None" : `${integrations.length} added`}>
-          <p className="mb-3 text-xs text-muted-foreground">
-            Everyone who can use this agent reaches what is listed here, whatever their own access.
-          </p>
+        {toolsMode === "all" && agent.tools_mode === "all" && <DerivedIntegrations entries={agent.integrations} />}
+        {toolsMode === "selected" && (
           <AgentIntegrationsEditor
             value={integrations}
             onChange={setIntegrations}
@@ -330,8 +201,8 @@ export function AgentSettings({
             warnings={agent.integration_warnings}
             isAdmin={viewer.role === "admin"}
           />
-        </Section>
-      )}
+        )}
+      </Section>
 
       {error !== null && (
         <p role="alert" className="text-sm text-destructive">
@@ -398,12 +269,6 @@ export function ReadOnlyConfig({ agent }: { agent: Agent }) {
           </div>
         ) : null}
         <div className="flex justify-between gap-2">
-          <dt className="text-muted-foreground">Model</dt>
-          <dd className="text-xs">
-            <ModelName id={agent.model} alias={agent.model_alias} />
-          </dd>
-        </div>
-        <div className="flex justify-between gap-2">
           <dt className="text-muted-foreground">Access</dt>
           <dd>
             {agent.visibility === "org"
@@ -411,20 +276,6 @@ export function ReadOnlyConfig({ agent }: { agent: Agent }) {
               : agent.team_ids.length > 0
                 ? "Shared with teams"
                 : "Only you"}
-          </dd>
-        </div>
-        <div className="flex justify-between gap-2">
-          <dt className="text-muted-foreground">Generated UI</dt>
-          <dd>{agent.generative_ui ? "On" : "Off"}</dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">Tools</dt>
-          <dd className="mt-1 flex flex-wrap gap-1.5">
-            {agent.tools_mode === "all" ? (
-              <span className="text-xs">Every built-in tool and integration an admin makes available</span>
-            ) : (
-              agent.tools.map((tool) => <Mono key={tool}>{tool}</Mono>)
-            )}
           </dd>
         </div>
         <div>

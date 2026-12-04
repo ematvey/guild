@@ -2,11 +2,9 @@ import {
   ArrowRight,
   MessageSquare,
   Plus,
-  Wrench,
 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { relativeTime } from "../../../desktop/src/lib/relative-time";
-import { count } from "../../../desktop/src/lib/format";
 import {
   createAgentThread,
   type Agent,
@@ -33,7 +31,6 @@ import {
 import { PageHeader } from "../../../desktop/src/components/page-header";
 import { ActivityPage } from "./ActivityPage";
 import { AgentRoutinesPage } from "../../../desktop/src/views/agents/AgentRoutines";
-import { ModelName } from "../../../desktop/src/views/agents/agent-model";
 import { ThreadList } from "./AgentThreadList";
 import { AgentActions, AgentSettings } from "./agent-settings";
 import { useAgentList, useAgentThreads } from "../../../desktop/src/views/agents/agents-store";
@@ -163,10 +160,6 @@ export function AgentPage({
             <span>{agent.owner_label ?? "Unknown owner"}</span>
             <span>·</span>
             <VisibilityBadge agent={agent} />
-            <span>·</span>
-            <ModelName id={agent.model} alias={agent.model_alias} />
-            <span>·</span>
-            <span>{count(agent.tools.length, "tool")}</span>
           </span>
         }
         actions={
@@ -344,12 +337,6 @@ function AgentOverview({
         <Section title="Configuration">
           <dl className="space-y-2 text-sm">
             <div className="flex justify-between gap-2">
-              <dt className="text-muted-foreground">Model</dt>
-              <dd className="truncate text-xs">
-                <ModelName id={agent.model} alias={agent.model_alias} />
-              </dd>
-            </div>
-            <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">Access</dt>
               <dd>{agentAccessLabel(agent)}</dd>
             </div>
@@ -363,42 +350,6 @@ function AgentOverview({
             </div>
           </dl>
         </Section>
-
-        <Section
-          title="Tools"
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                onNavigate({
-                  view: "agent",
-                  agentId: agent.id,
-                  tab: "settings",
-                })
-              }
-            >
-              <Wrench />
-              Manage
-            </Button>
-          }
-        >
-          {agent.tools.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No tools selected.</p>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {agent.tools.map((tool) => (
-                <span
-                  key={tool}
-                  className="rounded-md border border-border bg-background px-2 py-0.5 font-mono text-2xs text-muted-foreground"
-                >
-                  {tool}
-                </span>
-              ))}
-            </div>
-          )}
-        </Section>
-
       </div>
     </div>
   );

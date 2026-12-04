@@ -39,14 +39,6 @@ export interface AgentRoutineOccurrence {
   last_error?: string | null;
 }
 
-export interface AgentToolInfo {
-  name: string;
-  label: string;
-  group: string;
-  description: string;
-  safe: boolean;
-}
-
 export interface CreateAgentInput {
   name: string;
   description?: string;
@@ -247,27 +239,6 @@ export async function listRoutineRuns(
       `${agentBase(id)}/routines/${encodeURIComponent(routineId)}/runs`,
     )
   ).runs;
-}
-
-/** The org's tool catalog. */
-export async function listAgentTools(): Promise<AgentToolInfo[]> {
-  return (
-    await request<{ tools: AgentToolInfo[] }>("GET", "/api/v1/agents/tools")
-  ).tools;
-}
-
-/** Group tools for the settings checklist, stable by group order
- *  of first appearance. */
-export function groupTools(
-  tools: AgentToolInfo[],
-): { group: string; tools: AgentToolInfo[] }[] {
-  const groups: { group: string; tools: AgentToolInfo[] }[] = [];
-  for (const tool of tools) {
-    const found = groups.find((g) => g.group === tool.group);
-    if (found) found.tools.push(tool);
-    else groups.push({ group: tool.group, tools: [tool] });
-  }
-  return groups;
 }
 
 /** A conversation read over HTTP includes optional analytics, defaulted to zero. */

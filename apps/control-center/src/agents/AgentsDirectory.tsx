@@ -6,8 +6,6 @@ import type { AgentsRoute } from "../../../desktop/src/views/agents/agents-route
 import { agentAccessLabel } from "../../../desktop/src/views/agents/agents-route";
 import type { Agent } from "../../../desktop/src/views/agents/agents-api";
 import { useAgentList } from "../../../desktop/src/views/agents/agents-store";
-import { count } from "../../../desktop/src/lib/format";
-import { ModelName } from "../../../desktop/src/views/agents/agent-model";
 import {
   AgentGlyph,
   AgentStatusBadge,
@@ -164,10 +162,6 @@ export function AgentRow({
     agent.owner_email && agent.owner_email !== agent.owner_label
       ? agent.owner_email
       : null;
-  const tools =
-    agent.tools_mode === "all"
-      ? "All tools"
-      : count(agent.tools.length, "tool");
   return (
     <button
       type="button"
@@ -203,19 +197,9 @@ export function AgentRow({
             {agent.description}
           </p>
         )}
-        <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-2xs text-muted-foreground">
-          {agent.visibility !== "private" && (
-            <>
-              <span>{agentAccessLabel(agent)}</span>
-              <Separator />
-            </>
-          )}
-          <span className="min-w-0 truncate">
-            <ModelName id={agent.model} alias={agent.model_alias} />
-          </span>
-          <Separator />
-          <span>{tools}</span>
-        </p>
+        {agent.visibility !== "private" && (
+          <p className="mt-1.5 text-2xs text-muted-foreground">{agentAccessLabel(agent)}</p>
+        )}
       </div>
       <span
         className="shrink-0 pt-0.5 text-2xs text-muted-foreground"
@@ -224,13 +208,5 @@ export function AgentRow({
         {relativeTime(last)}
       </span>
     </button>
-  );
-}
-
-function Separator() {
-  return (
-    <span aria-hidden="true" className="text-border">
-      ·
-    </span>
   );
 }
