@@ -733,6 +733,24 @@ export class ChatStore {
    *  machine id + label. Undefined when the project doesn't exist or the
    *  caller has no visibility over it (an admin sending on another
    *  member's chat keeps the cached binding). */
+  async machineProjectForSession(sessionId: string, namespace: string, agent: string) {
+    const result = await this.pool.query<{
+      chat_id: string; org_id: string; user_id: string; agent_id: string; folder: string; machine_id: string;
+    }>(
+      `SELECT c.id AS chat_id, c.org_id, c.user_id, t.agent_id, p.folder, p.machine_id
+         FROM chats c
+         JOIN agent_threads t ON t.chat_id = c.id AND t.user_id = c.user_id AND t.closed_at IS NULL
+         JOIN projects p ON p.id = c.project_id AND p.org_id = c.org_id AND p.user_id = c.user_id
+         JOIN machines m ON m.machine_id = p.machine_id AND m.org_id = c.org_id AND m.user_id = c.user_id
+         WHERE c.kagent_session_id = $1 AND c.kagent_agent IN ($2, $3)
+           AND c.archived_at IS NULL AND c.deleted_at IS NULL AND p.archived_at IS NULL
+           AND EXISTS (SELECT 1 FROM turn_commands tc
+                       WHERE tc.chat_id = c.id AND tc.status = 'running' AND tc.kagent_task_id IS NOT NULL)`,
+      [sessionId, `${namespace}/${agent}`, namespace === "kagent" ? agent : ""],
+    );
+    return result.rows[0];
+  }
+
   async projectForBinding(
     orgId: string,
     projectId: string,

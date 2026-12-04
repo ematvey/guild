@@ -22,6 +22,7 @@ import { registerUsageRoutes } from "./usage.js";
 import { registerActivityRoutes } from "./activity.js";
 import { registerChatsRoutes } from "./chats.js";
 import { registerToolArtifactRoutes } from "./tool-artifacts.js";
+import { registerMachineTools } from "./machine-tools.js";
 import { registerMachineRoutes } from "./machines.js";
 import { registerWsRoutes } from "./ws.js";
 import { registerRegistryRoutes } from "./registry.js";
@@ -74,6 +75,7 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     // Machine registry routes + the ws-ticket mint (the /api/v1/ws upgrade
     // itself is a server-level 'upgrade' listener, not an HTTP route).
     registerMachineRoutes(scope, chats, auth);
+    registerMachineTools(scope, ctx);
     registerWsRoutes(scope, chats, auth);
     registerChatsRoutes(scope, chats, gateway, auth, ctx.objects);
     registerToolArtifactRoutes(scope, chats, auth, infra);

@@ -24,6 +24,12 @@ The mapped kagent Agent selects the model and tools for a Guild Turn. Its model 
 
 ## Tools
 
+The hosted `project_status` tool checks the existing Project folder on the
+Thread owner's paired Machine. Guild resolves the Actor credential through
+kagent, matches its Session and Agent to an active Thread, verifies current
+Agent access and Project ownership, and uses the recorded Project root as
+the machine request's workdir.
+
 ### The tools of a Turn
 
 A Turn's tool set is assembled at admission, in this order:
