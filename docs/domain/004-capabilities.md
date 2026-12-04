@@ -34,6 +34,10 @@ and rejects symlinks that resolve outside it. The `project_write_text` tool
 claims a Member's approval for the exact arguments and the Project binding
 captured at Turn admission. Each approval permits one dispatch. The paired
 Machine confines the write to that Project and caps the content at 64 KiB.
+A deployment with shell tools enabled exposes `project_execute`. Guild
+checks the static execution policy and claims approval for the exact command
+and Project binding before dispatch. The command starts in the Project
+folder under the paired Machine's account with a ten-second limit.
 
 ### The tools of a Turn
 

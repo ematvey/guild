@@ -4,6 +4,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import type { FastifyInstance } from "fastify";
 import protobuf from "protobufjs";
 import { z } from "zod";
+import { evaluateExecute, execPolicy } from "../../execpolicy/matcher.js";
 import type { AgentStore } from "../../agents/store.js";
 import type { ChatsCtx, IdentityCtx } from "../route-contexts.js";
 import { sortedJson } from "../domain/json.js";
@@ -67,6 +68,7 @@ export function registerMachineTools(
     controller.protocol === "https:" ? credentials.createSsl() : credentials.createInsecure(),
   );
   app.addHook("onClose", async () => grpc.close());
+  const policy = ctx.config.allowShellTools ? execPolicy(ctx.config.execPolicyRulesPath ?? undefined) : null;
 
   app.post("/api/v1/internal/machine-tools", { bodyLimit: 512 * 1024 }, async (req, reply) => {
     const actor = await authenticateActor(grpc, req.headers.authorization);
@@ -78,8 +80,8 @@ export function registerMachineTools(
       isError,
     });
     const dispatch = async (
-      name: "fs.stat_v1" | "fs.read_project_v1" | "fs.write_project_v1",
-      args: { path: string; content?: string },
+      name: "fs.stat_v1" | "fs.read_project_v1" | "fs.write_project_v1" | "execute",
+      args: Record<string, string>,
       signal: AbortSignal,
     ): Promise<{ error: string } | { value: unknown }> => {
       const project = await ctx.chats.machineProjectForSession(actor.sessionId, actor.agent.namespace, actor.agent.name);
@@ -91,22 +93,29 @@ export function registerMachineTools(
       } catch {
         return { error: "The Thread no longer has Agent access." };
       }
-      if (name === "fs.write_project_v1") {
+      if (name === "execute") {
+        if (!policy) return { error: "Paired-machine execution is disabled for this deployment." };
+        const decision = evaluateExecute(policy, args);
+        if (decision.kind === "deny") return { error: decision.reason };
+      }
+      if (name === "fs.write_project_v1" || name === "execute") {
         signal.throwIfAborted();
-        if (!project.write_bound || !await ctx.threads.claimMachineWrite(
-          project.chat_id, project.task_id, JSON.stringify(sortedJson(args)),
-        )) return { error: "This write needs a new approval for this Project and these arguments." };
+        const tool = name === "execute" ? "project_execute" : "project_write_text";
+        if (!project.write_bound || !await ctx.threads.claimMachineDispatch(
+          project.chat_id, project.task_id, tool, JSON.stringify(sortedJson(args)),
+        )) return { error: "This operation needs a new approval for this Project and these arguments." };
       }
       const outcome = await ctx.machineDispatch.dispatch({
         machineId: project.machine_id,
         orgId: project.org_id,
         chatId: project.chat_id,
         name,
-        args,
+        args: name === "execute" ? { ...args, timeout_ms: 10_000 } : args,
         workdir: project.folder,
-        timeoutMs: 8_000,
+        timeoutMs: name === "execute" ? 12_000 : 8_000,
       }, signal);
       if (outcome.is_error) return { error: "The paired machine could not complete this Project request." };
+      if (name === "execute") return { value: outcome.content.slice(0, 32_768) };
       try {
         return { value: JSON.parse(outcome.content) as unknown };
       } catch {
@@ -158,6 +167,18 @@ export function registerMachineTools(
       if ("error" in result) return response(result.error, true);
       return response("Project file written.");
     });
+    if (policy) {
+      server.registerTool("project_execute", {
+        description: "Run an approved command using the Project folder as the working directory on the paired machine. The command runs under the machine account and has a ten-second limit.",
+        inputSchema: { command: z.string().min(1).max(4096).refine(
+          (command) => command.trim().length > 0 && !command.includes("\0"), "Expected a nonempty command",
+        ) },
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+      }, async ({ command }, { signal }) => {
+        const result = await dispatch("execute", { command }, signal);
+        return "error" in result ? response(result.error, true) : response(String(result.value));
+      });
+    }
     try {
       await server.connect(transport);
       const response = await transport.handleRequest(new Request(

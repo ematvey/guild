@@ -88,19 +88,20 @@ describe.skipIf(env === null)("chat generating flag", () => {
       [command, orgId, userId, chat.id, { machine_binding: [project, "write-machine", "/fixture"] }, task],
     );
     await threads.appendEvent(chat.id, approvalRequestEvent(call, "project_write_text", args));
-    expect(await threads.claimMachineWrite(chat.id, task, args)).toBe(false);
+    expect(await threads.claimMachineDispatch(chat.id, task, "project_write_text", args)).toBe(false);
 
     await threads.appendEvent(chat.id, approvalDecisionEvent(call, true));
-    expect(await threads.claimMachineWrite(chat.id, randomUUID(), args)).toBe(false);
-    expect(await threads.claimMachineWrite(chat.id, task, args.replace("fixture", "changed"))).toBe(false);
+    expect(await threads.claimMachineDispatch(chat.id, randomUUID(), "project_write_text", args)).toBe(false);
+    expect(await threads.claimMachineDispatch(chat.id, task, "project_write_text", args.replace("fixture", "changed"))).toBe(false);
     await db.query("UPDATE projects SET folder = '/other' WHERE id = $1", [project]);
-    expect(await threads.claimMachineWrite(chat.id, task, args)).toBe(false);
+    expect(await threads.claimMachineDispatch(chat.id, task, "project_write_text", args)).toBe(false);
     await db.query("UPDATE projects SET folder = '/fixture' WHERE id = $1", [project]);
+    expect(await threads.claimMachineDispatch(chat.id, task, "project_execute", args)).toBe(false);
     const claims = await Promise.all([
-      threads.claimMachineWrite(chat.id, task, args),
-      threads.claimMachineWrite(chat.id, task, args),
+      threads.claimMachineDispatch(chat.id, task, "project_write_text", args),
+      threads.claimMachineDispatch(chat.id, task, "project_write_text", args),
     ]);
     expect(claims.sort()).toEqual([false, true]);
-    expect(await threads.claimMachineWrite(chat.id, task, args)).toBe(false);
+    expect(await threads.claimMachineDispatch(chat.id, task, "project_write_text", args)).toBe(false);
   });
 });

@@ -1,0 +1,1 @@
+ALTER TABLE machine_write_approvals RENAME TO machine_dispatch_approvals;

@@ -1,0 +1,101 @@
+import { Server, ServerCredentials, type ServerUnaryCall, type sendUnaryData } from "@grpc/grpc-js";
+import Fastify from "fastify";
+import protobuf from "protobufjs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { registerMachineTools } from "../platform/http/machine-tools.js";
+
+const sessionId = "00000000-0000-4000-8000-000000000001";
+const audience = Buffer.from(JSON.stringify({ aud: ["guild-machine-tools"] })).toString("base64url");
+const authorization = `Bearer test.${audience}.credential`;
+const identity = protobuf.parse(`
+  syntax = "proto3";
+  message Agent { string namespace = 1; string name = 2; }
+  message Identity { Agent agent = 1; string session_id = 2; }
+`).root.lookupType("Identity");
+
+describe("paired Project execution", () => {
+  const grpc = new Server();
+  const app = Fastify();
+  const dispatch = vi.fn(async () => ({ content: "/fixture/project", is_error: false, meta: null, images: [] }));
+  const claim = vi.fn<(...args: unknown[]) => Promise<boolean>>();
+  let port: number;
+
+  beforeAll(async () => {
+    grpc.addService({
+      resolve: {
+        path: "/kagent.api.v1.AgentIdentityService/ResolveAgentIdentity",
+        requestStream: false,
+        responseStream: false,
+        requestSerialize: () => Buffer.alloc(0),
+        requestDeserialize: () => ({}),
+        responseSerialize: (value: object) => Buffer.from(identity.encode(value).finish()),
+        responseDeserialize: (bytes: Buffer) => identity.decode(bytes),
+      },
+    }, {
+      resolve: (call: ServerUnaryCall<object, object>, callback: sendUnaryData<object>) => {
+        if (call.metadata.get("authorization")[0] !== authorization) {
+          callback({ code: 16 });
+          return;
+        }
+        callback(null, { agent: { namespace: "kagent", name: "fixture" }, sessionId });
+      },
+    });
+    port = await new Promise((resolve, reject) => {
+      grpc.bindAsync("127.0.0.1:0", ServerCredentials.createInsecure(), (error, boundPort) =>
+        error ? reject(error) : resolve(boundPort));
+    });
+    registerMachineTools(app, {
+      config: { allowShellTools: true, execPolicyRulesPath: null, kagent: { url: `http://127.0.0.1:${port}` } },
+      identity: { getUser: async () => ({ id: "member" }) },
+      agents: { requireAccess: async () => ({ agent: { status: "active" } }) },
+      chats: {
+        machineProjectForSession: async (id: string, namespace: string, agent: string) => {
+          if (id !== sessionId || namespace !== "kagent" || agent !== "fixture") return undefined;
+          return {
+            chat_id: "chat", user_id: "member", org_id: "org", agent_id: "agent",
+            machine_id: "machine", folder: "/fixture/project", task_id: "task", write_bound: true,
+          };
+        },
+      },
+      threads: { claimMachineDispatch: claim },
+      machineDispatch: { dispatch },
+    } as unknown as Parameters<typeof registerMachineTools>[1]);
+  });
+
+  afterAll(async () => {
+    await app.close();
+    grpc.forceShutdown();
+  });
+
+  async function execute(command: string, token = authorization) {
+    return app.inject({
+      method: "POST",
+      url: "/api/v1/internal/machine-tools",
+      headers: { authorization: token, accept: "application/json, text/event-stream" },
+      payload: {
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "project_execute", arguments: { command } },
+      },
+    });
+  }
+
+  it("checks static policy and consumes the exact approval before dispatch", async () => {
+    expect((await execute("pwd", "Bearer member-token")).statusCode).toBe(401);
+    const denied = await execute("shutdown");
+    expect(denied.statusCode, denied.body).toBe(200);
+    expect(denied.json()).toMatchObject({ result: { isError: true } });
+    expect(claim).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+
+    claim.mockResolvedValueOnce(true).mockResolvedValue(false);
+    const accepted = await execute("pwd");
+    expect(accepted.json().result).toMatchObject({ isError: false, content: [{ text: "/fixture/project" }] });
+    expect(claim).toHaveBeenCalledWith("chat", "task", "project_execute", '{"command":"pwd"}');
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      name: "execute", machineId: "machine", workdir: "/fixture/project",
+      args: { command: "pwd", timeout_ms: 10_000 },
+    }), expect.any(AbortSignal));
+
+    expect((await execute("pwd")).json().result.isError).toBe(true);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+});
