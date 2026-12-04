@@ -53,6 +53,7 @@ export const DEFERRED_UNTIL_SYNC: { readonly [T in ServerFrame["type"]]: boolean
   activity_run_unavailable: false,
   activity_conversation: false,
   activity_list: false,
+  activity_list_unavailable: false,
   agent_threads: false,
   agent_coordination: false,
   agent_routines: false,

@@ -202,6 +202,8 @@ export type ServerFrame =
     }
   | { type: "activity_run_unavailable"; run_id: Uuid }
   | { type: "activity_list"; query: ActivityListQuery; conversations: ActivityConversationRow[]; total: number }
+  /** The requested Activity list could not be read; the client offers a retry. */
+  | { type: "activity_list_unavailable"; query: ActivityListQuery }
   | { type: "activity_conversation"; chat_id: Uuid; detail: ConversationSnapshot | null }
   | { type: "agent_coordination"; agent_id: Uuid; snapshot: CoordinationSnapshot }
   | { type: "agent_threads"; agent_id: Uuid; threads: AgentThread[] }

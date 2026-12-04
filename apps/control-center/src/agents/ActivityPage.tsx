@@ -7,7 +7,9 @@ import {
   AGENTS_ACTIVITY, activityListQuery, agentsRoutePath, parseAgentsRoute, type ActivityFilters, type ActivityPeriod, type AgentsRoute,
 } from "../../../desktop/src/views/agents/agents-route";
 import { getConversation, getRun } from "../../../desktop/src/views/agents/agents-api";
-import { useActivityConversationUpdates, useActivityList } from "../../../desktop/src/views/agents/agents-store";
+import {
+  retryActivityList, useActivityConversationUpdates, useActivityList, useActivityListError,
+} from "../../../desktop/src/views/agents/agents-store";
 import { ErrorState, InlineLoading, PageBody } from "../../../desktop/src/views/agents/agent-ui";
 import { PageHeader } from "../../../desktop/src/components/page-header";
 import { count } from "../../../desktop/src/lib/format";
@@ -38,6 +40,7 @@ export function ActivityPage({
     : { view: "agent", agentId, tab: "activity", filters };
   const query = activityListQuery(listRoute, role)!;
   const result = useActivityList(query);
+  const listFailed = useActivityListError(query);
   const activityReturn = agentsRoutePath(listRoute);
   const changeFilters = (next: ActivityFilters, options?: { replace?: boolean }) =>
     onFiltersChange({ ...next, limit: undefined }, options);
@@ -74,7 +77,13 @@ export function ActivityPage({
           </label>
         )}
       </div>
-      {result === null ? (
+      {listFailed ? (
+        <ErrorState
+          title="Could not load conversations"
+          message="The activity list could not be read."
+          onRetry={retryActivityList}
+        />
+      ) : result === null ? (
         <InlineLoading label="Loading conversations" />
       ) : result.conversations.length === 0 ? (
         <p className="text-sm text-muted-foreground">No conversations found.</p>

@@ -31,7 +31,7 @@ export const SURFACE_FRAMES = {
   control: new Set<WsServerMsg["type"]>([
     "hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "model_list",
     "agent_list", "integration_access", "agent_run", "agent_threads", "agent_routines", "agent_coordination",
-    "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "skill_catalog", "app_list", "org_event",
+    "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "org_event",
   ]),
 };
 

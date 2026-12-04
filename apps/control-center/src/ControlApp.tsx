@@ -41,6 +41,8 @@ import { AGENTS_ACTIVITY, AGENTS_DIRECTORY } from "../../desktop/src/views/agent
 import {
   applyActivityConversation,
   applyActivityList,
+  applyActivityListUnavailable,
+  registerSocketResync,
   applyActivityRun,
   applyAgentCoordination,
   applyAgentList,
@@ -126,6 +128,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       onAgentRun: applyAgentRun,
       onIntegrationAccess: applyIntegrationAccess,
       onActivityList: applyActivityList,
+      onActivityListUnavailable: applyActivityListUnavailable,
       onActivityConversation: applyActivityConversation,
       onActivityRun: applyActivityRun,
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
@@ -137,6 +140,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       onSync: () => {},
     });
     socketRef.current = connection;
+    registerSocketResync(connection.resync);
     return () => {
       socketRef.current = null;
       connection.stop();

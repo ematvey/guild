@@ -46,6 +46,7 @@
     "ActivityRunFrame": { "$ref": "#/$defs/ActivityRunFrame" },
     "ActivityRunUnavailableFrame": { "$ref": "#/$defs/ActivityRunUnavailableFrame" },
     "ActivityListQuery": { "$ref": "#/$defs/ActivityListQuery" },
+    "ActivityListUnavailableFrame": { "$ref": "#/$defs/ActivityListUnavailableFrame" },
     "ActivityConversationFrame": { "$ref": "#/$defs/ActivityConversationFrame" },
     "ActivityListFrame": { "$ref": "#/$defs/ActivityListFrame" },
     "AgentCoordination": { "$ref": "#/$defs/AgentCoordination" },
@@ -89,7 +90,7 @@
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "model_list", "agent_list", "integration_access", "agent_run", "agent_threads", "agent_routines", "agent_coordination", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "skill_catalog", "app_list", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "model_list", "agent_list", "integration_access", "agent_run", "agent_threads", "agent_routines", "agent_coordination", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
@@ -137,6 +138,7 @@
         { "$ref": "#/$defs/ActivityRunUnavailableFrame" },
         { "$ref": "#/$defs/ActivityConversationFrame" },
         { "$ref": "#/$defs/ActivityListFrame" },
+        { "$ref": "#/$defs/ActivityListUnavailableFrame" },
         { "$ref": "#/$defs/AgentThreads" },
         { "$ref": "#/$defs/AgentCoordination" },
         { "$ref": "#/$defs/AgentRoutines" },
@@ -556,6 +558,16 @@
       "properties": {
         "type": { "const": "activity_run_unavailable" },
         "run_id": { "$ref": "#/$defs/Uuid" }
+      }
+    },
+    "ActivityListUnavailableFrame": {
+      "description": "The requested Activity list could not be read; the client offers a retry.",
+      "type": "object",
+      "required": ["type", "query"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "activity_list_unavailable" },
+        "query": { "$ref": "#/$defs/ActivityListQuery" }
       }
     },
     "ActivityListQuery": {

@@ -78,6 +78,9 @@ export interface SocketHandlers {
   /** One run, created or changed. */
   onAgentRun?: (run: AgentRun) => void;
   onActivityList?: (message: Extract<ServerFrame, { type: "activity_list" }>) => void;
+  onActivityListUnavailable?: (
+    message: Extract<ServerFrame, { type: "activity_list_unavailable" }>,
+  ) => void;
   onActivityConversation?: (message: Extract<ServerFrame, { type: "activity_conversation" }>) => void;
   onActivityRun?: (message: Extract<ServerFrame, { type: "activity_run" | "activity_run_unavailable" }>) => void;
   /** The member's open threads with one agent. */
@@ -206,6 +209,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "activity_list":
       handlers.onActivityList?.(message);
+      return;
+    case "activity_list_unavailable":
+      handlers.onActivityListUnavailable?.(message);
       return;
     case "activity_conversation":
       handlers.onActivityConversation?.(message);
