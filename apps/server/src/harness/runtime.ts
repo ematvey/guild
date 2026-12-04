@@ -36,7 +36,6 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import type { UserMessage } from "@earendil-works/pi-ai";
 import type { Logger } from "pino";
 import { type PgPoolDatabase, PostgresDurableStorage } from "../storage/postgres/index.js";
-import { ScopedDurableStorage } from "../storage/postgres/scoped.js";
 import { CURRENT_POSTGRES_SCHEMA_VERSION } from "../storage/postgres/migrations.js";
 import { admittedSubmission, chatsWithWork, durableSchemaVersion } from "../storage/postgres/queries.js";
 import type { PlatformPool } from "../platform/db.js";
@@ -102,13 +101,13 @@ import type { IntegrationGateway } from "../integrations/plugins.js";
 import { IntegrationAccessStore } from "../platform/store/integration-access.js";
 import { mediaArtifactRegistry } from "./media-registry.js";
 import { createToolCallLimiter, toolLimitedRegistry } from "./tool-concurrency.js";
-import { turnBackend, type SubmitTurnInput, type TurnBackend, type TurnPlacement } from "./turn-backend.js";
+import type { SubmitTurnInput } from "./turn-backend.js";
 
 export { ThreadAgentLocked } from "../agents/thread-binding.js";
-export type { SubmitTurnInput, TurnPlacement } from "./turn-backend.js";
+export type { SubmitTurnInput } from "./turn-backend.js";
 
 /** Everything the runtime runs on, built once by the process's composition
- *  root (composition.ts for the server, worker/main.ts for a worker). */
+ *  root (composition.ts). */
 export interface RuntimeDeps {
   readonly config: Config;
   /** The platform pool: the durable storage facade and the agent lanes'
@@ -142,8 +141,6 @@ export interface RuntimeDeps {
   readonly agents: AgentStore;
   /** The 32-byte secrets key. */
   masterKey(): Buffer;
-  /** Where this process's turns run. */
-  readonly placement: TurnPlacement;
   readonly objects?: ObjectStore;
   /** The machine/member socket registry (the server only). */
   readonly hub?: MachineDispatchHost;
@@ -181,7 +178,6 @@ export class GuildRuntime {
   private readonly executors: ConversationExecutors;
   private readonly turnTools: TurnTools;
   private readonly host: ConversationHost;
-  private readonly turns: TurnBackend;
   private readonly kagentTurns?: KagentTurns;
   private readonly watchOpening = new SingleFlight<string, void>();
   private readonly admissions = new ConversationAdmissions();
@@ -273,15 +269,6 @@ export class GuildRuntime {
     );
     this.durableDb = new SharedPoolDatabase(pool);
     this.host = new ConversationHost((step, error) => log.warn({ err: error, step }, "harness teardown step failed"));
-    this.turns = turnBackend(deps.placement, {
-      submit: (chatId, orgId, input, signal) => this.admitInProcess(chatId, orgId, input, signal),
-      writeEntry: (chatId, entry) => this.writeEntryInProcess(chatId, entry),
-      steer: (chatId, submissionId) => this.steerInProcess(chatId, submissionId),
-      withdraw: (chatId, submissionId) => this.withdrawInProcess(chatId, submissionId),
-      stop: (chatId) => this.stopInProcess(chatId),
-      compact: (chatId) => this.compactInProcess(chatId),
-      liveBuffers: (chatId) => this.liveBuffersInProcess(chatId),
-    });
     const chatOfConversation = (conversationId: number) => this.chatOfConversation(conversationId);
     this.directory = new ConversationDirectory(stores.conversations);
     this.recovery = new ConversationRecovery(pool, stores.conversations);
@@ -435,8 +422,6 @@ export class GuildRuntime {
     });
     // Registry: the built-in tasks + the guild prompt section + the coding
     // tools (built-in coding tools enabled) + codemode.
-    // The hub holds every machine socket; a worker holds none and answers
-    // liveness and the home folder over its IPC seam instead.
     const facts = deps.machineFacts ?? (this.hub === undefined ? undefined : hubMachineFacts(this.hub));
     this.machineTargets = new MachineTargets({
       listForUser: (orgId, userId) => stores.machines.listForUser(orgId, userId),
@@ -446,9 +431,7 @@ export class GuildRuntime {
           throw new MachineTargetError("no machine link is available in this process");
         },
       },
-      // The same dispatch the executors use: the worker's IPC proxy in
-      // worker mode, the hub's registry in the server.
-      dispatch: () => this.turns.machineDispatch ?? this.dispatch(),
+      dispatch: () => this.dispatch(),
       timeoutMs: () => config.clientToolTimeoutMs,
       stage: async (orgId, chatId, bytes, name) => {
         if (objects === undefined) throw new Error("this server has no object store to stage files in");
@@ -686,7 +669,7 @@ export class GuildRuntime {
     // Runs left open by a dead process are failed once the harness is up, so
     // the stop path can reach it. Only the process that owns the whole
     // database sweeps.
-    if (this.turns.ownsDatabase && !this.reconcileStarted) {
+    if (!this.reconcileStarted) {
       this.reconcileStarted = true;
       // Only startup recovers a span whose run_end a dead process lost: a
       // run_end still in flight must not export twice.
@@ -725,16 +708,6 @@ export class GuildRuntime {
     if ((await durableSchemaVersion(this.pool)) !== CURRENT_POSTGRES_SCHEMA_VERSION) {
       throw new Error("durable schema requires server migration");
     }
-    if (!this.turns.hostsHarness) {
-      // Workers run every chat: no harness here — a second scheduler would
-      // adopt the workers' tasks. Boot recovery spawns workers for every
-      // conversation the journal says still has pending work.
-      await this.turns.recover(await chatsWithWork(this.pool, true));
-      return;
-    }
-    // A worker bootstraps its chat's conversation mapping (create on first
-    // touch), then opens the scoped harness for exactly that conversation.
-    if (this.turns.scope !== undefined) await this.ensureChatConversation(this.turns.scope);
     await this.openHarness();
   }
 
@@ -798,18 +771,10 @@ export class GuildRuntime {
   private async createHarness(): Promise<ConversationLifetime> {
     const durable = await PostgresDurableStorage.open(this.durableDb, { migrate: false });
     try {
-      const scope = this.turns.scope;
-      const scopeId = scope === undefined ? undefined : this.chatToConversation.get(scope);
-      if (scope !== undefined && scopeId === undefined) throw new Error("worker has no conversation mapping");
-      const repaired = await durable.repairLiveProjections(scopeId as ConversationId | undefined);
-      if (repaired.length)
-        this.log.warn({ documents: repaired, conversationId: scopeId }, "rebuilt damaged live projections");
-      // A worker's view: every scan forced onto its conversation, by-id
-      // reads refusing foreign records — the boundary that keeps the
-      // scheduler from adopting another conversation's work.
-      const storage = scopeId === undefined ? durable : new ScopedDurableStorage(durable, scopeId as ConversationId);
+      const repaired = await durable.repairLiveProjections();
+      if (repaired.length) this.log.warn({ documents: repaired }, "rebuilt damaged live projections");
       const harness = await Harness.open(
-        storage,
+        durable,
         {
           models: this.orgModels.models,
           registry: this.registry,
@@ -845,7 +810,7 @@ export class GuildRuntime {
       void harness.closed.then(() =>
         this.log.info({ durable: durable.diagnostics() }, "durable storage lifetime closed"),
       );
-      return { harness, storage, watches: new Map() };
+      return { harness, storage: durable, watches: new Map() };
     } catch (error) {
       await durable.close(BACKGROUND_CONTEXT).catch((closeError: unknown) => {
         this.log.warn({ err: closeError }, "durable storage close after a failed open failed");
@@ -858,15 +823,9 @@ export class GuildRuntime {
     const harness = this.harness!;
     for (const [chatId, id] of this.chatToConversation) this.forgetConversation(chatId, id);
     this.orgModels.clear();
-    // Only chats with journal work attach now; every other chat maps and
-    // attaches on its first touch (attachedConversation). The worker's
-    // mapping was bootstrapped for exactly its chat: the scoped harness
-    // refuses foreign conversations by design.
-    if (this.turns.scope === undefined) {
-      this.chatToConversation.clear();
-      this.conversationToChat.clear();
-      await this.loadPendingMapping();
-    }
+    this.chatToConversation.clear();
+    this.conversationToChat.clear();
+    await this.loadPendingMapping();
     // Watches attach before resume: a re-driven run must start with its
     // watch already live. Attached after, the attach snapshot is not
     // delivered as run_start, and the bridge misses the generation id and
@@ -877,9 +836,7 @@ export class GuildRuntime {
     // Org model providers register before resume: a re-driven run resolves
     // its model through the registry, and without this it fails no_model —
     // submit-time refresh alone only covers turns submitted in this process.
-    if (this.turns.scope !== undefined)
-      await this.orgModels.refresh(await this.stores.chats.requireOrgOf(this.turns.scope));
-    else await this.orgModels.refreshAll();
+    await this.orgModels.refreshAll();
     // Tool provisioning rides the same path a submit uses: a re-driven run
     // (crash or deploy restart) must issue new integration/MCP calls
     // against a provisioned surface, not the fresh process's core-only
@@ -1244,10 +1201,9 @@ export class GuildRuntime {
   /** Writes one entry into a chat's conversation: a posted agent message
    *  (send_message), a notice another chat's work caused. It lands at once
    *  when the chat is idle, else at the turn's next boundary; the transcript
-   *  row is projected from the entry. Worker IPC routes it to the chat's
-   *  owner. */
+   *  row is projected from the entry. */
   writeEntry(chatId: string, entry: EntryDraft): Promise<void> {
-    return this.turns.writeEntry(chatId, entry);
+    return this.writeEntryInProcess(chatId, entry);
   }
 
   /** Posts an agent message into a chat's conversation (send_message). */
@@ -1281,15 +1237,11 @@ export class GuildRuntime {
     // A fresh turn starts a new run (the caller creates it before this
     // call), so the cached run id from the previous turn is stale.
     this.orgModels.forgetRun(chatId);
-    // A chat whose turns run elsewhere (a worker delegating to another chat)
-    // does not open the workspace-turn row: the chat's own worker owns it.
-    if (this.turns.owns(chatId)) {
-      void this.conflicts.beginTurn(chatId).catch((error: unknown) => {
-        this.log.warn({ err: error, chatId }, "agent turn journal start failed");
-      });
-    }
+    void this.conflicts.beginTurn(chatId).catch((error: unknown) => {
+      this.log.warn({ err: error, chatId }, "agent turn journal start failed");
+    });
     return this.admissions
-      .run(chatId, (signal) => this.turns.submit(chatId, orgId, input, signal))
+      .run(chatId, (signal) => this.admitInProcess(chatId, orgId, input, signal))
       .catch(async (error) => {
         if (error instanceof AdmissionCancelled) {
           await this.stores.turnCommands.settleCancelledById(input.requestId, chatId);
@@ -1406,7 +1358,7 @@ export class GuildRuntime {
 
   /** Changes only inbox placement; the submission and its visible echo keep identity. */
   steerQueued(chatId: string, submissionId: number): Promise<boolean> {
-    return this.turns.steer(chatId, submissionId);
+    return this.steerInProcess(chatId, submissionId);
   }
 
   private async steerInProcess(chatId: string, submissionId: number): Promise<boolean> {
@@ -1430,7 +1382,7 @@ export class GuildRuntime {
    *  placement itself reaches the client as a pushed thread frame);
    *  "not_found" = gone already, nothing to do. */
   withdrawQueued(chatId: string, submissionId: number): Promise<string> {
-    return this.turns.withdraw(chatId, submissionId);
+    return this.withdrawInProcess(chatId, submissionId);
   }
 
   private async withdrawInProcess(chatId: string, submissionId: number): Promise<string> {
@@ -1457,10 +1409,8 @@ export class GuildRuntime {
     await this.stores.chats.setGeneratedTitle(source.orgId, chatId, threadId, title);
   }
 
-  /** Whether this process can stop the chat's in-flight turn: a worker
-   *  stops only its own chat. */
-  canStopChat(chatId: string): boolean {
-    return this.turns.owns(chatId);
+  canStopChat(_chatId: string): boolean {
+    return true;
   }
 
   /** Stops the chat's in-flight generation: withdraws queued inputs, aborts
@@ -1472,7 +1422,7 @@ export class GuildRuntime {
     await this.agentRuns.cancelChildOnStop(chatId).catch((error: unknown) => {
       this.log.warn({ err: error, chatId }, "child cancel marking failed");
     });
-    await this.turns.stop(chatId);
+    await this.stopInProcess(chatId);
   }
 
   private async stopInProcess(chatId: string): Promise<void> {
@@ -1524,7 +1474,7 @@ export class GuildRuntime {
 
   /** Starts a conversation-owned compaction and returns its durable task identity. */
   compactChat(chatId: string): Promise<number | null> {
-    return this.turns.compact(chatId);
+    return this.compactInProcess(chatId);
   }
 
   private async compactInProcess(chatId: string): Promise<number | null> {
@@ -1538,7 +1488,6 @@ export class GuildRuntime {
   setStreamSink(sink: GenerationStreamSink | null): void {
     if (this.kagentTurns) this.kagentTurns.sink = sink;
     this.bridge.setStream(sink);
-    this.turns.setStreamSink(sink);
   }
 
   /** The push lane's turn-end hook (the notifier decides whether a
@@ -1547,13 +1496,12 @@ export class GuildRuntime {
   setTurnEnded(hook: ((chatId: string, failed: boolean) => Promise<void>) | null): void {
     if (this.kagentTurns) this.kagentTurns.ended = hook;
     this.bridge.setTurnEnded(hook);
-    this.turns.setTurnEnded(hook);
   }
 
   /** Live streaming buffers of a conversation (the ThreadState frame's
    *  text/thinking). */
   liveBuffers(chatId: string): LiveBuffers {
-    return this.kagentTurns?.buffers(chatId) ?? this.turns.liveBuffers(chatId);
+    return this.kagentTurns?.buffers(chatId) ?? this.liveBuffersInProcess(chatId);
   }
 
   private liveBuffersInProcess(chatId: string): LiveBuffers {
@@ -1573,7 +1521,6 @@ export class GuildRuntime {
     this.reconcileTimer = undefined;
     await this.kagentTurns?.close();
     await this.admissions.close();
-    await this.turns.close();
     await this.host.close();
     await this.reopening;
     for (const [chatId, id] of this.chatToConversation) this.forgetConversation(chatId, id);

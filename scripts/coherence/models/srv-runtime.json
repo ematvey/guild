@@ -34,10 +34,6 @@
           "role": "db"
         },
         {
-          "where": "apps/server/src/storage/postgres/scoped.ts",
-          "role": "db"
-        },
-        {
           "where": "apps/server/src/storage/postgres/live-projection.ts",
           "role": "db"
         },
@@ -218,57 +214,6 @@
           "from": "wire",
           "to": "ui",
           "at": "apps/desktop/src/lib/thread-reducer.ts"
-        }
-      ]
-    },
-    {
-      "id": "worker",
-      "definition": "The forked process that owns one chat's conversation end to end and serves admission, control and live frames over IPC.",
-      "canonical": "apps/server/src/worker/supervisor.ts",
-      "types": [
-        "ForkSupervisor",
-        "WorkerRequest",
-        "WorkerResponse",
-        "WorkerMessage",
-        "WorkerEvent",
-        "WorkerStreamEvent",
-        "SubmitTurnWireInput",
-        "MachineDispatchCall",
-        "BufferUpdate",
-        "IpcMachineDispatch",
-        "WithoutRef"
-      ],
-      "aliases": [
-        "forked-worker",
-        "worker-process"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/worker/supervisor.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/worker/main.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/worker/dispatch-proxy.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/worker/protocol.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/server/src/harness/turn-backend.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/worker/supervisor.ts"
         }
       ]
     }

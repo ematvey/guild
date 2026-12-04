@@ -12,7 +12,7 @@ function until(probe: () => Promise<boolean>, timeout = 25_000): Promise<void> {
   return waitFor(probe, timeout, 50, "queued input did not make progress");
 }
 
-describe.each(["off", "on"])("failed-run queue recovery (worker mode %s)", (mode) => {
+describe("failed-run queue recovery", () => {
   let stack: GatewayStack;
   const auth = () => ({ authorization: `Bearer ${stack.memberToken}`, "content-type": "application/json" });
   beforeAll(async () => {
@@ -22,7 +22,6 @@ describe.each(["off", "on"])("failed-run queue recovery (worker mode %s)", (mode
     await new Promise<void>((resolve, reject) => probe.close((error) => (error ? reject(error) : resolve())));
     stack = await setupGatewayStack({
       GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}`,
-      GUILD_WORKER_MODE: mode,
       GUILD_ALLOW_SHELL_TOOLS: "1",
     });
     await stack.env.app.listen({ port, host: "127.0.0.1" });

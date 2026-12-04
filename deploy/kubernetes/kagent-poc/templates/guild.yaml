@@ -39,8 +39,6 @@ spec:
               value: http://hindsight:8888
             - name: GUILD_TRACE_PAYLOADS
               value: "0"
-            - name: GUILD_WORKER_MODE
-              value: "off"
           ports:
             - containerPort: 8080
           readinessProbe:

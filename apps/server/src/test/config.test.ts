@@ -56,10 +56,6 @@ describe("loadConfig", () => {
       execPolicyRulesPath: null,
       tracePayloads: true,
       otlpTraceUserEmail: true,
-      workerMode: "off",
-      workerLimit: 16,
-      workerIdleMs: 300_000,
-      bunBin: null,
       sandboxRoot: "/tmp/guild-sandboxes",
       agentsScheduler: false,
       agentMaxDepth: 3,
@@ -76,8 +72,6 @@ describe("loadConfig", () => {
       "GUILD_APPROVAL_TIMEOUT_MS",
       "GUILD_CLIENT_TOOL_TIMEOUT_MS",
       "GUILD_RETRY_BASE_DELAY_MS",
-      "GUILD_WORKER_LIMIT",
-      "GUILD_WORKER_IDLE_MS",
     ]) {
       for (const value of ["abc", "0", "-5", "2.5"]) {
         expect(() => loadConfig({ ...base, [name]: value }), `${name}=${value}`).toThrow(name);

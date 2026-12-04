@@ -1,8 +1,4 @@
-// The core turn flow under both turn placements: in-process (the server
-// holds the harness) and workers (each chat's turns run in a forked worker,
-// GUILD_WORKER_MODE=on — the dev stack's mode). A turn is admitted and
-// answered, a follow-up turn runs after it, and stopping an idle chat
-// settles it, with the same observable results in both.
+// A Thread accepts a turn, handles a follow-up, and stops when requested.
 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -31,15 +27,12 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-describe.each([
-  { mode: "off" as const, label: "in-process" },
-  { mode: "on" as const, label: "workers" },
-])("turn flow ($label)", ({ mode }) => {
+describe("turn flow", () => {
   let stack: GatewayStack;
 
   beforeAll(async () => {
     const port = await freePort();
-    stack = await setupGatewayStack({ GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}`, GUILD_WORKER_MODE: mode });
+    stack = await setupGatewayStack({ GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}` });
     await stack.env.app.listen({ port, host: "127.0.0.1" });
     await stack.routeModel(MODEL);
   });
@@ -101,7 +94,6 @@ describe.each([
     await submit(chatId, "first question");
     await waitFor(async () => (await assistantTexts(chatId)).includes("first answer"));
     await waitFor(async () => (await generating(chatId)) === false);
-    expect(stack.env.app.platform.supervisor === undefined).toBe(mode === "off");
   }, 90_000);
 
   it("runs a follow-up turn after the first", async () => {

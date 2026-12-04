@@ -48,7 +48,7 @@ let stack: GatewayStack;
 let threads: ThreadStore;
 const log = pino({ level: "silent" });
 beforeAll(async () => {
-  stack = await setupGatewayStack({ GUILD_WORKER_MODE: "off" });
+  stack = await setupGatewayStack();
   threads = new ThreadStore(stack.env.db);
 });
 afterAll(async () => {
@@ -374,7 +374,6 @@ describe("durable integration contracts", () => {
       stores: createStores(stack.env.db),
       agents: new AgentStore({ pool: stack.env.db, chats: new ChatStore(stack.env.db) }),
       masterKey: () => masterKeyBytes(stack.env.config.masterKeyHex),
-      placement: { kind: "in-process" },
     });
     try {
       await runtime.deliverAgentMessage(id, stack.orgId, "Hourly check: all green.", "GLM-Test");
@@ -426,7 +425,6 @@ describe("durable integration contracts", () => {
       stores: createStores(stack.env.db),
       agents: new AgentStore({ pool: stack.env.db, chats: new ChatStore(stack.env.db) }),
       masterKey: () => masterKeyBytes(stack.env.config.masterKeyHex),
-      placement: { kind: "in-process" },
     });
     const result = (runId: string, text: string) => ({
       type: "child_result" as const,
@@ -490,62 +488,6 @@ describe("durable integration contracts", () => {
       expect(await shown()).toEqual(["user:Do the task", "result:first", "result:second", "user:member text"]);
     } finally {
       await runtime.close();
-    }
-  });
-
-  it("first-touch worker bootstrap never rewrites another conversation's running task", async () => {
-    const storage = await PostgresDurableStorage.open(new SharedPoolDatabase(stack.env.db));
-    const cid = await storage.mintId();
-    await commitWrites(storage, [{ type: "conversation", value: { id: cid } }] as never, context);
-    const tid = await storage.mintId();
-    await commitWrites(
-      storage,
-      [
-        {
-          type: "task",
-          value: {
-            id: tid,
-            conversationId: cid,
-            kind: "test.foreign",
-            version: 1,
-            input: {},
-            background: false,
-            abortRequested: false,
-            state: { status: "running", checkpoint: { phase: "work" } },
-          },
-        },
-      ] as never,
-      context,
-    );
-    const id = await chat();
-    const worker = new GuildRuntime({
-      config: stack.env.config,
-      pool: stack.env.db,
-      log,
-      stores: createStores(stack.env.db),
-      agents: new AgentStore({ pool: stack.env.db, chats: new ChatStore(stack.env.db) }),
-      masterKey: () => masterKeyBytes(stack.env.config.masterKeyHex),
-      placement: {
-        kind: "worker",
-        chatId: id,
-        dispatch: { dispatch: async () => ({ content: "unused", is_error: true, meta: null, images: [] }) },
-        remote: {
-          submit: async () => {
-            throw new Error("unused");
-          },
-          writeEntry: async () => {
-            throw new Error("unused");
-          },
-        },
-      },
-    });
-    try {
-      await worker.start();
-      expect((await storage.task(tid as never, context))?.state.status).toBe("running");
-    } finally {
-      await worker.close();
-      await storage.close(context);
-      await stack.env.db.query("DELETE FROM tasks WHERE id=$1", [tid]);
     }
   });
 

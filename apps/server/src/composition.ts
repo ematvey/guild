@@ -15,7 +15,7 @@ import { applyPlatformMigrations } from "./platform/migrations.js";
 import { ObjectStore } from "./platform/s3.js";
 import { createStores, type PlatformStores } from "./platform/stores.js";
 import { MediaResolver } from "./platform/media-ref.js";
-import { pendingWorkQuery, seedRecoveryBoundary } from "./storage/postgres/queries.js";
+import { seedRecoveryBoundary } from "./storage/postgres/queries.js";
 import { applyPostgresMigrations } from "./storage/postgres/index.js";
 import { SharedPoolDatabase } from "./chats/durable-mapping.js";
 import { syncSeams } from "./chats/ws-sync.js";
@@ -26,10 +26,9 @@ import { LiveHub } from "./hub/live.js";
 import { TicketStore } from "./hub/tickets.js";
 import { FeedForwarder } from "./hub/feed.js";
 import { machineDispatch, type MachineDispatch } from "./machines/dispatch.js";
-import { GuildRuntime, type TurnPlacement } from "./harness/runtime.js";
+import { GuildRuntime } from "./harness/runtime.js";
 import { AgentStore } from "./agents/store.js";
 import { AgentScheduler } from "./agents/scheduler.js";
-import { ForkSupervisor } from "./worker/supervisor.js";
 import { NotifyHub } from "./platform/notify.js";
 import { clickhouseFromConfig, type ClickhouseClient } from "./platform/clickhouse.js";
 import { reportMalformedEventRows } from "./hub/protocol.js";
@@ -39,7 +38,6 @@ import { UsageReports } from "./platform/store/usage.js";
 import { TraceStore } from "./platform/trace.js";
 import { masterKeyBytes } from "./platform/crypto.js";
 import { IdpRecheck } from "./platform/idp-recheck.js";
-import { hubMachineFacts } from "./machines/hub-facts.js";
 import { gatewayCredential } from "./platform/http/auth.js";
 import type { GatewayCredential } from "./platform/llm-gateway.js";
 import type { SocketSeams } from "./platform/route-contexts.js";
@@ -118,9 +116,6 @@ export class PlatformContext implements PlatformStores {
   /** The routine scheduler loop (started after the runtime opens). */
   readonly scheduler: AgentScheduler;
   readonly coordination: AgentCoordination;
-  /** Worker-per-chat: the fork supervisor (undefined when worker mode is
-   *  off). The runtime routes admission through it and closes it. */
-  readonly supervisor: ForkSupervisor | undefined;
   /** The member-socket feed forwarder: notify fan-in → thread views, live
    *  generation frames, chat status, org events and workspace lists, to the
    *  chat owner's sinks. */
@@ -202,20 +197,6 @@ export class PlatformContext implements PlatformStores {
       trace: this.trace,
       workspaceRoot: config.agentWorkspaceWriteRoot,
     });
-    // Worker-per-chat mode: the server forks one worker per active chat and
-    // holds no harness itself; admission routes over IPC.
-    this.supervisor =
-      config.workerMode === "on"
-        ? new ForkSupervisor(
-            config,
-            log,
-            pendingWorkQuery(this.pool),
-            (call, signal) => this.machineDispatch.dispatch(call, signal),
-            { machineFacts: hubMachineFacts(this.hub) },
-          )
-        : undefined;
-    const placement: TurnPlacement =
-      this.supervisor === undefined ? { kind: "in-process" } : { kind: "workers", supervisor: this.supervisor };
     this.runtime = new GuildRuntime({
       config,
       pool: this.pool,
@@ -223,14 +204,12 @@ export class PlatformContext implements PlatformStores {
       stores,
       agents: this.agents,
       masterKey: () => this.masterKey(),
-      placement,
       objects: this.objects,
       hub: this.hub,
       skillReads: this.skillReads,
       trace: this.trace,
       usageReports: this.usageReports,
     });
-    this.supervisor?.setRemoteSubmit((chatId, input) => this.runtime.submitTurn(chatId, input.orgId, input));
     this.runtime.setTurnEnded((chatId, failed) => this.pushTurnEnded(chatId, failed));
     this.coordination = new AgentCoordination({
       identity: this.identity,

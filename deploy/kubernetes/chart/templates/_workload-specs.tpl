@@ -195,10 +195,6 @@ template:
                 key: rustfs-password
           - name: GUILD_SANDBOX_RUNNER_URL
             value: http://guild-substrate:8090
-          - name: GUILD_WORKER_MODE
-            value: "on"
-          - name: GUILD_WORKER_LIMIT
-            value: "4"
           - name: GUILD_CURL_FETCH_URL
             value: http://curl-fetch:8080
         readinessProbe:
