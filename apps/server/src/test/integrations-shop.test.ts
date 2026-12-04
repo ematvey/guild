@@ -2,8 +2,10 @@
 // trait tools take Guild-provided names and descriptions, only one
 // integration provides a given trait, and hosted adapters declare their MCP contracts.
 
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import { BUILTINS, builtinByName, builtinMcpByName } from "../integrations/loader.js";
+import { BUILTINS, builtinMcpByName } from "../integrations/loader.js";
 import { TRAIT_BINDINGS_KEY } from "../platform/store/org-kv.js";
 import { resolveIntegrations } from "../integrations/plugins.js";
 
