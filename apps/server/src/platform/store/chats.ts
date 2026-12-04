@@ -5,7 +5,6 @@
 // machine binding, the approval-mode override, and the generating flag with
 // its same-transaction `guild_chat_status` notify.
 
-import { generationWorkSql } from "../../storage/postgres/queries.js";
 import { ApiError } from "../errors.js";
 import { readsWholeOrg } from "../domain/access.js";
 import { withTransaction, type PlatformPool } from "../db.js";
@@ -850,36 +849,37 @@ export class ChatStore {
     return res.rows[0]?.prior ?? false;
   }
 
-  /** Reconcile the UI projection against current durable work in one SQL
-   * statement, rather than clearing a flag from an earlier run's snapshot. */
+  /** Serialize with kagent admission so a finishing turn cannot clear a
+   * newly admitted turn's status. */
   async reconcileGenerating(orgId: string, chatId: string): Promise<void> {
-    await this.pool.query(
-      withStatusNotify(
-        `WITH work AS (
-          SELECT (EXISTS (SELECT 1 FROM chat_conversations c WHERE c.chat_id=$2 AND (${generationWorkSql}))
-            OR EXISTS (SELECT 1 FROM turn_commands tc WHERE tc.chat_id=$2 AND tc.status='running' AND tc.invocation_id LIKE 'kagent:%')) AS generating
-        ) UPDATE chats c SET generating=work.generating FROM work
-          WHERE c.org_id=$1 AND c.id=$2 AND c.generating IS DISTINCT FROM work.generating
-          RETURNING c.org_id, c.user_id, c.id, c.generating`,
-      ),
-      [orgId, chatId],
-    );
+    await withTransaction(this.pool, async (client) => {
+      await client.query("SELECT id FROM chats WHERE org_id = $1 AND id = $2 FOR UPDATE", [orgId, chatId]);
+      await client.query(
+        withStatusNotify(
+          `WITH work AS (
+            SELECT EXISTS (
+              SELECT 1 FROM turn_commands tc WHERE tc.chat_id = $2
+                AND tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+            ) AS generating
+          ) UPDATE chats c SET generating = work.generating FROM work
+            WHERE c.org_id = $1 AND c.id = $2 AND c.generating IS DISTINCT FROM work.generating
+            RETURNING c.org_id, c.user_id, c.id, c.generating`,
+        ),
+        [orgId, chatId],
+      );
+    });
   }
 
-  /** Boot repair: a send that was in flight when the process stopped left
-   *  the flag set with no durable work behind it, and nothing would ever
-   *  clear it — the chat spins forever. Recompute every set flag against the
-   *  journal once, so a restart cannot leave one behind. */
+  /** Recover Thread status from in-flight kagent commands at startup. */
   async reconcileAllGenerating(): Promise<void> {
     await this.pool.query(
       withStatusNotify(
         `WITH work AS (
           SELECT ch.id, EXISTS (
-            SELECT 1 FROM chat_conversations c WHERE c.chat_id = ch.id AND (${generationWorkSql})
-          ) OR EXISTS (
-            SELECT 1 FROM turn_commands tc WHERE tc.chat_id=ch.id AND tc.status='running' AND tc.invocation_id LIKE 'kagent:%'
+            SELECT 1 FROM turn_commands tc WHERE tc.chat_id = ch.id
+              AND tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
           ) AS generating
-          FROM chats ch WHERE ch.generating
+          FROM chats ch
         ) UPDATE chats c SET generating = work.generating FROM work
           WHERE c.id = work.id AND c.generating IS DISTINCT FROM work.generating
           RETURNING c.org_id, c.user_id, c.id, c.generating`,

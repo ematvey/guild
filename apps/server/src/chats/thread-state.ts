@@ -8,8 +8,6 @@ import type { ThreadEventRow } from "../platform/domain/thread-events.js";
 import type { ChatStore } from "../platform/store/chats.js";
 import type { ThreadStore } from "../platform/store/thread.js";
 import type { LiveBuffers } from "./bridge.js";
-import type { DurableQueryable } from "../storage/postgres/queries.js";
-import { compactionInFlight } from "./compaction.js";
 import { serializeServerMsg, type WsServerMsg } from "../hub/protocol.js";
 import type { QueuedInput } from "@guild/wire/types";
 import { ApiError } from "../platform/errors.js";
@@ -77,7 +75,6 @@ function fitWindow(rows: ThreadEventRow[], hasMore: boolean): { rows: ThreadEven
  *  per-user gate; the payload is org-gated by construction. */
 export async function captureThreadState(
   chats: ThreadStateReads,
-  pool: DurableQueryable,
   orgId: string,
   chatId: string,
   caller?: UserRow,
@@ -93,7 +90,6 @@ export async function captureThreadState(
   const generating = await chats.chats.generatingOf(orgId, chatId);
   if (generating === null) throw ApiError.notFound("chat not found");
   const project = await chats.chats.projectOf(orgId, chatId);
-  const compacting = await compactionInFlight(pool, chatId);
   return {
     chatId,
     seq,
@@ -105,7 +101,7 @@ export async function captureThreadState(
     projectName: project?.name,
     projectMachineLabel: project?.label ?? undefined,
     hasMoreEvents: window.hasMore,
-    compacting,
+    compacting: false,
     queue,
   };
 }

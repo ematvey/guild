@@ -1,9 +1,4 @@
-// Durable accepted chat commands. The rows keep the gateway's idempotency
-// contract (user_message_id
-// dedupe + the `command_ack` response shape) and the generating-flag
-// bookkeeping; delivery itself is the pi-durable submission (the bridge
-// flips running/completed from run_start/run_end — no outbox pump, the
-// admission is synchronous and durable).
+// Guild command identity and its correlation with the kagent Task.
 
 import { submissionRequestId } from "../../storage/postgres/queries.js";
 import { ApiError } from "../errors.js";
@@ -47,7 +42,10 @@ export class TurnCommandStore {
          AND c.id = tc.chat_id AND c.user_id = tc.user_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
          AND tc.status = 'pending'
          AND EXISTS (SELECT 1 FROM agent_threads t WHERE t.chat_id = c.id AND t.agent_id = $4)
-         AND NOT EXISTS (SELECT 1 FROM turn_commands a WHERE a.chat_id = c.id AND a.status = 'running')
+         AND NOT EXISTS (
+           SELECT 1 FROM turn_commands a WHERE a.chat_id = c.id
+             AND a.status = 'running' AND a.invocation_id LIKE 'kagent:%'
+         )
        RETURNING tc.*, COALESCE(tc.payload->>'model', 'assistant') AS model`,
       [requestId, chatId, orgId, agentId],
       );

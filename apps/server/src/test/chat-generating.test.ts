@@ -38,4 +38,30 @@ describe.skipIf(env === null)("chat generating flag", () => {
     await chats.reconcileGenerating(orgId, chat.id);
     expect(await chats.isGenerating(orgId, chat.id)).toBe(false);
   });
+
+  it("projects live generation from kagent commands even when imported Pi work is still queued", async () => {
+    const chat = await chats.createChat(orgId, userId, "imported thread", null);
+    const db = env!.db;
+    const commandId = randomUUID();
+    await db.query("INSERT INTO chat_conversations(chat_id, conversation_id) VALUES ($1, 902)", [chat.id]);
+    await db.query("INSERT INTO submissions(id, conversation_id, status, record) VALUES (903, 902, 'queued', '{}')");
+    await db.query(
+      `INSERT INTO turn_commands(id, org_id, user_id, chat_id, request, payload, status, invocation_id)
+       VALUES ($1, $2, $3, $4, '{}', '{}', 'running', 'sub:903')`,
+      [commandId, orgId, userId, chat.id],
+    );
+
+    await chats.setGenerating(orgId, chat.id, true);
+    await chats.reconcileAllGenerating();
+    expect(await chats.isGenerating(orgId, chat.id)).toBe(false);
+
+    await db.query("UPDATE turn_commands SET invocation_id = 'kagent:fixture' WHERE id = $1", [commandId]);
+    await chats.reconcileAllGenerating();
+    expect(await chats.isGenerating(orgId, chat.id)).toBe(true);
+
+    await db.query("UPDATE turn_commands SET status = 'completed' WHERE id = $1", [commandId]);
+    await chats.reconcileGenerating(orgId, chat.id);
+    expect(await chats.isGenerating(orgId, chat.id)).toBe(false);
+    expect((await db.query("SELECT status FROM submissions WHERE id = 903")).rows[0]?.status).toBe("queued");
+  });
 });
