@@ -35,14 +35,6 @@ export async function chatSubmission(
   return result.rows[0] ?? null;
 }
 
-export async function submissionRequestId(db: DurableQueryable, submissionId: number): Promise<string | null> {
-  const result = await db.query<{ request_id: string | null }>(
-    "SELECT request_id::jsonb #>> '{}' AS request_id FROM submissions WHERE id=$1",
-    [submissionId],
-  );
-  return result.rows[0]?.request_id ?? null;
-}
-
 export async function entriesSinceHeadAfter(
   db: DurableQueryable,
   orgId: string,

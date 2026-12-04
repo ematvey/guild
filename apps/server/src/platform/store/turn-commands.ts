@@ -1,6 +1,5 @@
 // Guild command identity and its correlation with the kagent Task.
 
-import { submissionRequestId } from "../../storage/postgres/queries.js";
 import { ApiError } from "../errors.js";
 import { withTransaction, type PlatformPool } from "../db.js";
 import { jsonbText, jsonValue } from "../domain/text.js";
@@ -205,59 +204,6 @@ export class TurnCommandStore {
     );
   }
 
-  /** The command enters its run (the bridge's run_start). None = unknown
-   *  command (legacy); Some(false) = someone else's / already finished. */
-  async begin(id: string, chat: string, invocation: string): Promise<boolean | undefined> {
-    return withTransaction(this.pool, async (client) => {
-      const res = await client.query<{ status: string; invocation_id: string | null }>(
-        "SELECT status, invocation_id FROM turn_commands WHERE id = $1 AND chat_id = $2 FOR UPDATE",
-        [id, chat],
-      );
-      const row = res.rows[0];
-      if (!row) {
-        return undefined;
-      }
-      if (row.status === "running") {
-        return row.invocation_id === invocation;
-      }
-      // An archived or deleted chat runs nothing: the command settles cancelled.
-      const closed = await client.query<{ closed: boolean }>(
-        "SELECT (archived_at IS NOT NULL OR deleted_at IS NOT NULL) AS closed FROM chats WHERE id = $1",
-        [chat],
-      );
-      if (closed.rows[0]?.closed) {
-        await client.query(
-          "UPDATE turn_commands SET status = 'cancelled', finished_at = coalesce(finished_at, now()) WHERE id = $1 AND finished_at IS NULL",
-          [id],
-        );
-        return false;
-      }
-      if (row.status !== "pending" && row.status !== "submitted") {
-        return false;
-      }
-      if (row.invocation_id !== null && row.invocation_id !== invocation) {
-        return false;
-      }
-      await client.query(
-        "UPDATE turn_commands SET status = 'running', invocation_id = $2, started_seq = coalesce(started_seq, nextval(pg_get_serial_sequence('thread_events','seq'))) WHERE id = $1",
-        [id, invocation],
-      );
-      return true;
-    });
-  }
-
-  /** The chat's command a submission's request id names. Request identity
-   *  is durable before the HTTP acknowledgement updates invocation_id. */
-  async forSubmission(chatId: string, submissionId: number): Promise<TurnCommand[]> {
-    const requestId = await submissionRequestId(this.pool, submissionId);
-    if (requestId === null) return [];
-    const result = await this.pool.query<TurnCommand>(
-      "SELECT tc.* FROM turn_commands tc WHERE tc.chat_id=$1 AND tc.id::text=$2",
-      [chatId, requestId],
-    );
-    return result.rows;
-  }
-
   async finish(id: string, invocation: string, failed: boolean): Promise<void> {
     await this.pool.query(
       "UPDATE turn_commands SET status = $3, finished_at = coalesce(finished_at, now()) WHERE id = $1 AND invocation_id = $2 AND finished_at IS NULL",
@@ -329,29 +275,6 @@ export class TurnCommandStore {
       "DELETE FROM turn_commands WHERE id = $1 AND status IN ('pending', 'failed') AND invocation_id IS NULL",
       [id],
     );
-  }
-
-  /** Fails every never-delivered command older than the bound: a pending
-   *  row older than a few seconds means its submit threw (the accept and
-   *  the submit run back to back), and a wedged durable layer once left
-   *  such rows forever. Queued (delivered, waiting) commands carry later
-   *  statuses and are untouched. Returns the swept commands. */
-  async sweepExpired(maxAgeSeconds: number): Promise<{ id: string; chat_id: string }[]> {
-    const res = await this.pool.query<{ id: string; chat_id: string }>(
-      "UPDATE turn_commands SET status = 'failed', finished_at = now() WHERE status = 'pending' AND finished_at IS NULL AND created_at < now() - ($1 || ' seconds')::interval RETURNING id, chat_id",
-      [String(maxAgeSeconds)],
-    );
-    return res.rows;
-  }
-
-  /** Finds a command by its durable submission identity (the bridge's
-   *  run_start/run_end carry submission ids). */
-  async byInvocation(invocation: string): Promise<TurnCommand[]> {
-    const res = await this.pool.query<TurnCommand>(
-      "SELECT id, org_id, user_id, chat_id, request, payload, status, invocation_id, position FROM turn_commands WHERE invocation_id = $1",
-      [invocation],
-    );
-    return res.rows;
   }
 }
 
