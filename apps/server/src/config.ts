@@ -79,16 +79,8 @@ export interface Config {
   poolMax: number;
   /** Server-side data directory (GUILD_DATA_DIR, default ./data). */
   dataDir: string;
-  /** Whether server-side executors may run shell tools at all
-   *  (GUILD_ALLOW_SHELL_TOOLS; default on with a sandbox runner, off
-   *  otherwise — machine `execute` calls ride the exec policy instead). */
+  /** Enables the paired-Machine project_execute tool (GUILD_ALLOW_SHELL_TOOLS=1). */
   allowShellTools: boolean;
-  /** Where server-side tools run (GUILD_SANDBOX): `runner` — gVisor
-   *  sandboxes via the sandbox runner; `inprocess-unsafe` — in the server
-   *  process, unconfined (tests/dev only, refused in production). Default:
-   *  runner when GUILD_SANDBOX_RUNNER_URL is set, else inprocess-unsafe
-   *  outside production; production requires the runner. */
-  sandbox: SandboxConfig;
   /** Approval card deadline (GUILD_APPROVAL_TIMEOUT_MS, default 5 min);
    *  the gate auto-denies when it lapses. */
   approvalTimeoutMs: number;
@@ -110,34 +102,12 @@ export interface Config {
    *  provider whether the account still exists
    *  (GUILD_IDP_RECHECK_SECONDS, default 900; 0 disables the recheck). */
   idpRecheckSeconds: number;
-  /** Host root of plain chats' in-process sandbox dirs
-   *  (GUILD_SANDBOX_ROOT, default /tmp/guild-sandboxes). */
-  sandboxRoot: string;
   /** Deepest agent-tree node a spawn may create (GUILD_AGENT_MAX_DEPTH,
    *  default 3). A root thread has depth 0. */
   agentMaxDepth: number;
   /** Most child threads one node may own (GUILD_AGENT_MAX_CHILDREN,
    *  default 16). Children are counted per thread node, not per run. */
   agentMaxChildrenPerNode: number;
-}
-
-export type SandboxConfig = { mode: "runner"; runnerUrl: string; runnerToken: string } | { mode: "inprocess-unsafe" };
-
-export function parseSandboxConfig(env: NodeJS.ProcessEnv): SandboxConfig {
-  const runnerUrl = env.GUILD_SANDBOX_RUNNER_URL;
-  const production = env.NODE_ENV === "production";
-  const mode = env.GUILD_SANDBOX ?? (runnerUrl ? "runner" : "inprocess-unsafe");
-  if (mode === "runner") {
-    if (!runnerUrl) throw new Error("GUILD_SANDBOX=runner requires GUILD_SANDBOX_RUNNER_URL");
-    const runnerToken = env.GUILD_SANDBOX_RUNNER_TOKEN ?? "";
-    if (runnerToken.length < 16) throw new Error("GUILD_SANDBOX_RUNNER_TOKEN must be set (16+ chars)");
-    return { mode, runnerUrl: parseUrl(runnerUrl, "GUILD_SANDBOX_RUNNER_URL").replace(/\/+$/, ""), runnerToken };
-  }
-  if (mode === "inprocess-unsafe") {
-    if (production) throw new Error("GUILD_SANDBOX=inprocess-unsafe is refused when NODE_ENV=production");
-    return { mode };
-  }
-  throw new Error(`GUILD_SANDBOX must be runner or inprocess-unsafe (got ${mode})`);
 }
 
 export const DEFAULT_BIND_ADDR = "0.0.0.0:8080";
@@ -205,7 +175,6 @@ const PLACEHOLDER_SECRETS = new Set([
   "0".repeat(64),
   "change-me",
   "change-me-internal-key",
-  "change-me-sandbox-runner-token",
 ]);
 
 function rejectPlaceholder(value: string, label: string, production: boolean): void {
@@ -267,14 +236,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const faroUrl = env.GUILD_FARO_URL ?? DEFAULT_FARO_URL;
   const webDistDir =
     env.GUILD_WEB_DIST === undefined || env.GUILD_WEB_DIST === "" ? defaultWebDistDir() : env.GUILD_WEB_DIST;
-  const sandbox = parseSandboxConfig(env);
-  if (sandbox.mode === "runner") {
-    rejectPlaceholder(sandbox.runnerToken, "GUILD_SANDBOX_RUNNER_TOKEN", production);
-  }
-  const allowShellTools =
-    env.GUILD_ALLOW_SHELL_TOOLS === undefined || env.GUILD_ALLOW_SHELL_TOOLS === ""
-      ? sandbox.mode === "runner"
-      : env.GUILD_ALLOW_SHELL_TOOLS === "1";
+  const allowShellTools = env.GUILD_ALLOW_SHELL_TOOLS === "1";
   const approvalTimeoutMs = positiveInt(env, "GUILD_APPROVAL_TIMEOUT_MS", 300_000);
   const clientToolTimeoutMs = positiveInt(env, "GUILD_CLIENT_TOOL_TIMEOUT_MS", 300_000);
   const poolMax = positiveInt(env, "GUILD_POOL_MAX", 10);
@@ -323,7 +285,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     poolMax,
     dataDir,
     allowShellTools,
-    sandbox,
     approvalTimeoutMs,
     clientToolTimeoutMs,
     retryBaseDelayMs: positiveInt(env, "GUILD_RETRY_BASE_DELAY_MS", 2000),
@@ -333,7 +294,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     otlpTraceUserEmail: env.GUILD_OTLP_TRACE_USER_EMAIL !== "0",
     otlpTraceEndpoint: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() ||
       (env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim().replace(/\/+$/, "") || undefined)?.concat("/v1/traces"),
-    sandboxRoot: env.GUILD_SANDBOX_ROOT || "/tmp/guild-sandboxes",
     agentMaxDepth: positiveInt(env, "GUILD_AGENT_MAX_DEPTH", 3),
     agentMaxChildrenPerNode: positiveInt(env, "GUILD_AGENT_MAX_CHILDREN", 16),
   };

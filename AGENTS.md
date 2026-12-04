@@ -147,11 +147,7 @@ only what the repo cannot tell you.
 - **Default cargo members exclude the Tauri app** (`apps/desktop`): its
   dependency tree dominates compile time. `cargo test/build` skip it —
   target it explicitly with `-p guild-desktop`.
-- **Server-side tools run in gVisor sandboxes** (workspace sessions and
-  plain chats) via the Substrate actor workers — never in the server
-  process. Production refuses `GUILD_SANDBOX=inprocess-unsafe` and
-  requires a runner (there is no disabled mode); the
-  test suite uses it by default. Sandbox integration tests need the host's
-  `runsc` runtime: `scripts/sandbox-it.sh`. Shell calls still go through
-  the static exec-policy rules in `apps/server/assets/exec_policy_base.rules`
-  (TS matcher) before any approval gate.
+- **kagent and Substrate own hosted execution.** The Guild server observes
+  kagent Tasks and checks access for Guild tool calls. Paired-Machine shell
+  calls require `GUILD_ALLOW_SHELL_TOOLS=1`, pass the static policy in
+  `apps/server/assets/exec_policy_base.rules`, and claim an exact approval.

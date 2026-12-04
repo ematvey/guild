@@ -15,7 +15,6 @@ usage.
 | `release.mjs` | Version policy, automatic release support, pinned preview retention (`pin`, `prune`), isolated preview builds, native artifact collection and complete GitHub publication; `configure` installs the repository rule and master-only release credentials (`--help`). |
 | `release.test.mjs` | Executable version-policy and publication checks (`node --test scripts/release.test.mjs`). |
 | `zig-link-dedup.sh` | Linker wrapper `release-clients.sh` uses for the macOS builds: drops repeated `-framework` flags before zig links. |
-| `sandbox-it.sh` | Sandbox integration tests against a real runner, gVisor and the egress proxy; needs `runsc` on the host. |
 
 ## Operations
 

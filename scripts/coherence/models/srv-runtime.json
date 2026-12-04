@@ -131,21 +131,6 @@
       "where": "apps/server/src/sandbox/serve.ts",
       "concept": "sandbox",
       "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/runner/main.ts",
-      "concept": "sandbox",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/runner/spec.ts",
-      "concept": "sandbox",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/runner/docker.ts",
-      "concept": "sandbox",
-      "role": "db"
     }
   ],
   "no_concept": [

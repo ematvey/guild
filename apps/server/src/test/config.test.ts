@@ -79,7 +79,6 @@ describe("loadConfig", () => {
       poolMax: 10,
       dataDir: path.resolve("./data"),
       allowShellTools: false,
-      sandbox: { mode: "inprocess-unsafe" },
       approvalTimeoutMs: 300_000,
       clientToolTimeoutMs: 300_000,
       retryBaseDelayMs: 2_000,
@@ -87,7 +86,6 @@ describe("loadConfig", () => {
       execPolicyRulesPath: null,
       tracePayloads: true,
       otlpTraceUserEmail: true,
-      sandboxRoot: "/tmp/guild-sandboxes",
       agentMaxDepth: 3,
       agentMaxChildrenPerNode: 16,
     });
@@ -125,31 +123,11 @@ describe("loadConfig", () => {
     }
   });
 
-  it("resolves the sandbox mode", () => {
-    const base = { GUILD_MASTER_KEY_HEX: "11".repeat(32), GUILD_JWT_SECRET: "s" };
-    const runner = loadConfig({
-      ...base,
-      GUILD_SANDBOX_RUNNER_URL: "http://sandbox-runner:8090/",
-      GUILD_SANDBOX_RUNNER_TOKEN: "t".repeat(32),
-    });
-    expect(runner.sandbox).toEqual({
-      mode: "runner",
-      runnerUrl: "http://sandbox-runner:8090",
-      runnerToken: "t".repeat(32),
-    });
-    expect(runner.allowShellTools).toBe(true);
-    expect(
-      loadConfig({
-        ...base,
-        GUILD_SANDBOX_RUNNER_URL: "http://r:1",
-        GUILD_SANDBOX_RUNNER_TOKEN: "t".repeat(32),
-        GUILD_ALLOW_SHELL_TOOLS: "0",
-      }).allowShellTools,
-    ).toBe(false);
-    expect(() => loadConfig({ ...base, NODE_ENV: "production" })).toThrow(/GUILD_SANDBOX/);
-    expect(() => loadConfig({ ...base, NODE_ENV: "production", GUILD_SANDBOX: "inprocess-unsafe" })).toThrow(/refused/);
-    expect(() => loadConfig({ ...base, GUILD_SANDBOX_RUNNER_URL: "http://r:1" })).toThrow(/TOKEN/);
-    expect(() => loadConfig({ ...base, GUILD_SANDBOX: "yolo" })).toThrow(/GUILD_SANDBOX/);
+  it("enables paired-Machine shell tools only when configured", () => {
+    const env = { NODE_ENV: "production", GUILD_MASTER_KEY_HEX: "11".repeat(32), GUILD_JWT_SECRET: "s" };
+    expect(loadConfig(env).allowShellTools).toBe(false);
+    expect(loadConfig({ ...env, GUILD_ALLOW_SHELL_TOOLS: "1" }).allowShellTools).toBe(true);
+    expect(loadConfig({ ...env, GUILD_ALLOW_SHELL_TOOLS: "0" }).allowShellTools).toBe(false);
   });
 
   it("captures trace payloads unless GUILD_TRACE_PAYLOADS=0", () => {

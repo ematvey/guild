@@ -9,9 +9,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import type { Result } from "@earendil-works/pi-durable/env";
+import { ExecutionError, FileError, type Result } from "@earendil-works/pi-durable/env";
 import { SandboxExecutionEnv } from "../../sandbox/env.js";
-import { HANDLE_METHODS, handleMethodName, wirePair, type HandleKind } from "../../sandbox/protocol.js";
+import { decodeValue, encodeValue, HANDLE_METHODS, handleMethodName, LineSplitter, wirePair, type HandleKind } from "../../sandbox/protocol.js";
 import { serveEnv } from "../../sandbox/serve.js";
 
 function unwrap<T>(result: Result<T, unknown>): T {
@@ -58,5 +58,43 @@ describe("sandbox handle proxy", () => {
       await Promise.all(served);
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("wire codec", () => {
+  it("round-trips bytes, undefined, and env errors", () => {
+    const value = {
+      bytes: new Uint8Array([0, 1, 255]),
+      missing: undefined,
+      list: [undefined, 1],
+      fileError: new FileError("not_found", "nope", "/x"),
+      execError: Object.assign(new ExecutionError("timeout", "slow"), { spillPath: "/tmp/s" }),
+    };
+    const decoded = decodeValue(JSON.parse(JSON.stringify(encodeValue(value)))) as typeof value;
+    expect(decoded.bytes).toEqual(new Uint8Array([0, 1, 255]));
+    expect("missing" in decoded && decoded.missing).toBe(undefined);
+    expect(decoded.list).toEqual([undefined, 1]);
+    expect(decoded.fileError).toBeInstanceOf(FileError);
+    expect(decoded.fileError.code).toBe("not_found");
+    expect(decoded.fileError.path).toBe("/x");
+    expect(decoded.execError).toBeInstanceOf(ExecutionError);
+    expect(decoded.execError.spillPath).toBe("/tmp/s");
+  });
+
+  it("keeps U+0000 in a call argument, so a binary write is lossless", () => {
+    const value = { path: "/tmp/x", content: "PK\u0000tail", "a\u0000b": 1 };
+    const decoded = decodeValue(JSON.parse(JSON.stringify(encodeValue(value)))) as typeof value;
+    expect(decoded.content).toBe("PK\u0000tail");
+    expect(decoded["a\u0000b"]).toBe(1);
+  });
+
+  it("splits frames across chunk boundaries and multibyte characters", () => {
+    const lines: string[] = [];
+    const splitter = new LineSplitter();
+    const bytes = Buffer.from('{"a":"é"}\n{"b":1}\n{"c"');
+    splitter.push(bytes.subarray(0, 8), (l) => lines.push(l)); // splits é
+    splitter.push(bytes.subarray(8), (l) => lines.push(l));
+    splitter.push(Buffer.from(":2}\n"), (l) => lines.push(l));
+    expect(lines).toEqual(['{"a":"é"}', '{"b":1}', '{"c":2}']);
   });
 });
