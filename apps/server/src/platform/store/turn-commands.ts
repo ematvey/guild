@@ -195,15 +195,6 @@ export class TurnCommandStore {
     });
   }
 
-  /** Marks the command submitted to the durable conversation
-   *  (invocation_id = the submission id). */
-  async submitted(id: string, invocation: string): Promise<void> {
-    await this.pool.query(
-      "UPDATE turn_commands SET invocation_id = coalesce(invocation_id,$2), status = CASE WHEN status = 'pending' THEN 'submitted' ELSE status END WHERE id = $1",
-      [id, invocation],
-    );
-  }
-
   async finish(id: string, invocation: string, failed: boolean): Promise<void> {
     await this.pool.query(
       "UPDATE turn_commands SET status = $3, finished_at = coalesce(finished_at, now()) WHERE id = $1 AND invocation_id = $2 AND finished_at IS NULL",

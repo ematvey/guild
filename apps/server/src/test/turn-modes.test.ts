@@ -241,6 +241,33 @@ describe("turn flow", () => {
       .toEqual(["SendStreamingMessage", "GetTask", "GetTask"]);
   });
 
+  it("admits a retried request once when its original process stopped before admission", async () => {
+    const chatId = await createChat();
+    const id = crypto.randomUUID();
+    const payload = { model: MODEL, user_message_id: id, messages: [{ role: "user", content: "Resume this turn" }] };
+    const request = { ...payload, chat_id: chatId, client_tools: false, attachment_ids: [] };
+    await stack.env.db.query(
+      `INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id, stack.orgId, stack.memberId, chatId, request, { model: MODEL, user_message: "Resume this turn" }],
+    );
+    const before = stack.mock.requests.length;
+    stack.mock.setResponses([kagentAnswer("retried answer")]);
+    const retry = () => stack.env.app.inject({
+      method: "POST",
+      url: `/api/v1/threads/${chatId}/turns`,
+      headers: headers(),
+      payload,
+    });
+    const responses = await Promise.all([retry(), retry()]);
+    for (const response of responses) {
+      expect(response.statusCode).toBe(200);
+      expect(JSON.parse(response.body)).toMatchObject({ user_message_id: id, queued: false });
+    }
+    await waitFor(async () => (await assistantTexts(chatId)).includes("retried answer"));
+    expect(stack.mock.requests.slice(before).map(({ body }) => body.method)).toEqual(["SendStreamingMessage"]);
+  });
+
   it("recovers the first Task and Session by message ID when the send response is lost", async () => {
     const chatId = await createChat();
     const taskId = crypto.randomUUID();

@@ -68,12 +68,6 @@ export class GuildRuntime {
     return this.turns.submit(chatId, orgId, input);
   }
 
-  async discardUnsent(chatId: string, requestId: string): Promise<number | null> {
-    await this.deps.stores.turnCommands.discardUnsubmitted(requestId);
-    await this.deps.stores.chats.reconcileGenerating(await this.deps.stores.chats.requireOrgOf(chatId), chatId);
-    return null;
-  }
-
   adoptChatAgent(chatId: string, orgId: string, userId: string, title: string) {
     return this.binding.adopt(chatId, orgId, userId, title);
   }

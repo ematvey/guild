@@ -63,7 +63,7 @@ export async function submitTurn(
   // model and agent), so it does not depend on what the binding resolves.
   const request = canonicalChatRequest(body, chatId, commandId);
   const existing = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
-  if (existing) return commandAck(existing);
+  if (existing && existing.status !== "pending") return commandAck(existing);
 
   const adopted =
     requestedAgent === null
@@ -145,7 +145,7 @@ export async function submitTurn(
   let command;
   try {
     command = await chats.turnCommands.accept(commandId, user.org_id, user.id, chatId, request, payload);
-    const submissionId = await chats.runtime.submitTurn(chatId, user.org_id, {
+    await chats.runtime.submitTurn(chatId, user.org_id, {
       orgId: user.org_id,
       requestId: commandId,
       content,
@@ -158,19 +158,16 @@ export async function submitTurn(
       // the message; until then it is in the chat's queue.
       entry: memberMessageEntry({ message_id: commandId, text: content, attachments: chips }),
     });
-    await chats.turnCommands.submitted(commandId, `sub:${submissionId}`);
   } catch (error) {
-    // The delivery failed after the accept committed. A turn the
-    // conversation admitted stands (the failure came after it); one it never
-    // admitted leaves the thread with its command, so the thread shows only
-    // what the agent has and a retry under the same id starts over.
-    const admitted = await chats.runtime.discardUnsent(chatId, commandId).catch(() => undefined);
-    if (admitted === undefined) await chats.turnCommands.failUnsubmitted(commandId).catch(() => {});
-    if (admitted === undefined || admitted === null) {
-      await chats.chats.reconcileGenerating(user.org_id, chatId).catch(() => {});
-      throw error;
-    }
-    await chats.turnCommands.submitted(commandId, `sub:${admitted}`);
+    // A concurrent retry can win admission while this request is preparing input.
+    // Keep its command and return the same acknowledgement.
+    await chats.turnCommands.discardUnsubmitted(commandId).catch(async () => {
+      await chats.turnCommands.failUnsubmitted(commandId).catch(() => {});
+    });
+    await chats.chats.reconcileGenerating(user.org_id, chatId).catch(() => {});
+    const accepted = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
+    if (accepted?.invocation_id?.startsWith("kagent:")) return commandAck(accepted);
+    throw error;
   }
   await chats.chats.reconcileGenerating(user.org_id, chatId);
   const refreshed = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
