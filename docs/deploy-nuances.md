@@ -67,6 +67,20 @@ installation's Secret. Register `/api/v1/auth/oidc/callback` at the public
 origin configured by `GUILD_API_URL`. Leaving all three settings empty
 disables OIDC. A partial configuration fails startup.
 
+## Experimental deployment origin
+
+Set `publicOrigin` in the experiment chart to the HTTPS origin served by
+the deployment's reverse proxy. The proxy forwards HTTP and WebSocket
+traffic to the Guild Service. OIDC callbacks and browser sign-in use the
+same origin. Register its callback with the identity provider.
+
+The experiment uses its own PostgreSQL database, object storage, ClickHouse,
+kagent, and Hindsight. When importing a Develop installation, copy Guild
+records and the referenced object data into those stores. Bring across the
+source encryption key for imported encrypted Guild records, configure a new
+session signing key, and point connectors and service URLs at the intended
+experimental targets.
+
 ## Remote images
 
 Set `GUILD_REMOTE_IMAGES` to `auto`, `click`, or `never` on the server.

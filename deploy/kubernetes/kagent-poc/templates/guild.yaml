@@ -33,6 +33,13 @@ spec:
             - secretRef:
                 name: {{ .Values.secretName | quote }}
           env:
+            {{- with .Values.publicOrigin }}
+            {{- if not (regexMatch "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$" .) }}
+            {{- fail "publicOrigin must be an HTTPS origin without a path" }}
+            {{- end }}
+            - name: GUILD_API_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: GUILD_KAGENT_URL
               value: http://kagent-controller.{{ .Values.kagentNamespace }}.svc.cluster.local:8083
             - name: GUILD_HINDSIGHT_URL
