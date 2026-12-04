@@ -55,6 +55,7 @@ export function mcpRegistryManifest(m: McpIntegrationManifest): Record<string, u
       identity_key: "email",
     },
     settings: { fields: m.fields },
+    ...(m.traits === undefined ? {} : { traits: m.traits }),
     tools: { classes: { ...(m.tool_classes ?? {}) } },
     ...(m.skills === undefined ? {} : { skills: [...m.skills] }),
   };

@@ -48,8 +48,7 @@ export interface IntegrationGateway extends PluginSecretSource, ConnectorSource 
 export type IntegrationExecutor = "connector" | "mcp";
 
 export interface IntegrationToolInfo {
-  /** The declaration the model sees. For a trait tool this is the
-   *  Guild-provided spec, not the provider's. */
+  /** The declaration the model sees. */
   spec: IntegrationToolSpec;
   class: string;
   /** The provider's own tool name — what the connector receives. */
@@ -60,9 +59,10 @@ export interface IntegrationToolInfo {
 
 /** The trait a connector's tool implements, when its manifest maps one to
  *  it. */
-function traitOfTool(connector: Connector, raw: string): string | undefined {
-  for (const [trait, tool] of Object.entries(connector.traits)) {
-    if (tool === raw) return trait;
+function traitOfTool(traits: unknown, raw: string): string | undefined {
+  if (traits === null || typeof traits !== "object" || Array.isArray(traits)) return undefined;
+  for (const [trait, tool] of Object.entries(traits)) {
+    if (tool === raw && traitSpec(trait) !== undefined) return trait;
   }
   return undefined;
 }
@@ -197,7 +197,9 @@ export async function mcpSecretNames(
 }
 
 function toMcpToolInfo(slug: string, manifest: JsonObject, rowConfig: JsonObject, tool: McpTool): IntegrationToolInfo {
+  const trait = traitOfTool(manifest["traits"], tool.name);
   return {
+    ...(trait === undefined ? {} : { trait }),
     spec: {
       name: namespacedTool(slug, tool.name),
       description: tool.description,
@@ -262,7 +264,7 @@ export async function resolveIntegrations(
         description: resolved.summary,
         guide: firstSkill(resolved),
         tools: specs.map((spec) => {
-          const trait = traitOfTool(resolved, spec.name);
+          const trait = traitOfTool(resolved.traits, spec.name);
           return {
             spec: { ...spec, name: namespacedTool(row.name, spec.name) },
             class: connectorToolClass(config, resolved, spec.name),
@@ -341,8 +343,8 @@ export async function resolveIntegrations(
 
 /** One integration answers each trait: the org's bound provider when it is
  *  among the resolved integrations, else the first one declaring it. Its
- *  namespaced tool uses the Guild-provided description and schema. Other
- *  providers keep their non-trait tools. */
+ *  namespaced tool uses the MCP server's schema or the Guild connector
+ *  schema. Other providers keep their non-trait tools. */
 export function assignTraits(turns: IntegrationTurn[], bindings: TraitBindings = {}): void {
   const winner = new Map<string, string>();
   for (const turn of turns) {
@@ -364,7 +366,7 @@ export function assignTraits(turns: IntegrationTurn[], bindings: TraitBindings =
       }
       const spec = traitSpec(info.trait);
       if (spec === undefined || winner.get(info.trait) !== turn.slug) continue;
-      kept.push({
+      kept.push(turn.executor === "mcp" ? info : {
         ...info,
         spec: { name: info.spec.name, description: spec.description, parameters: spec.parameters },
       });

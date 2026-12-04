@@ -293,7 +293,7 @@
     },
     {
       "id": "integration-trait",
-      "definition": "A capability (web search, web fetch) with a stable allowlist ID, description, and argument schema; its selected integration supplies the namespaced callable tool.",
+      "definition": "A capability (web search, web fetch) with a stable allowlist ID and a selected integration that supplies the namespaced callable tool; MCP tools use the upstream argument schema.",
       "canonical": "packages/integration-sdk/src/traits.ts",
       "types": [
         "TraitSpec"

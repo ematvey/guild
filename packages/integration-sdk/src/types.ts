@@ -109,6 +109,8 @@ export interface McpIntegrationManifest {
    *  not named here takes the admin's choice, else the class its read-only
    *  and destructive hints and its name suggest. */
   tool_classes?: Record<string, "read" | "write" | "admin">;
+  /** Trait IDs mapped to native MCP tool names. */
+  traits?: IntegrationManifest["traits"];
   /** Skill slugs that document this server. The first one is what
    *  `<slug>_guide` returns; with none, the Turn has no guide tool. */
   skills?: readonly string[];

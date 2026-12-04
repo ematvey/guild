@@ -84,6 +84,50 @@ describe("posthog", () => {
 });
 
 describe("trait tools", () => {
+  it("selects an MCP trait provider with its native argument schema", async () => {
+    const nativeSchema = {
+      type: "object",
+      properties: { query: { type: "string" }, limit: { type: "number" } },
+      required: ["query"],
+    };
+    const server = createServer(async (req, res) => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const request = JSON.parse(Buffer.concat(chunks).toString());
+      if (request.method === "notifications/initialized") {
+        res.writeHead(202).end();
+        return;
+      }
+      const result = request.method === "initialize"
+        ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "search", version: "1" } }
+        : { tools: [{ name: "search", inputSchema: nativeSchema, description: "Search the web" }] };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+      const source = gateway([
+        { name: "searxng", config: { base_url: "http://searx.example.com" }, enabled: true },
+        { name: "native-search", config: { mcp: { url } }, enabled: true },
+      ], { web_search: "native-search" });
+      const turns = await resolveIntegrations({
+        ...source,
+        registry: {
+          ...source.registry,
+          approvedBundle: async () => ["1", "fixture-sha"],
+          getVersion: async () => ({ manifest: { traits: { web_search: "search" } }, bundle_sha256: "fixture-sha", object_key: "" }),
+        },
+      }, "org-1");
+      expect(turns.flatMap((turn) => turn.tools).filter((tool) => tool.trait === "web_search")).toEqual([
+        expect.objectContaining({ raw: "search", spec: expect.objectContaining({ parameters: nativeSchema }) }),
+      ]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("keep the provider-prefixed name and use the Guild description", async () => {
     const turns = await resolveIntegrations(
       gateway([{ name: "searxng", config: { base_url: "http://searx.test" }, enabled: true }]),
