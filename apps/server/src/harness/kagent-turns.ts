@@ -191,12 +191,11 @@ export class KagentTurns {
     else await this.follow(command, client);
   }
 
-  private async follow(command: KagentCommand, client: Kagent): Promise<void> {
+  private async follow(command: KagentCommand, client: Kagent, recoverDecision = false): Promise<void> {
     const id = command.kagent_task_id;
     if (!id) return this.settle(command, null);
     let task = await client.task(id, AbortSignal.timeout(15_000));
-    if (task.status.state === "TASK_STATE_INPUT_REQUIRED") return this.projectPause(command, task);
-    if (!terminal.has(task.status.state)) {
+    if (task.status.state !== "TASK_STATE_INPUT_REQUIRED" && !terminal.has(task.status.state)) {
       for await (const event of client.subscribe(id, this.shutdown.signal)) {
         if (event.task) task = event.task;
         if (terminal.has(task.status.state) || task.status.state === "TASK_STATE_INPUT_REQUIRED") break;
@@ -204,7 +203,11 @@ export class KagentTurns {
       if (!terminal.has(task.status.state)) task = await client.task(id, AbortSignal.timeout(15_000));
     }
     if (terminal.has(task.status.state)) await this.settle(command, task);
-    else if (task.status.state === "TASK_STATE_INPUT_REQUIRED") await this.projectPause(command, task);
+    else if (task.status.state === "TASK_STATE_INPUT_REQUIRED") {
+      await this.projectPause(command, task);
+      const first = this.approvalCalls(task)[0];
+      if (recoverDecision && first) await this.approval(command.chat_id, this.callId(task, first.id));
+    }
   }
 
   private async settle(command: KagentCommand, task: A2aTask | null): Promise<void> {
@@ -235,7 +238,7 @@ export class KagentTurns {
   async recover(): Promise<void> {
     for (const command of await this.stores.turnCommands.activeKagent()) {
       const session = await this.stores.conversations.sessionOf(command.chat_id, command.org_id, command.user_id);
-      this.observe(session?.agent ? this.follow(command, this.client(command, session.agent)) : this.settle(command, null));
+      this.observe(session?.agent ? this.follow(command, this.client(command, session.agent), true) : this.settle(command, null));
     }
   }
 
