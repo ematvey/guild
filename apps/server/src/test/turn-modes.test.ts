@@ -89,6 +89,44 @@ describe("turn flow", () => {
     }
   });
 
+  it("continues a Turn when one Hindsight bank returns malformed recall data", async () => {
+    const fixture = await setupGatewayStack({ GUILD_HINDSIGHT_URL: "https://memory.example.test" });
+    const fetchImpl = globalThis.fetch;
+    const fake = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname !== "memory.example.test") return fetchImpl(input, init);
+      return decodeURIComponent(url.pathname).startsWith("/v1/default/banks/private:")
+        ? Response.json({ results: null })
+        : Response.json({ results: [null, { text: 42 }, { text: "Shared fixture note" }] });
+    });
+    try {
+      const headers = { authorization: `Bearer ${fixture.memberToken}` };
+      const chat = await fixture.env.app.inject({
+        method: "POST", url: "/api/v1/chats", headers, payload: { title: "Memory fixture" },
+      });
+      expect(chat.statusCode).toBe(200);
+      const { id } = chat.json() as { id: string };
+      fixture.mock.setResponses([kagentAnswer("Completed")]);
+      const turn = await fixture.env.app.inject({
+        method: "POST", url: `/api/v1/threads/${id}/turns`, headers,
+        payload: { model: "assistant", messages: [{ role: "user", content: "Continue with the task" }] },
+      });
+      expect(turn.statusCode).toBe(200);
+      await waitFor(async () => {
+        const { rows } = await fixture.env.db.query("SELECT status FROM turn_commands WHERE chat_id=$1", [id]);
+        return rows[0]?.status === "completed";
+      });
+      const [sent] = fixture.mock.requests;
+      const envelope = JSON.stringify(sent?.body.params);
+      expect(envelope).toContain("Shared fixture note");
+      expect(envelope).toContain("Continue with the task");
+      expect(fixture.mock.requests).toHaveLength(1);
+    } finally {
+      fake.mockRestore();
+      await fixture.close();
+    }
+  });
+
   it("names an untitled Thread from its first message without another Task", async () => {
     const created = await stack.env.app.inject({
       method: "POST", url: "/api/v1/chats", headers: headers(), payload: {},

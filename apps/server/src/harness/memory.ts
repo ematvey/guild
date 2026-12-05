@@ -3,10 +3,6 @@ type MemoryScope = {
   agentId: string;
 } & ({ kind: "private"; memberId: string } | { kind: "published" });
 
-interface RecallResult {
-  results: { text: string; document_id?: string }[];
-}
-
 /** Created by trusted Guild code after checking the Member's access.
  * The runtime and tool arguments cannot choose a bank or retention scope. */
 export class AgentMemory {
@@ -35,14 +31,19 @@ export class AgentMemory {
     return response;
   }
 
-  async recall(query: string): Promise<RecallResult["results"]> {
+  async recall(query: string): Promise<string[]> {
     const response = await this.request("memories/recall", "POST", { query, max_tokens: 1024 }, true);
     if (response.status === 404) {
       await response.body?.cancel();
       return [];
     }
-    const result = (await response.json()) as RecallResult;
-    return result.results;
+    const result: unknown = await response.json();
+    if (!result || typeof result !== "object" || !("results" in result) || !Array.isArray(result.results)) {
+      throw new Error("Hindsight recall response is missing its results list");
+    }
+    return result.results.flatMap((item: unknown) =>
+      item && typeof item === "object" && "text" in item && typeof item.text === "string" && item.text.trim()
+        ? [item.text] : []);
   }
 
   async retain(documentId: string, content: string, asynchronous = true): Promise<void> {
