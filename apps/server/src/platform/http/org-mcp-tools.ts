@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { basename } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -20,7 +20,7 @@ function integrationRef(turn: IntegrationTurn): string {
 
 export function registerOrgMcpTools(
   app: FastifyInstance,
-  ctx: GatewayCtx & Pick<IdentityCtx, "config" | "identity" | "events" | "attachments"> & Pick<InfraContext, "objects">
+  ctx: GatewayCtx & Pick<IdentityCtx, "config" | "identity" | "events" | "attachments" | "idpRecheck"> & Pick<InfraContext, "objects">
     & Pick<ChatsCtx, "chats" | "threads"> & { agents: Pick<AgentStore, "requireAccess"> },
   access: Pick<IntegrationAccessStore, "chatAgentReach"> = new IntegrationAccessStore(ctx.integrations.pool),
 ): void {
@@ -68,6 +68,23 @@ export function registerOrgMcpTools(
   const issuer = ctx.config.oidc?.issuer;
   if (issuer) {
     const authenticateCorporateActor = actorAuthenticator(app, ctx.config.kagent.url, "guild-corporate-mcp");
+    const exchange = ctx.config.oidc?.mcpExchange;
+    if (exchange) {
+      const gatewayKey = Buffer.from(exchange.gatewayKey);
+      app.post("/api/v1/internal/org-mcp/exchange", { bodyLimit: 1024 }, async (req, reply) => {
+        reply.header("cache-control", "no-store");
+        const supplied = req.headers["x-guild-mcp-gateway"];
+        if (typeof supplied !== "string" || Buffer.byteLength(supplied) !== gatewayKey.length ||
+            !timingSafeEqual(Buffer.from(supplied), gatewayKey)) return reply.code(401).send();
+        const actor = await authenticateCorporateActor(req.headers.authorization);
+        if (!actor) return reply.code(401).send();
+        const current = await activeActorMember(ctx, actor);
+        if (!current) return reply.code(403).send();
+        const token = await ctx.idpRecheck.exchangeMcpToken(current.member);
+        if (!token) return reply.code(503).send();
+        return reply.send({ access_token: token });
+      });
+    }
     const corporateIdentity = z.object({ issuer: z.literal(issuer), subject: z.string().min(1).max(255) }).strict();
     app.post("/api/v1/internal/org-mcp/actor-identity", { bodyLimit: 4 * 1024 }, async (req, reply) => {
       const actor = await authenticateCorporateActor(req.headers.authorization);

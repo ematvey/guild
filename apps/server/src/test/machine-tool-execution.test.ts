@@ -23,6 +23,7 @@ const sharedAuthorization = `Bearer test.${sharedAudience}.credential`;
 const corporateAudience = Buffer.from(JSON.stringify({ aud: "guild-corporate-mcp" })).toString("base64url");
 const corporateAuthorization = `Bearer test.${corporateAudience}.credential`;
 const issuer = "https://oidc.example.test";
+const gatewayKey = "f".repeat(43);
 
 const fileAudience = Buffer.from(JSON.stringify({ aud: "guild-hosted-files" })).toString("base64url");
 const fileAuthorization = `Bearer test.${fileAudience}.credential`;
@@ -40,6 +41,7 @@ describe("paired Project execution", () => {
   const claim = vi.fn<(...args: unknown[]) => Promise<boolean>>();
   const activeMember = vi.fn();
   const bySubject = vi.fn();
+  const exchangeMcpToken = vi.fn();
   const requireAccess = vi.fn();
   const listConnections = vi.fn();
   const connectionHeaders = vi.fn();
@@ -112,8 +114,9 @@ describe("paired Project execution", () => {
       threads: { claimKagentDispatch: claim },
     } as unknown as Parameters<typeof registerPersonalMcpTools>[1]);
     registerOrgMcpTools(app, {
-      config: { oidc: { issuer }, mcpGateway: "http://gateway.example.test", kagent: { url: `http://127.0.0.1:${port}`, hostedFilesOrigin: "http://files.example.test" } },
+      config: { oidc: { issuer, mcpExchange: { audience: "fixture-mcp", gatewayKey } }, mcpGateway: "http://gateway.example.test", kagent: { url: `http://127.0.0.1:${port}`, hostedFilesOrigin: "http://files.example.test" } },
       masterKey: () => Buffer.alloc(32),
+      idpRecheck: { exchangeMcpToken },
       identity: { findByOidcSubject: bySubject, getUser: async (userId: string) => ({ id: userId, role: "member", email: "user@example.test" }) },
       agents: { requireAccess },
       chats: { activeMemberForSession: activeMember },
@@ -184,6 +187,34 @@ describe("paired Project execution", () => {
       expect(bySubject).toHaveBeenLastCalledWith("org", issuer, "member-subject");
     } finally {
       bySubject.mockReset();
+      activeMember.mockReset();
+      requireAccess.mockReset();
+    }
+  });
+
+  it("exchanges only for the trusted gateway and live Actor", async () => {
+    const exchange = (authorization: string, key?: string) => app.inject({
+      method: "POST", url: "/api/v1/internal/org-mcp/exchange",
+      headers: { authorization, ...(key ? { "x-guild-mcp-gateway": key } : {}) },
+    });
+    try {
+      expect((await exchange(corporateAuthorization)).statusCode).toBe(401);
+      expect((await exchange(corporateAuthorization, "x".repeat(43))).statusCode).toBe(401);
+      expect((await exchange(sharedAuthorization, gatewayKey)).statusCode).toBe(401);
+      activeMember.mockResolvedValue(undefined);
+      expect((await exchange(corporateAuthorization, gatewayKey)).statusCode).toBe(403);
+      expect(exchangeMcpToken).not.toHaveBeenCalled();
+      activeMember.mockResolvedValue({ user_id: "member", org_id: "org", agent_id: "agent", task_id: "task" });
+      requireAccess.mockResolvedValue({ agent: { status: "active" } });
+      exchangeMcpToken.mockResolvedValueOnce(undefined).mockResolvedValueOnce("fixture-access-token");
+      expect((await exchange(corporateAuthorization, gatewayKey)).statusCode).toBe(503);
+      const response = await exchange(corporateAuthorization, gatewayKey);
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(response.json()).toEqual({ access_token: "fixture-access-token" });
+      expect(exchangeMcpToken).toHaveBeenLastCalledWith(expect.objectContaining({id:"member"}));
+    } finally {
+      exchangeMcpToken.mockReset();
       activeMember.mockReset();
       requireAccess.mockReset();
     }

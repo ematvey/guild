@@ -70,6 +70,19 @@ alias. Leave both unset to derive titles from the first nonblank message.
 
 ## MCP gateway
 
+For corporate Actor MCP exchange, set `GUILD_CORPORATE_MCP_AUDIENCE` and
+`GUILD_CORPORATE_MCP_GATEWAY_KEY` with the deployment's OIDC settings. Use a
+base64url gateway key generated from at least 32 random bytes. Set
+`GUILD_CORPORATE_MCP_SCOPE` when the issuer requires a scope to select the
+resource audience. The issuer must support standard token exchange for the
+configured Guild OAuth client and issue MCP-only bearer tokens with at most
+five minutes remaining. Keep the key in the installation Secret and the
+private Actor ingress configuration. The ingress authenticates to
+`/api/v1/internal/org-mcp/exchange` using `X-Guild-MCP-Gateway` and forwards
+the dedicated `guild-corporate-mcp` Actor bearer. It places the returned
+access token and Actor proof on the request to the shared MCP route. The
+shared route verifies both credentials and removes them before dispatch.
+
 Set `GUILD_MCP_GATEWAY_URL` to an internal agentgateway origin to
 route organization MCP discovery and calls, and the hosted tools for a Member's enabled connections. Give this listener
 its own ingress policy admitting Guild. For each allowed MCP endpoint and OAuth

@@ -12,7 +12,7 @@ import { oidcProviderKey } from "../config.js";
 // changes nothing and the next interval retries.
 
 import { decryptSecret, encryptSecret } from "./crypto.js";
-import type { Config } from "../config.js";
+import type { Config, OidcProviderConfig } from "../config.js";
 import type { IdentityStore, UserRow } from "./store/identity.js";
 import type { OidcStore } from "./store/oidc.js";
 
@@ -60,56 +60,93 @@ export class IdpRecheck {
     });
   }
 
-  /** One recheck, subject to the interval claim. Public so tests can drive
-   *  it without a request. */
+  /** Activity revalidation and token exchange redeem the same login credential. */
   async check(user: UserRow): Promise<void> {
     const interval = this.deps.config.idpRecheckSeconds;
-    if (interval <= 0 || user.identity_type !== "oidc") return;
-    const refused = await this.deps.oidc.withRefreshLock(user.id, async (client) => {
-      const link = await this.deps.oidc.identity(user.id, client);
-      if (link === null) return;
-      const org = this.deps.config.oidc;
-      if (!org || link.provider_key !== oidcProviderKey(org)) return;
-      if (!(await this.deps.oidc.claimRecheck(client, link, interval))) return;
+    if (interval > 0) await this.refresh(user, interval);
+  }
 
+  async exchangeMcpToken(user: UserRow): Promise<string | undefined> {
+    const provider = this.deps.config.oidc;
+    const exchange = provider?.mcpExchange;
+    if (!provider || !exchange) return;
+    const source = await this.refresh(user);
+    if (!source) return;
+    const response = await this.requestToken(provider, source.endpoint, {
+      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+      subject_token: source.accessToken,
+      subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
+      audience: exchange.audience,
+      ...(exchange.scope ? { scope: exchange.scope } : {}),
+    });
+    if (!response?.ok) return;
+    const result = await response.json().catch(() => null) as { access_token?: unknown; token_type?: unknown } | null;
+    const token = result?.access_token;
+    if (typeof token !== "string" || token.length > 8192 ||
+        typeof result?.token_type !== "string" || result.token_type.toLowerCase() !== "bearer") return;
+    // This token arrived directly from the configured issuer's TLS endpoint.
+    // Agent Gateway independently verifies its signature before using it.
+    try {
+      const parts = token.split(".");
+      if (parts.length !== 3 || parts.some((part) => !part)) return;
+      const claims = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
+      const now = Date.now() / 1000;
+      const audience = Array.isArray(claims?.aud) ? claims.aud : [claims?.aud];
+      if (claims?.iss !== provider.issuer || typeof claims.sub !== "string" || !claims.sub ||
+          audience.length !== 1 || audience[0] !== exchange.audience ||
+          typeof claims.exp !== "number" || claims.exp <= now || claims.exp > now + 300) return;
+      const bound = await this.deps.identity.findByOidcSubject(user.org_id, provider.issuer, claims.sub);
+      if (bound?.id === user.id) return token;
+    } catch {
+      return;
+    }
+  }
+
+  private async requestToken(provider: OidcProviderConfig, endpoint: string, form: Record<string, string>) {
+    try {
+      return await fetch(endpoint, {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ ...form, client_id: provider.clientId, client_secret: provider.clientSecret }),
+        signal: AbortSignal.timeout(RECHECK_TIMEOUT_MS),
+      });
+    } catch {
+      this.deps.log?.("OIDC token endpoint unreachable");
+    }
+  }
+
+  private async refresh(user: UserRow, interval?: number) {
+    const provider = this.deps.config.oidc;
+    if (!provider || user.identity_type !== "oidc") return;
+    const result = await this.deps.oidc.withRefreshLock(user.id, async (client) => {
+      const link = await this.deps.oidc.identity(user.id, client);
+      if (!link || link.provider_key !== oidcProviderKey(provider)) return;
+      if (interval !== undefined && !await this.deps.oidc.claimRecheck(client, link, interval)) return;
       const key = this.deps.masterKey();
-      const body = new URLSearchParams({
+      const response = await this.requestToken(provider, link.token_endpoint, {
         grant_type: "refresh_token",
         refresh_token: decryptSecret(key, link.encrypted_refresh_token),
-        client_id: org.clientId,
-        client_secret: org.clientSecret,
       });
-      let res: Response;
-      try {
-        res = await fetch(link.token_endpoint, {
-          method: "POST",
-          redirect: "error",
-          headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: body.toString(),
-          signal: AbortSignal.timeout(RECHECK_TIMEOUT_MS),
-        });
-      } catch (error) {
-        this.deps.log?.(
-          `idp recheck unreachable for ${user.email}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+      if (!response) return;
+      if (!response.ok) {
+        if (grantRefused(await response.text().catch(() => ""))) return { refused: link };
+        this.deps.log?.(`OIDC refresh failed: ${response.status}`);
         return;
       }
-      if (res.ok) {
-        const result = await res.json().catch(() => null) as { refresh_token?: unknown } | null;
-        if (typeof result?.refresh_token === "string" && result.refresh_token.length > 0) {
-          await this.deps.oidc.rotateRefreshToken(client, link, encryptSecret(key, result.refresh_token));
-        }
-        return;
+      const payload = await response.json().catch(() => null) as { refresh_token?: unknown; access_token?: unknown } | null;
+      if (typeof payload?.refresh_token === "string" && payload.refresh_token.length > 0) {
+        await this.deps.oidc.rotateRefreshToken(client, link, encryptSecret(key, payload.refresh_token));
       }
-      const text = await res.text().catch(() => "");
-      if (!grantRefused(text)) {
-        this.deps.log?.(`idp recheck for ${user.email} failed: ${res.status}`);
-        return;
+      if (typeof payload?.access_token === "string" && payload.access_token.length > 0) {
+        return { endpoint: link.token_endpoint, accessToken: payload.access_token };
       }
-      return link;
     });
-    if (!refused || !await this.deps.identity.revokeCredentialsForOidcLink(user.id, refused.encrypted_refresh_token)) return;
-    this.nextAttempt.delete(user.id);
-    this.deps.log?.(`idp recheck: the identity provider no longer accepts ${user.email}; credentials revoked`);
+    if (result?.accessToken) return result;
+    if (result?.refused &&
+        await this.deps.identity.revokeCredentialsForOidcLink(user.id, result.refused.encrypted_refresh_token)) {
+      this.nextAttempt.delete(user.id);
+      this.deps.log?.(`idp recheck: the identity provider no longer accepts ${user.email}; credentials revoked`);
+    }
   }
 }

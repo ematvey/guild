@@ -13,6 +13,7 @@ export interface OidcProviderConfig {
   issuer: string;
   clientId: string;
   clientSecret: string;
+  mcpExchange?: { audience: string; scope?: string; gatewayKey: string };
 }
 
 export function oidcProviderKey(provider: OidcProviderConfig): string {
@@ -179,6 +180,13 @@ function parseOidcProvider(env: NodeJS.ProcessEnv): OidcProviderConfig | undefin
   const issuer = env.GUILD_OIDC_ISSUER?.trim();
   const clientId = env.GUILD_OIDC_CLIENT_ID?.trim();
   const clientSecret = env.GUILD_OIDC_CLIENT_SECRET;
+  const audience = env.GUILD_CORPORATE_MCP_AUDIENCE?.trim();
+  const scope = env.GUILD_CORPORATE_MCP_SCOPE?.trim();
+  const gatewayKey = env.GUILD_CORPORATE_MCP_GATEWAY_KEY;
+  if ((audience || scope || gatewayKey) && (!issuer || !audience || !gatewayKey || !/^[A-Za-z0-9_-]{43,128}$/.test(gatewayKey))) {
+    throw new Error("Corporate MCP requires an OIDC provider, audience and a base64url gateway key");
+  }
+
   if (!issuer && !clientId && !clientSecret) return undefined;
   if (!issuer || !clientId || !clientSecret) {
     throw new Error("OIDC requires GUILD_OIDC_ISSUER, GUILD_OIDC_CLIENT_ID and GUILD_OIDC_CLIENT_SECRET");
@@ -189,7 +197,8 @@ function parseOidcProvider(env: NodeJS.ProcessEnv): OidcProviderConfig | undefin
       || url.username || url.password || url.hash || url.search) {
     throw new Error("GUILD_OIDC_ISSUER must be an HTTPS issuer URL (HTTP is allowed on loopback)");
   }
-  return { issuer: issuer.replace(/\/+$/, ""), clientId, clientSecret };
+  return { issuer: issuer.replace(/\/+$/, ""), clientId, clientSecret,
+    ...(audience && gatewayKey ? { mcpExchange: { audience, scope, gatewayKey } } : {}) };
 }
 
 function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
