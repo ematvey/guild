@@ -62,3 +62,5 @@ Before replacing a kagent admission principal, reconcile live Guild Thread Sessi
 The Keycloak admission scope maps an administrator-managed Session owner claim for previously mapped Members. The gateway accepts that claim only on a verified token for the kagent admission audience. kagent uses it to preserve the existing Session owner, while connector authorization uses the independently verified issuer and subject. The scope and owner claim confer no integration grants.
 
 A federated sign-in bootstrap requires the upstream identity provider to accept the exact broker callback. Verify that the broker receives the callback and links the upstream identity to the verified existing Member before changing the Guild issuer. Keep the issuer cutover independent of the gateway’s connector configuration.
+
+The tailnet MCP endpoint forwards only the corporate MCP route, explicit organization connector routes, and their OAuth metadata. The shared gateway still validates every tool request. The tailnet endpoint excludes management paths, private identity fixtures, and the personal verification routes.
