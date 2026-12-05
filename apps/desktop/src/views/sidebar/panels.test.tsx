@@ -188,15 +188,15 @@ describe("panels", () => {
     expect(search).toContain('aria-label="Search chats by title"');
   });
 
-  it("hides admin-only settings sections from a member", () => {
-    const html = renderToStaticMarkup(<SettingsPanel role="member" activeSection={null} onSelectSection={() => {}} />);
+  it("omits workspace administration from Work settings", () => {
+    const html = renderToStaticMarkup(<SettingsPanel activeSection={null} onSelectSection={() => {}} />);
     expect(html).not.toContain(">User<");
     expect(html).not.toContain("Workspace");
   });
 
-  it("keeps work settings focused for admins and marks the active section", () => {
+  it("marks the active Work settings section", () => {
     const html = renderToStaticMarkup(
-      <SettingsPanel role="admin" activeSection="appearance" onSelectSection={() => {}} />,
+      <SettingsPanel activeSection="appearance" onSelectSection={() => {}} />,
     );
     expect(html).not.toContain("Workspace");
     expect(html).toContain("bg-sidebar-accent");

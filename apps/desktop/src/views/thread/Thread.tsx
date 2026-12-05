@@ -1047,7 +1047,7 @@ function ThreadView(props: ThreadProps) {
           <DialogTitle className="border-b border-border px-5 py-3 text-base">{settingsSection === "machine" ? "Devices" : "Settings"}</DialogTitle>
           <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
             <div className="max-h-[30dvh] shrink-0 overflow-y-auto border-b border-border sm:max-h-none sm:w-44 sm:border-b-0 sm:border-r">
-              <SettingsPanel role={role} activeSection={settingsSection} onSelectSection={openSettingsSection} />
+              <SettingsPanel activeSection={settingsSection} onSelectSection={openSettingsSection} />
             </div>
             {settingsSection !== null && <SettingsPage section={settingsSection} email={email} role={role}
               detail={route.settingsDetail} onDetailChange={(settingsDetail) => pushRoute({ settingsDetail })}

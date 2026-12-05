@@ -71,7 +71,7 @@ import { ControlSettings } from "./ControlSettings";
 
 const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const APPS = { ...APPS_HOME, management: true } as const;
-const SECTIONS = SETTINGS_SECTIONS.filter(({ id }) => ["users", "teams", "registry", "usage"].includes(id));
+const SECTIONS = SETTINGS_SECTIONS.filter(({ group }) => group === "workspace");
 
 function Management({ profile, signOut }: { profile: Profile; signOut: () => void }) {
   const member = useMemberProfile();
@@ -175,7 +175,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         label,
         icon,
         active: route.settingsSection === id,
-        destination: { tab: "settings", settingsSection: id, gatewayInControl: id === "gateway" } satisfies RoutePatch,
+        destination: { tab: "settings", settingsSection: id } satisfies RoutePatch,
       }),
     );
   const groups = [

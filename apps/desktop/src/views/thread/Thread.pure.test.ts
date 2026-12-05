@@ -268,8 +268,8 @@ describe("parseChatRoute / chatRoutePath", () => {
       "/project/p1/thread/abc-123",
       "/chats/device",
       "/settings",
-      "/settings/models",
-      "/settings/models/my-slug",
+      "/settings/mcp",
+      "/settings/mcp/my-slug",
       "/integrations",
       "/integrations/github",
       "/integrations/github/usage",
@@ -312,9 +312,9 @@ describe("parseChatRoute / chatRoutePath", () => {
       newChat: true,
     });
     // a sectioned settings URL deep-links the tab's section
-    expect(parseChatRoute("/settings/models")).toMatchObject({
+    expect(parseChatRoute("/settings/mcp")).toMatchObject({
       tab: "settings",
-      settingsSection: "models",
+      settingsSection: "mcp",
       settingsDetail: null,
     });
     // everything else defaults to the Chats tab
@@ -324,7 +324,7 @@ describe("parseChatRoute / chatRoutePath", () => {
   it("a malformed escape falls back to the default route instead of throwing", () => {
     // decodeURIComponent throws on these; a throw from the render-time route
     // initializer would crash the app into a Reload loop on the same URL.
-    for (const path of ["/thread/%E0%A4%A", "/skills/a%", "/settings/models/a%zz"]) {
+    for (const path of ["/thread/%E0%A4%A", "/skills/a%", "/settings/mcp/a%zz"]) {
       expect(parseChatRoute(path)).toMatchObject({
         chatId: null,
         tab: "chats",
@@ -334,8 +334,8 @@ describe("parseChatRoute / chatRoutePath", () => {
   });
 
   it("round-trips a settings detail whose segments hold / and %", () => {
-    const r = parseChatRoute("/settings/models");
-    const path = chatRoutePath(r.chatId, r.projectId, r.overlay, r.skills, r.tab, "models", "a/b%c");
+    const r = parseChatRoute("/settings/mcp");
+    const path = chatRoutePath(r.chatId, r.projectId, r.overlay, r.skills, r.tab, "mcp", "a/b%c");
     const back = parseChatRoute(path);
     expect(back.settingsDetail).toBe("a/b%c");
   });
@@ -469,7 +469,7 @@ describe("parseChatRoute / chatRoutePath", () => {
       chatId: null,
       overlay: { kind: "install" },
     });
-    expect(parseChatRoute("/settings/models/a/b")).toEqual({
+    expect(parseChatRoute("/settings/mcp/a/b")).toEqual({
       chatId: null,
       projectId: null,
       tab: "settings",
@@ -477,7 +477,7 @@ describe("parseChatRoute / chatRoutePath", () => {
       skills: null,
       agents: null,
       integrations: null,
-      settingsSection: "models",
+      settingsSection: "mcp",
       settingsDetail: "a/b",
       usage: DEFAULT_USAGE,
       newChat: false,
@@ -511,7 +511,7 @@ describe("parseChatRoute / chatRoutePath", () => {
     });
     // a detail carrying an encoded slash parses to the full id and the
     // rebuilt path is parse-stable from there on
-    const deep = parseChatRoute("/settings/models/my%2Fslug");
+    const deep = parseChatRoute("/settings/mcp/my%2Fslug");
     const once = chatRoutePath(
       deep.chatId,
       deep.projectId,
@@ -522,7 +522,7 @@ describe("parseChatRoute / chatRoutePath", () => {
       deep.settingsDetail,
       deep.newChat,
     );
-    expect(parseChatRoute(once).settingsSection).toBe("models");
+    expect(parseChatRoute(once).settingsSection).toBe("mcp");
     expect(parseChatRoute(once).settingsDetail).toBe("my/slug");
   });
 
@@ -592,7 +592,7 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: { kind: "install" },
     });
     // and never rides on the Settings tab
-    expect(chatRoutePath(null, null, null, null, "settings", "models", null, true)).toBe("/settings/models");
+    expect(chatRoutePath(null, null, null, null, "settings", "mcp", null, true)).toBe("/settings/mcp");
     expect(parseChatRoute("/chats/new")).toMatchObject({ newChat: true, chatId: null });
     // a thread address never parses as a scratch composer
     expect(parseChatRoute("/thread/x").newChat).toBe(false);
@@ -1355,7 +1355,7 @@ describe("tabPaneLayout (route → sidebar/pane layout)", () => {
       ["/skills", "skillsPage"],
       ["/agents", "agentsPage"],
       ["/activity", "agentsPage"],
-      ["/settings/general", "settingsPage"],
+      ["/settings/account", "settingsPage"],
       ["/chats", "chat"],
     ];
     for (const [path, pane] of byPath)

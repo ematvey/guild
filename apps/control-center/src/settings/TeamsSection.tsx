@@ -132,7 +132,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
           <EmptyState
             icon={UsersRound}
             title="No teams yet"
-            hint="Create a team to group users for model routes and approvals."
+            hint="Create a team to manage shared access and approvals."
             action={
               <Button size="sm" onClick={() => open({ kind: "new" })}>
                 <Plus className="size-3.5" /> Add team

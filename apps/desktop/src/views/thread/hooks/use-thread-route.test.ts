@@ -18,9 +18,9 @@ describe("settings address normalisation", () => {
     expect(canonicalSettings("registry", "bogus", "admin")).toEqual({ section: "registry", detail: null });
     expect(canonicalSettings("registry", "mcp/github", "admin")).toEqual({ section: "registry", detail: "mcp/github" });
     expect(canonicalSettings("users", "new", "admin")).toEqual({ section: "users", detail: "new" });
-    expect(canonicalSettings("models", "provider/openai", "admin")).toEqual({
-      section: "models",
-      detail: "provider/openai",
+    expect(canonicalSettings("mcp", "group/server", "admin")).toEqual({
+      section: "mcp",
+      detail: "group/server",
     });
   });
 
@@ -41,7 +41,7 @@ describe("settings address normalisation", () => {
   });
 
   it("lands a member on an admin section at the default one; an admin stays", () => {
-    for (const section of ["users", "models", "general", "registry", "usage"]) {
+    for (const section of ["users", "teams", "registry", "usage"]) {
       expect(canonicalSettings(section, "new", "member")).toEqual({ section: "account", detail: null });
       expect(canonicalSettings(section, null, "admin").section).toBe(section);
     }
@@ -220,8 +220,11 @@ describe("work and Control Center addresses", () => {
     expect(routePath(parseChatRoute("/control/agents/a1/settings"))).toBe("/control/agents/a1/settings");
     expect(isControlRoute(parseChatRoute("/control"))).toBe(false);
     expect(isControlRoute(parseChatRoute("/control/"))).toBe(false);
-    expect(routePath(parseChatRoute("/settings/gateway"))).toBe("/settings/gateway");
-    expect(routePath(parseChatRoute("/control/settings/gateway"))).toBe("/control/settings/gateway");
+    for (const name of ["gateway", "models", "sso", "security", "assistant", "telemetry", "general"]) {
+      const route = parseChatRoute(`/settings/${name}`);
+      const patch = canonicalRoute(route, { role: "admin", hasEngine: false, pathname: `/settings/${name}` });
+      expect(routePath(applyRoutePatch(route, patch ?? {}))).toBe("/settings/account");
+    }
     expect(routePath(parseChatRoute("/skills/new"))).toBe("/control/skills/new");
     expect(routePath(parseChatRoute("/control/skills"))).toBe("/control/skills");
     expect(routePath(parseChatRoute("/skills"))).toBe("/skills");
