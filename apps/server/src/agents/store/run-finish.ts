@@ -1,19 +1,19 @@
-// Mirror terminal Guild Run metadata to the trace store.
+// Export terminal Guild Run metadata over OTLP.
 
-import type { TraceStore } from "../../platform/trace.js";
+import type { TraceRecordInput, TraceStore } from "../../platform/trace.js";
 import type { PlatformPool } from "../../platform/db.js";
 
 async function runTraceRow(pool: PlatformPool, runId: string): Promise<Record<string, unknown> | null> {
   const res = await pool.query<Record<string, unknown>>(
     `SELECT r.id, r.agent_id, CASE WHEN r.internal THEN NULL ELSE r.user_id END AS user_id,
             r.thread_id, r.routine_id, r.parent_run_id,
-            r.trigger, r.status, r.summary, r.error_message, r.tokens,
+            r.trigger, r.status,
             r.started_at, r.finished_at, r.created_at,
             a.org_id, a.name AS agent_name, t.chat_id
      FROM agent_runs r
      JOIN agents a ON a.id = r.agent_id
      LEFT JOIN agent_threads t ON t.id = r.thread_id
-     WHERE r.id = $1`,
+     WHERE r.id = $1 AND r.finished_at IS NOT NULL`,
     [runId],
   );
   return res.rows[0] ?? null;
@@ -23,12 +23,14 @@ export function mirrorFinishedRun(
   pool: PlatformPool,
   trace: TraceStore | undefined,
   runId: string,
+  hosted?: Pick<TraceRecordInput, "kagent_task_id" | "kagent_session_id" | "approvals">,
 ): Promise<void> {
   if (trace === undefined) return Promise.resolve();
   return trace.trackWrite(runTraceRow(pool, runId).then(async (row) => {
     if (row === null) return;
     const chatId = row["chat_id"] === null ? null : String(row["chat_id"]);
     await trace.recordTrace({
+      ...hosted,
       trace_id: String(row["id"]),
       org_id: String(row["org_id"]),
       user_id: row["user_id"] === null ? null : String(row["user_id"]),
@@ -40,9 +42,6 @@ export function mirrorFinishedRun(
       routine_id: row["routine_id"] === null ? null : String(row["routine_id"]),
       trigger: String(row["trigger"]),
       status: String(row["status"]),
-      name: String(row["agent_name"] ?? ""),
-      summary: String(row["summary"] ?? ""),
-      error: String(row["error_message"] ?? ""),
       started_at: new Date((row["started_at"] ?? row["created_at"]) as string | Date),
       finished_at: row["finished_at"] === null ? null : new Date(row["finished_at"] as string | Date),
     });

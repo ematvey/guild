@@ -22,9 +22,6 @@ export interface TraceRecordInput {
   routine_id?: string | null;
   trigger?: string;
   status?: string;
-  name?: string;
-  summary?: string;
-  error?: string;
   started_at: Date;
   finished_at?: Date | null;
   input?: string;
@@ -100,8 +97,8 @@ export class TraceStore {
   }
 
   /** Export the Run after its terminal transition commits. */
-  recordTrace(trace: TraceRecordInput, exportTerminal = true): Promise<void> {
-    if (exportTerminal && trace.finished_at) {
+  recordTrace(trace: TraceRecordInput): Promise<void> {
+    if (trace.finished_at) {
       this.exportSpan(trace.trace_id, trace.trace_id, trace.parent_trace_id, "invoke_agent",
         trace.started_at, trace.finished_at, trace.status === "failed", {
           "gen_ai.operation.name": "invoke_agent",

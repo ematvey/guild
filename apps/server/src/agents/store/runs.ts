@@ -1,8 +1,5 @@
 import type { AgentRunStep as WireAgentRunStep } from "@guild/wire/rest";
-// Agent runs: create and update (mirrored into the trace store, with the
-// subagent-tree NOTIFY on a status move), the run lookups a turn resolves
-// itself by, the run's derived steps, the org activity log, and the
-// routine list with each routine's last run.
+// Run projection, terminal trace export, and the Activity and Routine read models.
 
 import { ApiError } from "../../platform/errors.js";
 import { withTransaction, type PlatformPool } from "../../platform/db.js";
@@ -24,6 +21,7 @@ import { listRoutines, type LinkedRoutineSchedule } from "./routines.js";
 import { notifySubagentTree } from "./tree.js";
 import { visiblePredicate } from "./access.js";
 import { RUN_COLUMNS, toRun } from "./rows.js";
+import { mirrorFinishedRun } from "./run-finish.js";
 
 type HostedRunOutcome = {
   status: "succeeded" | "failed" | "cancelled";
@@ -262,7 +260,6 @@ export class AgentRunStore {
       ],
     );
     const run = toRun(res.rows[0]!);
-    this.mirrorRun(run, false);
     if (run.thread_id !== null) await notifySubagentTree(this.pool, run.thread_id);
     return run;
   }
@@ -309,8 +306,13 @@ export class AgentRunStore {
     );
     const row = rows[0];
     if (row === undefined) return;
-    const run = toRun(row);
-    this.mirrorRun(run, outcome !== undefined, outcome);
+    if (outcome) {
+      void mirrorFinishedRun(this.pool, this.trace, identity.id, {
+        kagent_task_id: outcome.taskId,
+        kagent_session_id: outcome.sessionId,
+        approvals: outcome.approvals,
+      });
+    }
     await notifySubagentTree(this.pool, identity.thread_id);
   }
 
@@ -430,7 +432,7 @@ export class AgentRunStore {
       if (!rows[0]) throw ApiError.conflict("schedule_conflict", "Scheduled Run identity changed");
       return toRun(rows[0]);
     });
-    if (run) this.mirrorRun(run, true);
+    if (run) void mirrorFinishedRun(this.pool, this.trace, run.id);
   }
 
   async updateRun(runId: string, patch: UpdateRunInput): Promise<AgentRun> {
@@ -451,57 +453,12 @@ export class AgentRunStore {
     const row = res.rows[0];
     if (row === undefined) throw ApiError.notFound("no such run");
     const run = toRun(row);
-    this.mirrorRun(run, patch.finished_at != null);
+    if (patch.finished_at != null) void mirrorFinishedRun(this.pool, this.trace, run.id);
     // A status change moves the running tree of every ancestor chat.
     if (patch.status !== undefined && run.thread_id !== null) {
       await notifySubagentTree(this.pool, run.thread_id);
     }
     return run;
-  }
-
-  /** Mirrors one run row into ClickHouse; best-effort and never blocking. */
-  private mirrorRun(run: AgentRun, exportTerminal: boolean, hosted?: HostedRunOutcome): void {
-    const trace = this.trace;
-    if (trace === undefined) return;
-    void trace.trackWrite(this.mirrorContext(run.agent_id, run.thread_id)
-      .then((ctx) => {
-        if (ctx === null) return;
-        return trace.recordTrace({
-          trace_id: run.id,
-          org_id: ctx.org_id,
-          user_id: run.internal ? null : run.user_id,
-          agent_id: run.agent_id,
-          agent_name: ctx.agent_name,
-          session_id: ctx.chat_id,
-          thread_id: run.thread_id,
-          parent_trace_id: run.parent_run_id,
-          routine_id: run.routine_id,
-          kagent_task_id: hosted?.taskId,
-          kagent_session_id: hosted?.sessionId,
-          approvals: hosted?.approvals,
-          trigger: run.trigger,
-          status: run.status,
-          name: ctx.agent_name,
-          summary: run.summary ?? "",
-          error: run.error_message ?? "",
-          started_at: new Date(run.started_at ?? run.created_at),
-          finished_at: run.finished_at === null ? null : new Date(run.finished_at),
-        }, exportTerminal);
-      })
-      .catch(() => {}));
-  }
-
-  private async mirrorContext(
-    agentId: string,
-    threadId: string | null,
-  ): Promise<{ org_id: string; agent_name: string; chat_id: string | null } | null> {
-    const res = await this.pool.query<{ org_id: string; agent_name: string; chat_id: string | null }>(
-      `SELECT a.org_id, a.name AS agent_name, t.chat_id
-       FROM agents a LEFT JOIN agent_threads t ON t.id = $2
-       WHERE a.id = $1`,
-      [agentId, threadId],
-    );
-    return res.rows[0] ?? null;
   }
 
   /** Org activity log with the agent name. When a viewer is supplied the
