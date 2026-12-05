@@ -425,7 +425,6 @@ describe("turn idempotency and agent binding", () => {
         url: `/api/v1/threads/${chatId}/turns`,
         headers: auth(),
         payload: {
-          model: "GLM-Test-Model",
           agent_id: agentId,
           user_message_id: userMessageId,
           messages: [{ role: "user", content: "Once only" }],

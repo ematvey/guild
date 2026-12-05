@@ -27,6 +27,13 @@ cargo run -p guild-app-server -- login --url http://localhost:8080 \
 cargo run -p guild-app-server -- chat --model gpt-4o-mini "hello"
 ```
 
+## Hosted Turns
+
+Send messages to `POST /api/v1/threads/:id/turns` with an optional
+`agent_id` to select the Agent on an unbound Thread. The mapped kagent Agent
+selects the model. Clients may omit `model`. For retries, send the same
+`user_message_id` and request body, including the model string if supplied.
+
 ## Agent memory
 
 An Agent manager can publish a note to a shared Agent. The document ID is a UUID. Reusing it replaces that note. The request accepts nonempty UTF-8 text up to 16 KiB.

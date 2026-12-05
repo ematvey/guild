@@ -8,7 +8,7 @@ A Member submits a message to their Thread. Guild validates the request, checks 
 
 Guild persists the Member's request and its kagent target under a message ID. Submitting the same ID and request returns the existing admission. Reusing the ID with different request material fails. The Thread admits only one active hosted Turn.
 
-A Thread opening its first kagent Session can pass a bounded excerpt of its previous Member and assistant text. Each subsequent Turn uses that Session's transcript. kagent performs model calls, tool loops and context management. Its ModelConfig routes model requests through agentgateway.
+A Thread opening its first kagent Session can pass a bounded excerpt of its previous Member and assistant text. Each subsequent Turn uses that Session's transcript. kagent performs model calls, tool loops and context management. Its ModelConfig routes model requests through agentgateway. The Turn request can omit the legacy model label. Guild records it in the idempotency material when supplied.
 
 ## Observing a Task
 

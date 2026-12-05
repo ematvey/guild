@@ -31,8 +31,7 @@ export async function submitTurn(
   const chatIdRaw: unknown = pathChatId ?? body["chat_id"];
   if (chatIdRaw === undefined) throw ApiError.badRequest("chat_id is required");
   if (typeof chatIdRaw !== "string" || !isUuid(chatIdRaw)) throw ApiError.badRequest("chat_id must be a UUID");
-  if (body["model"] === undefined) throw ApiError.badRequest("model is required");
-  if (typeof body["model"] !== "string") throw ApiError.badRequest("model must be a string");
+  if (body["model"] !== undefined && typeof body["model"] !== "string") throw ApiError.badRequest("model must be a string");
   if (body["messages"] === undefined) throw ApiError.badRequest("messages is required");
   if (!Array.isArray(body["messages"])) throw ApiError.badRequest("messages must be an array");
   if (body["server_workspace"] !== undefined && body["server_workspace"] !== null) {
@@ -65,18 +64,18 @@ export async function submitTurn(
   const existing = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
   if (existing && existing.status !== "pending") return commandAck(existing);
 
-  const adopted =
-    requestedAgent === null
-      ? await chats.runtime.adoptChatAgent(chatId, user.org_id, user.id, chat.title ?? "")
-      : await chats.runtime
-          .bindChatAgent(chatId, user.id, requestedAgent, chat.title ?? "", user)
-          .catch((error: unknown) => {
-            if (error instanceof ThreadAgentLocked) {
-              throw ApiError.conflict("thread_agent_locked", error.message);
-            }
-            throw error;
-          });
-  const model = adopted?.model ?? (body["model"] as string);
+  if (requestedAgent === null) {
+    await chats.runtime.adoptChatAgent(chatId, user.org_id, user.id, chat.title ?? "");
+  } else {
+    await chats.runtime
+      .bindChatAgent(chatId, user.id, requestedAgent, chat.title ?? "", user)
+      .catch((error: unknown) => {
+        if (error instanceof ThreadAgentLocked) {
+          throw ApiError.conflict("thread_agent_locked", error.message);
+        }
+        throw error;
+      });
+  }
 
   const userMessage = [...messages].reverse().find((m) => m?.role === "user")?.content ?? "";
   const userMessageText = typeof userMessage === "string" ? userMessage : "";
@@ -117,7 +116,6 @@ export async function submitTurn(
     org_id: user.org_id,
     user_id: user.id,
     chat_id: chatId,
-    model,
     user_message: userMessageText,
     client_tools: body["client_tools"] === true,
     project_id: projectId,
@@ -173,16 +171,16 @@ function commandAck(command: { id: string; status: string; invocation_id: string
 
 /** The request in canonical form (fixed field order, defaults filled,
  *  absent optionals skipped) — the turn-command idempotency material. A
- *  retry with the same id must produce identical material. The model is the
- *  one requested, not the one the agent binding resolves, and the requested
- *  agent rides along, so the same id sent to another agent conflicts. */
+ *  retry with the same id must produce identical material. The legacy model
+ *  field participates when supplied. The requested Agent participates so
+ *  sending the same id to another Agent conflicts. */
 function canonicalChatRequest(body: Record<string, unknown>, chatId: string, commandId: string): unknown {
   const messages = (body["messages"] as unknown[] | undefined)?.map((m) => sortedJson(m)) ?? [];
   const out: Record<string, unknown> = {};
   // The resolved id (client-sent or minted) always rides the material.
   out.user_message_id = commandId;
   out.chat_id = chatId;
-  out.model = body["model"];
+  if (typeof body["model"] === "string") out.model = body["model"];
   if (typeof body["agent_id"] === "string") out.agent_id = body["agent_id"].toLowerCase();
   out.messages = messages;
   if (body["tools"] !== undefined && body["tools"] !== null) out.tools = sortedJson(body["tools"]);

@@ -29,7 +29,6 @@ export class ThreadAgentLocked extends Error {
 export interface ChatAgentBinding {
   agent_id: string;
   thread_id: string;
-  model: string;
 }
 
 /** The thread's own context: an isolated routine run, or a thread the agent
@@ -79,7 +78,7 @@ export class ThreadBinding {
       if (again === null) throw new Error("chat adoption lost its thread");
       return this.bound(again);
     }
-    return { agent_id: personal.id, thread_id: id, model: personal.model };
+    return { agent_id: personal.id, thread_id: id };
   }
 
   /** Binds a chat to a chosen agent (the composer's agent picker). A chat
@@ -95,15 +94,15 @@ export class ThreadBinding {
         if (!(await this.switchAllowed(chatId))) throw new ThreadAgentLocked();
         if (!(await moveChatThread(this.pool, chatId, agent.id))) throw new ThreadAgentLocked();
       }
-      return { agent_id: agent.id, thread_id: existing.thread_id, model: agent.model };
+      return { agent_id: agent.id, thread_id: existing.thread_id };
     }
     const id = await insertUserThread(this.pool, { agentId: agent.id, userId, chatId, title });
     if (id === null) {
       const again = await agentThreadForChat(this.pool, chatId);
       if (again === null) throw new Error("agent binding lost its thread");
-      return { agent_id: again.agent_id, thread_id: again.thread_id, model: agent.model };
+      return { agent_id: again.agent_id, thread_id: again.thread_id };
     }
-    return { agent_id: agent.id, thread_id: id, model: agent.model };
+    return { agent_id: agent.id, thread_id: id };
   }
 
   /** The agent bound to a chat, for the composer's chip. */
@@ -162,6 +161,6 @@ export class ThreadBinding {
   private async bound(ref: { agent_id: string; thread_id: string }): Promise<ChatAgentBinding> {
     const agent = await this.store.fetchAgent(ref.agent_id);
     refuseDeletingAgent(agent);
-    return { agent_id: agent.id, thread_id: ref.thread_id, model: agent.model };
+    return { agent_id: agent.id, thread_id: ref.thread_id };
   }
 }
