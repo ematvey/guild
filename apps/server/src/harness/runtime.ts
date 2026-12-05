@@ -5,7 +5,6 @@ import type { GenerationStreamSink } from "../chats/bridge.js";
 import type { LiveHub } from "../hub/index.js";
 import type { Config } from "../config.js";
 import type { PlatformPool } from "../platform/db.js";
-import { ApiError } from "../platform/errors.js";
 import type { PlatformStores } from "../platform/stores.js";
 import type { UserRow } from "../platform/store/identity.js";
 import { KagentTurns } from "./kagent-turns.js";
@@ -30,7 +29,7 @@ export class GuildRuntime {
   private readonly turns: KagentTurns;
   private readonly binding: ThreadBinding;
 
-  constructor(private readonly deps: RuntimeDeps) {
+  constructor(deps: RuntimeDeps) {
     const { config, pool, log, stores, agents, hub } = deps;
     this.agents = agents;
     this.binding = new ThreadBinding(pool, agents, {
@@ -56,14 +55,6 @@ export class GuildRuntime {
   close(): Promise<void> { return this.turns.close(); }
 
   async submitTurn(chatId: string, orgId: string, input: SubmitTurnInput): Promise<number> {
-    // Routines and delegated Runs enter the same product command admission
-    // as member messages, under the Run's stable id.
-    const owner = await this.deps.stores.chats.ownerOf(chatId);
-    if (!owner || owner.org_id !== orgId) throw ApiError.notFound("no such thread");
-    if (!await this.deps.stores.turnCommands.byId(input.requestId, chatId)) {
-      const request = { content: input.content, model: input.model, source: input.entry?.kind };
-      await this.deps.stores.turnCommands.accept(input.requestId, orgId, owner.user_id, chatId, request, request);
-    }
     return this.turns.submit(chatId, orgId, input);
   }
 

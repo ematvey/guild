@@ -136,11 +136,9 @@ export async function submitTurn(
   try {
     command = await chats.turnCommands.accept(commandId, user.org_id, user.id, chatId, request, payload);
     await chats.runtime.submitTurn(chatId, user.org_id, {
-      orgId: user.org_id,
       requestId: commandId,
       content,
       images,
-      model,
       entry: memberMessageEntry({ message_id: commandId, text: content, attachments: chips }),
     });
   } catch (error) {

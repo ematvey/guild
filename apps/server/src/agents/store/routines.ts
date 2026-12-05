@@ -1,6 +1,4 @@
-// Routine and occurrence rows (agent_routines, agent_routine_occurrences):
-// the definition reads and writes and the idempotent occurrence insert.
-// kagent owns active schedule calculation.
+// Routine definition and kagent schedule projection.
 
 import type { PlatformPool, PoolClient } from "../../platform/db.js";
 import { pgTimestampToRfc3339, utcText, uuidv7 } from "../../platform/time.js";
@@ -8,8 +6,6 @@ import type {
   AgentRoutine,
   AgentRoutineDelivery,
   AgentRoutineKind,
-  AgentRoutineOccurrence,
-  AgentRoutineOccurrenceStatus,
 } from "../types.js";
 
 const ROUTINE_COLUMNS = `r.id, r.agent_id, r.created_by_user_id, r.name, r.kind, r.schedule, r.timezone,
@@ -17,9 +13,6 @@ const ROUTINE_COLUMNS = `r.id, r.agent_id, r.created_by_user_id, r.name, r.kind,
   CASE WHEN r.kagent_schedule_id IS NULL THEN r.enabled ELSE NOT COALESCE(r.kagent_schedule_paused, true) END AS enabled,
   ${utcText("(CASE WHEN r.kagent_schedule_id IS NULL THEN r.next_run_at ELSE r.kagent_next_execution_at END)")} AS next_run_at,
   ${utcText("r.created_at")} AS created_at, ${utcText("r.updated_at")} AS updated_at`;
-
-export const OCCURRENCE_COLUMNS = `o.id, o.routine_id, ${utcText("o.scheduled_for")} AS scheduled_for,
-  o.run_id, o.status, o.attempts, o.last_error`;
 
 export function toRoutine(row: Record<string, unknown>): AgentRoutine {
   return {
@@ -42,18 +35,6 @@ export function toRoutine(row: Record<string, unknown>): AgentRoutine {
         : pgTimestampToRfc3339(row.next_run_at as string),
     created_at: pgTimestampToRfc3339(row.created_at as string),
     updated_at: pgTimestampToRfc3339(row.updated_at as string),
-  };
-}
-
-export function toOccurrence(row: Record<string, unknown>): AgentRoutineOccurrence {
-  return {
-    id: row.id as string,
-    routine_id: row.routine_id as string,
-    scheduled_for: pgTimestampToRfc3339(row.scheduled_for as string),
-    run_id: (row.run_id as string | null) ?? null,
-    status: row.status as AgentRoutineOccurrenceStatus,
-    attempts: Number(row.attempts),
-    last_error: (row.last_error as string | null) ?? null,
   };
 }
 
@@ -134,47 +115,6 @@ export async function insertRoutine(
 export async function deleteRoutineRow(pool: PlatformPool | PoolClient, agentId: string, routineId: string): Promise<boolean> {
   const res = await pool.query("DELETE FROM agent_routines WHERE agent_id = $1 AND id = $2", [agentId, routineId]);
   return res.rowCount !== 0;
-}
-
-/** Inserts one pending occurrence at `scheduledFor` (ISO). `(routine_id,
- *  scheduled_for)` is the idempotency key; a repeated insert returns the
- *  existing row. */
-export async function insertOccurrence(
-  pool: PlatformPool | PoolClient,
-  routineId: string,
-  scheduledFor: string,
-): Promise<AgentRoutineOccurrence> {
-  const inserted = await pool.query<Record<string, unknown>>(
-    `WITH o AS (
-       INSERT INTO agent_routine_occurrences (id, routine_id, scheduled_for, status)
-       VALUES ($1, $2, $3::timestamptz, 'pending')
-       ON CONFLICT (routine_id, scheduled_for) DO NOTHING
-       RETURNING *)
-     SELECT ${OCCURRENCE_COLUMNS} FROM o`,
-    [uuidv7(), routineId, scheduledFor],
-  );
-  if (inserted.rows[0] !== undefined) return toOccurrence(inserted.rows[0]);
-  const existing = await pool.query<Record<string, unknown>>(
-    `SELECT ${OCCURRENCE_COLUMNS} FROM agent_routine_occurrences o
-     WHERE o.routine_id = $1 AND o.scheduled_for = $2::timestamptz`,
-    [routineId, scheduledFor],
-  );
-  return toOccurrence(existing.rows[0]!);
-}
-
-export async function listOccurrences(
-  pool: PlatformPool,
-  routineId: string,
-  limit = 50,
-): Promise<AgentRoutineOccurrence[]> {
-  const capped = Math.max(1, Math.min(200, limit));
-  const res = await pool.query<Record<string, unknown>>(
-    `SELECT ${OCCURRENCE_COLUMNS} FROM agent_routine_occurrences o
-     WHERE o.routine_id = $1
-     ORDER BY o.scheduled_for DESC, o.id DESC LIMIT $2`,
-    [routineId, capped],
-  );
-  return res.rows.map(toOccurrence);
 }
 
 export interface LinkedRoutineSchedule {

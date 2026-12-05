@@ -349,16 +349,6 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/agents/routine-run.ts",
-      "concept": "agent-run",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/agents/routine-run.ts",
-      "concept": "routine",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/chats/turn-text.ts",
       "concept": "attachment",
       "role": "domain"

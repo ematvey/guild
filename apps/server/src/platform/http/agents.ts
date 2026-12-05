@@ -16,7 +16,6 @@ import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, queryParam, requireUser } from "./error.js";
 import { submitTurn } from "../../chats/submit-turn.js";
 import type { ObjectStore } from "../s3.js";
-import { runRoutineNow } from "../../agents/routine-run.js";
 import type { KagentSchedules } from "../../harness/kagent-schedules.js";
 import { deleteRoutine, getRoutine } from "../../agents/routines.js";
 import { search } from "../../agents/search.js";
@@ -884,30 +883,11 @@ export function registerAgentRoutes(
     const { agent } = await requireRoutineAccess(req, user, agentId, "manage");
     requireActiveAgent(agent);
     const routine = await getRoutine(infra.pool, agentId, parseUuidParam(req, "rid"));
-    if (routine.schedule_managed_by === "kagent") {
-      const run = await schedules.triggerRoutine(user.org_id, user.id, agentId, routine.id, routineRequestKey(req));
-      return sendJson(reply, { run, chat_id: null });
+    if (routine.schedule_managed_by !== "kagent") {
+      throw ApiError.conflict("unlinked_schedule", "Create a kagent Routine to run this schedule");
     }
-    const result = await runRoutineNow(
-      {
-        pool: infra.pool,
-        store,
-        threads: chats.threads,
-        runtime: chats.runtime,
-      },
-      agent,
-      routine,
-    );
-    // The execution thread belongs to the task's creator. Manage access
-    // to the task does not grant read access to that person's chat.
-    const chatId = await chats.chats
-      .getChat(user.org_id, result.chat_id, user)
-      .then((chat) => chat.id)
-      .catch((error: unknown) => {
-        if (error instanceof ApiError && error.status === 404) return null;
-        throw error;
-      });
-    return sendJson(reply, { run: result.run, chat_id: chatId });
+    const run = await schedules.triggerRoutine(user.org_id, user.id, agentId, routine.id, routineRequestKey(req));
+    return sendJson(reply, { run, chat_id: null });
   });
 
   app.get("/api/v1/agents/:id/routines/:rid/delivery-chat", async (req, reply) => {

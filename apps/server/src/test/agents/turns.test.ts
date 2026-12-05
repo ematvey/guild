@@ -225,7 +225,7 @@ describe("skills stay out of the agent workspace", () => {
 });
 
 describe("manual routine runs", () => {
-  it("returns the execution chat only to callers who can read it", async () => {
+  it("keeps historical routines accessible without starting an execution", async () => {
     const adminHeaders = { ...auth(), authorization: `Bearer ${stack.adminToken}` };
     const created = await stack.env.app.inject({
       method: "POST",
@@ -243,26 +243,15 @@ describe("manual routine runs", () => {
       created_by_user_id: stack.adminId,
       kind: "cron", name: "Shared digest", schedule: "0 8 * * 1-5", prompt: "Write a digest.", enabled: false,
     });
-    const url = `${routines}/${scheduled.id}/run`;
-
-    const editorRun = await stack.env.app.inject({ method: "POST", url, headers: { authorization: auth().authorization! } });
-    expect(editorRun.statusCode).toBe(200);
-    expect(editorRun.json()).toMatchObject({ run: { user_id: stack.adminId }, chat_id: null });
-    const ownerRun = await stack.env.app.inject({
-      method: "POST", url, headers: { authorization: adminHeaders.authorization },
-    });
-    expect(ownerRun.statusCode).toBe(200);
-    const ownerChatId = ownerRun.json().chat_id;
-    expect(typeof ownerChatId).toBe("string");
-    const chat = `/api/v1/threads/${ownerChatId}`;
-    expect((await stack.env.app.inject({ url: chat, headers: adminHeaders })).statusCode).toBe(200);
-    expect((await stack.env.app.inject({ url: chat, headers: auth() })).statusCode).toBe(404);
-    const runId = ownerRun.json().run.id as string;
-    await waitFor(async () => {
-      const { rows } = await stack.env.db.query("SELECT status FROM agent_routine_occurrences WHERE run_id = $1", [runId]);
-      return rows[0]?.status === "done";
-    });
-
+    const url = `${routines}/${scheduled.id}`;
+    expect((await stack.env.app.inject({ url, headers: adminHeaders })).json().routine.id).toBe(scheduled.id);
+    expect((await stack.env.app.inject({ url: url + "/runs", headers: adminHeaders })).statusCode).toBe(200);
+    for (const headers of [adminHeaders, auth()]) {
+      const response = await stack.env.app.inject({ method: "POST", url: url + "/run", headers, payload: {} });
+      expect(response.statusCode, response.body).toBe(409);
+    }
+    const result = await stack.env.db.query("SELECT id FROM agent_runs WHERE routine_id = $1", [scheduled.id]);
+    expect(result.rows).toHaveLength(0);
   });
 });
 

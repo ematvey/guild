@@ -69,8 +69,8 @@ for retries. The response includes the Run identified by the native execution
 ID and `chat_id: null` while Guild projects the completed execution. `DELETE`
 removes the native schedule from the active list and preserves the Routine
 and its Run history by ID. Historical unlinked Routines support reading history,
-manual runs, edits to name, prompt and delivery, and deletion. Editing their schedule requires
-a linked kagent Routine.
+edits to name, prompt and delivery, and deletion. Triggering a historical Routine returns
+HTTP 409 `unlinked_schedule`.
 
 ## SSO
 

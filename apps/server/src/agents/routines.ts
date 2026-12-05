@@ -5,17 +5,16 @@
 // schedule has one representation in the database.
 
 import { ApiError } from "../platform/errors.js";
-import { withTransaction, type PlatformPool, type PoolClient } from "../platform/db.js";
+import { withTransaction, type PlatformPool } from "../platform/db.js";
 import {
   deleteRoutineRow,
-  insertOccurrence,
   insertRoutine,
   selectRoutine,
   writeRoutineDetails,
 } from "./store/routines.js";
-import type { AgentRoutine, AgentRoutineDelivery, AgentRoutineKind, AgentRoutineOccurrence } from "./types.js";
+import type { AgentRoutine, AgentRoutineDelivery, AgentRoutineKind } from "./types.js";
 
-export { listOccurrences, listRoutines } from "./store/routines.js";
+export { listRoutines } from "./store/routines.js";
 
 export const DEFAULT_ROUTINE_TIMEZONE = "UTC";
 
@@ -190,16 +189,4 @@ export async function deleteRoutine(pool: PlatformPool, agentId: string, routine
     if (routine.schedule_managed_by === "kagent") throw ApiError.conflict("managed_schedule", "Delete this schedule in the kagent configuration");
     await deleteRoutineRow(db, agentId, routineId);
   });
-}
-
-/** Inserts one occurrence. `(routine_id, scheduled_for)` is the idempotency
- *  key; a repeated insert returns the existing row. */
-export async function createOccurrence(
-  pool: PlatformPool | PoolClient,
-  routineId: string,
-  scheduledFor: Date | string,
-): Promise<AgentRoutineOccurrence> {
-  const when = typeof scheduledFor === "string" ? new Date(scheduledFor) : scheduledFor;
-  if (Number.isNaN(when.getTime())) throw ApiError.badRequest("scheduled_for must be an ISO timestamp");
-  return insertOccurrence(pool, routineId, when.toISOString());
 }

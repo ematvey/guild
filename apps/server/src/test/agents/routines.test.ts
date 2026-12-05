@@ -9,7 +9,6 @@ import { linkedRoutineSchedules, projectRoutineSchedule } from "../../agents/sto
 import { AgentStore } from "../../agents/store.js";
 import { ChatStore } from "../../platform/store/chats.js";
 import {
-  createOccurrence,
   createRoutine,
   deleteRoutine,
   getRoutine,
@@ -115,25 +114,6 @@ dbDescribe("routine store", () => {
     expect(routine.schedule).toBeNull();
     expect(routine.run_at).toBe(runAt);
     expect(routine.next_run_at).toBe(runAt);
-  });
-
-  it("creates occurrences idempotently on (routine_id, scheduled_for)", async () => {
-    const routine = await createRoutine(env!.db, agentId, {
-      created_by_user_id: owner.id,
-      name: "Occurrence",
-      kind: "cron",
-      schedule: "0 * * * *",
-      prompt: "Tick.",
-    });
-    const when = new Date("2026-01-01T00:00:00.000Z");
-    const first = await createOccurrence(env!.db, routine.id, when);
-    const second = await createOccurrence(env!.db, routine.id, when);
-    expect(second.id).toBe(first.id);
-    const count = await env!.db.query<{ count: number }>(
-      "SELECT count(*)::int AS count FROM agent_routine_occurrences WHERE routine_id = $1",
-      [routine.id],
-    );
-    expect(count.rows[0]!.count).toBe(1);
   });
 
   it("projects linked kagent state while preserving the original Routine settings", async () => {

@@ -293,7 +293,7 @@ function RoutineDetail({
               <dd className="mt-1">{routine.schedule_managed_by && routine.next_run_at ? nextRunLabel(routine.next_run_at) : "Not scheduled"}</dd>
             </div>
           </dl>
-          {canManage && (
+          {canManage && routine.schedule_managed_by === "kagent" && (
             <div className="flex items-center gap-1">
               <Button variant="outline" onClick={() => void runNow()} disabled={running}>
                 {running ? <Loader2 className="animate-spin" /> : <Play />}
