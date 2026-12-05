@@ -10,8 +10,6 @@ export * from "@guild/integration-sdk";
 
 const GITHUB_DEFAULT_API = "https://api.github.com";
 const GITLAB_DEFAULT_API = "https://gitlab.com/api/v4";
-const GOOGLE_DEFAULT_API_BASE = "https://www.googleapis.com";
-const GOOGLE_DEFAULT_TOKEN_URL = "https://oauth2.googleapis.com/token";
 
 export function githubApiUrl(config: JsonObject): string {
   const v = configString(config, "api_url");
@@ -28,14 +26,4 @@ export function gitlabBaseUrl(config: JsonObject): string {
   const schemeSplit = trimmed.split("://");
   const hasUrlPath = schemeSplit.length === 1 ? true : schemeSplit[1]!.includes("/");
   return hasUrlPath ? trimmed : `${trimmed}/api/v4`;
-}
-
-export function googleApiBase(config: JsonObject): string {
-  const v = configString(config, "api_base");
-  return v !== undefined ? v.replace(/\/+$/, "") : GOOGLE_DEFAULT_API_BASE;
-}
-
-export function googleTokenUrl(config: JsonObject): string {
-  const v = configString(config, "token_url");
-  return v !== undefined ? v.replace(/\/+$/, "") : GOOGLE_DEFAULT_TOKEN_URL;
 }

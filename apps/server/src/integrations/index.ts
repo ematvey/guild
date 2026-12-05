@@ -6,7 +6,6 @@
 import grafana from "./grafana/integration.js";
 import searxng from "./searxng/integration.js";
 import firecrawl from "./firecrawl/integration.js";
-import googleWorkspace from "./google_workspace/integration.js";
 import hubspot from "./hubspot/integration.js";
 import langfuse from "./langfuse/integration.js";
 import posthog from "./posthog/integration.js";
@@ -23,7 +22,6 @@ export const PLUGINS: GuildPlugin[] = [
   grafana,
   searxng,
   firecrawl,
-  googleWorkspace,
   hubspot,
   langfuse,
   posthog,

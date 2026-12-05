@@ -41,6 +41,7 @@ interface Env {
   env: ObjectStoreStack;
   adminToken: string;
   memberToken: string;
+  memberEmail: string;
   orgId: string;
 }
 
@@ -83,6 +84,7 @@ beforeAll(async () => {
     env,
     adminToken: await login(adminEmail),
     memberToken: await login(memberEmail),
+    memberEmail,
     orgId,
   };
 
@@ -192,7 +194,7 @@ beforeAll(async () => {
             jsonrpc: "2.0",
             id: msg.id,
             result: {
-              content: [{ type: "text", text: `echo:${args.text ?? ""}` }],
+              content: [{ type: "text", text: req.url === "/identity-tools" ? req.headers["x-guild-acting-as"] : `echo:${args.text ?? ""}` }],
               isError: false,
             },
           }),
@@ -336,7 +338,11 @@ async function openToMembers(name: string): Promise<void> {
 
 /** Publishes + approves a v2 MCP plugin in the registry, then installs it
  *  (the install creates the integration row + a disabled routine). */
-async function installMcpPlugin(slug: string, url: string): Promise<void> {
+async function installMcpPlugin(
+  slug: string,
+  url: string,
+  authKind: "org_secret" | "org_secret_impersonated" = "org_secret",
+): Promise<void> {
   const manifest = {
     kind: "integration",
     slug,
@@ -344,7 +350,7 @@ async function installMcpPlugin(slug: string, url: string): Promise<void> {
     description: `Test MCP plugin ${slug}`,
     mcp: { url },
     auth: {
-      kind: "org_secret",
+      kind: authKind,
       secret_names: ["api_key"],
       identity_key: "email",
     },
@@ -641,20 +647,14 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
     expect(JSON.parse(allowed.body)).toMatchObject({ ok: true, content: "echo:file" });
   });
 
-  it("a member with a mapped email passes the impersonating-connector gate (acts as themselves)", async () => {
-    await seedIntegration("google_workspace", {}, true, {
-      service_account_json: "{}",
-    });
-    const res = await call(
-      "POST",
-      "/api/v1/integrations/google_workspace/tools/gmail_search",
-      e.memberToken,
-      {
-        query: "x",
-      },
-    );
+  it("sends the authenticated Member identity to an impersonating MCP integration", async () => {
+    const url = new URL("/identity-tools", mcpUrl()).href;
+    await installMcpPlugin("identity-tools", url, "org_secret_impersonated");
+    await seedIntegration("identity-tools", { mcp: { url } }, true, { api_key: "fixture-key" });
+    await openToMembers("identity-tools");
+    const res = await call("POST", "/api/v1/integrations/identity-tools/tools/echo", e.memberToken, {});
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body).ok).toBe(false); // validation passed; the runtime boundary failed
+    expect(JSON.parse(res.body)).toMatchObject({ ok: true, content: e.memberEmail });
   });
 
   it("journales the audit event (integration.tool_called, via=script)", async () => {

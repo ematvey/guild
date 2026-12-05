@@ -6,7 +6,6 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NO_REGISTRY } from "./support/no-registry.js";
 import { executeConnectorTool, callPlugin } from "../integrations/execute.js";
@@ -41,120 +40,6 @@ function route(
     body,
   });
   const p = url.pathname;
-  // Google OAuth token endpoint: the JWT assertion rides the form body.
-  if (p === "/token") {
-    return { status: 200, body: JSON.stringify({ access_token: "tok-1", expires_in: 3600 }) };
-  }
-  // Gmail search.
-  if (p === "/gmail/v1/users/me/messages" && url.searchParams.has("q")) {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        messages: [
-          { id: "msg-1", threadId: "th-1" },
-          { id: "msg-2", threadId: "th-2" },
-        ],
-        resultSizeEstimate: 2,
-      }),
-    };
-  }
-  // Gmail message with a base64url text body ("Hello") + an attachment part.
-  if (p === "/gmail/v1/users/me/messages/msg-1") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        payload: {
-          headers: [
-            { name: "Subject", value: "Quarterly report" },
-            { name: "From", value: "alice@example.test" },
-          ],
-          parts: [
-            { mimeType: "text/plain", body: { data: "SGVsbG8", attachmentId: "" } },
-            { filename: "data.bin", mimeType: "image/jpeg", body: { attachmentId: "att-1" } },
-          ],
-        },
-        snippet: "Hello",
-      }),
-    };
-  }
-  // Gmail attachment: JPEG magic bytes, url-safe base64url without padding.
-  if (p === "/gmail/v1/users/me/messages/msg-1/attachments/att-1") {
-    return { status: 200, body: JSON.stringify({ size: 4, data: "_9j_4A" }) };
-  }
-  // Calendar.
-  if (p === "/calendar/v3/calendars/primary/events") {
-    return {
-      status: 200,
-      body: JSON.stringify({ items: [{ start: { dateTime: "2026-10-05T09:00:00Z" }, summary: "Standup" }] }),
-    };
-  }
-  // Drive.
-  if (p === "/drive/v3/files") {
-    return {
-      status: 200,
-      body: JSON.stringify({ files: [{ id: "f-1", name: "report", mimeType: "application/pdf" }] }),
-    };
-  }
-  // Drive: an uploaded blob and a native spreadsheet, one metadata call each.
-  if (p === "/drive/v3/files/f-1") {
-    if (url.searchParams.get("alt") === "media") {
-      return { status: 200, body: Buffer.from([0x25, 0x50, 0x44, 0x46]), contentType: "application/pdf" };
-    }
-    return {
-      status: 200,
-      body: JSON.stringify({
-        id: "f-1",
-        name: "report.pdf",
-        mimeType: "application/pdf",
-        capabilities: { canDownload: true },
-      }),
-    };
-  }
-  if (p === "/drive/v3/files/f-sheet") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        id: "f-sheet",
-        name: "Budget",
-        mimeType: "application/vnd.google-apps.spreadsheet",
-        capabilities: { canDownload: true },
-      }),
-    };
-  }
-  if (p === "/drive/v3/files/f-sheet/export") {
-    return { status: 200, body: Buffer.from("sheet,rows\n1,2\n"), contentType: "text/csv" };
-  }
-  if (p === "/drive/v3/files/f-locked") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        id: "f-locked",
-        name: "Board minutes",
-        mimeType: "application/vnd.google-apps.document",
-        capabilities: { canDownload: false },
-      }),
-    };
-  }
-  // Directory.
-  if (p === "/admin/directory/v1/users") {
-    return {
-      status: 200,
-      body: JSON.stringify({ users: [{ primaryEmail: "bob@example.test", name: { fullName: "Bob Bobson" } }] }),
-    };
-  }
-  // Generic api tool target.
-  if (p === "/gapi/thing") {
-    return { status: 200, body: JSON.stringify({ done: true }) };
-  }
-  // Google refuses an endpoint outside the granted scopes.
-  if (p === "/gapi/no-scope") {
-    return {
-      status: 403,
-      body: JSON.stringify({
-        error: { code: 403, message: "Request had insufficient authentication scopes.", status: "PERMISSION_DENIED" },
-      }),
-    };
-  }
   // GitHub.
   if (p === "/repos/o/r/issues") {
     return {
@@ -410,31 +295,10 @@ afterAll(async () => {
   await new Promise<void>((resolve) => vendor.close(() => resolve()));
 });
 
-// The test service account: a real RSA key so the RS256 JWT exchange runs
-// for real; the token endpoint is the mock.
-const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-const serviceAccountJson = JSON.stringify({
-  client_email: "bot@test-iam.iam.gserviceaccount.com",
-  private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-});
-const googleConfig = () => ({
-  api_base: vendorBase,
-  token_url: `${vendorBase}/token`,
-  admin_email: "admin@example.test",
-});
-const GOOGLE_SECRETS: [string, string][] = [["service_account_json", serviceAccountJson]];
-
 function lastHit(path: string): Hit {
   const found = [...hits].reverse().find((h) => h.path === path);
   if (found === undefined) throw new Error(`no hit for ${path}`);
   return found;
-}
-
-/** Decodes a JWT payload section without verifying (the key pair is the
- *  test's own; the signing itself is exercised by the token endpoint). */
-function jwtPayload(assertion: string): Record<string, unknown> {
-  const part = assertion.split(".")[1]!;
-  return JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as Record<string, unknown>;
 }
 
 // ---------- one kind, several instances ----------
@@ -447,242 +311,31 @@ describe("an instance of a connector kind", () => {
     const source = {
       ...NO_REGISTRY,
       integrationSecrets: {
-        names: async () => [] as string[],
+        names: async (_org: string, slug: string) => slug === "gitlab-eu" ? ["token"] : [],
         resolve: async (_org: string, _slug: string, names: string[]) =>
-          names.map((n) => [n, ""] as [string, string]),
+          names.map((n) => [n, "gl-1"] as [string, string]),
       },
       masterKey: () => Buffer.alloc(32, 7),
     };
     const turn: IntegrationTurn = {
       executor: "connector",
-      slug: "google-workspace-eu",
-      kind: "google_workspace",
+      slug: "gitlab-eu",
+      kind: "gitlab",
       description: "d",
       guide: null,
       tools: [],
-      rowConfig: googleConfig(),
-      secretNames: [],
-      identityKey: "google_workspace",
+      rowConfig: { base_url: vendorBase },
+      secretNames: ["token"],
+      identityKey: "gitlab",
     };
     await expect(
-      callPlugin(source, turn, "gmail_search", { query: "x" }, {
+      callPlugin(source, turn, "list_issues", { project: "o/r" }, {
         orgId: "org-test",
         callerId: "caller-test",
         callId: "call-test",
         actingAs: null,
       }),
-    ).rejects.toThrow("no member identity");
-  });
-});
-
-// ---------- google_workspace execute ----------
-
-describe("google_workspace execute (mock backend)", () => {
-  it("a call without a member identity is refused before any token is minted", async () => {
-    const before = hits.filter((hit) => hit.path === "/token").length;
-    await expect(
-      executeConnectorTool(
-        "google_workspace",
-        googleConfig(),
-        "gmail_search",
-        { query: "from:alice" },
-        GOOGLE_SECRETS,
-        null,
-      ),
-    ).rejects.toThrow("no member identity");
-    expect(hits.filter((hit) => hit.path === "/token").length).toBe(before);
-  });
-
-  it("gmail_search mints a token with the member sub and renders the result list", async () => {
-    const out = await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "gmail_search",
-      { query: "from:alice" },
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    expect(out.content).toContain('Gmail search "from:alice": 2 result(s)');
-    expect(out.content).toContain("- id msg-1 (thread th-1)");
-    const tokenHit = lastHit("/token");
-    expect(tokenHit.body).toContain("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer");
-    const assertion = new URLSearchParams(tokenHit.body).get("assertion")!;
-    expect(jwtPayload(assertion)["sub"]).toBe("member@example.test");
-    expect(jwtPayload(assertion)["scope"]).toContain("gmail.readonly");
-    const searchHit = lastHit("/gmail/v1/users/me/messages");
-    expect(searchHit.headers["authorization"]).toBe("Bearer tok-1");
-    expect(searchHit.query.get("q")).toBe("from:alice");
-  });
-
-  it("an acting identity rides the token sub claim (google impersonation)", async () => {
-    await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "gmail_search",
-      { query: "x" },
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    const assertion = new URLSearchParams(lastHit("/token").body).get("assertion")!;
-    expect(jwtPayload(assertion)["sub"]).toBe("member@example.test");
-  });
-
-  it("gmail_get_message renders headers, the decoded text body, and the attachment list", async () => {
-    const out = await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "gmail_get_message",
-      { message_id: "msg-1" },
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    expect(out.content).toContain("Subject: Quarterly report");
-    expect(out.content).toContain("From: alice@example.test");
-    expect(out.content).toContain("Hello");
-    expect(out.content).toContain("- data.bin (image/jpeg; attachment id att-1)");
-  });
-
-  it("gmail_get_attachment decodes the base64url body into a binary artifact", async () => {
-    const out = await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "gmail_get_attachment",
-      { message_id: "msg-1", attachment_id: "att-1", path: "in/data.bin" },
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    expect(out.content).toBe("attachment data.bin (4 bytes, image/jpeg) saved to in/data.bin");
-    expect(out.file).toBeDefined();
-    expect(out.file!.path).toBe("in/data.bin");
-    expect([...out.file!.bytes]).toEqual([0xff, 0xd8, 0xff, 0xe0]);
-  });
-
-  it("drive_get_file downloads an uploaded file byte for byte through alt=media", async () => {
-    const out = await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "drive_get_file",
-      { file_id: "f-1", path: "in/report.pdf" },
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    expect(out.content).toBe("file report.pdf (4 bytes, application/pdf) saved to in/report.pdf");
-    expect(out.file!.path).toBe("in/report.pdf");
-    expect([...out.file!.bytes]).toEqual([0x25, 0x50, 0x44, 0x46]);
-    const hit = lastHit("/drive/v3/files/f-1");
-    expect(hit.query.get("alt")).toBe("media");
-    expect(hit.headers["authorization"]).toBe("Bearer tok-1");
-  });
-
-  it("drive_get_file exports a native Google Sheet as csv", async () => {
-    const out = await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "drive_get_file",
-      { file_id: "f-sheet", path: "budget.csv" },
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    expect(out.file!.path).toBe("budget.csv");
-    expect(out.file!.bytes.toString("utf8")).toBe("sheet,rows\n1,2\n");
-    expect(lastHit("/drive/v3/files/f-sheet/export").query.get("mimeType")).toBe("text/csv");
-  });
-
-  it("drive_get_file ignores mime_type on an uploaded file", async () => {
-    const out = await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "drive_get_file",
-      { file_id: "f-1", mime_type: "text/markdown", path: "report.pdf" },
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    expect(out.content).toBe("file report.pdf (4 bytes, application/pdf) saved to report.pdf");
-    expect(lastHit("/drive/v3/files/f-1").query.get("alt")).toBe("media");
-  });
-
-  it("the api tool names the granted scopes when Google refuses for a missing one", async () => {
-    await expect(
-      executeConnectorTool(
-        "google_workspace",
-        googleConfig(),
-        "api",
-        { path: "/gapi/no-scope" },
-        GOOGLE_SECRETS,
-        "member@example.test",
-      ),
-    ).rejects.toThrow(/grants only https:\/\/www\.googleapis\.com\/auth\/gmail\.readonly/);
-  });
-
-  it("drive_get_file refuses a file the member cannot download", async () => {
-    await expect(
-      executeConnectorTool(
-        "google_workspace",
-        googleConfig(),
-        "drive_get_file",
-        { file_id: "f-locked", path: "locked.pdf" },
-        GOOGLE_SECRETS,
-        "member@example.test",
-      ),
-    ).rejects.toThrow("Board minutes cannot be downloaded by this member");
-  });
-
-  it("calendar, drive, directory, and the api tool reach their endpoints", async () => {
-    const calendar = await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "calendar_list_events",
-      {},
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    expect(calendar.content).toContain("Standup");
-    const drive = await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "drive_search",
-      { name: "report" },
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    expect(drive.content).toContain("report — application/pdf (id f-1)");
-    const directory = await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "directory_users",
-      {},
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    // Default domain: the admin_email's own.
-    expect(lastHit("/admin/directory/v1/users").query.get("domain")).toBe("example.test");
-    expect(directory.content).toContain("Bob Bobson");
-    const api = await executeConnectorTool(
-      "google_workspace",
-      googleConfig(),
-      "api",
-      { path: "/gapi/thing" },
-      GOOGLE_SECRETS,
-      "member@example.test",
-    );
-    expect(api.content).toContain('"done":true');
-    expect(lastHit("/gapi/thing").headers["authorization"]).toBe("Bearer tok-1");
-    expect(api.meta).toMatchObject({ card: "api", status: 200 });
-  });
-
-  it("an unknown tool fails without touching the network", async () => {
-    const before = hits.length;
-    await expect(
-      executeConnectorTool(
-        "google_workspace",
-        googleConfig(),
-        "nope",
-        {},
-        GOOGLE_SECRETS,
-        null,
-      ),
-    ).rejects.toThrow("google_workspace integration has no tool nope");
-    expect(hits.length).toBe(before);
+    ).resolves.toMatchObject({ content: expect.stringContaining("!5 [opened] Issue") });
   });
 });
 
