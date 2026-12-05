@@ -9,7 +9,8 @@ export type DraftAttachment = MessageAttachmentMeta & {
   uploadedAs?: MessageAttachmentMeta;
 };
 export type PreparedCommand = {
-  model: string;
+  /** A model label from a saved send still participates in its retry identity. */
+  model?: string;
   prompt: string;
   attachmentIds: string[];
   projectId?: string | null;
@@ -25,7 +26,7 @@ export type OutgoingCommand = {
   chatId: string | null;
   text: string;
   sentAt: number;
-  model: string;
+  model?: string;
   projectId?: string | null;
   createProjectId: string | null;
   projectFolder?: string;

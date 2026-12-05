@@ -395,8 +395,6 @@ export function useOutgoing(deps: OutgoingDeps) {
       originChatId: chatId,
       chatId,
       text,
-      // The Thread API keeps its model field for compatibility. kagent chooses the model.
-      model: "assistant",
       createProjectId: pickedProjectRef.current?.id ?? null,
       projectId: outgoingProjectId(pickedProjectRef.current),
       projectFolder: currentProject?.folder ?? selected?.folder,

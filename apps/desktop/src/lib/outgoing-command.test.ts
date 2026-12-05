@@ -177,6 +177,7 @@ it("reload recovery preserves exact accepted payload and is scoped to the accoun
   const restored = restoreCommands(storage, "server/account-a").get(send.id)!;
   expect(restoreCommands(storage, "server/account-b").size).toBe(0);
   expect(restored.prepared).toEqual(send.prepared);
+  expect(restored.prepared?.model).toBe("model-a");
   expect(restored.attachments[0].file).toBeUndefined();
   const retry = io();
   await submitCommand(restored, retry);
