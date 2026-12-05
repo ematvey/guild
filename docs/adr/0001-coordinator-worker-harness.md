@@ -1,8 +1,13 @@
 ---
-status: accepted
+status: superseded for the experiment by ADR-0003 and ADR-0008
 ---
 
 # Persistent coordination within the Agent runtime
+
+This record describes the earlier Guild-owned coordinator and worker design.
+The experiment uses the runtime and memory decisions indexed in the
+[experiment ADRs](README.md). The supersession applies to the experiment,
+whose initial snapshot is under review for Develop.
 
 This design specifies the accepted Agent harness variant and identifies implementation details that need concrete choices. The existing [domain model](../domain/001-domain.md) describes the running system; implementation changes update it alongside the code.
 
@@ -119,11 +124,11 @@ These terms describe roles and behavior within existing concepts. They do not es
 - Also trigger proactive compaction from accumulated activity, elapsed time and conversation milestones. Require enough new history and coalesce overlapping triggers.
 - Summarization runs in parallel and applies at a safe Turn boundary while preserving subsequent Inputs.
 - Reflection and compaction have separate purposes and can progress independently.
-- Default activity/time thresholds and preserved summary fields are defined in [execution](../domain/003-execution.md#coordinator-execution). Compaction model selection follows the role-model configuration.
+- The earlier execution contract defines the default activity and time thresholds and preserved summary fields. Compaction model selection follows the role-model configuration.
 
 ## Runtime contracts
 
-The present ownership, tool scope, event delivery, replay, unattended policy and maintenance contracts are defined in [domain](../domain/001-domain.md#persistent-coordination), [access](../domain/002-access.md#coordinator-authority), [execution](../domain/003-execution.md#coordinator-execution), [capabilities](../domain/004-capabilities.md#coordinator-capability-surface) and [live state](../domain/005-live-state.md#assistant-navigation-and-visibility).
+The Develop baseline at `2cd1be6f` records this design’s ownership, tool scope, event delivery, replay, unattended policy, and maintenance contracts in the domain documents.
 
 ## Known limitation
 

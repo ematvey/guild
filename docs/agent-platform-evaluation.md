@@ -1,6 +1,10 @@
 # Guild agent platform evaluation
 
-**Decision.** Use standalone agentgateway first if Guild needs provider failover, shared network policy, or standardized model telemetry. Evaluate Agent Substrate as a replacement for the server-side sandbox runner when distributed execution or idle sandbox density warrants Kubernetes. Use kagent for a catalog of operator-managed specialist workers if there is demand for that catalog. Keep the Guild harness for interactive chats and the personal Assistant.
+This evaluation records the alternatives and sizing baseline. The
+[architecture decision index](adr/README.md) records the accepted experiment
+architecture, deployed evidence, and corporate MCP cutover gates.
+
+**Earlier recommendation.** Use standalone agentgateway first if Guild needs provider failover, shared network policy, or standardized model telemetry. Evaluate Agent Substrate as a replacement for the server-side sandbox runner when distributed execution or idle sandbox density warrants Kubernetes. Use kagent for a catalog of operator-managed specialist workers if there is demand for that catalog. Keep the Guild harness for interactive chats and the personal Assistant.
 
 The products work at different boundaries. Agent Substrate schedules and isolates compute. kagent v1 supplies an agent and session control plane on Agent Substrate. agentgateway proxies model, MCP, and A2A traffic and can run in the existing Compose stack. Adopting all three is optional. [Agent Substrate](https://github.com/agent-substrate/substrate), [kagent architecture](https://kagent.dev/docs/kagent/latest/about/architecture/kagent/), [agentgateway standalone](https://agentgateway.dev/docs/standalone/latest/)
 

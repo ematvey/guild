@@ -1,0 +1,20 @@
+---
+status: accepted
+---
+
+# Correlate execution telemetry through OpenTelemetry
+
+Guild owns product Run context. kagent owns generation and native tool observations. Substrate and Agent Gateway own their transport, policy and upstream execution observations. Carry W3C trace context across those boundaries and use an OpenTelemetry Collector to export the complete trace to the installation's Langfuse project. Keep the Activity read model and authorization audit records distinct from trace delivery.
+
+## Contract
+
+- Guild exports its Run and identity context under `guild.genai`. Correlation includes the Org, Member when applicable, Agent, Thread, Run, kagent Task and Session, and approval outcomes. A resumed execution preserves the Run context.
+- The harness exports model inputs, outputs, reported usage and supported reasoning summaries. Gateway and tool spans add tool identity, timing, outcome and permitted payloads. Preserve transport parents so Langfuse can display a connected tree. Attribute spans to the component that observed the operation.
+- Apply payload and identity policies at each producer. An installation can omit Member email while preserving the stable identifier. An explicitly exposed reasoning summary can appear in the product and the trace. A provider-reported reasoning-token count remains usage information. Raw internal reasoning stays outside this contract.
+- For a shared tool call, the gateway records the authenticated principal, client or acting workload, connector and revision, tool, outcome and correlation IDs. Link the authorization decision and consumed approval when applicable. An audit record must survive telemetry loss. [Shared approval decision](0007-shared-tool-approvals.md)
+
+## Experimental evidence and gaps
+
+The isolated project received real generations from Guild Assistant and a mapped specialist. Identity, model I/O and usage were verified, with complete ancestry on later sample runs. Scripted approval, restart and tool-call runs exercised correlated spans, tool I/O, approval counts and a failure outcome. The deployed harness passed fixtures for public summaries and reasoning-token counts. A live provider call exposed a token count without returning summary text, so live summary parity is open. Verify the same coverage for each supported harness and for direct corporate MCP clients before claiming parity.
+
+[Deployment settings](../deploy-nuances.md) · [Turn and Task projection](../domain/003-execution.md)
