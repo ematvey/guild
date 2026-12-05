@@ -1,9 +1,8 @@
 # @guild/integration-sdk
 
-The contract between Guild and an integration plugin, the request helpers
-every integration builds on, and the `guild-plugin` CLI that packs,
-publishes and catalogs plugin bundles. The server's built-in integrations
-use the same package.
+The MCP integration manifest contract and the `guild-plugin` CLI for packing,
+publishing, and cataloging plugin bundles. Guild uses the same manifests for
+its built-in MCP integrations.
 
 ## Build and ship
 

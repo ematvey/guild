@@ -7,7 +7,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assertPublicFetchTarget } from "@guild/integration-sdk";
-import { readBodyCapped, requestJson, jsonErrors } from "../integrations/shared.js";
+import { readCatalogFile } from "../integrations/catalogs.js";
 import { callPlugin } from "../integrations/execute.js";
 import type { IntegrationTurn } from "../integrations/plugins.js";
 
@@ -52,7 +52,7 @@ describe("assertPublicFetchTarget", () => {
   });
 });
 
-describe("bounded vendor bodies", () => {
+describe("bounded catalog downloads", () => {
   let server: Server;
   let base: string;
 
@@ -90,17 +90,18 @@ describe("bounded vendor bodies", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it("cuts a body at the byte cap and reports truncation", async () => {
-    const res = await fetch(`${base}/huge`);
-    const read = await readBodyCapped(res, 1000);
-    expect(read.truncated).toBe(true);
-    expect(read.text.length).toBe(1000);
+  const read = (file: string, max: number) => readCatalogFile(
+    {} as Parameters<typeof readCatalogFile>[0],
+    "fixture",
+    { kind: "url", url: `${base}/${file}` }, null, max,
+  );
+
+  it("rejects a streamed catalog body at the byte cap", async () => {
+    await expect(read("huge", 1000)).rejects.toThrow("exceeds 1000 bytes");
   });
 
-  it("requestJson keeps the vendor's wording for a status and parses a small body", async () => {
-    await expect(requestJson(`${base}/ok`, {}, 5_000, jsonErrors("vendor"))).resolves.toEqual({ ok: true });
-    await expect(requestJson(`${base}/fail`, {}, 5_000, jsonErrors("vendor"))).rejects.toThrow(
-      "vendor returned 502: upstream exploded",
-    );
+  it("returns small files and reports upstream status errors", async () => {
+    expect((await read("ok", 1000)).toString()).toBe('{"ok":true}');
+    await expect(read("fail", 1000)).rejects.toThrow("502");
   });
 });

@@ -23,7 +23,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { c as tarCreate } from "tar";
-import { isMcpPlugin, type GuildPlugin } from "../src/types.js";
+import { isMcpPlugin } from "../src/types.js";
 import { mcpRegistryManifest } from "../src/bundle-manifest.js";
 
 const CATALOG_FORMAT = "guild-plugin-catalog/1";
@@ -100,9 +100,9 @@ async function pack(positional: string[], flags: Record<string, string | true>):
   const entry = path.resolve(positional[0] ?? "src/integration.ts");
   if (!existsSync(entry)) die(`no plugin entry at ${entry}`);
   const outDir = path.resolve(flag(flags, "out") ?? "dist");
-  const mod = (await import(pathToFileURL(entry).href)) as { default?: GuildPlugin };
+  const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
   const plugin = mod.default;
-  if (plugin?.manifest === undefined || !isMcpPlugin(plugin)) {
+  if (!isMcpPlugin(plugin)) {
     die(`${entry} must export an MCP integration as its default export`);
   }
   const files: Record<string, Buffer | string> = {

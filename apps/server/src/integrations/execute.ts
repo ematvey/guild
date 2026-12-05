@@ -4,7 +4,8 @@ import type { McpPeer } from "./mcp.js";
 import { connectMcp, mcpEndpoint } from "./mcp-gateway.js";
 import type { PluginSecretSource, IntegrationTurn } from "./plugins.js";
 import { mcpRequestHeaders } from "./mcp-headers.js";
-import { assertPublicFetchTarget, type JsonObject, type ToolOutcome } from "./shared.js";
+import { assertPublicFetchTarget } from "@guild/integration-sdk";
+import type { JsonObject, ToolOutcome } from "./shared.js";
 /** Secrets the connector needs — the resolved store values ride only to
  *  execute(); the names come from the turn snapshot's declared list. */
 export interface IntegrationCallIdentity {

@@ -454,16 +454,6 @@
       "role": "domain"
     },
     {
-      "where": "packages/integration-sdk/src/probe.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
-      "where": "packages/integration-sdk/src/api-tool.ts",
-      "concept": "integration-tool",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/integrations/grafana/integration.ts",
       "concept": "integration",
       "role": "domain"

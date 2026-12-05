@@ -20,7 +20,7 @@ import path from "node:path";
 import { parseBundle, readBundleFile } from "../platform/bundle.js";
 import type { OrgKvStore } from "../platform/store/org-kv.js";
 import type { IntegrationSecretStore, IntegrationStore } from "../platform/store/integrations.js";
-import { fetchTimeout, githubApiUrl, gitlabBaseUrl, transportCause, type JsonObject } from "./shared.js";
+import { githubApiUrl, gitlabBaseUrl, type JsonObject } from "./shared.js";
 
 export const CATALOG_FORMAT = "guild-plugin-catalog/1";
 /** Org KV key of the org's catalog list. Absent = the server default. */
@@ -161,18 +161,58 @@ export async function saveCatalogs(kv: Pick<OrgKvStore, "put">, orgId: string, l
 
 // ---------- reading files from a source ----------
 
+/** Reads a response body as raw bytes, at most `maxBytes`. A longer body is
+ *  cut there, the rest is cancelled unread, and `truncated` is set. */
+async function readBodyBytesCapped(
+  res: Response,
+  maxBytes: number,
+): Promise<{ bytes: Buffer; truncated: boolean }> {
+  if (res.body === null) return { bytes: Buffer.alloc(0), truncated: false };
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let truncated = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.byteLength > maxBytes) {
+        chunks.push(value.subarray(0, maxBytes - size));
+        size = maxBytes;
+        truncated = true;
+        break;
+      }
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } finally {
+    if (truncated) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  return { bytes: Buffer.concat(chunks), truncated };
+}
+
 async function fetchCapped(url: string, init: RequestInit, max: number, what: string): Promise<Buffer> {
   let res: Response;
   try {
-    res = await fetch(url, fetchTimeout(FETCH_MS, init));
+    const timeout = AbortSignal.timeout(FETCH_MS);
+    const signal = init.signal ? AbortSignal.any([timeout, init.signal]) : timeout;
+    res = await fetch(url, { ...init, signal });
   } catch (error) {
-    throw new CatalogError(`${what} unreachable: ${transportCause(error)}`);
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+    throw new CatalogError(`${what} unreachable: ${cause instanceof Error ? cause.message : String(cause)}`);
   }
-  if (!res.ok) throw new CatalogError(`${what}: ${res.status} ${res.statusText}`);
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new CatalogError(`${what}: ${res.status} ${res.statusText}`);
+  }
   const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > max) throw new CatalogError(`${what} exceeds ${max} bytes`);
-  const bytes = Buffer.from(await res.arrayBuffer());
-  if (bytes.length > max) throw new CatalogError(`${what} exceeds ${max} bytes`);
+  if (declared > max) {
+    await res.body?.cancel().catch(() => {});
+    throw new CatalogError(`${what} exceeds ${max} bytes`);
+  }
+  const { bytes, truncated } = await readBodyBytesCapped(res, max);
+  if (truncated) throw new CatalogError(`${what} exceeds ${max} bytes`);
   return bytes;
 }
 
