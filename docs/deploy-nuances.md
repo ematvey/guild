@@ -108,6 +108,11 @@ upstream delegation. On the workload path, use the configured workload binding.
 Keep any internal listener that trusts the resulting identity on loopback and
 strip the client credential before forwarding.
 
+A Guild-authorized file tool stages its bounded binary response through the
+active Turn's hosted upload endpoint and returns the resulting download URL.
+The gateway forwards only the upstream OAuth credential to the connector.
+It uses the Actor credential on the upload to Guild.
+
 Set `GUILD_HOSTED_FILES_ORIGIN` to the internal Agent Gateway origin used by
 hosted Actors. Route `/api/v1/internal/hosted-files` to Guild and admit the
 Substrate egress gateway on that listener. The Actor destination policy must
