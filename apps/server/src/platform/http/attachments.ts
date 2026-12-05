@@ -11,7 +11,7 @@ import type { InfraContext } from "../route-contexts.js";
 import { ApiError } from "../errors.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireUser, queryParam } from "./error.js";
-import { attachmentObjectKey, safeFilename } from "../store/attachments.js";
+import { attachmentObjectKey, hostedFileUrl, HOSTED_FILES_PATH, safeFilename } from "../store/attachments.js";
 import { contentDisposition } from "../domain/mime.js";
 import { previewReply, verifyPreviewLink } from "./preview-link.js";
 import type { ChatStore } from "../store/chats.js";
@@ -143,7 +143,8 @@ export function registerHostedAttachmentRoutes(
     Pick<InfraContext, "objects"> & { chats: ChatStore; agents: Pick<AgentStore, "requireAccess"> },
 ): void {
   const authenticate = actorAuthenticator(app, ctx.config.kagent.url, "guild-hosted-files");
-  const base = "/api/v1/internal/hosted-files";
+  const base = HOSTED_FILES_PATH;
+  const { hostedFilesOrigin } = ctx.config.kagent;
   const scopeOf = async (req: FastifyRequest) => {
     const actor = await authenticate(req.headers.authorization);
     if (!actor) throw ApiError.unauthorized("Actor identity required");
@@ -158,8 +159,9 @@ export function registerHostedAttachmentRoutes(
     const current = new Set(Array.isArray(scope.attachment_ids) ? scope.attachment_ids : []);
     return reply.header("cache-control", "no-store").send({
       command_id: scope.command_id,
+      upload_url: hostedFileUrl(hostedFilesOrigin, scope.command_id),
       files: files.map(({ id, filename, content_type, size_bytes }) => ({
-        id, filename, content_type, size_bytes, current: current.has(id),
+        id, filename, content_type, size_bytes, current: current.has(id), download_url: hostedFileUrl(hostedFilesOrigin, id),
       })),
     });
   });

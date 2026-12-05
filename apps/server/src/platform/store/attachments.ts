@@ -6,6 +6,13 @@ import { withTransaction, type PlatformPool, type PoolClient } from "../db.js";
 import { kagentEventId } from "./turn-commands.js";
 import { pgTimestampToRfc3339, utcText } from "../time.js";
 
+export const HOSTED_FILES_PATH = "/api/v1/internal/hosted-files";
+
+export function hostedFileUrl(origin: string | undefined, id?: string): string | undefined {
+  if (!origin) return undefined;
+  return new URL(id ? `${HOSTED_FILES_PATH}/${encodeURIComponent(id)}` : HOSTED_FILES_PATH, origin).href;
+}
+
 export interface AttachmentRow {
   id: string;
   org_id: string;

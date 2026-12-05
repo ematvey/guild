@@ -42,6 +42,10 @@ spec:
             {{- end }}
             - name: GUILD_KAGENT_URL
               value: http://kagent-controller.{{ .Values.kagentNamespace }}.svc.cluster.local:8083
+            {{- with .Values.hostedFilesOrigin }}
+            - name: GUILD_HOSTED_FILES_ORIGIN
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.titleModel }}
             - name: GUILD_TITLE_MODEL_URL
               value: {{ required "titleModel.url is required" .url | quote }}

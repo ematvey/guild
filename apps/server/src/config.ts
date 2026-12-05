@@ -22,6 +22,7 @@ export function oidcProviderKey(provider: OidcProviderConfig): string {
 export interface KagentConfig {
   url: string;
   personalAgent: string;
+  hostedFilesOrigin?: string;
   titleModel?: { url: string; model: string };
   agents: ReadonlyMap<string, string>;
 }
@@ -207,6 +208,7 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
     }
     agents.set(id, agent);
   }
+  const filesOrigin = env.GUILD_HOSTED_FILES_ORIGIN?.trim();
   const titleUrl = env.GUILD_TITLE_MODEL_URL?.trim();
   const titleModel = env.GUILD_TITLE_MODEL?.trim();
   if (!!titleUrl !== !!titleModel) throw new Error("Title generation requires GUILD_TITLE_MODEL_URL and GUILD_TITLE_MODEL");
@@ -219,6 +221,7 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
     url: parseUrl(env.GUILD_KAGENT_URL || "http://kagent-controller.kagent.svc.cluster.local:8083", "GUILD_KAGENT_URL"),
     personalAgent,
     agents,
+    ...(filesOrigin ? { hostedFilesOrigin: parseUrl(filesOrigin, "GUILD_HOSTED_FILES_ORIGIN") } : {}),
     ...(completionUrl && titleModel ? { titleModel: { url: completionUrl.href, model: titleModel } } : {}),
   };
 }

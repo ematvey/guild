@@ -9,6 +9,7 @@ import { resolveIntegrations, type IntegrationTurn } from "../../integrations/pl
 import { toolOffered } from "../../integrations/policy.js";
 import { sortedJson } from "../domain/json.js";
 import type { ChatsCtx, GatewayCtx, IdentityCtx, InfraContext } from "../route-contexts.js";
+import { hostedFileUrl } from "../store/attachments.js";
 import { IntegrationAccessStore } from "../store/integration-access.js";
 import { stageHostedAttachment } from "./attachments.js";
 import { activeActorMember, mcpText as text, registerActorMcp } from "./actor-mcp.js";
@@ -72,7 +73,7 @@ export function registerOrgMcpTools(
       });
     });
     server.registerTool("org_mcp_call", {
-      description: "Invoke a tool on an organization MCP connection after Member approval of the exact call. If the result names an attachment, use the Thread file helper to fetch it into the working folder.",
+      description: "Invoke a tool on an organization MCP connection after Member approval of the exact call. File results include a download_url when hosted file access is configured.",
       inputSchema: {
         integration: slug,
         integration_ref: z.string().regex(/^[0-9a-f]{64}$/),
@@ -100,7 +101,7 @@ export function registerOrgMcpTools(
           attachment_id: attachment.id,
           filename: attachment.filename,
           requested_path: path,
-          message: "Staged as a Thread attachment. Fetch it with the Thread file helper before using the requested path.",
+          download_url: hostedFileUrl(ctx.config.kagent.hostedFilesOrigin, attachment.id),
         });
       });
       return result.ok ? text(result.content.slice(0, 32_768)) : text("The organization tool outcome could not be confirmed.", true);

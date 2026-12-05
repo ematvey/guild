@@ -4,6 +4,7 @@ remoteImages: auto
 # Canonical HTTPS origin when an external proxy serves this installation.
 publicOrigin: ""
 titleModel: {}
+hostedFilesOrigin: ""
 telemetry:
   collector: ""
   captureContent: false

@@ -334,6 +334,14 @@
         {
           "where": "apps/desktop/src/lib/api/chats.ts",
           "role": "ui"
+        },
+        {
+          "where": "apps/server/src/harness/kagent-turns.ts",
+          "role": "wire"
+        },
+        {
+          "where": "apps/server/src/platform/http/org-mcp-tools.ts",
+          "role": "wire"
         }
       ],
       "translations": [
