@@ -306,6 +306,8 @@
       "canonical": "apps/server/src/chats/context-usage.ts",
       "types": [
         "ContextUsageReads",
+        "HistoricalEntry",
+        "HistoricalMessage",
         "ContextUsage"
       ],
       "aliases": [
