@@ -65,47 +65,50 @@ export class IdpRecheck {
   async check(user: UserRow): Promise<void> {
     const interval = this.deps.config.idpRecheckSeconds;
     if (interval <= 0 || user.identity_type !== "oidc") return;
-    const link = await this.deps.oidc.identity(user.id);
-    if (link === null) return;
-    const org = this.deps.config.oidc;
-    if (!org || link.provider_key !== oidcProviderKey(org)) return;
-    if (!(await this.deps.oidc.claimRecheck(link, interval))) return;
+    const refused = await this.deps.oidc.withRefreshLock(user.id, async (client) => {
+      const link = await this.deps.oidc.identity(user.id, client);
+      if (link === null) return;
+      const org = this.deps.config.oidc;
+      if (!org || link.provider_key !== oidcProviderKey(org)) return;
+      if (!(await this.deps.oidc.claimRecheck(client, link, interval))) return;
 
-    const key = this.deps.masterKey();
-    const body = new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: decryptSecret(key, link.encrypted_refresh_token),
-      client_id: org.clientId,
-      client_secret: org.clientSecret,
-    });
-    let res: Response;
-    try {
-      res = await fetch(link.token_endpoint, {
-        method: "POST",
-        redirect: "error",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: body.toString(),
-        signal: AbortSignal.timeout(RECHECK_TIMEOUT_MS),
+      const key = this.deps.masterKey();
+      const body = new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: decryptSecret(key, link.encrypted_refresh_token),
+        client_id: org.clientId,
+        client_secret: org.clientSecret,
       });
-    } catch (error) {
-      this.deps.log?.(
-        `idp recheck unreachable for ${user.email}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return;
-    }
-    if (res.ok) {
-      const result = await res.json().catch(() => null) as { refresh_token?: unknown } | null;
-      if (typeof result?.refresh_token === "string" && result.refresh_token.length > 0) {
-        await this.deps.oidc.rotateRefreshToken(link, encryptSecret(key, result.refresh_token));
+      let res: Response;
+      try {
+        res = await fetch(link.token_endpoint, {
+          method: "POST",
+          redirect: "error",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: body.toString(),
+          signal: AbortSignal.timeout(RECHECK_TIMEOUT_MS),
+        });
+      } catch (error) {
+        this.deps.log?.(
+          `idp recheck unreachable for ${user.email}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return;
       }
-      return;
-    }
-    const text = await res.text().catch(() => "");
-    if (!grantRefused(text)) {
-      this.deps.log?.(`idp recheck for ${user.email} failed: ${res.status}`);
-      return;
-    }
-    if (!await this.deps.identity.revokeCredentialsForOidcLink(user.id, link.encrypted_refresh_token)) return;
+      if (res.ok) {
+        const result = await res.json().catch(() => null) as { refresh_token?: unknown } | null;
+        if (typeof result?.refresh_token === "string" && result.refresh_token.length > 0) {
+          await this.deps.oidc.rotateRefreshToken(client, link, encryptSecret(key, result.refresh_token));
+        }
+        return;
+      }
+      const text = await res.text().catch(() => "");
+      if (!grantRefused(text)) {
+        this.deps.log?.(`idp recheck for ${user.email} failed: ${res.status}`);
+        return;
+      }
+      return link;
+    });
+    if (!refused || !await this.deps.identity.revokeCredentialsForOidcLink(user.id, refused.encrypted_refresh_token)) return;
     this.nextAttempt.delete(user.id);
     this.deps.log?.(`idp recheck: the identity provider no longer accepts ${user.email}; credentials revoked`);
   }

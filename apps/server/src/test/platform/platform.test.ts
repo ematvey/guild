@@ -560,6 +560,32 @@ describe("activity-driven IdP revalidation", () => {
     expect(refreshHits).toBe(before + 1);
   });
 
+  it("allows only one refresh in flight across recheck workers", async () => {
+    const user = await ssoUser();
+    const arrived = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    beforeReply = () => {
+      arrived.resolve();
+      return release.promise;
+    };
+    await ageLink();
+    const before = refreshHits;
+    const first = rechecker().check(user);
+    try {
+      await arrived.promise;
+      await ageLink();
+      await rechecker().check(user);
+      expect(refreshHits).toBe(before + 1);
+    } finally {
+      beforeReply = undefined;
+      release.resolve();
+      await first;
+    }
+    await ageLink();
+    await rechecker().check(user);
+    expect(refreshHits).toBe(before + 2);
+  });
+
   it("stores the rotated credential and redeems it on the next recheck", async () => {
     const user = await ssoUser();
     await ageLink();
