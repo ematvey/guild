@@ -6,7 +6,7 @@ The server enforces every rule here. Messages, tool results and prompts are inpu
 
 ## Identities and credentials
 
-A Member signs in with a `managed` password or through the deployment's configured OIDC provider. Guild binds the OIDC authorization code to the browser login using S256 PKCE. An OIDC login matches only an email the provider verified. A password account with the same email is refused, never linked. An OIDC Member starts as `member`.
+A Member signs in with a `managed` password or through the deployment's configured OIDC provider. Guild binds the OIDC authorization code to the browser login using S256 PKCE. Guild binds the verified issuer and subject to the Member. A verified email allows initial provisioning or a first binding to an existing unbound OIDC Member. Later sign-ins resolve the bound subject. A password account or a differently bound account with the same email cannot receive that binding. An OIDC Member starts as `member`.
 
 Every credential is stamped with the Member's **auth generation** when it is issued, and it is valid only while that generation is current:
 

@@ -284,13 +284,15 @@ describe("pairing flow", () => {
 
 describe("OIDC provisioning rules (Rust test port)", () => {
   it("unverified or managed email never yields a session; distinct email provisions", async () => {
+    const issuer = "https://idp.example.test";
+    const subject = "member-subject";
     const freshManaged = `managed-${Math.random().toString(16).slice(2, 8)}@example.test`;
     await ctx.pool.query(
       "INSERT INTO users (id, org_id, email, password_hash, role, identity_type) VALUES ($1, $2, $3, 'x', 'member', 'managed')",
       [uuidv7(), orgId, freshManaged],
     );
-    await expect(resolveOidcUser(ctx, orgId, freshManaged, false, null, null)).rejects.toMatchObject({ status: 401 });
-    await expect(resolveOidcUser(ctx, orgId, freshManaged, true, null, null)).rejects.toMatchObject({
+    await expect(resolveOidcUser(ctx, orgId, issuer, subject, freshManaged, false, null, null)).rejects.toMatchObject({ status: 401 });
+    await expect(resolveOidcUser(ctx, orgId, issuer, subject, freshManaged, true, null, null)).rejects.toMatchObject({
       code: "email_taken",
       status: 409,
     });
@@ -299,14 +301,27 @@ describe("OIDC provisioning rules (Rust test port)", () => {
     const sessions = await ctx.pool.query("SELECT 1 FROM sessions WHERE user_id = $1", [managedId]);
     expect(sessions.rowCount).toBe(0);
 
-    const provisioned = await resolveOidcUser(ctx, orgId, "sso@example.test", true, "SSO User", null);
+    const provisioned = await resolveOidcUser(ctx, orgId, issuer, subject, "sso@example.test", true, "SSO User", null);
     expect(provisioned.identity_type).toBe("oidc");
     expect(provisioned.role).toBe("member");
-    const again = await resolveOidcUser(ctx, orgId, "sso@example.test", true, "SSO User", null);
+    const again = await resolveOidcUser(ctx, orgId, issuer, subject, "sso@example.test", true, "SSO User", null);
     expect(again.id).toBe(provisioned.id);
-    const refreshed = await resolveOidcUser(ctx, orgId, "sso@example.test", true, "SSO User v2", "https://a/p.png");
+    const refreshed = await resolveOidcUser(ctx, orgId, issuer, subject, "sso@example.test", true, "SSO User v2", "https://a/p.png");
     expect(refreshed.display_name).toBe("SSO User v2");
     expect(refreshed.avatar_url).toBe("https://a/p.png");
+    const renamed = await resolveOidcUser(ctx, orgId, issuer, subject, "renamed@example.test", true, null, null);
+    expect(renamed.id).toBe(provisioned.id);
+    await expect(resolveOidcUser(ctx, orgId, issuer, "other-subject", provisioned.email, true, null, null))
+      .rejects.toMatchObject({ status: 409 });
+    expect((await ctx.identity.findByOidcSubject(orgId, issuer, subject))?.id).toBe(provisioned.id);
+
+    const previousId = uuidv7();
+    await ctx.pool.query(
+      "INSERT INTO users (id, org_id, email, password_hash, role, identity_type) VALUES ($1, $2, $3, 'x', 'member', 'oidc')",
+      [previousId, orgId, "existing-sso@example.test"],
+    );
+    const bound = await resolveOidcUser(ctx, orgId, issuer, "existing-subject", "existing-sso@example.test", true, null, null);
+    expect(bound.id).toBe(previousId);
   });
 });
 
@@ -315,6 +330,7 @@ describe("OIDC login round-trip against a mock IdP", () => {
   let idpOrigin = "";
   let userinfoHits = 0;
   let tokenVerifier = "";
+  let userinfoSubject = "fixture-subject";
   /** Refresh-grant calls the mock IdP answered, and whether it refuses
    *  them (a suspended/deleted account). */
   let refreshHits = 0;
@@ -327,6 +343,7 @@ describe("OIDC login round-trip against a mock IdP", () => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
+            issuer: idpOrigin,
             authorization_endpoint: `${idpOrigin}/auth`,
             token_endpoint: `${idpOrigin}/token`,
             userinfo_endpoint: `${idpOrigin}/userinfo`,
@@ -356,7 +373,12 @@ describe("OIDC login round-trip against a mock IdP", () => {
           tokenVerifier = new URLSearchParams(body).get("code_verifier") ?? "";
           expect(body).toContain("client_id=mock-client");
           res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ access_token: "idp-access-token", refresh_token: "idp-refresh-token" }));
+          const claims = Buffer.from(JSON.stringify({
+            iss: idpOrigin, sub: "fixture-subject", aud: "mock-client", exp: Date.now() / 1000 + 60,
+          })).toString("base64url");
+          res.end(JSON.stringify({
+            access_token: "idp-access-token", refresh_token: "idp-refresh-token", id_token: `e30.${claims}.fixture`,
+          }));
         });
         return;
       }
@@ -365,6 +387,7 @@ describe("OIDC login round-trip against a mock IdP", () => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
+            sub: userinfoSubject,
             email: "sso-flow@example.test",
             email_verified: true,
             name: userinfoHits === 1 ? "Flow User" : "Flow User Renamed",
@@ -447,6 +470,17 @@ describe("OIDC login round-trip against a mock IdP", () => {
     ).rows[0]!;
     console.error("SECOND LOGIN", callback.statusCode, callback.payload.slice(0, 200), "hits:", userinfoHits);
     expect(user.display_name).toBe("Flow User Renamed");
+    userinfoSubject = "different-subject";
+    try {
+      const mismatch = await env.app.inject({
+        method: "GET",
+        url: `/api/v1/auth/oidc/callback?code=the-code&state=${encodeURIComponent(state)}`,
+        headers: { cookie: `guild_oidc_nonce=${nonce}` },
+      });
+      expect(mismatch.statusCode).toBe(401);
+    } finally {
+      userinfoSubject = "fixture-subject";
+    }
   });
 
   afterAll(async () => {

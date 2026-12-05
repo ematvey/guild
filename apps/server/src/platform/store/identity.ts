@@ -162,32 +162,56 @@ export class IdentityStore {
     }
   }
 
-  /** Provisions an OIDC user (random unusable password, member role). */
-  async createOidcUser(
-    orgId: string,
-    email: string,
-    displayName: string | null,
-    avatarUrl: string | null,
-  ): Promise<UserRow> {
-    const unusable = randomToken().slice(0, 48);
-    const hash = await hashPassword(unusable);
+  async findByOidcSubject(orgId: string, issuer: string, subject: string): Promise<UserRow | null> {
     const res = await this.pool.query<UserRow>(
-      `INSERT INTO users (id, org_id, email, password_hash, role, identity_type, display_name, avatar_url)
-       VALUES ($1, $2, $3, $4, 'member', 'oidc', $5, $6)
-       RETURNING ${USER_COLUMNS}`,
-      [uuidv7(), orgId, email, hash, displayName, avatarUrl],
+      `SELECT ${USER_COLUMNS} FROM users WHERE org_id = $1 AND oidc_issuer = $2 AND oidc_subject = $3`,
+      [orgId, issuer, subject],
     );
-    return res.rows[0]!;
+    return res.rows[0] ?? null;
   }
 
-  /** Refreshes the OIDC-synced profile (name, avatar) after a login whose
-   *  IdP claims differ from what is stored. */
-  async updateOidcProfile(userId: string, displayName: string | null, avatarUrl: string | null): Promise<void> {
-    await this.pool.query("UPDATE users SET display_name = $2, avatar_url = $3 WHERE id = $1", [
-      userId,
-      displayName,
-      avatarUrl,
-    ]);
+  /** Bind a verified issuer and subject, including the first login of an
+   * existing OIDC Member. Only the initial binding can use the verified email. */
+  async resolveOidcUser(
+    orgId: string, issuer: string, subject: string, email: string,
+    displayName: string | null, avatarUrl: string | null,
+  ): Promise<UserRow> {
+    try {
+      return await withTransaction(this.pool, async (client) => {
+        await client.query("SELECT id FROM orgs WHERE id = $1 FOR NO KEY UPDATE", [orgId]);
+        const bound = (await client.query<UserRow>(
+          `SELECT ${USER_COLUMNS} FROM users WHERE org_id = $1 AND oidc_issuer = $2 AND oidc_subject = $3 FOR UPDATE`,
+          [orgId, issuer, subject],
+        )).rows[0];
+        if (bound) {
+          if (bound.display_name === displayName && bound.avatar_url === avatarUrl) return bound;
+          await client.query("UPDATE users SET display_name = $2, avatar_url = $3 WHERE id = $1",
+            [bound.id, displayName, avatarUrl]);
+          return { ...bound, display_name: displayName, avatar_url: avatarUrl };
+        }
+        const existing = (await client.query<UserRow>(
+          `UPDATE users SET oidc_issuer = $3, oidc_subject = $4, display_name = $5, avatar_url = $6
+           WHERE org_id = $1 AND email = $2 AND identity_type = 'oidc' AND oidc_issuer IS NULL
+           RETURNING ${USER_COLUMNS}`,
+          [orgId, email, issuer, subject, displayName, avatarUrl],
+        )).rows[0];
+        if (existing) return existing;
+
+        const hash = await hashPassword(randomToken().slice(0, 48));
+        return (await client.query<UserRow>(
+          `INSERT INTO users
+             (id, org_id, email, password_hash, role, identity_type, display_name, avatar_url, oidc_issuer, oidc_subject)
+           VALUES ($1, $2, $3, $4, 'member', 'oidc', $5, $6, $7, $8)
+           RETURNING ${USER_COLUMNS}`,
+          [uuidv7(), orgId, email, hash, displayName, avatarUrl, issuer, subject],
+        )).rows[0]!;
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") {
+        throw ApiError.conflict("email_taken", "this email belongs to a different account");
+      }
+      throw error;
+    }
   }
 
   async markOnboarded(userId: string): Promise<void> {

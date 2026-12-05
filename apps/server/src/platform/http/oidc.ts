@@ -86,29 +86,41 @@ function serverOrigin(ctx: IdentityCtx): string {
 }
 
 interface Discovery {
+  issuer: string;
   authorization_endpoint: string;
   token_endpoint: string;
   userinfo_endpoint?: string;
+}
+
+function identityEndpoint(raw: string): URL {
+  const url = new URL(raw);
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) || url.username || url.password) {
+    throw ApiError.internal("oidc endpoint requires HTTPS");
+  }
+  return url;
 }
 
 async function fetchDiscovery(issuer: string): Promise<Discovery> {
   const url = `${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
   let res: Response;
   try {
-    res = await fetch(url);
+    res = await fetch(identityEndpoint(url), { redirect: "error" });
   } catch (error) {
     throw ApiError.internal(`oidc discovery failed: ${(error as Error).message}`);
   }
   if (!res.ok) throw ApiError.internal(`oidc discovery failed: ${res.status} ${res.statusText}`);
   try {
     const body = (await res.json()) as Partial<Discovery>;
+    if (body.issuer !== issuer) throw new Error("issuer mismatch");
     if (typeof body.authorization_endpoint !== "string" || typeof body.token_endpoint !== "string") {
       throw new Error("missing endpoints");
     }
     return {
-      authorization_endpoint: body.authorization_endpoint,
-      token_endpoint: body.token_endpoint,
-      userinfo_endpoint: body.userinfo_endpoint,
+      issuer: body.issuer,
+      authorization_endpoint: identityEndpoint(body.authorization_endpoint).href,
+      token_endpoint: identityEndpoint(body.token_endpoint).href,
+      userinfo_endpoint: typeof body.userinfo_endpoint === "string" ? identityEndpoint(body.userinfo_endpoint).href : undefined,
     };
   } catch (error) {
     throw ApiError.internal(`oidc discovery parse failed: ${(error as Error).message}`);
@@ -173,31 +185,11 @@ function urlencode(s: string): string {
  *  it to OIDC requires an explicit admin flow, otherwise anyone whose IdP
  *  asserts an arbitrary email could take over that account. */
 export async function resolveOidcUser(
-  ctx: IdentityCtx,
-  org: string,
-  email: string,
-  emailVerified: boolean,
-  displayName: string | null,
-  avatarUrl: string | null,
+  ctx: IdentityCtx, org: string, issuer: string, subject: string, email: string,
+  emailVerified: boolean, displayName: string | null, avatarUrl: string | null,
 ): Promise<UserRow> {
-  if (!emailVerified) {
-    throw ApiError.unauthorized("idp did not verify the email claim");
-  }
-  const existing = await ctx.identity.findByEmail(org, email);
-  if (existing !== null && existing.identity_type === "oidc") {
-    if (existing.display_name !== displayName || existing.avatar_url !== avatarUrl) {
-      await ctx.identity.updateOidcProfile(existing.id, displayName, avatarUrl);
-      return { ...existing, display_name: displayName, avatar_url: avatarUrl };
-    }
-    return existing;
-  }
-  if (existing !== null) {
-    throw ApiError.conflict(
-      "email_taken",
-      "this email belongs to a password account; oidc linking is a separate admin flow",
-    );
-  }
-  return ctx.identity.createOidcUser(org, email, displayName, avatarUrl);
+  if (!emailVerified) throw ApiError.unauthorized("idp did not verify the email claim");
+  return ctx.identity.resolveOidcUser(org, issuer, subject, email, displayName, avatarUrl);
 }
 
 export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void {
@@ -274,10 +266,11 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
     const discovery = await fetchDiscovery(row.issuer);
     const redirectUri = `${oidcState.app.replace(/\/+$/, "")}/api/v1/auth/oidc/callback`;
 
-    let tokenResp: { access_token?: string; refresh_token?: string };
+    let tokenResp: { access_token?: string; refresh_token?: string; id_token?: string };
     try {
       const res = await fetch(discovery.token_endpoint, {
         method: "POST",
+        redirect: "error",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
           grant_type: "authorization_code",
@@ -291,7 +284,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
       if (!res.ok) {
         throw ApiError.unauthorized(`oidc token exchange failed: ${res.status} ${res.statusText}`);
       }
-      tokenResp = (await res.json()) as { access_token?: string; refresh_token?: string };
+      tokenResp = (await res.json()) as { access_token?: string; refresh_token?: string; id_token?: string };
     } catch (error) {
       if (error instanceof ApiError) throw error;
       throw ApiError.internal(`oidc token exchange failed: ${(error as Error).message}`);
@@ -307,6 +300,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
     let userinfo: Record<string, unknown>;
     try {
       const res = await fetch(userinfoEndpoint, {
+        redirect: "error",
         headers: { authorization: `Bearer ${tokenResp.access_token}` },
       });
       if (!res.ok) {
@@ -316,6 +310,26 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
     } catch (error) {
       if (error instanceof ApiError) throw error;
       throw ApiError.internal(`oidc userinfo parse failed: ${(error as Error).message}`);
+    }
+
+    // The ID token comes directly from the authenticated token endpoint in
+    // the authorization-code flow (OIDC Core 3.1.3.7). Never take it from the browser.
+    let claims: Record<string, unknown>;
+    try {
+      const parts = tokenResp.id_token?.split(".");
+      if (parts?.length !== 3 || parts.some((part) => !part)) throw new Error("missing ID token");
+      claims = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
+    } catch {
+      throw ApiError.unauthorized("idp did not return a valid ID token");
+    }
+    const subject = claims?.sub;
+    const audience = claims?.aud;
+    if (claims?.iss !== discovery.issuer || typeof subject !== "string" || !subject ||
+        subject !== userinfo.sub ||
+        !(audience === row.clientId || (Array.isArray(audience) && audience.length === 1 && audience[0] === row.clientId)) ||
+        (claims.azp !== undefined && claims.azp !== row.clientId) ||
+        typeof claims.exp !== "number" || claims.exp <= Date.now() / 1000) {
+      throw ApiError.unauthorized("idp returned inconsistent identity claims");
     }
 
     const email = userinfo["email"];
@@ -328,7 +342,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
 
     // Provision on first login with the IdP profile, refresh it when the
     // claims change, then hand out a session.
-    const user = await resolveOidcUser(ctx, org, email, emailVerified, displayName, avatarUrl);
+    const user = await resolveOidcUser(ctx, org, discovery.issuer, subject, email, emailVerified, displayName, avatarUrl);
     // The refresh token is the user's IdP link: stored so activity can
     // revalidate the account later. A provider that issues none leaves the
     // user without a link, and the recheck skips them.
@@ -345,7 +359,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
     // Back to the web app; the token rides in the URL fragment so it never
     // reaches the server again, and the app picks it up on load.
     const target = new URL(oidcState.returnTo ?? "/", oidcState.app);
-    target.hash = `oidc_token=${urlencode(token)}&email=${urlencode(email)}&nonce=${oidcState.nonce}`;
+    target.hash = `oidc_token=${urlencode(token)}&email=${urlencode(user.email)}&nonce=${oidcState.nonce}`;
     return reply
       .status(302)
       .header("location", target.toString())
