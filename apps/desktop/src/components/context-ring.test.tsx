@@ -17,29 +17,25 @@ describe("ContextRing", () => {
     vi.unstubAllGlobals();
   });
 
-  it("paints the pushed usage over the selected model's window without a request", () => {
+  it("paints the pushed usage over the measured model's window without a request", () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
     applyModelList([{ id: "m", alias: "Model", context_window: 10_000 }]);
-    const { container } = render(<ContextRing chatId="c1" model="m" />);
-    expect(label(container)).toBe("Loading context usage");
+    const { container } = render(<ContextRing chatId="c1" />);
+    expect(label(container)).toBe("");
 
     act(() => applyContextUsage("c1", { tokens: 2_500, usage_model: "m", usage_model_alias: "Model" }));
-    expect(label(container)).toBe("Context: ~2.5K / 10K tokens (25%). Last completed request, including its response.");
+    expect(label(container)).toBe("Historical context: ~2.5K / 10K tokens (25%)");
 
     act(() => applyContextUsage("c1", { tokens: null, usage_model: null, usage_model_alias: null }));
-    expect(label(container)).toBe("Context usage available after the next response");
+    expect(label(container)).toBe("");
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("names the measuring model when it differs from the selected one", () => {
-    applyModelList([
-      { id: "m", alias: "Model", context_window: 10_000 },
-      { id: "n", alias: "Other", context_window: 20_000 },
-    ]);
+  it("shows historical token counts when the model is absent from the catalog", () => {
+    applyModelList([]);
     applyContextUsage("c1", { tokens: 5_000, usage_model: "m", usage_model_alias: "Model" });
-    const { container } = render(<ContextRing chatId="c1" model="n" />);
-    expect(label(container)).toContain("5K / 20K tokens (25%)");
-    expect(label(container)).toContain("measured on Model");
+    const { container } = render(<ContextRing chatId="c1" />);
+    expect(label(container)).toBe("Historical context: ~5K tokens");
   });
 });

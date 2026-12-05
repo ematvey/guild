@@ -17,12 +17,10 @@ import { readDraft, writeDraft } from "../../lib/drafts";
 import { HAS_ENGINE, HAS_SHELL } from "../../lib/session";
 import { openExternal } from "../../lib/open-external";
 import { apiUrl, serverUrl } from "../../lib/session";
-import { useModelOptions } from "../agents/agent-model";
 import { runningWebBundle, useWorkspaceIdentity, webBundleOutdated } from "../../lib/workspace-store";
 import { machineId } from "../../lib/machine-rpc";
 import { chatProjectOf, type PickedProject } from "../projects/projects";
 import { SKILLS_CATALOG } from "../skills/skills-route";
-import { agentTabRoute } from "../agents/agents-route";
 import { SidebarMenu, WorkNavigation, WorkSidebarHeader, type RailTab } from "../sidebar-rail";
 import { OVERLAY_TITLE_BAR, titleBarDrag, titleBarDragDeep } from "../../lib/titlebar";
 import { ThreadOverlays } from "./ThreadOverlays";
@@ -35,7 +33,7 @@ import {
   threadAccess,
   threadFacts,
 } from "./status";
-import { CHAT_ROOT, SURFACE_BASE, applyRoutePatch, isControlRoute, type RoutePatch } from "./route";
+import { CHAT_ROOT, SURFACE_BASE, isControlRoute } from "./route";
 import { archivedChatsStore, chatsStore, resetChatStores } from "./chat-stores";
 import { ThreadPane } from "./thread-pane";
 import { GenuiHostContext, type GenuiHost } from "../genui/actions";
@@ -208,14 +206,12 @@ function ThreadView(props: ThreadProps) {
     gcDraftKeys,
     draftStorage,
   } = composer;
-  const models = useModelOptions();
   const allAgents = useAgentList();
   const personalAgent = pushed
     ? allAgents?.find((item) => item.is_personal && item.owner_user_id === pushed.id && item.status === "active")
     : undefined;
   const boundAgentId = childTree?.chat_id === viewChatId ? childTree.agent_id : null;
   const chatAgent = boundAgentId ? allAgents?.find((item) => item.id === boundAgentId) : personalAgent;
-  const [model, setModel] = useState("");
   // The open chat's server-side turn flag, from its status entry — the same
   // truth the sidebar spinner shows.
   const openStatus = viewChatId ? chatStatus[viewChatId] : undefined;
@@ -257,7 +253,6 @@ function ThreadView(props: ThreadProps) {
     composer,
     thread,
     chatId,
-    model,
     busy,
     outgoingScope: `${apiUrl("")}\n${email}`,
     target: {
@@ -313,13 +308,6 @@ function ThreadView(props: ThreadProps) {
     if ([...pendingDraftsRef.current.values()].some((files) => files.length > 0)) return;
     window.location.reload();
   });
-
-  // The pick follows the pushed list: it keeps a model that is still
-  // offered and falls back to the first one when an admin removes it.
-  useEffect(() => {
-    if (models === null) return;
-    setModel((cur) => (models.some((m) => m.id === cur) ? cur : (models[0]?.id ?? "")));
-  }, [models]);
 
   // First-run onboarding auto-show: a user the server flags as not yet
   // onboarded is pushed to /onboard, so the wizard owns the URL like any
@@ -645,20 +633,6 @@ function ThreadView(props: ThreadProps) {
     switchTab(tab);
     setOpen(false);
   };
-  const openControl = (destination: RoutePatch) => {
-    openExternal(serverUrl() + routePath(applyRoutePatch(route, { ...CHAT_ROOT, ...destination })), { link: true });
-  };
-  const manageAgent = chatAgent?.can_manage ? chatAgent : null;
-  const agentModel = chatAgent?.model;
-  const agentModelUnavailable = !!agentModel && models !== null && !models.some((option) => option.id === agentModel);
-  const configureModels =
-    models?.length === 0 && role === "admin"
-      ? () => openControl({ tab: "settings", settingsSection: "models" })
-      : agentModelUnavailable && manageAgent
-        ? () => openControl({ agents: agentTabRoute(manageAgent.id, "settings") })
-        : agentModelUnavailable && role === "admin"
-          ? () => openControl({ tab: "settings", settingsSection: "models" })
-          : undefined;
   const openSettingsSection = useCallback(
     (id: string) => {
       // Navigation: the section pick owns its /settings/<section> address, so
@@ -779,10 +753,9 @@ function ThreadView(props: ThreadProps) {
       </RoutePage>
     ) : null;
 
-  const composerEnabled = models === null || Boolean(model);
   const composerVisible = routePage === null && route.tab === "chats" && !route.previewFull;
   useEffect(() => {
-    if (isMobile || !composerVisible || !composerEnabled || access === "readonly" || navigating || overlay || route.searchOpen) return;
+    if (isMobile || !composerVisible || access === "readonly" || navigating || overlay || route.searchOpen) return;
     const frame = requestAnimationFrame(() => {
       const textarea = ta.current;
       if (!textarea) return;
@@ -791,7 +764,7 @@ function ThreadView(props: ThreadProps) {
       textarea.setSelectionRange(end, end);
     });
     return () => cancelAnimationFrame(frame);
-  }, [isMobile, composerVisible, composerEnabled, chatId, route.projectId, route.newChat, access, navigating, overlay, route.searchOpen, ta]);
+  }, [isMobile, composerVisible, chatId, route.projectId, route.newChat, access, navigating, overlay, route.searchOpen, ta]);
 
   const openRoutines = personalAgent ? () => {
     if (!personalAgent) return;
@@ -991,7 +964,6 @@ function ThreadView(props: ThreadProps) {
                       loading={threadLoading}
                       viewChatId={viewChatId}
                       memoryAgentId={!foreignChat && !chatArchived && chatAgent?.status === "active" ? boundAgentId ?? undefined : undefined}
-                      noModels={models !== null && models.length === 0}
                       navigating={navigating}
                       hasMore={hasMore}
                       loadingEarlier={loadingEarlier}
@@ -1028,8 +1000,6 @@ function ThreadView(props: ThreadProps) {
                   holdingFirstSend={holdingFirstSend}
                   openGenerating={openGenerating}
                   stopping={stopping}
-                  models={models}
-                  model={model}
                   access={{
                     readOnly: access === "readonly",
                     unknown: access === "unknown",
@@ -1042,8 +1012,6 @@ function ThreadView(props: ThreadProps) {
                   machineLabel={projectMachineLabel}
                   machineOnline={machine?.online}
                   setComposerEl={scroll.setComposerEl}
-                  agentModelUnavailable={agentModelUnavailable}
-                  onConfigureModels={configureModels}
                 />
               </div>
               {previewRef !== null && (

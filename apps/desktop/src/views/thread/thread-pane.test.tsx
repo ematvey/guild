@@ -34,7 +34,6 @@ function render(busy: boolean, memoryAgentId?: string, readOnly?: boolean): stri
       blocks={blocks}
       loading={false}
       viewChatId="chat"
-      noModels={false}
       navigating={false}
       hasMore={false}
       loadingEarlier={false}

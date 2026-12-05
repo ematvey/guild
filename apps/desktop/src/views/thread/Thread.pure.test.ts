@@ -1052,7 +1052,7 @@ describe("the turn's sequence (pending send retires when the server speaks)", ()
 });
 
 describe("sendButtonState (pending submit holds the button until the turn exists)", () => {
-  const base = { hasContent: true, hasModel: true, generating: false, stopping: false, submitting: false };
+  const base = { hasContent: true, generating: false, stopping: false, submitting: false };
 
   it("send when idle with content, disabled without", () => {
     expect(sendButtonState(base)).toBe("send");

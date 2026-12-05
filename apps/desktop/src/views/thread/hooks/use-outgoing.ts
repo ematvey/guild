@@ -41,7 +41,6 @@ export interface OutgoingDeps {
   /** The open view's thread store (useThreadStore). */
   thread: ThreadStoreHandle;
   chatId: string | null;
-  model: string;
   busy: boolean;
   /** Where this session's outgoing commands are stored. */
   outgoingScope: string;
@@ -64,7 +63,6 @@ export function useOutgoing(deps: OutgoingDeps) {
     composer,
     thread,
     chatId,
-    model,
     busy,
     outgoingScope,
     target,
@@ -339,7 +337,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     const fromComposer = message === undefined;
     const text = fromComposer ? promptRef.current.trim() : message.trim();
     const attachments = fromComposer ? pendingRef.current : [];
-    if ((!text && attachments.length === 0) || !model) return;
+    if (!text && attachments.length === 0) return;
     if (!fromComposer && busy && mode === "normal") mode = "queue";
     if (fromComposer && text.toLowerCase() === "/compact") {
       if (!chatId) {
@@ -397,7 +395,8 @@ export function useOutgoing(deps: OutgoingDeps) {
       originChatId: chatId,
       chatId,
       text,
-      model,
+      // The Thread API keeps its model field for compatibility. kagent chooses the model.
+      model: "assistant",
       createProjectId: pickedProjectRef.current?.id ?? null,
       projectId: outgoingProjectId(pickedProjectRef.current),
       projectFolder: currentProject?.folder ?? selected?.folder,

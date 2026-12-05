@@ -106,6 +106,8 @@ The only state the client owns is a pending send and the Member's drafts. A pend
 
 The chat header and transcript do not show a generic Working label. Actual Run details, streaming responses and Stop controls communicate execution progress.
 
+The Work composer submits to the Thread’s kagent Agent without requiring a Guild model route. The context meter reads archived measurements from the member socket and uses the measured model’s historical catalog entry when available.
+
 Guild names an untitled Member Thread using its first nonblank message. Guild uses its configured model gateway to generate the title and may try again on a later message if the gateway returns no usable title. When no gateway is configured, Guild derives a short label from the first message. Guild pushes the title through the Member WebSocket. A manually named Thread keeps its title.
 
 The transcript keeps the server's Turn identity on committed assistant blocks. A settled Turn keeps its final message visible and folds its intermediate messages into the work row. A steer does not split a Turn, and a child result waking an idle parent does not fold the preceding Turn's final message. Posted messages remain visible outside that grouping.

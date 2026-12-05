@@ -136,7 +136,6 @@ export function ThreadPane({
   blocks,
   loading,
   viewChatId,
-  noModels,
   navigating,
   hasMore,
   loadingEarlier,
@@ -156,7 +155,6 @@ export function ThreadPane({
   loading: boolean;
   viewChatId: string | null;
   /** No model is configured: the scratch view says so. */
-  noModels: boolean;
   navigating: boolean;
   hasMore: boolean;
   loadingEarlier: boolean;
@@ -295,17 +293,7 @@ export function ThreadPane({
 
   if (blocks.length === 0) {
     if (loading) return <ThreadSkeleton />;
-    if (!viewChatId) {
-      return (
-        <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 pb-32 py-8">
-          {noModels && (
-            <p className="rounded-md border border-amber-700/60 bg-amber-900/30 px-3 py-1.5 text-amber-300">
-              no models configured — ask an admin to add a route
-            </p>
-          )}
-        </div>
-      );
-    }
+    if (!viewChatId) return <div className="flex-1" />;
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-4 pb-32 py-8">
         <p className="text-muted-foreground">No messages in this thread yet.</p>
