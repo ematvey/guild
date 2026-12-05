@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { registryManifest, type IntegrationManifest } from "@guild/integration-sdk";
+import { mcpRegistryManifest, type McpIntegrationManifest } from "@guild/integration-sdk";
 import { packBundle } from "../../platform/bundle.js";
 
-function fixtureManifest(slug: string, version: string): IntegrationManifest {
+function fixtureManifest(slug: string, version: string, url: string): McpIntegrationManifest {
   return {
     name: slug,
     title: `Acme ${slug}`,
@@ -13,8 +13,7 @@ function fixtureManifest(slug: string, version: string): IntegrationManifest {
     docs_url: null,
     categories: ["test"],
     traits: { web_search: "search" },
-    auth_kind: "org_secret",
-    identity_key: "email",
+    mcp: { url, headers: { Authorization: "Bearer {token}" }, envelope: false },
     fields: [
       {
         name: "greeting",
@@ -36,10 +35,7 @@ function fixtureManifest(slug: string, version: string): IntegrationManifest {
         obtain: "Create one under **Settings → Tokens**.",
       },
     ],
-    tools: [
-      { name: "echo", class: "read", description: "Echo the text", parameters: { type: "object" } },
-      { name: "search", class: "read", description: "Search", parameters: { type: "object" } },
-    ],
+    tool_classes: { echo: "read", search: "read" },
   };
 }
 
@@ -49,10 +45,10 @@ export function fixtureMcpBundle(
   url: string,
   opts: { readme?: string; legacyCode?: boolean } = {},
 ): { bytes: Buffer; sha256: string } {
-  const manifest = registryManifest(fixtureManifest(slug, version));
-  if (!opts.legacyCode) {
-    delete manifest.runtime;
-    manifest.mcp = { url, headers: { Authorization: "Bearer {token}" }, envelope: false };
+  const manifest = mcpRegistryManifest(fixtureManifest(slug, version, url));
+  if (opts.legacyCode) {
+    delete manifest.mcp;
+    manifest.runtime = "code";
   }
   const bytes = packBundle({
     "manifest.json": JSON.stringify(manifest),

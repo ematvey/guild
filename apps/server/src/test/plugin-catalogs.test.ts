@@ -283,11 +283,7 @@ describe("catalogs", () => {
     expect(landing.body.version).toMatchObject({ version: "1.1.0", sha256: v2.sha256 });
     expect(landing.body.plugin).toMatchObject({ slug: "acme-cat", installed_version: null, latest: "1.1.0" });
     expect(landing.body.logo).toBe("<svg/>");
-    expect(landing.body.manifest.tools.declared[0]).toEqual({
-      name: "echo",
-      class: "read",
-      description: "Echo the text",
-    });
+    expect(landing.body.manifest.tools.classes).toEqual({ echo: "read", search: "read" });
     expect(landing.body.manifest.settings.fields[1].obtain).toContain("Settings → Tokens");
     const older = await api("GET", `/api/v1/admin/integrations/catalogs/${id}/plugins/acme-cat?version=1.0.0`);
     expect(older.body.version.version).toBe("1.0.0");

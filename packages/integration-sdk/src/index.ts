@@ -1,8 +1,4 @@
-// @guild/integration-sdk: the contract between Guild and an integration
-// plugin. A plugin module's default export is an `IntegrationPlugin` (code)
-// or an `mcpIntegration(...)` (a remote MCP server); the request helpers
-// here are what every code integration (built-in or published) builds on.
-// A published code plugin bundles this package into its plugin.js.
+// Integration manifests and helpers for built-in connectors and MCP integrations.
 
 export type {
   GuildPlugin,
@@ -22,4 +18,4 @@ export { assertPublicFetchTarget } from "./fetch-target.js";
 export { isNonPublicAddress } from "./ip-guard.js";
 export { apiTool } from "./api-tool.js";
 export { traitNames, traitSpec, type TraitSpec } from "./traits.js";
-export { mcpRegistryManifest, registryManifest } from "./bundle-manifest.js";
+export { mcpRegistryManifest } from "./bundle-manifest.js";
