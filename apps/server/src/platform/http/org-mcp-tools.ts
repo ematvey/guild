@@ -12,7 +12,7 @@ import type { ChatsCtx, GatewayCtx, IdentityCtx, InfraContext } from "../route-c
 import { hostedFileUrl } from "../store/attachments.js";
 import { IntegrationAccessStore } from "../store/integration-access.js";
 import { stageHostedAttachment } from "./attachments.js";
-import { activeActorMember, mcpText as text, registerActorMcp } from "./actor-mcp.js";
+import { activeActorMember, actorAuthenticator, mcpText as text, registerActorMcp } from "./actor-mcp.js";
 
 function integrationRef(turn: IntegrationTurn): string {
   return createHash("sha256").update(JSON.stringify(sortedJson([turn.identityKey, turn.rowConfig]))).digest("hex");
@@ -25,6 +25,46 @@ export function registerOrgMcpTools(
   access: Pick<IntegrationAccessStore, "chatAgentReach"> = new IntegrationAccessStore(ctx.integrations.pool),
 ): void {
   if (!ctx.config.mcpGateway) return;
+  const scopeFor = async (actor: Parameters<typeof activeActorMember>[1]) => {
+    const current = await activeActorMember(ctx, actor);
+    if (!current) return undefined;
+    const reach = await access.chatAgentReach(current.scope.chat_id);
+    if (!reach) return undefined;
+    return { ...current, ceilings: new Map(reach.entries.map(({ slug, ceiling }) => [slug, ceiling])) };
+  };
+  const lookup = async (actor: Parameters<typeof activeActorMember>[1], slug: string) => {
+    const current = await scopeFor(actor);
+    const ceiling = current?.ceilings.get(slug);
+    if (!current || !ceiling) return undefined;
+    const [turn] = await resolveIntegrations(ctx, current.scope.org_id, undefined, slug);
+    if (!turn) return undefined;
+    const tools = turn.tools.filter((info) => toolOffered(turn, info, ceiling, current.member.role, !current.agent.is_personal));
+    return { ...current, turn, tools };
+  };
+  const slug = z.string().min(1).max(64);
+  const authenticate = actorAuthenticator(app, ctx.config.kagent.url, "guild-shared-mcp");
+  const sharedCall = z.object({
+    integration: slug,
+    tool: z.string().min(1).max(256),
+    args: z.record(z.string(), z.unknown()),
+  }).strict();
+  app.post("/api/v1/internal/org-mcp/authorize", { bodyLimit: 32 * 1024 }, async (req, reply) => {
+    const actor = await authenticate(req.headers.authorization);
+    if (!actor) return reply.code(401).send();
+    const parsed = sharedCall.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send();
+    const { integration, tool, args } = parsed.data;
+    const resolved = await lookup(actor, integration);
+    const offered = resolved?.tools.find(({ spec }) => spec.name === tool);
+    if (!resolved || !offered || !resolved.member.email) return reply.code(403).send();
+    const { scope, member } = resolved;
+    const approved = await ctx.threads.claimKagentDispatch(
+      scope.chat_id, scope.task_id, "org_mcp_call", JSON.stringify(sortedJson(args)), offered.spec.name,
+    );
+    if (!approved) return reply.code(403).send();
+    return reply.header("cache-control", "no-store").send({ acting_as: member.email });
+  });
+
   registerActorMcp(app, {
     controllerUrl: ctx.config.kagent.url,
     audience: "guild-org-mcp",
@@ -33,28 +73,11 @@ export function registerOrgMcpTools(
     bodyLimit: 32 * 1024,
   }, (server, actor, traceparent) => {
     const unavailable = text("No authorized organization connection is available.", true);
-    const scopeFor = async () => {
-      const current = await activeActorMember(ctx, actor);
-      if (!current) return undefined;
-      const reach = await access.chatAgentReach(current.scope.chat_id);
-      if (!reach) return undefined;
-      return { ...current, ceilings: new Map(reach.entries.map(({ slug, ceiling }) => [slug, ceiling])) };
-    };
-    const lookup = async (slug: string) => {
-      const current = await scopeFor();
-      const ceiling = current?.ceilings.get(slug);
-      if (!current || !ceiling) return undefined;
-      const [turn] = await resolveIntegrations(ctx, current.scope.org_id, undefined, slug);
-      if (!turn) return undefined;
-      const tools = turn.tools.filter((info) => toolOffered(turn, info, ceiling, current.member.role, !current.agent.is_personal));
-      return { ...current, turn, tools };
-    };
-    const slug = z.string().min(1).max(64);
     server.registerTool("org_mcp_list_connections", {
       description: "List enabled organization MCP connections granted to this Agent.",
       annotations: { readOnlyHint: true },
     }, async () => {
-      const current = await scopeFor();
+      const current = await scopeFor(actor);
       if (!current) return unavailable;
       const rows = await ctx.integrations.listEnabled(current.scope.org_id);
       return text(rows.filter((row) => current.ceilings.has(row.name) && mcpEndpoint(row.config) !== undefined)
@@ -65,7 +88,7 @@ export function registerOrgMcpTools(
       inputSchema: { integration: slug },
       annotations: { readOnlyHint: true },
     }, async ({ integration }) => {
-      const resolved = await lookup(integration);
+      const resolved = await lookup(actor, integration);
       if (!resolved) return unavailable;
       return text({
         integration_ref: integrationRef(resolved.turn),
@@ -82,7 +105,7 @@ export function registerOrgMcpTools(
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     }, async (input, { signal }) => {
-      const resolved = await lookup(input.integration);
+      const resolved = await lookup(actor, input.integration);
       if (!resolved?.tools.some(({ raw }) => raw === input.tool) || input.integration_ref !== integrationRef(resolved.turn)) {
         return unavailable;
       }

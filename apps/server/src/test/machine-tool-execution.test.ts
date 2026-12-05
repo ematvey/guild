@@ -18,6 +18,8 @@ const personalAudience = Buffer.from(JSON.stringify({ aud: "guild-personal-mcp" 
 const personalAuthorization = `Bearer test.${personalAudience}.credential`;
 const orgAudience = Buffer.from(JSON.stringify({ aud: "guild-org-mcp" })).toString("base64url");
 const orgAuthorization = `Bearer test.${orgAudience}.credential`;
+const sharedAudience = Buffer.from(JSON.stringify({ aud: "guild-shared-mcp" })).toString("base64url");
+const sharedAuthorization = `Bearer test.${sharedAudience}.credential`;
 const fileAudience = Buffer.from(JSON.stringify({ aud: "guild-hosted-files" })).toString("base64url");
 const fileAuthorization = `Bearer test.${fileAudience}.credential`;
 const identity = protobuf.parse(`
@@ -58,7 +60,7 @@ describe("paired Project execution", () => {
       },
     }, {
       resolve: (call: ServerUnaryCall<object, object>, callback: sendUnaryData<object>) => {
-        if (![authorization, personalAuthorization, orgAuthorization, fileAuthorization].includes(String(call.metadata.get("authorization")[0]))) {
+        if (![authorization, personalAuthorization, orgAuthorization, sharedAuthorization, fileAuthorization].includes(String(call.metadata.get("authorization")[0]))) {
           callback({ code: 16 });
           return;
         }
@@ -105,7 +107,7 @@ describe("paired Project execution", () => {
       threads: { claimKagentDispatch: claim },
     } as unknown as Parameters<typeof registerPersonalMcpTools>[1]);
     registerOrgMcpTools(app, {
-      config: { mcpGateway: "http://gateway.example.test", kagent: { url: `http://127.0.0.1:${port}` } },
+      config: { mcpGateway: "http://gateway.example.test", kagent: { url: `http://127.0.0.1:${port}`, hostedFilesOrigin: "http://files.example.test" } },
       masterKey: () => Buffer.alloc(32),
       identity: { getUser: async (userId: string) => ({ id: userId, role: "member", email: "user@example.test" }) },
       agents: { requireAccess },
@@ -340,11 +342,30 @@ describe("paired Project execution", () => {
       const file = (await invoke("org_mcp_call", input)).json().result;
       const result = JSON.parse(file.content[0].text);
       expect(result).toMatchObject({ filename: "fixture.bin", requested_path: "fixture.bin" });
-      expect(result.message).toContain("Staged as a Thread attachment");
+      expect(result.download_url).toBe("http://files.example.test/api/v1/internal/hosted-files/" + result.attachment_id);
       expect(createAgentFile).toHaveBeenCalledWith(expect.objectContaining({
         id: result.attachment_id, chatId: "chat", orgId: "org", authorId: "agent", commandId: sessionId, sizeBytes: 3,
       }), expect.any(Function));
       expect(putAttachment).toHaveBeenCalledWith("attachments/org/" + result.attachment_id + "/fixture.bin", bytes, expect.any(AbortSignal));
+
+      const authorize = (tool: string, token = sharedAuthorization, integration = "fixture") => app.inject({
+        method: "POST", url: "/api/v1/internal/org-mcp/authorize", headers: { authorization: token },
+        payload: { integration, tool, args: { z: 1, a: 2 } },
+      });
+      upstream.mockClear();
+      claim.mockClear();
+      expect((await authorize("fixture_read", orgAuthorization)).statusCode).toBe(401);
+      expect((await authorize("fixture_read", sharedAuthorization, "denied")).statusCode).toBe(403);
+      expect((await authorize("fixture_write")).statusCode).toBe(403);
+      expect(claim).not.toHaveBeenCalled();
+      expect((await authorize("fixture_read")).statusCode).toBe(403);
+      claim.mockResolvedValueOnce(true);
+      const decision = await authorize("fixture_read");
+      expect(decision.statusCode).toBe(200);
+      expect(decision.json()).toEqual({ acting_as: "user@example.test" });
+      expect(decision.headers["cache-control"]).toBe("no-store");
+      expect(claim).toHaveBeenLastCalledWith("chat", "task", "org_mcp_call", '{"a":2,"z":1}', "fixture_read");
+      expect(upstream).not.toHaveBeenCalled();
     } finally {
       upstream.mockRestore();
       discover.mockRestore();

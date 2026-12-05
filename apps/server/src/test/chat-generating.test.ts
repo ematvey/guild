@@ -125,6 +125,17 @@ describe.skipIf(env === null)("chat generating flag", () => {
       threads.claimKagentDispatch(chat.id, task, "personal_mcp_call", args),
       threads.claimKagentDispatch(chat.id, task, "personal_mcp_call", args),
     ]).then((claims) => claims.sort())).toEqual([false, true]);
+
+    const nativeCall = `kagent:${task}:native-fixture`;
+    const nativeArgs = '{"value":1}';
+    await threads.appendEvent(chat.id, approvalRequestEvent(nativeCall, "fixture_search", nativeArgs));
+    await threads.appendEvent(chat.id, approvalDecisionEvent(nativeCall, true));
+    expect(await threads.claimKagentDispatch(chat.id, task, "org_mcp_call", nativeArgs, "other_search")).toBe(false);
+    expect(await threads.claimKagentDispatch(chat.id, task, "org_mcp_call", '{"value":2}', "fixture_search")).toBe(false);
+    expect(await Promise.all([
+      threads.claimKagentDispatch(chat.id, task, "org_mcp_call", nativeArgs, "fixture_search"),
+      threads.claimKagentDispatch(chat.id, task, "org_mcp_call", nativeArgs, "fixture_search"),
+    ]).then((claims) => claims.sort())).toEqual([false, true]);
   });
 
 });

@@ -224,6 +224,7 @@ export class ThreadStore {
    * requires a fresh approval rather than replaying the original operation. */
   async claimKagentDispatch(
     chatId: string, taskId: string, tool: "project_write_text" | "project_execute" | "personal_mcp_call" | "org_mcp_call", args: string,
+    approvalName: string = tool,
   ): Promise<boolean> {
     const result = await this.pool.query(
       `INSERT INTO kagent_dispatch_approvals(request_event_id)
@@ -236,7 +237,7 @@ export class ThreadStore {
          AND tc.org_id = c.org_id AND tc.user_id = c.user_id
        WHERE req.chat_id = $1 AND req.type = 'approval_request'
          AND starts_with(req.payload->>'call_id', 'kagent:' || $2 || ':')
-         AND req.payload->>'name' = $3 AND req.payload->>'arguments' = $4
+         AND req.payload->>'name' = $5 AND req.payload->>'arguments' = $4
          AND decision.payload->>'approved' = 'true' AND decision.payload->>'expired' = 'false'
          AND c.archived_at IS NULL AND c.deleted_at IS NULL
          AND CASE WHEN $3 IN ('personal_mcp_call', 'org_mcp_call') THEN NOT c.internal ELSE EXISTS (
@@ -247,7 +248,7 @@ export class ThreadStore {
          AND NOT EXISTS (SELECT 1 FROM kagent_dispatch_approvals claimed WHERE claimed.request_event_id = req.id)
        ORDER BY req.seq LIMIT 1
        ON CONFLICT DO NOTHING`,
-      [chatId, taskId, tool, args],
+      [chatId, taskId, tool, args, approvalName],
     );
     return result.rowCount === 1;
   }
