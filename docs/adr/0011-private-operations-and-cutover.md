@@ -46,3 +46,13 @@ Use the provider configured for the installation and preserve the existing
 deployment trust boundaries.
 [Agent Gateway's kagent integration guide](https://agentgateway.dev/docs/kubernetes/latest/integrations/agent-runtimes/kagent/) ·
 [kagent's Agent Gateway model setup](https://www.kagent.dev/docs/kagent/latest/setup/model-providers/byo-agentgateway/)
+
+The experiment serves models, direct corporate MCP, connector traffic and
+Actor-facing proxies from one active Agent Gateway data plane. The private
+dashboard reports the Kubernetes-managed gateway. Existing service names route
+to that data plane. Corporate Actor delegation, native approval and Workspace
+workload access were exercised there. The general personal MCP fixture still
+requires end-to-end verification. Gateway consolidation and Integration
+ownership are separate acceptance gates. Guild's catalog and personal grant
+storage remain in use until the corresponding shared policy and consent paths
+are verified.
