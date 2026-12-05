@@ -68,3 +68,5 @@ The tailnet MCP endpoint forwards only the corporate MCP route, explicit organiz
 The Keycloak roster for Guild sign-in must allow the Guild client’s requested `offline_access` scope before the issuer changes. Verify that the admission scope, the connector grants, and the login permissions correspond to the intended Members. A verified roster and a working test account do not establish that an existing administrator can complete a real sign-in.
 
 The experiment runs one shared Agent Gateway data plane. Retire inactive stand-alone gateway workloads after verifying that they have no running replicas. Compatibility Services that route to the shared data plane remain available while installations update their endpoint configuration.
+
+The experiment can start with a fresh database and one explicitly seeded operator in Keycloak. The experimental issuer configuration is local to that installation. Develop and production use Google. Existing experimental Member and personal connection records are outside the reset.

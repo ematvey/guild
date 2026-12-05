@@ -93,3 +93,7 @@ token retrieval disabled.
 The organization read routes for Grafana, Slack and Firecrawl use explicit Member grants in Keycloak and tool allowlists in Agent Gateway. Import the Member grants only after verifying that each connector is enabled and that its organization audience grants read access. Agent selection and its tool ceiling still constrain native calls from an Agent. The read roles do not grant write or personal access.
 
 Native kagent tool bindings must preserve the grant profile of the Guild Agent they replace. A shared kagent Agent can carry a static catalog only when all mapped Guild Agents have compatible grants. Where profiles differ, admit new Sessions to a kagent Agent selected for the applicable grants and retain the binding of existing pinned Sessions until their cutover is verified.
+
+## Experiment cutover
+
+The experimental Guild server does not publish or broker an organization or personal integration catalog. Agent Gateway serves the external MCP endpoints. kagent AgentTemplates bind their tools. Existing personal connections are outside the migration, and Members reconnect in the shared personal broker. Guild retains Thread, machine, hosted file and approval UI responsibilities.
