@@ -1,7 +1,9 @@
-// Export terminal Guild Run metadata over OTLP.
+// Export terminal Guild Runs over OTLP.
 
 import type { TraceRecordInput, TraceStore } from "../../platform/trace.js";
 import type { PlatformPool } from "../../platform/db.js";
+import { threadEventText } from "../../platform/domain/thread-events.js";
+import { kagentEventId } from "../../platform/store/turn-commands.js";
 
 async function runTraceRow(pool: PlatformPool, runId: string): Promise<Record<string, unknown> | null> {
   const res = await pool.query<Record<string, unknown>>(
@@ -19,6 +21,22 @@ async function runTraceRow(pool: PlatformPool, runId: string): Promise<Record<st
   return res.rows[0] ?? null;
 }
 
+async function hostedMessages(pool: PlatformPool, chatId: string, runId: string) {
+  const replyId = kagentEventId(`result:${runId}`);
+  const { rows } = await pool.query<{ id: string; type: string; payload: Record<string, unknown> }>(
+    `SELECT id, type, payload FROM thread_events
+     WHERE chat_id = $1 AND ((id = $2 AND type = 'user_message') OR (id = $3 AND type = 'assistant_message'))`,
+    [chatId, runId, replyId],
+  );
+  const input = rows.find(({ id }) => id === runId);
+  const output = rows.find(({ id }) => id === replyId);
+  const message = (event: typeof input, role: string, limit: number) => {
+    const content = event && threadEventText(event.type, event.payload).slice(0, limit);
+    return content ? JSON.stringify([{ role, parts: [{ type: "text", content }] }]) : undefined;
+  };
+  return { input: message(input, "user", 4_000), output: message(output, "assistant", 16_000) };
+}
+
 export function mirrorFinishedRun(
   pool: PlatformPool,
   trace: TraceStore | undefined,
@@ -29,8 +47,12 @@ export function mirrorFinishedRun(
   return trace.trackWrite(runTraceRow(pool, runId).then(async (row) => {
     if (row === null) return;
     const chatId = row["chat_id"] === null ? null : String(row["chat_id"]);
+    const messages = hosted && chatId !== null && trace.capturesOtlpContent
+      ? await hostedMessages(pool, chatId, runId).catch(() => undefined)
+      : undefined;
     await trace.recordTrace({
       ...hosted,
+      ...messages,
       trace_id: String(row["id"]),
       org_id: String(row["org_id"]),
       user_id: row["user_id"] === null ? null : String(row["user_id"]),
