@@ -50,7 +50,12 @@ tools. Grafana's upstream authorization headers come from a Kubernetes
 Secret referenced by the backend. Slack's upstream account belongs to its
 connector deployment. Restricted service clients completed live reads without
 Guild, and kagent discovered both catalogs through the shared gateway.
-Production Member and Agent grants remain a cutover requirement.
+The organization routes also accept a scoped token from the experiment's
+Keycloak realm. A direct verifier exercised discovery for Firecrawl, Grafana
+and Slack and completed Grafana and Slack reads. All three routes rejected
+tokens with the wrong audience. kagent has token-passthrough MCP resources for
+these routes. A live delegated kagent Turn and Member grants remain cutover
+requirements.
 
 ## Personal OAuth pilot
 
