@@ -9,6 +9,7 @@ import { registerMachineTools } from "../platform/http/machine-tools.js";
 import { registerPersonalMcpTools } from "../platform/http/personal-mcp-tools.js";
 import { registerHostedAttachmentRoutes } from "../platform/http/attachments.js";
 import { registerOrgMcpTools } from "../platform/http/org-mcp-tools.js";
+import * as connectorExecution from "../integrations/execute.js";
 import * as plugins from "../integrations/plugins.js";
 
 const sessionId = "00000000-0000-4000-8000-000000000001";
@@ -38,6 +39,11 @@ describe("paired Project execution", () => {
   const connectionHeaders = vi.fn();
   const orgReach = vi.fn();
   const audit = vi.fn();
+  const putAttachment = vi.fn(async () => {});
+  const createAgentFile = vi.fn(async (input: { id: string; filename: string }, persist: () => Promise<void>) => {
+    await persist();
+    return input;
+  });
   let port: number;
 
   beforeAll(async () => {
@@ -107,6 +113,8 @@ describe("paired Project execution", () => {
       chats: { activeMemberForSession: activeMember },
       threads: { claimKagentDispatch: claim },
       events: { emit: audit },
+      attachments: { createAgentFile },
+      objects: { put: putAttachment },
       integrationSecrets: { resolve: async () => [] },
     } as unknown as Parameters<typeof registerOrgMcpTools>[1], { chatAgentReach: orgReach });
 
@@ -315,6 +323,30 @@ describe("paired Project execution", () => {
       expect(claim).toHaveBeenLastCalledWith("chat", "task", "org_mcp_call",
         JSON.stringify({ args: {}, integration: "fixture", integration_ref: descriptor.integration_ref, tool: "read" }));
       expect(audit).toHaveBeenCalledWith("org", "integration.tool_called", expect.objectContaining({ via: "hosted", ok: true }));
+      activeMember.mockResolvedValue({
+        chat_id: "chat", task_id: "task", org_id: "org", user_id: "member", agent_id: "agent", command_id: sessionId,
+      });
+      const bytes = Buffer.from([255, 0, 42]);
+      const connector = vi.spyOn(connectorExecution, "callPlugin").mockResolvedValueOnce({
+        content: "saved to reports/fixture.bin",
+        file: { path: "reports/fixture.bin", bytes, contentType: "application/octet-stream" },
+      });
+      try {
+        expect((await invoke("org_mcp_call", input)).json().result.isError).toBe(true);
+        expect(connector).not.toHaveBeenCalled();
+        claim.mockResolvedValueOnce(true);
+        const file = (await invoke("org_mcp_call", input)).json().result;
+        const result = JSON.parse(file.content[0].text);
+        expect(result).toMatchObject({ filename: "fixture.bin", requested_path: "reports/fixture.bin" });
+        expect(result.message).toContain("Staged as a Thread attachment");
+        expect(createAgentFile).toHaveBeenCalledWith(expect.objectContaining({
+          id: result.attachment_id, chatId: "chat", orgId: "org", authorId: "agent", commandId: sessionId, sizeBytes: 3,
+        }), expect.any(Function));
+        expect(putAttachment).toHaveBeenCalledWith("attachments/org/" + result.attachment_id + "/fixture.bin", bytes, expect.any(AbortSignal));
+      } finally {
+        connector.mockRestore();
+      }
+
     } finally {
       upstream.mockRestore();
       discover.mockRestore();

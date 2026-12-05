@@ -12,7 +12,7 @@ export interface ToolOutcome {
    *  its working folder. The caller writes them before the model sees the
    *  result, so the file is a real file the ordinary tools can read. The
    *  script API has no environment and drops the payload. */
-  file?: { path: string; bytes: Buffer };
+  file?: { path: string; bytes: Buffer; contentType?: string };
 }
 
 /** A decoded JSON object: tool arguments, configs and vendor payloads

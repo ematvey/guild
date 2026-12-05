@@ -12,7 +12,7 @@ import type { ToolClass } from "../platform/domain/tool-class.js";
 import { auditError, callPlugin } from "./execute.js";
 import { resolveIntegrations, unnamespacedTool, type IntegrationGateway, type IntegrationTurn } from "./plugins.js";
 import { scopeCeiling, toolCurate, toolOffered, type IntegrationScope } from "./policy.js";
-import type { JsonObject } from "./shared.js";
+import type { JsonObject, ToolOutcome } from "./shared.js";
 
 /** The caller of the script API: an org member (session) or an org API key.
  *  API keys act with their creating user's role (usage attributes the same
@@ -104,6 +104,7 @@ export async function runMemberTool(
   audit: { via: "script" | "app" | "hosted"; app_id?: string; function?: string },
   signal?: AbortSignal,
   traceparent?: string,
+  stageFile?: (file: NonNullable<ToolOutcome["file"]>) => Promise<string>,
 ): Promise<MemberToolResult> {
   const callId = crypto.randomUUID();
   const started = Date.now();
@@ -116,7 +117,8 @@ export async function runMemberTool(
       actingAs,
       traceparent,
     }, signal);
-    body = { ok: true, content: outcome.content, meta: outcome.meta ?? null };
+    const content = outcome.file && stageFile ? await stageFile(outcome.file) : outcome.content;
+    body = { ok: true, content, meta: outcome.meta ?? null };
   } catch (error) {
     body = { ok: false, error: (error as Error).message };
   }

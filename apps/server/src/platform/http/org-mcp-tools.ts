@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { AgentStore } from "../../agents/store.js";
@@ -7,8 +8,9 @@ import { runMemberTool } from "../../integrations/member-tools.js";
 import { resolveIntegrations, type IntegrationTurn } from "../../integrations/plugins.js";
 import { toolOffered } from "../../integrations/policy.js";
 import { sortedJson } from "../domain/json.js";
-import type { ChatsCtx, GatewayCtx, IdentityCtx } from "../route-contexts.js";
+import type { ChatsCtx, GatewayCtx, IdentityCtx, InfraContext } from "../route-contexts.js";
 import { IntegrationAccessStore } from "../store/integration-access.js";
+import { stageHostedAttachment } from "./attachments.js";
 import { activeActorMember, mcpText as text, registerActorMcp } from "./actor-mcp.js";
 
 function integrationRef(turn: IntegrationTurn): string {
@@ -17,7 +19,7 @@ function integrationRef(turn: IntegrationTurn): string {
 
 export function registerOrgMcpTools(
   app: FastifyInstance,
-  ctx: GatewayCtx & Pick<IdentityCtx, "config" | "identity" | "events">
+  ctx: GatewayCtx & Pick<IdentityCtx, "config" | "identity" | "events" | "attachments"> & Pick<InfraContext, "objects">
     & Pick<ChatsCtx, "chats" | "threads"> & { agents: Pick<AgentStore, "requireAccess"> },
   access: Pick<IntegrationAccessStore, "chatAgentReach"> = new IntegrationAccessStore(ctx.integrations.pool),
 ): void {
@@ -70,7 +72,7 @@ export function registerOrgMcpTools(
       });
     });
     server.registerTool("org_mcp_call", {
-      description: "Invoke a tool on an organization MCP connection after Member approval of the exact call.",
+      description: "Invoke a tool on an organization MCP connection after Member approval of the exact call. If the result names an attachment, use the Thread file helper to fetch it into the working folder.",
       inputSchema: {
         integration: slug,
         integration_ref: z.string().regex(/^[0-9a-f]{64}$/),
@@ -90,7 +92,17 @@ export function registerOrgMcpTools(
       }
       const result = await runMemberTool(ctx, ctx.events, {
         org: scope.org_id, userId: member.id, email: member.email, role: member.role,
-      }, turn, input.tool, input.args, member.email, { via: "hosted" }, AbortSignal.any([signal, AbortSignal.timeout(20_000)]), traceparent);
+      }, turn, input.tool, input.args, member.email, { via: "hosted" }, AbortSignal.any([signal, AbortSignal.timeout(20_000)]), traceparent,
+      async ({ path, bytes, contentType }) => {
+        const attachment = await stageHostedAttachment(ctx, scope, basename(path.replaceAll("\\", "/")),
+          contentType ?? "application/octet-stream", bytes);
+        return JSON.stringify({
+          attachment_id: attachment.id,
+          filename: attachment.filename,
+          requested_path: path,
+          message: "Staged as a Thread attachment. Fetch it with the Thread file helper before using the requested path.",
+        });
+      });
       return result.ok ? text(result.content.slice(0, 32_768)) : text("The organization tool outcome could not be confirmed.", true);
     });
   });

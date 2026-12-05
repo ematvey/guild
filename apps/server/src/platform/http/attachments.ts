@@ -117,6 +117,26 @@ export function registerAttachmentRoutes(
   });
 }
 
+export function stageHostedAttachment(
+  ctx: Pick<IdentityCtx, "attachments"> & Pick<InfraContext, "objects">,
+  scope: { org_id: string; chat_id: string; agent_id: string; command_id: string },
+  rawFilename: string,
+  rawContentType: string,
+  bytes: Buffer,
+) {
+  const filename = safeFilename(rawFilename);
+  if (!filename) throw ApiError.badRequest("bad filename");
+  if (bytes.length > MAX_ATTACHMENT_BYTES) throw ApiError.badRequest("attachment is too large");
+  const contentType = safeContentType(rawContentType);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const id = uuidv5(scope.command_id, JSON.stringify([filename, contentType, digest]));
+  const key = attachmentObjectKey(scope.org_id, id, filename);
+  return ctx.attachments.createAgentFile({
+    id, orgId: scope.org_id, chatId: scope.chat_id, authorId: scope.agent_id, commandId: scope.command_id,
+    filename, contentType, sizeBytes: bytes.length, objectKey: key,
+  }, () => ctx.objects.put(key, bytes, AbortSignal.timeout(30_000)));
+}
+
 export function registerHostedAttachmentRoutes(
   app: FastifyInstance,
   ctx: Pick<IdentityCtx, "config" | "identity" | "attachments"> &
@@ -166,21 +186,11 @@ export function registerHostedAttachmentRoutes(
   app.post(base + "/:commandId", { bodyLimit: MAX_ATTACHMENT_BYTES }, async (req, reply) => {
     const scope = await scopeOf(req);
     if (parseUuidParam(req, "commandId") !== scope.command_id) throw ApiError.notFound("no active Turn");
-    const rawName = queryParam(req, "filename");
-    const filename = rawName === undefined ? null : safeFilename(rawName);
-    if (!filename) throw ApiError.badRequest("bad filename");
-    const contentType = safeContentType(queryParam(req, "content_type") ?? "application/octet-stream");
     if (!Buffer.isBuffer(req.body) || req.headers["content-type"] !== "application/octet-stream") {
       throw ApiError.badRequest("an application/octet-stream body is required");
     }
-    const bytes = req.body;
-    const digest = createHash("sha256").update(bytes).digest("hex");
-    const id = uuidv5(scope.command_id, JSON.stringify([filename, contentType, digest]));
-    const key = attachmentObjectKey(scope.org_id, id, filename);
-    const row = await ctx.attachments.createAgentFile({
-      id, orgId: scope.org_id, chatId: scope.chat_id, authorId: scope.agent_id, commandId: scope.command_id,
-      filename, contentType, sizeBytes: bytes.length, objectKey: key,
-    }, () => ctx.objects.put(key, bytes, AbortSignal.timeout(30_000)));
+    const row = await stageHostedAttachment(ctx, scope, queryParam(req, "filename") ?? "",
+      queryParam(req, "content_type") ?? "application/octet-stream", req.body);
     return reply.header("cache-control", "no-store").send(sortedJson(row));
   });
 }

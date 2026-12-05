@@ -319,7 +319,7 @@ async function gmailGetAttachment(config: JsonObject, args: JsonObject, token: s
   if (bytes === null) throw new Error("gmail attachment data is not valid base64url");
   return {
     content: `attachment ${filename} (${bytes.length} bytes, ${contentType}) saved to ${destination}`,
-    file: { path: destination, bytes },
+    file: { path: destination, bytes, contentType },
   };
 }
 
@@ -453,7 +453,7 @@ async function driveGetFile(config: JsonObject, args: JsonObject, token: string)
   const bytes = await fetchBytes(url, { headers: { authorization: `Bearer ${token}` } }, "drive");
   return {
     content: `file ${filename} (${bytes.length} bytes, ${contentType}) saved to ${destination}`,
-    file: { path: destination, bytes },
+    file: { path: destination, bytes, contentType },
   };
 }
 
