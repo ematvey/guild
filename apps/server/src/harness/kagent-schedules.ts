@@ -152,7 +152,8 @@ export class KagentSchedules {
   }
 
   private request<T>(method: "CreateScheduledRun" | "GetScheduledRun" | "UpdateScheduledRun" | "ListScheduledRunExecutions" | "DeleteScheduledRun" | "TriggerScheduledRun", owner: string, payload: object): Promise<T | null> {
-    const md = new Metadata();
+    // Allow the channel to connect within the existing RPC deadline.
+    const md = new Metadata({ waitForReady: true });
     md.set("x-user-id", owner);
     const requestType = schema.lookupType(method + "Request");
     const responseType = schema.lookupType(method + "Response");
@@ -316,6 +317,7 @@ export class KagentSchedules {
     if (code === status.FAILED_PRECONDITION || code === status.ALREADY_EXISTS) {
       throw ApiError.conflict("schedule_conflict", "kagent rejected the schedule action");
     }
+    this.log.warn({ grpcStatus: code }, "kagent schedule action unavailable");
     throw new ApiError(502, "schedule_unavailable", "Could not confirm the schedule action with kagent");
   }
 
