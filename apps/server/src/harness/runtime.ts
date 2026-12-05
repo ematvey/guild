@@ -37,7 +37,7 @@ export class GuildRuntime {
       maxChildrenPerNode: config.agentMaxChildrenPerNode,
     });
     this.turns = new KagentTurns(
-      config.kagent, pool, stores, agents, log, config.hindsight,
+      config.kagent, pool, stores, agents, log, config.hindsight, config.oidc,
     );
     this.skillsRuntime = new SkillRuntime({
       log,

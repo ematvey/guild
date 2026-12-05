@@ -162,6 +162,14 @@ export class IdentityStore {
     }
   }
 
+  async oidcSubject(userId: string, orgId: string, issuer: string): Promise<string | null> {
+    const result = await this.pool.query<{ oidc_subject: string }>(
+      "SELECT oidc_subject FROM users WHERE id = $1 AND org_id = $2 AND oidc_issuer = $3 AND identity_type = 'oidc'",
+      [userId, orgId, issuer],
+    );
+    return result.rows[0]?.oidc_subject ?? null;
+  }
+
   async findByOidcSubject(orgId: string, issuer: string, subject: string): Promise<UserRow | null> {
     const res = await this.pool.query<UserRow>(
       `SELECT ${USER_COLUMNS} FROM users WHERE org_id = $1 AND oidc_issuer = $2 AND oidc_subject = $3`,

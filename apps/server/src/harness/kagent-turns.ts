@@ -65,6 +65,7 @@ export class KagentTurns {
     private readonly agents: Pick<AgentStore, "requireAccess" | "runs">,
     private readonly log: Logger,
     private readonly memoryConfig?: Config["hindsight"],
+    private readonly oidc?: Config["oidc"],
   ) {
     const url = new URL(config.url);
     this.sessionClient = new Client(url.host, url.protocol === "https:" ? credentials.createSsl() : credentials.createInsecure());
@@ -302,14 +303,15 @@ export class KagentTurns {
     }
   }
 
-  private approvalCalls(task: A2aTask): { id: string; name: string; args: unknown }[] {
+  private approvalCalls(task: A2aTask): { id: string; callId?: string; name: string; args: unknown }[] {
     if (task.status.state !== "TASK_STATE_INPUT_REQUIRED") return [];
     const pause = task.status.message?.metadata?.[HITL_EXTENSION] as { type?: string; tools?: unknown[] } | undefined;
     if (pause?.type !== "tool_approval_request" || !Array.isArray(pause.tools)) return [];
     return pause.tools.flatMap((raw) => {
       if (typeof raw !== "object" || raw === null || !("id" in raw) || !("name" in raw)
         || typeof raw.id !== "string" || typeof raw.name !== "string") return [];
-      return [{ id: raw.id, name: raw.name, args: "args" in raw ? raw.args : {} }];
+      const callId = "call_id" in raw && typeof raw.call_id === "string" ? raw.call_id : undefined;
+      return [{ id: raw.id, callId, name: raw.name, args: "args" in raw ? raw.args : {} }];
     });
   }
 
@@ -325,6 +327,44 @@ export class KagentTurns {
         approvalRequestEvent(id, call.name, JSON.stringify(sortedJson(call.args))),
         kagentEventId(`approval:${id}`),
       );
+    }
+  }
+
+  private async recordCorporateDecision(
+    command: KagentCommand, agent: string, sessionId: string | null,
+    call: ReturnType<KagentTurns["approvalCalls"]>[number], approved: boolean,
+  ): Promise<void> {
+    const config = this.oidc?.mcpApprovals;
+    if (!config || !this.oidc) return;
+    const agentName = agent.includes("/") ? agent : `kagent/${agent}`;
+    const binding = config.tools.get(`${agentName}:${call.name}`);
+    if (!binding) return;
+    const member = await this.stores.identity.oidcSubject(command.user_id, command.org_id, this.oidc.issuer);
+    if (!member || !sessionId || !call.callId) {
+      throw ApiError.conflict("approval_identity_unavailable", "The shared approval identity is unavailable");
+    }
+    const [target, tool] = binding.split("/");
+    const post = (path: string, body: unknown) => fetch(config.origin + path, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(5_000),
+      headers: { Authorization: `Bearer ${config.key}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const request = { member, actor_session: sessionId };
+    const prepared = await post("/internal/requests", {
+      ...request, call_id: call.callId, target, tool, arguments: call.args,
+    });
+    if (prepared.status !== 200 && prepared.status !== 201) {
+      await prepared.body?.cancel();
+      throw ApiError.conflict("shared_approval_unavailable", "The shared approval request could not be prepared");
+    }
+    const reference = await prepared.text();
+    if (!/^[A-Za-z0-9_-]{32}$/.test(reference)) throw new Error("Invalid shared approval reference");
+    const decision = await post("/internal/decisions", {
+      ...request, reference, decision: approved ? "approved" : "denied",
+    });
+    if (decision.status !== 204) {
+      await decision.body?.cancel();
+      throw ApiError.conflict("shared_approval_unavailable", "The shared approval decision was rejected");
     }
   }
 
@@ -347,6 +387,9 @@ export class KagentTurns {
     const decisions = await Promise.all(calls.map((call) =>
       this.stores.threads.latestApprovalDecision(chatId, this.callId(task, call.id))));
     if (decisions.some((decision) => decision === null)) return;
+    for (const [index, call] of calls.entries()) {
+      await this.recordCorporateDecision(command, session.agent, session.sessionId, call, decisions[index]!.approved);
+    }
     const approvals = calls.map((call, index) => {
       const decision = decisions[index]!;
       return { id: call.id, approved: decision.approved, ...(decision.reason ? { rejection_reason: decision.reason } : {}) };

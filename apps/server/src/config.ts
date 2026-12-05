@@ -14,6 +14,7 @@ export interface OidcProviderConfig {
   clientId: string;
   clientSecret: string;
   mcpExchange?: { audience: string; scope?: string; gatewayKey: string };
+  mcpApprovals?: { origin: string; key: string; tools: ReadonlyMap<string, string> };
 }
 
 export function oidcProviderKey(provider: OidcProviderConfig): string {
@@ -187,6 +188,33 @@ function parseOidcProvider(env: NodeJS.ProcessEnv): OidcProviderConfig | undefin
     throw new Error("Corporate MCP requires an OIDC provider, audience and a base64url gateway key");
   }
 
+  const approvalUrl = env.GUILD_CORPORATE_APPROVAL_ORIGIN?.trim();
+  const approvalKey = env.GUILD_CORPORATE_APPROVAL_KEY;
+  const approvalTools = env.GUILD_CORPORATE_APPROVAL_TOOLS;
+  const tools = new Map<string, string>();
+  if (approvalUrl || approvalKey || approvalTools) {
+    if (!audience || !gatewayKey || !approvalUrl || !approvalKey || !approvalTools
+        || !/^[A-Za-z0-9_-]{43,128}$/.test(approvalKey)) {
+      throw new Error("Corporate approvals require MCP exchange, an HTTPS origin, a key and tool bindings");
+    }
+    const origin = new URL(approvalUrl);
+    if (origin.protocol !== "https:" || origin.username || origin.password || origin.search || origin.hash || origin.pathname !== "/") {
+      throw new Error("GUILD_CORPORATE_APPROVAL_ORIGIN must be an HTTPS origin");
+    }
+    const bindings: unknown = JSON.parse(approvalTools);
+    if (!bindings || typeof bindings !== "object" || Array.isArray(bindings)) {
+      throw new Error("GUILD_CORPORATE_APPROVAL_TOOLS must map kagent Agent and tool names to connector target and tool");
+    }
+    for (const [binding, target] of Object.entries(bindings)) {
+      if (!/^[a-z0-9.-]+\/[a-z0-9.-]+:[A-Za-z0-9_.-]+$/.test(binding)
+          || typeof target !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(target)) {
+        throw new Error("Invalid corporate approval tool binding");
+      }
+      tools.set(binding, target);
+    }
+    if (!tools.size) throw new Error("Corporate approvals require at least one tool binding");
+  }
+
   if (!issuer && !clientId && !clientSecret) return undefined;
   if (!issuer || !clientId || !clientSecret) {
     throw new Error("OIDC requires GUILD_OIDC_ISSUER, GUILD_OIDC_CLIENT_ID and GUILD_OIDC_CLIENT_SECRET");
@@ -198,7 +226,8 @@ function parseOidcProvider(env: NodeJS.ProcessEnv): OidcProviderConfig | undefin
     throw new Error("GUILD_OIDC_ISSUER must be an HTTPS issuer URL (HTTP is allowed on loopback)");
   }
   return { issuer: issuer.replace(/\/+$/, ""), clientId, clientSecret,
-    ...(audience && gatewayKey ? { mcpExchange: { audience, scope, gatewayKey } } : {}) };
+    ...(audience && gatewayKey ? { mcpExchange: { audience, scope, gatewayKey } } : {}),
+    ...(approvalUrl && approvalKey ? { mcpApprovals: { origin: new URL(approvalUrl).origin, key: approvalKey, tools } } : {}) };
 }
 
 function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
