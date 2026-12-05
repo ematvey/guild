@@ -89,3 +89,5 @@ token retrieval disabled.
 - With Guild stopped, a separately authenticated client can discover and invoke its permitted shared tools. A write requiring approval uses the same shared service as a request surfaced in Guild.
 - A personal tool works for its connected Member through the shared infrastructure. Requests missing delegation or carrying another Member's identity fail. Provider consent, refresh and revocation work without Guild storing or forwarding upstream credentials.
 - Once each binding is verified, remove the Guild catalog, secret, and broker paths associated with that binding. Preserve existing account grants where the provider permits migration and direct affected Members to reauthorize when it requires fresh consent.
+
+The organization read routes for Grafana, Slack and Firecrawl use explicit Member grants in Keycloak and tool allowlists in Agent Gateway. Import the Member grants only after verifying that each connector is enabled and that its organization audience grants read access. Agent selection and its tool ceiling still constrain native calls from an Agent. The read roles do not grant write or personal access.
