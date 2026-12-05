@@ -184,6 +184,8 @@ export function registerHostedAttachmentRoutes(
     }
     const row = await stageHostedAttachment(ctx, scope, queryParam(req, "filename") ?? "",
       queryParam(req, "content_type") ?? "application/octet-stream", req.body);
-    return reply.header("cache-control", "no-store").send(sortedJson(row));
+    return reply.header("cache-control", "no-store").send(sortedJson({
+      ...row, download_url: hostedFileUrl(hostedFilesOrigin, row.id),
+    }));
   });
 }

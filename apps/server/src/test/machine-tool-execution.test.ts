@@ -362,7 +362,7 @@ describe("paired Project execution", () => {
       claim.mockResolvedValueOnce(true);
       const decision = await authorize("fixture_read");
       expect(decision.statusCode).toBe(200);
-      expect(decision.json()).toEqual({ acting_as: "user@example.test" });
+      expect(decision.json()).toEqual({ acting_as: "user@example.test", command_id: sessionId });
       expect(decision.headers["cache-control"]).toBe("no-store");
       expect(claim).toHaveBeenLastCalledWith("chat", "task", "org_mcp_call", '{"a":2,"z":1}', "fixture_read");
       expect(upstream).not.toHaveBeenCalled();

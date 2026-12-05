@@ -62,7 +62,7 @@ export function registerOrgMcpTools(
       scope.chat_id, scope.task_id, "org_mcp_call", JSON.stringify(sortedJson(args)), offered.spec.name,
     );
     if (!approved) return reply.code(403).send();
-    return reply.header("cache-control", "no-store").send({ acting_as: member.email });
+    return reply.header("cache-control", "no-store").send({ acting_as: member.email, command_id: scope.command_id });
   });
 
   registerActorMcp(app, {
