@@ -90,6 +90,15 @@ audiences and require approval on the `org_mcp_call` binding. Give the personal
 and organization RemoteMCPServers distinct origins so kagent can install
 separate Actor credentials for each authority.
 
+Independent workloads connect to a separate internal listener on the same
+gateway. Configure its trusted issuer, verification keys, and dedicated token
+audience. Bind access to the verified workload identity and constrain the
+allowed tool catalog and operations at that listener. In Kubernetes, project
+a short-lived ServiceAccount token with the listener's audience and bind
+permissions to both the service account subject and UID. Refresh pinned JWKS
+from the issuer before signing-key rotation. A delegated upstream identity is
+assigned in gateway policy, and the caller supplies only the MCP arguments.
+
 ## OIDC sign-in
 
 Set `GUILD_OIDC_ISSUER`, `GUILD_OIDC_CLIENT_ID` and
