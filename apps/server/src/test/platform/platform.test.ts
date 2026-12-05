@@ -4,6 +4,7 @@
 // routes, events emission with LISTEN/NOTIFY, and the time/uuid helpers.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createPlatformTestEnv, type PlatformTestEnv } from "../support/platform-env.js";
@@ -313,6 +314,7 @@ describe("OIDC login round-trip against a mock IdP", () => {
   let idp: Server;
   let idpOrigin = "";
   let userinfoHits = 0;
+  let tokenVerifier = "";
   /** Refresh-grant calls the mock IdP answered, and whether it refuses
    *  them (a suspended/deleted account). */
   let refreshHits = 0;
@@ -351,6 +353,7 @@ describe("OIDC login round-trip against a mock IdP", () => {
           }
           expect(body).toContain("grant_type=authorization_code");
           expect(body).toContain("code=the-code");
+          tokenVerifier = new URLSearchParams(body).get("code_verifier") ?? "";
           expect(body).toContain("client_id=mock-client");
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ access_token: "idp-access-token", refresh_token: "idp-refresh-token" }));
@@ -396,6 +399,7 @@ describe("OIDC login round-trip against a mock IdP", () => {
     const location = new URL(loginRedirect.headers.location as string);
     expect(location.origin + location.pathname).toBe(`${idpOrigin}/auth`);
     const state = location.searchParams.get("state")!;
+    expect(location.searchParams.get("code_challenge_method")).toBe("S256");
     const setCookie = loginRedirect.headers["set-cookie"];
     const cookie = Array.isArray(setCookie) ? setCookie[0]! : (setCookie as string)!;
     expect(cookie).toContain("guild_oidc_nonce=");
@@ -406,6 +410,9 @@ describe("OIDC login round-trip against a mock IdP", () => {
       headers: { cookie: `guild_oidc_nonce=${nonce}` },
     });
     expect(callback.statusCode).toBe(302);
+    expect(tokenVerifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(location.searchParams.get("code_challenge"))
+      .toBe(createHash("sha256").update(tokenVerifier).digest("base64url"));
     const target = new URL(callback.headers.location as string, "http://x");
     expect(target.hash).toContain("#oidc_token=");
     expect(target.hash).toContain(`email=${encodeURIComponent("sso-flow@example.test")}`);

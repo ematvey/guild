@@ -2,7 +2,7 @@
 // the org's IdP, provisioning
 // identity_type='oidc' users on first login.
 
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import { encryptSecret } from "../crypto.js";
@@ -27,6 +27,11 @@ interface OidcStateClaims {
 
 function b64url(input: Buffer | string): string {
   return Buffer.from(input).toString("base64url");
+}
+
+/** Derive a server-only PKCE verifier from the browser-bound signed state. */
+function codeVerifier(ctx: IdentityCtx, state: string): string {
+  return createHmac("sha256", ctx.config.jwtSecret).update("oidc-pkce:").update(state).digest("base64url");
 }
 
 /** The OIDC state token: an HS256 JWT. */
@@ -238,6 +243,8 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
       ["redirect_uri", redirectUri],
       ["scope", "openid email profile offline_access"],
       ["state", state],
+      ["code_challenge", createHash("sha256").update(codeVerifier(ctx, state)).digest("base64url")],
+      ["code_challenge_method", "S256"],
       // Offline access is what makes activity revalidation possible: the
       // refresh token is the only credential Guild holds for the user at the
       // IdP (platform/idp-recheck.ts).
@@ -275,6 +282,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
         body: new URLSearchParams({
           grant_type: "authorization_code",
           code,
+          code_verifier: codeVerifier(ctx, stateParam),
           redirect_uri: redirectUri,
           client_id: row.clientId,
           client_secret: row.clientSecret,
