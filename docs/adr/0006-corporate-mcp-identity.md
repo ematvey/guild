@@ -21,4 +21,6 @@ An isolated Keycloak 26.8.2 realm and Agent Gateway verified the same stable sub
 
 Guild binds the verified issuer and subject during OIDC sign-in and stores an optional provider refresh token for account revalidation. Corporate MCP still needs a source credential authorized for delegated exchange. [Guild OIDC callback](../../apps/server/src/platform/http/oidc.ts)
 
+Guild's OIDC routes completed two full sign-ins against the disposable Keycloak realm. They bound the existing OIDC Member to the same issuer and subject seen by the direct MCP registration, kept the same Member ID on the second sign-in, and stored a refresh credential. The realm granted `offline_access` to the Guild client and test Member because the login requests offline access for revalidation. The deployed Google sign-in and production corporate issuer setup remain separate verification targets.
+
 Corporate OAuth for Claude and Codex and actual on-behalf-of exchange for Guild Actors are accepted target behavior. Provider registration, immutable subject mapping, team freshness and revocation strategy, key rotation, exchange policy, and validation against each target client remain open. Verify that one Member receives the same upstream identity and effective tool grants in each client, and that a workload cannot acquire those permissions using its own token.
