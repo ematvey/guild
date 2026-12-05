@@ -42,6 +42,17 @@ argument policy before dispatch. The verification identity can discover the
 catalog independently of Guild. Member and team bindings, the other shared
 connectors, and personal consent and delegation remain cutover requirements.
 
+## Personal OAuth pilot
+
+The isolated personal OAuth pilot evaluates ContextForge for upstream consent
+and per-Member grant storage. Its authenticated API exposes authorization,
+callback and token status endpoints. Agent Gateway remains the client-facing
+entry point. A shared identity provider must bind the same verified subject
+to consent and tool execution before a personal connector is enabled. The
+pilot must prove consent, refresh, account isolation, and revocation with the
+installation's provider. Existing Guild records remain available until that
+verification passes. [ContextForge upstream OAuth](https://ibm.github.io/mcp-context-forge/1.1.x/manage/oauth/)
+
 ## Acceptance criteria
 
 - The experimental installation has one Agent Gateway deployment. Its private admin interface serves the configuration for the model and MCP routes used by kagent and direct clients.
