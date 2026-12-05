@@ -44,3 +44,17 @@ The private Guild pilot handles configured corporate tool decisions through the 
 Native Codex and Claude Code connected directly to the live private Gateway with OAuth bearers issued by the pilot realm. Each discovered the connector, performed a read, requested a write, and retried after approval through the corporate decision page. Each test counted one write and verified replay denial. Those write tests acquired the OAuth bearers outside the clients. Both native clients also completed S256 PKCE through live Gateway discovery with their own client registrations. Claude confirmed an authenticated MCP connection and Codex discovered tools and performed a read. Claude requests the offline access scope.
 
 Before retiring the Guild broker, verify the [corporate MCP cutover](0005-direct-corporate-mcp.md#deployed-pilot-and-cutover) with the shared approval page and Guild chat against the same records. Include revoked grants, changed arguments and connector revision, expiry, concurrent replay and cross-client audit attribution. Use a reversible test write on an isolated connector target and count upstream dispatches.
+
+## Gateway transport
+
+The Kubernetes-managed gateway authenticates to the approval processor with a
+client certificate from a dedicated trust root. The processor verifies the
+certificate and separately checks the verified Member, caller, connector
+revision and exact call. Kubernetes Secrets hold the private keys. A private
+network policy restricts the processor listener to the shared gateway.
+
+A direct corporate OAuth client verified tool discovery, live grant revocation,
+an HTTPS approval, a single approved synthetic write, and replay rejection
+through the shared gateway. The concurrent receipt probe dispatched once across
+six initialized MCP sessions. The Guild Actor route has its own delegation
+cutover requirement.
