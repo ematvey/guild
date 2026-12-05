@@ -58,12 +58,6 @@ COPY apps/control-center/src ./apps/control-center/src
 RUN npm run build --workspace apps/desktop
 RUN npm run build:control
 
-# Sandboxes bootstrap this standalone file client through the Actor route.
-FROM golang:1.26-bookworm AS hosted-files
-WORKDIR /build
-COPY deploy/kubernetes/hosted-files/main.go .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /guild-files main.go
-
 # Runtime stage: Bun executes the TS sources directly (no server compile);
 # production deps (hoisted into /app/node_modules) + the sources.
 FROM node:22-slim
@@ -88,7 +82,6 @@ RUN node -e '\
   fs.writeFileSync(file, JSON.stringify(manifest));' "$GUILD_BUILD_VERSION" "$GUILD_BUILD_COMMIT"
 # The server sources Bun runs.
 COPY apps/server/src ./apps/server/src
-COPY --from=hosted-files /guild-files ./apps/server/assets/guild-files
 # The @guild/wire package the server imports resolve through node_modules:
 # the workspace symlink points here, so the package must exist at runtime too.
 COPY --from=build /app/packages/wire ./packages/wire

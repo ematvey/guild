@@ -99,6 +99,13 @@ permissions to both the service account subject and UID. Refresh pinned JWKS
 from the issuer before signing-key rotation. A delegated upstream identity is
 assigned in gateway policy, and the caller supplies only the MCP arguments.
 
+Set `GUILD_HOSTED_FILES_ORIGIN` to the internal Agent Gateway origin used by
+hosted Actors. Route `/api/v1/internal/hosted-files` to Guild and admit the
+Substrate egress gateway on that listener. The Actor destination policy must
+inject its JWT in the `Authorization` header on ordinary HTTP requests and
+include the `guild-hosted-files` and `kagent-agent-info` audiences. Guild checks
+the Actor's current Thread and Turn for downloads and uploads.
+
 ## OIDC sign-in
 
 Set `GUILD_OIDC_ISSUER`, `GUILD_OIDC_CLIENT_ID` and
