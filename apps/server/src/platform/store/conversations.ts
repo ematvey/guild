@@ -18,6 +18,30 @@ export class ConversationMapStore {
     return result.rows[0] ?? null;
   }
 
+  /** Keep title writes ordered with the Thread rename until kagent acknowledges. */
+  withSessionTitle(
+    chatId: string,
+    write: (session: { org_id: string; user_id: string; title: string | null; kagent_session_id: string }) => Promise<void>,
+  ): Promise<void> {
+    return withTransaction(this.pool, async (client) => {
+      const { rows: [session] } = await client.query<Parameters<typeof write>[0]>(
+        `SELECT org_id, user_id, title, kagent_session_id FROM chats
+         WHERE id = $1 AND NOT internal AND deleted_at IS NULL AND kagent_session_id IS NOT NULL
+         FOR NO KEY UPDATE`,
+        [chatId],
+      );
+      if (session) await write(session);
+    });
+  }
+
+  async titledSessions(): Promise<string[]> {
+    const { rows } = await this.pool.query<{ id: string }>(
+      `SELECT id FROM chats WHERE kagent_session_id IS NOT NULL AND NOT internal AND deleted_at IS NULL
+       AND title IS NOT NULL AND title <> '' ORDER BY id`,
+    );
+    return rows.map(({ id }) => id);
+  }
+
   /** Commits an upstream admission under the original product command.
    * A recovered acknowledgement can confirm the same link but cannot replace it. */
   async linkTask(input: {

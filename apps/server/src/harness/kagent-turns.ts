@@ -76,16 +76,8 @@ export class KagentTurns {
   }
 
   private writeSessionTitle(chatId: string): Promise<void> {
-    return withTransaction(this.pool, async (db) => {
-      const { rows: [thread] } = await db.query<{
-        org_id: string; user_id: string; title: string | null; kagent_session_id: string;
-      }>(
-        `SELECT org_id, user_id, title, kagent_session_id FROM chats
-         WHERE id = $1 AND NOT internal AND deleted_at IS NULL AND kagent_session_id IS NOT NULL
-         FOR NO KEY UPDATE`,
-        [chatId],
-      );
-      if (!thread || this.shutdown.signal.aborted) return;
+    return this.stores.conversations.withSessionTitle(chatId, async (thread) => {
+      if (this.shutdown.signal.aborted) return;
       const metadata = new Metadata({ waitForReady: true });
       metadata.set("x-user-id", `${thread.org_id}:${thread.user_id}`);
       await new Promise<void>((resolve, reject) => {
@@ -102,14 +94,10 @@ export class KagentTurns {
   }
 
   private async reconcileSessionTitles(): Promise<void> {
-    const { rows } = await this.pool.query<{ id: string }>(
-      `SELECT id FROM chats WHERE kagent_session_id IS NOT NULL AND NOT internal AND deleted_at IS NULL
-       AND title IS NOT NULL AND title <> '' ORDER BY id`,
-    );
-    for (const row of rows) {
+    for (const chatId of await this.stores.conversations.titledSessions()) {
       if (this.shutdown.signal.aborted) return;
-      await this.writeSessionTitle(row.id).catch((err: unknown) => {
-        this.log.warn({ err, chatId: row.id }, "kagent Session title unavailable");
+      await this.writeSessionTitle(chatId).catch((err: unknown) => {
+        this.log.warn({ err, chatId }, "kagent Session title unavailable");
       });
     }
   }
