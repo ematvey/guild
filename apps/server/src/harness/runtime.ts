@@ -70,6 +70,8 @@ export class GuildRuntime {
   agentSwitchAllowed(chatId: string) { return this.binding.switchAllowed(chatId); }
   closeChatSubtree(chatId: string) { return this.binding.closeSubtree(chatId); }
 
+  syncThreadTitle(chatId: string): void { this.turns.syncTitle(chatId); }
+
   stopChat(chatId: string): Promise<void> { return this.turns.stop(chatId); }
   resolveKagentApproval(chatId: string, callId: string): Promise<void> {
     return this.turns.approval(chatId, callId);

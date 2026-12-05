@@ -534,6 +534,9 @@ export class ChatStore {
            machine_id, machine_label, generating, project_id`,
         [orgId, chatId, title ?? null, archived ?? null, title !== undefined, pinned ?? null],
       );
+      if (title !== undefined) {
+        await client.query("UPDATE agent_threads SET title = $2, title_locked = $2 IS NOT NULL WHERE chat_id = $1", [chatId, title]);
+      }
       if (archived === true) {
         await client.query(
           "UPDATE turn_commands SET status = 'cancelled', finished_at = now() WHERE chat_id = $1 AND finished_at IS NULL AND status IN ('pending','submitted')",

@@ -706,9 +706,9 @@ export function registerAgentRoutes(
     const threadId = parseUuidParam(req, "threadId");
     await store.requireAccess(user, agentId, "use");
     const title = requiredString(jsonBody(req), "title");
-    return sendJson(reply, {
-      thread: wireThread(await store.threads.renameThread(agentId, user.id, threadId, title)),
-    });
+    const thread = await store.threads.renameThread(agentId, user.id, threadId, title);
+    chats.runtime.syncThreadTitle(thread.chat_id);
+    return sendJson(reply, { thread: wireThread(thread) });
   });
 
   app.post("/api/v1/agents/:id/threads/:threadId/turns", async (req, reply) => {

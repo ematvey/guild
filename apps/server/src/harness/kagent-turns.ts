@@ -1,3 +1,5 @@
+import { Client, credentials, Metadata } from "@grpc/grpc-js";
+import protobuf from "protobufjs";
 import { agentThreadForChat } from "../agents/store/bindings.js";
 import type { AgentRunStore } from "../agents/store/runs.js";
 import type { AgentStore } from "../agents/store.js";
@@ -18,6 +20,11 @@ import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
 import { answerText, artifactReasoningSummary, HITL_EXTENSION, Kagent, taskUsage, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
+
+const sessionNameRequest = protobuf.parse(`
+  syntax = "proto3";
+  message UpdateSessionNameRequest { string session_id = 1; string name = 2; }
+`).root.lookupType("UpdateSessionNameRequest");
 
 const historyMessages = 12;
 const historyMessageChars = 1_000;
@@ -43,6 +50,7 @@ export class KagentTurns {
   private readonly resuming = new Set<string>();
   private readonly live = new Map<string, LiveBuffers & { commandId: string; artifacts: Map<string, LiveBuffers> }>();
   private readonly settling = new Set<string>();
+  private readonly sessionClient: Client;
   private readonly naming = new Set<string>();
   private readonly shutdown = new AbortController();
   private readonly watching = new Set<Promise<void>>();
@@ -56,7 +64,53 @@ export class KagentTurns {
     private readonly agents: Pick<AgentStore, "requireAccess" | "runs">,
     private readonly log: Logger,
     private readonly memoryConfig?: Config["hindsight"],
-  ) {}
+  ) {
+    const url = new URL(config.url);
+    this.sessionClient = new Client(url.host, url.protocol === "https:" ? credentials.createSsl() : credentials.createInsecure());
+  }
+
+  syncTitle(chatId: string): void {
+    this.observe(this.writeSessionTitle(chatId));
+  }
+
+  private writeSessionTitle(chatId: string): Promise<void> {
+    return withTransaction(this.pool, async (db) => {
+      const { rows: [thread] } = await db.query<{
+        org_id: string; user_id: string; title: string | null; kagent_session_id: string;
+      }>(
+        `SELECT org_id, user_id, title, kagent_session_id FROM chats
+         WHERE id = $1 AND NOT internal AND deleted_at IS NULL AND kagent_session_id IS NOT NULL
+         FOR NO KEY UPDATE`,
+        [chatId],
+      );
+      if (!thread || this.shutdown.signal.aborted) return;
+      const metadata = new Metadata({ waitForReady: true });
+      metadata.set("x-user-id", `${thread.org_id}:${thread.user_id}`);
+      await new Promise<void>((resolve, reject) => {
+        this.sessionClient.makeUnaryRequest(
+          "/kagent.api.v1.SessionService/UpdateSessionName",
+          (request) => Buffer.from(sessionNameRequest.encode(request).finish()),
+          () => undefined,
+          { sessionId: thread.kagent_session_id, name: thread.title ?? "" },
+          metadata, { deadline: Date.now() + 4_000 },
+          (err) => err ? reject(err) : resolve(),
+        );
+      });
+    });
+  }
+
+  private async reconcileSessionTitles(): Promise<void> {
+    const { rows } = await this.pool.query<{ id: string }>(
+      `SELECT id FROM chats WHERE kagent_session_id IS NOT NULL AND NOT internal AND deleted_at IS NULL
+       AND title IS NOT NULL AND title <> '' ORDER BY id`,
+    );
+    for (const row of rows) {
+      if (this.shutdown.signal.aborted) return;
+      await this.writeSessionTitle(row.id).catch((err: unknown) => {
+        this.log.warn({ err, chatId: row.id }, "kagent Session title unavailable");
+      });
+    }
+  }
 
   private client(command: KagentCommand, agent: string): Kagent {
     const [namespace, name] = agent.includes("/") ? agent.split("/") : ["kagent", agent];
@@ -99,7 +153,10 @@ export class KagentTurns {
         this.log.warn({ err, chat }, "Thread title gateway unavailable");
         return "";
       });
-      if (!this.shutdown.signal.aborted) await this.stores.chats.setGeneratedTitle(command.org_id, chat, title);
+      if (title && !this.shutdown.signal.aborted) {
+        await this.stores.chats.setGeneratedTitle(command.org_id, chat, title);
+        this.syncTitle(chat);
+      }
     } finally {
       this.naming.delete(chat);
     }
@@ -204,6 +261,7 @@ export class KagentTurns {
       commandId: command.id, agent, sessionId, taskId,
     });
     command.kagent_task_id = taskId;
+    this.syncTitle(command.chat_id);
   }
 
   /** After an uncertain send, recover its Task from kagent's stored message
@@ -529,6 +587,7 @@ export class KagentTurns {
   }
 
   async recover(): Promise<void> {
+    this.observe(this.reconcileSessionTitles());
     for (const command of await this.stores.turnCommands.activeKagent()) {
       this.openStream(command);
       const session = await this.stores.conversations.sessionOf(command.chat_id, command.org_id, command.user_id);
@@ -568,6 +627,7 @@ export class KagentTurns {
 
   async close(): Promise<void> {
     this.shutdown.abort();
+    this.sessionClient.close();
     await Promise.all(this.watching);
   }
 }

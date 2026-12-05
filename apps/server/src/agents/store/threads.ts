@@ -511,6 +511,12 @@ export class AgentThreadStore {
   /** Renames a thread and locks the title against regeneration. */
   async renameThread(agentId: string, userId: string, threadId: string, title: string): Promise<ListedThread> {
     await withTransaction(this.pool, async (client) => {
+      await client.query(
+        `SELECT c.id FROM chats c JOIN agent_threads t ON t.chat_id = c.id
+         WHERE t.agent_id = $1 AND t.user_id = $2 AND t.id = $3 AND NOT c.internal
+         FOR UPDATE OF c`,
+        [agentId, userId, threadId],
+      );
       const res = await client.query<{ chat_id: string }>(
         `UPDATE agent_threads SET title = $4, title_locked = true
          WHERE agent_id = $1 AND user_id = $2 AND id = $3
