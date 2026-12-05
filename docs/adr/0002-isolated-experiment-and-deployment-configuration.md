@@ -30,6 +30,14 @@ verify successful login as an existing Member, access to the same Thread,
 and rejection of an unprovisioned identity. Keep corporate pilot identity in
 its own realm.
 
+The private Keycloak realm has a persistent database and serves the same
+issuer over Tailnet HTTPS and Kubernetes TLS. A binding dry run verified all
+nine existing OIDC Member IDs and preserved both administrator roles. The
+personal OAuth broker accepted Keycloak sign-in for an approved synthetic
+Member and required approval for its first login. Guild's issuer changes
+after a real administrator can sign in and the existing Member record is
+verified.
+
 ## Pilot evidence and open work
 
 The experiment is running separately with real OIDC sign-in, cloned data, and verified public bundles. Deployments verified independent effective endpoints and storage, private dashboard API access, and scratch restores of the Guild, Hindsight, and kagent databases. Changes `4b4bf495`, `794a8911`, and `f0c1c624` carry the deployment-owned OIDC and Control Center decisions. A successful restore on another host and a production promotion are separate gates.
