@@ -64,3 +64,5 @@ The Keycloak admission scope maps an administrator-managed Session owner claim f
 A federated sign-in bootstrap requires the upstream identity provider to accept the exact broker callback. Verify that the broker receives the callback and links the upstream identity to the verified existing Member before changing the Guild issuer. Keep the issuer cutover independent of the gateway’s connector configuration.
 
 The tailnet MCP endpoint forwards only the corporate MCP route, explicit organization connector routes, and their OAuth metadata. The shared gateway still validates every tool request. The tailnet endpoint excludes management paths, private identity fixtures, and the personal verification routes.
+
+The Keycloak roster for Guild sign-in must allow the Guild client’s requested `offline_access` scope before the issuer changes. Verify that the admission scope, the connector grants, and the login permissions correspond to the intended Members. A verified roster and a working test account do not establish that an existing administrator can complete a real sign-in.
