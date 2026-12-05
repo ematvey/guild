@@ -53,9 +53,11 @@ Guild, and kagent discovered both catalogs through the shared gateway.
 The organization routes also accept a scoped token from the experiment's
 Keycloak realm. A direct verifier exercised discovery for Firecrawl, Grafana
 and Slack and completed Grafana and Slack reads. All three routes rejected
-tokens with the wrong audience. kagent has token-passthrough MCP resources for
-these routes. A live delegated kagent Turn and Member grants remain cutover
-requirements.
+tokens with the wrong audience. A kagent ADK Turn completed a
+Grafana read by forwarding the Keycloak bearer from the incoming A2A request.
+Turns with a missing bearer or a token for another audience omitted the
+protected tool. The verifier used a scripted model. Member grants and
+production Agent bindings remain cutover requirements.
 
 ## Personal OAuth pilot
 
