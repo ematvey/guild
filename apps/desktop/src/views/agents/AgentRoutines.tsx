@@ -305,7 +305,7 @@ function RoutineDetail({
 
         <div className="flex flex-wrap items-center gap-2.5">
           <label htmlFor="routine-delivery" className="text-muted-foreground">Messages go to</label>
-          <Select value={routine.delivery} disabled={!canManage || Boolean(routine.schedule_managed_by)}
+          <Select value={routine.delivery} disabled={!canManage}
             onValueChange={(value) => void changeDelivery(value as AgentRoutine["delivery"])}>
             <SelectTrigger id="routine-delivery" className="w-fit max-w-full">
               <SelectValue />
