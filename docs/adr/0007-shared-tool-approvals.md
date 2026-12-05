@@ -41,4 +41,6 @@ The live private pilot also exercised a cross-client retry. A Guild Thread reque
 
 The private Guild pilot handles configured corporate tool decisions through the shared service. The Guild approval route prepares and decides the exact call using the verified Member and linked Actor Session, then resumes the native kagent Task. Agent Gateway claims the receipt by the original call ID and canonical arguments. A live scripted write used only the Guild approval route and produced one audited successful receipt claim.
 
+Native Codex also connected directly to the live private Gateway with an OAuth bearer issued by the pilot realm. It discovered the connector, performed a read, requested a write, and retried after approval through the corporate decision page. The connector counted one write and the Gateway denied replay. The live test provisioned the OAuth bearer outside Codex.
+
 Before retiring the Guild broker, verify the [corporate MCP cutover](0005-direct-corporate-mcp.md#deployed-pilot-and-cutover) with the shared approval page and Guild chat against the same records. Include revoked grants, changed arguments and connector revision, expiry, concurrent replay and cross-client audit attribution. Use a reversible test write on an isolated connector target and count upstream dispatches.
