@@ -1,0 +1,22 @@
+--- a/crates/agentgateway/src/http/substrate/egress.rs
++++ b/crates/agentgateway/src/http/substrate/egress.rs
+@@ -204,1 +204,1 @@
+-			if !req.headers().contains_key(&injection.header) {
++			if injection.actor_jwt.is_none() && !req.headers().contains_key(&injection.header) {
+--- a/crates/agentgateway/tests/tests/substrate.rs
++++ b/crates/agentgateway/tests/tests/substrate.rs
+@@ -1903,0 +1904,2 @@
++#[case(false, false, true, None)]
++#[case(true, false, true, None)]
+@@ -1905,1 +1907,1 @@
+-async fn substrate_egress_replaces_only_requested_credentials(
++async fn substrate_egress_injects_actor_identity_and_replaces_requested_secrets(
+@@ -1913,1 +1915,1 @@
+-	let delayed_actor_jwt = actor_jwt && state == ActorState::Running;
++	let delayed_actor_jwt = actor_jwt && !https && state == ActorState::Running;
+@@ -2144,1 +2146,1 @@
+-		usize::from(placeholder && actor_jwt)
++		usize::from(actor_jwt)
+@@ -2172,1 +2174,1 @@
+-		placeholder.then_some(if actor_jwt {
++		(placeholder || actor_jwt).then_some(if actor_jwt {

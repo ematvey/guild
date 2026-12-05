@@ -106,6 +106,11 @@ inject its JWT in the `Authorization` header on ordinary HTTP requests and
 include the `guild-hosted-files` and `kagent-agent-info` audiences. Guild checks
 the Actor's current Thread and Turn for downloads and uploads.
 
+When the Substrate egress image uses Agent Gateway v1.7.0, build it with the
+[Actor JWT injection patch](../deploy/kubernetes/agentgateway-v1.7.0-actor-jwt.patch).
+The patch injects the JWT for an explicitly configured Actor destination even
+when the request has no authorization header.
+
 ## OIDC sign-in
 
 Set `GUILD_OIDC_ISSUER`, `GUILD_OIDC_CLIENT_ID` and
