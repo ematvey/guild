@@ -4,7 +4,7 @@ Guild admits Member requests and projects results into Threads, Activity and Rou
 
 ## Admitting a Turn
 
-A Member submits a message to their Thread. Guild validates the request, checks current Agent access and adopts an unbound Thread into the Member's personal Agent. A Member can select an Agent before execution. The configured mapping resolves the Guild Agent to one kagent Agent. A Thread with a pinned kagent Session keeps that target.
+A Member submits a message to their Thread. Guild validates the request, checks current Agent access and adopts an unbound Thread into the Member's personal Agent. Guild provisions the personal Agent without consulting the historical model catalog. A Member can select an Agent before execution. The configured mapping resolves the Guild Agent to one kagent Agent. A Thread with a pinned kagent Session keeps that target.
 
 Guild persists the Member's request and its kagent target under a message ID. Submitting the same ID and request returns the existing admission. Reusing the ID with different request material fails. The Thread admits only one active hosted Turn.
 

@@ -66,14 +66,12 @@ export class ThreadBinding {
 
   /** Makes a plain chat an agent chat: the caller's personal agent adopts it
    *  on the first turn, so every conversation has an agent. Idempotent — a
-   *  chat that already belongs to an agent keeps it. Returns the agent whose
-   *  model and tools the turn must use, or null when the org has no model.
+   *  chat that already belongs to an agent keeps it.
    *  A chat whose agent is being deleted refuses the turn (409). */
-  async adopt(chatId: string, orgId: string, userId: string, title: string): Promise<ChatAgentBinding | null> {
+  async adopt(chatId: string, orgId: string, userId: string, title: string): Promise<ChatAgentBinding> {
     const existing = await agentThreadForChat(this.pool, chatId);
     if (existing !== null) return this.bound(existing);
     const personal = await this.store.ensurePersonalAgentFor(orgId, userId);
-    if (personal === null) return null;
     const id = await insertUserThread(this.pool, { agentId: personal.id, userId, chatId, title });
     if (id === null) {
       // A concurrent turn adopted it first.

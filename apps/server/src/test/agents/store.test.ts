@@ -272,10 +272,8 @@ dbDescribe("AgentStore", () => {
   });
 
   it("creates one personal agent per user and refuses to archive or delete it", async () => {
-    await env!.db.query(
-      "INSERT INTO model_routes (org_id, model, provider, enabled, price_per_mtok_in_usd, price_per_mtok_out_usd) VALUES ($1, 'personal-model', 'guild', true, 0, 0)",
-      [orgId],
-    );
+    const routes = await env!.db.query("SELECT 1 FROM model_routes WHERE org_id=$1", [orgId]);
+    expect(routes.rows).toHaveLength(0);
     const personal = await store.ensurePersonalAgent(owner);
     expect(personal).not.toBeNull();
     expect(personal!.name).toBe("Assistant");
@@ -283,7 +281,7 @@ dbDescribe("AgentStore", () => {
     expect(personal!.visibility).toBe("private");
     // The personal agent follows every tool the org enables.
     expect(personal!.tools_mode).toBe("all");
-    expect(personal!.model).toBe("personal-model");
+    expect(personal.model).toBe("assistant");
     // Idempotent.
     expect((await store.ensurePersonalAgent(owner))!.id).toBe(personal!.id);
     // One per user.
