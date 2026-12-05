@@ -37,4 +37,6 @@ The private Kubernetes pilot runs the processor, HTTPS page, synthetic Keycloak 
 
 Agent Gateway now carries an internal dispatch ID from the receipt claim into the ExtMCP response phase in the private pilot. The processor records a successful tool result or a tool-reported error against the same claim and Member and caller context. Live verification covered both paths. Unobserved results remain unconfirmed and the receipt stays consumed. Audit coverage for denied calls and transport outcomes remains open.
 
+The live private pilot also exercised a cross-client retry. A Guild Thread requested the exact write through a kagent Actor. The Member approved it in the OAuth page, and the same Member's independent OAuth client consumed the receipt through the shared Gateway. The connector count increased by one, the claim recorded the direct dispatch client, and replay from the requesting Actor was denied.
+
 Before retiring the Guild broker, verify the [corporate MCP cutover](0005-direct-corporate-mcp.md#deployed-pilot-and-cutover) with the shared approval page and Guild chat against the same records. Include revoked grants, changed arguments and connector revision, expiry, concurrent replay and cross-client audit attribution. Use a reversible test write on an isolated connector target and count upstream dispatches.
