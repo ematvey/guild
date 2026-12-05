@@ -1,7 +1,7 @@
 // System-style transcript blocks: the loading skeleton, the reasoning frame,
 // the compaction card and the hover stamps under messages.
 import { useEffect, useMemo, useState } from "react";
-import { Brain, Check, Copy } from "lucide-react";
+import { BookmarkPlus, Brain, Check, Copy } from "lucide-react";
 import Markdown from "react-markdown";
 import { Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
 import { FadeTitle } from "../sidebar/chrome";
@@ -138,16 +138,21 @@ export function prettyStamp(iso: string): string {
 }
 
 /// The message footer: an always-visible timestamp and copy button.
-export function MessageStamp({ ts, copyText }: { ts?: string; copyText?: string }) {
+export function MessageStamp({ ts, copyText, remember }: {
+  ts?: string;
+  copyText?: string;
+  remember?: () => Promise<void>;
+}) {
   const text = ts ? prettyStamp(ts) : "";
   const canCopy = copyText !== undefined && copyText !== "";
   const [copied, setCopied] = useState(false);
+  const [saving, setSaving] = useState(false);
   useEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(false), 1500);
     return () => clearTimeout(t);
   }, [copied]);
-  if (!text && !canCopy) return null;
+  if (!text && !canCopy && !remember) return null;
   return (
     <div
       className="flex items-center gap-2 pt-3 text-base leading-none text-muted-foreground"
@@ -163,6 +168,21 @@ export function MessageStamp({ ts, copyText }: { ts?: string; copyText?: string 
           className="-m-1 rounded p-1 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           {copied ? <Check className="size-3.5" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
+        </button>
+      )}
+      {remember && (
+        <button
+          type="button"
+          aria-label="Remember privately"
+          title="Remember privately"
+          disabled={saving}
+          onClick={() => {
+            setSaving(true);
+            void remember().finally(() => setSaving(false));
+          }}
+          className="-m-1 rounded p-1 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+        >
+          <BookmarkPlus className="size-3.5" aria-hidden />
         </button>
       )}
       {text && <span>{text}</span>}

@@ -990,6 +990,7 @@ function ThreadView(props: ThreadProps) {
                       blocks={blocks}
                       loading={threadLoading}
                       viewChatId={viewChatId}
+                      memoryAgentId={!foreignChat && !chatArchived && chatAgent?.status === "active" ? boundAgentId ?? undefined : undefined}
                       noModels={models !== null && models.length === 0}
                       navigating={navigating}
                       hasMore={hasMore}
