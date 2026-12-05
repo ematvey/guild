@@ -793,6 +793,14 @@ describe("MCP tools/call (stub peer)", () => {
             reply({ content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent });
             return;
           }
+          if (args.name === "create_issue") {
+            const structuredContent = {
+              content: "Created issue !9: https://example.test/issues/9",
+              meta: { iid: 9, url: "https://example.test/issues/9" },
+            };
+            reply({ content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent });
+            return;
+          }
           if (args.name === "multi") {
             reply({
               content: [
@@ -895,6 +903,12 @@ describe("MCP tools/call (stub peer)", () => {
     expect(search).toEqual({
       content: "1. Fixture result\nhttps://example.test/source\nA source snippet\n\n",
       meta: { card: "web", kind: "search", sources: [{ url: "https://example.test/source" }], truncated: false },
+    });
+    const issue = await callPlugin({ ...source, ...NO_REGISTRY }, { ...turn, slug: "gitlab", kind: "gitlab" },
+      "create_issue", { project: "fixture/project", title: "Fixture issue" }, identity);
+    expect(issue).toEqual({
+      content: "Created issue !9: https://example.test/issues/9",
+      meta: { iid: 9, url: "https://example.test/issues/9" },
     });
   });
 });

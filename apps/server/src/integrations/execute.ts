@@ -106,12 +106,18 @@ export async function callPlugin(
   if (result.isError) {
     throw new Error(`mcp tool error: ${result.content}`);
   }
-  if (turn.kind === "searxng" && rawTool === "web_search") {
-    const structured = result.structuredContent;
-    const meta = structured?.["meta"];
-    if (typeof structured?.["content"] === "string" && meta && typeof meta === "object"
+  const structured = result.structuredContent;
+  const content = structured?.["content"];
+  const meta = structured?.["meta"];
+  if (typeof content === "string" && meta && typeof meta === "object") {
+    if (turn.kind === "searxng" && rawTool === "web_search"
         && "card" in meta && meta.card === "web" && "kind" in meta && meta.kind === "search") {
-      return { content: structured["content"], meta };
+      return { content, meta };
+    }
+    if (turn.kind === "gitlab" && rawTool === "create_issue"
+        && "iid" in meta && typeof meta.iid === "number" && Number.isSafeInteger(meta.iid)
+        && "url" in meta && typeof meta.url === "string") {
+      return { content, meta: { iid: meta.iid, url: meta.url } };
     }
   }
   if (!stageFile || !result.files) return { content: result.content };
