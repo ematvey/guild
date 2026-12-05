@@ -46,7 +46,10 @@ connectors, and personal consent and delegation remain cutover requirements.
 
 The isolated personal OAuth pilot evaluates ContextForge for upstream consent
 and per-Member grant storage. Its authenticated API exposes authorization,
-callback and token status endpoints. Agent Gateway remains the client-facing
+callback and token status endpoints. A disposable provider exercised PKCE
+consent, refresh of a short-lived grant, denial for a second authenticated
+identity, and removal of the fixture connection. The broker returned only the
+short-lived access token to the authorized caller. Agent Gateway remains the client-facing
 entry point. A shared identity provider must bind the same verified subject
 to consent and tool execution before a personal connector is enabled. The
 pilot must prove consent, refresh, account isolation, and revocation with the
