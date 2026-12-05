@@ -49,8 +49,11 @@ and per-Member grant storage. Its authenticated API exposes authorization,
 callback and token status endpoints. A disposable provider exercised PKCE
 consent, refresh of a short-lived grant, denial for a second authenticated
 identity, and removal of the fixture connection. The broker returned only the
-short-lived access token to the authorized caller. Agent Gateway remains the client-facing
-entry point. A shared identity provider must bind the same verified subject
+short-lived access token to the authorized caller. The pilot's private MCP
+route through Agent Gateway also completed an upstream tool call using the
+owner's stored grant with token retrieval disabled. The broker denied
+initialization of the private virtual server for a second authenticated
+Member. Agent Gateway remains the client-facing entry point. A shared identity provider must bind the same verified subject
 to consent and tool execution before a personal connector is enabled. The
 pilot must prove consent, refresh, account isolation, and revocation with the
 installation's provider. Existing Guild records remain available until that
