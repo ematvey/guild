@@ -137,4 +137,4 @@ An admin reads the whole Org's usage and Thread history, including internal Thre
 
 
 - The `deleted` Agent status exists in the type, but a purge removes the row instead.
-- Agent `resources.assistant` configures coordination, scope, role models and maintenance thresholds. Other resource settings are recorded but not enforced. The sandbox runner applies its own limits.
+- Agent `resources.assistant` retains the historical inbox setting and Coordinator configuration. Coordinator outcomes are read-only. The kagent configuration owns execution settings, and Substrate applies sandbox limits.

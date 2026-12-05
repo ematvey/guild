@@ -138,7 +138,7 @@ async function insertRun(
 }
 
 describe("agent and skill state frames", () => {
-  it("pushes coordination outcomes to their owner and authorized admin, and broadcasts pause", {
+  it("preserves coordination history visibility and declines retired commands", {
     timeout: TEST_TIMEOUT,
   }, async () => {
     const { token: otherToken } = await memberToken("coordination-viewer@example.com");
@@ -157,9 +157,23 @@ describe("agent and skill state frames", () => {
         socket.send(JSON.stringify({ type: "sync", coordination_agent_id: agent.id }));
         await expect(waitFrame(socket, belongs)).resolves.toMatchObject({ snapshot: { paused: false, outcomes: [] } });
       }
-      const { input_id } = await api<{ input_id: string }>(stack.memberToken, "POST", root + "/sources/project/events", {
-        event_id: "activity-event", content: "Untrusted project update",
-      });
+      for (const [method, path] of [
+        ["POST", "/sources/project/events"], ["PUT", "/coordination/pause"],
+        ["POST", "/coordination/input/reevaluate"], ["POST", "/work/input/retry"],
+      ] as const) {
+        const response = await stack.env.app.inject({
+          method, url: root + path, headers: { authorization: `Bearer ${stack.memberToken}` }, payload: {},
+        });
+        expect(response.statusCode).toBe(409);
+        expect(response.json().error.code).toBe("coordination_unavailable");
+      }
+      const { rows: [{ id: input_id }] } = await stack.env.db.query<{ id: string }>(
+        `INSERT INTO agent_coordination_inputs
+           (agent_id,user_id,kind,content,source_name,source_key,source_policy,decision,decision_reason,delivered_at)
+         VALUES ($1,$2,'candidate','Archived project update','project','archived-event','{}','ignored','Archived',now())
+         RETURNING id`,
+        [agent.id, stack.memberId],
+      );
       const hasOutcome = (frame: Frame) => belongs(frame) && outcomes(frame).length > 0;
       await expect(waitFrame(owner, hasOutcome)).resolves.toMatchObject({
         snapshot: { paused: false, outcomes: [{ id: input_id, decision: "ignored", owned: true }] },
@@ -171,7 +185,10 @@ describe("agent and skill state frames", () => {
         snapshot: { paused: false, outcomes: [{ id: input_id, owned: true }] },
       });
       expect(textFrames(other).some(hasOutcome)).toBe(false);
-      await api(stack.memberToken, "PUT", root + "/coordination/pause", { paused: true });
+      await stack.env.db.query(
+        "INSERT INTO agent_coordination_state(agent_id,paused_at,reflection_started_at) VALUES($1,now(),now())",
+        [agent.id],
+      );
       const paused = (f: Frame) => belongs(f) && (f.snapshot as { paused: boolean }).paused;
       await expect(waitFrame(other, paused)).resolves.toMatchObject({ snapshot: { paused: true, outcomes: [] } });
       await expect(waitFrame(owner, paused)).resolves.toMatchObject({ snapshot: { paused: true, outcomes: [{ id: input_id }] } });
