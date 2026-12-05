@@ -834,6 +834,14 @@ describe("MCP tools/call (stub peer)", () => {
             reply({ content: [{ type: "text", text: "boom" }], isError: true });
             return;
           }
+          if (args.name === "web_search") {
+            const structuredContent = {
+              content: "1. Fixture result\nhttps://example.test/source\nA source snippet\n\n",
+              meta: { card: "web", kind: "search", sources: [{ url: "https://example.test/source" }], truncated: false },
+            };
+            reply({ content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent });
+            return;
+          }
           if (args.name === "multi") {
             reply({
               content: [
@@ -929,5 +937,13 @@ describe("MCP tools/call (stub peer)", () => {
     expect(resolved).toEqual([["api_key"]]);
     expect(seen.headers["x-guild-caller"]).toBe("caller-1");
     expect(seen.headers["x-guild-call-id"]).toBe("call-1");
+
+    const search = await callPlugin({ ...source, ...NO_REGISTRY }, { ...turn, slug: "searxng", kind: "searxng" },
+      "web_search", { query: "fixture", count: 1 }, identity);
+    expect(seen.calls.at(-1)).toEqual({ tool: "web_search", args: { query: "fixture", count: 1 } });
+    expect(search).toEqual({
+      content: "1. Fixture result\nhttps://example.test/source\nA source snippet\n\n",
+      meta: { card: "web", kind: "search", sources: [{ url: "https://example.test/source" }], truncated: false },
+    });
   });
 });

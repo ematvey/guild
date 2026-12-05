@@ -106,6 +106,14 @@ export async function callPlugin(
   if (result.isError) {
     throw new Error(`mcp tool error: ${result.content}`);
   }
+  if (turn.kind === "searxng" && rawTool === "web_search") {
+    const structured = result.structuredContent;
+    const meta = structured?.["meta"];
+    if (typeof structured?.["content"] === "string" && meta && typeof meta === "object"
+        && "card" in meta && meta.card === "web" && "kind" in meta && meta.kind === "search") {
+      return { content: structured["content"], meta };
+    }
+  }
   if (!stageFile || !result.files) return { content: result.content };
   const attachments: string[] = [];
   for (const file of result.files) attachments.push(await stageFile(file));

@@ -27,6 +27,7 @@ export interface McpToolResult {
   /** The joined text of the result's text content blocks. */
   content: string;
   isError: boolean;
+  structuredContent?: JsonObject;
   files?: NonNullable<ToolOutcome["file"]>[];
 }
 
@@ -237,7 +238,13 @@ export async function mcpConnect(
       const files = includeFiles && !isError && Array.isArray(blocks)
         ? blocks.map(embeddedFile).filter((file) => file !== undefined)
         : [];
-      return { content: text, isError, ...(files.length ? { files } : {}) };
+      const structured = result["structuredContent"];
+      return {
+        content: text, isError,
+        ...(!isError && structured && typeof structured === "object" && !Array.isArray(structured)
+          ? { structuredContent: structured as JsonObject } : {}),
+        ...(files.length ? { files } : {}),
+      };
     },
 
     async listTools(): Promise<McpTool[]> {
