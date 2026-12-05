@@ -4,7 +4,8 @@
 // tools/call (the tool call maps the peer's content blocks to the
 // integration outcome contract, mcp_call_tool).
 
-import type { JsonObject } from "./shared.js";
+import { basename } from "node:path";
+import type { JsonObject, ToolOutcome } from "./shared.js";
 
 const CONNECT_TIMEOUT_MS = 10_000;
 /** rmcp's default request timeout. */
@@ -26,6 +27,7 @@ export interface McpToolResult {
   /** The joined text of the result's text content blocks. */
   content: string;
   isError: boolean;
+  files?: NonNullable<ToolOutcome["file"]>[];
 }
 
 export interface McpPeer {
@@ -36,7 +38,25 @@ export interface McpPeer {
   /** tools/call with the raw (un-namespaced) tool name; the result maps
    *  through the mcp_call_tool contract (text blocks joined with \n; an
    *  error flag surfaces as isError, never as a thrown transport error). */
-  callTool(tool: string, args: JsonObject): Promise<McpToolResult>;
+  callTool(tool: string, args: JsonObject, includeFiles?: boolean): Promise<McpToolResult>;
+}
+
+function embeddedFile(block: unknown): ToolOutcome["file"] {
+  if (!block || typeof block !== "object" || !("type" in block) || block.type !== "resource"
+      || !("resource" in block) || !block.resource || typeof block.resource !== "object") return;
+  const resource = block.resource as JsonObject;
+  if (typeof resource.blob !== "string") return;
+  // Buffer accepts malformed base64 silently. Require canonical MCP encoding
+  // before handing any bytes to storage.
+  const bytes = Buffer.from(resource.blob, "base64");
+  if (bytes.toString("base64") !== resource.blob) throw new Error("MCP returned invalid attachment data");
+  let path = "attachment.bin";
+  if (typeof resource.uri === "string" && URL.canParse(resource.uri)) {
+    const url = new URL(resource.uri);
+    const segment = basename(url.pathname) || url.hostname;
+    try { path = decodeURIComponent(segment) || path; } catch { /* Keep the default filename. */ }
+  }
+  return { path, bytes, ...(typeof resource.mimeType === "string" ? { contentType: resource.mimeType } : {}) };
 }
 
 function parseSseData(chunk: string): JsonObject[] {
@@ -181,7 +201,7 @@ export async function mcpConnect(
     serverName: typeof reportedName === "string" ? reportedName.trim() || undefined : undefined,
     ...(typeof description === "string" && description.trim() ? { description: description.trim() } : {}),
     ...(typeof instructions === "string" && instructions.trim() ? { instructions: instructions.trim() } : {}),
-    async callTool(tool: string, args: JsonObject): Promise<McpToolResult> {
+    async callTool(tool: string, args: JsonObject, includeFiles = false): Promise<McpToolResult> {
       const id = nextId++;
       const params: JsonObject = { name: tool };
       if (args !== null && typeof args === "object" && !Array.isArray(args) && Object.keys(args).length > 0) {
@@ -214,7 +234,10 @@ export async function mcpConnect(
             .join("\n")
         : "";
       const isError = result["isError"] === true;
-      return { content: text, isError };
+      const files = includeFiles && !isError && Array.isArray(blocks)
+        ? blocks.map(embeddedFile).filter((file) => file !== undefined)
+        : [];
+      return { content: text, isError, ...(files.length ? { files } : {}) };
     },
 
     async listTools(): Promise<McpTool[]> {

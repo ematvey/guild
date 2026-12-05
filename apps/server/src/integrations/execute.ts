@@ -54,6 +54,7 @@ export async function callPlugin(
   args: JsonObject,
   identity: IntegrationCallIdentity,
   signal?: AbortSignal,
+  stageFile?: (file: NonNullable<ToolOutcome["file"]>) => Promise<string>,
 ): Promise<ToolOutcome> {
   signal?.throwIfAborted();
   if (turn.executor === "mcp" && turn.kind === "firecrawl" && (rawTool === "firecrawl_scrape" || rawTool === "firecrawl_map")) {
@@ -98,14 +99,17 @@ export async function callPlugin(
   }
   let result;
   try {
-    result = await peer.callTool(rawTool, args);
+    result = await peer.callTool(rawTool, args, Boolean(stageFile));
   } catch (error) {
     throw new Error((error as Error).message);
   }
   if (result.isError) {
     throw new Error(`mcp tool error: ${result.content}`);
   }
-  return { content: result.content };
+  if (!stageFile || !result.files) return { content: result.content };
+  const attachments: string[] = [];
+  for (const file of result.files) attachments.push(await stageFile(file));
+  return { content: [...attachments, result.content].filter(Boolean).join("\n") };
 }
 
 /** A failed call's error message as the audit event keeps it: capped, so

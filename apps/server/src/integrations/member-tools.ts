@@ -116,9 +116,8 @@ export async function runMemberTool(
       callId,
       actingAs,
       traceparent,
-    }, signal);
-    const content = outcome.file && stageFile ? await stageFile(outcome.file) : outcome.content;
-    body = { ok: true, content, meta: outcome.meta ?? null };
+    }, signal, stageFile);
+    body = { ok: true, content: outcome.content, meta: outcome.meta ?? null };
   } catch (error) {
     body = { ok: false, error: (error as Error).message };
   }
