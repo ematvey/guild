@@ -66,3 +66,5 @@ A federated sign-in bootstrap requires the upstream identity provider to accept 
 The tailnet MCP endpoint forwards only the corporate MCP route, explicit organization connector routes, and their OAuth metadata. The shared gateway still validates every tool request. The tailnet endpoint excludes management paths, private identity fixtures, and the personal verification routes.
 
 The Keycloak roster for Guild sign-in must allow the Guild client’s requested `offline_access` scope before the issuer changes. Verify that the admission scope, the connector grants, and the login permissions correspond to the intended Members. A verified roster and a working test account do not establish that an existing administrator can complete a real sign-in.
+
+The experiment runs one shared Agent Gateway data plane. Retire inactive stand-alone gateway workloads after verifying that they have no running replicas. Compatibility Services that route to the shared data plane remain available while installations update their endpoint configuration.
