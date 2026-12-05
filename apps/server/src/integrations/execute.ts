@@ -66,7 +66,7 @@ export async function callPlugin(
         && "card" in meta && meta.card === "web" && "kind" in meta && meta.kind === "search") {
       return { content, meta };
     }
-    if (turn.kind === "gitlab" && rawTool === "api"
+    if (rawTool === "api"
         && "card" in meta && meta.card === "api" && "kind" in meta && meta.kind === "api"
         && "status" in meta && typeof meta.status === "number" && Number.isInteger(meta.status)
         && "truncated" in meta && typeof meta.truncated === "boolean") {

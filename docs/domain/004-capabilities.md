@@ -60,7 +60,7 @@ Guild's Integration list records the connectors available to an Agent and their 
 
 An Integration uses a built-in MCP manifest or an approved registry bundle naming an MCP server. A registry Integration runs while approval covers its latest version and hash. Guild discovers its Tools live. A Tool's class comes from the row's curation, the manifest, or the server's annotations and tool name.
 
-An Org connects Google Workspace through an approved MCP integration. The deployment gateway uses the authenticated Member identity for Workspace delegation and returns file results as chat attachments.
+An Org connects Google Workspace through an approved MCP integration. The deployment gateway uses the authenticated Member identity for Workspace delegation and returns file results as chat attachments. Structured generic API results carry the response content, HTTP status, and truncation flag.
 
 An Integration row is one instance of a kind. The row's `kind` names the catalog item it instantiates and its `name` is the instance's own slug; its `label` is the name an admin gives it, shown in the panel. One kind runs any number of instances: five ClickHouse clusters are five instances of one kind, each with its own URL, credentials, Tool curation, audience and grants. The instance slug is the secret key and the Tool namespace, so two instances never collide; a rename moves stored secrets and Trait bindings, and the Tools take the new prefix. Identity changes, settings, and submitted credentials in one save commit together. An admin names the slug and the label when it creates an instance and edits them later.
 
