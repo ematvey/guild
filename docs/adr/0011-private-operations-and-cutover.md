@@ -56,3 +56,5 @@ requires end-to-end verification. Gateway consolidation and Integration
 ownership are separate acceptance gates. Guild's catalog and personal grant
 storage remain in use until the corresponding shared policy and consent paths
 are verified.
+
+Before replacing a kagent admission principal, reconcile live Guild Thread Session references against kagent’s persisted creator and the verified identity mapping. Preserve access to referenced Sessions and retain unrelated kagent Sessions with their own owners. The cutover does not rewrite identities based on identifier shape alone.
