@@ -147,21 +147,21 @@ export class Kagent {
     return this.stream("SendStreamingMessage", { message }, signal, traceparent);
   }
 
-  subscribe(id: string, signal: AbortSignal): AsyncIterable<A2aUpdate> {
-    return this.stream("SubscribeToTask", { id }, signal);
+  subscribe(id: string, signal: AbortSignal, traceparent?: string): AsyncIterable<A2aUpdate> {
+    return this.stream("SubscribeToTask", { id }, signal, traceparent);
   }
 
-  async task(id: string, signal: AbortSignal): Promise<A2aTask> {
-    return unwrap(await (await this.request("GetTask", { id }, signal)).json());
+  async task(id: string, signal: AbortSignal, traceparent?: string): Promise<A2aTask> {
+    return unwrap(await (await this.request("GetTask", { id }, signal, false, traceparent)).json());
   }
 
   async findTask(
-    contextId: string | null, messageId: string, statusTimestampAfter: string, signal: AbortSignal,
+    contextId: string | null, messageId: string, statusTimestampAfter: string, signal: AbortSignal, traceparent?: string,
   ): Promise<A2aTask | undefined> {
     let pageToken: string | undefined;
     do {
       const params = { contextId: contextId ?? undefined, statusTimestampAfter, pageToken };
-      const response = await this.request("ListTasks", params, signal);
+      const response = await this.request("ListTasks", params, signal, false, traceparent);
       const page = unwrap<TaskPage>(await response.json());
       const match = page.tasks.find((task) =>
         task.history?.some((message) => message.role === "ROLE_USER" && message.messageId === messageId),
@@ -171,7 +171,7 @@ export class Kagent {
     } while (pageToken);
   }
 
-  async cancel(id: string, signal: AbortSignal): Promise<A2aTask> {
-    return unwrap(await (await this.request("CancelTask", { id }, signal)).json());
+  async cancel(id: string, signal: AbortSignal, traceparent?: string): Promise<A2aTask> {
+    return unwrap(await (await this.request("CancelTask", { id }, signal, false, traceparent)).json());
   }
 }

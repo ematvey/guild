@@ -167,7 +167,7 @@ export class KagentTurns {
       }, this.shutdown.signal, traceparent)) {
         if (event.task) task = event.task;
         const status = event.statusUpdate;
-        if (status && terminal.has(status.status.state)) updateUsage = taskUsage(status.metadata);
+        if (status && terminal.has(status.status.state)) updateUsage = taskUsage(status.metadata) ?? updateUsage;
         const update = event.artifactUpdate ?? status;
         const taskId = event.task?.id ?? update?.taskId;
         const contextId = event.task?.contextId ?? update?.contextId;
@@ -188,7 +188,7 @@ export class KagentTurns {
         this.log.warn({ err, chat }, "kagent terminal projection interrupted");
       }
     }
-    if (command.kagent_task_id) return this.follow(command, client);
+    if (command.kagent_task_id) return this.follow(command, client, false, updateUsage);
     await this.recoverAdmission(command, client, agent, sessionId);
   }
 
@@ -205,11 +205,12 @@ export class KagentTurns {
   private async recoverAdmission(command: KagentCommand, client: Kagent, agent: string, sessionId: string | null): Promise<void> {
     const signal = this.shutdown.signal;
     const since = new Date(command.created_at.getTime() - 60_000).toISOString();
+    const traceparent = await this.agents.runs.hostedTraceparent(command.id);
     let absentSince: number | undefined;
     let backoff = 250;
     while (!signal.aborted) {
       try {
-        const task = await client.findTask(sessionId, command.id, since, AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+        const task = await client.findTask(sessionId, command.id, since, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), traceparent);
         if (task) {
           await this.link(command, agent, task.contextId, task.id);
           return this.follow(command, client, true);
@@ -267,7 +268,8 @@ export class KagentTurns {
     const { agent } = await this.agents.requireAccess(await this.stores.identity.getUser(command.user_id), ref.agent_id, "use");
     if (agent.status !== "active") throw ApiError.conflict("agent_inactive", "This Agent is inactive");
     const client = this.client(command, session.agent);
-    const task = await client.task(command.kagent_task_id, AbortSignal.timeout(15_000));
+    const traceparent = await this.agents.runs.hostedTraceparent(command.id);
+    const task = await client.task(command.kagent_task_id, AbortSignal.timeout(15_000), traceparent);
     const calls = this.approvalCalls(task);
     if (!calls.some((call) => this.callId(task, call.id) === callId)) return;
     const decisions = await Promise.all(calls.map((call) =>
@@ -288,38 +290,43 @@ export class KagentTurns {
     };
     if (this.resuming.has(task.id)) return;
     this.resuming.add(task.id);
-    this.observe(this.resume(command, client, message).finally(() => this.resuming.delete(task.id)));
+    this.observe(this.resume(command, client, message, traceparent).finally(() => this.resuming.delete(task.id)));
   }
 
-  private async resume(command: KagentCommand, client: Kagent, message: A2aMessage): Promise<void> {
+  private async resume(command: KagentCommand, client: Kagent, message: A2aMessage, traceparent?: string): Promise<void> {
     this.openStream(command);
     let task: A2aTask | undefined;
+    let usage: ReturnType<typeof taskUsage>;
     try {
-      const traceparent = await this.agents.runs.hostedTraceparent(command.id);
       for await (const update of client.send(message, this.shutdown.signal, traceparent)) {
         if (update.task) task = update.task;
+        const status = update.statusUpdate;
+        if (status && terminal.has(status.status.state)) usage = taskUsage(status.metadata) ?? usage;
         await this.projectUpdate(command, update);
       }
     } catch (err) {
       this.log.warn({ err, chat: command.chat_id }, "kagent approval stream interrupted");
     }
     if (this.shutdown.signal.aborted) return;
-    if (task && terminal.has(task.status.state)) await this.settle(command, task);
-    else await this.follow(command, client);
+    if (task && terminal.has(task.status.state)) await this.settle(command, task, usage);
+    else await this.follow(command, client, false, usage);
   }
 
-  private async follow(command: KagentCommand, client: Kagent, recoverDecision = false): Promise<void> {
+  private async follow(
+    command: KagentCommand, client: Kagent, recoverDecision = false, usage?: ReturnType<typeof taskUsage>,
+  ): Promise<void> {
     const id = command.kagent_task_id;
     if (!id) return this.settle(command, null);
     const signal = this.shutdown.signal;
+    const traceparent = await this.agents.runs.hostedTraceparent(command.id);
     let backoff = 250;
     while (!signal.aborted) {
       try {
         const current = await this.stores.turnCommands.byId(command.id, command.chat_id);
         if (current?.status !== "running" || current.invocation_id !== command.invocation_id) return;
-        const task = await client.task(id, AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+        const task = await client.task(id, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), traceparent);
         if (terminal.has(task.status.state)) {
-          await this.settle(command, task);
+          await this.settle(command, task, usage);
           return;
         }
         await this.projectRun(command);
@@ -332,8 +339,10 @@ export class KagentTurns {
         }
         this.openStream(command);
         await this.projectUpdate(command, { task });
-        for await (const event of client.subscribe(id, signal)) {
+        for await (const event of client.subscribe(id, signal, traceparent)) {
           await this.projectUpdate(command, event);
+          const status = event.statusUpdate;
+          if (status && terminal.has(status.status.state)) usage = taskUsage(status.metadata) ?? usage;
           const state = event.task?.status.state ?? event.statusUpdate?.status.state;
           if (state && (terminal.has(state) || state === "TASK_STATE_INPUT_REQUIRED")) break;
         }
@@ -519,7 +528,8 @@ export class KagentTurns {
     for (const command of await this.stores.turnCommands.activeKagent(chatId)) {
       const session = await this.stores.conversations.sessionOf(chatId, command.org_id, command.user_id);
       if (session?.agent && command.kagent_task_id) {
-        const task = await this.client(command, session.agent).cancel(command.kagent_task_id, AbortSignal.timeout(15_000));
+        const traceparent = await this.agents.runs.hostedTraceparent(command.id);
+        const task = await this.client(command, session.agent).cancel(command.kagent_task_id, AbortSignal.timeout(15_000), traceparent);
         if (terminal.has(task.status.state)) await this.settle(command, task);
       }
     }
