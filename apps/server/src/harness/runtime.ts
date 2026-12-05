@@ -73,6 +73,9 @@ export class GuildRuntime {
   syncThreadTitle(chatId: string): void { this.turns.syncTitle(chatId); }
 
   stopChat(chatId: string): Promise<void> { return this.turns.stop(chatId); }
+  recordKagentApproval(chatId: string, callId: string, approved: boolean): Promise<void> {
+    return this.turns.recordApprovalDecision(chatId, callId, approved);
+  }
   resolveKagentApproval(chatId: string, callId: string): Promise<void> {
     return this.turns.approval(chatId, callId);
   }

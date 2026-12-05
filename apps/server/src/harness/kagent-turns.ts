@@ -368,9 +368,7 @@ export class KagentTurns {
     }
   }
 
-  /** The HTTP route verifies Thread ownership and records each decision.
-   * Only resume the same upstream request once every displayed call has a decision. */
-  async approval(chatId: string, callId: string): Promise<void> {
+  private async pausedApproval(chatId: string, callId: string) {
     const [command] = await this.stores.turnCommands.activeKagent(chatId);
     if (!command?.kagent_task_id) return;
     const session = await this.stores.conversations.sessionOf(chatId, command.org_id, command.user_id);
@@ -383,13 +381,26 @@ export class KagentTurns {
     const traceparent = await this.agents.runs.hostedTraceparent(command.id);
     const task = await client.task(command.kagent_task_id, AbortSignal.timeout(15_000), traceparent);
     const calls = this.approvalCalls(task);
-    if (!calls.some((call) => this.callId(task, call.id) === callId)) return;
+    const call = calls.find((value) => this.callId(task, value.id) === callId);
+    if (!call) return;
+    return { command, upstreamAgent: session.agent, sessionId: session.sessionId, client, traceparent, task, calls, call };
+  }
+
+  async recordApprovalDecision(chatId: string, callId: string, approved: boolean): Promise<void> {
+    if (!this.oidc?.mcpApprovals || await this.stores.threads.latestApprovalDecision(chatId, callId)) return;
+    const pending = await this.pausedApproval(chatId, callId);
+    if (!pending) return;
+    await this.recordCorporateDecision(pending.command, pending.upstreamAgent, pending.sessionId, pending.call, approved);
+  }
+
+  /** Resume the same upstream request once every displayed call has a recorded decision. */
+  async approval(chatId: string, callId: string): Promise<void> {
+    const pending = await this.pausedApproval(chatId, callId);
+    if (!pending) return;
+    const { command, client, traceparent, task, calls } = pending;
     const decisions = await Promise.all(calls.map((call) =>
       this.stores.threads.latestApprovalDecision(chatId, this.callId(task, call.id))));
     if (decisions.some((decision) => decision === null)) return;
-    for (const [index, call] of calls.entries()) {
-      await this.recordCorporateDecision(command, session.agent, session.sessionId, call, decisions[index]!.approved);
-    }
     const approvals = calls.map((call, index) => {
       const decision = decisions[index]!;
       return { id: call.id, approved: decision.approved, ...(decision.reason ? { rejection_reason: decision.reason } : {}) };

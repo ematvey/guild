@@ -402,8 +402,12 @@ export function registerChatsRoutes(
     }
     const approved = body["approved"];
     const reason = typeof body["reason"] === "string" ? body["reason"] : undefined;
-    if (callId.startsWith("kagent:") && await chats.threads.approvalRequestJudge(chatId, callId) === undefined) {
-      throw ApiError.notFound("no such approval");
+    const hosted = callId.startsWith("kagent:");
+    if (hosted) {
+      if (await chats.threads.approvalRequestJudge(chatId, callId) === undefined) {
+        throw ApiError.notFound("no such approval");
+      }
+      await chats.runtime.recordKagentApproval(chatId, callId, approved);
     }
 
     // The call settles once. A recorded decision is echoed verbatim (late
@@ -429,7 +433,7 @@ export function registerChatsRoutes(
           },
     );
     const decision = row.event as Extract<ThreadEventRow["event"], { type: "approval_decision" }>;
-    if (!decision.expired && callId.startsWith("kagent:")) await chats.runtime.resolveKagentApproval(chatId, callId);
+    if (!decision.expired && hosted) await chats.runtime.resolveKagentApproval(chatId, callId);
     if (appended && !decision.expired) {
       return sendJson(reply, sortedJson({ ok: true, settled: false }));
     }
