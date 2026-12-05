@@ -65,6 +65,28 @@ export function registerOrgMcpTools(
     return reply.header("cache-control", "no-store").send({ acting_as: member.email, command_id: scope.command_id });
   });
 
+  const issuer = ctx.config.oidc?.issuer;
+  if (issuer) {
+    const authenticateCorporateActor = actorAuthenticator(app, ctx.config.kagent.url, "guild-corporate-mcp");
+    const corporateIdentity = z.object({ issuer: z.literal(issuer), subject: z.string().min(1).max(255) }).strict();
+    app.post("/api/v1/internal/org-mcp/actor-identity", { bodyLimit: 4 * 1024 }, async (req, reply) => {
+      const actor = await authenticateCorporateActor(req.headers.authorization);
+      if (!actor) return reply.code(401).send();
+      const principal = corporateIdentity.safeParse(req.body);
+      if (!principal.success) return reply.code(403).send();
+      const current = await activeActorMember(ctx, actor);
+      if (!current) return reply.code(403).send();
+      const member = await ctx.identity.findByOidcSubject(current.scope.org_id, issuer, principal.data.subject);
+      if (!member || member.id !== current.member.id) return reply.code(403).send();
+      return reply.header("cache-control", "no-store").send({
+        actor_session_id: actor.sessionId,
+        actor_agent_namespace: actor.agent.namespace,
+        actor_agent_name: actor.agent.name,
+        member_id: member.id,
+      });
+    });
+  }
+
   registerActorMcp(app, {
     controllerUrl: ctx.config.kagent.url,
     audience: "guild-org-mcp",

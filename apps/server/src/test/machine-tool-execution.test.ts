@@ -20,6 +20,10 @@ const orgAudience = Buffer.from(JSON.stringify({ aud: "guild-org-mcp" })).toStri
 const orgAuthorization = `Bearer test.${orgAudience}.credential`;
 const sharedAudience = Buffer.from(JSON.stringify({ aud: "guild-shared-mcp" })).toString("base64url");
 const sharedAuthorization = `Bearer test.${sharedAudience}.credential`;
+const corporateAudience = Buffer.from(JSON.stringify({ aud: "guild-corporate-mcp" })).toString("base64url");
+const corporateAuthorization = `Bearer test.${corporateAudience}.credential`;
+const issuer = "https://oidc.example.test";
+
 const fileAudience = Buffer.from(JSON.stringify({ aud: "guild-hosted-files" })).toString("base64url");
 const fileAuthorization = `Bearer test.${fileAudience}.credential`;
 const identity = protobuf.parse(`
@@ -35,6 +39,7 @@ describe("paired Project execution", () => {
   const dispatch = vi.fn(async () => ({ content: "/fixture/project", is_error: false, meta: null, images: [] }));
   const claim = vi.fn<(...args: unknown[]) => Promise<boolean>>();
   const activeMember = vi.fn();
+  const bySubject = vi.fn();
   const requireAccess = vi.fn();
   const listConnections = vi.fn();
   const connectionHeaders = vi.fn();
@@ -60,7 +65,7 @@ describe("paired Project execution", () => {
       },
     }, {
       resolve: (call: ServerUnaryCall<object, object>, callback: sendUnaryData<object>) => {
-        if (![authorization, personalAuthorization, orgAuthorization, sharedAuthorization, fileAuthorization].includes(String(call.metadata.get("authorization")[0]))) {
+        if (![authorization, personalAuthorization, orgAuthorization, sharedAuthorization, corporateAuthorization, fileAuthorization].includes(String(call.metadata.get("authorization")[0]))) {
           callback({ code: 16 });
           return;
         }
@@ -107,9 +112,9 @@ describe("paired Project execution", () => {
       threads: { claimKagentDispatch: claim },
     } as unknown as Parameters<typeof registerPersonalMcpTools>[1]);
     registerOrgMcpTools(app, {
-      config: { mcpGateway: "http://gateway.example.test", kagent: { url: `http://127.0.0.1:${port}`, hostedFilesOrigin: "http://files.example.test" } },
+      config: { oidc: { issuer }, mcpGateway: "http://gateway.example.test", kagent: { url: `http://127.0.0.1:${port}`, hostedFilesOrigin: "http://files.example.test" } },
       masterKey: () => Buffer.alloc(32),
-      identity: { getUser: async (userId: string) => ({ id: userId, role: "member", email: "user@example.test" }) },
+      identity: { findByOidcSubject: bySubject, getUser: async (userId: string) => ({ id: userId, role: "member", email: "user@example.test" }) },
       agents: { requireAccess },
       chats: { activeMemberForSession: activeMember },
       threads: { claimKagentDispatch: claim },
@@ -152,6 +157,36 @@ describe("paired Project execution", () => {
     expect(downloaded.headers["cache-control"]).toBe("no-store");
     activeMember.mockReset();
     requireAccess.mockReset();
+  });
+
+  it("binds the corporate principal to the verified Actor's active Member", async () => {
+    const bind = (authorization: string, subject = "member-subject", corporateIssuer = issuer) => app.inject({
+      method: "POST", url: "/api/v1/internal/org-mcp/actor-identity",
+      headers: { authorization }, payload: { issuer: corporateIssuer, subject },
+    });
+    try {
+      expect((await bind(sharedAuthorization)).statusCode).toBe(401);
+      expect((await bind(corporateAuthorization.replace("credential", "untrusted"))).statusCode).toBe(401);
+      expect((await bind(corporateAuthorization, "member-subject", "https://other.example.test")).statusCode).toBe(403);
+      activeMember.mockResolvedValue(undefined);
+      expect((await bind(corporateAuthorization)).statusCode).toBe(403);
+      activeMember.mockResolvedValue({ user_id: "member", org_id: "org", agent_id: "agent", task_id: "task" });
+      requireAccess.mockResolvedValue({ agent: { status: "active" } });
+      bySubject.mockResolvedValueOnce({ id: "different-member" }).mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "member" });
+      expect((await bind(corporateAuthorization, "wrong-member-subject")).statusCode).toBe(403);
+      expect((await bind(corporateAuthorization, "unbound-subject")).statusCode).toBe(403);
+      const accepted = await bind(corporateAuthorization);
+      expect(accepted.statusCode).toBe(200);
+      expect(accepted.headers["cache-control"]).toBe("no-store");
+      expect(accepted.json()).toEqual({
+        actor_session_id: sessionId, actor_agent_namespace: "kagent", actor_agent_name: "fixture", member_id: "member",
+      });
+      expect(bySubject).toHaveBeenLastCalledWith("org", issuer, "member-subject");
+    } finally {
+      bySubject.mockReset();
+      activeMember.mockReset();
+      requireAccess.mockReset();
+    }
   });
 
   it("checks static policy and consumes the exact approval before dispatch", async () => {
