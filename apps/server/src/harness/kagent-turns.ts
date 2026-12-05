@@ -438,7 +438,7 @@ export class KagentTurns {
         const error = fields?.isError === true || Boolean(fields?.error);
         const event = kind === "function_call"
           ? assistantMessageEvent(turn, 1, [{ type: "tool_call", id, name, arguments: JSON.stringify(data.args ?? {}) }],
-            { tokens_in: 0, tokens_out: 0, cost_usd: 0 }, command.model)
+            { tokens_in: 0, tokens_out: 0, cost_usd: 0 }, "")
           : toolResultEvent(turn, 1, id, name, typeof response === "string" ? response : JSON.stringify(response ?? null), error);
         if (anchor?.call_id === id && anchor.type === event.type) continue;
         const eventId = kagentEventId(anchor ? `${event.type}:${id}` : `activity:${command.id}`);
@@ -476,7 +476,7 @@ export class KagentTurns {
         db, chat, id, assistantMessageEvent(turn, anchor ? 2 : 1, [
           ...(summary ? [{ type: "reasoning" as const, text: summary }] : []),
           { type: "text", text },
-        ], usage, command.model, undefined, undefined, attachments),
+        ], usage, "", undefined, undefined, attachments),
       );
       if (result.event.type === "assistant_message") {
         await this.stores.attachments.publishHostedFiles(chat, command.id, id, result.event.attachments?.map(file => file.id) ?? [], db);

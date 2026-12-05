@@ -66,14 +66,14 @@ export function assistantMessageEvent(
 /** A message posted into a thread outside a run (a Routine's `send_message`,
  *  an agent's message to another thread). It is a message of its own, not a
  *  step of the thread's turn, so a settled turn never folds it. */
-export function postedMessageEvent(turn: number, text: string, model: string): ThreadEvent {
+export function postedMessageEvent(turn: number, text: string): ThreadEvent {
   return {
     type: "assistant_message",
     turn,
     step: 1,
     blocks: [{ type: "text", text }],
     usage: { tokens_in: 0, tokens_out: 0, cost_usd: 0 },
-    model,
+    model: "",
     posted: true,
   };
 }

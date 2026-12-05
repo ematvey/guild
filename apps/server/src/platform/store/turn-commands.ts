@@ -34,7 +34,6 @@ export interface KagentCommand {
   kagent_target: string | null;
   created_at: Date;
   position: string;
-  model: string;
   member_text: string | null;
 }
 
@@ -59,7 +58,7 @@ export class TurnCommandStore {
            SELECT 1 FROM turn_commands a WHERE a.chat_id = c.id
              AND a.status = 'running' AND a.invocation_id LIKE 'kagent:%'
          )
-       RETURNING tc.*, COALESCE(tc.payload->>'model', 'assistant') AS model,
+       RETURNING tc.*,
          tc.payload->>'user_message' AS member_text, tc.payload->>'kagent_target' AS kagent_target`,
       [requestId, chatId, orgId, agentId, target],
       );
@@ -74,7 +73,7 @@ export class TurnCommandStore {
 
   async activeKagent(chatId?: string): Promise<KagentCommand[]> {
     const result = await this.pool.query<KagentCommand>(
-      `SELECT tc.*, COALESCE(tc.payload->>'model', 'assistant') AS model,
+      `SELECT tc.*,
          tc.payload->>'user_message' AS member_text, tc.payload->>'kagent_target' AS kagent_target
        FROM turn_commands tc WHERE tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
          AND ($1::uuid IS NULL OR tc.chat_id = $1)`,

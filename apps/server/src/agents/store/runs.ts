@@ -350,8 +350,8 @@ export class AgentRunStore {
     },
   ): Promise<void> {
     const run = await withTransaction(this.pool, async (db) => {
-      const { rows: routines } = await db.query<{ name: string; delivery: "thread" | "new_chat"; model: string }>(
-        `SELECT r.name, r.delivery, a.model FROM agent_routines r JOIN agents a ON a.id = r.agent_id
+      const { rows: routines } = await db.query<{ name: string; delivery: "thread" | "new_chat" }>(
+        `SELECT r.name, r.delivery FROM agent_routines r JOIN agents a ON a.id = r.agent_id
           WHERE r.id = $1 AND r.kagent_schedule_id = $2 AND a.id = $3 AND a.org_id = $4
             AND a.status = 'active' AND COALESCE(r.created_by_user_id,a.owner_user_id) = $5
           FOR UPDATE OF r`,
@@ -375,7 +375,7 @@ export class AgentRunStore {
       const usage = { tokens_in: outcome.usage?.tokensIn ?? 0, tokens_out: outcome.usage?.tokensOut ?? 0, cost_usd: 0 };
       if (outcome.succeeded && outcome.result.trim()) {
         await insertEvent(db, execution.id, uuidv7(),
-          assistantMessageEvent(1, 1, [{ type: "text", text: outcome.result }], usage, routine.model));
+          assistantMessageEvent(1, 1, [{ type: "text", text: outcome.result }], usage, ""));
         const { rows: feeds } = await db.query<{ id: string; chat_id: string; live: boolean; generating: boolean }>(
           `SELECT t.id, t.chat_id, c.generating,
                   (c.deleted_at IS NULL AND c.archived_at IS NULL AND t.closed_at IS NULL) AS live
@@ -401,7 +401,7 @@ export class AgentRunStore {
           );
         }
         const turn = (await threads.latestTurn(destination, db)) + 1;
-        await insertEvent(db, destination, outcome.id, postedMessageEvent(turn, outcome.result, routine.model));
+        await insertEvent(db, destination, outcome.id, postedMessageEvent(turn, outcome.result));
       }
 
       const { rows } = await db.query<Record<string, unknown>>(

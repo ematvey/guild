@@ -137,11 +137,11 @@ describe("turn flow", () => {
     );
     const activity = rows.map(({ payload }) => payload).filter(({ type }) => type !== "user_message");
     expect(activity).toMatchObject([
-      { type: "assistant_message", turn: 1, step: 1, blocks: [
+      { type: "assistant_message", model: "", turn: 1, step: 1, blocks: [
         { type: "tool_call", name: "read_example", arguments: '{"limit":2}' },
       ] },
       { type: "tool_result", turn: 1, step: 1, name: "read_example", content: '{"count":2}', is_error: false },
-      { type: "assistant_message", turn: 1, step: 2, blocks: [{ type: "reasoning", text: "Compared the examples" }, { type: "text", text: "Found two examples" }] },
+      { type: "assistant_message", model: "", turn: 1, step: 2, blocks: [{ type: "reasoning", text: "Compared the examples" }, { type: "text", text: "Found two examples" }] },
     ]);
     expect(activity[1].call_id).toBe(activity[0].blocks[0].id);
   });

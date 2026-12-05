@@ -165,7 +165,7 @@
         "step": { "type": "integer", "minimum": 0 },
         "blocks": { "type": "array", "items": { "$ref": "#/$defs/Block" } },
         "usage": { "$ref": "#/$defs/UsagePayload" },
-        "model": { "type": "string" },
+        "model": { "type": "string", "description": "Provider model label, or an empty string if unavailable." },
         "attachments": {
           "type": "array",
           "items": { "$ref": "#/$defs/MessageAttachment" },
