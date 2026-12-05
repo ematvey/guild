@@ -70,6 +70,12 @@ alias. Leave both unset to derive titles from the first nonblank message.
 
 ## MCP gateway
 
+For direct kagent delegation, set `GUILD_CORPORATE_MCP_AUDIENCE` with the
+deployment's OIDC settings and leave `GUILD_CORPORATE_MCP_GATEWAY_KEY` unset.
+Guild attaches the validated, short-lived bearer to A2A Turn admission and
+approval resume. The Agent's `RemoteMCPServer` binding selects bearer
+passthrough for a gateway route that validates the issuer and audience.
+
 For corporate Actor MCP exchange, set `GUILD_CORPORATE_MCP_AUDIENCE` and
 `GUILD_CORPORATE_MCP_GATEWAY_KEY` with the deployment's OIDC settings. Use a
 base64url gateway key generated from at least 32 random bytes. Set

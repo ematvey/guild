@@ -25,6 +25,12 @@ describe("loadConfig", () => {
       clientSecret: "fixture-secret",
     });
     expect(() => loadConfig({ ...env, GUILD_OIDC_ISSUER: "http://idp.example.test" })).toThrow(/HTTPS issuer/);
+    const direct = { ...env, GUILD_CORPORATE_MCP_AUDIENCE: "shared-mcp" };
+    expect(loadConfig(direct).oidc?.mcpExchange).toMatchObject({ audience: "shared-mcp", gatewayKey: undefined });
+    const gatewayKey = "a".repeat(43);
+    expect(loadConfig({ ...direct, GUILD_CORPORATE_MCP_GATEWAY_KEY: gatewayKey }).oidc?.mcpExchange)
+      .toMatchObject({ audience: "shared-mcp", gatewayKey });
+    expect(() => loadConfig({ ...env, GUILD_CORPORATE_MCP_GATEWAY_KEY: gatewayKey })).toThrow(/requires.*audience/);
   });
 
   it("validates the deployment remote-image policy", () => {

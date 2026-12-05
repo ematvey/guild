@@ -69,7 +69,7 @@ export function registerOrgMcpTools(
   if (issuer) {
     const authenticateCorporateActor = actorAuthenticator(app, ctx.config.kagent.url, "guild-corporate-mcp");
     const exchange = ctx.config.oidc?.mcpExchange;
-    if (exchange) {
+    if (exchange?.gatewayKey) {
       const gatewayKey = Buffer.from(exchange.gatewayKey);
       app.post("/api/v1/internal/org-mcp/exchange", { bodyLimit: 1024 }, async (req, reply) => {
         reply.header("cache-control", "no-store");

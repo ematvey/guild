@@ -11,6 +11,7 @@ import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
 import { memberMessageOf } from "../chats/member-message.js";
 import { withTransaction, type PlatformPool } from "../platform/db.js";
 import { hostedFileUrl } from "../platform/store/attachments.js";
+import type { IdpRecheck } from "../platform/idp-recheck.js";
 import { insertEvent } from "../platform/store/thread.js";
 import { approvalRequestEvent, assistantMessageEvent, threadEventText, toolResultEvent, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
 import { modalityOf } from "../platform/domain/mime.js";
@@ -64,8 +65,9 @@ export class KagentTurns {
     private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity" | "attachments">,
     private readonly agents: Pick<AgentStore, "requireAccess" | "runs">,
     private readonly log: Logger,
-    private readonly memoryConfig?: Config["hindsight"],
-    private readonly oidc?: Config["oidc"],
+    private readonly memoryConfig: Config["hindsight"],
+    private readonly oidc: Config["oidc"],
+    private readonly idpRecheck: Pick<IdpRecheck, "exchangeMcpToken">,
   ) {
     const url = new URL(config.url);
     this.sessionClient = new Client(url.host, url.protocol === "https:" ? credentials.createSsl() : credentials.createInsecure());
@@ -105,6 +107,13 @@ export class KagentTurns {
   private client(command: KagentCommand, agent: string): Kagent {
     const [namespace, name] = agent.includes("/") ? agent.split("/") : ["kagent", agent];
     return new Kagent(this.config.url, namespace!, name!, `${command.org_id}:${command.user_id}`);
+  }
+
+  private async delegatedBearer(command: KagentCommand): Promise<string | undefined> {
+    const exchange = this.oidc?.mcpExchange;
+    if (!exchange || exchange.gatewayKey) return;
+    const member = await this.stores.identity.getUser(command.user_id);
+    if (member.org_id === command.org_id) return this.idpRecheck.exchangeMcpToken(member);
   }
 
   private observe(work: Promise<void>): void {
@@ -212,6 +221,7 @@ export class KagentTurns {
       await this.stores.threads.appendEvent(chat, userMessageEvent(message?.text ?? input.content, message?.attachments), command.id);
       this.observe(this.nameThread(command));
       const traceparent = await this.agents.runs.hostedTraceparent(command.id);
+      const bearer = await this.delegatedBearer(command);
       for await (const event of client.send({
         messageId: command.id,
         role: "ROLE_USER",
@@ -222,7 +232,7 @@ export class KagentTurns {
           ...input.images.map(({ data, mimeType, filename }) => ({ raw: data, mediaType: mimeType, filename })),
         ],
         ...(sessionId ? { contextId: sessionId } : {}),
-      }, this.shutdown.signal, traceparent)) {
+      }, this.shutdown.signal, traceparent, bearer)) {
         if (event.task) task = event.task;
         const status = event.statusUpdate;
         if (status && terminal.has(status.status.state)) updateUsage = taskUsage(status.metadata) ?? updateUsage;
@@ -412,7 +422,8 @@ export class KagentTurns {
     let task: A2aTask | undefined;
     let usage: ReturnType<typeof taskUsage>;
     try {
-      for await (const update of client.send(message, this.shutdown.signal, traceparent)) {
+      const bearer = await this.delegatedBearer(command);
+      for await (const update of client.send(message, this.shutdown.signal, traceparent, bearer)) {
         if (update.task) task = update.task;
         const status = update.statusUpdate;
         if (status && terminal.has(status.status.state)) usage = taskUsage(status.metadata) ?? usage;

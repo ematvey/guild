@@ -188,6 +188,7 @@ export class PlatformContext implements PlatformStores {
       stores,
       agents: this.agents,
       hub: this.hub,
+      idpRecheck: this.idpRecheck,
     });
     this.runtime.setTurnEnded((chatId, failed) => this.pushTurnEnded(chatId, failed));
     // The machine dispatch registry settles pending tool waiters when a

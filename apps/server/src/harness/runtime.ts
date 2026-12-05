@@ -5,6 +5,7 @@ import type { GenerationStreamSink } from "../chats/bridge.js";
 import type { LiveHub } from "../hub/index.js";
 import type { Config } from "../config.js";
 import type { PlatformPool } from "../platform/db.js";
+import type { IdpRecheck } from "../platform/idp-recheck.js";
 import type { PlatformStores } from "../platform/stores.js";
 import type { UserRow } from "../platform/store/identity.js";
 import { KagentTurns } from "./kagent-turns.js";
@@ -21,6 +22,7 @@ interface RuntimeDeps {
   stores: PlatformStores;
   agents: AgentStore;
   hub: LiveHub;
+  idpRecheck: Pick<IdpRecheck, "exchangeMcpToken">;
 }
 
 export class GuildRuntime {
@@ -37,7 +39,7 @@ export class GuildRuntime {
       maxChildrenPerNode: config.agentMaxChildrenPerNode,
     });
     this.turns = new KagentTurns(
-      config.kagent, pool, stores, agents, log, config.hindsight, config.oidc,
+      config.kagent, pool, stores, agents, log, config.hindsight, config.oidc, deps.idpRecheck,
     );
     this.skillsRuntime = new SkillRuntime({
       log,

@@ -13,7 +13,7 @@ export interface OidcProviderConfig {
   issuer: string;
   clientId: string;
   clientSecret: string;
-  mcpExchange?: { audience: string; scope?: string; gatewayKey: string };
+  mcpExchange?: { audience: string; scope?: string; gatewayKey?: string };
   mcpApprovals?: { origin: string; key: string; tools: ReadonlyMap<string, string> };
 }
 
@@ -184,8 +184,8 @@ function parseOidcProvider(env: NodeJS.ProcessEnv): OidcProviderConfig | undefin
   const audience = env.GUILD_CORPORATE_MCP_AUDIENCE?.trim();
   const scope = env.GUILD_CORPORATE_MCP_SCOPE?.trim();
   const gatewayKey = env.GUILD_CORPORATE_MCP_GATEWAY_KEY;
-  if ((audience || scope || gatewayKey) && (!issuer || !audience || !gatewayKey || !/^[A-Za-z0-9_-]{43,128}$/.test(gatewayKey))) {
-    throw new Error("Corporate MCP requires an OIDC provider, audience and a base64url gateway key");
+  if ((audience || scope || gatewayKey) && (!issuer || !audience || (gatewayKey && !/^[A-Za-z0-9_-]{43,128}$/.test(gatewayKey)))) {
+    throw new Error("MCP delegation requires an OIDC provider and audience. A configured gateway key must be base64url");
   }
 
   const approvalUrl = env.GUILD_CORPORATE_APPROVAL_ORIGIN?.trim();
@@ -226,7 +226,7 @@ function parseOidcProvider(env: NodeJS.ProcessEnv): OidcProviderConfig | undefin
     throw new Error("GUILD_OIDC_ISSUER must be an HTTPS issuer URL (HTTP is allowed on loopback)");
   }
   return { issuer: issuer.replace(/\/+$/, ""), clientId, clientSecret,
-    ...(audience && gatewayKey ? { mcpExchange: { audience, scope, gatewayKey } } : {}),
+    ...(audience ? { mcpExchange: { audience, scope, gatewayKey: gatewayKey || undefined } } : {}),
     ...(approvalUrl && approvalKey ? { mcpApprovals: { origin: new URL(approvalUrl).origin, key: approvalKey, tools } } : {}) };
 }
 
