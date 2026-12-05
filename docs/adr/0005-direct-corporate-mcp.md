@@ -26,4 +26,6 @@ Claude Code 2.1.332 completed the same isolated OAuth, discovery, read, and exac
 
 The private Kubernetes approval pilot serves a synthetic MCP connector through Agent Gateway. A direct OAuth probe discovered the issuer and tools, completed a read, approved an exact write over HTTPS, and observed one downstream write. The gateway refused changed arguments and replay. The processor removed the approval reference before forwarding. The route has no public ingress and uses a synthetic corporate Member.
 
+The private pilot filters `tools/list` with the same PostgreSQL tool grants that its ExtMCP processor checks before dispatch. A grant revoke removed the write from discovery and blocked its invocation on an already initialized MCP connection. Restoring the grant made the tool available again without restarting the gateway. Linking grant administration to corporate teams remains open.
+
 The pilot establishes common connector execution. The cutover requires one corporate OAuth endpoint and matching catalog, grants, delegated identity, exact-call approval, and audit evidence for the same Member in Guild, Claude and Codex. Each client must complete a delegated read and an approval-gated test write against an isolated target before its broker binding is removed. Extending the catalog to the remaining connectors and verifying their upstream scope remain open.
