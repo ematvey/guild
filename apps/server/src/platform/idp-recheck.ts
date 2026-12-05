@@ -11,7 +11,7 @@ import { oidcProviderKey } from "../config.js";
 // transport failure or an IdP 5xx is not evidence against the user, so it
 // changes nothing and the next interval retries.
 
-import { decryptSecret } from "./crypto.js";
+import { decryptSecret, encryptSecret } from "./crypto.js";
 import type { Config } from "../config.js";
 import type { IdentityStore, UserRow } from "./store/identity.js";
 import type { OidcStore } from "./store/oidc.js";
@@ -69,7 +69,7 @@ export class IdpRecheck {
     if (link === null) return;
     const org = this.deps.config.oidc;
     if (!org || link.provider_key !== oidcProviderKey(org)) return;
-    if (!(await this.deps.oidc.claimRecheck(user.id, interval))) return;
+    if (!(await this.deps.oidc.claimRecheck(link, interval))) return;
 
     const key = this.deps.masterKey();
     const body = new URLSearchParams({
@@ -93,13 +93,19 @@ export class IdpRecheck {
       );
       return;
     }
-    if (res.ok) return;
-    const text = await res.text().catch(() => "");
-    if (!grantRefused(text)) {
-      this.deps.log?.(`idp recheck for ${user.email} failed: ${res.status} ${text.slice(0, 200)}`);
+    if (res.ok) {
+      const result = await res.json().catch(() => null) as { refresh_token?: unknown } | null;
+      if (typeof result?.refresh_token === "string" && result.refresh_token.length > 0) {
+        await this.deps.oidc.rotateRefreshToken(link, encryptSecret(key, result.refresh_token));
+      }
       return;
     }
-    await this.deps.identity.revokeAllCredentials(user.id);
+    const text = await res.text().catch(() => "");
+    if (!grantRefused(text)) {
+      this.deps.log?.(`idp recheck for ${user.email} failed: ${res.status}`);
+      return;
+    }
+    if (!await this.deps.identity.revokeCredentialsForOidcLink(user.id, link.encrypted_refresh_token)) return;
     this.nextAttempt.delete(user.id);
     this.deps.log?.(`idp recheck: the identity provider no longer accepts ${user.email}; credentials revoked`);
   }

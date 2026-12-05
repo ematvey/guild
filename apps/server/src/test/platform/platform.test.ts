@@ -9,7 +9,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { createPlatformTestEnv, type PlatformTestEnv } from "../support/platform-env.js";
 import { PlatformContext } from "../../composition.js";
-import { hashPassword, verifyPassword, encryptSecret } from "../../platform/crypto.js";
+import { hashPassword, verifyPassword, encryptSecret, decryptSecret } from "../../platform/crypto.js";
 import { pgTimestampToRfc3339, uuidv7, isUuid } from "../../platform/time.js";
 import { safeFilename } from "../../platform/store/attachments.js";
 import { resolveOidcUser } from "../../platform/http/oidc.js";
@@ -492,6 +492,9 @@ describe("activity-driven IdP revalidation", () => {
   let idpOrigin = "";
   let refreshHits = 0;
   let refuse = false;
+  let lastRefreshToken: string | null = null;
+  let rotation: string | undefined;
+  let beforeReply: (() => Promise<void>) | undefined;
 
   /** The recheck policy over the shared stores, on a one-minute interval. */
   const rechecker = (): IdpRecheck =>
@@ -514,15 +517,17 @@ describe("activity-driven IdP revalidation", () => {
     const idp = createServer((req: IncomingMessage, res: ServerResponse) => {
       let body = "";
       req.on("data", (c: Buffer) => (body += c.toString()));
-      req.on("end", () => {
+      req.on("end", async () => {
         refreshHits += 1;
+        lastRefreshToken = new URLSearchParams(body).get("refresh_token");
+        await beforeReply?.();
         if (refuse) {
           res.writeHead(400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "invalid_grant" }));
           return;
         }
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ access_token: "idp-access-token" }));
+        res.end(JSON.stringify({ access_token: "idp-access-token", refresh_token: rotation }));
       });
     });
     await new Promise<void>((resolve) => idp.listen(0, "127.0.0.1", resolve));
@@ -553,6 +558,46 @@ describe("activity-driven IdP revalidation", () => {
     // The claim holds for the interval: a second check costs no call.
     await rechecker().check(user);
     expect(refreshHits).toBe(before + 1);
+  });
+
+  it("stores the rotated credential and redeems it on the next recheck", async () => {
+    const user = await ssoUser();
+    await ageLink();
+    rotation = "rotated-refresh-token";
+    try {
+      await rechecker().check(user);
+    } finally {
+      rotation = undefined;
+    }
+    const rotated = (await ctx.oidc.identity(user.id))!.encrypted_refresh_token;
+    expect(rotated).not.toContain("rotated-refresh-token");
+    expect(decryptSecret(ctx.masterKey(), rotated)).toBe("rotated-refresh-token");
+    await ageLink();
+    await rechecker().check(user);
+    expect(lastRefreshToken).toBe("rotated-refresh-token");
+  });
+
+  it("preserves a newer login when a recheck returns for its predecessor", async () => {
+    const user = await ssoUser();
+    for (const refused of [false, true]) {
+      await ageLink();
+      const [, session] = await ctx.identity.createSession(user.id);
+      const newer = encryptSecret(ctx.masterKey(), "new-login-refresh-token");
+      beforeReply = () => ctx.oidc.saveIdentity(
+        user.id, `${idpOrigin}/token`, newer, JSON.stringify([idpOrigin, "mock-client"]),
+      );
+      refuse = refused;
+      rotation = "stale-rotation";
+      try {
+        await rechecker().check(user);
+      } finally {
+        beforeReply = undefined;
+        refuse = false;
+        rotation = undefined;
+      }
+      expect((await ctx.oidc.identity(user.id))?.encrypted_refresh_token).toBe(newer);
+      expect(await meStatus(session)).toBe(200);
+    }
   });
 
   it("revokes sessions, pairing tokens and api keys when the IdP refuses the grant", async () => {

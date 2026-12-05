@@ -38,13 +38,21 @@ export class OidcStore {
   /** Claims the user's next recheck: true for exactly one caller per
    *  interval, across processes. The claim moves `checked_at` forward, so a
    *  failed recheck waits out the interval instead of hammering the IdP. */
-  async claimRecheck(userId: string, intervalSeconds: number): Promise<boolean> {
+  async claimRecheck(link: OidcIdentityRow, intervalSeconds: number): Promise<boolean> {
     const res = await this.pool.query(
       "UPDATE oidc_identities SET checked_at = now() " +
-        "WHERE user_id = $1 AND checked_at < now() - make_interval(secs => $2::double precision)",
-      [userId, intervalSeconds],
+        "WHERE user_id = $1 AND encrypted_refresh_token = $2 " +
+        "AND checked_at < now() - make_interval(secs => $3::double precision)",
+      [link.user_id, link.encrypted_refresh_token, intervalSeconds],
     );
     return (res.rowCount ?? 0) > 0;
+  }
+
+  async rotateRefreshToken(link: OidcIdentityRow, encryptedRefreshToken: string): Promise<void> {
+    await this.pool.query(
+      "UPDATE oidc_identities SET encrypted_refresh_token = $3 WHERE user_id = $1 AND encrypted_refresh_token = $2",
+      [link.user_id, link.encrypted_refresh_token, encryptedRefreshToken],
+    );
   }
 
   /** Guild is effectively single-org (bootstrap creates one); the public

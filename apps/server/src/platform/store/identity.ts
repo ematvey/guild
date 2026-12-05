@@ -395,10 +395,18 @@ export class IdentityStore {
     await client.query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1", [userId]);
   }
 
-  /** The same revocation in its own transaction, for callers that are not
-   *  already inside one (the IdP recheck). */
-  async revokeAllCredentials(userId: string): Promise<void> {
-    await withTransaction(this.pool, (client) => this.revokeCredentials(client, userId));
+  /** Revoke only if the refused refresh token still belongs to the current login. */
+  async revokeCredentialsForOidcLink(userId: string, encryptedRefreshToken: string): Promise<boolean> {
+    return withTransaction(this.pool, async (client) => {
+      await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      const link = await client.query(
+        "SELECT 1 FROM oidc_identities WHERE user_id = $1 AND encrypted_refresh_token = $2 FOR UPDATE",
+        [userId, encryptedRefreshToken],
+      );
+      if (link.rows.length === 0) return false;
+      await this.revokeCredentials(client, userId);
+      return true;
+    });
   }
 
   /** Deletes a user inside one transaction; refuses to remove the org's
