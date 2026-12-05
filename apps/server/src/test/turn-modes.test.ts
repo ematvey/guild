@@ -658,6 +658,46 @@ describe("turn flow", () => {
       .toEqual(["SendStreamingMessage", "SendStreamingMessage"]);
   });
 
+  it("cancels the original kagent Task when Stop precedes admission", async () => {
+    const chatId = await createChat();
+    const task = { id: crypto.randomUUID(), contextId: crypto.randomUUID(), status: { state: "TASK_STATE_WORKING" } };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const baseline = stack.mock.requests.length;
+    stack.mock.setResponses([
+      {
+        async body() {
+          entered.resolve();
+          await release.promise;
+          return `data: ${JSON.stringify({ result: { task } })}\n\n`;
+        },
+      },
+      { contentType: "application/json", body: JSON.stringify({ result: task }) },
+      { status: 503, body: "controller restarting" },
+      { contentType: "application/json", body: JSON.stringify({ result: task }) },
+      { contentType: "application/json", body: JSON.stringify({ result: {
+        ...task, status: { state: "TASK_STATE_CANCELED" },
+      } }) },
+    ]);
+    try {
+      await submit(chatId, "Wait for admission");
+      await entered.promise;
+      const stop = await stack.env.app.inject({
+        method: "POST", url: `/api/v1/threads/${chatId}/stop`, headers: { authorization: headers().authorization },
+      });
+      expect(stop.statusCode).toBe(200);
+    } finally {
+      release.resolve();
+    }
+    await waitFor(async () => {
+      const { rows } = await stack.env.db.query("SELECT status FROM turn_commands WHERE chat_id=$1", [chatId]);
+      return rows[0]?.status === "cancelled";
+    });
+    const requests = stack.mock.requests.slice(baseline).map(({ body }) => body);
+    expect(requests.map(({ method }) => method)).toEqual(["SendStreamingMessage", "GetTask", "CancelTask", "GetTask", "CancelTask"]);
+    expect(requests.slice(1).every(({ params }) => (params as { id: string }).id === task.id)).toBe(true);
+  });
+
   it("stops an idle chat without error", async () => {
     const chatId = await createChat();
     stack.mock.setResponses([kagentAnswer("done")]);

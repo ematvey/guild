@@ -23,6 +23,11 @@ const historyMessages = 12;
 const historyMessageChars = 1_000;
 const terminal = new Set(["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"]);
 
+function stopRequested(payload: unknown): boolean {
+  return !!payload && typeof payload === "object" && "kagent_stop_requested" in payload
+    && payload.kagent_stop_requested === true;
+}
+
 function messageActivity(message?: A2aMessage): A2aPart[] {
   return message?.role === "ROLE_AGENT" && !message.metadata?.[HITL_EXTENSION] ? message.parts : [];
 }
@@ -172,6 +177,8 @@ export class KagentTurns {
         const contextId = event.task?.contextId ?? update?.contextId;
         if (!command.kagent_task_id && taskId && contextId) {
           await this.link(command, agent, contextId, taskId);
+          const current = await this.stores.turnCommands.byId(command.id, chat);
+          if (stopRequested(current?.payload)) break;
         }
         await this.projectUpdate(command, event);
       }
@@ -323,10 +330,22 @@ export class KagentTurns {
       try {
         const current = await this.stores.turnCommands.byId(command.id, command.chat_id);
         if (current?.status !== "running" || current.invocation_id !== command.invocation_id) return;
-        const task = await client.task(id, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), traceparent);
+        const cancelling = stopRequested(current.payload);
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+        const task = await client.task(id, deadline, traceparent);
         if (terminal.has(task.status.state)) {
           await this.settle(command, task, usage);
           return;
+        }
+        if (cancelling) {
+          const stopped = await client.cancel(id, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), traceparent);
+          if (terminal.has(stopped.status.state)) {
+            await this.settle(command, stopped, usage);
+            return;
+          }
+          await delay(backoff, undefined, { signal });
+          backoff = Math.min(backoff * 2, 5_000);
+          continue;
         }
         await this.projectRun(command);
         if (task.status.state === "TASK_STATE_INPUT_REQUIRED") {
@@ -522,13 +541,13 @@ export class KagentTurns {
   }
 
   async stop(chatId: string): Promise<void> {
+    const requested = await this.stores.turnCommands.requestKagentStop(chatId);
+    if (requested.length === 0) return;
     for (const command of await this.stores.turnCommands.activeKagent(chatId)) {
-      const session = await this.stores.conversations.sessionOf(chatId, command.org_id, command.user_id);
-      if (session?.agent && command.kagent_task_id) {
-        const traceparent = await this.agents.runs.hostedTraceparent(command.id);
-        const task = await this.client(command, session.agent).cancel(command.kagent_task_id, AbortSignal.timeout(15_000), traceparent);
-        if (terminal.has(task.status.state)) await this.settle(command, task);
-      }
+      if (!requested.includes(command.id) || !command.kagent_task_id) continue;
+      const session = await this.stores.conversations.sessionOf(command.chat_id, command.org_id, command.user_id);
+      const agent = session?.agent ?? command.kagent_target;
+      if (agent) this.observe(this.follow(command, this.client(command, agent)));
     }
   }
 

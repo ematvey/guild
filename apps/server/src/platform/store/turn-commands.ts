@@ -220,6 +220,18 @@ export class TurnCommandStore {
     );
   }
 
+  /** Records a stop even while kagent admission has no Task ID yet. */
+  async requestKagentStop(chatId: string): Promise<string[]> {
+    const { rows } = await this.pool.query<{ id: string }>(
+      `UPDATE turn_commands SET payload = payload || '{"kagent_stop_requested":true}'::jsonb
+       WHERE chat_id = $1 AND status = 'running' AND invocation_id LIKE 'kagent:%'
+         AND payload->'kagent_stop_requested' IS DISTINCT FROM 'true'::jsonb
+       RETURNING id`,
+      [chatId],
+    );
+    return rows.map(({ id }) => id);
+  }
+
   /** Cancels the oldest unfinished command of a chat (stop / archive
    *  settles queued successors). */
   async cancelWaitingHead(chat: string): Promise<void> {
