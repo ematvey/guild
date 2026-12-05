@@ -76,6 +76,13 @@ pilot must prove consent, refresh, account isolation, and revocation with the
 installation's provider. Existing Guild records remain available until that
 verification passes. [ContextForge upstream OAuth](https://ibm.github.io/mcp-context-forge/1.1.x/manage/oauth/)
 
+The personal route and broker verify a dedicated Keycloak audience. A
+scripted kagent ADK Turn forwarded that Member token from its A2A request,
+discovered the Member's private tool and read the disposable upstream through
+the stored grant. The same Agent omitted the tool when the caller sent no
+token or a token for the organization MCP audience. The broker keeps upstream
+token retrieval disabled.
+
 ## Acceptance criteria
 
 - The experimental installation has one Agent Gateway deployment. Its private admin interface serves the configuration for the model and MCP routes used by kagent and direct clients.
