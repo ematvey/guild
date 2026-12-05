@@ -59,10 +59,14 @@ requires a credential. Agent managers publish and remove documents at
 `/api/v1/agents/:id/memory/:documentId`. Publication accepts JSON with
 a `content` field and a stable document UUID.
 
-Successful hosted turns submit the Member's typed text to the private bank
-under the command ID. The same handoff applies after approvals and restart
-recovery. Attachment bytes and routine-generated input stay outside this
-automatic retention path.
+A Member with Agent use access can save and remove a private note at
+`/api/v1/agents/:id/private-memory/:documentId`. Guild uses the authenticated
+Member's bank, scoped to the Org and Agent. Sending a message alone never
+retains it in Hindsight.
+
+Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` to name new Threads
+through an OpenAI-compatible chat-completions endpoint and a gateway model
+alias. Leave both unset to derive titles from the first nonblank message.
 
 ## MCP gateway
 

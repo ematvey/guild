@@ -73,6 +73,11 @@ describe("turn flow", () => {
       const route = { url: "https://gateway.example.test/v1/chat/completions", model: "title-model" };
       const title = await generateThreadTitle("How much work is left to replace our adapters?", route, new AbortController().signal);
       expect(title).toBe("Connector migration coverage");
+      fake.mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: "" } }],
+      })));
+      await expect(generateThreadTitle("Keep the first message private", route, new AbortController().signal))
+        .resolves.toBe("");
       const [url, options] = fake.mock.calls[0]!;
       expect(url).toBe(route.url);
       expect(JSON.parse(String(options?.body))).toMatchObject({

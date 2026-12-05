@@ -14,7 +14,6 @@ import { modalityOf } from "../platform/domain/mime.js";
 import { sortedJson } from "../platform/domain/json.js";
 import { ApiError } from "../platform/errors.js";
 import type { createStores } from "../platform/stores.js";
-import { deriveTitleFromMessage } from "../agents/store.js";
 import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
 import { answerText, artifactReasoningSummary, HITL_EXTENSION, Kagent, taskUsage, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
@@ -93,7 +92,7 @@ export class KagentTurns {
       if (!first) return;
       const title = await generateThreadTitle(first, this.config.titleModel, this.shutdown.signal).catch((err: unknown) => {
         this.log.warn({ err, chat }, "Thread title gateway unavailable");
-        return deriveTitleFromMessage(first);
+        return "";
       });
       if (!this.shutdown.signal.aborted) await this.stores.chats.setGeneratedTitle(command.org_id, chat, title);
     } finally {

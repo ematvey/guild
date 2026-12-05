@@ -25,19 +25,10 @@ export function cleanGeneratedTitle(raw: string): string {
   return deriveTitleFromMessage(stripped);
 }
 
-/** The thread's name: the model's line, or — when the call yielded nothing
- *  usable (a reasoning model that spent its whole budget thinking, or an
- *  empty reply) — the head of the user's first message. */
-export function resolveGeneratedTitle(raw: string, firstMessage: string): string {
-  const generated = cleanGeneratedTitle(raw);
-  return generated !== "" ? generated : deriveTitleFromMessage(firstMessage);
-}
-
-
 export async function generateThreadTitle(
   firstMessage: string, gateway: KagentConfig["titleModel"], signal: AbortSignal,
 ): Promise<string> {
-  if (!gateway || signal.aborted) return deriveTitleFromMessage(firstMessage);
+  if (!gateway) return deriveTitleFromMessage(firstMessage);
 
   const response = await fetch(gateway.url, {
     method: "POST",
@@ -59,5 +50,5 @@ export async function generateThreadTitle(
   }
   const body = (await response.json()) as { choices?: { message?: { content?: unknown } }[] };
   const text = body.choices?.[0]?.message?.content;
-  return resolveGeneratedTitle(typeof text === "string" ? text : "", firstMessage);
+  return cleanGeneratedTitle(typeof text === "string" ? text : "");
 }
