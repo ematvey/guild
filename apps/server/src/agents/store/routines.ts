@@ -1,6 +1,6 @@
 // Routine and occurrence rows (agent_routines, agent_routine_occurrences):
 // the definition reads and writes and the idempotent occurrence insert.
-// Validation and schedule math live in agents/routines.ts.
+// kagent owns active schedule calculation.
 
 import type { PlatformPool, PoolClient } from "../../platform/db.js";
 import { pgTimestampToRfc3339, utcText, uuidv7 } from "../../platform/time.js";
@@ -130,48 +130,10 @@ export async function insertRoutine(
   return toRoutine(res.rows[0]!);
 }
 
-/** Rewrites one routine's fields; null when the agent has no such routine. */
-export async function writeRoutine(
-  pool: PlatformPool | PoolClient,
-  agentId: string,
-  routineId: string,
-  fields: RoutineFields,
-): Promise<AgentRoutine | null> {
-  const res = await pool.query<Record<string, unknown>>(
-    `WITH r AS (
-       UPDATE agent_routines
-       SET name = $3, kind = $4, schedule = $5, timezone = $6, run_at = $7::timestamptz,
-           prompt = $8, enabled = $9, next_run_at = $10::timestamptz, delivery = $11, updated_at = now()
-       WHERE agent_id = $1 AND id = $2
-       RETURNING *)
-     SELECT ${ROUTINE_COLUMNS} FROM r`,
-    [
-      agentId,
-      routineId,
-      fields.name,
-      fields.kind,
-      fields.schedule,
-      fields.timezone,
-      fields.run_at,
-      fields.prompt,
-      fields.enabled,
-      fields.next_run_at,
-      fields.delivery,
-    ],
-  );
-  const row = res.rows[0];
-  return row === undefined ? null : toRoutine(row);
-}
-
 /** Deletes one routine; false when the agent has no such routine. */
 export async function deleteRoutineRow(pool: PlatformPool | PoolClient, agentId: string, routineId: string): Promise<boolean> {
   const res = await pool.query("DELETE FROM agent_routines WHERE agent_id = $1 AND id = $2", [agentId, routineId]);
   return res.rowCount !== 0;
-}
-
-/** Drops the routine's pending occurrences. */
-export async function deletePendingOccurrences(pool: PlatformPool | PoolClient, routineId: string): Promise<void> {
-  await pool.query(`DELETE FROM agent_routine_occurrences WHERE routine_id = $1 AND status = 'pending'`, [routineId]);
 }
 
 /** Inserts one pending occurrence at `scheduledFor` (ISO). `(routine_id,
@@ -236,15 +198,15 @@ export async function linkedRoutineSchedules(pool: PlatformPool, routineId?: str
   return rows;
 }
 
-export async function writeRoutineDelivery(
-  db: PoolClient, agentId: string, routineId: string, delivery: AgentRoutineDelivery,
+export async function writeRoutineDetails(
+  db: PoolClient, agentId: string, routineId: string, delivery: AgentRoutineDelivery, name: string, prompt: string,
 ): Promise<AgentRoutine> {
   const { rows } = await db.query<Record<string, unknown>>(
     `WITH r AS (
-       UPDATE agent_routines SET delivery = $3, updated_at = now()
+       UPDATE agent_routines SET delivery = $3, name = $4, prompt = $5, updated_at = now()
        WHERE agent_id = $1 AND id = $2 RETURNING *
      ) SELECT ${ROUTINE_COLUMNS} FROM r`,
-    [agentId, routineId, delivery],
+    [agentId, routineId, delivery, name, prompt],
   );
   return toRoutine(rows[0]!);
 }

@@ -68,8 +68,9 @@ trigger a linked schedule through `POST .../run` and reuse `Idempotency-Key`
 for retries. The response includes the Run identified by the native execution
 ID and `chat_id: null` while Guild projects the completed execution. `DELETE`
 removes the native schedule from the active list and preserves the Routine
-and its Run history by ID. Guild retains local operations for historical
-unlinked Routines.
+and its Run history by ID. Historical unlinked Routines support reading history,
+manual runs, edits to name, prompt and delivery, and deletion. Editing their schedule requires
+a linked kagent Routine.
 
 ## SSO
 

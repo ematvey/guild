@@ -32,7 +32,7 @@ kagent owns recurring schedules and their executions. Guild creates a recurring 
 
 Guild imports a terminal execution once under its upstream execution ID. It records the Run and occurrence. Successful nonempty output reaches the Routine feed or a new Thread according to the delivery setting. Failures remain in Run history. In-progress native scheduled executions and their approvals remain in kagent.
 
-For a linked Routine, a manual trigger returns a queued Run keyed by the native execution ID. Guild projects the terminal execution and its delivery under that same identity. A manual Run of a historical unlinked Routine opens an isolated execution Thread owned by the Routine creator and follows the hosted Task path. Guild preserves historical one-time Routines and their Run history.
+For a linked Routine, a manual trigger returns a queued Run keyed by the native execution ID. Guild projects the terminal execution and its delivery under that same identity. A manual Run of a historical unlinked Routine opens an isolated execution Thread owned by the Routine creator and follows the hosted Task path. Historical unlinked schedules are read-only. Guild preserves historical one-time Routines and their Run history.
 
 ## Memory and files
 
