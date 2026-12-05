@@ -2,7 +2,7 @@
 // (re-exported, so a built-in imports one module) plus the vendor base-URL
 // resolvers and constants only the built-ins use.
 
-import { configString, secretOrNull, trimTrailingSlash, type JsonObject } from "@guild/integration-sdk";
+import { configString, trimTrailingSlash, type JsonObject } from "@guild/integration-sdk";
 
 export * from "@guild/integration-sdk";
 
@@ -28,16 +28,6 @@ export function gitlabBaseUrl(config: JsonObject): string {
   const schemeSplit = trimmed.split("://");
   const hasUrlPath = schemeSplit.length === 1 ? true : schemeSplit[1]!.includes("/");
   return hasUrlPath ? trimmed : `${trimmed}/api/v4`;
-}
-
-export function langfuseBaseUrl(config: JsonObject, secrets: [string, string][]): string {
-  // The config base_url wins; the legacy `host` secret of pre-schema
-  // deployments is the fallback; else the public cloud.
-  const fromConfig = configString(config, "base_url");
-  if (fromConfig !== undefined) return trimTrailingSlash(fromConfig);
-  const host = secretOrNull(secrets, "host");
-  if (host !== null) return trimTrailingSlash(host);
-  return "https://cloud.langfuse.com";
 }
 
 export function googleApiBase(config: JsonObject): string {

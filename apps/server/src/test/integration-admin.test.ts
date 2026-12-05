@@ -141,6 +141,11 @@ beforeAll(async () => {
       res.end();
       return;
     }
+    if (req.url === "/langfuse-tools" && req.headers["x-langfuse-mcp-caller"] !== "fixture-token") {
+      res.writeHead(401);
+      res.end();
+      return;
+    }
     let body = "";
     req.on("data", (c: Buffer) => (body += c));
     req.on("end", () => {
@@ -195,6 +200,9 @@ beforeAll(async () => {
               tools: req.url === "/github-tools" ? [
                 { name: "get_file", description: "Read a file", inputSchema: { type: "object" } },
                 { name: "create_issue", description: "Create an issue", inputSchema: { type: "object" } },
+              ] : req.url === "/langfuse-tools" ? [
+                { name: "listObservations", description: "List observations", inputSchema: { type: "object" } },
+                { name: "getObservation", description: "Read an observation", inputSchema: { type: "object" } },
               ] : [
                 {
                   name: req.url === "/prefixed-tool" ? "test-mcp-m7b_echo" : "echo",
@@ -796,14 +804,19 @@ describe("admin integration save path", () => {
   });
 
   it("a settings save never touches the tools curation map (the PUT tools endpoint is its only writer)", async () => {
+    const mcp = {
+      url: new URL("/langfuse-tools", mcpUrl()).href,
+      headers: { "X-Langfuse-MCP-Caller": "{caller_token}" },
+      envelope: false,
+    };
     const id = await seedIntegration(
       "langfuse",
       {
-        base_url: connectorBase(),
-        tools: { get_trace: { enabled: false, approval: "always_ask" } },
+        mcp,
+        tools: { getObservation: { enabled: false, approval: "always_ask" } },
       },
       false,
-      { public_key: "pk", secret_key: "sk" },
+      { caller_token: "fixture-token" },
     );
     const res = await call(
       "PUT",
@@ -811,8 +824,8 @@ describe("admin integration save path", () => {
       e.adminToken,
       {
         config: {
-          base_url: connectorBase(),
-          tools: { get_trace: { enabled: true, approval: "default" } },
+          mcp,
+          tools: { getObservation: { enabled: true, approval: "default" } },
         },
         enabled: true,
       },
@@ -823,10 +836,19 @@ describe("admin integration save path", () => {
         id,
       ])
     ).rows[0]!;
-    expect(row.config.tools.get_trace).toEqual({
+    expect(row.config.tools.getObservation).toEqual({
       enabled: false,
       approval: "always_ask",
     }); // the stored selection rode through
+    const options = await call("GET", "/api/v1/integrations/langfuse/tools", e.memberToken);
+    expect(options.statusCode).toBe(200);
+    expect(JSON.parse(options.body).tools).toEqual([
+      expect.objectContaining({ name: "langfuse_listObservations", class: "read" }),
+    ]);
+    const read = await call("POST", "/api/v1/integrations/langfuse/tools/listObservations", e.memberToken, { text: "fixture" });
+    expect(read.statusCode).toBe(200);
+    expect(JSON.parse(read.body)).toMatchObject({ ok: true, content: "echo:fixture" });
+    expect(mcpLastHeaders["x-langfuse-mcp-caller"]).toBe("fixture-token");
   });
 
   it("the tools curation listing reads the connector declarations with classes", async () => {

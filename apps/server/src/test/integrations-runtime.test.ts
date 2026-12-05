@@ -385,13 +385,6 @@ function route(
       ]),
     };
   }
-  // Langfuse.
-  if (p === "/api/public/traces") {
-    return {
-      status: 200,
-      body: JSON.stringify({ data: [{ id: "t-1", name: "chat", timestamp: "2026-10-05T09:00:00Z" }] }),
-    };
-  }
   // SearxNG.
   if (p === "/search") {
     return {
@@ -750,27 +743,6 @@ describe("connector execute spot checks (mock backend)", () => {
     );
     expect(lastHit("/api/v4/projects/o%2Fr/issues").headers["private-token"]).toBe("gl-1");
     expect(out.content).toContain("!5 [opened] Issue (@alice)");
-  });
-
-  it("langfuse list_traces uses the basic auth pair", async () => {
-    const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
-      "langfuse",
-      { base_url: vendorBase },
-      "list_traces",
-      { limit: 1 },
-      [
-        ["public_key", "pk"],
-        ["secret_key", "sk"],
-      ],
-      null,
-    );
-    expect(lastHit("/api/public/traces").headers["authorization"]).toBe(
-      `Basic ${Buffer.from("pk:sk").toString("base64")}`,
-    );
-    expect(out.content).toContain("1. t-1 chat");
-    expect(out.meta).toMatchObject({ card: "langfuse", kind: "traces", count: 1 });
   });
 
   it("searxng web_search renders numbered results with source meta", async () => {

@@ -434,11 +434,6 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/integrations/langfuse/execute.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/integrations/langfuse/integration.ts",
       "concept": "integration",
       "role": "domain"
