@@ -1,9 +1,10 @@
 // Markup contracts for the extracted approval card and attachment chips.
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { QuestionCard } from "./question-card";
 import { ApprovalCard } from "./approval-card";
 import { AttachmentFileChip, AttachmentImageThumb } from "./attachments";
-import type { ApprovalBlock } from "../../lib/thread-reducer";
+import type { ApprovalBlock, RenderBlock } from "../../lib/thread-reducer";
 import type { MessageAttachmentMeta } from "../../lib/thread-events";
 
 const approval = (over: Partial<ApprovalBlock>): ApprovalBlock => ({
@@ -34,6 +35,28 @@ describe("ApprovalCard", () => {
     expect(html).toContain("expired");
     expect(html).not.toContain(">Approve<");
   });
+});
+
+it("renders free text, one choice, and multiple choices on an Agent question card", () => {
+  const question: NonNullable<RenderBlock["question"]> = {
+    type: "question_request", request_id: "request-1", asked_by: "researcher",
+    questions: [
+      { question: "Title?", choices: [], multiple: false },
+      { question: "Format?", choices: ["Brief", "Detailed"], multiple: false },
+      { question: "Topics?", choices: ["Security", "Reliability"], multiple: true },
+    ],
+  };
+  const pending = renderToStaticMarkup(<QuestionCard question={question} chatId="chat-1" />);
+  expect(pending).toContain("Questions from researcher");
+  expect(pending).toContain("<textarea");
+  expect(pending).toContain('type="radio"');
+  expect(pending).toContain('type="checkbox"');
+  const settled = renderToStaticMarkup(<QuestionCard question={{
+    ...question, answers: [["Release"], ["Brief"], ["Security", "Reliability"]],
+  }} chatId="chat-1" />);
+  expect(settled).toContain("Answered");
+  expect(settled).toContain("Release");
+  expect(settled).not.toContain("Send answers");
 });
 
 const att = (over: Partial<MessageAttachmentMeta>): MessageAttachmentMeta => ({

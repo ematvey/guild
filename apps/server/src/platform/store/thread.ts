@@ -146,6 +146,16 @@ export class ThreadStore {
     });
   }
 
+  async questionAnswer(chatId: string, requestId: string): Promise<string[][] | undefined> {
+    const { rows } = await this.pool.query<{ answers: string[][] }>(
+      `SELECT payload->'answers' AS answers FROM thread_events
+       WHERE chat_id = $1 AND type = 'question_answer' AND payload->>'request_id' = $2
+       ORDER BY seq LIMIT 1`,
+      [chatId, requestId],
+    );
+    return rows[0]?.answers;
+  }
+
   /** The type of the chat's newest durable event; undefined for an empty
    *  log. */
   async lastEventType(chatId: string): Promise<string | undefined> {

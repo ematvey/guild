@@ -21,6 +21,7 @@ export { uuidv7 } from "../time.js";
 import type {
   ThreadEvent,
   ThreadEventRow,
+  ThreadQuestion,
   JudgeVerdict,
   Block,
   MessageAttachment,
@@ -205,6 +206,7 @@ export function threadEventObject(event: ThreadEvent): ThreadEvent {
         name: event.name,
         arguments: event.arguments,
         ...(event.judge ? { judge: event.judge } : {}),
+        ...(event.asked_by ? { asked_by: event.asked_by } : {}),
       };
     case "approval_decision":
       return {
@@ -214,6 +216,9 @@ export function threadEventObject(event: ThreadEvent): ThreadEvent {
         reason: event.reason,
         expired: event.expired ?? false,
       };
+    case "question_request":
+    case "question_answer":
+      return event;
     case "turn_error":
       return { type: "turn_error", message: event.message };
     case "child_spawned":
@@ -331,6 +336,7 @@ export function normalizeThreadEvent(payload: Record<string, unknown>): ThreadEv
         ...(payload["judge"] === undefined || payload["judge"] === null
           ? {}
           : { judge: payload["judge"] as JudgeVerdict }),
+        ...(typeof payload["asked_by"] === "string" ? { asked_by: payload["asked_by"] } : {}),
       };
     case "approval_decision":
       return {
@@ -339,6 +345,19 @@ export function normalizeThreadEvent(payload: Record<string, unknown>): ThreadEv
         approved: Boolean(payload["approved"]),
         ...(payload["reason"] === undefined ? {} : { reason: String(payload["reason"]) }),
         expired: Boolean(payload["expired"] ?? false),
+      };
+    case "question_request":
+      return {
+        type: "question_request",
+        request_id: String(payload["request_id"] ?? ""),
+        questions: Array.isArray(payload["questions"]) ? payload["questions"] as ThreadQuestion[] : [],
+        ...(typeof payload["asked_by"] === "string" ? { asked_by: payload["asked_by"] } : {}),
+      };
+    case "question_answer":
+      return {
+        type: "question_answer",
+        request_id: String(payload["request_id"] ?? ""),
+        answers: Array.isArray(payload["answers"]) ? payload["answers"] as string[][] : [],
       };
     case "turn_error":
       return { type: "turn_error", message: String(payload["message"] ?? "") };

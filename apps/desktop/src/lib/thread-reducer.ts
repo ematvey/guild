@@ -8,7 +8,7 @@
 //! Boundary: visible blocks only. Sockets, transport and composer state
 //! stay in the component; this is a plain module, not a store.
 
-import type { MessageAttachmentMeta, QueuedInput, StreamEvent, ThreadEventRow, ThreadState } from "./thread-events";
+import type { MessageAttachmentMeta, QueuedInput, StreamEvent, ThreadEvent, ThreadEventRow, ThreadState } from "./thread-events";
 
 // ---------- block shapes ----------
 
@@ -81,6 +81,7 @@ export interface ApprovalBlock {
   /// The approval judge's verdict, when it ran and did not approve. Its
   /// reason is why the card exists at all.
   judge?: { reason?: string; ms?: number };
+  askedBy?: string;
 }
 
 /// One durable compaction event (compaction spec section E): the model's
@@ -174,6 +175,7 @@ export interface RenderBlock {
     | "reasoning"
     | "tool"
     | "approval"
+    | "question"
     | "compaction"
     | "child_spawn"
     | "child_result"
@@ -221,6 +223,7 @@ export interface RenderBlock {
   posted?: boolean;
   tool?: ToolBlock;
   approval?: ApprovalBlock;
+  question?: Extract<ThreadEvent, { type: "question_request" }> & { answers?: string[][] };
   compaction?: CompactionBlock;
   /// kind === "child_spawn": the request and the thread it created.
   childSpawn?: ChildSpawnBlock;
@@ -562,6 +565,17 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
       }
       break;
     }
+    case "question_request":
+      if (!blocks.some((block) => block.question?.request_id === ev.request_id)) {
+        append(blocks, { kind: "question", text: "", question: ev, key: nextKey() });
+      }
+      break;
+    case "question_answer": {
+      const i = blocks.findIndex((block) => block.question?.request_id === ev.request_id);
+      const block = blocks[i];
+      if (block?.question) blocks[i] = { ...block, question: { ...block.question, answers: ev.answers } };
+      break;
+    }
     case "approval_request": {
       const existing = acc.approvalsByCall.get(ev.call_id);
       if (existing) {
@@ -575,6 +589,7 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
         name: ev.name,
         args: ev.arguments,
         status: "pending",
+        askedBy: ev.asked_by,
         ...(judge === undefined ? {} : { judge }),
       };
       acc.approvalsByCall.set(ev.call_id, a);

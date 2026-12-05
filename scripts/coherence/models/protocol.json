@@ -302,6 +302,7 @@
       "canonical": "protocol/rest.schema.json",
       "types": [
         "ThreadEvent",
+        "ThreadQuestion",
         "Block",
         "Message",
         "MessageAudio",

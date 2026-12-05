@@ -20,6 +20,13 @@ export interface ToolCall {
   arguments: Json;
 }
 
+/** A question in an Agent's request for Member input. */
+export interface ThreadQuestion {
+  question: string;
+  choices: string[];
+  multiple: boolean;
+}
+
 /** One durable thread event. */
 export type ThreadEvent =
   | {
@@ -74,6 +81,7 @@ export type ThreadEvent =
       name: string;
       arguments: string;
       judge?: JudgeVerdict;
+      asked_by?: string;
     }
   | {
       type: "approval_decision";
@@ -82,6 +90,8 @@ export type ThreadEvent =
       reason?: string;
       expired?: boolean;
     }
+  | { type: "question_request"; request_id: string; questions: ThreadQuestion[]; asked_by?: string }
+  | { type: "question_answer"; request_id: string; answers: string[][] }
   | { type: "turn_error"; message: string }
   | {
       type: "child_spawned";

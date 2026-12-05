@@ -45,6 +45,10 @@ export async function postApproval(
   return v ?? { ok: true };
 }
 
+export async function postQuestionAnswer(chatId: string, requestId: string, answers: string[][]): Promise<void> {
+  await request("POST", `${threadPath(chatId)}/questions/${encodeURIComponent(requestId)}`, { answers });
+}
+
 /// Per-chat approval mode (migration 0043, the composer's selector): the
 /// chat's tool-approval default; null = the account-level policy applies.
 export type ChatApprovalMode = "ask" | "approve_for_me" | "full_access";

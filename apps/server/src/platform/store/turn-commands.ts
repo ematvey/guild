@@ -251,8 +251,8 @@ export class TurnCommandStore {
 
   /** The command row by id + chat (the withdraw path; no request material
    *  to re-verify — the caller is org/user-gated by the route). */
-  async byId(id: string, chat: string): Promise<TurnCommand | undefined> {
-    const res = await this.pool.query<TurnCommand>(
+  async byId(id: string, chat: string, db: PoolClient | PlatformPool = this.pool): Promise<TurnCommand | undefined> {
+    const res = await db.query<TurnCommand>(
       "SELECT id, org_id, user_id, chat_id, request, payload, status, invocation_id, position FROM turn_commands WHERE id = $1 AND chat_id = $2",
       [id, chat],
     );

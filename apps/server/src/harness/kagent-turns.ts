@@ -20,7 +20,7 @@ import { ApiError } from "../platform/errors.js";
 import type { createStores } from "../platform/stores.js";
 import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
-import { answerText, artifactReasoningSummary, HITL_EXTENSION, Kagent, taskUsage, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
+import { answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 const sessionNameRequest = protobuf.parse(`
@@ -299,15 +299,19 @@ export class KagentTurns {
     }
   }
 
-  private approvalCalls(task: A2aTask): { id: string; callId?: string; name: string; args: unknown }[] {
+  private approvalCalls(task: A2aTask) {
     if (task.status.state !== "TASK_STATE_INPUT_REQUIRED") return [];
-    const pause = task.status.message?.metadata?.[HITL_EXTENSION] as { type?: string; tools?: unknown[] } | undefined;
-    if (pause?.type !== "tool_approval_request" || !Array.isArray(pause.tools)) return [];
-    return pause.tools.flatMap((raw) => {
+    const pause = hitlPayload(task.status.message);
+    if (pause?.type !== "tool_approval_request") return [];
+    const nested = pause.nested as { tools?: unknown; subagent_name?: unknown } | undefined;
+    const tools = nested?.tools ?? pause.tools;
+    if (!Array.isArray(tools)) return [];
+    const askedBy = typeof nested?.subagent_name === "string" ? nested.subagent_name : undefined;
+    return tools.flatMap((raw) => {
       if (typeof raw !== "object" || raw === null || !("id" in raw) || !("name" in raw)
         || typeof raw.id !== "string" || typeof raw.name !== "string") return [];
       const callId = "call_id" in raw && typeof raw.call_id === "string" ? raw.call_id : undefined;
-      return [{ id: raw.id, callId, name: raw.name, args: "args" in raw ? raw.args : {} }];
+      return [{ id: raw.id, callId, name: raw.name, args: "args" in raw ? raw.args : {}, askedBy }];
     });
   }
 
@@ -315,12 +319,28 @@ export class KagentTurns {
     return `kagent:${task.id}:${id}`;
   }
 
+  private pendingQuestion(task: A2aTask) {
+    if (task.status.state !== "TASK_STATE_INPUT_REQUIRED") return;
+    const question = askUserRequest(task.status.message);
+    if (!question) return;
+    return { ...question, requestId: kagentEventId(`question:${task.id}:${question.id}`) };
+  }
+
   private async projectPause(command: KagentCommand, task: A2aTask): Promise<void> {
+    const question = this.pendingQuestion(task);
+    if (question) {
+      await this.stores.threads.appendEvent(command.chat_id, {
+        type: "question_request", request_id: question.requestId, questions: question.questions,
+        ...(question.askedBy ? { asked_by: question.askedBy } : {}),
+      }, question.requestId);
+      return;
+    }
     for (const call of this.approvalCalls(task)) {
       const id = this.callId(task, call.id);
       await this.stores.threads.appendEvent(
         command.chat_id,
-        approvalRequestEvent(id, call.name, JSON.stringify(sortedJson(call.args))),
+        { ...approvalRequestEvent(id, call.name, JSON.stringify(sortedJson(call.args))),
+          ...(call.askedBy ? { asked_by: call.askedBy } : {}) },
         kagentEventId(`approval:${id}`),
       );
     }
@@ -364,7 +384,7 @@ export class KagentTurns {
     }
   }
 
-  private async pausedApproval(chatId: string, callId: string) {
+  private async pausedTask(chatId: string) {
     const [command] = await this.stores.turnCommands.activeKagent(chatId);
     if (!command?.kagent_task_id) return;
     const session = await this.stores.conversations.sessionOf(chatId, command.org_id, command.user_id);
@@ -376,10 +396,20 @@ export class KagentTurns {
     const client = this.client(command, session.agent);
     const traceparent = await this.agents.runs.hostedTraceparent(command.id);
     const task = await client.task(command.kagent_task_id, AbortSignal.timeout(15_000), traceparent);
+    const current = await this.stores.turnCommands.byId(command.id, chatId);
+    if (task.status.state !== "TASK_STATE_INPUT_REQUIRED" || current?.status !== "running" ||
+        current.invocation_id !== command.invocation_id || stopRequested(current.payload)) return;
+    return { command, upstreamAgent: session.agent, sessionId: session.sessionId, client, traceparent, task };
+  }
+
+  private async pausedApproval(chatId: string, callId: string) {
+    const pending = await this.pausedTask(chatId);
+    if (!pending) return;
+    const { task } = pending;
     const calls = this.approvalCalls(task);
     const call = calls.find((value) => this.callId(task, value.id) === callId);
     if (!call) return;
-    return { command, upstreamAgent: session.agent, sessionId: session.sessionId, client, traceparent, task, calls, call };
+    return { ...pending, calls, call };
   }
 
   async recordApprovalDecision(chatId: string, callId: string, approved: boolean): Promise<void> {
@@ -399,7 +429,7 @@ export class KagentTurns {
     if (decisions.some((decision) => decision === null)) return;
     const approvals = calls.map((call, index) => {
       const decision = decisions[index]!;
-      return { id: call.id, approved: decision.approved, ...(decision.reason ? { rejection_reason: decision.reason } : {}) };
+      return { id: call.id, approved: decision.approved, ...(!decision.approved && decision.reason ? { rejection_reason: decision.reason } : {}) };
     });
     const message: A2aMessage = {
       messageId: kagentEventId(`approval-response:${calls.map((call) => this.callId(task, call.id)).join("\n")}`),
@@ -410,9 +440,54 @@ export class KagentTurns {
       parts: [{ text: "The Thread owner answered the tool approval request." }],
       metadata: { [HITL_EXTENSION]: { type: "tool_approval_response", approvals } },
     };
-    if (this.resuming.has(task.id)) return;
-    this.resuming.add(task.id);
-    this.observe(this.resume(command, client, message, traceparent).finally(() => this.resuming.delete(task.id)));
+    this.resumePending(command, client, message, traceparent);
+  }
+
+  async answerQuestion(chatId: string, requestId: string, answers: unknown): Promise<void> {
+    const pending = await this.pausedTask(chatId);
+    const question = pending && this.pendingQuestion(pending.task);
+    if (!pending || !question || question.requestId !== requestId) {
+      if (await this.stores.threads.questionAnswer(chatId, requestId)) return;
+      throw ApiError.conflict("question_not_pending", "The Agent is no longer waiting for this answer");
+    }
+    if (!validQuestionAnswers(question.questions, answers)) {
+      throw ApiError.badRequest("Answer each question with the requested number of selections");
+    }
+    const { command, client, task, traceparent } = pending;
+    const row = await withTransaction(this.pool, async (db) => {
+      await this.stores.turnCommands.lockHostedCommand(chatId, command.id, db);
+      const current = await this.stores.turnCommands.byId(command.id, chatId, db);
+      if (current?.status !== "running" || current.invocation_id !== command.invocation_id || stopRequested(current.payload)) {
+        throw ApiError.conflict("question_not_pending", "The Agent is no longer waiting for this answer");
+      }
+      return insertEvent(db, chatId, kagentEventId(`question-answer:${requestId}`), {
+        type: "question_answer", request_id: requestId, answers,
+      });
+    });
+    if (row.event.type !== "question_answer") throw ApiError.internal("Question answer did not persist");
+    this.resumeQuestion(command, client, task, question, row.event.answers, traceparent);
+  }
+
+  private resumeQuestion(
+    command: KagentCommand, client: Kagent, task: A2aTask, question: { id: string; requestId: string },
+    answers: string[][], traceparent?: string,
+  ): void {
+    this.resumePending(command, client, {
+      messageId: kagentEventId(`question-response:${question.requestId}`),
+      taskId: task.id,
+      contextId: task.contextId,
+      role: "ROLE_USER",
+      extensions: [HITL_EXTENSION],
+      parts: [{ text: "The Thread owner answered the questions." }],
+      metadata: { [HITL_EXTENSION]: { type: "ask_user_response", id: question.id,
+        answers: answers.map((answer) => ({ answer })) } },
+    }, traceparent);
+  }
+
+  private resumePending(command: KagentCommand, client: Kagent, message: A2aMessage, traceparent?: string): void {
+    if (this.resuming.has(message.messageId)) return;
+    this.resuming.add(message.messageId);
+    this.observe(this.resume(command, client, message, traceparent).finally(() => this.resuming.delete(message.messageId)));
   }
 
   private async resume(command: KagentCommand, client: Kagent, message: A2aMessage, traceparent?: string): Promise<void> {
@@ -428,7 +503,7 @@ export class KagentTurns {
         await this.projectUpdate(command, update);
       }
     } catch (err) {
-      this.log.warn({ err, chat: command.chat_id }, "kagent approval stream interrupted");
+      this.log.warn({ err, chat: command.chat_id }, "kagent human input stream interrupted");
     }
     if (this.shutdown.signal.aborted) return;
     if (task && terminal.has(task.status.state)) await this.settle(command, task, usage);
@@ -468,8 +543,14 @@ export class KagentTurns {
         if (task.status.state === "TASK_STATE_INPUT_REQUIRED") {
           await this.projectActivity(command, taskActivity(task));
           await this.projectPause(command, task);
-          const first = this.approvalCalls(task)[0];
-          if (recoverDecision && first) await this.approval(command.chat_id, this.callId(task, first.id));
+          if (recoverDecision) {
+            const question = this.pendingQuestion(task);
+            const first = this.approvalCalls(task)[0];
+            if (question) {
+              const answers = await this.stores.threads.questionAnswer(command.chat_id, question.requestId);
+              if (answers) this.resumeQuestion(command, client, task, question, answers, traceparent);
+            } else if (first) await this.approval(command.chat_id, this.callId(task, first.id));
+          }
           return;
         }
         this.openStream(command);
@@ -526,6 +607,12 @@ export class KagentTurns {
     await this.projectActivity(command, event.task ? taskActivity(event.task) : [
       ...messageActivity(event.statusUpdate?.status.message), ...(event.artifactUpdate?.artifact.parts ?? []),
     ]);
+    const status = event.task?.status ?? event.statusUpdate?.status;
+    const taskId = event.task?.id ?? event.statusUpdate?.taskId;
+    const contextId = event.task?.contextId ?? event.statusUpdate?.contextId;
+    if (status?.state === "TASK_STATE_INPUT_REQUIRED" && taskId === command.kagent_task_id && taskId && contextId) {
+      await this.projectPause(command, { id: taskId, contextId, status });
+    }
     const stream = this.live.get(command.chat_id);
     if (stream?.commandId !== command.id || this.settling.has(command.id)) return;
     if (event.task?.artifacts) {
@@ -563,7 +650,7 @@ export class KagentTurns {
       if ((kind !== "function_call" && kind !== "function_response")
         || typeof part.data !== "object" || part.data === null) return [];
       const data = part.data as Record<string, unknown>;
-      if (typeof data.id !== "string" || !data.id || typeof data.name !== "string" || !data.name) return [];
+      if (typeof data.id !== "string" || !data.id || typeof data.name !== "string" || !data.name || data.name === "ask_user") return [];
       return [{ kind, id: kagentEventId(`tool:${command.id}:${data.id}`), name: data.name, data }];
     });
     if (!activity.length) return;

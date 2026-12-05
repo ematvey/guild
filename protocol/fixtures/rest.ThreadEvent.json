@@ -206,5 +206,19 @@
   {
     "type": "child_closed",
     "thread_id": "018f0b7c-0000-7000-8000-000000000001"
+  },
+  {
+    "type": "question_request",
+    "request_id": "018f0b7c-0000-7000-8000-000000000002",
+    "questions": [
+      { "question": "What should we call it?", "choices": [], "multiple": false },
+      { "question": "Which options?", "choices": ["A", "B"], "multiple": true }
+    ],
+    "asked_by": "researcher"
+  },
+  {
+    "type": "question_answer",
+    "request_id": "018f0b7c-0000-7000-8000-000000000002",
+    "answers": [["Example"], ["A", "B"]]
   }
 ]

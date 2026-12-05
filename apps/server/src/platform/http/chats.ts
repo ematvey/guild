@@ -453,6 +453,16 @@ export function registerChatsRoutes(
   app.post("/api/v1/gateway/chat/:id/approvals/*", resolveApproval);
   app.post("/api/v1/threads/:id/approvals/*", resolveApproval);
 
+  app.post("/api/v1/threads/:id/questions/:requestId", async (req, reply) => {
+    const user = await requireUser(auth, req);
+    const chatId = parseUuidParam(req, "id");
+    const requestId = parseUuidParam(req, "requestId");
+    await chats.chats.getOwnChat(user.org_id, chatId, user);
+    const body = requireJsonBody(req);
+    await chats.runtime.answerKagentQuestion(chatId, requestId, body["answers"]);
+    return sendJson(reply, { ok: true });
+  });
+
   const compactTurn = async (req: FastifyRequest, reply: FastifyReply) => {
     const user = await requireUser(auth, req);
     const chatId = parseUuidParam(req, "id");

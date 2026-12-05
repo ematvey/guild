@@ -2,10 +2,43 @@
 // the fields that the schema declares but a hand-written switch can drop.
 
 import { describe, expect, it } from "vitest";
+import { askUserRequest, HITL_EXTENSION, validQuestionAnswers } from "../harness/kagent.js";
 import type { ThreadEvent } from "@guild/wire/rest";
 import { assistantMessageEvent, normalizeThreadEvent, threadEventObject } from "../platform/domain/thread-events.js";
 
 describe("thread event wire", () => {
+  it("preserves an attributed A2A question and positional answers through the Thread journal", () => {
+    const message = {
+      messageId: "status", role: "ROLE_AGENT", parts: [], extensions: [HITL_EXTENSION],
+      metadata: { [HITL_EXTENSION]: {
+        type: "ask_user_request", id: "native-question", nested: { subagent_name: "researcher" },
+        questions: [
+          { question: "Name?", choices: null, multiple: false },
+          { question: "Format?", choices: ["Brief", "Full"], multiple: false },
+          { question: "Topics?", choices: ["Security", "Reliability"], multiple: true },
+        ],
+      } },
+    };
+    expect(askUserRequest({ ...message, extensions: [] })).toBeUndefined();
+    const question = askUserRequest(message)!;
+    expect(question.id).toBe("native-question");
+    expect(question.questions[0]!.choices).toEqual([]);
+    const answers = [["Release"], ["Brief"], ["Security", "Reliability"]];
+    expect(validQuestionAnswers(question.questions, answers)).toBe(true);
+    expect(validQuestionAnswers(question.questions, [["Release"], ["Other"], ["Security"]])).toBe(false);
+    expect(validQuestionAnswers(question.questions, [["Release"], ["Brief", "Full"], []])).toBe(false);
+    expect(validQuestionAnswers(question.questions, answers.slice(0, 2))).toBe(false);
+    const requestId = "018f0b7c-0000-7000-8000-000000000002";
+    const events: ThreadEvent[] = [
+      { type: "question_request", request_id: requestId, questions: question.questions, asked_by: question.askedBy },
+      { type: "question_answer", request_id: requestId, answers },
+    ];
+    for (const event of events) {
+      expect(normalizeThreadEvent(event)).toEqual(event);
+      expect(threadEventObject(event)).toEqual(event);
+    }
+  });
+
   it("carries the approval judge verdict when it exists", () => {
     const event: ThreadEvent = {
       type: "approval_request",

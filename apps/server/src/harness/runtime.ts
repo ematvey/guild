@@ -82,6 +82,10 @@ export class GuildRuntime {
     return this.turns.approval(chatId, callId);
   }
 
+  answerKagentQuestion(chatId: string, requestId: string, answers: unknown): Promise<void> {
+    return this.turns.answerQuestion(chatId, requestId, answers);
+  }
+
   liveBuffers(chatId: string) { return this.turns.buffers(chatId); }
   setStreamSink(sink: GenerationStreamSink | null): void { this.turns.sink = sink; }
   setTurnEnded(hook: (chatId: string, failed: boolean) => Promise<void>): void { this.turns.ended = hook; }

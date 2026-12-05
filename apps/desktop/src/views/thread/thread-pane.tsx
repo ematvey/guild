@@ -24,6 +24,7 @@ import {
 } from "./blocks";
 import { ToolFrame } from "./tool-blocks";
 import { ApprovalCard } from "./approval-card";
+import { QuestionCard } from "./question-card";
 import { GenuiPlacementContext, answersAfter } from "../genui/actions";
 import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
 
@@ -252,6 +253,8 @@ export function ThreadPane({
                 : undefined
             } />
           </div>
+        ) : e.b.kind === "question" && e.b.question ? (
+          <QuestionCard key={e.b.key} question={e.b.question} chatId={readOnly || !busy ? null : viewChatId} />
         ) : e.b.kind === "approval" && e.b.approval ? (
           <ApprovalCard key={e.b.key} a={e.b.approval} chatId={readOnly ? null : viewChatId} />
         ) : e.b.kind === "compaction" && e.b.compaction ? (

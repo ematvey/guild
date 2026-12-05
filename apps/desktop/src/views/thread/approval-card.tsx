@@ -92,7 +92,7 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
       title={
         <>
           <span className="font-medium text-foreground/80">{toolDisplayName(a.name)}</span>
-          <span className="text-muted-foreground"> — approval</span>
+          <span className="text-muted-foreground">{a.askedBy ? ` · approval for ${a.askedBy}` : " · approval"}</span>
         </>
       }
       badge={

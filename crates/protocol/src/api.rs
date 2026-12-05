@@ -580,6 +580,14 @@ pub struct JudgeVerdict {
     pub ms: Option<u32>,
 }
 
+/// A question in an Agent’s request for Member input.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ThreadQuestion {
+    pub question: String,
+    pub choices: Vec<String>,
+    pub multiple: bool,
+}
+
 /// One durable thread event — the append-only source of truth for a chat.
 /// Model-facing message history and client rendering are both derivations of
 /// these events (deepseek-harness session model).
@@ -687,6 +695,8 @@ pub enum ThreadEvent {
         /// (absent when the judge was skipped or unavailable).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         judge: Option<JudgeVerdict>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked_by: Option<String>,
     },
     /// The decision for a prior `approval_request`. First answer wins; the
     /// timeout auto-denies.
@@ -700,6 +710,15 @@ pub enum ThreadEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         expired: bool,
     },
+    /// The kagent Task needs Member input before it can continue.
+    QuestionRequest {
+        request_id: Uuid,
+        questions: Vec<ThreadQuestion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked_by: Option<String>,
+    },
+    /// The Member's answers, in request order.
+    QuestionAnswer { request_id: Uuid, answers: Vec<Vec<String>> },
     /// The turn's generation failed (model unreachable, route gone). The
     /// thread shows it as a terminal error card; excluded from model-facing
     /// history derivation.

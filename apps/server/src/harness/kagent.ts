@@ -1,3 +1,4 @@
+import type { ThreadQuestion } from "@guild/wire/rest";
 import { createSseDecoder } from "../platform/provider/sse.js";
 
 const USAGE_EXTENSION = "https://kagent.dev/extensions/usage/v1";
@@ -24,6 +25,41 @@ export interface A2aMessage {
   taskId?: string;
   extensions?: string[];
   metadata?: Record<string, unknown>;
+}
+
+export function hitlPayload(message?: A2aMessage): Record<string, unknown> | undefined {
+  const value = message?.metadata?.[HITL_EXTENSION];
+  return message?.extensions?.includes(HITL_EXTENSION) && value !== null && typeof value === "object"
+    ? value as Record<string, unknown> : undefined;
+}
+
+export function askUserRequest(message?: A2aMessage) {
+  const payload = hitlPayload(message);
+  if (payload?.type !== "ask_user_request" || typeof payload.id !== "string" || !payload.id ||
+      !Array.isArray(payload.questions) || payload.questions.length === 0) return;
+  const questions: ThreadQuestion[] = [];
+  for (const value of payload.questions) {
+    if (!value || typeof value !== "object" || typeof value.question !== "string" || !value.question.trim()) return;
+    const choices = value.choices ?? [];
+    if (!Array.isArray(choices) || choices.some((choice) => typeof choice !== "string")) return;
+    questions.push({ question: value.question, choices, multiple: value.multiple === true });
+  }
+  const nested = payload.nested as { subagent_name?: unknown } | undefined;
+  return {
+    id: payload.id,
+    questions,
+    askedBy: typeof nested?.subagent_name === "string" ? nested.subagent_name : undefined,
+  };
+}
+
+export function validQuestionAnswers(questions: ThreadQuestion[], answers: unknown): answers is string[][] {
+  return Array.isArray(answers) && answers.length === questions.length && answers.every((answer, index) => {
+    const question = questions[index]!;
+    return Array.isArray(answer) && answer.length > 0 && (question.multiple || answer.length === 1) &&
+      new Set(answer).size === answer.length && answer.every((selection) =>
+        typeof selection === "string" && selection.trim() !== "" &&
+        (question.choices.length === 0 || question.choices.includes(selection)));
+  });
 }
 
 interface TaskStatus {

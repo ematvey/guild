@@ -54,7 +54,7 @@ Status limits use. Only an `active` Agent starts Runs. Archiving cancels its in-
 
 ## Threads
 
-A Thread is readable by its Member and by admins, and writable only by its Member: Turns, renames, archive, delete, project binding, approval mode, approval answers, stop, steer and compact. An archived or deleted Thread refuses new Turns.
+A Thread is readable by its Member and by admins, and writable only by its Member: Turns, renames, archive, delete, project binding, approval mode, approval decisions, answers to Agent questions, stop, steer and compact. An archived or deleted Thread refuses new Turns.
 
 Guild preserves child Threads and their tree relationships for existing conversations. Hosted delegation runs inside kagent.
 
