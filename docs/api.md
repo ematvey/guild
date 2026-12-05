@@ -27,14 +27,19 @@ cargo run -p guild-app-server -- login --url http://localhost:8080 \
 cargo run -p guild-app-server -- chat --model gpt-4o-mini "hello"
 ```
 
-## Published Agent memory
+## Agent memory
 
 An Agent manager can publish a note to a shared Agent. The document ID is a UUID. Reusing it replaces that note. The request accepts nonempty UTF-8 text up to 16 KiB.
 
 - `PUT /api/v1/agents/:id/memory/:documentId` accepts `{"content":"Note to share with members who use this agent."}` and returns the document ID.
 - `DELETE /api/v1/agents/:id/memory/:documentId` removes the note and returns `204`.
 
-Hosted Turns can recall published notes after Guild verifies Agent access. Private Member notes use a different Hindsight bank.
+A Member with Agent use access can retain a private note with the same request body and response. The authenticated Member owns the bank.
+
+- `PUT /api/v1/agents/:id/private-memory/:documentId` saves a private note.
+- `DELETE /api/v1/agents/:id/private-memory/:documentId` removes a private note.
+
+Hosted Turns can recall private and published notes after Guild verifies Agent access. Sending a Turn message alone does not retain it in Hindsight.
 
 ## Agent routines
 

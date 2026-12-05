@@ -392,32 +392,37 @@ export function registerAgentRoutes(
   const store = chats.runtime.agents;
   const integrationAccess = new IntegrationAccessStore(infra.pool);
 
-  const publishedMemory = async (req: FastifyRequest) => {
+  const resolveMemory = async (req: FastifyRequest, kind: "private" | "published") => {
     const user = await requireUser(auth, req);
-    const { agent } = await store.requireAccess(user, parseUuidParam(req, "id"), "manage");
+    const { agent } = await store.requireAccess(user, parseUuidParam(req, "id"), kind === "published" ? "manage" : "use");
     refuseDeletingAgent(agent);
-    if (agent.is_personal) throw ApiError.badRequest("Publication requires a shared Agent");
+    if (kind === "published" && agent.is_personal) throw ApiError.badRequest("Publication requires a shared Agent");
     const config = infra.config.hindsight;
     if (!config) throw ApiError.conflict("memory_unavailable", "Hindsight is not configured");
     return {
-      bank: new AgentMemory(config.url, { kind: "published", orgId: user.org_id, agentId: agent.id }, config.apiKey),
+      bank: new AgentMemory(config.url, kind === "published"
+        ? { kind, orgId: user.org_id, agentId: agent.id }
+        : { kind, orgId: user.org_id, agentId: agent.id, memberId: user.id }, config.apiKey),
       documentId: parseUuidParam(req, "documentId"),
     };
   };
-  app.put("/api/v1/agents/:id/memory/:documentId", async (req, reply) => {
-    const { bank, documentId } = await publishedMemory(req);
-    const content = jsonBody(req)["content"];
-    if (typeof content !== "string" || !content.trim() || Buffer.byteLength(content, "utf8") > 16_384) {
-      throw ApiError.badRequest("Supply memory content up to 16 KiB");
-    }
-    await bank.retain(documentId, content.trim(), false);
-    return reply.status(200).send({ document_id: documentId });
-  });
-  app.delete("/api/v1/agents/:id/memory/:documentId", async (req, reply) => {
-    const { bank, documentId } = await publishedMemory(req);
-    await bank.forget(documentId);
-    return reply.status(204).send();
-  });
+  for (const kind of ["private", "published"] as const) {
+    const route = `/api/v1/agents/:id/${kind === "published" ? "memory" : "private-memory"}/:documentId`;
+    app.put(route, async (req, reply) => {
+      const { bank, documentId } = await resolveMemory(req, kind);
+      const content = jsonBody(req)["content"];
+      if (typeof content !== "string" || !content.trim() || Buffer.byteLength(content, "utf8") > 16_384) {
+        throw ApiError.badRequest("Supply memory content up to 16 KiB");
+      }
+      await bank.retain(documentId, content.trim(), false);
+      return reply.status(200).send({ document_id: documentId });
+    });
+    app.delete(route, async (req, reply) => {
+      const { bank, documentId } = await resolveMemory(req, kind);
+      await bank.forget(documentId);
+      return reply.status(204).send();
+    });
+  }
 
   app.post("/api/v1/chats/:id/surface", async (req, reply) => {
     const user = await requireUser(auth, req);

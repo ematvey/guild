@@ -491,23 +491,6 @@ export class KagentTurns {
       sessionId: task?.contextId,
       approvals: task ? await this.stores.threads.hostedApprovalCounts(chat, `kagent:${task.id}:`) : undefined,
     });
-    // Hand off retention before the local command becomes terminal. Recovery
-    // can repeat this handoff under the same Hindsight document ID.
-    if (!failed && this.memoryConfig && command.member_text?.trim()) {
-      const { url, apiKey } = this.memoryConfig;
-      const memberText = command.member_text;
-      try {
-        const thread = await agentThreadForChat(this.pool, chat);
-        if (thread?.org_id === command.org_id && thread.user_id === command.user_id) {
-          const memory = new AgentMemory(url, {
-            kind: "private", orgId: command.org_id, agentId: thread.agent_id, memberId: command.user_id,
-          }, apiKey);
-          await memory.retain(command.id, memberText);
-        }
-      } catch (err) {
-        this.log.warn({ err, chat }, "private retain unavailable");
-      }
-    }
     // Release the stream while this command still owns admission to the Thread.
     if (this.live.get(chat)?.commandId === command.id) {
       this.live.delete(chat);
