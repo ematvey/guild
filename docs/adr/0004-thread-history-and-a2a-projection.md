@@ -20,3 +20,5 @@ The deployed pilot verified that captured tool activity renders in a browser. A2
 Title tests and live probes covered gateway-generated titles, both Guild rename paths, clearing, and synchronization to kagent. Changes `90cbee89`, `56d64e78`, `ad2c5990`, and `c445d1df` carry those behaviors.
 
 See [execution](../domain/003-execution.md), [live state](../domain/005-live-state.md), and [deployment configuration](../deploy-nuances.md).
+
+A changed deployment mapping applies to Threads without a kagent binding. A Thread with an existing binding continues through its stored target after the normal Guild Agent access check, provided the Guild Agent still has a configured mapping.
