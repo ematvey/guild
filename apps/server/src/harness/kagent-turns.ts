@@ -133,8 +133,6 @@ export class KagentTurns {
     if (!target) throw ApiError.conflict("agent_not_configured", "This Agent has no kagent mapping");
     const session = await this.stores.conversations.sessionOf(chatId, orgId, owner.user_id);
     if (!session) throw ApiError.notFound("no such thread");
-    const pinned = session.agent && (session.agent.includes("/") ? session.agent : `kagent/${session.agent}`);
-    if (pinned && pinned !== target) throw ApiError.conflict("agent_session_locked", "Start a new Thread to use the new Agent mapping");
     const upstreamAgent = session.agent ?? target;
     const command = await this.stores.turnCommands.admitKagent(chatId, orgId, input.requestId, agent.id, upstreamAgent);
     this.observe(this.send(command, input, agent.id, upstreamAgent, session.sessionId));
