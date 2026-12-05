@@ -9,7 +9,7 @@ import { ensureCoordinationThread, coordinationSettings } from "../../agents/coo
 
 import { isWorkRequest } from "./client-contract.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { ChatsCtx, GatewayCtx, IdentityCtx, InfraContext } from "../route-contexts.js";
+import type { ChatsCtx, IdentityCtx, InfraContext } from "../route-contexts.js";
 import { ApiError } from "../errors.js";
 import { canReadOwned, readsWholeOrg } from "../domain/access.js";
 import { sortedJson } from "../domain/json.js";
@@ -19,11 +19,7 @@ import type { ObjectStore } from "../s3.js";
 import type { KagentSchedules } from "../../harness/kagent-schedules.js";
 import { deleteRoutine, getRoutine } from "../../agents/routines.js";
 import { search } from "../../agents/search.js";
-import { resolveIntegrations } from "../../integrations/plugins.js";
-import { toolCurate } from "../../integrations/policy.js";
 import { IntegrationAccessStore } from "../store/integration-access.js";
-import type { AgentIntegrationEntry } from "../domain/integration-access.js";
-import { isToolClass } from "../domain/tool-class.js";
 import { agentWire } from "../../hub/agent-state.js";
 import type { Agent as WireAgent } from "@guild/wire/rest";
 import {
@@ -158,56 +154,6 @@ const AGENT_TOOL_CATALOG = [
   },
 ];
 
-/** The enabled integration tools an agent may be granted. Names are the
- *  runtime's namespaced tool names (`<slug>_<tool>`), the same strings an
- *  agent's `tools` array stores. Resolution is live: a broken or unreachable
- *  integration is skipped rather than failing the catalog. */
-async function traitToolCatalog(
-  gateway: GatewayCtx,
-  orgId: string,
-): Promise<
-  {
-    name: string;
-    label: string;
-    group: string;
-    description: string;
-    safe: boolean;
-  }[]
-> {
-  let turns;
-  try {
-    turns = await resolveIntegrations(gateway, orgId, () => {});
-  } catch {
-    return [];
-  }
-  // Only Trait tools join the built-in catalog under their stable allowlist
-  // IDs, whichever Integration serves them. An Integration's own tools
-  // reach an agent through its Integration list.
-  const tools: {
-    name: string;
-    label: string;
-    group: string;
-    description: string;
-    safe: boolean;
-  }[] = [];
-  const seen = new Set(AGENT_TOOL_CATALOG.map((tool) => tool.name));
-  for (const turn of turns) {
-    for (const info of turn.tools) {
-      if (info.trait === undefined || seen.has(info.trait)) continue;
-      if (!toolCurate(turn.rowConfig, info.raw).enabled) continue;
-      seen.add(info.trait);
-      tools.push({
-        name: info.trait,
-        label: info.trait === "web_search" ? "Web search" : "Web fetch",
-        group: "Web",
-        description: info.spec.description,
-        safe: false,
-      });
-    }
-  }
-  return tools;
-}
-
 const VISIBILITIES = new Set<AgentVisibility>(["private", "org"]);
 const AGENT_STATUSES = new Set<AgentStatus>(["active", "archived", "deleting", "deleted"]);
 const RUN_STATUSES = new Set<AgentRunStatus>([
@@ -275,24 +221,6 @@ function toolsField(body: Record<string, unknown>): AgentToolName[] | undefined 
     throw ApiError.badRequest("tools must be an array of strings");
   }
   return value as AgentToolName[];
-}
-
-/** The `integrations` body field: the agent's whole Integration list. */
-function integrationsField(body: Record<string, unknown>): AgentIntegrationEntry[] | undefined {
-  const value = body["integrations"];
-  if (value === undefined) return undefined;
-  if (!Array.isArray(value)) throw ApiError.badRequest("integrations must be an array");
-  const seen = new Set<string>();
-  return value.map((item: unknown) => {
-    const entry = item as Record<string, unknown> | null;
-    if (entry === null || typeof entry !== "object" || typeof entry["slug"] !== "string") {
-      throw ApiError.badRequest("each integration needs a slug");
-    }
-    if (!isToolClass(entry["ceiling"])) throw ApiError.badRequest("ceiling must be read, write or admin");
-    if (seen.has(entry["slug"])) throw ApiError.badRequest(`integration ${entry["slug"]} is listed twice`);
-    seen.add(entry["slug"]);
-    return { slug: entry["slug"], ceiling: entry["ceiling"] };
-  });
 }
 
 function toolsModeField(body: Record<string, unknown>): "selected" | "all" | undefined {
@@ -378,7 +306,6 @@ export function registerAgentRoutes(
   auth: IdentityCtx,
   infra: InfraContext,
   chats: ChatsCtx,
-  gateway: GatewayCtx,
   objects: ObjectStore,
   schedules: Pick<KagentSchedules, "createRoutine" | "updateRoutine" | "triggerRoutine" | "deleteRoutine">,
 ): void {
@@ -470,29 +397,12 @@ export function registerAgentRoutes(
     };
   };
 
-  /** Replaces an agent's Integration list as `user`, then re-reads it. */
-  const setIntegrations = async (
-    user: Awaited<ReturnType<typeof requireUser>>,
-    agent: Agent,
-    entries: AgentIntegrationEntry[],
-  ): Promise<Agent> => {
-    const self = await integrationAccess.member(user.org_id, user.id);
-    await integrationAccess.setAgentIntegrations(agent.org_id, agent.id, entries, {
-      id: user.id,
-      role: user.role,
-      team_ids: self?.team_ids ?? new Set(),
-    });
-    return store.fetchAgent(agent.id);
-  };
-
   /** The built-in tool catalog the creation/settings forms offer. Integration
    *  and MCP tools are added by the runtime; this endpoint is the stable
    *  built-in surface. */
   app.get("/api/v1/agents/tools", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    return sendJson(reply, {
-      tools: [...AGENT_TOOL_CATALOG, ...(await traitToolCatalog(gateway, user.org_id))],
-    });
+    await requireUser(auth, req);
+    return sendJson(reply, { tools: AGENT_TOOL_CATALOG });
   });
 
   async function agentTurn(
@@ -546,9 +456,7 @@ export function registerAgentRoutes(
       visibility: visibilityField(body),
       resources: resourcesField(body),
     });
-    // An `all`-tools Agent derives its Integrations; a submitted list is ignored.
-    const entries = agent.tools_mode === "all" ? undefined : integrationsField(body);
-    const created = entries === undefined || entries.length === 0 ? agent : await setIntegrations(user, agent, entries);
+    const created = agent;
     return sendJson(reply, {
       agent: await wireOne(created, user),
       access: await store.access(user, created),
@@ -607,10 +515,7 @@ export function registerAgentRoutes(
     if (visibility !== undefined) patch.visibility = visibility;
     const resources = resourcesField(body);
     if (resources !== undefined) patch.resources = resources;
-    const entries = integrationsField(body);
-    let agent = await store.update(user, agentId, patch);
-    // An `all`-tools Agent derives its Integrations; a submitted list is ignored.
-    if (entries !== undefined && agent.tools_mode !== "all") agent = await setIntegrations(user, agent, entries);
+    const agent = await store.update(user, agentId, patch);
     return sendJson(reply, { agent: await wireOne(agent, user) });
   });
 

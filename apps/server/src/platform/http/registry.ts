@@ -1,25 +1,21 @@
-// Registry API: publish, list, versions, review, download, install
-//. Bundles are tar.gz; bytes live in
-// object storage, metadata in Postgres. Server-side install creates a
-// disabled MCP-plugin integration row (routines are dropped — 2026-10-04
-// decision: the feature is out of scope, automation bundles are rejected).
+// Skill registry API. Object storage holds bundle bytes and PostgreSQL holds metadata.
 
 import type { Readable } from "node:stream";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance } from "fastify";
 import type { GatewayCtx, IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
 import { requireUser, requireAdminUser, queryParam, sendJson, bodyBytes, pathParam } from "./error.js";
-import { parseBundle, readBundleFile, type ParsedBundle } from "../bundle.js";
+import { parseBundle } from "../bundle.js";
 import { BundleWriteError, publishRegistryBundle } from "../registry-publish.js";
-import { validateManifest, validateV2, type Manifest } from "../registry-manifest.js";
+import { validateManifest, type Manifest } from "../registry-manifest.js";
 import type { UserRow } from "../store/identity.js";
 
 export const MAX_BUNDLE_BYTES = 50 * 1024 * 1024;
 
 function validKind(kind: string): void {
-  if (kind !== "skill" && kind !== "mcp" && kind !== "integration") {
-    throw ApiError.badRequest("kind must be skill, mcp, or integration");
+  if (kind !== "skill") {
+    throw ApiError.notFound("integration registry lives at the gateway");
   }
 }
 
@@ -80,13 +76,6 @@ export function registerRegistryRoutes(
       validateManifest(manifest);
     } catch (error) {
       throw ApiError.badRequest((error as Error).message);
-    }
-    if (kind === "integration") {
-      try {
-        validateV2(manifest);
-      } catch (error) {
-        throw ApiError.badRequest((error as Error).message);
-      }
     }
     if (manifest.kind !== kind) {
       throw ApiError.badRequest(`manifest kind ${String(manifest.kind)} does not match path kind ${kind}`);
@@ -191,96 +180,4 @@ export function registerRegistryRoutes(
     return reply;
   });
 
-  app.post("/api/v1/registry/:kind/:slug/install", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const kind = pathParam(req, "kind");
-    validKind(kind);
-    const slug = pathParam(req, "slug");
-    if (kind !== "integration") {
-      throw ApiError.badRequest("only integration items are installed server-side; pull skills/mcp with the client");
-    }
-    // No explicit version: only an approval that still covers the latest
-    // version and its exact bundle bytes yields a default.
-    let version = queryParam(req, "version") ?? null;
-    if (version === null) {
-      const approved = await gateway.registry.approvedBundle(user.org_id, kind, slug);
-      if (approved === null) throw ApiError.forbidden("no approved version to install");
-      version = approved[0];
-    }
-    const stored = await gateway.registry.getVersion(user.org_id, kind, slug, version);
-    // Members can only install the exact approved bundle (admins keep the
-    // review-surface bypass).
-    if (user.role !== "admin") {
-      const approved = await gateway.registry.approvedBundle(user.org_id, kind, slug);
-      if (approved === null || approved[0] !== version || stored.bundle_sha256 !== approved[1]) {
-        throw ApiError.forbidden("only the approved version can be installed");
-      }
-    }
-    let bytes: Buffer;
-    try {
-      bytes = await objects.get(stored.object_key);
-    } catch (error) {
-      throw ApiError.internal(`bundle read failed: ${(error as Error).message}`);
-    }
-    const parsed = await parseBundle(bytes);
-    const manifestJson = readBundleFile(parsed, "manifest.json");
-    if (manifestJson === null) throw ApiError.badRequest("bundle has no manifest.json");
-    let manifest: Manifest;
-    try {
-      manifest = JSON.parse(manifestJson.toString("utf8")) as Manifest;
-    } catch (error) {
-      throw ApiError.badRequest(`bad manifest.json: ${(error as Error).message}`);
-    }
-    if (manifest.mcp !== null && manifest.mcp !== undefined) {
-      return installMcpPlugin(gateway, reply, user, slug, manifest, parsed);
-    }
-    if (manifest.runtime === "code") {
-      throw ApiError.badRequest("integration installs require an MCP server");
-    }
-    const routineJson = readBundleFile(parsed, "routine.json");
-    if (routineJson !== null) {
-      // Routines are dropped (2026-10-04 decision): automation bundles are
-      // permanently unsupported — refuse instead of installing an inert row.
-      throw ApiError.badRequest("automation bundles (routine.json) are not supported: routines are dropped");
-    }
-    throw ApiError.badRequest("bundle has neither an mcp plugin nor a supported payload");
-  });
-}
-
-/** Install path for v2 MCP plugin bundles: creates a disabled `integrations`
- *  row carrying the mcp/auth config (skipped when the row
- *  already exists). */
-async function installMcpPlugin(
-  gateway: GatewayCtx,
-  reply: FastifyReply,
-  user: UserRow,
-  slug: string,
-  manifest: Manifest,
-  parsed: ParsedBundle,
-): Promise<FastifyReply> {
-  try {
-    validateV2(manifest);
-  } catch (error) {
-    throw ApiError.badRequest((error as Error).message);
-  }
-  void parsed;
-  // A missing auth block becomes the default manifest (org_secret / email / no secrets).
-  const authIn = (manifest.auth ?? null) as Record<string, unknown> | null;
-  const auth = authIn === null ? { kind: "org_secret", secret_names: [], identity_key: "email" } : authIn;
-  const config = {
-    mcp: manifest.mcp ?? null,
-    auth,
-  };
-  const existing = (await gateway.integrations.list(user.org_id)).find((r) => r.name === slug);
-  let integrationRow = existing ?? null;
-  if (integrationRow === null) {
-    await gateway.integrations.upsert(user.org_id, slug, config, false);
-    integrationRow = (await gateway.integrations.list(user.org_id)).find((r) => r.name === slug) ?? null;
-    if (integrationRow === null) throw ApiError.internal("row just upserted");
-  }
-
-  const triggers = Array.isArray(manifest.triggers) ? manifest.triggers : [];
-  void triggers; // trigger routines are dropped (2026-10-04 decision)
-  sendJson(reply, { integration: integrationRow });
-  return reply;
 }

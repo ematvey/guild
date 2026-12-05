@@ -23,8 +23,6 @@ import { registerActivityRoutes } from "./activity.js";
 import { registerChatsRoutes } from "./chats.js";
 import { registerToolArtifactRoutes } from "./tool-artifacts.js";
 import { registerMachineTools } from "./machine-tools.js";
-import { registerPersonalMcpTools } from "./personal-mcp-tools.js";
-import { registerOrgMcpTools } from "./org-mcp-tools.js";
 import { registerMachineRoutes } from "./machines.js";
 import { registerWsRoutes } from "./ws.js";
 import { registerRegistryRoutes } from "./registry.js";
@@ -32,10 +30,7 @@ import { registerSkillRoutes } from "./skills.js";
 import { registerReleaseRoutes } from "./releases.js";
 import { registerProjectRoutes } from "./projects.js";
 import { registerTeamRoutes } from "./teams.js";
-import { registerAdminUserRoutes, registerAdminIntegrationRoutes } from "./admin.js";
-import { registerPluginCatalogRoutes } from "./plugin-catalogs.js";
-import { registerIntegrationToolRoutes } from "./integration-tools.js";
-import { registerUserMcpRoutes } from "./user-mcp.js";
+import { registerAdminUserRoutes } from "./admin.js";
 import { registerAgentRoutes } from "./agents.js";
 import { registerAppRoutes } from "./apps.js";
 import { registerAccessRoutes } from "./access.js";
@@ -79,8 +74,6 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     // itself is a server-level 'upgrade' listener, not an HTTP route).
     registerMachineRoutes(scope, chats, auth);
     registerMachineTools(scope, ctx);
-    registerPersonalMcpTools(scope, ctx);
-    registerOrgMcpTools(scope, ctx);
     registerWsRoutes(scope, chats, auth);
     registerChatsRoutes(scope, chats, gateway, auth, ctx.objects);
     registerToolArtifactRoutes(scope, chats, auth, infra);
@@ -94,11 +87,8 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     registerProjectRoutes(scope, gateway, auth);
     registerTeamRoutes(scope, auth);
     registerAdminUserRoutes(scope, auth);
-    registerAdminIntegrationRoutes(scope, gateway, auth, ctx.objects);
-    registerPluginCatalogRoutes(scope, gateway, auth);
-    registerUserMcpRoutes(scope, auth);
-    registerAgentRoutes(scope, auth, infra, chats, gateway, ctx.objects, ctx.kagentSchedules);
-    registerAppRoutes(scope, auth, gateway, ctx.apps);
+    registerAgentRoutes(scope, auth, infra, chats, ctx.objects, ctx.kagentSchedules);
+    registerAppRoutes(scope, auth, ctx.apps);
     registerAccessRoutes(scope, auth, ctx.access, {
       agent: {
         level: async (user, id) => {
@@ -123,16 +113,4 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     });
   });
 
-  // The script-facing integration tool API accepts ANY content type as raw
-  // bytes and renders its own envelope, so it lives in its own encapsulated
-  // plugin with a catch-all buffer parser — the platform scope's JSON parser
-  // would reject non-JSON bodies instead of the route's "body must be a
-  // JSON object".
-  await app.register(async (scope) => {
-    installErrorHandling(scope);
-    scope.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => {
-      done(null, body);
-    });
-    registerIntegrationToolRoutes(scope, auth, gateway);
-  });
 }

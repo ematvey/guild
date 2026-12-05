@@ -2,13 +2,11 @@ import {
   Bell,
   Cpu,
   Info,
-  Layers,
   Palette,
   Sparkles,
   User,
   Users,
   UsersRound,
-  Waypoints,
 } from "lucide-react";
 import { isAdminSection, type SettingsSectionId as SectionId } from "./section-nav";
 
@@ -30,11 +28,9 @@ export const SETTINGS_SECTIONS: SectionDef[] = (
     { id: "appearance", label: "Appearance", icon: <Palette className="size-4" />, group: "user" },
     { id: "notifications", label: "Notifications", icon: <Bell className="size-4" />, group: "user" },
     { id: "machine", label: "Devices", icon: <Cpu className="size-4" />, group: "user" },
-    { id: "mcp", label: "MCP servers", icon: <Waypoints className="size-4" />, group: "user" },
     { id: "about", label: "About", icon: <Info className="size-4" />, group: "user" },
     { id: "usage", label: "Usage", icon: <Sparkles className="size-4" />, group: "workspace" },
     { id: "users", label: "Users", icon: <Users className="size-4" />, group: "workspace" },
     { id: "teams", label: "Teams", icon: <UsersRound className="size-4" />, group: "workspace" },
-    { id: "registry", label: "Registry", icon: <Layers className="size-4" />, group: "workspace" },
   ] satisfies Omit<SectionDef, "admin">[]
 ).map((s) => ({ ...s, admin: isAdminSection(s.id) }));

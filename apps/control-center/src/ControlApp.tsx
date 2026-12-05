@@ -192,7 +192,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         ...(admin ? [{ label: "Apps", icon: <LayoutGrid />, active: !!route.apps, destination: { apps: APPS } }] : []),
       ],
     },
-    { label: "Administration", items: settings(["users", "teams", "registry"]) },
+    { label: "Administration", items: settings(["users", "teams"]) },
     {
       label: "Monitoring",
       items: admin
