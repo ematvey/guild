@@ -376,18 +376,6 @@ export function normalizeThreadEvent(payload: Record<string, unknown>): ThreadEv
   }
 }
 
-/** Renders the model-facing summary text of a pi-durable CompactionEntry as
- *  the Guild Compaction event's `summary` (strips pi-durable's wrapper when
- *  present; older rows carry the bare summary already). */
-export function unwrapCompactionSummary(text: string): string {
-  const prefix = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
-  const suffix = "\n</summary>";
-  if (text.startsWith(prefix) && text.endsWith(suffix)) {
-    return text.slice(prefix.length, text.length - suffix.length);
-  }
-  return text;
-}
-
 /** The readable text of one stored thread event, as the history and read
  *  tools and search show it: what the agent had in its conversation for a
  *  message, a child result, a child turn or close, and a compaction summary.

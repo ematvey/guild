@@ -40,8 +40,7 @@ export interface Config {
   bindPort: number;
   /** pino log level (GUILD_LOG_LEVEL). */
   logLevel: string;
-  /** Platform Postgres (GUILD_DATABASE_URL) — the same database the
-   *  pi-durable storage uses. */
+  /** Guild Postgres (GUILD_DATABASE_URL). */
   databaseUrl: string;
   /** 64 hex chars = 32-byte AES-256-GCM master key for stored secrets
    *  (GUILD_MASTER_KEY_HEX). */
@@ -78,8 +77,6 @@ export interface Config {
    *  harnesses set it lower so the shared dev server's connection budget
    *  fits several suites. */
   poolMax: number;
-  /** Server-side data directory (GUILD_DATA_DIR, default ./data). */
-  dataDir: string;
   /** Enables the paired-Machine project_execute tool (GUILD_ALLOW_SHELL_TOOLS=1). */
   allowShellTools: boolean;
   /** Machine-tool dispatch deadline (GUILD_CLIENT_TOOL_TIMEOUT_MS, default
@@ -242,9 +239,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const allowShellTools = env.GUILD_ALLOW_SHELL_TOOLS === "1";
   const clientToolTimeoutMs = positiveInt(env, "GUILD_CLIENT_TOOL_TIMEOUT_MS", 300_000);
   const poolMax = positiveInt(env, "GUILD_POOL_MAX", 10);
-  // Absolute: the workspace root and sandbox root must not depend on the
-  // server process's cwd (pi-durable re-resolves tool cwds against it).
-  const dataDir = path.resolve(env.GUILD_DATA_DIR ?? "./data");
   const tracePayloads = env.GUILD_TRACE_PAYLOADS !== "0";
   const remoteImages = env.GUILD_REMOTE_IMAGES ?? "auto";
   if (remoteImages !== "auto" && remoteImages !== "click" && remoteImages !== "never") {
@@ -285,7 +279,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     apiUrl,
     releaseRepository: env.GUILD_RELEASE_REPOSITORY || null,
     poolMax,
-    dataDir,
     allowShellTools,
     clientToolTimeoutMs,
     idpRecheckSeconds: nonNegativeInt(env, "GUILD_IDP_RECHECK_SECONDS", 900),

@@ -79,16 +79,6 @@ export interface UpdateRunInput {
   finished_at?: string | null;
 }
 
-/** The trace context of the chat's open run (the tool hook's spans). */
-export interface RunTraceContext {
-  run_id: string;
-  org_id: string;
-  user_id: string | null;
-  session_id: string;
-  agent_id: string;
-  agent_name: string;
-}
-
 const UPDATE_COLUMNS: readonly (keyof UpdateRunInput)[] = [
   "thread_id",
   "status",
@@ -235,32 +225,6 @@ export class AgentRunStore {
       steps.push({ type: "file", ts: (row.finished_at ?? new Date()).toISOString(), paths: row.paths });
     }
     return steps;
-  }
-
-  /** The chat's running run: the row of its current pi-durable run. Tools
-   *  and model calls inside a run use it to resolve the run they belong to. */
-  async runningRunForChat(chatId: string): Promise<AgentRun | null> {
-    const res = await this.pool.query<Record<string, unknown>>(
-      `SELECT ${RUN_COLUMNS} FROM agent_runs r
-       JOIN agent_threads t ON t.id = r.thread_id
-       WHERE t.chat_id = $1 AND r.status = 'running'
-       ORDER BY r.created_at ASC, r.id ASC LIMIT 1`,
-      [chatId],
-    );
-    return res.rows[0] === undefined ? null : toRun(res.rows[0]);
-  }
-
-  /** Settled Runs no longer need their caches. A missing Run is reclaimable
-   *  only if its directory is stale. */
-  async removableAttachmentRunIds(ids: readonly string[], staleIds: readonly string[]): Promise<string[]> {
-    const { rows } = await this.pool.query<{ id: string }>(
-      `SELECT candidate.id
-       FROM unnest($1::uuid[]) AS candidate(id) LEFT JOIN agent_runs r ON r.id=candidate.id
-       WHERE r.status NOT IN ('queued', 'running')
-          OR (r.id IS NULL AND candidate.id=ANY($2::uuid[]))`,
-      [ids, staleIds],
-    );
-    return rows.map((row) => row.id);
   }
 
   /** Direct children of one run, oldest first. */
@@ -536,21 +500,6 @@ export class AgentRunStore {
        FROM agents a LEFT JOIN agent_threads t ON t.id = $2
        WHERE a.id = $1`,
       [agentId, threadId],
-    );
-    return res.rows[0] ?? null;
-  }
-
-  /** The chat's running run with the trace context the tool hook needs. */
-  async runningRunTraceForChat(chatId: string): Promise<RunTraceContext | null> {
-    const res = await this.pool.query<RunTraceContext>(
-      `SELECT r.id AS run_id, a.org_id, CASE WHEN r.internal THEN NULL ELSE r.user_id END AS user_id,
-              t.chat_id AS session_id, r.agent_id, a.name AS agent_name
-       FROM agent_runs r
-       JOIN agent_threads t ON t.id = r.thread_id
-       JOIN agents a ON a.id = r.agent_id
-       WHERE t.chat_id = $1 AND r.status IN ('queued', 'running')
-       ORDER BY r.created_at ASC, r.id ASC LIMIT 1`,
-      [chatId],
     );
     return res.rows[0] ?? null;
   }

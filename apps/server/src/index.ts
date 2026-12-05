@@ -14,13 +14,8 @@ async function main(): Promise<void> {
       if (stopping) return;
       stopping = true;
       app.log.info({ signal }, "shutting down");
-      // Hard exit, no graceful close: pi-durable's close signals the
-      // in-flight generations, and the runner converts that abort into a
-      // failed terminal outcome through its retry path — a deploy would
-      // still end every running turn. A hard stop leaves the journal
-      // consistent (commits are atomic) and the runs pending, so the next
-      // process's harness.resume() re-drives them: the turn continues
-      // where it stopped instead of ending as interrupted.
+      // Give trace exports time to finish. kagent retains active Tasks,
+      // and Guild reconnects to them from persisted command links at startup.
       void app.platform.trace.drain(4_000).finally(() => process.exit(0));
     });
   }

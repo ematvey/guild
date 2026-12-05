@@ -22,7 +22,6 @@ let memberToken: string;
 let member2Token = "";
 let member2Id = "";
 const sandboxRoot = mkdtempSync(path.join(tmpdir(), "guild-mcp-sandbox-"));
-const dataDir = mkdtempSync(path.join(tmpdir(), "guild-mcp-data-"));
 
 let store: UserMcpStore;
 let master: Buffer;
@@ -43,7 +42,6 @@ beforeAll(async () => {
       GUILD_API_URL: "https://guild.example.test",
       GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}`,
       GUILD_SANDBOX_ROOT: sandboxRoot,
-      GUILD_DATA_DIR: dataDir,
       GUILD_ALLOW_SHELL_TOOLS: "1",
       GUILD_CLIENT_TOOL_TIMEOUT_MS: "8000",
     },

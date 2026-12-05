@@ -31,7 +31,6 @@ export {
   type ActivityFilters,
   type CreateRunInput,
   type RunFilters,
-  type RunTraceContext,
   type UpdateRunInput,
 } from "./store/runs.js";
 export { AgentTreeStore, type ChildThreadSummary } from "./store/subtree.js";
