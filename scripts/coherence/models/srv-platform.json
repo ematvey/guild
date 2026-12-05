@@ -444,11 +444,6 @@
       "role": "domain"
     },
     {
-      "where": "apps/server/src/integrations/searxng/execute.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/integrations/searxng/integration.ts",
       "concept": "integration",
       "role": "domain"

@@ -91,7 +91,7 @@ describe("trait tools", () => {
       }
       const result = request.method === "initialize"
         ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "search", version: "1" } }
-        : { tools: [{ name: "search", inputSchema: nativeSchema, description: "Search the web" }] };
+        : { tools: [{ name: req.url === "/searxng" ? "web_search" : "search", inputSchema: nativeSchema, description: "Search the web" }] };
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }));
     });
@@ -99,7 +99,7 @@ describe("trait tools", () => {
     try {
       const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
       const source = gateway([
-        { name: "searxng", config: { base_url: "http://searx.example.com" }, enabled: true },
+        { name: "searxng", config: { mcp: { url: new URL("/searxng", url).href } }, enabled: true },
         { name: "native-search", config: { mcp: { url } }, enabled: true },
       ], { web_search: "native-search" });
       const turns = await resolveIntegrations({
@@ -113,32 +113,20 @@ describe("trait tools", () => {
       expect(turns.flatMap((turn) => turn.tools).filter((tool) => tool.trait === "web_search")).toEqual([
         expect.objectContaining({ raw: "search", spec: expect.objectContaining({ parameters: nativeSchema }) }),
       ]);
+      const fallback = await resolveIntegrations(gateway(
+        [{ name: "searxng", config: { mcp: { url: new URL("/searxng", url).href } }, enabled: true }],
+        { web_search: "firecrawl" },
+      ), "org-1");
+      expect(fallback[0]?.tools).toEqual([
+        expect.objectContaining({
+          raw: "web_search", trait: "web_search",
+          spec: expect.objectContaining({ name: "searxng_web_search", parameters: nativeSchema }),
+        }),
+      ]);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     }
-  });
-
-  it("keep the provider-prefixed name and use the Guild description", async () => {
-    const turns = await resolveIntegrations(
-      gateway([{ name: "searxng", config: { base_url: "http://searx.test" }, enabled: true }]),
-      "org-1",
-    );
-    expect(turns).toHaveLength(1);
-    const tool = turns[0]!.tools.find((t) => t.trait === "web_search")!;
-    expect(tool.spec.name).toBe("searxng_web_search");
-    expect(tool.spec.description).toContain("Search the public web");
-    expect(tool.raw).toBe("web_search");
-  });
-
-  it("fall back to catalog order when the bound provider is not enabled", async () => {
-    const turns = await resolveIntegrations(
-      gateway([{ name: "searxng", config: { base_url: "http://searx.test" }, enabled: true }], {
-        web_search: "firecrawl",
-      }),
-      "org-1",
-    );
-    expect(turns[0]!.tools.map((t) => t.spec.name)).toContain("searxng_web_search");
   });
 
   it("declares Firecrawl's native traits and read-only tools", () => {

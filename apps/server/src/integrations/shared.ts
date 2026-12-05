@@ -39,9 +39,3 @@ export function googleTokenUrl(config: JsonObject): string {
   const v = configString(config, "token_url");
   return v !== undefined ? v.replace(/\/+$/, "") : GOOGLE_DEFAULT_TOKEN_URL;
 }
-
-export function searxngBaseUrl(config: JsonObject): string {
-  const base = configString(config, "base_url");
-  if (base === undefined) throw new Error("searxng config requires base_url");
-  return trimTrailingSlash(base);
-}

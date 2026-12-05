@@ -95,26 +95,6 @@ beforeAll(async () => {
         res.end("{}");
         return;
       }
-      if ((req.url ?? "").startsWith("/search")) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            results: [
-              {
-                title: "First result",
-                url: "https://example.com/a",
-                content: "snippet a",
-              },
-              {
-                title: "Second result",
-                url: "https://example.com/b",
-                content: "snippet b",
-              },
-            ],
-          }),
-        );
-        return;
-      }
       res.writeHead(200, { "content-type": "application/json" });
       res.end('{"ok": true}');
     },
@@ -146,10 +126,19 @@ beforeAll(async () => {
       res.end();
       return;
     }
+    if (req.url === "/search-tools" && req.headers["x-searxng-mcp-caller"] !== "search-fixture-token") {
+      res.writeHead(401);
+      res.end();
+      return;
+    }
     let body = "";
     req.on("data", (c: Buffer) => (body += c));
     req.on("end", () => {
-      const msg = JSON.parse(body) as { id?: number; method: string };
+      const msg = JSON.parse(body) as {
+        id?: number;
+        method: string;
+        params?: { arguments?: { text?: string; query?: string; count?: number } };
+      };
       if (msg.method === "initialize") {
         res.writeHead(200, {
           "content-type": "application/json",
@@ -171,6 +160,26 @@ beforeAll(async () => {
       if (msg.method === "notifications/initialized") {
         res.writeHead(202);
         res.end();
+        return;
+      }
+      if (msg.method === "tools/call" && req.url === "/search-tools") {
+        const args = msg.params?.arguments ?? {};
+        const sources = [
+          { title: "First result", url: "https://example.com/a", snippet: "snippet a" },
+          { title: "Second result", url: "https://example.com/b", snippet: "snippet b" },
+        ];
+        const returned = sources.slice(0, args.count ?? sources.length);
+        const structuredContent = {
+          content: returned.map((hit, index) => `${index + 1}. ${hit.title}\n${hit.url}\n${hit.snippet}\n\n`).join(""),
+          meta: { card: "web", kind: "search", sources: returned, truncated: returned.length < sources.length },
+        };
+        const error = args.query === undefined ? "query is required"
+          : args.query === "unreachable" || args.query === "journaled" ? "Upstream HTTP 503" : undefined;
+        const result = error
+          ? { isError: true, content: [{ type: "text", text: error }] }
+          : { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
         return;
       }
       if (msg.method === "tools/call") {
@@ -200,7 +209,11 @@ beforeAll(async () => {
               tools: req.url === "/github-tools" ? [
                 { name: "get_file", description: "Read a file", inputSchema: { type: "object" } },
                 { name: "create_issue", description: "Create an issue", inputSchema: { type: "object" } },
-              ] : req.url === "/langfuse-tools" ? [
+              ] : req.url === "/search-tools" ? [{
+                name: "web_search",
+                description: "Search the public web",
+                inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+              }] : req.url === "/langfuse-tools" ? [
                 { name: "listObservations", description: "List observations", inputSchema: { type: "object" } },
                 { name: "getObservation", description: "Read an observation", inputSchema: { type: "object" } },
               ] : [
@@ -279,12 +292,13 @@ async function seedIntegration(
   config: unknown,
   enabled: boolean,
   secrets: Record<string, string> = {},
+  kind = name,
 ): Promise<string> {
   const res = await e.env.db.query(
-    "INSERT INTO integrations (org_id, name, kind, config, enabled, audience) VALUES ($1, $2, $2, $3, $4, 'org') " +
+    "INSERT INTO integrations (org_id, name, kind, config, enabled, audience) VALUES ($1, $2, $5, $3, $4, 'org') " +
       "ON CONFLICT (org_id, name) DO UPDATE SET config = EXCLUDED.config, enabled = EXCLUDED.enabled " +
       "RETURNING id",
-    [e.orgId, name, JSON.stringify(config ?? {}), enabled],
+    [e.orgId, name, JSON.stringify(config ?? {}), enabled, kind],
   );
   const id = res.rows[0]!.id as string;
   const { masterKeyBytes, encryptSecret } =
@@ -298,6 +312,17 @@ async function seedIntegration(
     );
   }
   return id;
+}
+
+const searchSecrets = { caller_token: "search-fixture-token" };
+function searchConfig() {
+  return {
+    mcp: {
+      url: new URL("/search-tools", mcpUrl()).href,
+      headers: { "X-SearXNG-MCP-Caller": "{caller_token}" },
+      envelope: false,
+    },
+  };
 }
 
 /** Opens an installed Integration to every member at read: a new one is
@@ -392,7 +417,7 @@ describe("script API auth", () => {
 
 describe("GET /api/v1/integrations + /{slug}/tools", () => {
   beforeAll(async () => {
-    await seedIntegration("searxng", { base_url: connectorBase() }, true);
+    await seedIntegration("searxng", searchConfig(), true, searchSecrets);
   });
 
   it("lists enabled plugins policy-filtered to a count — byte-identical to the Rust capture", async () => {
@@ -480,28 +505,27 @@ describe("GET /api/v1/integrations + /{slug}/tools", () => {
 
 describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
   beforeAll(async () => {
-    // Port 1 is closed: a real connector dispatch fails at the transport.
-    await seedIntegration("searxng", { base_url: "http://127.0.0.1:1" }, true);
+    await seedIntegration("searxng", searchConfig(), true, searchSecrets);
   });
 
-  it("a connector transport failure is a result (200, ok:false), never an HTTP error", async () => {
+  it("an upstream tool failure is a result (200, ok:false), never an HTTP error", async () => {
     const res = await call(
       "POST",
       "/api/v1/integrations/searxng/tools/web_search",
       e.adminToken,
-      { query: "test" },
+      { query: "unreachable" },
     );
     expect(res.statusCode).toBe(200);
     const parsed = JSON.parse(res.body) as { ok: boolean; error: string };
     expect(parsed.ok).toBe(false);
-    expect(parsed.error).toMatch(/^searxng unreachable: /);
+    expect(parsed.error).toContain("Upstream HTTP 503");
     expect(Object.keys(parsed).sort()).toEqual(["error", "ok"]);
   });
 
   it("executes a connector tool through the runtime against the fake backend (real dispatch)", async () => {
     // Row names are the connector slugs (org-unique): the live-backend test
     // re-points the searxng row at the fake server.
-    await seedIntegration("searxng", { base_url: connectorBase() }, true);
+    await seedIntegration("searxng", searchConfig(), true, searchSecrets);
     const res = await call(
       "POST",
       "/api/v1/integrations/searxng/tools/web_search",
@@ -636,9 +660,9 @@ describe("POST /api/v1/integrations/{slug}/tools/{tool} (execute)", () => {
   it("journales the audit event (integration.tool_called, via=script)", async () => {
     await seedIntegration(
       "searxng",
-      { base_url: "http://127.0.0.1:1" },
+      searchConfig(),
       true,
-      {},
+      searchSecrets,
     );
     await call(
       "POST",
@@ -1301,8 +1325,9 @@ describe("org MCP servers added from the admin UI", () => {
     expect(builtin.statusCode).toBe(409);
     const id = await seedIntegration(
       "searxng",
-      { base_url: "http://searx.test" },
+      searchConfig(),
       true,
+      searchSecrets,
     );
     const cls = await call(
       "PUT",
@@ -1457,11 +1482,7 @@ describe("several instances of one integration kind", () => {
   });
 
   it("keeps the selected Trait provider when an instance is renamed", async () => {
-    const { rows } = await e.env.db.query(
-      "INSERT INTO integrations (org_id, name, kind, config, enabled) VALUES ($1, $2, 'searxng', $3, true) RETURNING id",
-      [e.orgId, "searx-selected", JSON.stringify({ base_url: connectorBase() })],
-    );
-    const id = rows[0]!.id;
+    const id = await seedIntegration("searx-selected", searchConfig(), true, searchSecrets, "searxng");
     const path = "/api/v1/admin/integrations/traits";
     const bind = (provider: string | null) => call("PUT", `${path}/web_search`, e.adminToken, { provider });
     try {
@@ -1729,7 +1750,7 @@ describe("Apps: data functions run as the viewer", () => {
     "<!doctype html><html><head><title>Search</title></head><body>hi</body></html>";
 
   beforeAll(async () => {
-    await seedIntegration("searxng", { base_url: connectorBase() }, true);
+    await seedIntegration("searxng", searchConfig(), true, searchSecrets);
     // Earlier suites enable other web_search providers; searxng answers it here.
     await e.env.db.query(
       "INSERT INTO org_kv (org_id, key, value) VALUES ($1, 'integration_trait_bindings', $2) " +
@@ -1920,10 +1941,11 @@ describe("Apps: data functions run as the viewer", () => {
     await seedIntegration(
       "searxng",
       {
-        base_url: connectorBase(),
+        ...searchConfig(),
         tools: { web_search: { enabled: true, approval: "always_ask" } },
       },
       true,
+      searchSecrets,
     );
     const fn = `/api/v1/apps/${appId}/functions/search`;
     const ask = async (body: Record<string, unknown>) =>
@@ -1971,7 +1993,7 @@ describe("Apps: data functions run as the viewer", () => {
         .statusCode,
     ).toBe(200);
     expect(await ask({})).toBe(409);
-    await seedIntegration("searxng", { base_url: connectorBase() }, true);
+    await seedIntegration("searxng", searchConfig(), true, searchSecrets);
   });
 
   it("the owner deletes it", async () => {

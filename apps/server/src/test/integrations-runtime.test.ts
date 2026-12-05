@@ -385,13 +385,6 @@ function route(
       ]),
     };
   }
-  // SearxNG.
-  if (p === "/search") {
-    return {
-      status: 200,
-      body: JSON.stringify({ results: [{ title: "Res", url: "https://x.test/a", content: "snip" }] }),
-    };
-  }
   return { status: 404, body: "{}" };
 }
 
@@ -745,21 +738,7 @@ describe("connector execute spot checks (mock backend)", () => {
     expect(out.content).toContain("!5 [opened] Issue (@alice)");
   });
 
-  it("searxng web_search renders numbered results with source meta", async () => {
-    const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
-      "searxng",
-      { base_url: vendorBase },
-      "web_search",
-      { query: "x", count: 5 },
-      [],
-      null,
-    );
-    expect(lastHit("/search").query.get("q")).toBe("x");
-    expect(out.content).toContain("1. Res");
-    expect(out.meta).toMatchObject({ card: "web", kind: "search", truncated: false });
-  });
+
 });
 
 // ---------- MCP tool call (stub peer) ----------
