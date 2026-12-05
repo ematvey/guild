@@ -14,9 +14,7 @@ import type {
   IntegrationStore,
 } from "../platform/store/integrations.js";
 import type { RegistryStore } from "../platform/store/registry.js";
-import { BUILTIN_MCP, builtinByName, builtinMcpByName, isBuiltinSlug } from "./loader.js";
-import { connectorFor, orgConnectors } from "./connectors.js";
-import { isCodeManifest } from "./code-plugins.js";
+import { BUILTINS, BUILTIN_MCP, builtinByName, builtinMcpByName, isBuiltinSlug } from "./loader.js";
 import type { ObjectStore } from "../platform/s3.js";
 import type { Config } from "../config.js";
 import { connectMcp } from "./mcp-gateway.js";
@@ -87,8 +85,7 @@ function shopEntry(
     traits: Record<string, string>;
     secret_names: string[];
     settings: unknown;
-    /** builtin: compiled into the server; registry: an installed code
-     *  plugin; mcp: a remote MCP server. */
+    /** Catalog source for the integration. */
     source: "builtin" | "registry" | "mcp";
     /** The README the landing page renders; "" when none ships. */
     readme: string;
@@ -182,8 +179,7 @@ export function missingRequired(settings: unknown, config: unknown, storedSecret
   return missing;
 }
 
-/** The integration shop: every connector of the org (built-ins and
- *  installed code plugins) with its storefront metadata and this org's
+/** The integration shop: every built-in connector with its storefront metadata and this org's
  *  install state, plus the approved registry MCP plugins. One list; the
  *  client filters and renders it. */
 export async function integrationShop(
@@ -198,7 +194,7 @@ export async function integrationShop(
     rowsByKind.set(r.kind, list);
   }
   const items: Record<string, unknown>[] = [];
-  for (const connector of await orgConnectors(gateway, orgId)) {
+  for (const connector of BUILTINS) {
     // A registry MCP bundle of the same kind shadows the compiled-in one.
     const manifest = await latestIntegrationManifest(gateway, orgId, connector.name);
     const mcpClaimed = manifest !== null && manifest["mcp"] !== null && manifest["mcp"] !== undefined;
@@ -220,7 +216,7 @@ export async function integrationShop(
           traits: connector.traits,
           secret_names: connector.secret_names,
           settings: connector.fields.length > 0 ? { fields: connector.fields } : null,
-          source: connector.origin,
+          source: "builtin",
           readme: connector.readme,
           tools: connector.tools.map((t) => ({ name: t.name, class: t.class, description: t.description })),
         },
@@ -328,8 +324,7 @@ function bodyString(body: Record<string, unknown>, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-/** Creates one instance of a kind: a compiled-in connector, an installed
- *  code plugin, or a registry MCP server. `kind` names the catalog item;
+/** Creates one instance of a kind: a compiled-in connector or a registry MCP server. `kind` names the catalog item;
  *  `name` is the instance slug (default: the kind) and `label` its display
  *  name. */
 export async function createIntegration(
@@ -343,9 +338,9 @@ export async function createIntegration(
   if (!INSTANCE_SLUG.test(kind)) throw ApiError.badRequest("kind is required and must be an integration slug");
   assertInstanceSlug(name, kind);
   // Known kinds only: a compiled-in connector, or an installed registry
-  // bundle (a code plugin or one whose manifest declares an MCP server).
+  // bundle whose manifest declares an MCP server.
   const manifest = await latestIntegrationManifest(gateway, orgId, kind);
-  const known = builtinByName(kind) !== undefined || manifest?.["mcp"] != null || isCodeManifest(manifest);
+  const known = builtinByName(kind) !== undefined || manifest?.["mcp"] != null;
   if (!known) throw ApiError.notFound(`unknown integration ${kind}`);
   if ((await gateway.integrations.getByName(orgId, name)) !== null) {
     throw ApiError.conflict("already_configured", `integration ${name} already has a configuration`);
@@ -371,7 +366,7 @@ export async function integrationTools(
   const rowConfig = (integrationRow.config ?? {}) as Record<string, unknown>;
   const mcpUrl = readMcpUrl(rowConfig);
   if (mcpUrl === null) {
-    const connector = await connectorOrError(gateway, orgId, integrationRow.kind);
+    const connector = builtinByName(integrationRow.kind);
     if (connector === undefined) {
       throw ApiError.notFound(`unknown integration kind ${integrationRow.kind}`);
     }
@@ -423,16 +418,6 @@ export async function integrationTools(
     curatedToolJson(t.name, integrationRow.name, mcpToolClass(rowConfig, manifest, t), t.description, rowConfig),
   );
   return { resolved: true, kind: "mcp", tools };
-}
-
-/** The org's connector of one slug; a code plugin that fails to load is a
- *  400 with the load error. */
-async function connectorOrError(gateway: IntegrationAdminDeps, orgId: string, name: string) {
-  try {
-    return await connectorFor(gateway, orgId, name);
-  } catch (error) {
-    throw ApiError.badRequest(`integration ${name} failed to load: ${(error as Error).message}`);
-  }
 }
 
 /** The mcp.url setting of an integration row config, when set. */
@@ -603,7 +588,7 @@ export async function saveIntegration(
     );
     return target;
   }
-  const connector = await connectorOrError(gateway, orgId, instance.kind);
+  const connector = builtinByName(instance.kind);
   if (connector === undefined) throw ApiError.notFound(`unknown integration ${instance.kind}`);
   const config = body["config"] !== undefined ? body["config"] : (existing?.config ?? {});
   // Per-tool curation is admin state with a single writer — the PUT tools
@@ -703,7 +688,7 @@ export interface IntegrationTestDraft {
 /** Runs the integration's connection test against the stored config and
  *  secrets with the draft laid over them in memory; nothing is written.
  *  Draft config merges shallowly over the stored row for an MCP plugin and
- *  replaces it for a code plugin, as a save would; draft secrets override
+ *  replaces it for a built-in connector, as a save would; draft secrets override
  *  the stored ones of the same name. Throws the same errors a
  *  save would; resolves with the elapsed milliseconds. */
 export async function testIntegration(
@@ -745,7 +730,7 @@ export async function testIntegration(
     return Date.now() - started;
   }
   const config = draft.config ?? stored;
-  const connector = await connectorOrError(gateway, orgId, instance.kind);
+  const connector = builtinByName(instance.kind);
   if (connector === undefined) throw ApiError.notFound(`unknown integration ${instance.kind}`);
   const missing = connector.fields
     .filter((f) => f.kind === "secret" && f.required && !secrets.some(([n]) => n === f.name))

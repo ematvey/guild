@@ -1,11 +1,4 @@
-// The plugin loader: turns plugins into the connectors the admin API, the
-// turn resolver, and the dispatcher read. Two kinds of plugin reach it: the
-// built-ins compiled into the server (the plugin index), and code plugins an
-// org installed from its registry (code-plugins.ts loads those per org).
-// A built-in MCP plugin is no connector: it serves its registry-shaped
-// manifest, and the MCP paths treat it as an approved registry item.
-// Every manifest is validated here — a malformed built-in fails at startup,
-// a malformed code plugin fails its load and is skipped.
+// Loads the compiled-in integration connectors and MCP manifests.
 
 import { readFileSync } from "node:fs";
 import { isMcpPlugin, mcpRegistryManifest, traitSpec, type GuildPlugin } from "@guild/integration-sdk";
@@ -30,13 +23,8 @@ export interface IntegrationToolSpec {
   parameters: unknown;
 }
 
-/** Where a connector's code comes from: compiled into the server, or an
- *  approved registry bundle of the org. */
-export type ConnectorOrigin = "builtin" | "registry";
-
 /** A loaded plugin: its manifest plus the derived shapes the server uses. */
 export interface Connector extends IntegrationManifest {
-  origin: ConnectorOrigin;
   /** Credential field names, derived from the secret-kind settings fields. */
   secret_names: string[];
   /** Tool name to policy class (the manifest's declaration). */
@@ -117,9 +105,8 @@ export function validatePluginManifest(m: IntegrationManifest): void {
 }
 
 /** The connector over a validated manifest and the plugin's functions. */
-export function connectorOf(
+function connectorOf(
   m: IntegrationManifest,
-  origin: ConnectorOrigin,
   files: { logo: string; readme: string },
   fns: {
     validate(config: JsonObject): Promise<void> | void;
@@ -130,7 +117,6 @@ export function connectorOf(
   validatePluginManifest(m);
   return {
     ...m,
-    origin,
     secret_names: m.fields.filter((f) => f.kind === "secret").map((f) => f.name),
     classes: Object.fromEntries(m.tools.map((t) => [t.name, t.class])),
     logo: files.logo,
@@ -160,7 +146,7 @@ function pluginDir(slug: string): URL {
 
 function builtin(plugin: IntegrationPlugin): Connector {
   const dir = pluginDir(plugin.manifest.name);
-  return connectorOf(plugin.manifest, "builtin", { logo: fileIn(dir, "logo.svg"), readme: fileIn(dir, "README.md") }, {
+  return connectorOf(plugin.manifest, { logo: fileIn(dir, "logo.svg"), readme: fileIn(dir, "README.md") }, {
     validate: (config) => plugin.validate?.(config),
     testConnection: (config, secrets) => plugin.testConnection(config, secrets),
     execute: (config, tool, args, secrets, actingAs) => plugin.execute(config, tool, args, secrets, actingAs),

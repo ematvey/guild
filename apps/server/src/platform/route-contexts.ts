@@ -153,8 +153,7 @@ export interface GatewayCtx {
   readonly gatewayStore: GatewayStore;
   readonly trace: TraceStore;
   masterKey(): Buffer;
-  /** The object store registry bundles (code plugins among them) load
-   *  from. */
+  /** Object storage for registry bundles. */
   readonly objects: ObjectStore;
   /** Org settings the integration runtime reads (trait bindings, plugin
    *  catalogs). */

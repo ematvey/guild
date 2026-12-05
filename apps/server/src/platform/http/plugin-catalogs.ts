@@ -25,16 +25,15 @@ import {
   type CatalogDeps,
 } from "../../integrations/catalogs.js";
 import { installPluginBundle, type InstallOrigin, type PluginInstallDeps } from "../../integrations/plugin-install.js";
-import { orgConnectors, readTraitBindings, writeTraitBinding } from "../../integrations/connectors.js";
-import { BUILTIN_MCP, isBuiltinSlug } from "../../integrations/loader.js";
+import { readTraitBindings, writeTraitBinding } from "../../integrations/connectors.js";
+import { BUILTINS, BUILTIN_MCP, isBuiltinSlug } from "../../integrations/loader.js";
 
 import { approvedManifest } from "../../integrations/plugins.js";
 import { mcpEndpoint } from "../../integrations/mcp-gateway.js";
 import type { JsonObject } from "../../integrations/shared.js";
 
 async function traitProviders(gateway: GatewayCtx, orgId: string, rows: Awaited<ReturnType<GatewayCtx["integrations"]["list"]>>) {
-  const connectors = await orgConnectors(gateway, orgId);
-  const providers = connectors.flatMap((c) => {
+  const providers = BUILTINS.flatMap((c) => {
     const instances = rows.filter((r) => r.kind === c.name);
     if (instances.length === 0) return [{ slug: c.name, title: c.title, enabled: false, traits: c.traits }];
     return instances.filter((r) => !mcpEndpoint(r.config)).map((r) =>

@@ -35,7 +35,6 @@ describe("loadBuiltins", () => {
   it("keeps the plugin order", () => {
     const loaded = loadBuiltins([plugin("first"), plugin("second")]);
     expect(loaded.map((i) => i.name)).toEqual(["first", "second"]);
-    expect(loaded[0]!.origin).toBe("builtin");
   });
 
   it("refuses two plugins with one slug", () => {

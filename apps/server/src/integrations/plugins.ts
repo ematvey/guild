@@ -7,9 +7,9 @@ export { namespacedTool } from "../platform/domain/mcp.js";
 // re-resolved at call time.
 
 import { randomUUID } from "node:crypto";
-import { builtinMcpByName, type IntegrationToolSpec, type Connector } from "./loader.js";
+import { builtinByName, builtinMcpByName, type IntegrationToolSpec } from "./loader.js";
 import { traitSpec } from "@guild/integration-sdk";
-import { connectorFor, readTraitBindings, type ConnectorSource, type TraitBindings } from "./connectors.js";
+import { readTraitBindings, type TraitBindings } from "./connectors.js";
 import type { OrgKvStore } from "../platform/store/org-kv.js";
 import { mcpRequestHeaders } from "./mcp-headers.js";
 import { connectorToolClass, mcpToolClass } from "./policy.js";
@@ -17,6 +17,7 @@ import { singleLineDescription } from "../platform/registry-manifest.js";
 import type { Config } from "../config.js";
 import type { McpTool } from "./mcp.js";
 import { connectMcp, mcpEndpoint } from "./mcp-gateway.js";
+import type { RegistryStore } from "../platform/store/registry.js";
 import type { JsonObject } from "./shared.js";
 
 /** The narrow store surface the dispatcher re-resolves secrets through
@@ -32,9 +33,9 @@ export interface PluginSecretSource {
 
 /** The gateway slice plugin resolution needs (structurally the GatewayCtx
  *  slice): the integration rows, the secret store, the registry whose
- *  approvals gate MCP manifests and code plugins, the object store the code
- *  bundles load from, and the org KV holding the trait bindings. */
-export interface IntegrationGateway extends PluginSecretSource, ConnectorSource {
+ *  approvals gate MCP manifests, and the org KV holding the trait bindings. */
+export interface IntegrationGateway extends PluginSecretSource {
+  registry: Pick<RegistryStore, "approvedBundle" | "getVersion">;
   integrations: {
     listEnabled(
       orgId: string,
@@ -43,8 +44,7 @@ export interface IntegrationGateway extends PluginSecretSource, ConnectorSource 
   orgKv: Pick<OrgKvStore, "get">;
 }
 
-/** How a plugin executes: an in-process connector (a built-in or an
- *  approved registry code plugin) or a remote MCP server. */
+/** How a plugin executes: an in-process connector (a built-in) or a remote MCP server. */
 export type IntegrationExecutor = "connector" | "mcp";
 
 export interface IntegrationToolInfo {
@@ -211,7 +211,7 @@ function toMcpToolInfo(slug: string, manifest: JsonObject, rowConfig: JsonObject
 }
 
 /** Turn-start resolution for the enabled plugins of one org: connectors
- *  (built-ins and approved code plugins) declare their tools from the
+ *  (built-ins) declare their tools from the
  *  manifest; MCP plugins connect
  *  live and merge the discovered tools. A broken plugin degrades: skipped
  *  with a warning, the caller continues without it. */
@@ -233,13 +233,7 @@ export async function resolveIntegrations(
     const mcpUrl = mcpEndpoint(config);
     if (mcpUrl === undefined) {
       if (onlyMcpSlug !== undefined) continue;
-      let connector: Connector | undefined;
-      try {
-        connector = await connectorFor(gateway, orgId, row.kind);
-      } catch (error) {
-        warn(`${(error as Error).message}, skipping`);
-        continue;
-      }
+      const connector = builtinByName(row.kind);
       if (connector === undefined) continue; // unknown kind with no mcp.url — nothing to resolve
       const secretNames = connector.secret_names;
       // Presence check only — values never ride the snapshot.

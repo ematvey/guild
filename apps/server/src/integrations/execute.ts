@@ -10,15 +10,13 @@ import { connectMcp, mcpEndpoint } from "./mcp-gateway.js";
 import type { PluginSecretSource, IntegrationTurn } from "./plugins.js";
 import { mcpRequestHeaders } from "./mcp-headers.js";
 import { assertPublicFetchTarget, callSignals, type JsonObject, type ToolOutcome } from "./shared.js";
-import { connectorFor, type ConnectorSource } from "./connectors.js";
+import { builtinByName } from "./loader.js";
 
 // ---------- the plugin dispatcher (call_plugin) ----------
 
 /** Runs one tool on an org's connector directly (the script API and tests
  *  dispatch through callPlugin; this is the raw connector surface). */
 export async function executeConnectorTool(
-  source: ConnectorSource,
-  orgId: string,
   kind: string,
   config: JsonObject,
   tool: string,
@@ -28,7 +26,7 @@ export async function executeConnectorTool(
   signal?: AbortSignal,
 ): Promise<ToolOutcome> {
   signal?.throwIfAborted();
-  const integration = await connectorFor(source, orgId, kind);
+  const integration = builtinByName(kind);
   if (integration === undefined) throw new Error(`unknown integration ${kind}`);
   return callSignals.run(signal, () => integration.execute(config, tool, args, secrets, actingAs));
 }
@@ -48,7 +46,7 @@ export interface IntegrationCallIdentity {
  *  carry values), then runs the built-in connector directly or connects to
  *  the MCP server with the identity envelope and calls the raw tool name. */
 export async function callPlugin(
-  source: PluginSecretSource & ConnectorSource,
+  source: PluginSecretSource,
   turn: IntegrationTurn,
   rawTool: string,
   args: JsonObject,
@@ -69,8 +67,6 @@ export async function callPlugin(
     const secrets = await source.integrationSecrets.resolve(identity.orgId, turn.slug, names, masterKey);
     signal?.throwIfAborted();
     return executeConnectorTool(
-      source,
-      identity.orgId,
       turn.kind,
       turn.rowConfig,
       rawTool,

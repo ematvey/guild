@@ -482,8 +482,6 @@ describe("google_workspace execute (mock backend)", () => {
     const before = hits.filter((hit) => hit.path === "/token").length;
     await expect(
       executeConnectorTool(
-        NO_REGISTRY,
-        "org-test",
         "google_workspace",
         googleConfig(),
         "gmail_search",
@@ -497,8 +495,6 @@ describe("google_workspace execute (mock backend)", () => {
 
   it("gmail_search mints a token with the member sub and renders the result list", async () => {
     const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "gmail_search",
@@ -520,8 +516,6 @@ describe("google_workspace execute (mock backend)", () => {
 
   it("an acting identity rides the token sub claim (google impersonation)", async () => {
     await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "gmail_search",
@@ -535,8 +529,6 @@ describe("google_workspace execute (mock backend)", () => {
 
   it("gmail_get_message renders headers, the decoded text body, and the attachment list", async () => {
     const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "gmail_get_message",
@@ -552,8 +544,6 @@ describe("google_workspace execute (mock backend)", () => {
 
   it("gmail_get_attachment decodes the base64url body into a binary artifact", async () => {
     const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "gmail_get_attachment",
@@ -569,8 +559,6 @@ describe("google_workspace execute (mock backend)", () => {
 
   it("drive_get_file downloads an uploaded file byte for byte through alt=media", async () => {
     const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "drive_get_file",
@@ -588,8 +576,6 @@ describe("google_workspace execute (mock backend)", () => {
 
   it("drive_get_file exports a native Google Sheet as csv", async () => {
     const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "drive_get_file",
@@ -604,8 +590,6 @@ describe("google_workspace execute (mock backend)", () => {
 
   it("drive_get_file ignores mime_type on an uploaded file", async () => {
     const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "drive_get_file",
@@ -620,8 +604,6 @@ describe("google_workspace execute (mock backend)", () => {
   it("the api tool names the granted scopes when Google refuses for a missing one", async () => {
     await expect(
       executeConnectorTool(
-        NO_REGISTRY,
-        "org-test",
         "google_workspace",
         googleConfig(),
         "api",
@@ -635,8 +617,6 @@ describe("google_workspace execute (mock backend)", () => {
   it("drive_get_file refuses a file the member cannot download", async () => {
     await expect(
       executeConnectorTool(
-        NO_REGISTRY,
-        "org-test",
         "google_workspace",
         googleConfig(),
         "drive_get_file",
@@ -649,8 +629,6 @@ describe("google_workspace execute (mock backend)", () => {
 
   it("calendar, drive, directory, and the api tool reach their endpoints", async () => {
     const calendar = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "calendar_list_events",
@@ -660,8 +638,6 @@ describe("google_workspace execute (mock backend)", () => {
     );
     expect(calendar.content).toContain("Standup");
     const drive = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "drive_search",
@@ -671,8 +647,6 @@ describe("google_workspace execute (mock backend)", () => {
     );
     expect(drive.content).toContain("report — application/pdf (id f-1)");
     const directory = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "directory_users",
@@ -684,8 +658,6 @@ describe("google_workspace execute (mock backend)", () => {
     expect(lastHit("/admin/directory/v1/users").query.get("domain")).toBe("example.test");
     expect(directory.content).toContain("Bob Bobson");
     const api = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "google_workspace",
       googleConfig(),
       "api",
@@ -702,8 +674,6 @@ describe("google_workspace execute (mock backend)", () => {
     const before = hits.length;
     await expect(
       executeConnectorTool(
-        NO_REGISTRY,
-        "org-test",
         "google_workspace",
         googleConfig(),
         "nope",
@@ -725,8 +695,6 @@ describe("connector execute spot checks (mock backend)", () => {
       hits.filter((h) => h.path.includes("projects")).map((h) => h.path),
     );
     const out = await executeConnectorTool(
-      NO_REGISTRY,
-      "org-test",
       "gitlab",
       { base_url: vendorBase },
       "list_issues",
