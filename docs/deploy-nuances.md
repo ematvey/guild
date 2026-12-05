@@ -100,8 +100,9 @@ from the issuer before signing-key rotation. A delegated upstream identity is
 assigned in gateway policy, and the caller supplies only the MCP arguments.
 
 A shared gateway service can expose separate MCP paths for workload tokens and
-Guild Actor tokens. Both paths expose the same connector tool names and schemas.
-On the Guild path, send the exact tool name and arguments to Guild's
+Guild Actor tokens. Both paths use the connector's tool names and schemas,
+filtered to the tools each path authorizes. On the Guild path, send the exact
+tool name and arguments to Guild's
 authorization callback before dispatch. Use the approved Member identity for
 upstream delegation. On the workload path, use the configured workload binding.
 Keep any internal listener that trusts the resulting identity on loopback and
