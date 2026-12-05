@@ -30,3 +30,19 @@ consolidating. Verify model routing, shared and personal tool access, and
 approval behavior before removing redundant gateway workloads. Use the
 [shared gateway acceptance criteria](0005-direct-corporate-mcp.md#acceptance-criteria)
 to verify that Guild can operate as a kagent client.
+
+Use the Agent Gateway Kubernetes control plane and Gateway API resources for the
+shared installation. Configure the OpenAI-compatible listener and model
+resources on the gateway. Each kagent OpenAI `ModelConfig` names a gateway model
+and uses the gateway Service URL with its `/v1` suffix. Its AgentTemplate
+references that ModelConfig. When model ingress requires a key, the ModelConfig
+references the gateway caller key. Upstream provider credentials remain with
+the gateway. kagent AgentTemplates bind authorized MCP tools through
+`RemoteMCPServer` resources pointing at the shared gateway MCP listener.
+
+Verify programmed Gateway resources, a model response from a mapped kagent
+Agent, authorized MCP discovery and invocation, and a gateway policy denial.
+Use the provider configured for the installation and preserve the existing
+deployment trust boundaries.
+[Agent Gateway's kagent integration guide](https://agentgateway.dev/docs/kubernetes/latest/integrations/agent-runtimes/kagent/) ·
+[kagent's Agent Gateway model setup](https://www.kagent.dev/docs/kagent/latest/setup/model-providers/byo-agentgateway/)
