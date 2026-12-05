@@ -452,9 +452,8 @@ serves one, and the full-output file is the only copy the model reads.
 
 ## 11. Skills / context assembly
 
-Per `apps/desktop/src/lib/skills.ts` + `skill-mention.ts` (TS owns the
-logic; Rust only touches bytes through `fs.*`), with the server as the
-enforcement cap (`apps/server/src/harness/runtime.ts`).
+The Work client discovers local skills through the filesystem bridge.
+The mapped kagent Agent supplies hosted execution context.
 
 **SRS-39 — Bundle format and scopes.**
 A skill is a SKILL.md directory; Guild metadata lives in the
@@ -472,58 +471,15 @@ letters, digits, hyphens inside) opens the composer autocomplete; a picked
 mention appends a context block (`### Skill: <name> (<path>)` + full
 SKILL.md body) to the turn's prompt. Unknown tokens pass through.
 
-**SRS-41 — Index budget.**
-The rendered index (name — description per skill) is capped at 8 KiB
-(8192 bytes):
-description clipping first (120/60/24 chars tiers), then tail-dropping with
-an "N skills omitted" notice. The server re-caps client-sent `skills_index`
-at the same budget before rendering — the server stays the enforcement
-point, and the client never sends a system prompt (both fields are
-additive, server-framed segments).
+**SRS-41 — Skill context.**
+The Work client expands explicitly selected skill bodies into the Member
+message. The hosted harness supplies its configured skills and tools.
 
 **SRS-42 — Agent instructions.**
-A thread's instructions come from two sources, and each file is a tagged
-block carrying its full path, so the model can tell them apart.
-
-The agent workspace (`/workspace`, `AGENT_WORKSPACE_PATH`) holds
-`AGENTS.md` (required) and `MEMORY.md` (optional), plus the `memories/`
-directory. The server reads them on every turn, caps each at
-`FILE_MAX_CHARS = 8 KiB` and the set at `TOTAL_MAX_CHARS = 24 KiB`
-(`apps/server/src/agents/workspace-config.ts`), and renders them inside
-one section:
-
-```
-<agent_workspace path="/workspace">
-<agent_workspace_file path="/workspace/AGENTS.md">
-...file body...
-</agent_workspace_file>
-</agent_workspace>
-```
-
-The agent's name and description come from the `agents` row, not from a
-workspace file. The description is the agent's purpose: the UI shows it to
-users, and the instructions give it to callers.
-
-A desktop turn adds the user's project context: the global config-dir file
-(`AGENTS.override.md` beats `AGENTS.md`) plus one file per directory from
-the git root down to the working dir, under
-`PROJECT_DOC_MAX_BYTES = 32 KiB` (`context.ts`). The client renders one
-tagged block per file and the server wraps them in the pi section header:
-
-```
-<project_context>
-Project-specific instructions and guidelines:
-...
-<project_instructions path="/repo/AGENTS.md">
-...file body...
-</project_instructions>
-</project_context>
-```
-
-The server cuts the chain at `PROJECT_INSTRUCTIONS_MAX_CHARS = 32 KiB`
-and keeps the last chain per conversation, so a resumed run renders the
-same instructions. Browser and server turns send no chain and get the
-workspace files alone.
+The mapped kagent Agent supplies the hosted instructions from its
+AgentTemplate. Hindsight owns private and published remembered context.
+A paired Project keeps its files on the Member's Machine. A persisted
+desktop send preserves its original request fields for retry.
 
 ## 12. Integrations
 

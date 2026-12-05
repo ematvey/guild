@@ -1,21 +1,16 @@
-//! Context assembly (skills.ts + turn-context.ts): the port of the
-//! daemon's Rust skills.rs + agents_md.rs. The fake fs mirrors the bridge
-//! contract; expectations come from the Rust implementations' own tests.
-
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { BridgeFs, DirEntry } from "./fs-bridge";
 import {
+  assembleTurnContext,
   discoverSkills,
   installedOrgSkills,
   listSkills,
   mentionBlock,
   mentionExpansions,
   parseFrontmatter,
-  promptIndex,
   setSkillDisabled,
   type OrgSkillsApi,
 } from "./skills";
-import { loadGlobalAgentsMd, assembleTurnContext, projectAgentDocs } from "./turn-context";
 
 /** In-memory fs with the bridge's shapes. */
 function fakeFs(files: Record<string, string>, dirs: string[] = []): BridgeFs & { written: Record<string, string> } {
@@ -80,30 +75,6 @@ describe("parseFrontmatter", () => {
   });
 });
 
-describe("promptIndex", () => {
-  it("renders full descriptions under budget", () => {
-    const skills = [{ name: "deploy", description: "Deploy the service", path: "/cfg/skills/deploy/SKILL.md" }];
-    const idx = promptIndex(skills);
-    expect(idx).toContain("- deploy: Deploy the service (/cfg/skills/deploy/SKILL.md)");
-  });
-  it("clips descriptions and drops entries over budget with a notice", () => {
-    const long = "x".repeat(3000);
-    const skills = Array.from({ length: 300 }, (_, i) => ({
-      name: `s${i}`,
-      description: long,
-      path: `/very/long/skills/root${i}/SKILL.md`,
-    }));
-    const idx = promptIndex(skills);
-    expect(byteLengthOf(idx)).toBeLessThanOrEqual(8000);
-    expect(idx).toContain("skills omitted");
-    expect(idx).toContain("…");
-  });
-});
-
-function byteLengthOf(s: string): number {
-  return new TextEncoder().encode(s).length;
-}
-
 describe("mentionExpansions + mentionBlock", () => {
   const fs = fakeFs({
     "/cfg/skills/deploy/SKILL.md": SKILL("deploy", "Deploy"),
@@ -139,65 +110,28 @@ describe("mentionExpansions + mentionBlock", () => {
   });
 });
 
-describe("AGENTS.md chain (Codex semantics)", () => {
-  it("assembles override > plain per directory, root → cwd, empty stops the dir", async () => {
-    const fs = fakeFs({
-      "/cfg/guild/AGENTS.md": "global instructions",
-      "/repo/.git/x": "",
-      "/repo/AGENTS.override.md": "root override",
-      "/repo/AGENTS.md": "root plain (shadowed)",
-      "/repo/sub/AGENTS.md": "   ", // empty: the dir contributes nothing
-      "/repo/sub/deep/AGENTS.md": "deep guidance",
-    });
-    const global = await loadGlobalAgentsMd(fs, "/cfg/guild");
-    expect(global?.contents).toBe("global instructions");
-    const docs = await projectAgentDocs(fs, "/repo/sub/deep");
-    expect(docs.map((d) => d.contents)).toEqual(["root override", "deep guidance"]);
-  });
-  it("stops the directory walk at the project root (no .git → cwd only)", async () => {
-    const fs = fakeFs({
-      "/outside/AGENTS.md": "above",
-      "/proj/AGENTS.md": "local",
-    });
-    const docs = await projectAgentDocs(fs, "/proj");
-    expect(docs.map((d) => d.contents)).toEqual(["local"]);
-  });
-  it("truncates against the shared byte budget", async () => {
-    const big = "y".repeat(31000);
-    const fs = fakeFs({
-      "/repo/.git/x": "",
-      "/repo/AGENTS.md": big,
-      "/repo/sub/AGENTS.md": "tail",
-    });
-    const docs = await projectAgentDocs(fs, "/repo/sub");
-    expect(byteLengthOf(docs[0].contents)).toBeLessThanOrEqual(32 * 1024);
-    expect(docs.map((d) => d.contents)[1]).toBe("tail");
-  });
-});
-
 describe("assembleTurnContext (end to end over the bridge)", () => {
-  it("expands mentions, builds the index, joins global + project docs", async () => {
+  it("expands explicit skills without reading project instructions or memory", async () => {
     const fs = fakeFs({
       "/cfg/guild/AGENTS.md": "global rules",
       "/cfg/guild/skills/deploy/SKILL.md": SKILL("deploy", "Deploy the thing"),
       "/repo/.git/x": "",
       "/repo/AGENTS.md": "repo rules",
+      "/repo/MEMORY.md": "old project memory",
       "/home/u/.agents/skills/user-skill/SKILL.md": SKILL("user-skill", "User scope"),
     });
+    const read = vi.spyOn(fs, "readText");
     const scopes = { configDir: "/cfg/guild", home: "/home/u" };
     const prep = await assembleTurnContext(fs, scopes, "please /deploy", "/repo/sub");
     expect(prep.prompt).toContain("please /deploy");
     expect(prep.prompt).toContain("### Skill: deploy");
-    expect(prep.index).toContain("- deploy: Deploy the thing");
-    expect(prep.index).toContain("- user-skill: User scope");
-    expect(prep.instructions).toBe(
-      '<project_instructions path="/cfg/guild/AGENTS.md">\nglobal rules\n</project_instructions>\n\n' +
-        '<project_instructions path="/repo/AGENTS.md">\nrepo rules\n</project_instructions>',
+    expect(read.mock.calls.map(([, path]) => path)).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/(?:AGENTS(?:\.override)?|MEMORY)\.md$/)]),
     );
   });
   it("browser mode (no scopes) passes the prompt through untouched", async () => {
     const prep = await assembleTurnContext(fakeFs({}), { configDir: null, home: null }, "plain prompt", undefined);
-    expect(prep).toEqual({ prompt: "plain prompt", index: "" });
+    expect(prep).toEqual({ prompt: "plain prompt" });
   });
 });
 
@@ -335,25 +269,6 @@ describe("installed org skills (spec §2.3)", () => {
     expect(fetched).toEqual([{ slug: "deploy-checklist", version: "v2" }]);
     expect(m).toEqual([]);
   });
-  it("assembleTurnContext (machine): org installs join the index; local discovery wins a collision", async () => {
-    const fs = fakeFs({
-      "/home/u/.agents/skills/synced/SKILL.md": SKILL("synced", "synced frontmatter"),
-    });
-    const { api } = fakeOrgApi([
-      { slug: "fresh-install", pinned_version: "v1" },
-      { slug: "synced", pinned_version: "v2" },
-    ]);
-    const prep = await assembleTurnContext(
-      fs,
-      { configDir: "/cfg/guild", home: "/home/u" },
-      "no mentions",
-      "/proj",
-      api,
-    );
-    expect(prep.index).toContain("- fresh-install:  (/home/u/.agents/skills/fresh-install/SKILL.md)");
-    expect(prep.index).toContain("- synced: synced frontmatter");
-    expect(prep.index).not.toContain("org: ");
-  });
   it("assembleTurnContext (machine): org mentions expand from the local file", async () => {
     const fs = fakeFs({
       "/home/u/.agents/skills/deploy-checklist/SKILL.md": SKILL("deploy-checklist", "Deploy"),
@@ -370,7 +285,7 @@ describe("installed org skills (spec §2.3)", () => {
     expect(prep.prompt).toContain("body of deploy-checklist");
     expect(fetched).toEqual([]); // the local file path — no HTTP fetch
   });
-  it("assembleTurnContext (browser): index stays empty (the server renders installs) but mentions fetch and inline", async () => {
+  it("assembleTurnContext (browser): fetches and inlines an explicit organization skill", async () => {
     const { api, fetched } = fakeOrgApi([{ slug: "deploy-checklist", pinned_version: "v2" }], {
       "deploy-checklist": "BROWSER BODY",
     });
@@ -381,7 +296,6 @@ describe("installed org skills (spec §2.3)", () => {
       undefined,
       api,
     );
-    expect(prep.index).toBe("");
     expect(prep.prompt).toContain("### Skill: deploy-checklist");
     expect(prep.prompt).toContain("BROWSER BODY");
     expect(fetched).toEqual([{ slug: "deploy-checklist", version: "v2" }]);
@@ -401,9 +315,7 @@ describe("project skill scope contracts", () => {
     const fs = fakeFs({
       "C:/repo/.git/x": "",
       "C:/repo/.agents/skills/root/SKILL.md": SKILL("root", "root"),
-      "C:/repo/AGENTS.md": "root instructions",
     });
     expect((await discoverSkills(fs, "C:\\repo\\sub", "/cfg", "/home/u"))[0].name).toBe("root");
-    expect((await projectAgentDocs(fs, "C:\\repo\\sub"))[0].contents).toBe("root instructions");
   });
 });

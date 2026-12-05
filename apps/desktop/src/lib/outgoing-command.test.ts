@@ -36,7 +36,7 @@ const io = (): SubmissionIO => ({
   created: vi.fn(),
   upload: vi.fn(async (_chat, a) => ({ ...a, id: `uploaded-${a.id}` })),
   uploaded: vi.fn(),
-  prepare: vi.fn(async (text) => ({ prompt: `${text} expanded`, instructions: "original instructions" })),
+  prepare: vi.fn(async (text) => ({ prompt: `${text} expanded` })),
   submit: vi.fn(async () => {}),
 });
 function deferred<T>() {
@@ -170,6 +170,8 @@ it("reload recovery preserves exact accepted payload and is scoped to the accoun
   const send = command([attachment("a")]);
   const api = io();
   api.submit = vi.fn(async () => {
+    send.prepared!.skillsIndex = "saved index";
+    send.prepared!.instructions = "saved instructions";
     rememberCommand(storage, "server/account-a", send);
     throw new Error("lost response");
   });
@@ -177,7 +179,7 @@ it("reload recovery preserves exact accepted payload and is scoped to the accoun
   const restored = restoreCommands(storage, "server/account-a").get(send.id)!;
   expect(restoreCommands(storage, "server/account-b").size).toBe(0);
   expect(restored.prepared).toEqual(send.prepared);
-  expect(restored.prepared?.model).toBe("model-a");
+  expect(restored.prepared).toMatchObject({ model: "model-a", skillsIndex: "saved index", instructions: "saved instructions" });
   expect(restored.attachments[0].file).toBeUndefined();
   const retry = io();
   await submitCommand(restored, retry);
