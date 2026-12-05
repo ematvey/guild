@@ -42,6 +42,16 @@ argument policy before dispatch. The verification identity can discover the
 catalog independently of Guild. Member and team bindings, the other shared
 connectors, and personal consent and delegation remain cutover requirements.
 
+## Direct organization connector verification
+
+The shared gateway exposes direct read-only Grafana and Slack routes. Gateway
+policy restricts discovery and invocation to each connector's enabled read
+tools. Grafana's upstream authorization headers come from a Kubernetes
+Secret referenced by the backend. Slack's upstream account belongs to its
+connector deployment. Restricted service clients completed live reads without
+Guild, and kagent discovered both catalogs through the shared gateway.
+Production Member and Agent grants remain a cutover requirement.
+
 ## Personal OAuth pilot
 
 The isolated personal OAuth pilot evaluates ContextForge for upstream consent
