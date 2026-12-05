@@ -25,6 +25,10 @@ spec:
         app: guild
     spec:
       automountServiceAccountToken: false
+      {{- with .Values.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: guild
           image: {{ required "Set the Guild experiment image" .Values.image | quote }}
