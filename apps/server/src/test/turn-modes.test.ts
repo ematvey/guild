@@ -55,7 +55,7 @@ describe("turn flow", () => {
     const events = (JSON.parse(thread.body) as { events: { event: Record<string, unknown> }[] }).events;
     return events
       .filter((e) => e.event.type === "assistant_message")
-      .map((e) => ((e.event as { blocks: { text?: string }[] }).blocks ?? []).map((b) => b.text ?? "").join(""));
+      .map((e) => ((e.event as { blocks: { type: string; text?: string }[] }).blocks ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join(""));
   }
 
   async function generating(chatId: string): Promise<boolean | undefined> {
@@ -114,7 +114,8 @@ describe("turn flow", () => {
     const result = { data: { id: "tool-1", name: "read_example", response: { count: 2 } },
       metadata: { "kagent.dev/a2a/part-type": "function_response" } };
     const history = { messageId: crypto.randomUUID(), role: "ROLE_AGENT", parts: [call, result] };
-    const artifact = { artifactId: crypto.randomUUID(), parts: [
+    const artifact = { artifactId: crypto.randomUUID(),
+      metadata: { "kagent.dev/a2a/reasoning-summary": "Compared the examples" }, parts: [
       { text: "private reasoning", metadata: { "kagent.dev/a2a/thought": true } }, { text: "Found two examples" },
     ] };
     stack.mock.setResponses([{
@@ -135,7 +136,7 @@ describe("turn flow", () => {
         { type: "tool_call", name: "read_example", arguments: '{"limit":2}' },
       ] },
       { type: "tool_result", turn: 1, step: 1, name: "read_example", content: '{"count":2}', is_error: false },
-      { type: "assistant_message", turn: 1, step: 2, blocks: [{ type: "text", text: "Found two examples" }] },
+      { type: "assistant_message", turn: 1, step: 2, blocks: [{ type: "reasoning", text: "Compared the examples" }, { type: "text", text: "Found two examples" }] },
     ]);
     expect(activity[1].call_id).toBe(activity[0].blocks[0].id);
   });
@@ -145,8 +146,13 @@ describe("turn flow", () => {
     const { feed, runtime } = stack.env.app.platform;
     const publish = feed.dirty.bind(feed);
     const snapshots: string[] = [];
+    const thinkingSnapshots: string[] = [];
     const dirty = vi.spyOn(feed, "dirty").mockImplementation((chat) => {
-      if (chat === chatId) snapshots.push(runtime.liveBuffers(chat).text);
+      if (chat === chatId) {
+        const { text, thinking } = runtime.liveBuffers(chat);
+        snapshots.push(text);
+        thinkingSnapshots.push(thinking);
+      }
       publish(chat);
     });
     const events = vi.spyOn(feed, "event");
@@ -156,11 +162,12 @@ describe("turn flow", () => {
     const update = (item: ReturnType<typeof artifact>, append = false) => ({
       artifactUpdate: { taskId: task.id, contextId: task.contextId, artifact: item, append },
     });
-    const complete = [artifact("first", "Corrected"), artifact("second", " note complete")];
+    const summary = { ...artifact("first", "Corrected"), metadata: { "kagent.dev/a2a/reasoning-summary": "Checked the draft" } };
+    const complete = [summary, artifact("second", " note complete")];
     const frames = [
       { task: { ...task, status: { state: "TASK_STATE_WORKING" }, artifacts: [artifact("first", "Draft")] } },
       update(artifact("second", " note")),
-      update(artifact("first", "Corrected")),
+      update(summary),
       update(artifact("second", " complete"), true),
       update({ artifactId: "thought", parts: [{ text: "private", metadata: { "kagent.dev/a2a/thought": true } }] }),
       { task: { ...task, status: { state: "TASK_STATE_COMPLETED" }, artifacts: complete } },
@@ -175,6 +182,9 @@ describe("turn flow", () => {
       expect(snapshots).toEqual(["Draft", "Draft note", "Corrected note", "Corrected note complete"]);
       expect(events.mock.calls.filter(([id, event]) => id === chatId && event.type === "delta").map(([, event]) => event))
         .toEqual([{ type: "delta", content: "Draft" }, { type: "delta", content: " note" }, { type: "delta", content: " complete" }]);
+      expect(thinkingSnapshots).toEqual(["", "", "Checked the draft", "Checked the draft"]);
+      expect(events.mock.calls.filter(([id, event]) => id === chatId && event.type === "thinking_delta").map(([, event]) => event))
+        .toEqual([{ type: "thinking_delta", content: "Checked the draft" }]);
       expect(await assistantTexts(chatId)).toEqual(["Corrected note complete"]);
     } finally {
       events.mockRestore();

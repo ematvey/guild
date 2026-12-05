@@ -17,7 +17,7 @@ import type { createStores } from "../platform/stores.js";
 import { deriveTitleFromMessage } from "../agents/store.js";
 import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
-import { answerText, HITL_EXTENSION, Kagent, taskUsage, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
+import { answerText, artifactReasoningSummary, HITL_EXTENSION, Kagent, taskUsage, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 const historyMessages = 12;
@@ -37,7 +37,7 @@ function taskActivity(task: A2aTask): A2aPart[] {
  * An interrupted stream is reconciled with kagent and is never resent. */
 export class KagentTurns {
   private readonly resuming = new Set<string>();
-  private readonly live = new Map<string, LiveBuffers & { commandId: string; artifacts: Map<string, string> }>();
+  private readonly live = new Map<string, LiveBuffers & { commandId: string; artifacts: Map<string, LiveBuffers> }>();
   private readonly settling = new Set<string>();
   private readonly naming = new Set<string>();
   private readonly shutdown = new AbortController();
@@ -390,19 +390,30 @@ export class KagentTurns {
     const stream = this.live.get(command.chat_id);
     if (stream?.commandId !== command.id || this.settling.has(command.id)) return;
     if (event.task?.artifacts) {
-      stream.artifacts = new Map(event.task.artifacts.map(({ artifactId, parts }) => [artifactId, answerText(parts)]));
+      stream.artifacts = new Map(event.task.artifacts.map((artifact) => [artifact.artifactId, {
+        text: answerText(artifact.parts), thinking: artifactReasoningSummary(artifact),
+      }]));
     } else if (event.artifactUpdate) {
       const { artifact, append } = event.artifactUpdate;
-      const previous = append ? stream.artifacts.get(artifact.artifactId) ?? "" : "";
-      stream.artifacts.set(artifact.artifactId, previous + answerText(artifact.parts));
+      const previous = append ? stream.artifacts.get(artifact.artifactId) : undefined;
+      stream.artifacts.set(artifact.artifactId, {
+        text: (previous?.text ?? "") + answerText(artifact.parts),
+        thinking: artifactReasoningSummary(artifact) || previous?.thinking || "",
+      });
     } else return;
 
-    const previous = stream.text;
-    stream.text = [...stream.artifacts.values()].join("");
-    if (stream.text === previous) return;
-    // The live delta is append-only. A revised earlier artifact requires the next Thread snapshot.
-    if (stream.text.startsWith(previous)) {
-      this.sink?.event(command.chat_id, { type: "delta", content: stream.text.slice(previous.length) });
+    const previousText = stream.text;
+    const previousThinking = stream.thinking;
+    const artifacts = [...stream.artifacts.values()];
+    stream.text = artifacts.map(({ text }) => text).join("");
+    stream.thinking = artifacts.map(({ thinking }) => thinking).filter(Boolean).join("\n\n").slice(0, 4_000);
+    if (stream.text === previousText && stream.thinking === previousThinking) return;
+    // Deltas are append-only. Artifact revisions reach the next Thread snapshot.
+    if (stream.text !== previousText && stream.text.startsWith(previousText)) {
+      this.sink?.event(command.chat_id, { type: "delta", content: stream.text.slice(previousText.length) });
+    }
+    if (stream.thinking !== previousThinking && stream.thinking.startsWith(previousThinking)) {
+      this.sink?.event(command.chat_id, { type: "thinking_delta", content: stream.thinking.slice(previousThinking.length) });
     }
     this.sink?.dirty(command.chat_id);
   }
@@ -446,6 +457,7 @@ export class KagentTurns {
     const failed = task?.status.state !== "TASK_STATE_COMPLETED";
     if (task) await this.projectActivity(command, taskActivity(task));
     const text = task?.artifacts?.map((artifact) => answerText(artifact.parts)).join("") ?? "";
+    const summary = task?.artifacts?.map(artifactReasoningSummary).filter(Boolean).join("\n\n").slice(0, 4_000);
     const usage = { tokens_in: reportedUsage?.tokensIn ?? 0, tokens_out: reportedUsage?.tokensOut ?? 0, cost_usd: 0 };
     const detail = answerText(task?.status.message?.parts ?? [])
       || "Turn interrupted. Check any external actions before retrying.";
@@ -462,7 +474,10 @@ export class KagentTurns {
         id, filename, content_type, size_bytes, modality: modalityOf(content_type),
       }));
       const result = await insertEvent(
-        db, chat, id, assistantMessageEvent(turn, anchor ? 2 : 1, [{ type: "text", text }], usage, command.model, undefined, undefined, attachments),
+        db, chat, id, assistantMessageEvent(turn, anchor ? 2 : 1, [
+          ...(summary ? [{ type: "reasoning" as const, text: summary }] : []),
+          { type: "text", text },
+        ], usage, command.model, undefined, undefined, attachments),
       );
       if (result.event.type === "assistant_message") {
         await this.stores.attachments.publishHostedFiles(chat, command.id, id, result.event.attachments?.map(file => file.id) ?? [], db);

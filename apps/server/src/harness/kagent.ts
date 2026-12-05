@@ -34,6 +34,12 @@ interface TaskStatus {
 interface Artifact {
   artifactId: string;
   parts: A2aPart[];
+  metadata?: Record<string, unknown>;
+}
+
+export function artifactReasoningSummary(artifact: Artifact): string {
+  const summary = artifact.metadata?.["kagent.dev/a2a/reasoning-summary"];
+  return typeof summary === "string" ? summary.trim().slice(0, 4_000) : "";
 }
 
 export interface A2aTask {
