@@ -8,7 +8,7 @@ const common = /^\/(?:models$|orgs\/[^/]+\/logo$|access(?:\/|$)|apps(?:\/|$))/;
 const work =
   /^\/(?:chats|threads|attachments|tool_artifacts|api-keys|projects|machines|sidebar|assistant|inbox|releases|push|me|preview_link|mcp)(?:\/|$)/;
 const control = /^\/(?:admin|activity|usage|api-keys|mcp|registry|events|org|runs)(?:\/|$)/;
-const workAgents = /^\/agents(?:$|\/[^/]+\/(?:routines|threads|turns)(?:\/|$))/;
+const workAgents = /^\/agents(?:$|\/[^/]+\/(?:routines|threads|turns|private-memory)(?:\/|$))/;
 
 export function isWorkRequest(req: FastifyRequest): boolean {
   const url = req.routeOptions.url;
