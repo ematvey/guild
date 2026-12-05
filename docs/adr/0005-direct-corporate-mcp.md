@@ -34,6 +34,14 @@ The downstream catalog, approval page, and claim transaction use a common effect
 
 The pilot establishes common connector execution. The cutover requires one corporate OAuth endpoint and matching catalog, grants, delegated identity, exact-call approval, and audit evidence for the same Member in Guild, Claude and Codex. Each client must complete a delegated read and an approval-gated test write against an isolated target before its broker binding is removed. Extending the catalog to the remaining connectors and verifying their upstream scope remain open.
 
+The Kubernetes-managed shared gateway serves model traffic and exposes a
+separate MCP listener. A direct, authenticated Firecrawl route on that listener
+publishes the three read-only tools through a kagent RemoteMCPServer. The
+gateway refuses calls without the route credential and enforces tool and
+argument policy before dispatch. The verification identity can discover the
+catalog independently of Guild. Member and team bindings, the other shared
+connectors, and personal consent and delegation remain cutover requirements.
+
 ## Acceptance criteria
 
 - The experimental installation has one Agent Gateway deployment. Its private admin interface serves the configuration for the model and MCP routes used by kagent and direct clients.
