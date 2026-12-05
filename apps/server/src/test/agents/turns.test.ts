@@ -1,5 +1,5 @@
 // Agent turn wire: POST /agents/:id/turns creates a run, submits through the
-// canonical chat path, derives the thread title from the first message, and
+// canonical chat path, names the thread, and
 // the run completes through the transcript projection.
 
 import { readdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { kagentAnswer, setupGatewayStack, type GatewayStack } from "../support/gateway-stack.js";
 import { createRoutine } from "../../agents/routines.js";
 import { waitFor } from "../support/wait.js";
@@ -53,6 +53,45 @@ const auth = (): Record<string, string> => ({
 });
 
 describe("agent turns", () => {
+  it("uses the configured title gateway for an Agent Turn", async () => {
+    const response = await stack.env.app.inject({
+      method: "POST", url: "/api/v1/agents", headers: auth(),
+      payload: { name: "Title test agent", model: "GLM-Test-Model" },
+    });
+    expect(response.statusCode).toBe(200);
+    const agentId = response.json().agent.id as string;
+    mapAgent(agentId);
+
+    const config = stack.env.app.platform.config.kagent;
+    const prior = config.titleModel;
+    const url = "https://gateway.example.test/v1/chat/completions";
+    config.titleModel = { url, model: "conversation-title" };
+    const pendingTitle = Promise.withResolvers<Response>();
+    const fetchImpl = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) =>
+      input === url ? pendingTitle.promise : fetchImpl(input, init));
+    try {
+      const turn = await stack.env.app.inject({
+        method: "POST", url: `/api/v1/agents/${agentId}/turns`, headers: auth(),
+        payload: { message: "Please compare our connector coverage" },
+      });
+      expect(turn.statusCode).toBe(200);
+      pendingTitle.resolve(Response.json({ choices: [{ message: { content: "Connector Coverage Comparison" } }] }));
+      await waitFor(async () => {
+        const { rows } = await stack.env.db.query(
+          "SELECT t.title AS thread_title, c.title AS chat_title FROM agent_threads t JOIN chats c ON c.id=t.chat_id WHERE t.agent_id=$1",
+          [agentId],
+        );
+        return rows.some((row) => row.thread_title === "Connector Coverage Comparison" && row.chat_title === row.thread_title);
+      });
+      expect(fetchSpy.mock.calls.filter(([input]) => input === url)).toHaveLength(1);
+    } finally {
+      pendingTitle.resolve(new Response(null, { status: 503 }));
+      config.titleModel = prior;
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("creates a Run, preserves the starter Thread and projects the result", async () => {
     const created = await stack.env.app.inject({
       method: "POST",

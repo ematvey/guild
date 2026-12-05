@@ -530,7 +530,6 @@ export function registerAgentRoutes(
       thread.chat_id,
       chat,
     );
-    await store.threads.deriveThreadTitle(agent.id, thread.id, message);
     await store.threads.touchThread(agent.id, thread.id);
     return reply.type("application/json").send(ack);
   }

@@ -532,24 +532,4 @@ export class AgentThreadStore {
       threadId,
     ]);
   }
-
-  /** Fills an empty, unlocked thread title from the first user message and
-   *  mirrors it onto the chat journal row. A manual rename locks the title
-   *  and wins over this path. */
-  async deriveThreadTitle(agentId: string, threadId: string, message: string): Promise<void> {
-    const title = deriveTitleFromMessage(message);
-    if (title === "") return;
-    await withTransaction(this.pool, async (client) => {
-      const res = await client.query<{ chat_id: string }>(
-        `UPDATE agent_threads SET title = $3
-         WHERE agent_id = $1 AND id = $2 AND title = '' AND title_locked = false
-         RETURNING chat_id`,
-        [agentId, threadId, title],
-      );
-      const row = res.rows[0];
-      if (row !== undefined) {
-        await client.query("UPDATE chats SET title = $2 WHERE id = $1", [row.chat_id, title]);
-      }
-    });
-  }
 }
