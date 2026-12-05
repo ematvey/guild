@@ -7,12 +7,12 @@ export { namespacedTool } from "../platform/domain/mcp.js";
 // re-resolved at call time.
 
 import { randomUUID } from "node:crypto";
-import { builtinByName, builtinMcpByName, type IntegrationToolSpec } from "./loader.js";
+import { builtinMcpByName, type IntegrationToolSpec } from "./loader.js";
 import { traitSpec } from "@guild/integration-sdk";
 import { readTraitBindings, type TraitBindings } from "./connectors.js";
 import type { OrgKvStore } from "../platform/store/org-kv.js";
 import { mcpRequestHeaders } from "./mcp-headers.js";
-import { connectorToolClass, mcpToolClass } from "./policy.js";
+import { mcpToolClass } from "./policy.js";
 import { singleLineDescription } from "../platform/registry-manifest.js";
 import type { Config } from "../config.js";
 import type { McpTool } from "./mcp.js";
@@ -44,9 +44,6 @@ export interface IntegrationGateway extends PluginSecretSource {
   orgKv: Pick<OrgKvStore, "get">;
 }
 
-/** How a plugin executes: an in-process connector (a built-in) or a remote MCP server. */
-export type IntegrationExecutor = "connector" | "mcp";
-
 export interface IntegrationToolInfo {
   /** The declaration the model sees. */
   spec: IntegrationToolSpec;
@@ -70,7 +67,6 @@ function traitOfTool(traits: unknown, raw: string): string | undefined {
 /** Resolution snapshot for one enabled plugin — everything the script API
  *  routes need: the executor kind, the tool list, and the row config. */
 export interface IntegrationTurn {
-  executor: IntegrationExecutor;
   /** The instance slug: the secret key, the tool prefix, the audit name. */
   slug: string;
   /** The catalog item this instance instantiates: what resolves a connector
@@ -227,52 +223,8 @@ export async function resolveIntegrations(
   for (const row of rows) {
     if (onlyMcpSlug !== undefined && row.name !== onlyMcpSlug) continue;
     const config = (row.config ?? {}) as JsonObject;
-    // An installed v2 bundle is the admin's explicit choice — a row
-    // carrying an mcp.url resolves as MCP even when a compiled-in connector
-    // of the same kind exists.
     const mcpUrl = mcpEndpoint(config);
-    if (mcpUrl === undefined) {
-      if (onlyMcpSlug !== undefined) continue;
-      const connector = builtinByName(row.kind);
-      if (connector === undefined) continue; // unknown kind with no mcp.url — nothing to resolve
-      const secretNames = connector.secret_names;
-      // Presence check only — values never ride the snapshot.
-      try {
-        await gateway.integrationSecrets.resolve(orgId, row.name, secretNames, masterKey);
-      } catch {
-        warn(`integration ${row.name}: secrets unresolved, skipping`);
-        continue;
-      }
-      let specs: IntegrationToolSpec[];
-      try {
-        specs = await connector.toolSpecs(config);
-      } catch {
-        warn(`integration ${row.name}: broken config, skipping`);
-        continue;
-      }
-      const resolved = connector;
-      out.push({
-        executor: "connector",
-        slug: row.name,
-        kind: row.kind,
-        description: resolved.summary,
-        guide: firstSkill(resolved),
-        tools: specs.map((spec) => {
-          const trait = traitOfTool(resolved.traits, spec.name);
-          return {
-            spec: { ...spec, name: namespacedTool(row.name, spec.name) },
-            class: connectorToolClass(config, resolved, spec.name),
-            raw: spec.name,
-            ...(trait !== undefined ? { trait } : {}),
-          };
-        }),
-        rowConfig: config,
-        secretNames,
-        identityKey: resolved.identity_key,
-        impersonated: resolved.auth_kind === "org_secret_impersonated",
-      });
-      continue;
-    }
+    if (mcpUrl === undefined) continue;
     // MCP plugin: tools come from the plugin server's list_tools, classes
     // from the registry manifest. The connect happens before curation
     // filtering deliberately: drift detection (new remote tools landing
@@ -312,7 +264,6 @@ export async function resolveIntegrations(
     }
     const auth = manifest["auth"];
     out.push({
-      executor: "mcp",
       impersonated:
         auth !== null &&
         typeof auth === "object" &&
@@ -360,10 +311,7 @@ export function assignTraits(turns: IntegrationTurn[], bindings: TraitBindings =
       }
       const spec = traitSpec(info.trait);
       if (spec === undefined || winner.get(info.trait) !== turn.slug) continue;
-      kept.push(turn.executor === "mcp" ? info : {
-        ...info,
-        spec: { name: info.spec.name, description: spec.description, parameters: spec.parameters },
-      });
+      kept.push(info);
     }
     turn.tools = kept;
   }

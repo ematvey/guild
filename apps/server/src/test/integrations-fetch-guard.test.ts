@@ -40,7 +40,7 @@ describe("assertPublicFetchTarget", () => {
   });
 
   it("firecrawl refuses a private target before calling the service", async () => {
-    const turn = { executor: "mcp", kind: "firecrawl" } as IntegrationTurn;
+    const turn = { kind: "firecrawl" } as IntegrationTurn;
     const source = {} as Parameters<typeof callPlugin>[0];
     const identity = { orgId: "org", callerId: "member", callId: "call", actingAs: null };
     await expect(

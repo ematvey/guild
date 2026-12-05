@@ -271,7 +271,7 @@ describe("paired Project execution", () => {
 
   it("honors hosted Agent integration ceilings, impersonation policy, and exact approval", async () => {
     const turn: plugins.IntegrationTurn = {
-      executor: "mcp", slug: "fixture", kind: "fixture", description: "Fixture", guide: null,
+      slug: "fixture", kind: "fixture", description: "Fixture", guide: null,
       rowConfig: { mcp: { url: "https://connector.example.test/mcp" } }, secretNames: [], identityKey: "email",
       tools: [
         { raw: "read", class: "read", spec: { name: "fixture_read", description: "", parameters: {} } },

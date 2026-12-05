@@ -5,7 +5,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import { BUILTINS, builtinMcpByName } from "../integrations/loader.js";
+import { BUILTIN_MCP, builtinMcpByName } from "../integrations/loader.js";
 import { TRAIT_BINDINGS_KEY } from "../platform/store/org-kv.js";
 import { resolveIntegrations } from "../integrations/plugins.js";
 
@@ -33,14 +33,12 @@ function gateway(rows: { name: string; config: unknown; enabled: boolean }[], bi
 }
 
 describe("integration catalog", () => {
-  it("loads every plugin with a unique slug, a summary, and a logo", () => {
-    const names = BUILTINS.map((i) => i.name);
+  it("loads the MCP catalog with unique slugs and discoverable manifests", () => {
+    const names = BUILTIN_MCP.map((plugin) => plugin.name);
     expect(new Set(names).size).toBe(names.length);
-    for (const integration of BUILTINS) {
-      expect(integration.summary).not.toBe("");
-      expect(integration.description).not.toBe("");
-      expect(integration.logo).toContain("<svg");
-      expect(integration.tools.every((t) => ["read", "write", "admin"].includes(t.class))).toBe(true);
+    for (const plugin of BUILTIN_MCP) {
+      expect(plugin.manifest["title"]).toEqual(expect.any(String));
+      expect(plugin.manifest["mcp"]).toMatchObject({ url: expect.any(String) });
     }
   });
 

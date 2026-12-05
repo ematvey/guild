@@ -6,12 +6,13 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createObjectStoreStack, packBundle, type ObjectStoreStack } from "./support/object-store-stack.js";
-import { hashPassword } from "../platform/crypto.js";
+import { encryptSecret, hashPassword, masterKeyBytes } from "../platform/crypto.js";
 import { toRfc3339Offset } from "../platform/http/releases.js";
 
 const PASSWORD = "hunter226";
@@ -660,19 +661,35 @@ describe("M6 admin users", () => {
 // ---------------------------------------------------- admin integrations
 
 describe("M6 admin integrations (read paths)", () => {
+  const mcp = createServer((req,res) => {
+    let raw = "";
+    req.on("data",chunk => raw += chunk);
+    req.on("end",() => {
+      const msg = JSON.parse(raw);
+      if (msg.method === "notifications/initialized") return res.writeHead(202).end();
+      const result = msg.method === "initialize"
+        ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fixture", version: "1" } }
+        : { tools: [{ name: "web_search", description: "Search", inputSchema: { type: "object" } }] };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+    });
+  });
+  afterAll(async () => {
+    if (mcp.listening) await new Promise<void>(resolve => mcp.close(() => resolve()));
+  });
   it("lists configured rows and the available catalog", async () => {
-    // A configured compiled-in row (gitlab) and an MCP-plugin row
-    // (installed via the registry suite above).
+    await new Promise<void>(resolve => mcp.listen(0,"127.0.0.1",resolve));
+    const url = `http://127.0.0.1:${(mcp.address() as AddressInfo).port}/mcp`;
     await e.env.db.query(
-      "INSERT INTO integrations (id, org_id, name, kind, config, enabled) VALUES ($1, $2, 'gitlab', 'gitlab', $3, true) ON CONFLICT (org_id, name) DO NOTHING",
-      [crypto.randomUUID(), e.orgId, JSON.stringify({ token_config: "x" })],
+      "INSERT INTO integrations (id, org_id, name, kind, config, enabled) VALUES ($1, $2, 'searxng', 'searxng', $3, true)",
+      [crypto.randomUUID(), e.orgId, JSON.stringify({ mcp: { url } })],
     );
     const list = await inject("GET", "/api/v1/admin/integrations", e.adminToken);
     expect(list.statusCode).toBe(200);
     const body = json(list) as unknown as { items: Record<string, unknown>[] };
-    const gitlabRow = body.items.find((r) => r["name"] === "gitlab");
-    expect(gitlabRow).toMatchObject({ configured: true, enabled: true, categories: ["code"], secret_names: ["token"] });
-    expect((gitlabRow!["settings"] as { fields: unknown[] }).fields.length).toBe(2);
+    const searchRow = body.items.find((r) => r["name"] === "searxng");
+    expect(searchRow).toMatchObject({ configured: true, enabled: true, categories: ["mcp", "search"], secret_names: ["caller_token"] });
+    expect((searchRow!["settings"] as { fields: unknown[] }).fields.length).toBe(1);
     const mcpRow = body.items.find((r) => r["name"] === "test-mcp");
     expect(mcpRow).toMatchObject({ categories: ["mcp"], configured: true });
 
@@ -686,20 +703,20 @@ describe("M6 admin integrations (read paths)", () => {
   });
 
   it("lists secrets masked (values never appear) and curates tools", async () => {
-    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'gitlab'", [e.orgId]);
+    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'searxng'", [e.orgId]);
     const rowId = rows.rows[0]!.id as string;
     // A current-format masked preview (all bullet characters) is served
-    // as stored — the fake ciphertext below is never decrypted.
+    // as stored; the encrypted fixture credential also supports live discovery.
     await e.env.db.query(
-      "INSERT INTO integration_secrets (org_id, integration, name, secret_enc, masked) VALUES ($1, 'gitlab', 'token', 'ZmFrZS1jaXBoZXJ0ZXh0', '••••••••') " +
+      "INSERT INTO integration_secrets (org_id, integration, name, secret_enc, masked) VALUES ($1, 'searxng', 'caller_token', $2, '••••••••') " +
         "ON CONFLICT (org_id, integration, name) DO UPDATE SET masked = EXCLUDED.masked",
-      [e.orgId],
+      [e.orgId, encryptSecret(masterKeyBytes(e.env.config.masterKeyHex), "fixture-token")],
     );
     const secrets = await inject("GET", `/api/v1/admin/integrations/${rowId}/secrets`, e.adminToken);
     expect(secrets.statusCode).toBe(200);
     const list = (json(secrets)["secrets"] ?? []) as Record<string, unknown>[];
-    expect(list[0]).toMatchObject({ name: "token", masked: "••••••••" });
-    expect(JSON.stringify(list)).not.toContain("fake-ciphertext");
+    expect(list[0]).toMatchObject({ name: "caller_token", masked: "••••••••" });
+    expect(JSON.stringify(list)).not.toContain("fixture-token");
     const member = await inject("GET", `/api/v1/admin/integrations/${rowId}/secrets`, e.memberToken);
     expect(member.statusCode).toBe(403);
 
@@ -708,18 +725,18 @@ describe("M6 admin integrations (read paths)", () => {
   });
 
   it("curates one tool's per-tool config idempotently", async () => {
-    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'gitlab'", [e.orgId]);
+    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'searxng'", [e.orgId]);
     const rowId = rows.rows[0]!.id as string;
-    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/list_projects`, e.adminToken, {
+    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/get_status`, e.adminToken, {
       enabled: true,
       approval: "always_ask",
     });
     expect(put.statusCode).toBe(200);
-    expect(json(put)).toEqual({ name: "list_projects", enabled: true, approval: "always_ask" });
+    expect(json(put)).toEqual({ name: "get_status", enabled: true, approval: "always_ask" });
 
     const stored = await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [rowId]);
     expect(
-      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["list_projects"],
+      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["get_status"],
     ).toEqual({
       enabled: true,
       approval: "always_ask",
@@ -730,7 +747,7 @@ describe("M6 admin integrations (read paths)", () => {
       "SELECT payload FROM events WHERE org_id = $1 AND kind = 'integration.tool_curated' ORDER BY created_at DESC LIMIT 1",
       [e.orgId],
     );
-    expect((events.rows[0]!.payload as Record<string, unknown>)["tool"]).toBe("list_projects");
+    expect((events.rows[0]!.payload as Record<string, unknown>)["tool"]).toBe("get_status");
 
     const badName = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/bad%2Fname`, e.adminToken, {
       enabled: true,
@@ -739,18 +756,18 @@ describe("M6 admin integrations (read paths)", () => {
   });
 
   it("curates a tool to always_allow and reads the curation back", async () => {
-    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'gitlab'", [e.orgId]);
+    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'searxng'", [e.orgId]);
     const rowId = rows.rows[0]!.id as string;
-    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/list_issues`, e.adminToken, {
+    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/web_search`, e.adminToken, {
       enabled: true,
       approval: "always_allow",
     });
     expect(put.statusCode).toBe(200);
-    expect(json(put)).toEqual({ name: "list_issues", enabled: true, approval: "always_allow" });
+    expect(json(put)).toEqual({ name: "web_search", enabled: true, approval: "always_allow" });
 
     const stored = await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [rowId]);
     expect(
-      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["list_issues"],
+      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["web_search"],
     ).toEqual({
       enabled: true,
       approval: "always_allow",
@@ -758,22 +775,22 @@ describe("M6 admin integrations (read paths)", () => {
 
     // The curated tool list echoes the value back (not collapsed to default).
     const list = await inject("GET", `/api/v1/admin/integrations/${rowId}/tools`, e.adminToken);
-    const tool = ((json(list)["tools"] ?? []) as Record<string, unknown>[]).find((t) => t["name"] === "list_issues");
+    const tool = ((json(list)["tools"] ?? []) as Record<string, unknown>[]).find((t) => t["name"] === "web_search");
     expect(tool!["approval"]).toBe("always_allow");
   });
 
   it("deletes an integration row with its secrets", async () => {
-    const delGitLab = await inject(
+    const delSearch = await inject(
       "DELETE",
-      `/api/v1/admin/integrations/${(await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'gitlab'", [e.orgId])).rows[0]!.id}`,
+      `/api/v1/admin/integrations/${(await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'searxng'", [e.orgId])).rows[0]!.id}`,
       e.adminToken,
     );
-    expect(delGitLab.statusCode).toBe(200);
-    // Deleting the configured row puts gitlab back on the available list.
+    expect(delSearch.statusCode).toBe(200);
+    // Deleting the configured row puts searxng back on the available list.
     const after = json(await inject("GET", "/api/v1/admin/integrations", e.adminToken)) as unknown as {
       items: { name: string; configured: boolean }[];
     };
-    expect(after.items.find((a) => a.name === "gitlab")!.configured).toBe(false);
+    expect(after.items.find((a) => a.name === "searxng")!.configured).toBe(false);
 
     const ins = await e.env.db.query(
       "INSERT INTO integrations (id, org_id, name, kind, config, enabled) VALUES ($1, $2, 'slack', 'slack', '{}', false) RETURNING id",

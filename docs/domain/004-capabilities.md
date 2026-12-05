@@ -58,12 +58,7 @@ Guild's Integration list records the connectors available to an Agent and their 
 
 ### Integrations
 
-An Integration is a plugin with a manifest: its fields, its Tools, its Traits and how it authenticates. It comes in two kinds:
-
-| Kind | Where it comes from | How it runs |
-| --- | --- | --- |
-| Built-in | A plugin folder compiled into the server: code, or an MCP plugin wrapping a remote MCP server | A code built-in runs in the server process, and a Tool's class is its code declaration unless an admin curates one. An MCP built-in serves its manifest as an approved MCP item would, with no publishing, and runs as the MCP kind below |
-| MCP | A built-in catalog manifest or an approved registry item naming a remote MCP server. An admin connects one from the Integrations page, which publishes and approves the item in the same step, or installs an MCP plugin bundle (`mcpIntegration` packed with no code) from a catalog, a file or a URL | On the remote server. A registry item runs only while approval covers its latest version and hash. Its Tools are discovered live. A Tool's class is the admin's choice for that row, else the manifest's (`tool_classes`), else the class the server's read-only and destructive hints suggest, else `read` for a name that starts with a read verb and `write` for any other |
+An Integration uses a built-in MCP manifest or an approved registry bundle naming an MCP server. A registry Integration runs while approval covers its latest version and hash. Guild discovers its Tools live. A Tool's class comes from the row's curation, the manifest, or the server's annotations and tool name.
 
 An Org connects Google Workspace through an approved MCP integration. The deployment gateway uses the authenticated Member identity for Workspace delegation and returns file results as chat attachments.
 

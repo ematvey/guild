@@ -1,366 +1,11 @@
-// The integrations chat runtime: the connector execute paths against a
-// local mock backend (no external API calls — ever), the MCP tool call
-// against a stub MCP peer, and the chat-loop registration flow (per-turn
-// tool registration, discovery, execution, audit, and the always_ask
-// approval card) against the real app + harness + mock provider.
+// Guild integration calls through a local MCP peer.
 
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NO_REGISTRY } from "./support/no-registry.js";
-import { executeConnectorTool, callPlugin } from "../integrations/execute.js";
+import { callPlugin } from "../integrations/execute.js";
 import { mcpConnect } from "../integrations/mcp.js";
-
-// ---------- the mock vendor backend ----------
-
-/** One captured request: method, path, query, headers, and (for POSTs) the
- *  JSON body — the assertions read these instead of calling out. */
-interface Hit {
-  method: string;
-  path: string;
-  query: URLSearchParams;
-  headers: Record<string, string>;
-  body: string;
-}
-
-const hits: Hit[] = [];
-
-function route(
-  req: IncomingMessage,
-  url: URL,
-  body: string,
-): { status: number; body: string | Buffer; contentType?: string } {
-  hits.push({
-    method: req.method ?? "GET",
-    path: url.pathname,
-    query: url.searchParams,
-    headers: Object.fromEntries(
-      Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(",") : String(v ?? "")]),
-    ),
-    body,
-  });
-  const p = url.pathname;
-  // GitHub.
-  if (p === "/repos/o/r/issues") {
-    return {
-      status: 200,
-      body: JSON.stringify([
-        { number: 1, title: "Real issue", state: "open", user: { login: "alice" } },
-        { number: 2, title: "A pull", state: "open", user: { login: "bob" }, pull_request: { html_url: "x" } },
-      ]),
-    };
-  }
-  // GitLab.
-  if (p.endsWith("/projects/o%2Fr/issues") || p.endsWith("/projects/o/r/issues")) {
-    return {
-      status: 200,
-      body: JSON.stringify([{ iid: 5, title: "Issue", state: "opened", author: { username: "alice" } }]),
-    };
-  }
-  // HubSpot.
-  // Marketing reads preserve attribution, historical values and vendor paging.
-  if (p === "/marketing/v3/emails/701") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        id: "701",
-        createdById: "10",
-        publishedById: "20",
-        publishedByEmail: "bob@example.com",
-        from: { email: "marketing@example.com" },
-        content: { html: "x".repeat(14000) },
-        to: { contactIlsLists: ["31"] },
-      }),
-    };
-  }
-  if (p === "/marketing/v3/emails") {
-    if (url.searchParams.get("createdAfter") === "denied")
-      return {
-        status: 403,
-        body: JSON.stringify({
-          category: "MISSING_SCOPES",
-          errors: [{ context: { requiredGranularScopes: ["content"] } }],
-        }),
-      };
-    return {
-      status: 200,
-      body: JSON.stringify({
-        results: [{ id: "701", name: "Announcement" }],
-        paging: { next: { after: "opaque+/=" } },
-      }),
-    };
-  }
-  if (p === "/email/public/v1/events")
-    return {
-      status: 200,
-      body: JSON.stringify({
-        events: [{ type: "DELIVERED", recipient: "alice@example.com" }],
-        hasMore: true,
-        offset: "event+/=",
-      }),
-    };
-  if (p === "/crm/v3/lists/search")
-    return {
-      status: 200,
-      body: JSON.stringify({ lists: [{ listId: "31", name: "Customers" }], hasMore: true, offset: 25 }),
-    };
-  if (p === "/crm/v3/lists/31")
-    return {
-      status: 200,
-      body: JSON.stringify({ list: { listId: "31", createdById: "30", filterBranch: { filterBranchType: "OR" } } }),
-    };
-  if (p === "/crm/v3/lists/31/memberships")
-    return {
-      status: 200,
-      body: JSON.stringify({ results: [{ recordId: "101" }], paging: { next: { after: "member+/=" } } }),
-    };
-  if (p === "/crm/v3/lists/records/0-1/101/memberships")
-    return { status: 200, body: JSON.stringify({ listIds: ["31"] }) };
-  if (
-    p === "/marketing/v3/campaigns" ||
-    p === "/marketing/v3/campaigns/campaign-1" ||
-    p === "/marketing/v3/campaigns/campaign-1/assets/MARKETING_EMAIL"
-  )
-    return {
-      status: 200,
-      body: JSON.stringify({ id: "campaign-1", results: [{ id: "701" }], paging: { next: { after: "campaign+/=" } } }),
-    };
-  if (p === "/automation/v4/flows" && url.searchParams.get("after") === "allowed")
-    return {
-      status: 200,
-      body: JSON.stringify({ results: [{ id: "41", isEnabled: true }], paging: { next: { after: "flow+/=" } } }),
-    };
-  if (p === "/automation/v4/flows")
-    return {
-      status: 403,
-      body: JSON.stringify({ category: "MISSING_SCOPES", requiredGranularScopes: ["automation"] }),
-    };
-  if (p === "/automation/v4/flows/41")
-    return {
-      status: 200,
-      body: JSON.stringify({ id: "41", isEnabled: true, actions: [{ type: "SEND_EMAIL", emailId: "701" }] }),
-    };
-  if (p === "/crm/v3/objects/contacts") return { status: 200, body: JSON.stringify({ results: [] }) };
-  if (p === "/crm/v3/objects/contacts/101")
-    return {
-      status: 200,
-      body: JSON.stringify({
-        id: "101",
-        properties: { region: "US" },
-        propertiesWithHistory: {
-          region: [{ value: "EU", sourceType: "CRM_UI", updatedByUserId: "10" }, { value: "US" }],
-        },
-      }),
-    };
-  if (p === "/crm/v3/objects/contacts/search") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        results: [{ id: "101", properties: { firstname: "Ann", lastname: "Lee", email: "ann@x.test" } }],
-      }),
-    };
-  }
-  if (p === "/crm/v3/objects/deals/search") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        total: 42,
-        results: [{ id: "900", properties: { dealname: "North", amount: "5000", dealstage: "closedwon" } }],
-        paging: { next: { after: "900" } },
-      }),
-    };
-  }
-  if (p === "/crm/v3/objects/deals/900" && req.method === "GET") {
-    return {
-      status: 200,
-      body: JSON.stringify({ id: "900", properties: { dealname: "North", amount: "5000", dealstage: "closedwon" } }),
-    };
-  }
-  if (p === "/crm/v3/objects/deals/900" && req.method === "DELETE") {
-    return { status: 204, body: "" };
-  }
-  if (p === "/crm/v3/objects/deals/batch/read") {
-    return {
-      status: 200,
-      body: JSON.stringify({ results: [{ id: "900", properties: { dealname: "North", amount: "5000" } }] }),
-    };
-  }
-  if (p === "/crm/v3/objects/companies/501/associations/deals") {
-    return {
-      status: 200,
-      body: JSON.stringify({ results: [{ toObjectId: "900" }, { toObjectId: "901" }] }),
-    };
-  }
-  if (p === "/crm/v3/pipelines/deals") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        results: [
-          {
-            id: "default",
-            label: "Sales",
-            stages: [
-              { id: "open", label: "Open" },
-              { id: "closedwon", label: "Closed won" },
-            ],
-          },
-        ],
-      }),
-    };
-  }
-  if (p === "/crm/v3/properties/deals") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        results: [
-          {
-            name: "dealstage",
-            label: "Deal stage",
-            type: "enumeration",
-            fieldType: "select",
-            options: [{ value: "open" }, { value: "closedwon" }],
-          },
-          { name: "amount", label: "Amount", type: "number", fieldType: "number" },
-        ],
-      }),
-    };
-  }
-  if (p === "/crm/v3/objects/p148247336_subscriptions/search") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        results: [{ id: "7", properties: { end_date: "2026-12-01", is_active: "true" } }],
-      }),
-    };
-  }
-  if (p === "/analytics/v2/reports/pages/total") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        offset: 0,
-        total: 3,
-        totals: { rawViews: 40, visits: 30, contacts: 2 },
-        breakdowns: [
-          { breakdown: "/pricing", rawViews: 25, visits: 20, contacts: 2 },
-          { breakdown: "/blog", rawViews: 15, visits: 10, contacts: 0 },
-        ],
-      }),
-    };
-  }
-  if (p === "/analytics/v2/reports/sessions/summarize/daily") {
-    return {
-      status: 200,
-      body: JSON.stringify({
-        offset: 0,
-        total: 1,
-        totals: { visits: 30 },
-        breakdowns: [{ breakdown: "2026-10-01", visits: 30 }],
-      }),
-    };
-  }
-  if (p === "/analytics/v2/reports/pages/exists") {
-    return { status: 200, body: JSON.stringify({ exists: true }) };
-  }
-  if (p === "/analytics/v2/views") {
-    return {
-      status: 200,
-      body: JSON.stringify([
-        { id: 12, title: "Pricing pages", reportPropertyFilters: [{ property: "path" }] },
-        { id: 13, title: "Blog" },
-      ]),
-    };
-  }
-  return { status: 404, body: "{}" };
-}
-
-let vendor: Server;
-let vendorBase = "";
-
-beforeAll(async () => {
-  vendor = createServer((req: IncomingMessage, res: ServerResponse) => {
-    let body = "";
-    req.on("data", (c: Buffer) => (body += c));
-    req.on("end", () => {
-      const url = new URL(req.url ?? "/", "http://vendor.test");
-      const out = route(req, url, body);
-      res.writeHead(out.status, { "content-type": out.contentType ?? "application/json" });
-      res.end(out.body);
-    });
-  });
-  await new Promise<void>((resolve) => vendor.listen(0, "127.0.0.1", resolve));
-  vendorBase = `http://127.0.0.1:${(vendor.address() as AddressInfo).port}`;
-}, 30_000);
-
-afterAll(async () => {
-  await new Promise<void>((resolve) => vendor.close(() => resolve()));
-});
-
-function lastHit(path: string): Hit {
-  const found = [...hits].reverse().find((h) => h.path === path);
-  if (found === undefined) throw new Error(`no hit for ${path}`);
-  return found;
-}
-
-// ---------- one kind, several instances ----------
-
-describe("an instance of a connector kind", () => {
-  it("resolves the connector by kind, not by the instance slug", async () => {
-    // A second instance of a built-in connector carries a slug of its own;
-    // the connector is the kind's. Before the split, the call resolved the
-    // connector by the slug and failed with `unknown integration`.
-    const source = {
-      ...NO_REGISTRY,
-      integrationSecrets: {
-        names: async (_org: string, slug: string) => slug === "gitlab-eu" ? ["token"] : [],
-        resolve: async (_org: string, _slug: string, names: string[]) =>
-          names.map((n) => [n, "gl-1"] as [string, string]),
-      },
-      masterKey: () => Buffer.alloc(32, 7),
-    };
-    const turn: IntegrationTurn = {
-      executor: "connector",
-      slug: "gitlab-eu",
-      kind: "gitlab",
-      description: "d",
-      guide: null,
-      tools: [],
-      rowConfig: { base_url: vendorBase },
-      secretNames: ["token"],
-      identityKey: "gitlab",
-    };
-    await expect(
-      callPlugin(source, turn, "list_issues", { project: "o/r" }, {
-        orgId: "org-test",
-        callerId: "caller-test",
-        callId: "call-test",
-        actingAs: null,
-      }),
-    ).resolves.toMatchObject({ content: expect.stringContaining("!5 [opened] Issue") });
-  });
-});
-
-// ---------- the other connectors (spot checks) ----------
-
-describe("connector execute spot checks (mock backend)", () => {
-  it("gitlab list_issues renders the mr-style lines", async () => {
-    console.log(
-      "DEBUG-GITLAB-PATHS",
-      hits.filter((h) => h.path.includes("projects")).map((h) => h.path),
-    );
-    const out = await executeConnectorTool(
-      "gitlab",
-      { base_url: vendorBase },
-      "list_issues",
-      { project: "o/r" },
-      [["token", "gl-1"]],
-      null,
-    );
-    expect(lastHit("/api/v4/projects/o%2Fr/issues").headers["private-token"]).toBe("gl-1");
-    expect(out.content).toContain("!5 [opened] Issue (@alice)");
-  });
-
-
-});
 
 // ---------- MCP tool call (stub peer) ----------
 
@@ -432,6 +77,14 @@ describe("MCP tools/call (stub peer)", () => {
             });
             return;
           }
+          if (args.name === "api") {
+            const structuredContent = {
+              content: '{"ok":true}',
+              meta: { card: "api", kind: "api", status: 200, truncated: false },
+            };
+            reply({ content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent });
+            return;
+          }
           reply({ content: [{ type: "text", text: `echo:${JSON.stringify(args.arguments ?? {})}` }], isError: false });
           return;
         }
@@ -493,7 +146,6 @@ describe("MCP tools/call (stub peer)", () => {
       input_schema: { type: "object" },
     } as unknown as IntegrationToolSpec;
     const turn: IntegrationTurn = {
-      executor: "mcp",
       slug: "test-mcp",
       kind: "test-mcp",
       description: "test",
@@ -530,6 +182,12 @@ describe("MCP tools/call (stub peer)", () => {
     expect(issue).toEqual({
       content: "Created issue !9: https://example.test/issues/9",
       meta: { iid: 9, url: "https://example.test/issues/9" },
+    });
+    const api = await callPlugin({ ...source, ...NO_REGISTRY }, { ...turn, slug: "gitlab", kind: "gitlab" },
+      "api", { path: "/projects" }, identity);
+    expect(api).toEqual({
+      content: '{"ok":true}',
+      meta: { card: "api", kind: "api", status: 200, truncated: false },
     });
   });
 });

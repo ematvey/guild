@@ -46,8 +46,6 @@ interface Env {
 }
 
 let e: Env;
-let connectorServer: Server;
-let connectorHits: string[] = [];
 let mcpServer: Server;
 /** The headers of the fake MCP server's last request. */
 let mcpLastHeaders: Record<string, unknown> = {};
@@ -88,24 +86,6 @@ beforeAll(async () => {
     orgId,
   };
 
-  // Local fake connector backend: tests point connector configs at it.
-  connectorServer = createServer(
-    (req: IncomingMessage, res: ServerResponse) => {
-      connectorHits.push(req.url ?? "");
-      if ((req.url ?? "").includes("unauthorized")) {
-        res.writeHead(401, { "content-type": "application/json" });
-        res.end("{}");
-        return;
-      }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end('{"ok": true}');
-    },
-  );
-  await new Promise<void>((resolve) =>
-    connectorServer.listen(0, "127.0.0.1", resolve),
-  );
-
-  // Minimal fake MCP server (streamable HTTP): initialize + tools/list.
   mcpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     if (req.method !== "POST") {
       res.writeHead(req.method === "DELETE" ? 200 : 405);
@@ -250,13 +230,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await e?.env.cleanup();
-  await new Promise<void>((resolve) => connectorServer.close(() => resolve()));
   await new Promise<void>((resolve) => mcpServer.close(() => resolve()));
 }, 60_000);
-
-function connectorBase(): string {
-  return `http://127.0.0.1:${(connectorServer.address() as AddressInfo).port}`;
-}
 
 function mcpUrl(): string {
   return `http://127.0.0.1:${(mcpServer.address() as AddressInfo).port}/mcp`;
@@ -488,24 +463,14 @@ describe("GET /api/v1/integrations + /{slug}/tools", () => {
   });
 
   it("per-tool curation hides a disabled tool from the catalog", async () => {
-    await seedIntegration(
-      "gitlab",
-      {
-        base_url: connectorBase(),
-        tools: { list_mrs: { enabled: false, approval: "default" } },
-      },
-      true,
-      { token: "gl-token" },
-    );
-    const member = await call(
-      "GET",
-      "/api/v1/integrations/gitlab/tools",
-      e.memberToken,
-    );
-    const names = JSON.parse(member.body).tools.map(
-      (t: { name: string }) => t.name,
-    );
-    expect(names).not.toContain("gitlab_list_mrs");
+    const url = new URL("/github-tools", mcpUrl()).href;
+    await seedIntegration("github", {
+      mcp: { url },
+      tools: { get_file: { enabled: false, approval: "default" } },
+    }, true, { token: "fixture-token", caller_token: "caller-token" });
+    const member = await call("GET", "/api/v1/integrations/github/tools", e.memberToken);
+    expect(member.statusCode).toBe(200);
+    expect(JSON.parse(member.body).tools).toEqual([]);
   });
 });
 
@@ -717,43 +682,27 @@ describe("admin integration save path", () => {
   });
 
   it("a valid save with connection test persists config + secrets (test passed against the fake backend)", async () => {
-    await seedIntegration("gitlab", {}, false);
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
-      items: { id: string; name: string }[];
-    };
-    const id = rows.items.find((r) => r.name === "gitlab")!.id;
-    connectorHits = [];
-    const res = await call(
-      "PUT",
-      `/api/v1/admin/integrations/${id}`,
-      e.adminToken,
-      {
-        config: { base_url: connectorBase() },
-        enabled: true,
-        secrets: { token: "tok-1" },
-      },
-    );
+    const name = "settings-fixture";
+    const url = new URL("/auth-mcp", mcpUrl()).href;
+    await installMcpPlugin(name, url);
+    const id = await seedIntegration(name, { mcp: { url, headers: { Authorization: "Bearer {api_key}" } } }, false);
+    const res = await call("PUT", `/api/v1/admin/integrations/${id}`, e.adminToken, {
+      config: { category: "fixture" },
+      enabled: true,
+      secrets: { api_key: "s3cret" },
+    });
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body)).toMatchObject({ ok: true, name: "gitlab" });
-    expect(connectorHits.some((h) => h.startsWith("/api/v4/user"))).toBe(true);
-    const row = (
-      await e.env.db.query(
-        "SELECT enabled, config FROM integrations WHERE id = $1",
-        [id],
-      )
-    ).rows[0]!;
+    expect(JSON.parse(res.body)).toMatchObject({ ok: true, name });
+    expect(mcpLastHeaders.authorization).toBe("Bearer s3cret");
+    const row = (await e.env.db.query("SELECT enabled, config FROM integrations WHERE id=$1", [id])).rows[0]!;
     expect(row.enabled).toBe(true);
-    expect(row.config.base_url).toBe(connectorBase());
-    const secretRow = (
-      await e.env.db.query(
-        "SELECT secret_enc, masked FROM integration_secrets WHERE org_id = $1 AND integration = 'gitlab'",
-        [e.orgId],
-      )
-    ).rows[0]!;
-    expect(secretRow.secret_enc).not.toContain("tok-1");
-    expect(secretRow.masked).toBe("•".repeat(5));
+    expect(row.config).toMatchObject({ category: "fixture", mcp: { url } });
+    const secret = (await e.env.db.query(
+      "SELECT secret_enc, masked FROM integration_secrets WHERE org_id=$1 AND integration=$2",
+      [e.orgId, name],
+    )).rows[0]!;
+    expect(secret.secret_enc).not.toContain("s3cret");
+    expect(secret.masked).toBe("•".repeat(6));
   });
 
   it("a failing connection test is a 400 and nothing is persisted (a broken connection is never stored)", async () => {
@@ -875,48 +824,19 @@ describe("admin integration save path", () => {
     expect(mcpLastHeaders["x-langfuse-mcp-caller"]).toBe("fixture-token");
   });
 
-  it("the tools curation listing reads the connector declarations with classes", async () => {
-    await seedIntegration(
-      "gitlab",
-      {},
-      false,
-      { token: "t" },
-    );
-    const rows = JSON.parse(
-      (await call("GET", "/api/v1/admin/integrations", e.adminToken)).body,
-    ) as {
-      items: { id: string; name: string }[];
-    };
-    const id = rows.items.find((r) => r.name === "gitlab")!.id;
-    const res = await call(
-      "GET",
-      `/api/v1/admin/integrations/${id}/tools`,
-      e.adminToken,
-    );
+  it("the tools curation listing uses live MCP tools and manifest classes", async () => {
+    const id = await seedIntegration("github", {
+      mcp: { url: new URL("/github-tools", mcpUrl()).href },
+    }, true, {token: "fixture-token", caller_token: "caller-token"});
+    const res = await call("GET", `/api/v1/admin/integrations/${id}/tools`, e.adminToken);
     expect(res.statusCode).toBe(200);
-    const parsed = JSON.parse(res.body) as {
-      resolved: boolean;
-      kind: string;
-      tools: {
-        name: string;
-        tool: string;
-        class: string;
-        enabled: boolean;
-        approval: string;
-      }[];
-    };
-    expect(parsed.resolved).toBe(true);
-    expect(parsed.kind).toBe("connector");
-    const names = parsed.tools.map((t) => t.name);
-    expect(names).toContain("list_projects");
-    expect(names).toContain("api");
-    expect(parsed.tools.find((t) => t.name === "api")!.class).toBe("write");
-    expect(parsed.tools.find((t) => t.name === "list_projects")!.tool).toBe(
-      "gitlab_list_projects",
-    );
-    expect(parsed.tools.find((t) => t.name === "list_projects")!.approval).toBe(
-      "default",
-    );
+    expect(JSON.parse(res.body)).toMatchObject({
+      resolved: true, kind: "mcp",
+      tools: [
+        {name:"get_file",tool:"github_get_file",class:"read",approval:"default"},
+        {name:"create_issue",tool:"github_create_issue",class:"write"},
+      ],
+    });
   });
 });
 

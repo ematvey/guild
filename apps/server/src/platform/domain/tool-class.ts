@@ -1,5 +1,5 @@
 // The tool risk class vocabulary: read, write, admin. One home for the
-// class rank, the compiled-in class rule, and the client
+// class rank and the client
 // tool names that map into the policy vocabulary.
 
 export type ToolClass = "read" | "write" | "admin";
@@ -13,14 +13,6 @@ export function isToolClass(value: unknown): value is ToolClass {
 /** Class rank for the policy rule: read < write < admin. */
 export function classRank(cls: string): number {
   return cls === "write" ? 1 : cls === "admin" ? 2 : 0;
-}
-
-/** Effective manifest class for one compiled-in tool: the declared class or
- *  read. */
-export function toolClassOf(connector: { classes: Record<string, string> }, tool: string): string {
-  const declared = connector.classes[tool];
-  if (declared === "write" || declared === "admin") return declared;
-  return "read";
 }
 
 /** The pi-durable tool names → the guild-core tool classes the client
