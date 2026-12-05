@@ -2,9 +2,9 @@
 status: accepted
 ---
 
-# Expose corporate Integrations directly through Agent Gateway
+# Give the shared Agent Gateway ownership of MCP integrations
 
-Guild Actors, Claude, Codex, and other MCP clients connect directly to one corporate MCP endpoint on Agent Gateway. The gateway owns the published Integration catalog, tool schemas and revisions, Member and team grants, discovery filtering, dispatch, and upstream credential delegation. This puts access and execution in one place for every client. Guild owns its Agent and Thread product behavior and projects tool activity into chat.
+kagent Actors, Claude, Codex, and other MCP clients connect directly to MCP endpoints on one shared Agent Gateway deployment. The same deployment serves model traffic and has one private administrative interface. Use distinct listeners or routes when callers need different trust boundaries. The gateway owns the published Integration catalog, tool schemas and revisions, Member and team grants, discovery filtering, dispatch, and upstream credential delegation. This puts access and execution in one place for every client. Guild owns its Agent and Thread product behavior and projects tool activity into chat.
 
 ## Policy and dispatch
 
@@ -12,7 +12,9 @@ Guild Actors, Claude, Codex, and other MCP clients connect directly to one corpo
 - Apply the same rules to discovery and dispatch. A cached tool list grants no authority. Recheck current grants when the caller invokes a tool, including after an approval wait. Tool schemas and routing come from the same connector revision.
 - Send exact-call decisions to the [shared approval service](0007-shared-tool-approvals.md). The gateway retains responsibility for the decision to dispatch and the downstream result. Actor and Member authentication follow [ADR 0006](0006-corporate-mcp-identity.md).
 - The gateway selects upstream credentials and limits their scope to the requested resource and operation. Client-supplied identity headers cannot select an upstream account. The gateway strips client credentials before sending requests to connectors.
-- Personal MCP connections and paired Machine tools retain their own access boundaries. This decision governs the corporate tool catalog.
+- Deployment configuration defines the shared Integration catalog, routes, secret references, and tool policy. Store secret values in installation-managed secret infrastructure. Agent Gateway selects the credential for each upstream target. Guild has no Integration catalog, credential store, connector installer, tool discovery service, or MCP dispatch broker in this architecture.
+- Personal MCP connections use a shared OAuth or credential service that owns consent, account binding, encrypted grants, refresh, and revocation. Use token exchange when the provider supports it and provider-specific endpoints where separate consent is required. The gateway binds personal upstream access to the verified Member and delegated client identity. Guild can link to connection management and display status supplied by shared services.
+- Guild exposes product capabilities such as Thread file publication as scoped services. Those services check their own product permissions. kagent configures the MCP endpoints available to each Agent. Guild renders kagent tool events and presents decisions from the shared approval service.
 
 Agent Gateway supports MCP tool authorization and upstream token exchange. These capabilities inform the design. Integration and client compatibility require separate verification. [Gateway authorization](https://agentgateway.dev/docs/kubernetes/latest/documentation/security/authorization/) · [Gateway MCP token exchange](https://agentgateway.dev/docs/kubernetes/latest/documentation/security/backend-authn/token-exchange/mcp/)
 
@@ -31,3 +33,10 @@ The private pilot filters `tools/list` with the same PostgreSQL tool grants that
 The downstream catalog, approval page, and claim transaction use a common effective policy for explicit Member grants and team memberships. An explicit Member denial wins over team grants. Conflicting connector revisions block the tool, and any applicable approval requirement is enforced. In the live pilot, removing membership hid the pending request and blocked a decision and an approved dispatch. The policy store supports team membership supplied by the installation. A corporate directory feed remains open.
 
 The pilot establishes common connector execution. The cutover requires one corporate OAuth endpoint and matching catalog, grants, delegated identity, exact-call approval, and audit evidence for the same Member in Guild, Claude and Codex. Each client must complete a delegated read and an approval-gated test write against an isolated target before its broker binding is removed. Extending the catalog to the remaining connectors and verifying their upstream scope remain open.
+
+## Acceptance criteria
+
+- The experimental installation has one Agent Gateway deployment. Its private admin interface serves the configuration for the model and MCP routes used by kagent and direct clients.
+- With Guild stopped, a separately authenticated client can discover and invoke its permitted shared tools. A write requiring approval uses the same shared service as a request surfaced in Guild.
+- A personal tool works for its connected Member through the shared infrastructure. Requests missing delegation or carrying another Member's identity fail. Provider consent, refresh and revocation work without Guild storing or forwarding upstream credentials.
+- Once each binding is verified, remove the Guild catalog, secret, and broker paths associated with that binding. Preserve existing account grants where the provider permits migration and direct affected Members to reauthorize when it requires fresh consent.

@@ -20,3 +20,13 @@ Keep fixture Agents, mock tools, credentials, and deployment addresses in instal
 The isolated release passed public HTTPS and OIDC login, a browser check for the reduced administration surface, and a private kagent dashboard test covering the actual Agents, Models, MCP servers, Namespaces and Sessions APIs. The dashboard needed a network-policy rule for the UI pods to reach the controller. Verified scratch restores covered all three PostgreSQL stores and existing integration configuration, encrypted credentials, grants and bundle fingerprints. The encrypted connector topology snapshot covers the shared listener and its identity resources. A scratch signer reconstructed on the installation host signed the same challenge and denied unauthorized identities and scopes. A different-host restore, a cross-client test write and normal broker cutover remain open.
 
 [Deployment procedure](../deploy-nuances.md) · [Helm chart procedure](../../deploy/kubernetes/README.md)
+
+## Shared gateway deployment
+
+Operate one Agent Gateway deployment in the experiment with a private admin
+interface. Bind the model and MCP callers to the appropriate listeners or
+routes. Preserve route-level identity checks and network isolation when
+consolidating. Verify model routing, shared and personal tool access, and
+approval behavior before removing redundant gateway workloads. Use the
+[shared gateway acceptance criteria](0005-direct-corporate-mcp.md#acceptance-criteria)
+to verify that Guild can operate as a kagent client.
