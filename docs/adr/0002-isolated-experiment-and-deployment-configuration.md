@@ -13,6 +13,23 @@ Exercise the rewrite on a pinned Develop data clone in its own Kubernetes cluste
 - Use private operator access for kagent and other infrastructure dashboards. Keep public Guild ingress separate from infrastructure consoles and validate both the console shell and its backing API.
 - Verify the running image and served Work and Control Center bundles, effective service endpoints and storage boundaries, and a real OIDC callback before treating a rollout as usable. Keep rollback inputs and test restoration against isolated scratch storage.
 
+## Private experiment identity
+
+The experiment uses an installation-managed Keycloak realm for Member sign-in
+and delegated access to shared infrastructure. Give Guild and the personal
+OAuth broker their own confidential OIDC clients and exact callback URIs.
+Keep realm administration on private operator access. Disable open
+registration and restrict provisioning to approved Members.
+
+An issuer cutover maps each verified Keycloak issuer and subject to the
+existing Guild Member ID before enabling the new login. A matching email
+alone cannot rebind a previously linked Member. Preserve Member roles, Team
+memberships, Thread ownership, and connection ownership. Keep the prior
+issuer configuration and binding snapshot for rollback. Before promotion,
+verify successful login as an existing Member, access to the same Thread,
+and rejection of an unprovisioned identity. Keep corporate pilot identity in
+its own realm.
+
 ## Pilot evidence and open work
 
 The experiment is running separately with real OIDC sign-in, cloned data, and verified public bundles. Deployments verified independent effective endpoints and storage, private dashboard API access, and scratch restores of the Guild, Hindsight, and kagent databases. Changes `4b4bf495`, `794a8911`, and `f0c1c624` carry the deployment-owned OIDC and Control Center decisions. A successful restore on another host and a production promotion are separate gates.
