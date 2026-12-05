@@ -24,6 +24,8 @@ The kagent user API belongs behind verified OIDC ingress. In `trusted-proxy` mod
 
 ## Deployed pilot and verification
 
+The loopback Guild canary completed a real Keycloak sign-in, refreshed the linked Member credential, and exchanged the result before sending the kagent A2A turn. The scripted Agent completed both an organization Grafana read and a personal broker read through the shared gateway. The Keycloak Member must have the permission to redeem the requested offline token. The public Guild issuer and normal Assistant are outside this canary path.
+
 Native Claude Code and Codex completed Keycloak PKCE on the shared organization listener over Tailscale. Codex discovered the Grafana catalog and invoked the read tool through its native MCP session. These clients used the public client registration and neither required a Guild login nor called a model.
 
 Guild's pilot sends a dedicated Actor JWT to Guild authorization. Guild asks the kagent controller to verify it, resolves the active Agent and Session to the Guild Member, and checks current access. The independent Kubernetes workload uses a projected audience-bound JWT and a policy pinning both ServiceAccount subject and UID. Its upstream Workspace identity is assigned by deployment policy. Both routes share the connector, with separate identity and catalog boundaries. Wrong audience, wrong workload identity, cross-route use and supplied acting-as identity were rejected in the pilot. [Actor authentication and Member resolution](../../apps/server/src/platform/http/actor-mcp.ts) · [Pilot callback](../../apps/server/src/platform/http/org-mcp-tools.ts)
