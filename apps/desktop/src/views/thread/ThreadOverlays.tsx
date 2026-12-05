@@ -83,17 +83,6 @@ export function ThreadOverlays({
             onOnboarded?.();
             if (exit === "device") {
               pushRoute({ chatId: null, projectId: null, skills: null, newChat: false, overlay: { kind: "device" } });
-            } else if (exit === "gateway") {
-              pushRoute({
-                chatId: null,
-                projectId: null,
-                overlay: null,
-                skills: null,
-                tab: "settings",
-                settingsSection: "gateway",
-                settingsDetail: null,
-                newChat: false,
-              });
             } else {
               // Plain close (Got it, skip, Esc, ✕): /onboard itself always
               // renders the guide, so closing must leave the route.

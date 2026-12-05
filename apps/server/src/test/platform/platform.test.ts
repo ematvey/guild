@@ -25,7 +25,6 @@ let adminId: string;
 let memberId: string;
 const adminEmail = "admin@example.test";
 const memberEmail = "member@example.test";
-let adminToken = "";
 
 async function login(email: string, password: string): Promise<{ status: number; token?: string; user?: unknown }> {
   const res = await env.app.inject({
@@ -376,41 +375,15 @@ describe("OIDC login round-trip against a mock IdP", () => {
     });
     await new Promise<void>((resolve) => idp.listen(0, "127.0.0.1", resolve));
     idpOrigin = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
-    await env.app.inject({
-      method: "PUT",
-      url: "/api/v1/admin/oidc",
-      headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
-      payload: JSON.stringify({ issuer: idpOrigin, client_id: "mock-client", client_secret: "mock-secret" }),
-    });
+    ctx.config.oidc = { issuer: idpOrigin, clientId: "mock-client", clientSecret: "mock-secret" };
   });
 
-  it("admin config upsert/get/delete hides the secret", async () => {
-    adminToken = (await login(adminEmail, PASSWORD)).token!;
-    const put = await env.app.inject({
-      method: "PUT",
-      url: "/api/v1/admin/oidc",
-      headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
-      payload: JSON.stringify({ issuer: idpOrigin, client_id: "mock-client", client_secret: "mock-secret" }),
-    });
-    expect(put.statusCode).toBe(200);
-    const get = await env.app.inject({
-      method: "GET",
-      url: "/api/v1/admin/oidc",
-      headers: { authorization: `Bearer ${adminToken}` },
-    });
-    const body = get.json() as { configured: boolean; issuer: string; secret_masked: string; redirect_uri: string };
-    expect(body.configured).toBe(true);
-    expect(body.issuer).toBe(idpOrigin);
-    expect(body.secret_masked).toBe("•".repeat("mock-secret".length));
-    expect(body.redirect_uri).toBe("http://localhost:18080/api/v1/auth/oidc/callback");
-
-    const blankSecretKeeps = await env.app.inject({
-      method: "PUT",
-      url: "/api/v1/admin/oidc",
-      headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
-      payload: JSON.stringify({ issuer: idpOrigin, client_id: "mock-client", client_secret: "" }),
-    });
-    expect(blankSecretKeeps.statusCode).toBe(200);
+  it("reports configured sign-in without exposing provider credentials", async () => {
+    const response = await env.app.inject({ method: "GET", url: "/api/v1/auth/oidc/status" });
+    expect(response.json()).toEqual({ configured: true, org_id: orgId });
+    expect(response.body).not.toContain("mock-secret");
+    const edit = await env.app.inject({ method: "PUT", url: "/api/v1/admin/oidc", payload: {} });
+    expect(edit.statusCode).toBe(404);
   });
 
   it("login redirects to the IdP with a signed state and nonce cookie; callback provisions", async () => {
@@ -484,7 +457,7 @@ describe("activity-driven IdP revalidation", () => {
     new IdpRecheck({
       oidc: ctx.oidc,
       identity: ctx.identity,
-      config: { idpRecheckSeconds: 60 },
+      config: { idpRecheckSeconds: 60, oidc: { issuer: idpOrigin, clientId: "mock-client", clientSecret: "mock-secret" } },
       masterKey: () => ctx.masterKey(),
     });
 
@@ -514,7 +487,7 @@ describe("activity-driven IdP revalidation", () => {
     await new Promise<void>((resolve) => idp.listen(0, "127.0.0.1", resolve));
     idpOrigin = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
     const user = await ssoUser();
-    await ctx.oidc.saveIdentity(user.id, `${idpOrigin}/token`, encryptSecret(ctx.masterKey(), "idp-refresh-token"));
+    await ctx.oidc.saveIdentity(user.id, `${idpOrigin}/token`, encryptSecret(ctx.masterKey(), "idp-refresh-token"), JSON.stringify([idpOrigin, "mock-client"]));
   });
 
   it("the login stores the IdP link encrypted", async () => {
@@ -571,6 +544,8 @@ describe("activity-driven IdP revalidation", () => {
 
 describe("events feed", () => {
   it("lists newest-first and emits LISTEN/NOTIFY on guild_events", async () => {
+    const { status, token: adminToken } = await login(adminEmail, PASSWORD);
+    expect(status).toBe(200);
     const client = await ctx.pool.connect();
     const notifications: unknown[] = [];
     const listener = (msg: { channel: string; payload?: string }): void => {

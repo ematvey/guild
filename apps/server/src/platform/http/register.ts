@@ -1,30 +1,30 @@
 // Platform route registration: every /api/v1 route group, the script-facing
-// integration tool API, and the LLM gateway surfaces, each in an
+// integration tool API, each in an
 // encapsulated Fastify plugin so its error rendering and content parsers
 // stay scoped to it.
 
 import type { FastifyInstance } from "fastify";
 import type { PlatformContext } from "../../composition.js";
 import type { ChatsCtx, GatewayCtx, IdentityCtx, InfraContext } from "../route-contexts.js";
-import { ApiError, TextError } from "../errors.js";
-import { JSON_REJECTION_PREFIX } from "../llm-gateway.js";
+import { ApiError } from "../errors.js";
 import { installErrorHandling, jsonContentParser } from "./error.js";
 import { registerClientContracts } from "./client-contract.js";
 import { registerAuthRoutes } from "./auth.js";
 import { registerOrgRoutes } from "./org.js";
 import { registerEventRoutes } from "./events.js";
-import { registerAttachmentRoutes } from "./attachments.js";
+import { registerAttachmentRoutes, registerHostedAttachmentRoutes } from "./attachments.js";
 import { registerPreviewLinkRoutes } from "./preview-link.js";
 import { registerOidcRoutes } from "./oidc.js";
-import { registerGatewayAdminRoutes } from "./gateway.js";
+import { registerModelCatalogRoutes } from "./gateway.js";
 import { registerApiKeyRoutes } from "./api-keys.js";
 import { registerPushRoutes } from "./push.js";
 import { registerUsageRoutes } from "./usage.js";
 import { registerActivityRoutes } from "./activity.js";
 import { registerChatsRoutes } from "./chats.js";
 import { registerToolArtifactRoutes } from "./tool-artifacts.js";
-import { registerOpenAiRoutes, renderOpenAiError } from "./openai.js";
-import { registerAnthropicRoutes, renderAnthropicError } from "./anthropic.js";
+import { registerMachineTools } from "./machine-tools.js";
+import { registerPersonalMcpTools } from "./personal-mcp-tools.js";
+import { registerOrgMcpTools } from "./org-mcp-tools.js";
 import { registerMachineRoutes } from "./machines.js";
 import { registerWsRoutes } from "./ws.js";
 import { registerRegistryRoutes } from "./registry.js";
@@ -32,7 +32,7 @@ import { registerSkillRoutes } from "./skills.js";
 import { registerReleaseRoutes } from "./releases.js";
 import { registerProjectRoutes } from "./projects.js";
 import { registerTeamRoutes } from "./teams.js";
-import { registerAdminUserRoutes, registerAdminPromptRoutes, registerAdminIntegrationRoutes } from "./admin.js";
+import { registerAdminUserRoutes, registerAdminIntegrationRoutes } from "./admin.js";
 import { registerPluginCatalogRoutes } from "./plugin-catalogs.js";
 import { registerIntegrationToolRoutes } from "./integration-tools.js";
 import { registerUserMcpRoutes } from "./user-mcp.js";
@@ -68,8 +68,9 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     registerOrgRoutes(scope, auth, ctx.objects);
     registerEventRoutes(scope, auth);
     registerAttachmentRoutes(scope, auth, infra, chats.chats);
+    registerHostedAttachmentRoutes(scope, ctx);
     registerOidcRoutes(scope, auth);
-    registerGatewayAdminRoutes(scope, gateway, auth);
+    registerModelCatalogRoutes(scope, gateway, auth);
     registerApiKeyRoutes(scope, auth);
     registerPushRoutes(scope, auth, ctx.pushNotifier);
     registerUsageRoutes(scope, auth, infra);
@@ -77,6 +78,9 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     // Machine registry routes + the ws-ticket mint (the /api/v1/ws upgrade
     // itself is a server-level 'upgrade' listener, not an HTTP route).
     registerMachineRoutes(scope, chats, auth);
+    registerMachineTools(scope, ctx);
+    registerPersonalMcpTools(scope, ctx);
+    registerOrgMcpTools(scope, ctx);
     registerWsRoutes(scope, chats, auth);
     registerChatsRoutes(scope, chats, gateway, auth, ctx.objects);
     registerToolArtifactRoutes(scope, chats, auth, infra);
@@ -90,11 +94,10 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     registerProjectRoutes(scope, gateway, auth);
     registerTeamRoutes(scope, auth);
     registerAdminUserRoutes(scope, auth);
-    registerAdminPromptRoutes(scope, auth);
     registerAdminIntegrationRoutes(scope, gateway, auth, ctx.objects);
     registerPluginCatalogRoutes(scope, gateway, auth);
     registerUserMcpRoutes(scope, auth);
-    registerAgentRoutes(scope, auth, infra, chats, gateway, ctx.objects);
+    registerAgentRoutes(scope, auth, infra, chats, gateway, ctx.objects, ctx.kagentSchedules);
     registerAppRoutes(scope, auth, gateway, ctx.apps);
     registerAccessRoutes(scope, auth, ctx.access, {
       agent: {
@@ -131,27 +134,5 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
       done(null, body);
     });
     registerIntegrationToolRoutes(scope, auth, gateway);
-  });
-
-  // The LLM gateway surfaces (/openai/v1, /anthropic/v1) render errors in
-  // their own wire contracts, so they live in a separate encapsulated
-  // plugin with a per-shape error handler — not the /api/v1 envelope. The
-  // shape follows the request path.
-  await app.register(async (scope) => {
-    installErrorHandling(scope, (error, path) =>
-      path.startsWith("/anthropic") ? renderAnthropicError(error) : renderOpenAiError(error),
-    );
-    // The raw body text is kept: it is the request payload the trace
-    // captures, and a parse failure is a plain-text rejection.
-    scope.addContentTypeParser(
-      "application/json",
-      { parseAs: "string" },
-      jsonContentParser((detail) => new TextError(400, `${JSON_REJECTION_PREFIX}${detail}`)),
-    );
-    scope.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => {
-      done(null, body);
-    });
-    registerOpenAiRoutes(scope, gateway);
-    registerAnthropicRoutes(scope, gateway);
   });
 }

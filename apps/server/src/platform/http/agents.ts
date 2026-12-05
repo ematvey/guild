@@ -1,12 +1,7 @@
-import {
-  captureCoordinationSource,
-  coordinationSnapshot,
-  reevaluateSourceCandidate,
-  retryCoordinationWork,
-  setCoordinationPaused,
-} from "../../agents/store/coordination.js";
+import { AgentMemory } from "../../harness/memory.js";
+import { coordinationSnapshot } from "../../agents/store/coordination.js";
 import { runStepsWire } from "../../agents/store/runs.js";
-import { ensureCoordinationThread, coordinationAdmission, coordinationSettings } from "../../agents/coordination.js";
+import { ensureCoordinationThread, coordinationSettings } from "../../agents/coordination.js";
 // Agent HTTP surface: CRUD and lifecycle, thread index, read-only files,
 // runs/activity, the inbox and conversation search. Every route resolves the
 // caller through the session and checks agent visibility/role before it
@@ -21,11 +16,8 @@ import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, queryParam, requireUser } from "./error.js";
 import { submitTurn } from "../../chats/submit-turn.js";
 import type { ObjectStore } from "../s3.js";
-import { rm } from "node:fs/promises";
-import { agentWorkspaceDir } from "../../agents/workspace-config.js";
-import { AgentFiles } from "../../agents/files.js";
-import { runRoutineNow } from "../../agents/scheduler.js";
-import { createRoutine, deleteRoutine, getRoutine, updateRoutine } from "../../agents/routines.js";
+import type { KagentSchedules } from "../../harness/kagent-schedules.js";
+import { deleteRoutine, getRoutine } from "../../agents/routines.js";
 import { search } from "../../agents/search.js";
 import { resolveIntegrations } from "../../integrations/plugins.js";
 import { toolCurate } from "../../integrations/policy.js";
@@ -41,11 +33,8 @@ import {
   type RunFilters,
   type UpdateAgentInput,
 } from "../../agents/store.js";
-import { cancelThread, closeThread } from "../../agents/subagents.js";
-import { chatSubagentNodes, chatTreeFacts } from "../../agents/tree.js";
+import { cancelThread, closeThread, chatSubagentNodes, chatTreeFacts } from "../../agents/tree.js";
 import { MAX_AGENT_DESCRIPTION_CHARS } from "../../agents/types.js";
-import { installSpecialists } from "../../agents/specialists.js";
-import { noticeEntry } from "../../chats/notice.js";
 import type {
   Agent,
   AgentRoutineDelivery,
@@ -115,41 +104,6 @@ const AGENT_TOOL_CATALOG = [
     label: "Send message",
     group: "Messaging",
     description: "Open a new thread with a message to the user.",
-    safe: true,
-  },
-  {
-    name: "schedule_reminder",
-    label: "Schedule reminder",
-    group: "Routines",
-    description: "Schedule a one-shot reminder for this agent.",
-    safe: true,
-  },
-  {
-    name: "list_routines",
-    label: "List routines",
-    group: "Routines",
-    description: "List this agent's routines and their schedules.",
-    safe: true,
-  },
-  {
-    name: "create_routine",
-    label: "Create routine",
-    group: "Routines",
-    description: "Create a recurring routine from a cron or interval schedule.",
-    safe: true,
-  },
-  {
-    name: "update_routine",
-    label: "Update routine",
-    group: "Routines",
-    description: "Change a routine's schedule, prompt or enabled state.",
-    safe: true,
-  },
-  {
-    name: "delete_routine",
-    label: "Delete routine",
-    group: "Routines",
-    description: "Delete a routine and stop its schedule.",
     safe: true,
   },
   {
@@ -386,11 +340,6 @@ function limitParam(req: FastifyRequest): number | undefined {
   return parsed;
 }
 
-function showHidden(req: FastifyRequest): boolean {
-  const value = queryParam(req, "show_hidden");
-  return value === "1" || value === "true";
-}
-
 function booleanField(body: Record<string, unknown>, name: string): boolean | undefined {
   const value = body[name];
   if (value === undefined) return undefined;
@@ -416,6 +365,14 @@ function requireActiveAgent(agent: Agent): void {
   if (agent.status !== "active") throw ApiError.conflict("agent_not_active", "agent is not active");
 }
 
+function routineRequestKey(req: FastifyRequest): string | undefined {
+  const key = req.headers["idempotency-key"];
+  if (key !== undefined && (typeof key !== "string" || key.length > 128 || !key.trim())) {
+    throw ApiError.badRequest("Idempotency-Key must contain 1 to 128 characters");
+  }
+  return key;
+}
+
 export function registerAgentRoutes(
   app: FastifyInstance,
   auth: IdentityCtx,
@@ -423,10 +380,42 @@ export function registerAgentRoutes(
   chats: ChatsCtx,
   gateway: GatewayCtx,
   objects: ObjectStore,
+  schedules: Pick<KagentSchedules, "createRoutine" | "updateRoutine" | "triggerRoutine" | "deleteRoutine">,
 ): void {
   const store = chats.runtime.agents;
-  const files = new AgentFiles(infra.config.agentWorkspaceRoot);
   const integrationAccess = new IntegrationAccessStore(infra.pool);
+
+  const resolveMemory = async (req: FastifyRequest, kind: "private" | "published") => {
+    const user = await requireUser(auth, req);
+    const { agent } = await store.requireAccess(user, parseUuidParam(req, "id"), kind === "published" ? "manage" : "use");
+    refuseDeletingAgent(agent);
+    if (kind === "published" && agent.is_personal) throw ApiError.badRequest("Publication requires a shared Agent");
+    const config = infra.config.hindsight;
+    if (!config) throw ApiError.conflict("memory_unavailable", "Hindsight is not configured");
+    return {
+      bank: new AgentMemory(config.url, kind === "published"
+        ? { kind, orgId: user.org_id, agentId: agent.id }
+        : { kind, orgId: user.org_id, agentId: agent.id, memberId: user.id }, config.apiKey),
+      documentId: parseUuidParam(req, "documentId"),
+    };
+  };
+  for (const kind of ["private", "published"] as const) {
+    const route = `/api/v1/agents/:id/${kind === "published" ? "memory" : "private-memory"}/:documentId`;
+    app.put(route, async (req, reply) => {
+      const { bank, documentId } = await resolveMemory(req, kind);
+      const content = jsonBody(req)["content"];
+      if (typeof content !== "string" || !content.trim() || Buffer.byteLength(content, "utf8") > 16_384) {
+        throw ApiError.badRequest("Supply memory content up to 16 KiB");
+      }
+      await bank.retain(documentId, content.trim(), false);
+      return reply.status(200).send({ document_id: documentId });
+    });
+    app.delete(route, async (req, reply) => {
+      const { bank, documentId } = await resolveMemory(req, kind);
+      await bank.forget(documentId);
+      return reply.status(204).send();
+    });
+  }
 
   app.post("/api/v1/chats/:id/surface", async (req, reply) => {
     const user = await requireUser(auth, req);
@@ -448,87 +437,22 @@ export function registerAgentRoutes(
     return sendJson(reply, { agent_id: agent.id, chat_id: thread.chat_id, thread_id: thread.id });
   });
 
-  app.post("/api/v1/agents/:id/sources/:source/events", async (req, reply) => {
+  const historicalCoordination = (access: "use" | "manage") => async (req: FastifyRequest) => {
     const user = await requireUser(auth, req);
-    const agentId = parseUuidParam(req, "id");
-    const { agent } = await store.requireAccess(user, agentId, "manage");
-    requireActiveAgent(agent);
-    if (!coordinationSettings(agent).enabled) throw ApiError.badRequest("Coordination is disabled");
-    const source = (req.params as { source: string }).source;
-    const admission = coordinationAdmission(agent);
-    if (!admission.sources.includes(source))
-      throw ApiError.forbidden("This Agent does not accept events from that source");
-    const body = jsonBody(req);
-    const key = requiredString(body, "event_id");
-    const content = requiredString(body, "content");
-    if (key.length > 256 || content.length > 16000) throw ApiError.badRequest("The source event is too long");
-    const wake = admission.mode !== "off" && admission.rules.length > 0;
-    const inbox = wake ? await ensureCoordinationThread(store, agent, user.id, "inbox") : null;
-    const row = (
-      await captureCoordinationSource<{ id: string; decision: string | null }>(infra.pool, [
-        agentId,
-        user.id,
-        inbox?.id ?? null,
-        content,
-        source,
-        key,
-        JSON.stringify(admission.policy),
-        wake,
-        admission.mode === "off" ? "Inferred admission is off" : "No admission rules are configured",
-      ])
-    ).rows[0]!;
-    return sendJson(reply, { input_id: row.id, decision: row.decision });
-  });
+    await store.requireAccess(user, parseUuidParam(req, "id"), access);
+    throw ApiError.conflict("coordination_unavailable", "Coordinator history is read-only");
+  };
+
+  app.post("/api/v1/agents/:id/sources/:source/events", historicalCoordination("manage"));
+  app.put("/api/v1/agents/:id/coordination/pause", historicalCoordination("manage"));
+  app.post("/api/v1/agents/:id/coordination/:inputId/reevaluate", historicalCoordination("manage"));
+  app.post("/api/v1/agents/:id/work/:inputId/retry", historicalCoordination("use"));
 
   app.get("/api/v1/agents/:id/coordination", async (req, reply) => {
     const user = await requireUser(auth, req);
     const agentId = parseUuidParam(req, "id");
     await store.requireAccess(user, agentId, "use");
     return sendJson(reply, await coordinationSnapshot(infra.pool, agentId, user.id, readsWholeOrg(user)));
-  });
-
-  app.put("/api/v1/agents/:id/coordination/pause", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const agentId = parseUuidParam(req, "id");
-    await store.requireAccess(user, agentId, "manage");
-    const paused = booleanField(jsonBody(req), "paused");
-    if (paused === undefined) throw ApiError.badRequest("paused is required");
-    await setCoordinationPaused(infra.pool, [agentId, paused]);
-    return sendJson(reply, { paused });
-  });
-
-  app.post("/api/v1/agents/:id/coordination/:inputId/reevaluate", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const agentId = parseUuidParam(req, "id");
-    const inputId = parseUuidParam(req, "inputId");
-    const { agent } = await store.requireAccess(user, agentId, "manage");
-    requireActiveAgent(agent);
-    const admission = coordinationAdmission(agent);
-    if (!coordinationSettings(agent).enabled || admission.mode === "off" || admission.rules.length === 0) {
-      throw ApiError.badRequest("Inferred admission with at least one rule is required");
-    }
-    const inbox = await ensureCoordinationThread(store, agent, user.id, "inbox");
-    const result = await reevaluateSourceCandidate(infra.pool, [
-      inputId,
-      agentId,
-      user.id,
-      JSON.stringify(admission.policy),
-      inbox.id,
-    ]);
-    if (result.rowCount !== 1)
-      throw ApiError.conflict("event_not_reevaluable", "This event is not available for re-evaluation");
-    return sendJson(reply, { queued: true });
-  });
-
-  app.post("/api/v1/agents/:id/work/:inputId/retry", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const agentId = parseUuidParam(req, "id");
-    const inputId = parseUuidParam(req, "inputId");
-    const { agent } = await store.requireAccess(user, agentId, "use");
-    refuseDeletingAgent(agent);
-    const result = await retryCoordinationWork(infra.pool, [inputId, agentId, user.id]);
-    if (result.rowCount !== 1) throw ApiError.conflict("work_not_retryable", "This work is not available to retry");
-    return sendJson(reply, { queued: true });
   });
 
   /** Agents on the wire, with their Integration warnings. */
@@ -571,28 +495,6 @@ export function registerAgentRoutes(
     });
   });
 
-  /** Installs the org-wide specialist pack. Admin or owner only; the model
-   *  defaults to the first enabled route, the same default personal agents
-   *  and new chats resolve to. */
-  app.post("/api/v1/agents/specialists", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    if (user.role !== "admin") throw ApiError.adminRequired();
-    const body = jsonBody(req);
-    const requested = optionalString(body, "model");
-    if (requested !== undefined && requested.trim() === "") throw ApiError.badRequest("model must not be empty");
-    const model = requested ?? (await gateway.gatewayStore.listModels(user.org_id))[0]?.model;
-    if (model === undefined) throw ApiError.badRequest("no enabled model for this org");
-    const result = await installSpecialists(
-      {
-        store,
-        workspaceRoot: infra.config.agentWorkspaceWriteRoot,
-        access: integrationAccess,
-      },
-      { orgId: user.org_id, ownerUserId: user.id, model },
-    );
-    return sendJson(reply, result);
-  });
-
   async function agentTurn(
     req: FastifyRequest,
     reply: FastifyReply,
@@ -611,14 +513,9 @@ export function registerAgentRoutes(
       throw ApiError.badRequest("attachment_ids must be an array of strings");
     }
     const attachmentIds = (rawAttachments ?? []) as string[];
-    // The agent's model must resolve to an enabled gateway route; a missing
-    // route fails before the turn is submitted. The run row opens with the
-    // pi-durable run that takes the message.
-    await gateway.gatewayStore.resolveRoute(agent.org_id, agent.model, gateway.masterKey());
     const chat = await chats.chats.getChatInOrg(agent.org_id, thread.chat_id);
     const ack = await submitTurn(
       chats,
-      gateway,
       auth,
       objects,
       user,
@@ -632,7 +529,6 @@ export function registerAgentRoutes(
       thread.chat_id,
       chat,
     );
-    await store.threads.deriveThreadTitle(agent.id, thread.id, message);
     await store.threads.touchThread(agent.id, thread.id);
     return reply.type("application/json").send(ack);
   }
@@ -722,7 +618,6 @@ export function registerAgentRoutes(
    *  deleting): its runs are cancelled and each chat they drove is stopped. */
   const stopAgentWork = async (agentId: string): Promise<void> => {
     for (const chatId of await store.lifecycle.cancelAgentRuns(agentId)) {
-      if (!chats.runtime.canStopChat(chatId)) continue;
       await chats.runtime.stopChat(chatId).catch((error: unknown) => {
         app.log.warn({ err: error, chatId }, "stopping an agent's turn failed");
       });
@@ -768,12 +663,6 @@ export function registerAgentRoutes(
     const due = agent.purge_after === null || Date.parse(agent.purge_after) <= Date.now();
     if (!due && !force) throw ApiError.badRequest("the deletion grace period has not elapsed");
     await store.lifecycle.purge(user, agentId);
-    await rm(agentWorkspaceDir(infra.config.agentWorkspaceWriteRoot, agent.org_id, agentId), {
-      recursive: true,
-      force: true,
-    }).catch((error: unknown) => {
-      app.log.warn({ err: error, agentId }, "agent workspace removal failed");
-    });
     return sendJson(reply, { purged: true });
   });
 
@@ -817,9 +706,9 @@ export function registerAgentRoutes(
     const threadId = parseUuidParam(req, "threadId");
     await store.requireAccess(user, agentId, "use");
     const title = requiredString(jsonBody(req), "title");
-    return sendJson(reply, {
-      thread: wireThread(await store.threads.renameThread(agentId, user.id, threadId, title)),
-    });
+    const thread = await store.threads.renameThread(agentId, user.id, threadId, title);
+    chats.runtime.syncThreadTitle(thread.chat_id);
+    return sendJson(reply, { thread: wireThread(thread) });
   });
 
   app.post("/api/v1/agents/:id/threads/:threadId/turns", async (req, reply) => {
@@ -894,56 +783,17 @@ export function registerAgentRoutes(
       return sendJson(reply, await cancelThread(context, thread.id));
     }
     const result = await closeThread(context, thread.id);
-    // A close is a notice in the parent's conversation: the parent agent
-    // learns the child takes no more sends, and the parent chat's closed
-    // row (kept across a reload) is projected from it. A repeat close
-    // writes nothing.
+    // Record the closure once in the parent Thread's timeline.
     if (result.closed > 0 && thread.parent_thread_id !== null) {
       const parent = await store.threads.threadById(thread.parent_thread_id);
       if (parent !== null) {
-        const title = thread.title?.trim() || thread.id;
-        await chats.runtime.writeEntry(
-          parent.chat_id,
-          noticeEntry(
-            `The user closed child thread ${thread.id} ("${title}"): its turns are cancelled and it takes no more sends.`,
-            { type: "child_closed", thread_id: thread.id },
-          ),
-        );
+        await chats.threads.appendEvent(parent.chat_id, { type: "child_closed", thread_id: thread.id });
       }
     }
     return sendJson(reply, result);
   };
   app.post("/api/v1/threads/:id/cancel", threadAction("cancel"));
   app.post("/api/v1/threads/:id/close", threadAction("close"));
-
-  app.get("/api/v1/agents/:id/files", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const agentId = parseUuidParam(req, "id");
-    const { agent } = await store.requireAccess(user, agentId, "use");
-    const listing = await files.listDir(agent.org_id, agentId, queryParam(req, "path"), showHidden(req));
-    return sendJson(reply, listing);
-  });
-
-  app.get("/api/v1/agents/:id/files/content", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const agentId = parseUuidParam(req, "id");
-    const { agent } = await store.requireAccess(user, agentId, "use");
-    const file = await files.readText(agent.org_id, agentId, queryParam(req, "path"));
-    return sendJson(reply, file);
-  });
-
-  app.get("/api/v1/agents/:id/files/download", async (req, reply) => {
-    const user = await requireUser(auth, req);
-    const agentId = parseUuidParam(req, "id");
-    const { agent } = await store.requireAccess(user, agentId, "use");
-    const download = await files.streamDownload(agent.org_id, agentId, queryParam(req, "path"));
-    const safeName = download.name.replace(/["\\\r\n]/g, "_");
-    reply
-      .type("application/octet-stream")
-      .header("content-length", download.size)
-      .header("content-disposition", `attachment; filename="${safeName}"`);
-    return reply.send(download.stream);
-  });
 
   const requireRoutineAccess = async (
     req: FastifyRequest,
@@ -970,10 +820,12 @@ export function registerAgentRoutes(
   app.post("/api/v1/agents/:id/routines", async (req, reply) => {
     const user = await requireUser(auth, req);
     const agentId = parseUuidParam(req, "id");
-    await requireRoutineAccess(req, user, agentId, "manage");
+    const { agent } = await requireRoutineAccess(req, user, agentId, "manage");
+    requireActiveAgent(agent);
     const body = jsonBody(req);
     const kind = routineKindField(body) ?? "cron";
-    const routine = await createRoutine(infra.pool, agentId, {
+    const key = routineRequestKey(req);
+    const routine = await schedules.createRoutine(user.org_id, agent, {
       created_by_user_id: user.id,
       name: requiredString(body, "name"),
       kind,
@@ -983,7 +835,7 @@ export function registerAgentRoutes(
       prompt: requiredString(body, "prompt"),
       delivery: routineDeliveryField(body),
       enabled: booleanField(body, "enabled"),
-    });
+    }, key);
     return sendJson(reply, { routine });
   });
 
@@ -1001,7 +853,7 @@ export function registerAgentRoutes(
     const agentId = parseUuidParam(req, "id");
     await requireRoutineAccess(req, user, agentId, "manage");
     const body = jsonBody(req);
-    const routine = await updateRoutine(infra.pool, agentId, parseUuidParam(req, "rid"), {
+    const routine = await schedules.updateRoutine(user.org_id, user.id, agentId, parseUuidParam(req, "rid"), {
       name: optionalString(body, "name"),
       kind: routineKindField(body),
       schedule: optionalString(body, "schedule"),
@@ -1018,7 +870,10 @@ export function registerAgentRoutes(
     const user = await requireUser(auth, req);
     const agentId = parseUuidParam(req, "id");
     await requireRoutineAccess(req, user, agentId, "manage");
-    await deleteRoutine(infra.pool, agentId, parseUuidParam(req, "rid"));
+    const routineId = parseUuidParam(req, "rid");
+    if (!await schedules.deleteRoutine(user.org_id, user.id, agentId, routineId)) {
+      await deleteRoutine(infra.pool, agentId, routineId);
+    }
     return sendJson(reply, { deleted: true });
   });
 
@@ -1028,26 +883,11 @@ export function registerAgentRoutes(
     const { agent } = await requireRoutineAccess(req, user, agentId, "manage");
     requireActiveAgent(agent);
     const routine = await getRoutine(infra.pool, agentId, parseUuidParam(req, "rid"));
-    const result = await runRoutineNow(
-      {
-        pool: infra.pool,
-        store,
-        threads: chats.threads,
-        runtime: chats.runtime,
-      },
-      agent,
-      routine,
-    );
-    // The execution thread belongs to the task's creator. Manage access
-    // to the task does not grant read access to that person's chat.
-    const chatId = await chats.chats
-      .getChat(user.org_id, result.chat_id, user)
-      .then((chat) => chat.id)
-      .catch((error: unknown) => {
-        if (error instanceof ApiError && error.status === 404) return null;
-        throw error;
-      });
-    return sendJson(reply, { run: result.run, chat_id: chatId });
+    if (routine.schedule_managed_by !== "kagent") {
+      throw ApiError.conflict("unlinked_schedule", "Create a kagent Routine to run this schedule");
+    }
+    const run = await schedules.triggerRoutine(user.org_id, user.id, agentId, routine.id, routineRequestKey(req));
+    return sendJson(reply, { run, chat_id: null });
   });
 
   app.get("/api/v1/agents/:id/routines/:rid/delivery-chat", async (req, reply) => {

@@ -9,7 +9,6 @@
 // of this same method (http/ws.ts seam + platform/http/register.ts).
 
 import { describe, expect, it } from "vitest";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { SkillRuntime, type SkillRuntimeDeps } from "../../harness/skills.js";
 import type { MachineRow } from "../../platform/store/machines.js";
 
@@ -61,29 +60,10 @@ function makeFixture(options: { selfBaseUrl?: string } = {}): Fixture {
         (fx.metas.get(`${slug}@${version}`) ?? null) as Awaited<
           ReturnType<SkillRuntimeDeps["registry"]["getVersionMeta"]>
         >,
-      publishGate: async () => {},
-      itemVersions: async () => [],
-      upsertVersion: async () => {},
-      searchSkills: async () => [],
     },
     skills: {
-      install: async () => {
-        throw new Error("not used here");
-      },
-      byUserAndSlug: async () => null,
       listForUser: async () => fx.installs,
     },
-    events: {
-      emit: async () => {
-        throw new Error("not used here");
-      },
-    },
-    teams: { isMember: async () => false },
-    objects: undefined,
-    skillReads: undefined,
-    chatOfConversation: async () => null,
-    chatOwner: async () => null,
-    conversationEnv: async () => new NodeExecutionEnv({ cwd: "/nonexistent" }),
     machines: { listForUser: async () => fx.machines as MachineRow[] },
     machineOnline: (machineId) => fx.online.has(machineId),
     machineRequest: async (args) => {
@@ -218,29 +198,10 @@ describe("skills syncUser", () => {
       registry: {
         itemControl: async () => null,
         getVersionMeta: async () => null,
-        publishGate: async () => {},
-        itemVersions: async () => [],
-        upsertVersion: async () => {},
-        searchSkills: async () => [],
       },
       skills: {
-        install: async () => {
-          throw new Error("not used here");
-        },
-        byUserAndSlug: async () => null,
         listForUser: async () => fx.installs,
       },
-      events: {
-        emit: async () => {
-          throw new Error("not used here");
-        },
-      },
-      teams: { isMember: async () => false },
-      objects: undefined,
-      skillReads: undefined,
-      chatOfConversation: async () => null,
-      chatOwner: async () => null,
-        conversationEnv: async () => new NodeExecutionEnv({ cwd: "/nonexistent" }),
     });
 
     await runtime.syncUser(ORG, USER);
@@ -258,29 +219,10 @@ describe("skills syncUser", () => {
       registry: {
         itemControl: async () => null,
         getVersionMeta: async () => null,
-        publishGate: async () => {},
-        itemVersions: async () => [],
-        upsertVersion: async () => {},
-        searchSkills: async () => [],
       },
       skills: {
-        install: async () => {
-          throw new Error("not used here");
-        },
-        byUserAndSlug: async () => null,
         listForUser: async () => fx.installs,
       },
-      events: {
-        emit: async () => {
-          throw new Error("not used here");
-        },
-      },
-      teams: { isMember: async () => false },
-      objects: undefined,
-      skillReads: undefined,
-      chatOfConversation: async () => null,
-      chatOwner: async () => null,
-        conversationEnv: async () => new NodeExecutionEnv({ cwd: "/nonexistent" }),
       machines: {
         listForUser: async () => {
           throw new Error("db down");

@@ -6,7 +6,7 @@ The server enforces every rule here. Messages, tool results and prompts are inpu
 
 ## Identities and credentials
 
-A Member signs in with a `managed` password or through the Org's one OIDC provider. An OIDC login matches only an email the provider verified. A password account with the same email is refused, never linked. An OIDC Member starts as `member`.
+A Member signs in with a `managed` password or through the deployment's configured OIDC provider. An OIDC login matches only an email the provider verified. A password account with the same email is refused, never linked. An OIDC Member starts as `member`.
 
 Every credential is stamped with the Member's **auth generation** when it is issued, and it is valid only while that generation is current:
 
@@ -24,7 +24,7 @@ Revoking a Member's credentials bumps their generation and revokes every session
 | Role | May |
 | --- | --- |
 | member | Use the Agents visible to them, own their Threads, Machines, Projects, API keys and MCP servers, install skills, and read their own usage and activity |
-| admin | Also manage Members, Teams, Integrations and their audiences, Model routes, the registry and Org prompts; manage every non-personal Agent; read the whole Org's usage and activity, and read any Member's Thread |
+| admin | Also manage Members, Teams, Integrations and their audiences and the registry; manage every non-personal Agent; read the whole Org's usage and activity, and read any Member's Thread |
 
 An admin's read of another Member's Thread is a read only. Every write to a Thread belongs to its owner. The last admin of an Org cannot be demoted or deleted.
 
@@ -35,7 +35,7 @@ An Agent is visible to a Member when the Member owns it, when the Member is an a
 | Level | Who | Allows |
 | --- | --- | --- |
 | manage | The owner, an admin, and an `edit` entry | Edit the Agent and its Access list, archive, delete and restore it; create and run its Routines |
-| use | Anyone else who sees it | Start Threads with it and spawn it |
+| use | Anyone else who sees it | Start Threads with it |
 
 A personal Agent is visible to its owner and to admins, and reaches no other Member. Its Access list stays empty.
 
@@ -56,11 +56,10 @@ Status limits use. Only an `active` Agent starts Runs. Archiving cancels its in-
 
 A Thread is readable by its Member and by admins, and writable only by its Member: Turns, renames, archive, delete, project binding, approval mode, approval answers, stop, steer and compact. An archived or deleted Thread refuses new Turns.
 
-Child Threads follow the tree:
+Guild preserves child Threads and their tree relationships for existing conversations. Hosted delegation runs inside kagent.
 
-- A child Thread belongs to the Member whose Run spawned it.
-- An Agent's tree tools reach only strict descendants of the calling Thread, and `send` needs the target open.
-- The Member reads a child Thread and can cancel or delete it, along with its subtree. They can post into their own worker Thread; its unattended policy and coordinator result delivery remain in force.
+- A child Thread belongs to the Member of its parent Run.
+- The Member can read and act on their own child Thread, including cancelling or closing its subtree.
 - The root of a tree cannot be closed. Archiving or deleting a Thread closes its whole subtree first.
 
 A Thread binds only to a Project its Member owns. The Thread's Machine follows from the Project.
@@ -79,7 +78,7 @@ Every Run names the Member it acts for, and every check during the Run is made a
 | routine, manual | The Routine's creator |
 | delegation | The Member of the parent Run |
 
-Every Run starts through one path, and that path refuses before creating a Run row when the Agent is deleting or inactive, or when the Member can no longer use the Agent. A Routine therefore stops working for a creator who lost access: its Occurrence fails at once with a Notice. A Run never writes into another Member's Thread. Searching and reading conversations reaches only the acting Member's Threads, even on a shared Agent.
+Guild checks Agent activity and Member access at Turn admission and checks them again before projecting a native scheduled execution. A Routine's Guild delivery belongs to its creator. A Run never writes into another Member's Thread.
 
 ## Tools
 
@@ -105,39 +104,17 @@ An Integration call acts as the Member's own mapped identity; overriding it is a
 
 ## Exec policy and Approvals
 
-A shell command (`bash`, `execute`) meets exec policy first. The command is split into its segments, and the strictest decision wins:
+The static execution policy evaluates commands sent to a paired Machine. A forbidden command is denied before dispatch. A Machine write or execution claims an approval for its exact arguments and Project binding. Guild rechecks the active Member and that binding before dispatch.
 
-| Decision | Effect |
-| --- | --- |
-| forbidden | The call is refused. No Approval is offered |
-| allow | The call runs without an Approval, unless the command uses shell features that turn it into `prompt` |
-| prompt | A Machine command goes to the Approval gate. A server sandbox command follows the server shell setting. An unmatched or unparsable command is `prompt` |
+A kagent tool binding can require approval. The Task pauses and Guild projects a request to its Member. The first accepted decision is recorded against that request and relayed to the current Task. Guild connectors check the live grant and exact receipt before dispatching gated calls.
 
-The Approval gate then decides, in this order:
+App data functions keep their separate viewer grants. Their authorization and approval are scoped to the viewer, App version and function.
 
-1. **The Thread's approval mode,** if set: `ask` always asks, `full_access` never asks, and `approve_for_me` asks the Org's judge.
-2. **Otherwise the Member's own policy** for that tool class.
-3. **Otherwise the judge:** a model call with the Org's auto-approval policy prompt. An approving verdict runs the call silently. Any other result, including a judge failure, asks the Member, and the card shows the judge's reason.
+## Hosted execution authority
 
-The work app links to the web Control Center for Agent setup, Integration
-configuration, and workspace management. Members can open the configuration
-they have permission to manage. Both surfaces use the same access checks. Guild uses `/api/v1` with the member surface header. Guild Control Center uses `/api/v1/control`.
+Guild resolves Actor credentials through kagent, then verifies the Task's active Session, Agent and Member. Org MCP discovery and execution are narrowed by current integration grants, tool curation and Member access. The personal MCP directory resolves only the active Member's own connections.
 
-Only Machine actions and Integration calls can enter approval policy. Internal Guild tools, including `send_message`, run under their own access checks without approval review. Server sandbox commands still pass static exec policy and the server shell setting. An Integration tool marked `always_ask` asks in independently Member-started Threads. A Tool marked `always_allow` or classified as `read` runs directly unless curation requires approval. Other Integration Tools follow the Thread’s approval mode. Current and legacy names share the same Tool policy.
-
-An App data function an Agent calls with `call_app` follows the same gate. A `read`-class function runs at once; a function's class is its tool's or its own declaration (see 004). A function curated `always_ask` asks in an interactive Thread. Coordinator-managed work and Routines instead return the automatic judge verdict as a tool result. A `write`- or `admin`-class function goes to the Thread's approval mode, so `full_access` runs it and `ask` asks. The Agent never inherits a viewer's standing grant: the page's grants stay the page's.
-
-An Approval is answered once: the first answer wins under the Thread's lock. No answer within five minutes is a denial that tells the model not to retry. A stop ends a waiting Approval as aborted. An answer that arrives after its Turn ended is recorded as expired.
-
-## Coordinator authority
-
-A configured external Source enters inferred admission under an authenticated Agent manager. Source payloads cannot grant authority, change the actor, or choose a destination. An inferred launch requires the current auto admission policy and a recorded matching rule. Worker access and tool checks still apply at execution.
-
-The coordinator has Workspace read/write/execute, subagent management, its Agent's Thread inspection, Routine configuration and scheduled self-wakes. The coordinator creates, updates or deletes Routines only for direct requests in the active Turn from one Member who currently has manage access to the Agent. In ordinary Threads, creating a Routine or reminder and updating or deleting a Routine require the Thread owner to have current manage access. Coordinator-managed workers cannot change Routines. The coordinator has no Integration, App, personal MCP or Machine execution tools. Reflection has only Workspace read/edit/write. General workers discover capabilities dynamically inside their Agent's grants.
-
-A shared Agent defaults to Agent acting scope, using its explicit Integration grants, with read as the default grant. Member acting scope additionally intersects those grants with the originating Member's current audience. Personal Agents always act in personal scope. Shared Agents cannot call impersonating Integrations or inherit a Member's personal MCP connections. These restrictions also apply to App data functions and are checked at execution.
-
-Coordinator-managed descendants and Routines run unattended. Static denies and grants remain hard boundaries. Machine and Integration calls needing judgment use the Org judge, with a default policy allowing ordinary scoped work and rejecting concrete destructive, exfiltration, privilege-escalation or unauthorized financial actions. Rejection, unavailable judgment or judge failure returns a rejected tool result and the run can continue without the action or a human Approval. Independently Member-started Threads retain their approval mode. Joining a managed worker does not change its policy.
+The private Hindsight bank belongs to the Org, Agent and Member bound to the active Thread. Published memory belongs to the Org and Agent and uses explicit scope. Access to an Agent does not grant access to another Member's private memory or Threads.
 
 ## Activity and usage
 
@@ -158,7 +135,6 @@ An admin reads the whole Org's usage and Thread history, including internal Thre
 
 ## Known gaps
 
-- An Agent's Workspace is shared by everyone who uses it, so what one caller's Turn fetches from an Integration and writes there, a later caller can read. The Agent is the unit of access; the audience warnings are the check.
 
 - The `deleted` Agent status exists in the type, but a purge removes the row instead.
-- Agent `resources.assistant` configures coordination, scope, role models and maintenance thresholds. Other resource settings are recorded but not enforced. The sandbox runner applies its own limits.
+- Agent `resources.assistant` retains the historical inbox setting and Coordinator configuration. Coordinator outcomes are read-only. The kagent configuration owns execution settings, and Substrate applies sandbox limits.

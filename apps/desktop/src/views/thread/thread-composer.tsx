@@ -164,15 +164,11 @@ export function ThreadComposer({
   holdingFirstSend,
   openGenerating,
   stopping,
-  models,
-  model,
   access,
   currentProject,
   machineLabel,
   machineOnline,
   setComposerEl,
-  onConfigureModels,
-  agentModelUnavailable,
 }: {
   assistantInbox: boolean;
   composer: ComposerHandle;
@@ -191,8 +187,6 @@ export function ThreadComposer({
   holdingFirstSend: boolean;
   openGenerating: boolean;
   stopping: Record<string, true>;
-  models: readonly unknown[] | null;
-  model: string;
   access: {
     readOnly: boolean;
     unknown: boolean;
@@ -205,8 +199,6 @@ export function ThreadComposer({
   machineLabel?: string | null;
   machineOnline?: boolean;
   setComposerEl: (el: HTMLDivElement | null) => void;
-  onConfigureModels?: () => void;
-  agentModelUnavailable: boolean;
 }) {
   const {
     fileStore,
@@ -252,7 +244,6 @@ export function ThreadComposer({
   const hasContent = !!prompt.trim() || pending.length > 0;
   const mode = sendButtonState({
     hasContent,
-    hasModel: !!model,
     generating,
     stopping: !!viewChatId && !!stopping[viewChatId],
     submitting,
@@ -478,7 +469,7 @@ export function ThreadComposer({
               }
             }}
             rows={1}
-            placeholder={models === null || model ? "Type / for skills and commands" : "No model available"}
+            placeholder="Type / for skills and commands"
             data-scrollable
             // Not disabled while streaming: a disabled focused element blurs
             // to body, and the composer must keep focus/caret during
@@ -486,7 +477,6 @@ export function ThreadComposer({
             // disabled) for the held first send too — the screen stays
             // frozen with the sent text until navigation.
             readOnly={holdingFirstSend || navigating}
-            disabled={models !== null && !model}
             aria-label="Message"
             className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-3 pb-2 pt-3 text-foreground shadow-none"
           />
@@ -507,15 +497,10 @@ export function ThreadComposer({
               </Button>
               <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
-              {(models?.length === 0 || agentModelUnavailable) && (
-                onConfigureModels
-                  ? <Button type="button" variant="ghost" size="sm" onClick={onConfigureModels}>Configure models</Button>
-                  : <span className="text-muted-foreground">Ask an admin to enable a model</span>
-              )}
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
               {!assistantInbox && (
-                <ContextRing chatId={viewChatId} model={model} />
+                <ContextRing chatId={viewChatId} />
               )}
               <Button
                 size="icon"
@@ -529,7 +514,7 @@ export function ThreadComposer({
                   navigating ||
                   mode === "pending" ||
                   mode === "stopping" ||
-                  (mode === "send" && (!model || !hasContent))
+                  (mode === "send" && !hasContent)
                 }
                 title={
                   mode === "stopping"

@@ -1,68 +1,8 @@
 # @guild/integration-sdk
 
-The contract between Guild and an integration plugin, the request helpers
-every integration builds on, and the `guild-plugin` CLI that packs,
-publishes and catalogs plugin bundles. The server's built-in integrations
-use the same package.
-
-## A plugin
-
-A plugin repository holds one module whose default export is an
-`IntegrationPlugin`:
-
-```ts
-import { probe, fetchTimeout, PROBE_TIMEOUT_MS, secret, type IntegrationPlugin } from "@guild/integration-sdk";
-
-const plugin: IntegrationPlugin = {
-  manifest: {
-    name: "acme",                 // the slug: [a-z0-9_-], not a built-in's
-    title: "Acme",
-    version: "1.0.0",             // bump for every release
-    publisher: "Acme Inc.",
-    summary: "One line for the integrations list",
-    description: "What the agent reads about the integration",
-    docs_url: null,
-    categories: ["search"],
-    traits: { web_search: "search" },   // trait -> the tool implementing it
-    auth_kind: "org_secret",
-    identity_key: "email",
-    fields: [
-      { name: "base_url", kind: "string", label: "API URL", required: true, default: null, help: null, placeholder: null },
-      { name: "token", kind: "secret", label: "API token", required: true, default: null, help: null, placeholder: null,
-        obtain: "Create one under **Settings → API tokens** with the `read` scope." },
-    ],
-    tools: [
-      { name: "search", class: "read", description: "Search Acme", parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
-    ],
-  },
-  async testConnection(config, secrets) {
-    await probe(fetch(`${config.base_url}/me`, fetchTimeout(PROBE_TIMEOUT_MS, { headers: { authorization: `Bearer ${secret(secrets, "token")}` } })), "acme");
-  },
-  async execute(config, tool, args, secrets, actingAs) {
-    // return { content } — a failure the model should read is a thrown Error
-    return { content: "…" };
-  },
-};
-
-export default plugin;
-```
-
-- **Settings** are the `fields`; `secret`-kind fields are stored encrypted
-  and reach `testConnection`/`execute` as `secrets` pairs, never in config.
-  A field's `obtain` (markdown) tells the admin where the value comes from;
-  the configuration page shows it beside the input.
-- **README.md** beside the plugin (the entry's folder or any parent up to
-  the working directory) is the landing page admins read before
-  installing: what agents can do, what to prepare, the setup steps,
-  permissions and troubleshooting. `pack` puts it in the bundle next to
-  `logo.svg`; the catalog page reads it from the bundle without running
-  the plugin.
-- **Tool classes** (`read`, `write`, `admin`) are the policy floor: members
-  get `read` tools by default.
-- **Traits** (`web_search`, `web_fetch`) give a tool Guild's shared name,
-  description and argument schema; the org picks one provider per trait.
-- The plugin runs in a worker thread of the Guild server. It has network
-  and filesystem access, so admins approve each exact bundle.
+The MCP integration manifest contract and the `guild-plugin` CLI for packing,
+publishing, and cataloging plugin bundles. Guild uses the same manifests for
+its built-in MCP integrations.
 
 ## Build and ship
 
@@ -80,7 +20,7 @@ public repository (served as a URL) or a private GitHub/GitLab repository
 
 ## MCP plugins
 
-A plugin can wrap a remote MCP server instead of running code. Its module
+A published integration connects to a remote MCP server. Its module
 exports `mcpIntegration(...)`: the server, the settings an admin fills in,
 and how they reach the server as headers. It declares no tools: Guild
 discovers them live once an admin configures the integration.

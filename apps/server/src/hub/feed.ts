@@ -494,7 +494,7 @@ export class FeedForwarder implements GenerationStreamSink {
       this.contextUsages.delete(chatId);
       return;
     }
-    const capture = await captureThreadState(this.ctx, this.ctx.pool, orgId, chatId);
+    const capture = await captureThreadState(this.ctx, orgId, chatId);
     await this.publishContextUsage(chatId, orgId, userId);
     const dedupe = threadStateWire({ ...capture, seq: 0 });
     if (!force && this.views.get(chatId) === dedupe) return;

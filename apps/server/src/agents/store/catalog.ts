@@ -83,27 +83,7 @@ export class AgentCatalog {
     private readonly pool: PlatformPool,
     private readonly chats: Pick<ChatStore, "createChatOn">,
     private readonly agentGrants: AgentGrants,
-    /** Seeds a new agent's workspace config files; absent: none seeded. */
-    private readonly seedFiles?: (agent: {
-      id: string;
-      org_id: string;
-    }) => Promise<unknown>,
   ) {}
-
-  /** Seeds the workspace config files for a new agent. Best-effort: a
-   *  missing volume or a permission error must not fail the create. */
-  private async seedWorkspace(agent: {
-    id: string;
-    org_id: string;
-    name: string;
-  }): Promise<void> {
-    if (this.seedFiles === undefined) return;
-    try {
-      await this.seedFiles(agent);
-    } catch {
-      // The next turn seeds it again through the runtime path.
-    }
-  }
 
   /** Creates the agent, its first thread and that thread's chat journal
    *  row in one transaction. The owner is the caller. */
@@ -163,23 +143,12 @@ export class AgentCatalog {
     }
     const agent = await this.fetchById(user.org_id, id);
     if (agent === null) throw ApiError.internal("agent insert lost its row");
-    await this.seedWorkspace(agent);
     return agent;
   }
 
-  /** The org's first enabled model — the default for a personal agent. */
-  private async defaultModel(orgId: string): Promise<string | null> {
-    const res = await this.pool.query<{ model: string }>(
-      "SELECT model FROM model_routes WHERE org_id = $1 AND enabled ORDER BY model LIMIT 1",
-      [orgId],
-    );
-    return res.rows[0]?.model ?? null;
-  }
-
   /** The caller's personal agent, created on first use. One per user, always
-   *  private, and exempt from deletion. Returns null when the org has no
-   *  enabled model to give it. */
-  async ensurePersonalAgent(user: UserRow): Promise<Agent | null> {
+   *  private, and exempt from deletion. kagent supplies its runtime model. */
+  async ensurePersonalAgent(user: UserRow): Promise<Agent> {
     return this.ensurePersonalAgentFor(user.org_id, user.id);
   }
 
@@ -188,12 +157,12 @@ export class AgentCatalog {
   async ensurePersonalAgentFor(
     orgId: string,
     userId: string,
-  ): Promise<Agent | null> {
+  ): Promise<Agent> {
     const find = async (): Promise<Agent | null> => {
       const res = await this.pool.query<Record<string, unknown>>(
         `SELECT ${AGENT_COLUMNS} FROM agents a
-         WHERE a.owner_user_id = $1 AND a.is_personal AND a.status <> 'deleted' LIMIT 1`,
-        [userId],
+         WHERE a.owner_user_id = $1 AND a.org_id = $2 AND a.is_personal AND a.status <> 'deleted' LIMIT 1`,
+        [userId, orgId],
       );
       const row = res.rows[0];
       return row === undefined ? null : toAgent(row);
@@ -201,17 +170,14 @@ export class AgentCatalog {
     const existing = await find();
     if (existing !== null) return existing;
 
-    const model = await this.defaultModel(orgId);
-    if (model === null) return null;
     try {
       await this.pool.query(
         `INSERT INTO agents (id, org_id, owner_user_id, name, model, tools, tools_mode, visibility, resources, is_personal)
-         VALUES ($1, $2, $3, 'Assistant', $4, $5::jsonb, 'all', 'private', $6::jsonb, true)`,
+         VALUES ($1, $2, $3, 'Assistant', 'assistant', $4::jsonb, 'all', 'private', $5::jsonb, true)`,
         [
           uuidv7(),
           orgId,
           userId,
-          model,
           jsonbText(DEFAULT_AGENT_TOOLS),
           jsonbText(DEFAULT_AGENT_RESOURCES),
         ],
@@ -219,9 +185,9 @@ export class AgentCatalog {
     } catch (error) {
       if ((error as { code?: string }).code !== "23505") throw error;
     }
-    const created = await find();
-    if (created !== null) await this.seedWorkspace(created);
-    return created;
+    const personal = await find();
+    if (!personal) throw ApiError.internal("personal Agent insert lost its row");
+    return personal;
   }
 
   /** Visibility-filtered list, newest first. */

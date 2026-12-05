@@ -7,27 +7,19 @@ const count = new Intl.NumberFormat("en", { notation: "compact", maximumFraction
 
 /** The composer's context meter. The chat's usage arrives over the member
  *  socket (its sync bracket, then every turn end and compaction); the
- *  denominator is the selected model's context window from the pushed
- *  model list. */
-export function ContextRing({ chatId, model }: { chatId: string | null; model: string }) {
+ *  denominator is the measured model's context window from the pushed
+ *  historical model catalog. */
+export function ContextRing({ chatId }: { chatId: string | null }) {
   const pushed = useContextUsage(chatId);
   const models = useSyncExternalStore(subscribeModels, modelsSnapshot, modelsSnapshot);
-  const max = models?.find((m) => m.id === model)?.context_window ?? null;
-  const usage = pushed === undefined ? undefined : { ...pushed, max };
-  const known = usage?.tokens != null && usage.max != null && usage.max > 0;
-  const percent = known ? Math.round((usage.tokens! / usage.max!) * 100) : null;
+  const max = models?.find((m) => m.id === pushed?.usage_model)?.context_window ?? null;
+  const tokens = pushed?.tokens;
+  if (tokens == null) return null;
+  const percent = max && max > 0 ? Math.round((tokens / max) * 100) : null;
   const fill = percent === null ? 0 : Math.max(0, Math.min(100, percent));
-  const label = known
-    ? `Context: ~${count.format(usage.tokens!)} / ${count.format(usage.max!)} tokens (${percent}%). Last completed request, including its response${usage.usage_model !== model ? `; measured on ${usage.usage_model_alias ?? "a model the catalog no longer lists"}` : ""}.`
-    : !chatId
-      ? "Context usage available after the first response"
-      : !model
-        ? "Choose a model to see context usage"
-        : usage === undefined
-          ? "Loading context usage"
-          : usage.tokens != null && max === null
-            ? "Context usage unavailable"
-            : "Context usage available after the next response";
+  const label = percent === null
+    ? `Historical context: ~${count.format(tokens)} tokens`
+    : `Historical context: ~${count.format(tokens)} / ${count.format(max!)} tokens (${percent}%)`;
   const color =
     percent !== null && percent >= 95
       ? "text-destructive"

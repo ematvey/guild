@@ -2,13 +2,36 @@
 // from config.env): bind address, Postgres, ClickHouse, S3, secrets, the
 // sandbox runner, and the runtime tunables.
 
+import type { RemoteImagesPolicy } from "@guild/wire/types";
 import path from "node:path";
 import { createRequire } from "node:module";
 
 const serverManifest = createRequire(import.meta.url)("../package.json");
 export const GUILD_TS_SERVER_VERSION: string = serverManifest.version;
 
+export interface OidcProviderConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+}
+
+export function oidcProviderKey(provider: OidcProviderConfig): string {
+  return JSON.stringify([provider.issuer, provider.clientId]);
+}
+
+export interface KagentConfig {
+  url: string;
+  personalAgent: string;
+  titleModel?: { url: string; model: string };
+  agents: ReadonlyMap<string, string>;
+}
+
 export interface Config {
+  oidc?: OidcProviderConfig;
+  mcpGateway?: string;
+  remoteImages: RemoteImagesPolicy;
+  kagent: KagentConfig;
+  hindsight?: { url: string; apiKey?: string };
   /** Version baked into this server image, including temporary develop stamps. */
   serverVersion: string;
   serverCommit?: string;
@@ -17,8 +40,7 @@ export interface Config {
   bindPort: number;
   /** pino log level (GUILD_LOG_LEVEL). */
   logLevel: string;
-  /** Platform Postgres (GUILD_DATABASE_URL) — the same database the
-   *  pi-durable storage uses. */
+  /** Guild Postgres (GUILD_DATABASE_URL). */
   databaseUrl: string;
   /** 64 hex chars = 32-byte AES-256-GCM master key for stored secrets
    *  (GUILD_MASTER_KEY_HEX). */
@@ -41,15 +63,7 @@ export interface Config {
   clickhouseDatabase: string;
   clickhouseUser: string;
   clickhousePassword: string;
-  /** Static internal API key accepted by the gateway auth path (both LLM
-   *  endpoint shapes). Never issued or returned by the public API; the
-   *  pi-durable harness calls /openai/v1 over loopback with it.
-   *  Internal calls are org-scoped via the x-guild-org-id request header
-   *  and metered like external clients (platform/usage.ts). */
-  internalKey: string | null;
-  /** Base URL this process reaches ITSELF at (GUILD_SELF_BASE_URL, default
-   *  http://127.0.0.1:<bindPort>) — the model provider's loopback target
-   *  (spec decision 7). */
+  /** Loopback URL used by the Skill runtime (GUILD_SELF_BASE_URL). */
   selfBaseUrl: string;
   /** Upstream Faro receiver for browser telemetry proxying (/faro/collect)
    *  (GUILD_FARO_URL). Empty disables the endpoint. */
@@ -63,36 +77,11 @@ export interface Config {
    *  harnesses set it lower so the shared dev server's connection budget
    *  fits several suites. */
   poolMax: number;
-  /** Server-side data dir (GUILD_DATA_DIR, default ./data): the workspace
-   *  session root (workspaces/<org>/<name>) lives under it. */
-  dataDir: string;
-  /** Root of the agent workspace volume as the server sees it
-   *  (GUILD_AGENT_WORKSPACE_ROOT, default /workspaces): agent subpaths
-   *  resolve under it for the file browser. */
-  agentWorkspaceRoot: string;
-  /** The same workspace volume mounted read-write, used only for delegation
-   *  artifact transfer (the file browser and runtime reads stay read-only). */
-  agentWorkspaceWriteRoot: string;
-  /** Whether server-side executors may run shell tools at all
-   *  (GUILD_ALLOW_SHELL_TOOLS; default on with a sandbox runner, off
-   *  otherwise — machine `execute` calls ride the exec policy instead). */
+  /** Enables the paired-Machine project_execute tool (GUILD_ALLOW_SHELL_TOOLS=1). */
   allowShellTools: boolean;
-  /** Where server-side tools run (GUILD_SANDBOX): `runner` — gVisor
-   *  sandboxes via the sandbox runner; `inprocess-unsafe` — in the server
-   *  process, unconfined (tests/dev only, refused in production). Default:
-   *  runner when GUILD_SANDBOX_RUNNER_URL is set, else inprocess-unsafe
-   *  outside production; production requires the runner. */
-  sandbox: SandboxConfig;
-  /** Approval card deadline (GUILD_APPROVAL_TIMEOUT_MS, default 5 min);
-   *  the gate auto-denies when it lapses. */
-  approvalTimeoutMs: number;
   /** Machine-tool dispatch deadline (GUILD_CLIENT_TOOL_TIMEOUT_MS, default
    *  5 min). */
   clientToolTimeoutMs: number;
-  /** Base delay of the durable generation retry backoff
-   *  (GUILD_RETRY_BASE_DELAY_MS, default 2000 — pi-durable's own default).
-   *  Tests lower it so a 404-wrapped-as-502 does not cost 2+4+8 seconds. */
-  retryBaseDelayMs: number;
   /** Exec-policy base rules file (GUILD_EXEC_POLICY_RULES). Default: the
    *  bundled assets/exec_policy_base.rules. */
   execPolicyRulesPath: string | null;
@@ -104,48 +93,12 @@ export interface Config {
    *  provider whether the account still exists
    *  (GUILD_IDP_RECHECK_SECONDS, default 900; 0 disables the recheck). */
   idpRecheckSeconds: number;
-  /** Worker-per-chat mode: "on" forks a worker per active chat and the
-   *  server holds no harness; "off" (default) runs everything in-process. */
-  workerMode: "off" | "on";
-  /** Most forked workers alive at once (GUILD_WORKER_LIMIT, default 16). */
-  workerLimit: number;
-  /** How long an idle worker lives before it is reaped
-   *  (GUILD_WORKER_IDLE_MS, default 5 min). */
-  workerIdleMs: number;
-  /** The bun binary workers fork under (GUILD_BUN_BIN). Null: the server's
-   *  own runtime when it is bun, else `bun` from PATH. */
-  bunBin: string | null;
-  /** Host root of plain chats' in-process sandbox dirs
-   *  (GUILD_SANDBOX_ROOT, default /tmp/guild-sandboxes). */
-  sandboxRoot: string;
-  /** Routine scheduler loop (GUILD_AGENTS_SCHEDULER=off disables it).
-   *  Default: on in the server, off under NODE_ENV=test. */
-  agentsScheduler: boolean;
   /** Deepest agent-tree node a spawn may create (GUILD_AGENT_MAX_DEPTH,
    *  default 3). A root thread has depth 0. */
   agentMaxDepth: number;
   /** Most child threads one node may own (GUILD_AGENT_MAX_CHILDREN,
    *  default 16). Children are counted per thread node, not per run. */
   agentMaxChildrenPerNode: number;
-}
-
-export type SandboxConfig = { mode: "runner"; runnerUrl: string; runnerToken: string } | { mode: "inprocess-unsafe" };
-
-export function parseSandboxConfig(env: NodeJS.ProcessEnv): SandboxConfig {
-  const runnerUrl = env.GUILD_SANDBOX_RUNNER_URL;
-  const production = env.NODE_ENV === "production";
-  const mode = env.GUILD_SANDBOX ?? (runnerUrl ? "runner" : "inprocess-unsafe");
-  if (mode === "runner") {
-    if (!runnerUrl) throw new Error("GUILD_SANDBOX=runner requires GUILD_SANDBOX_RUNNER_URL");
-    const runnerToken = env.GUILD_SANDBOX_RUNNER_TOKEN ?? "";
-    if (runnerToken.length < 16) throw new Error("GUILD_SANDBOX_RUNNER_TOKEN must be set (16+ chars)");
-    return { mode, runnerUrl: parseUrl(runnerUrl, "GUILD_SANDBOX_RUNNER_URL").replace(/\/+$/, ""), runnerToken };
-  }
-  if (mode === "inprocess-unsafe") {
-    if (production) throw new Error("GUILD_SANDBOX=inprocess-unsafe is refused when NODE_ENV=production");
-    return { mode };
-  }
-  throw new Error(`GUILD_SANDBOX must be runner or inprocess-unsafe (got ${mode})`);
 }
 
 export const DEFAULT_BIND_ADDR = "0.0.0.0:8080";
@@ -213,13 +166,61 @@ const PLACEHOLDER_SECRETS = new Set([
   "0".repeat(64),
   "change-me",
   "change-me-internal-key",
-  "change-me-sandbox-runner-token",
 ]);
 
 function rejectPlaceholder(value: string, label: string, production: boolean): void {
   if (production && PLACEHOLDER_SECRETS.has(value)) {
     throw new Error(`${label} is still the example placeholder; generate a real secret`);
   }
+}
+
+function parseOidcProvider(env: NodeJS.ProcessEnv): OidcProviderConfig | undefined {
+  const issuer = env.GUILD_OIDC_ISSUER?.trim();
+  const clientId = env.GUILD_OIDC_CLIENT_ID?.trim();
+  const clientSecret = env.GUILD_OIDC_CLIENT_SECRET;
+  if (!issuer && !clientId && !clientSecret) return undefined;
+  if (!issuer || !clientId || !clientSecret) {
+    throw new Error("OIDC requires GUILD_OIDC_ISSUER, GUILD_OIDC_CLIENT_ID and GUILD_OIDC_CLIENT_SECRET");
+  }
+  const url = new URL(issuer);
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+      || url.username || url.password || url.hash || url.search) {
+    throw new Error("GUILD_OIDC_ISSUER must be an HTTPS issuer URL (HTTP is allowed on loopback)");
+  }
+  return { issuer: issuer.replace(/\/+$/, ""), clientId, clientSecret };
+}
+
+function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
+  const name = "[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?";
+  const endpoint = new RegExp(`^${name}/${name}$`);
+  const personalAgent = env.GUILD_KAGENT_PERSONAL_AGENT?.trim() || "kagent/guild-assistant";
+  if (!endpoint.test(personalAgent)) throw new Error("GUILD_KAGENT_PERSONAL_AGENT must be namespace/name");
+  const configured: unknown = JSON.parse(env.GUILD_KAGENT_AGENTS || "{}");
+  if (!configured || typeof configured !== "object" || Array.isArray(configured)) {
+    throw new Error("GUILD_KAGENT_AGENTS must map Guild Agent IDs to kagent namespace/name");
+  }
+  const agents = new Map<string, string>();
+  for (const [id, agent] of Object.entries(configured)) {
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || typeof agent !== "string" || !endpoint.test(agent)) {
+      throw new Error("GUILD_KAGENT_AGENTS must map canonical Guild Agent IDs to kagent namespace/name");
+    }
+    agents.set(id, agent);
+  }
+  const titleUrl = env.GUILD_TITLE_MODEL_URL?.trim();
+  const titleModel = env.GUILD_TITLE_MODEL?.trim();
+  if (!!titleUrl !== !!titleModel) throw new Error("Title generation requires GUILD_TITLE_MODEL_URL and GUILD_TITLE_MODEL");
+  const completionUrl = titleUrl ? new URL(titleUrl) : undefined;
+  if (completionUrl && (!["http:", "https:"].includes(completionUrl.protocol) || completionUrl.username
+      || completionUrl.password || completionUrl.search || completionUrl.hash)) {
+    throw new Error("GUILD_TITLE_MODEL_URL must be an HTTP(S) chat-completions URL");
+  }
+  return {
+    url: parseUrl(env.GUILD_KAGENT_URL || "http://kagent-controller.kagent.svc.cluster.local:8083", "GUILD_KAGENT_URL"),
+    personalAgent,
+    agents,
+    ...(completionUrl && titleModel ? { titleModel: { url: completionUrl.href, model: titleModel } } : {}),
+  };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -231,34 +232,35 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   rejectPlaceholder(masterKeyHex, "GUILD_MASTER_KEY_HEX", production);
   rejectPlaceholder(jwtSecret, "GUILD_JWT_SECRET", production);
   const apiUrl = (env.GUILD_API_URL ?? DEFAULT_API_URL).replace(/\/+$/, "");
-  const internalKey = env.GUILD_INTERNAL_KEY ?? null;
-  if (internalKey !== null) rejectPlaceholder(internalKey, "GUILD_INTERNAL_KEY", production);
   const selfBaseUrl = parseUrl(env.GUILD_SELF_BASE_URL ?? `http://127.0.0.1:${bind.port}`, "GUILD_SELF_BASE_URL");
   const faroUrl = env.GUILD_FARO_URL ?? DEFAULT_FARO_URL;
   const webDistDir =
     env.GUILD_WEB_DIST === undefined || env.GUILD_WEB_DIST === "" ? defaultWebDistDir() : env.GUILD_WEB_DIST;
-  const sandbox = parseSandboxConfig(env);
-  if (sandbox.mode === "runner") {
-    rejectPlaceholder(sandbox.runnerToken, "GUILD_SANDBOX_RUNNER_TOKEN", production);
-  }
-  const allowShellTools =
-    env.GUILD_ALLOW_SHELL_TOOLS === undefined || env.GUILD_ALLOW_SHELL_TOOLS === ""
-      ? sandbox.mode === "runner"
-      : env.GUILD_ALLOW_SHELL_TOOLS === "1";
-  const approvalTimeoutMs = positiveInt(env, "GUILD_APPROVAL_TIMEOUT_MS", 300_000);
+  const allowShellTools = env.GUILD_ALLOW_SHELL_TOOLS === "1";
   const clientToolTimeoutMs = positiveInt(env, "GUILD_CLIENT_TOOL_TIMEOUT_MS", 300_000);
   const poolMax = positiveInt(env, "GUILD_POOL_MAX", 10);
-  // Absolute: the workspace root and sandbox root must not depend on the
-  // server process's cwd (pi-durable re-resolves tool cwds against it).
-  const dataDir = path.resolve(env.GUILD_DATA_DIR ?? "./data");
   const tracePayloads = env.GUILD_TRACE_PAYLOADS !== "0";
+  const remoteImages = env.GUILD_REMOTE_IMAGES ?? "auto";
+  if (remoteImages !== "auto" && remoteImages !== "click" && remoteImages !== "never") {
+    throw new Error("GUILD_REMOTE_IMAGES must be auto, click or never");
+  }
+
   return {
+    oidc: parseOidcProvider(env),
+    mcpGateway: env.GUILD_MCP_GATEWAY_URL
+      ? parseUrl(env.GUILD_MCP_GATEWAY_URL, "GUILD_MCP_GATEWAY_URL")
+      : undefined,
+    remoteImages,
+    kagent: parseKagentConfig(env),
+    hindsight: env.GUILD_HINDSIGHT_URL ? {
+      url: parseUrl(env.GUILD_HINDSIGHT_URL, "GUILD_HINDSIGHT_URL"),
+      apiKey: env.GUILD_HINDSIGHT_API_KEY || undefined,
+    } : undefined,
     serverVersion: GUILD_TS_SERVER_VERSION,
     serverCommit: serverManifest.guildBuildCommit,
     faroUrl,
     webDistDir,
     controlDistDir: env.GUILD_CONTROL_DIST || path.resolve(process.cwd(), "../control-center/dist"),
-    internalKey,
     selfBaseUrl,
     clickhouseUrl,
     clickhouseDatabase: env.GUILD_CLICKHOUSE_DATABASE ?? DEFAULT_CLICKHOUSE_DATABASE,
@@ -277,36 +279,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     apiUrl,
     releaseRepository: env.GUILD_RELEASE_REPOSITORY || null,
     poolMax,
-    dataDir,
-    agentWorkspaceRoot: env.GUILD_AGENT_WORKSPACE_ROOT || "/workspaces",
-    agentWorkspaceWriteRoot: env.GUILD_AGENT_WORKSPACE_WRITE_ROOT || env.GUILD_AGENT_WORKSPACE_ROOT || "/workspaces",
     allowShellTools,
-    sandbox,
-    approvalTimeoutMs,
     clientToolTimeoutMs,
-    retryBaseDelayMs: positiveInt(env, "GUILD_RETRY_BASE_DELAY_MS", 2000),
     idpRecheckSeconds: nonNegativeInt(env, "GUILD_IDP_RECHECK_SECONDS", 900),
     execPolicyRulesPath: env.GUILD_EXEC_POLICY_RULES || null,
     tracePayloads,
     otlpTraceUserEmail: env.GUILD_OTLP_TRACE_USER_EMAIL !== "0",
     otlpTraceEndpoint: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() ||
       (env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim().replace(/\/+$/, "") || undefined)?.concat("/v1/traces"),
-    // Worker-per-chat: when "on", the server holds no harness — admission
-    // routes over IPC to a forked worker per active chat (see
-    // worker/supervisor.ts).
-    workerMode: env.GUILD_WORKER_MODE === "on" ? ("on" as const) : ("off" as const),
-    workerLimit: positiveInt(env, "GUILD_WORKER_LIMIT", 16),
-    workerIdleMs: positiveInt(env, "GUILD_WORKER_IDLE_MS", 300_000),
-    bunBin: env.GUILD_BUN_BIN || null,
-    sandboxRoot: env.GUILD_SANDBOX_ROOT || "/tmp/guild-sandboxes",
-    // Routine scheduler: explicit off wins; explicit on wins; tests default
-    // off so a suite never starts a loop unless it asks for one.
-    agentsScheduler:
-      env.GUILD_AGENTS_SCHEDULER === "off"
-        ? false
-        : env.GUILD_AGENTS_SCHEDULER === "on"
-          ? true
-          : (env.NODE_ENV ?? process.env.NODE_ENV) !== "test",
     agentMaxDepth: positiveInt(env, "GUILD_AGENT_MAX_DEPTH", 3),
     agentMaxChildrenPerNode: positiveInt(env, "GUILD_AGENT_MAX_CHILDREN", 16),
   };
@@ -334,31 +314,4 @@ function nonNegativeInt(env: NodeJS.ProcessEnv, name: string, fallback: number):
     throw new Error(`${name} must be a non-negative integer, got "${raw}"`);
   }
   return value;
-}
-
-/** The env var a forked worker reads its whole config from. */
-const WORKER_CONFIG_ENV = "GUILD_WORKER_CONFIG";
-/** The env var naming the one chat a worker serves. */
-const WORKER_CHAT_ENV = "GUILD_WORKER_CHAT_ID";
-/** A worker's own pool cap: it serves one chat. */
-const WORKER_POOL_MAX = 4;
-
-/** The fork env entries that carry the server's config to one worker: the
- *  parsed config itself, so nothing is re-derived from the environment.
- *  The worker spawns no workers of its own. */
-export function workerConfigEnv(config: Config, chatId: string): Record<string, string> {
-  const worker: Config = { ...config, workerMode: "off", poolMax: WORKER_POOL_MAX };
-  return { [WORKER_CONFIG_ENV]: JSON.stringify(worker), [WORKER_CHAT_ENV]: chatId };
-}
-
-/** A forked worker's config and chat, as the supervisor passed them. */
-export function loadWorkerConfig(env: NodeJS.ProcessEnv): { config: Config; chatId: string } {
-  const raw = env[WORKER_CONFIG_ENV];
-  const chatId = env[WORKER_CHAT_ENV];
-  if (!raw || !chatId) {
-    throw new Error(
-      `${WORKER_CONFIG_ENV} and ${WORKER_CHAT_ENV} are not set — this entry is forked by the supervisor only`,
-    );
-  }
-  return { config: JSON.parse(raw) as Config, chatId };
 }

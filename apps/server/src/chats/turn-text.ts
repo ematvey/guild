@@ -1,43 +1,58 @@
-// Turn derivation: the arrival-turn
-// user event text (chips + inlined document bytes), the attachment media
-// map, and the model-facing image parts — everything the turn submission
-// derives from its inputs before the durable run starts.
+// Member attachment chips and the text sent with a kagent turn.
 
+import { StringDecoder } from "node:string_decoder";
 import { attachmentObjectKey, type AttachmentRow } from "../platform/store/attachments.js";
 import type { ObjectStore } from "../platform/s3.js";
 import type { MessageAttachment } from "../platform/domain/thread-events.js";
+import type { SubmitTurnInput } from "../harness/turn-backend.js";
 import { isTextual, modalityOf } from "../platform/domain/mime.js";
-import { mediaRefOf } from "../platform/media-ref.js";
-
-/** Loaded attachment bytes for the current turn, wire-ready: base64 plus
- *  the content type (data URIs are derived at use time, gated by the
- *  resolved route's modalities). */
-export interface MediaRef {
-  mime: string;
-  b64: string;
-}
-
-export type MediaMap = Map<string, MediaRef>;
-
 /** Inline cap for one document attachment's textual content (chars) — a
  *  single huge file must not blow the context window by itself. */
 const ATTACHMENT_INLINE_LIMIT = 80_000;
+const DOCUMENT_CHARS_PER_TURN = 4 * ATTACHMENT_INLINE_LIMIT;
+// Base64 encoding expands the bytes. Leave room for text and framing
+// in kagent's 16 MiB message limit.
+const IMAGE_BYTES_PER_TURN = 8 * 1024 * 1024;
+const IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+async function readDocumentPrefix(objects: Pick<ObjectStore, "getStream">, key: string, limit: number) {
+  const decoder = new StringDecoder("utf8");
+  const stream = await objects.getStream(key);
+  let text = "";
+  let length = 0;
+  for await (const bytes of stream) {
+    const characters = Array.from(decoder.write(bytes));
+    const remaining = limit - length;
+    if (characters.length > remaining) {
+      return { text: text + characters.slice(0, remaining).join(""), length: limit, truncated: true };
+    }
+    text += characters.join("");
+    length += characters.length;
+  }
+  const tail = Array.from(decoder.end());
+  return { text: text + tail.slice(0, limit - length).join(""), length: Math.min(limit, length + tail.length),
+    truncated: length + tail.length > limit };
+}
 
 /** Builds the arrival-turn user event from the requested attachment ids (in
  *  the chat's attachment order): chip metadata plus the text appended to the
  *  typed message (inlined document text, or a note for media). The marker
  *  `"\n\n[Attachment: "` is the UI's strip boundary — clients render the
  *  typed text plus chips, not the wire text. */
-export function buildTurnText(
+export async function buildTurnText(
+  objects: Pick<ObjectStore, "get" | "getStream">,
+  orgId: string,
   requested: readonly string[],
-  media: MediaMap,
   rows: readonly AttachmentRow[],
-  modalities: readonly string[],
-): { chips: MessageAttachment[]; inline: string } {
+): Promise<{ chips: MessageAttachment[]; inline: string; images: SubmitTurnInput["images"] }> {
+  const requestedIds = new Set(requested);
   const chips: MessageAttachment[] = [];
   const blocks: string[] = [];
+  const images: SubmitTurnInput["images"] = [];
+  let remainingImageBytes = IMAGE_BYTES_PER_TURN;
+  let remainingDocumentChars = DOCUMENT_CHARS_PER_TURN;
   for (const row of rows) {
-    if (!requested.includes(row.id)) continue;
+    if (!requestedIds.has(row.id)) continue;
     const modality = modalityOf(row.content_type);
     chips.push({
       id: row.id,
@@ -46,89 +61,34 @@ export function buildTurnText(
       size_bytes: Number(row.size_bytes),
       modality,
     });
-    if (modality === "document") {
-      let text = media.get(row.id) ? Buffer.from(media.get(row.id)!.b64, "base64").toString("utf-8") : "";
-      if (text.length > ATTACHMENT_INLINE_LIMIT) {
-        text = `${Array.from(text).slice(0, ATTACHMENT_INLINE_LIMIT).join("")}\n…[truncated]`;
-      }
-      if (isTextual(row.content_type, row.filename) && text.length > 0) {
-        blocks.push(`[Attachment: ${row.filename} (${row.content_type}, ${row.size_bytes} bytes)]\n${text}`);
-      } else {
-        blocks.push(
-          `[Attachment: ${row.filename} (${row.content_type}, ${row.size_bytes} bytes) — content not inlined]`,
-        );
-      }
-    } else {
-      const supported = modalities.includes(modality);
-      const note = supported
-        ? modality === "image"
-          ? "shown to the model as an image"
-          : modality === "audio"
-            ? "provided to the model as audio"
-            : "no native modality on this route"
-        : "stored; this model does not accept this modality";
-      blocks.push(`[Attachment: ${row.filename} (${row.content_type}, ${row.size_bytes} bytes) — ${note}]`);
-    }
-  }
-  return { chips, inline: blocks.join("\n\n") };
-}
-
-/** Loaded attachment bytes for one chat's turn: every image/audio
- *  attachment referenced (derivation replays them as parts on every
- *  subsequent turn) plus every id in `extraIds` (the arrival turn; documents
- *  need their bytes for inlining). Bytes are immutable once uploaded, so the
- *  read is deterministic. A missing object is tolerated (the row exists, the
- *  upload does not); other read failures propagate — a requested
- *  attachment's bytes are part of the immutable user message. */
-export async function loadMediaMap(
-  objects: ObjectStore,
-  orgId: string,
-  rows: readonly AttachmentRow[],
-  eventAttachmentIds: readonly string[],
-  extraIds: readonly string[],
-): Promise<MediaMap> {
-  const ids = new Set<string>();
-  for (const id of eventAttachmentIds) {
-    // Only image/audio attachments ride as parts on later turns; documents
-    // are loaded for the arrival turn's inlining via extraIds.
-    const row = rows.find((r) => r.id === id);
-    if (row && ["image", "audio"].includes(modalityOf(row.content_type))) ids.add(id);
-  }
-  for (const id of extraIds) ids.add(id);
-  const map: MediaMap = new Map();
-  if (ids.size === 0) return map;
-  for (const row of rows) {
-    if (!ids.has(row.id)) continue;
+    const label = `[Attachment: ${row.filename} (${row.content_type}, ${row.size_bytes} bytes)`;
+    const image = IMAGE_MEDIA_TYPES.has(row.content_type) && Number(row.size_bytes) <= remainingImageBytes;
+    const document = remainingDocumentChars > 0 && modality === "document" && isTextual(row.content_type, row.filename);
     const key = attachmentObjectKey(orgId, row.id, row.filename);
     try {
-      const bytes = await objects.get(key);
-      map.set(row.id, { mime: row.content_type, b64: bytes.toString("base64") });
+      if (image) {
+        const bytes = await objects.get(key);
+        if (bytes.length && bytes.length <= remainingImageBytes) {
+          images.push({ filename: row.filename, mimeType: row.content_type, data: bytes.toString("base64") });
+          remainingImageBytes -= bytes.length;
+          blocks.push(`${label} — included as an image]`);
+          continue;
+        }
+      } else if (document) {
+        const { text, length, truncated } = await readDocumentPrefix(objects, key, Math.min(ATTACHMENT_INLINE_LIMIT, remainingDocumentChars));
+        remainingDocumentChars -= length;
+        if (text) {
+          blocks.push(`${label}]\n${text}${truncated ? "\n…[truncated]" : ""}`);
+          continue;
+        }
+      }
     } catch (error) {
-      // A missing object is tolerated (the row exists, the upload does not);
-      // any other read failure propagates — the attachment bytes are part of
-      // the immutable user message, and silently skipping would permanently
-      // strip it from history.
       const name = (error as { name?: string }).name;
-      if (name === "NoSuchKey" || name === "NotFound") continue;
-      throw error;
+      if (name !== "NoSuchKey" && name !== "NotFound") throw error;
+      blocks.push(`${label} — file missing from storage]`);
+      continue;
     }
+    blocks.push(`${label} — original bytes available through hosted file transfer]`);
   }
-  return map;
-}
-
-/** The model-facing image parts of the arrival turn, gated by the route's
- *  modalities. The part names its attachment; the bytes stay in object
- *  storage and the model request resolves them (chats/media-ref.ts), so no
- *  image rides the durable entry. */
-export function mediaPartsFor(
-  modalities: readonly string[],
-  chips: MessageAttachment[],
-): { images: { mimeType: string; data: string }[] } {
-  const images: { mimeType: string; data: string }[] = [];
-  if (!modalities.includes("image")) return { images };
-  for (const chip of chips) {
-    if (modalityOf(chip.content_type) !== "image") continue;
-    images.push({ mimeType: chip.content_type, data: mediaRefOf("attachment", chip.id) });
-  }
-  return { images };
+  return { chips, inline: blocks.join("\n\n"), images };
 }

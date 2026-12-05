@@ -9,6 +9,38 @@ import {
 } from "../config.js";
 
 describe("loadConfig", () => {
+  it("loads OIDC from complete deployment settings and preserves issuer paths", () => {
+    const base = { GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "test-secret" };
+    expect(loadConfig(base).oidc).toBeUndefined();
+    expect(() => loadConfig({ ...base, GUILD_OIDC_ISSUER: "https://idp.example.test" })).toThrow(/OIDC requires/);
+    const env = {
+      ...base,
+      GUILD_OIDC_ISSUER: "https://idp.example.test/realms/example/",
+      GUILD_OIDC_CLIENT_ID: "guild",
+      GUILD_OIDC_CLIENT_SECRET: "fixture-secret",
+    };
+    expect(loadConfig(env).oidc).toEqual({
+      issuer: "https://idp.example.test/realms/example",
+      clientId: "guild",
+      clientSecret: "fixture-secret",
+    });
+    expect(() => loadConfig({ ...env, GUILD_OIDC_ISSUER: "http://idp.example.test" })).toThrow(/HTTPS issuer/);
+  });
+
+  it("validates the deployment remote-image policy", () => {
+    const base = { GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "test-secret" };
+    expect(loadConfig({ ...base, GUILD_REMOTE_IMAGES: "never" }).remoteImages).toBe("never");
+    expect(() => loadConfig({ ...base, GUILD_REMOTE_IMAGES: "sometimes" })).toThrow(/GUILD_REMOTE_IMAGES/);
+  });
+
+  it("validates deployment-owned kagent mappings", () => {
+    const base = { GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "test-secret" };
+    const id = "00000000-0000-4000-8000-000000000001";
+    const cfg = loadConfig({ ...base, GUILD_KAGENT_AGENTS: JSON.stringify({ [id]: "kagent/specialist" }) });
+    expect(cfg.kagent.agents.get(id)).toBe("kagent/specialist");
+    expect(() => loadConfig({ ...base, GUILD_KAGENT_AGENTS: JSON.stringify({ [id]: "https://example.test" }) })).toThrow(/Agent IDs/);
+  });
+
   it("allows deployments to opt out of OTLP email enrichment", () => {
     const cfg = loadConfig({
       GUILD_MASTER_KEY_HEX: "00".repeat(32),
@@ -21,6 +53,8 @@ describe("loadConfig", () => {
   it("uses defaults on empty env", () => {
     const cfg = loadConfig({ GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "s" });
     expect(cfg).toEqual({
+      kagent: { url: "http://kagent-controller.kagent.svc.cluster.local:8083", personalAgent: "kagent/guild-assistant", agents: new Map() },
+      remoteImages: "auto",
       serverVersion: GUILD_TS_SERVER_VERSION,
       bindHost: "0.0.0.0",
       bindPort: 8080,
@@ -38,30 +72,17 @@ describe("loadConfig", () => {
       clickhouseDatabase: "guild",
       clickhouseUser: "",
       clickhousePassword: "",
-      internalKey: null,
       selfBaseUrl: "http://127.0.0.1:8080",
       faroUrl: DEFAULT_FARO_URL,
       webDistDir: path.resolve(process.cwd(), "../desktop/dist"),
       controlDistDir: path.resolve(process.cwd(), "../control-center/dist"),
       poolMax: 10,
-      dataDir: path.resolve("./data"),
-      agentWorkspaceRoot: "/workspaces",
-      agentWorkspaceWriteRoot: "/workspaces",
       allowShellTools: false,
-      sandbox: { mode: "inprocess-unsafe" },
-      approvalTimeoutMs: 300_000,
       clientToolTimeoutMs: 300_000,
-      retryBaseDelayMs: 2_000,
       idpRecheckSeconds: 900,
       execPolicyRulesPath: null,
       tracePayloads: true,
       otlpTraceUserEmail: true,
-      workerMode: "off",
-      workerLimit: 16,
-      workerIdleMs: 300_000,
-      bunBin: null,
-      sandboxRoot: "/tmp/guild-sandboxes",
-      agentsScheduler: false,
       agentMaxDepth: 3,
       agentMaxChildrenPerNode: 16,
     });
@@ -73,19 +94,15 @@ describe("loadConfig", () => {
     const base = { GUILD_MASTER_KEY_HEX: "00".repeat(32), GUILD_JWT_SECRET: "s" };
     for (const name of [
       "GUILD_POOL_MAX",
-      "GUILD_APPROVAL_TIMEOUT_MS",
       "GUILD_CLIENT_TOOL_TIMEOUT_MS",
-      "GUILD_RETRY_BASE_DELAY_MS",
-      "GUILD_WORKER_LIMIT",
-      "GUILD_WORKER_IDLE_MS",
     ]) {
       for (const value of ["abc", "0", "-5", "2.5"]) {
         expect(() => loadConfig({ ...base, [name]: value }), `${name}=${value}`).toThrow(name);
       }
     }
-    expect(loadConfig({ ...base, GUILD_POOL_MAX: "7", GUILD_APPROVAL_TIMEOUT_MS: "" })).toMatchObject({
+    expect(loadConfig({ ...base, GUILD_POOL_MAX: "7", GUILD_CLIENT_TOOL_TIMEOUT_MS: "" })).toMatchObject({
       poolMax: 7,
-      approvalTimeoutMs: 300_000,
+      clientToolTimeoutMs: 300_000,
     });
   });
 
@@ -101,31 +118,11 @@ describe("loadConfig", () => {
     }
   });
 
-  it("resolves the sandbox mode", () => {
-    const base = { GUILD_MASTER_KEY_HEX: "11".repeat(32), GUILD_JWT_SECRET: "s" };
-    const runner = loadConfig({
-      ...base,
-      GUILD_SANDBOX_RUNNER_URL: "http://sandbox-runner:8090/",
-      GUILD_SANDBOX_RUNNER_TOKEN: "t".repeat(32),
-    });
-    expect(runner.sandbox).toEqual({
-      mode: "runner",
-      runnerUrl: "http://sandbox-runner:8090",
-      runnerToken: "t".repeat(32),
-    });
-    expect(runner.allowShellTools).toBe(true);
-    expect(
-      loadConfig({
-        ...base,
-        GUILD_SANDBOX_RUNNER_URL: "http://r:1",
-        GUILD_SANDBOX_RUNNER_TOKEN: "t".repeat(32),
-        GUILD_ALLOW_SHELL_TOOLS: "0",
-      }).allowShellTools,
-    ).toBe(false);
-    expect(() => loadConfig({ ...base, NODE_ENV: "production" })).toThrow(/GUILD_SANDBOX/);
-    expect(() => loadConfig({ ...base, NODE_ENV: "production", GUILD_SANDBOX: "inprocess-unsafe" })).toThrow(/refused/);
-    expect(() => loadConfig({ ...base, GUILD_SANDBOX_RUNNER_URL: "http://r:1" })).toThrow(/TOKEN/);
-    expect(() => loadConfig({ ...base, GUILD_SANDBOX: "yolo" })).toThrow(/GUILD_SANDBOX/);
+  it("enables paired-Machine shell tools only when configured", () => {
+    const env = { NODE_ENV: "production", GUILD_MASTER_KEY_HEX: "11".repeat(32), GUILD_JWT_SECRET: "s" };
+    expect(loadConfig(env).allowShellTools).toBe(false);
+    expect(loadConfig({ ...env, GUILD_ALLOW_SHELL_TOOLS: "1" }).allowShellTools).toBe(true);
+    expect(loadConfig({ ...env, GUILD_ALLOW_SHELL_TOOLS: "0" }).allowShellTools).toBe(false);
   });
 
   it("captures trace payloads unless GUILD_TRACE_PAYLOADS=0", () => {
@@ -145,13 +142,7 @@ describe("loadConfig", () => {
     expect(cfg.bindHost).toBe("127.0.0.1");
     expect(cfg.bindPort).toBe(9090);
     expect(cfg.logLevel).toBe("debug");
-    expect(
-      loadConfig({
-        GUILD_MASTER_KEY_HEX: "11".repeat(32),
-        GUILD_JWT_SECRET: "s",
-        GUILD_AGENT_WORKSPACE_ROOT: "/mnt/agents",
-      }).agentWorkspaceRoot,
-    ).toBe("/mnt/agents");
+
   });
 
   it("parses IPv6-style bind addrs ([::]:8080)", () => {

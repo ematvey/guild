@@ -22,7 +22,6 @@ import {
   LogOut,
   Package,
   PanelLeft,
-  Plug,
 } from "lucide-react";
 import { ThemedToaster } from "@guild/ui/components/toaster";
 import { WebLogin, type Profile } from "../../desktop/src/components/web-login";
@@ -53,13 +52,10 @@ import {
   resetAgentSlices,
   scrubAgentCoordination,
 } from "../../desktop/src/views/agents/agents-store";
-import { INTEGRATIONS_HOME } from "../../desktop/src/views/integrations/integrations-route";
 import { SKILLS_CATALOG } from "../../desktop/src/views/skills/skills-route";
 import { applyOrgEvent, applySkillCatalog } from "../../desktop/src/views/skills/skills-store";
 import { SETTINGS_SECTIONS } from "../../desktop/src/views/settings/settings-catalog";
-import { isControlSection } from "../../desktop/src/views/settings/section-nav";
 import { AgentsPage } from "./surfaces/agents-page";
-import { IntegrationsSurface } from "./surfaces/integrations-page";
 import { SkillsPage } from "../../desktop/src/views/thread/surfaces/skills-page";
 import { AppsSurface } from "../../desktop/src/views/thread/surfaces/apps-page";
 import {
@@ -75,7 +71,7 @@ import { ControlSettings } from "./ControlSettings";
 
 const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const APPS = { ...APPS_HOME, management: true } as const;
-const SECTIONS = SETTINGS_SECTIONS.filter(({ id }) => isControlSection(id));
+const SECTIONS = SETTINGS_SECTIONS.filter(({ group }) => group === "workspace");
 
 function Management({ profile, signOut }: { profile: Profile; signOut: () => void }) {
   const member = useMemberProfile();
@@ -150,8 +146,12 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
   useEffect(refresh, [route.agents, role, refresh]);
 
   useEffect(() => {
-    if (!isControlRoute(route)) {
-      pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: admin ? "general" : "gateway", gatewayInControl: !admin }, { replace: true });
+    const canOpenSettings = SECTIONS.some(({ id, admin: restricted }) => id === route.settingsSection && (!restricted || admin));
+    if (!isControlRoute(route) || route.integrations || (route.tab === "settings" && !canOpenSettings)) {
+      pushRoute(
+        admin ? { ...CHAT_ROOT, tab: "settings", settingsSection: "users" } : { ...CHAT_ROOT, agents: AGENTS_DIRECTORY },
+        { replace: true },
+      );
     }
   }, [admin, pushRoute, route]);
 
@@ -175,14 +175,13 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         label,
         icon,
         active: route.settingsSection === id,
-        destination: { tab: "settings", settingsSection: id, gatewayInControl: id === "gateway" } satisfies RoutePatch,
+        destination: { tab: "settings", settingsSection: id } satisfies RoutePatch,
       }),
     );
   const groups = [
     {
       label: "Workspace",
       items: [
-        ...settings(["general"]),
         {
           label: "Agents",
           icon: <Bot />,
@@ -193,23 +192,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         ...(admin ? [{ label: "Apps", icon: <LayoutGrid />, active: !!route.apps, destination: { apps: APPS } }] : []),
       ],
     },
-    {
-      label: "Configuration",
-      items: [
-        ...(admin
-          ? [
-              {
-                label: "Integrations",
-                icon: <Plug />,
-                active: !!route.integrations,
-                destination: { integrations: INTEGRATIONS_HOME },
-              },
-            ]
-          : []),
-        ...settings(["models", "mcp", "assistant", "gateway", "registry"]),
-      ],
-    },
-    { label: "Access", items: settings(["users", "teams", "sso", "security"]) },
+    { label: "Administration", items: settings(["users", "teams", "registry"]) },
     {
       label: "Monitoring",
       items: admin
@@ -220,7 +203,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
               active: route.agents !== null && ["activity", "run", "trace", "chat"].includes(route.agents.view),
               destination: { agents: AGENTS_ACTIVITY },
             },
-            ...settings(["usage", "telemetry"]),
+            ...settings(["usage"]),
           ]
         : [],
     },
@@ -334,15 +317,11 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
               onRefreshConversation={refresh}
             />
           )}
-          {admin && route.integrations && (
-            <IntegrationsSurface route={route.integrations} isMobile={isMobile} pushRoute={pushRoute} />
-          )}
           {route.skills?.management && <SkillsPage route={route.skills} me={viewer} pushRoute={pushRoute} />}
           {admin && route.apps?.management && (
             <AppsSurface route={route.apps} isMobile={isMobile} pushRoute={pushRoute} onOpenChat={openChat} />
           )}
           {route.tab === "settings" &&
-            isControlSection(route.settingsSection) &&
             SECTIONS.some((section) => section.id === route.settingsSection && (!section.admin || admin)) && (
               <ControlSettings route={route} pushRoute={pushRoute} />
             )}

@@ -43,7 +43,6 @@ function useHarness() {
     composer,
     thread,
     chatId,
-    model: "model",
     busy: true,
     outgoingScope: "test",
     target: { openRow: undefined, currentProject: null, pickedProjectRef: useRef(null), approvalMode: "default" },
@@ -102,6 +101,7 @@ it("reuses the pending command and completed uploads when Send is pressed again"
   expect(upload.mock.calls.map(([, file]) => file.name)).toEqual(["first", "second", "second"]);
   const submit = vi.mocked(sendChatNoStream);
   expect(submit).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls[0][1]).toBeUndefined();
   expect(submit.mock.calls[0].slice(3, 6)).toEqual([["uploaded-first", "uploaded-second"], null, id]);
   expect(commands.size).toBe(0);
   expect(result.current.composer.promptRef.current).toBe("");

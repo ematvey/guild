@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.6.61",
   "type": "module",
-  "description": "The Guild integration plugin contract (manifest, tool declarations, traits) and the request helpers integrations build on, plus the guild-plugin CLI that packs and publishes plugin bundles.",
+  "description": "The Guild MCP integration manifest contract and the guild-plugin CLI for packing and publishing bundles.",
   "exports": {
     ".": "./src/index.ts"
   },

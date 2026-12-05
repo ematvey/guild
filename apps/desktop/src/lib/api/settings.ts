@@ -2,18 +2,14 @@
 // integrations, registry and usage. Views render; this module owns every
 // endpoint path so a settings view never names one.
 
-import type { RemoteImagesPolicy } from "@guild/wire/types";
 import { request, requestResponse } from "./request";
 
 /** The fixed GET paths the settings sections cache. */
 export const SETTINGS_PATHS = {
   org: "/api/v1/org",
-  oidc: "/api/v1/admin/oidc",
   users: "/api/v1/admin/users",
   teams: "/api/v1/admin/teams",
   integrations: "/api/v1/admin/integrations",
-  gatewayRoutes: "/api/v1/admin/gateway/routes",
-  gatewayProviders: "/api/v1/admin/gateway/providers",
   mcpServers: "/api/v1/mcp/servers",
   registryMcp: "/api/v1/registry/mcp",
   registryIntegration: "/api/v1/registry/integration",
@@ -43,11 +39,6 @@ export function putOrgName(name: string): Promise<void> {
  *  value on the workspace-identity frame. */
 export function putOrgTelemetry(enabled: boolean): Promise<void> {
   return request<void>("PUT", `${SETTINGS_PATHS.org}/telemetry`, { enabled });
-}
-
-/** The org's remote-image policy for agent content (admin only). */
-export function putOrgRemoteImages(policy: RemoteImagesPolicy): Promise<void> {
-  return request<void>("PUT", `${SETTINGS_PATHS.org}/remote-images`, { policy });
 }
 
 /** Web Push: this device's notification subscription. */
@@ -96,16 +87,6 @@ export function deleteOrgLogo(): Promise<void> {
   return request<void>("DELETE", `${SETTINGS_PATHS.org}/logo`);
 }
 
-// ---- SSO ----
-
-export function deleteOidc(): Promise<void> {
-  return request<void>("DELETE", SETTINGS_PATHS.oidc);
-}
-
-export function putOidc(body: Record<string, string>): Promise<void> {
-  return request<void>("PUT", SETTINGS_PATHS.oidc, body);
-}
-
 // ---- users ----
 
 export function createUser<T>(body: unknown): Promise<T> {
@@ -140,28 +121,6 @@ export function addTeamMember(teamId: string, body: unknown): Promise<void> {
 
 export function removeTeamMember(teamId: string, userId: string): Promise<void> {
   return request<void>("DELETE", `${teamMembersPath(teamId)}/${userId}`);
-}
-
-// ---- gateway: providers and routes ----
-
-export function createProvider<T>(body: unknown): Promise<T> {
-  return request<T>("POST", SETTINGS_PATHS.gatewayProviders, body);
-}
-
-export function updateProvider(slug: string, body: unknown): Promise<void> {
-  return request<void>("PUT", `${SETTINGS_PATHS.gatewayProviders}/${encodeURIComponent(slug)}`, body);
-}
-
-export function deleteProvider(slug: string): Promise<void> {
-  return request<void>("DELETE", `${SETTINGS_PATHS.gatewayProviders}/${encodeURIComponent(slug)}`);
-}
-
-export function putGatewayRoute(body: unknown): Promise<void> {
-  return request<void>("PUT", SETTINGS_PATHS.gatewayRoutes, body);
-}
-
-export function deleteGatewayRoute(model: string): Promise<void> {
-  return request<void>("DELETE", `${SETTINGS_PATHS.gatewayRoutes}/${encodeURIComponent(model)}`);
 }
 
 // ---- MCP servers ----

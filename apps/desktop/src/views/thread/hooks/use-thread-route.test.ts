@@ -18,9 +18,9 @@ describe("settings address normalisation", () => {
     expect(canonicalSettings("registry", "bogus", "admin")).toEqual({ section: "registry", detail: null });
     expect(canonicalSettings("registry", "mcp/github", "admin")).toEqual({ section: "registry", detail: "mcp/github" });
     expect(canonicalSettings("users", "new", "admin")).toEqual({ section: "users", detail: "new" });
-    expect(canonicalSettings("models", "provider/openai", "admin")).toEqual({
-      section: "models",
-      detail: "provider/openai",
+    expect(canonicalSettings("mcp", "group/server", "admin")).toEqual({
+      section: "mcp",
+      detail: "group/server",
     });
   });
 
@@ -41,7 +41,7 @@ describe("settings address normalisation", () => {
   });
 
   it("lands a member on an admin section at the default one; an admin stays", () => {
-    for (const section of ["users", "models", "general", "registry", "usage"]) {
+    for (const section of ["users", "teams", "registry", "usage"]) {
       expect(canonicalSettings(section, "new", "member")).toEqual({ section: "account", detail: null });
       expect(canonicalSettings(section, null, "admin").section).toBe(section);
     }
@@ -71,8 +71,10 @@ describe("agents and skills address normalisation", () => {
 
   it("rewrites a segment the parser read past to the page shown", () => {
     expect(fix("/agents/a1/bogus")).toBe("/agents/a1");
+    expect(fix("/agents/a1/files/docs/a%20b.md")).toBe("/agents/a1");
     expect(fix("/agents/a1/settings/extra")).toBe("/agents/a1/settings");
-    expect(fix("/agents/new/bogus")).toBe("/agents/new");
+    expect(fix("/agents/new/bogus")).toBe("/agents");
+    expect(fix("/agents/new/model")).toBe("/agents");
     expect(fix("/skills/foo/bogus")).toBe("/skills/foo");
     expect(fix("/skills/activity/extra")).toBe("/skills/activity");
     expect(fix("/sessions/c1")).toBe("/chats/c1");
@@ -80,8 +82,7 @@ describe("agents and skills address normalisation", () => {
 
   it("leaves canonical addresses and other surfaces alone", () => {
     expect(fix("/agents/a1")).toBeNull();
-    expect(fix("/agents/a1/files/docs/a%20b.md")).toBeNull();
-    expect(fix("/agents/new/model")).toBeNull();
+    expect(fix("/agents")).toBeNull();
     expect(fix("/skills")).toBeNull();
     expect(fix("/skills/foo/edit")).toBeNull();
     expect(fix("/activity")).toBeNull();
@@ -219,8 +220,11 @@ describe("work and Control Center addresses", () => {
     expect(routePath(parseChatRoute("/control/agents/a1/settings"))).toBe("/control/agents/a1/settings");
     expect(isControlRoute(parseChatRoute("/control"))).toBe(false);
     expect(isControlRoute(parseChatRoute("/control/"))).toBe(false);
-    expect(routePath(parseChatRoute("/settings/gateway"))).toBe("/settings/gateway");
-    expect(routePath(parseChatRoute("/control/settings/gateway"))).toBe("/control/settings/gateway");
+    for (const name of ["gateway", "models", "sso", "security", "assistant", "telemetry", "general"]) {
+      const route = parseChatRoute(`/settings/${name}`);
+      const patch = canonicalRoute(route, { role: "admin", hasEngine: false, pathname: `/settings/${name}` });
+      expect(routePath(applyRoutePatch(route, patch ?? {}))).toBe("/settings/account");
+    }
     expect(routePath(parseChatRoute("/skills/new"))).toBe("/control/skills/new");
     expect(routePath(parseChatRoute("/control/skills"))).toBe("/control/skills");
     expect(routePath(parseChatRoute("/skills"))).toBe("/skills");

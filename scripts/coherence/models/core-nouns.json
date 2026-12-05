@@ -24,10 +24,6 @@
           "role": "domain"
         },
         {
-          "where": "apps/control-center/src/settings/GeneralSection.tsx",
-          "role": "ui"
-        },
-        {
           "where": "crates/protocol/src/api.rs",
           "role": "wire"
         },
@@ -50,18 +46,13 @@
           "from": "db",
           "to": "wire",
           "at": "apps/server/src/platform/http/machines.ts"
-        },
-        {
-          "from": "wire",
-          "to": "ui",
-          "at": "apps/desktop/src/lib/api/machines.ts"
         }
       ]
     },
     {
       "id": "approval",
       "definition": "A tool call waiting for the user's answer in this client.",
-      "canonical": "apps/server/src/harness/approvals.ts",
+      "canonical": "apps/server/src/platform/domain/thread-events.ts",
       "types": [
         "Approval",
         "ApprovalPolicy",
@@ -88,7 +79,7 @@
           "role": "ui"
         },
         {
-          "where": "apps/server/src/harness/approvals.ts",
+          "where": "apps/server/src/platform/domain/thread-events.ts",
           "role": "domain"
         },
         {
@@ -105,7 +96,7 @@
         {
           "from": "domain",
           "to": "wire",
-          "at": "apps/server/src/harness/approvals.ts"
+          "at": "apps/server/src/platform/domain/thread-events.ts"
         },
         {
           "from": "domain",
@@ -229,10 +220,6 @@
         },
         {
           "where": "apps/server/src/agents/coordination.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/agents/coordinator-tools.ts",
           "role": "domain"
         },
         {

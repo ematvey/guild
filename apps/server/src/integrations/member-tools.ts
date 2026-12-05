@@ -12,7 +12,7 @@ import type { ToolClass } from "../platform/domain/tool-class.js";
 import { auditError, callPlugin } from "./execute.js";
 import { resolveIntegrations, unnamespacedTool, type IntegrationGateway, type IntegrationTurn } from "./plugins.js";
 import { scopeCeiling, toolCurate, toolOffered, type IntegrationScope } from "./policy.js";
-import type { JsonObject } from "./shared.js";
+import type { JsonObject, ToolOutcome } from "./shared.js";
 
 /** The caller of the script API: an org member (session) or an org API key.
  *  API keys act with their creating user's role (usage attributes the same
@@ -68,17 +68,16 @@ export async function memberTool(
 ): Promise<{ turn: IntegrationTurn; raw: string; class: string; alwaysAsk: boolean }> {
   const turn = (await turns(gateway, caller.org)).find((t) => t.slug === slug);
   if (turn === undefined) throw ApiError.notFound("no such integration");
-  const info = turn.tools.find((i) => {
-    const callRaw = unnamespacedTool(turn.slug, tool) ?? tool;
-    const specRaw = unnamespacedTool(turn.slug, i.spec.name) ?? i.spec.name;
-    return callRaw === specRaw;
-  });
+  const namespaced = unnamespacedTool(turn.slug, tool);
+  const info = turn.tools.find((entry) => entry.spec.name === tool)
+    ?? turn.tools.find((entry) => entry.raw === tool)
+    ?? turn.tools.find((entry) => entry.raw === namespaced);
   if (info === undefined) throw ApiError.notFound("no such tool");
   const scope = await callerScope(access, caller);
   if (!toolOffered(turn, info, scopeCeiling(scope, turn.slug, info), caller.role)) {
     throw ApiError.forbidden("this tool is not available to you");
   }
-  const raw = unnamespacedTool(turn.slug, info.spec.name) ?? info.spec.name;
+  const raw = info.raw;
   return {
     turn,
     raw,
@@ -102,7 +101,10 @@ export async function runMemberTool(
   raw: string,
   args: JsonObject,
   actingAs: string | null,
-  audit: { via: "script" | "app"; app_id?: string; function?: string },
+  audit: { via: "script" | "app" | "hosted"; app_id?: string; function?: string },
+  signal?: AbortSignal,
+  traceparent?: string,
+  stageFile?: (file: NonNullable<ToolOutcome["file"]>) => Promise<string>,
 ): Promise<MemberToolResult> {
   const callId = crypto.randomUUID();
   const started = Date.now();
@@ -113,7 +115,8 @@ export async function runMemberTool(
       callerId: caller.userId,
       callId,
       actingAs,
-    });
+      traceparent,
+    }, signal, stageFile);
     body = { ok: true, content: outcome.content, meta: outcome.meta ?? null };
   } catch (error) {
     body = { ok: false, error: (error as Error).message };

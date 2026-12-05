@@ -1,11 +1,11 @@
 import type { AgentRunStep as WireAgentRunStep } from "@guild/wire/rest";
-// Agent runs: create and update (mirrored into the trace store, with the
-// subagent-tree NOTIFY on a status move), the run lookups a turn resolves
-// itself by, the run's derived steps, the org activity log, and the
-// routine list with each routine's last run.
+// Run projection, terminal trace export, and the Activity and Routine read models.
 
 import { ApiError } from "../../platform/errors.js";
-import type { PlatformPool } from "../../platform/db.js";
+import { withTransaction, type PlatformPool } from "../../platform/db.js";
+import type { ChatStore } from "../../platform/store/chats.js";
+import { insertEvent, type ThreadStore } from "../../platform/store/thread.js";
+import { assistantMessageEvent, postedMessageEvent, userMessageEvent } from "../../platform/domain/thread-events.js";
 import { uuidv7 } from "../../platform/time.js";
 import type { TraceStore } from "../../platform/trace.js";
 import type { UserRow } from "../../platform/store/identity.js";
@@ -17,10 +17,20 @@ import type {
   AgentRunStep,
   AgentTrigger,
 } from "../types.js";
-import { listRoutines } from "./routines.js";
+import { listRoutines, type LinkedRoutineSchedule } from "./routines.js";
 import { notifySubagentTree } from "./tree.js";
 import { visiblePredicate } from "./access.js";
 import { RUN_COLUMNS, toRun } from "./rows.js";
+import { mirrorFinishedRun } from "./run-finish.js";
+
+type HostedRunOutcome = {
+  status: "succeeded" | "failed" | "cancelled";
+  detail: string;
+  tokens?: number;
+  taskId?: string;
+  sessionId?: string;
+  approvals?: { approved: number; denied: number };
+};
 
 export interface RunFilters {
   userId?: string;
@@ -65,16 +75,6 @@ export interface UpdateRunInput {
   tokens?: number;
   started_at?: string | null;
   finished_at?: string | null;
-}
-
-/** The trace context of the chat's open run (the tool hook's spans). */
-export interface RunTraceContext {
-  run_id: string;
-  org_id: string;
-  user_id: string | null;
-  session_id: string;
-  agent_id: string;
-  agent_name: string;
 }
 
 const UPDATE_COLUMNS: readonly (keyof UpdateRunInput)[] = [
@@ -225,32 +225,6 @@ export class AgentRunStore {
     return steps;
   }
 
-  /** The chat's running run: the row of its current pi-durable run. Tools
-   *  and model calls inside a run use it to resolve the run they belong to. */
-  async runningRunForChat(chatId: string): Promise<AgentRun | null> {
-    const res = await this.pool.query<Record<string, unknown>>(
-      `SELECT ${RUN_COLUMNS} FROM agent_runs r
-       JOIN agent_threads t ON t.id = r.thread_id
-       WHERE t.chat_id = $1 AND r.status = 'running'
-       ORDER BY r.created_at ASC, r.id ASC LIMIT 1`,
-      [chatId],
-    );
-    return res.rows[0] === undefined ? null : toRun(res.rows[0]);
-  }
-
-  /** Settled Runs no longer need their caches. A missing Run is reclaimable
-   *  only if its directory is stale. */
-  async removableAttachmentRunIds(ids: readonly string[], staleIds: readonly string[]): Promise<string[]> {
-    const { rows } = await this.pool.query<{ id: string }>(
-      `SELECT candidate.id
-       FROM unnest($1::uuid[]) AS candidate(id) LEFT JOIN agent_runs r ON r.id=candidate.id
-       WHERE r.status NOT IN ('queued', 'running')
-          OR (r.id IS NULL AND candidate.id=ANY($2::uuid[]))`,
-      [ids, staleIds],
-    );
-    return rows.map((row) => row.id);
-  }
-
   /** Direct children of one run, oldest first. */
   async childRuns(parentRunId: string): Promise<AgentRun[]> {
     const res = await this.pool.query<Record<string, unknown>>(
@@ -286,9 +260,179 @@ export class AgentRunStore {
       ],
     );
     const run = toRun(res.rows[0]!);
-    this.mirrorRun(run, false);
     if (run.thread_id !== null) await notifySubagentTree(this.pool, run.thread_id);
     return run;
+  }
+
+  hostedTraceparent(runId: string): Promise<string | undefined> {
+    return this.trace?.runTraceparent(runId) ?? Promise.resolve(undefined);
+  }
+
+  async projectHostedRun(
+    identity: { id: string; agent_id: string; user_id: string; thread_id: string; started_at: Date },
+    outcome?: HostedRunOutcome,
+  ): Promise<void> {
+    const { rows } = await this.pool.query<Record<string, unknown>>(
+      `WITH r AS (
+         INSERT INTO agent_runs
+           (id, agent_id, user_id, thread_id, trigger, status, started_at, finished_at, summary, error_message, tokens)
+         VALUES ($1, $2, $3, $4, 'message', $5, $6, CASE WHEN $5 <> 'running' THEN now() END,
+                 CASE WHEN $5 = 'succeeded' THEN $7::text END, CASE WHEN $5 = 'failed' THEN $7::text END, COALESCE($8::bigint, 0))
+         ON CONFLICT (id) DO UPDATE SET
+           status = EXCLUDED.status,
+           started_at = COALESCE(agent_runs.started_at, EXCLUDED.started_at),
+           finished_at = EXCLUDED.finished_at,
+           summary = COALESCE(EXCLUDED.summary, agent_runs.summary),
+           error_message = EXCLUDED.error_message,
+           tokens = COALESCE($8::bigint, agent_runs.tokens)
+         WHERE agent_runs.agent_id = EXCLUDED.agent_id AND agent_runs.thread_id = EXCLUDED.thread_id
+           AND agent_runs.status IN ('queued', 'running') AND agent_runs.status <> EXCLUDED.status
+         RETURNING *
+       ), settled AS (
+         UPDATE agent_routine_occurrences o
+         SET status = CASE WHEN r.status = 'succeeded' THEN 'done' ELSE 'failed' END,
+             last_error = CASE WHEN r.status <> 'succeeded' THEN $7::text END
+         FROM r WHERE o.run_id = r.id AND o.status = 'claimed' AND r.status <> 'running'
+           AND r.trigger = 'manual'
+         RETURNING o.routine_id, o.status
+       ), retired AS (
+         UPDATE agent_routines routine SET enabled = false, next_run_at = NULL, updated_at = now()
+         FROM settled WHERE routine.id = settled.routine_id AND settled.status = 'done' AND routine.kind = 'once'
+         RETURNING routine.id
+       )
+       SELECT ${RUN_COLUMNS} FROM r`,
+      [identity.id, identity.agent_id, identity.user_id, identity.thread_id,
+        outcome?.status ?? "running", identity.started_at, outcome?.detail ?? null, outcome?.tokens ?? null],
+    );
+    const row = rows[0];
+    if (row === undefined) return;
+    if (outcome) {
+      void mirrorFinishedRun(this.pool, this.trace, identity.id, {
+        kagent_task_id: outcome.taskId,
+        kagent_session_id: outcome.sessionId,
+        approvals: outcome.approvals,
+      });
+    }
+    await notifySubagentTree(this.pool, identity.thread_id);
+  }
+
+  async projectedScheduledRunIds(ids: string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const { rows } = await this.pool.query<{ id: string }>("SELECT id FROM agent_runs WHERE id = ANY($1::uuid[]) AND finished_at IS NOT NULL", [ids]);
+    return new Set(rows.map(({ id }) => id));
+  }
+
+  async projectTriggeredRun(link: LinkedRoutineSchedule, id: string, created: Date): Promise<AgentRun> {
+    await this.pool.query(
+      `INSERT INTO agent_runs (id, agent_id, user_id, routine_id, trigger, status, summary, created_at)
+       SELECT $1, r.agent_id, $2, r.id, 'manual', 'queued', r.name, $3
+         FROM agent_routines r JOIN agents a ON a.id = r.agent_id
+        WHERE r.id = $4 AND r.kagent_schedule_id = $5 AND a.org_id = $6 AND a.id = $7
+          AND COALESCE(r.created_by_user_id, a.owner_user_id) = $2
+       ON CONFLICT (id) DO NOTHING`,
+      [id, link.user_id, created, link.id, link.schedule_id, link.org_id, link.agent_id],
+    );
+    const run = await this.getRun(id);
+    if (run.routine_id !== link.id || run.agent_id !== link.agent_id || run.user_id !== link.user_id) {
+      throw ApiError.notFound("no such Routine Run");
+    }
+    return run;
+  }
+
+  /** Publish a terminal upstream execution and its delivery in one commit.
+   * The upstream execution ID identifies the Run across repeated reads. */
+  async projectScheduledRun(
+    chats: Pick<ChatStore, "createChatOn">,
+    threads: Pick<ThreadStore, "latestTurn">,
+    link: LinkedRoutineSchedule,
+    outcome: {
+      id: string; created: Date; completed: Date; scheduled: Date; trigger: "routine" | "manual";
+      succeeded: boolean; prompt: string; result: string; error: string;
+      usage: { tokensIn: number; tokensOut: number; total: number } | undefined;
+    },
+  ): Promise<void> {
+    const run = await withTransaction(this.pool, async (db) => {
+      const { rows: routines } = await db.query<{ name: string; delivery: "thread" | "new_chat" }>(
+        `SELECT r.name, r.delivery FROM agent_routines r JOIN agents a ON a.id = r.agent_id
+          WHERE r.id = $1 AND r.kagent_schedule_id = $2 AND a.id = $3 AND a.org_id = $4
+            AND a.status = 'active' AND COALESCE(r.created_by_user_id,a.owner_user_id) = $5
+          FOR UPDATE OF r`,
+        [link.id, link.schedule_id, link.agent_id, link.org_id, link.user_id],
+      );
+      const routine = routines[0];
+      if (!routine) return undefined;
+      const { rows: [existing] } = await db.query<{ finished_at: string | null; routine_id: string | null }>(
+        "SELECT finished_at, routine_id FROM agent_runs WHERE id = $1", [outcome.id],
+      );
+      if (existing && (existing.finished_at !== null || existing.routine_id !== link.id)) return undefined;
+
+      const title = `${routine.name} — ${outcome.created.toISOString()}`;
+      const execution = await chats.createChatOn(db, link.org_id, link.user_id, title, null);
+      await db.query(
+        `INSERT INTO agent_threads (id, agent_id, user_id, chat_id, title, type, routine_id)
+         VALUES ($1, $2, $3, $4, $5, 'routine', $6)`,
+        [outcome.id, link.agent_id, link.user_id, execution.id, title, link.id],
+      );
+      await insertEvent(db, execution.id, uuidv7(), userMessageEvent(outcome.prompt));
+      const usage = { tokens_in: outcome.usage?.tokensIn ?? 0, tokens_out: outcome.usage?.tokensOut ?? 0, cost_usd: 0 };
+      if (outcome.succeeded && outcome.result.trim()) {
+        await insertEvent(db, execution.id, uuidv7(),
+          assistantMessageEvent(1, 1, [{ type: "text", text: outcome.result }], usage, ""));
+        const { rows: feeds } = await db.query<{ id: string; chat_id: string; live: boolean; generating: boolean }>(
+          `SELECT t.id, t.chat_id, c.generating,
+                  (c.deleted_at IS NULL AND c.archived_at IS NULL AND t.closed_at IS NULL) AS live
+             FROM agent_threads t JOIN chats c ON c.id = t.chat_id
+            WHERE t.routine_id = $1 AND t.agent_id = $2 AND t.user_id = $3 AND t.routine_feed
+              AND $4::boolean FOR UPDATE OF t, c`,
+          [link.id, link.agent_id, link.user_id, routine.delivery === "thread"],
+        );
+        const feed = feeds[0];
+        if (feed && !feed.live) await db.query("UPDATE agent_threads SET routine_feed = false WHERE id = $1", [feed.id]);
+        let destination: string;
+        if (feed?.live && !feed.generating) {
+          destination = feed.chat_id;
+          await db.query("UPDATE agent_threads SET origin_thread_id = $2 WHERE id = $1", [feed.id, outcome.id]);
+        } else {
+          const output = await chats.createChatOn(db, link.org_id, link.user_id, routine.name, null);
+          destination = output.id;
+          await db.query(
+            `INSERT INTO agent_threads (id, agent_id, user_id, chat_id, title, type, routine_id, routine_feed, origin_thread_id)
+             VALUES ($1, $2, $3, $4, $5, 'user', $6, $7, $8)`,
+            [uuidv7(), link.agent_id, link.user_id, destination, routine.name, link.id,
+              routine.delivery === "thread" && !feed?.live, outcome.id],
+          );
+        }
+        const turn = (await threads.latestTurn(destination, db)) + 1;
+        await insertEvent(db, destination, outcome.id, postedMessageEvent(turn, outcome.result));
+      }
+
+      const { rows } = await db.query<Record<string, unknown>>(
+        `WITH r AS (
+           INSERT INTO agent_runs (id, agent_id, user_id, thread_id, routine_id, trigger, status, summary,
+                                   error_message, tokens, started_at, finished_at, created_at)
+           VALUES ($1, $2, $3, $1, $4, $5, $6, $7, $8, $9, $10, $11, $10)
+           ON CONFLICT (id) DO UPDATE SET thread_id = EXCLUDED.thread_id, status = EXCLUDED.status,
+             summary = EXCLUDED.summary, error_message = EXCLUDED.error_message, tokens = EXCLUDED.tokens,
+             started_at = EXCLUDED.started_at, finished_at = EXCLUDED.finished_at
+           WHERE agent_runs.finished_at IS NULL AND agent_runs.routine_id = EXCLUDED.routine_id
+             AND agent_runs.user_id = EXCLUDED.user_id
+           RETURNING *)
+         SELECT ${RUN_COLUMNS} FROM r`,
+        [outcome.id, link.agent_id, link.user_id, link.id, outcome.trigger,
+          outcome.succeeded ? outcome.result.trim() ? "succeeded" : "silent" : "failed",
+          outcome.result.slice(0, 1_000) || routine.name, outcome.error || null,
+          outcome.usage?.total ?? 0, outcome.created, outcome.completed],
+      );
+      await db.query(
+        `INSERT INTO agent_routine_occurrences (id, routine_id, run_id, scheduled_for, status, attempts, last_error)
+         VALUES ($1, $2, $1, $3, $4, 1, $5)
+         ON CONFLICT (routine_id, scheduled_for) DO NOTHING`,
+        [outcome.id, link.id, outcome.scheduled, outcome.succeeded ? "done" : "failed", outcome.error || null],
+      );
+      if (!rows[0]) throw ApiError.conflict("schedule_conflict", "Scheduled Run identity changed");
+      return toRun(rows[0]);
+    });
+    if (run) void mirrorFinishedRun(this.pool, this.trace, run.id);
   }
 
   async updateRun(runId: string, patch: UpdateRunInput): Promise<AgentRun> {
@@ -309,69 +453,12 @@ export class AgentRunStore {
     const row = res.rows[0];
     if (row === undefined) throw ApiError.notFound("no such run");
     const run = toRun(row);
-    this.mirrorRun(run, patch.finished_at != null);
+    if (patch.finished_at != null) void mirrorFinishedRun(this.pool, this.trace, run.id);
     // A status change moves the running tree of every ancestor chat.
     if (patch.status !== undefined && run.thread_id !== null) {
       await notifySubagentTree(this.pool, run.thread_id);
     }
     return run;
-  }
-
-  /** Mirrors one run row into ClickHouse; best-effort and never blocking. */
-  private mirrorRun(run: AgentRun, exportTerminal: boolean): void {
-    const trace = this.trace;
-    if (trace === undefined) return;
-    void trace.trackWrite(this.mirrorContext(run.agent_id, run.thread_id)
-      .then((ctx) => {
-        if (ctx === null) return;
-        return trace.recordTrace({
-          trace_id: run.id,
-          org_id: ctx.org_id,
-          user_id: run.internal ? null : run.user_id,
-          agent_id: run.agent_id,
-          agent_name: ctx.agent_name,
-          session_id: ctx.chat_id,
-          thread_id: run.thread_id,
-          parent_trace_id: run.parent_run_id,
-          routine_id: run.routine_id,
-          trigger: run.trigger,
-          status: run.status,
-          name: ctx.agent_name,
-          summary: run.summary ?? "",
-          error: run.error_message ?? "",
-          started_at: new Date(run.started_at ?? run.created_at),
-          finished_at: run.finished_at === null ? null : new Date(run.finished_at),
-        }, exportTerminal);
-      })
-      .catch(() => {}));
-  }
-
-  private async mirrorContext(
-    agentId: string,
-    threadId: string | null,
-  ): Promise<{ org_id: string; agent_name: string; chat_id: string | null } | null> {
-    const res = await this.pool.query<{ org_id: string; agent_name: string; chat_id: string | null }>(
-      `SELECT a.org_id, a.name AS agent_name, t.chat_id
-       FROM agents a LEFT JOIN agent_threads t ON t.id = $2
-       WHERE a.id = $1`,
-      [agentId, threadId],
-    );
-    return res.rows[0] ?? null;
-  }
-
-  /** The chat's running run with the trace context the tool hook needs. */
-  async runningRunTraceForChat(chatId: string): Promise<RunTraceContext | null> {
-    const res = await this.pool.query<RunTraceContext>(
-      `SELECT r.id AS run_id, a.org_id, CASE WHEN r.internal THEN NULL ELSE r.user_id END AS user_id,
-              t.chat_id AS session_id, r.agent_id, a.name AS agent_name
-       FROM agent_runs r
-       JOIN agent_threads t ON t.id = r.thread_id
-       JOIN agents a ON a.id = r.agent_id
-       WHERE t.chat_id = $1 AND r.status IN ('queued', 'running')
-       ORDER BY r.created_at ASC, r.id ASC LIMIT 1`,
-      [chatId],
-    );
-    return res.rows[0] ?? null;
   }
 
   /** Org activity log with the agent name. When a viewer is supplied the

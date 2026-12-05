@@ -266,6 +266,7 @@ export function registerChatsRoutes(
     const pinned = body["pinned"];
     if (pinned !== undefined && typeof pinned !== "boolean") throw ApiError.badRequest("pinned must be a boolean");
     await chats.chats.updateChat(user.org_id, chatId, user, title, archived ?? null, pinned);
+    if (title !== undefined) chats.runtime.syncThreadTitle(chatId);
     if (archived === true) {
       // Archiving closes the agent-thread subtree first: descendants stop
       // and deliveries stop. Then the in-flight generation is ended, or an
@@ -290,7 +291,6 @@ export function registerChatsRoutes(
     const { descendants, cancelledRunIds } = await chats.chats.deleteChat(user.org_id, chatId, user);
     for (const runId of cancelledRunIds) mirrorFinishedRun(chats.pool, gateway.trace, runId);
     for (const id of [chatId, ...descendants]) {
-      if (!chats.runtime.canStopChat(id)) continue;
       await chats.runtime.stopChat(id).catch(() => {});
     }
     return reply.status(200).send(await chatResponse(chats, user.org_id, user.id, chatId));
@@ -307,7 +307,7 @@ export function registerChatsRoutes(
     return reply
       .status(200)
       .type("application/json")
-      .send(await submitTurn(chats, gateway, auth, objects, user, body));
+      .send(await submitTurn(chats, auth, objects, user, body));
   });
   // The composer's agent picker: reads and sets the chat's agent. Setting it
   // before the first turn binds the chat; afterwards it moves the existing
@@ -351,37 +351,30 @@ export function registerChatsRoutes(
     return reply
       .status(200)
       .type("application/json")
-      .send(await submitTurn(chats, gateway, auth, objects, user, body, chatId));
+      .send(await submitTurn(chats, auth, objects, user, body, chatId));
   });
 
-  /** Withdraws one queued (not yet placed) mid-turn send — the desktop
-   *  queued-chip trash button. It leaves the chat's queue, and never had a
-   *  thread row; a placed or settled input is reported 409 (the chip is
-   *  already transitioning to a delivered message on the client). */
+  /** Withdraws one command before the hosted runtime claims admission. */
   const withdrawPending = async (req: FastifyRequest, reply: FastifyReply) => {
     const user = await requireUser(auth, req);
     const chatId = parseUuidParam(req, "id");
     const messageId = parseUuidParam(req, "messageId");
     await chats.chats.getOwnChat(user.org_id, chatId, user);
+    if (await chats.turnCommands.withdrawPending(messageId, chatId)) {
+      return sendJson(reply, { withdrawn: true });
+    }
     const command = await chats.turnCommands.byId(messageId, chatId);
     if (!command) throw ApiError.notFound("no such message");
-    if (command.status !== "pending" && command.status !== "submitted") {
-      throw ApiError.conflict("already_settled", "message already settled");
+    if (command.status === "running" || command.status === "submitted") {
+      throw ApiError.conflict("already_placed", "message already placed — refresh to see it delivered");
     }
-    if (command.invocation_id?.startsWith("sub:")) {
-      const outcome = await chats.runtime.withdrawQueued(chatId, Number(command.invocation_id.slice(4)));
-      if (outcome !== "aborted" && outcome !== "not_found") {
-        throw ApiError.conflict("already_placed", "message already placed — refresh to see it delivered");
-      }
-    }
-    await chats.turnCommands.settleCancelledById(messageId, chatId);
-    return sendJson(reply, { withdrawn: true });
+    throw ApiError.conflict("already_settled", "message already settled");
   };
   // Deprecated alias: DELETE /api/v1/gateway/chat/:id/pending/:messageId.
   app.delete("/api/v1/gateway/chat/:id/pending/:messageId", withdrawPending);
   app.delete("/api/v1/threads/:id/pending/:messageId", withdrawPending);
 
-  app.post("/api/v1/threads/:id/pending/:messageId/steer", async (req, reply) => {
+  app.post("/api/v1/threads/:id/pending/:messageId/steer", async (req) => {
     const user = await requireUser(auth, req);
     const chatId = parseUuidParam(req, "id");
     const messageId = parseUuidParam(req, "messageId");
@@ -391,9 +384,7 @@ export function registerChatsRoutes(
     if (!command.invocation_id?.startsWith("sub:")) {
       throw ApiError.conflict("not_admitted", "message admission is still pending — retry shortly");
     }
-    const changed = await chats.runtime.steerQueued(chatId, Number(command.invocation_id.slice(4)));
-    if (!changed) throw ApiError.conflict("already_placed", "message already placed — refresh to see it delivered");
-    return reply.send({ steering: true });
+    throw ApiError.conflict("already_placed", "message already placed — refresh to see it delivered");
   });
 
   const resolveApproval = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -411,6 +402,9 @@ export function registerChatsRoutes(
     }
     const approved = body["approved"];
     const reason = typeof body["reason"] === "string" ? body["reason"] : undefined;
+    if (callId.startsWith("kagent:") && await chats.threads.approvalRequestJudge(chatId, callId) === undefined) {
+      throw ApiError.notFound("no such approval");
+    }
 
     // The call settles once. A recorded decision is echoed verbatim (late
     // clicks are idempotent). With a live turn, the decision is journaled
@@ -435,6 +429,7 @@ export function registerChatsRoutes(
           },
     );
     const decision = row.event as Extract<ThreadEventRow["event"], { type: "approval_decision" }>;
+    if (!decision.expired && callId.startsWith("kagent:")) await chats.runtime.resolveKagentApproval(chatId, callId);
     if (appended && !decision.expired) {
       return sendJson(reply, sortedJson({ ok: true, settled: false }));
     }
@@ -458,12 +453,9 @@ export function registerChatsRoutes(
     const user = await requireUser(auth, req);
     const chatId = parseUuidParam(req, "id");
     await chats.chats.getOwnChat(user.org_id, chatId, user);
-    const taskId = await chats.runtime.compactChat(chatId);
-    // A thread_state whose seq is above this one was captured after the
-    // task existed: its `compacting` flag reports this compaction, so a
-    // client that sees it lowered before this answer arrives ends its line.
+    // The shipped response carries a null task because hosted context is managed by kagent.
     const seq = await chats.threads.watermark();
-    return reply.status(200).send({ ok: true, task_id: taskId, seq });
+    return reply.status(200).send({ ok: true, task_id: null, seq });
   };
   // Deprecated alias: POST /api/v1/gateway/chat/:id/compact.
   app.post("/api/v1/gateway/chat/:id/compact", compactTurn);

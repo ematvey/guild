@@ -2,82 +2,15 @@
   "model_roots": [],
   "concepts": [
     {
-      "id": "durable-store",
-      "definition": "The Postgres implementation of the pi-durable Storage contract: records, revisions, tasks, submissions and one shared id space.",
-      "canonical": "apps/server/src/storage/postgres/storage.ts",
-      "types": [
-        "PostgresDurableStorage",
-        "ScopedDurableStorage",
-        "PgPoolDatabase",
-        "SharedPoolDatabase",
-        "PostgresDatabase",
-        "PostgresExecutor",
-        "PostgresRow",
-        "PostgresValue",
-        "DURABLE_POSTGRES_MIGRATIONS"
-      ],
-      "aliases": [
-        "journal-store",
-        "durable-storage"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/storage/postgres/storage.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/migrations.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/pg.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/scoped.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/live-projection.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/chats/durable-mapping.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/executor.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "db",
-          "at": "apps/server/src/storage/postgres/pg.ts"
-        }
-      ]
-    },
-    {
       "id": "conversation-mapping",
-      "definition": "The chat-to-durable-conversation mapping, created once per chat and serialized across processes.",
-      "canonical": "apps/server/src/harness/conversation-directory.ts",
-      "types": [
-        "ConversationDirectory"
-      ],
+      "definition": "A Guild Thread's link to the kagent Session that runs its conversation.",
+      "canonical": "apps/server/src/platform/store/conversations.ts",
+      "types": [],
       "aliases": [
         "chat-conversation",
         "chat-conversations-table"
       ],
       "representations": [
-        {
-          "where": "apps/server/src/harness/conversation-directory.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/chats/durable-mapping.ts",
-          "role": "db"
-        },
         {
           "where": "apps/server/src/harness/runtime.ts",
           "role": "domain"
@@ -85,6 +18,10 @@
         {
           "where": "apps/server/src/platform/store/conversations.ts",
           "role": "domain"
+        },
+        {
+          "where": "apps/server/migrations/0146_kagent_threads.sql",
+          "role": "db"
         }
       ],
       "translations": [
@@ -92,101 +29,33 @@
           "from": "db",
           "to": "domain",
           "at": "apps/server/src/harness/runtime.ts"
+        },
+        {
+          "from": "db",
+          "to": "domain",
+          "at": "apps/server/src/platform/store/conversations.ts"
         }
       ]
     },
     {
-      "id": "harness-lifetime",
-      "definition": "One open scheduler lifetime of a conversation: its harness, storage and event watches, replaced as a unit on reopen.",
-      "canonical": "apps/server/src/harness/conversation-host.ts",
-      "types": [
-        "ConversationHost",
-        "ConversationLifetime"
-      ],
-      "aliases": [
-        "conversation-host",
-        "scheduler-lifetime"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/harness/conversation-host.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/harness/runtime.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
-    },
-    {
-      "id": "admission",
-      "definition": "The serialized acceptance of one turn into a chat, with a cancellation signal for a stop.",
-      "canonical": "apps/server/src/harness/operations.ts",
-      "types": [
-        "AdmissionCancelled",
-        "SingleFlight",
-        "ConversationAdmissions"
-      ],
-      "aliases": [
-        "turn-admission"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/harness/operations.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/harness/runtime.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
-    },
-    {
       "id": "inbox",
-      "definition": "The queued inputs of a conversation (pi-durable submissions and the pi.inbox document): member messages, posted turns, child results and writes, placed as write, steer or follow-up at a turn boundary. It is the only queue: a thread row exists once its input is placed, and the ThreadState frame lists the rest as QueuedInput.",
-      "canonical": "apps/server/src/harness/queue-recovery.ts",
+      "definition": "The pending input fields of the ThreadState wire contract. kagent-backed Threads carry an empty pending list.",
+      "canonical": "apps/server/src/chats/thread-state.ts",
       "types": [
         "QueuedInput",
         "QueuedInputKind",
         "QueuedInputMode"
       ],
       "aliases": [
-        "inbox-doc",
         "queued-input"
       ],
       "representations": [
         {
-          "where": "apps/server/src/harness/queue-recovery.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/chats/child-result.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/harness/runtime.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/storage/postgres/inbox.ts",
-          "role": "storage"
-        },
-        {
-          "where": "apps/server/src/chats/queue.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/chats/member-message.ts",
-          "role": "domain"
-        },
-        {
-          "where": "crates/protocol/src/ws.rs",
+          "where": "packages/wire/src/types.ts",
           "role": "wire"
         },
         {
-          "where": "packages/wire/src/types.ts",
+          "where": "crates/protocol/src/ws.rs",
           "role": "wire"
         },
         {
@@ -196,131 +65,15 @@
       ],
       "translations": [
         {
-          "from": "storage",
-          "to": "domain",
-          "at": "apps/server/src/chats/queue.ts"
-        },
-        {
-          "from": "domain",
-          "to": "wire",
-          "at": "apps/server/src/chats/queue.ts"
-        },
-        {
           "from": "wire",
           "to": "ui",
           "at": "apps/desktop/src/lib/thread-reducer.ts"
-        }
-      ]
-    },
-    {
-      "id": "worker",
-      "definition": "The forked process that owns one chat's conversation end to end and serves admission, control and live frames over IPC.",
-      "canonical": "apps/server/src/worker/supervisor.ts",
-      "types": [
-        "ForkSupervisor",
-        "WorkerRequest",
-        "WorkerResponse",
-        "WorkerMessage",
-        "WorkerEvent",
-        "WorkerStreamEvent",
-        "SubmitTurnWireInput",
-        "MachineDispatchCall",
-        "BufferUpdate",
-        "IpcMachineDispatch",
-        "WithoutRef"
-      ],
-      "aliases": [
-        "forked-worker",
-        "worker-process"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/worker/supervisor.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/worker/main.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/worker/dispatch-proxy.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/worker/protocol.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/server/src/harness/turn-backend.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/worker/supervisor.ts"
         }
       ]
     }
   ],
   "attaches": [
     {
-      "where": "apps/server/src/harness/agent-tools.ts",
-      "concept": "tool",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/chat-files.ts",
-      "concept": "attachment",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/codemode-lint.ts",
-      "concept": "tool",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/extension.ts",
-      "concept": "tool",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/tool-schema.ts",
-      "concept": "tool",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/guide-text.ts",
-      "concept": "skill",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/instructions.ts",
-      "concept": "agent",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/integrations.ts",
-      "concept": "integration",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/models.ts",
-      "concept": "gateway-route",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/harness/thread-history.ts",
-      "concept": "thread-event",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/title.ts",
-      "concept": "chat",
-      "role": "domain"
-    },
-    {
       "where": "apps/server/src/harness/runtime.ts",
       "concept": "sandbox",
       "role": "domain"
@@ -329,50 +82,11 @@
       "where": "apps/server/src/harness/runtime.ts",
       "concept": "agent",
       "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/agent.ts",
-      "concept": "sandbox",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/env.ts",
-      "concept": "sandbox",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/protocol.ts",
-      "concept": "sandbox",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/sandbox/serve.ts",
-      "concept": "sandbox",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/runner/main.ts",
-      "concept": "sandbox",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/runner/spec.ts",
-      "concept": "sandbox",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/sandbox/runner/docker.ts",
-      "concept": "sandbox",
-      "role": "db"
     }
   ],
   "no_concept": [
     {
       "where": "apps/server/src/importer/cli.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/test/storage/benchmark.ts",
       "reason": "infrastructure"
     },
     {

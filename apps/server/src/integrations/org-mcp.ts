@@ -19,13 +19,16 @@ import type { EventStore } from "../platform/store/events.js";
 import type { ObjectStore } from "../platform/s3.js";
 import { assertInstanceSlug } from "./admin.js";
 import { isBuiltinSlug } from "./loader.js";
-import { mcpConnect, type McpTool } from "./mcp.js";
+import type { Config } from "../config.js";
+import type { McpTool } from "./mcp.js";
+import { connectMcp } from "./mcp-gateway.js";
 import type { JsonObject } from "./shared.js";
 import { requiredSecretNames, requireApprovedManifest } from "./plugins.js";
 import { headerSecretName, mcpRequestHeaders, validateHeaderTemplates } from "./mcp-headers.js";
 import { suggestedToolClass } from "./policy.js";
 
 export interface OrgMcpDeps {
+  readonly config?: Pick<Config, "mcpGateway">;
   readonly integrations: IntegrationStore;
   readonly integrationSecrets: IntegrationSecretStore;
   readonly registry: RegistryStore;
@@ -98,7 +101,7 @@ export function parseConnection(body: Record<string, unknown>): OrgMcpConnection
 }
 
 /** Connects with the would-be headers and lists the server's tools. */
-async function listServerTools(orgId: string, connection: OrgMcpConnection): Promise<McpTool[]> {
+async function listServerTools(orgId: string, connection: OrgMcpConnection, gateway?: string): Promise<McpTool[]> {
   const rowConfig = { mcp: { url: connection.url, headers: connection.templates, envelope: connection.envelope } };
   const headers = mcpRequestHeaders(
     rowConfig,
@@ -107,7 +110,7 @@ async function listServerTools(orgId: string, connection: OrgMcpConnection): Pro
   );
   let peer;
   try {
-    peer = await mcpConnect(connection.url, headers, AbortSignal.timeout(30_000));
+    peer = await connectMcp(gateway, connection.url, headers, AbortSignal.timeout(30_000));
   } catch (error) {
     throw ApiError.badRequest(`MCP server unreachable: ${(error as Error).message}`);
   }
@@ -119,8 +122,8 @@ async function listServerTools(orgId: string, connection: OrgMcpConnection): Pro
 }
 
 /** The probe: connects and returns the tools with their suggested class. */
-export async function probeOrgMcp(orgId: string, body: Record<string, unknown>): Promise<ProbedTool[]> {
-  const tools = await listServerTools(orgId, parseConnection(body));
+export async function probeOrgMcp(orgId: string, body: Record<string, unknown>, gateway?: string): Promise<ProbedTool[]> {
+  const tools = await listServerTools(orgId, parseConnection(body), gateway);
   return tools
     .filter((t) => TOOL_NAME.test(t.name))
     .map((t) => ({ name: t.name, description: t.description, class: suggestedToolClass(t) }));
@@ -206,7 +209,7 @@ export async function createOrgMcp(
     }
   }
 
-  const discovered = await listServerTools(orgId, connection);
+  const discovered = await listServerTools(orgId, connection, deps.config?.mcpGateway);
   const selection = parseSelection(body, discovered);
 
   if (kind === slug) {

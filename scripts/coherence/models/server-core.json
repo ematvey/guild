@@ -118,10 +118,11 @@
     },
     {
       "id": "turn-command",
-      "definition": "A queued instruction about a running turn: stop, steer or withdraw.",
+      "definition": "A durable Guild record for a submitted Turn and its admission, kagent Task correlation, withdrawal, and terminal status.",
       "canonical": "apps/server/src/platform/store/turn-commands.ts",
       "types": [
-        "TurnCommand"
+        "TurnCommand",
+        "KagentCommand"
       ],
       "aliases": [
         "queued-command"
@@ -134,13 +135,17 @@
         {
           "where": "apps/server/src/chats/bridge.ts",
           "role": "domain"
+        },
+        {
+          "where": "apps/server/src/harness/kagent-turns.ts",
+          "role": "domain"
         }
       ],
       "translations": [
         {
           "from": "db",
           "to": "domain",
-          "at": "apps/server/src/chats/bridge.ts"
+          "at": "apps/server/src/harness/kagent-turns.ts"
         }
       ]
     },
@@ -209,10 +214,6 @@
           "role": "wire"
         },
         {
-          "where": "apps/control-center/src/integrations/integrations-api.ts",
-          "role": "ui"
-        },
-        {
           "where": "apps/server/src/integrations/admin.ts",
           "role": "db"
         }
@@ -241,18 +242,9 @@
         {
           "where": "packages/wire/src/rest.ts",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/agents/trace-hook.ts",
-          "role": "domain"
         }
       ],
       "translations": [
-        {
-          "from": "db",
-          "to": "domain",
-          "at": "apps/server/src/agents/trace-hook.ts"
-        },
         {
           "from": "db",
           "to": "wire",
@@ -262,7 +254,7 @@
     },
     {
       "id": "routine",
-      "definition": "A saved prompt an agent runs on a webhook or an interval.",
+      "definition": "A saved Agent prompt with a kagent schedule and a Guild delivery setting.",
       "canonical": "apps/server/src/agents/routines.ts",
       "types": [],
       "aliases": [
@@ -280,10 +272,6 @@
         {
           "where": "apps/server/src/agents/store/routines.ts",
           "role": "db"
-        },
-        {
-          "where": "apps/server/src/agents/store/occurrences.ts",
-          "role": "db"
         }
       ],
       "translations": [
@@ -296,7 +284,7 @@
     },
     {
       "id": "executor",
-      "definition": "The place one tool call runs: a bound machine or the server sandbox.",
+      "definition": "The bound Machine where a paired Machine tool call runs.",
       "canonical": "apps/server/src/machines/dispatch.ts",
       "types": [],
       "aliases": [
@@ -306,53 +294,27 @@
         {
           "where": "apps/server/src/machines/dispatch.ts",
           "role": "domain"
-        },
-        {
-          "where": "apps/server/src/sandbox/client.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/harness/executors.ts",
-          "role": "domain"
         }
       ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "db",
-          "at": "apps/server/src/machines/dispatch.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "sandbox",
-      "definition": "The gVisor container that runs server-side tools with sandbox-local scratch and a mounted Workspace.",
-      "canonical": "apps/server/src/sandbox/client.ts",
+      "definition": "A Substrate Actor that isolates hosted tool execution.",
+      "canonical": "docs/domain/003-execution.md",
       "types": [],
-      "aliases": [
-        "sandbox-runner"
-      ],
+      "aliases": [],
       "representations": [
         {
-          "where": "apps/server/src/sandbox/client.ts",
+          "where": "docs/domain/003-execution.md",
           "role": "domain"
-        },
-        {
-          "where": "apps/server/src/sandbox/runner/manager.ts",
-          "role": "db"
         }
       ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "db",
-          "at": "apps/server/src/sandbox/runner/manager.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "attachment",
-      "definition": "A user-uploaded file bound to a chat turn, with bytes in object storage.",
+      "definition": "A Member or Agent file bound to a Thread, with bytes in object storage.",
       "canonical": "apps/server/src/platform/store/attachments.ts",
       "types": [
         "AttachmentRow"
@@ -563,12 +525,9 @@
     },
     {
       "id": "gateway-route",
-      "definition": "One model name the org gateway maps to a provider and key, with a quota.",
+      "definition": "Display metadata for a model name referenced by existing Guild Threads.",
       "canonical": "apps/server/src/platform/store/gateway.ts",
       "types": [
-        "RouteRow",
-        "AdminRouteRow",
-        "ProviderRow",
         "ModelOption"
       ],
       "aliases": [
@@ -584,20 +543,12 @@
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/lib/api/models.ts",
-          "role": "ui"
-        },
-        {
           "where": "crates/protocol/src/ws.rs",
           "role": "wire"
         },
         {
           "where": "apps/desktop/src/lib/models-store.ts",
           "role": "ui"
-        },
-        {
-          "where": "apps/server/src/harness/org-models.ts",
-          "role": "db"
         }
       ],
       "translations": [
@@ -648,18 +599,18 @@
     },
     {
       "id": "oidc-config",
-      "definition": "The org's single identity provider settings.",
-      "canonical": "apps/server/src/platform/store/oidc.ts",
+      "definition": "The deployment's configured identity provider and client.",
+      "canonical": "apps/server/src/config.ts",
       "types": [
-        "OidcConfigRow"
+        "OidcProviderConfig"
       ],
       "aliases": [
         "sso"
       ],
       "representations": [
         {
-          "where": "apps/server/src/platform/store/oidc.ts",
-          "role": "db"
+          "where": "apps/server/src/config.ts",
+          "role": "config"
         },
         {
           "where": "apps/server/src/platform/http/oidc.ts",
@@ -668,7 +619,7 @@
       ],
       "translations": [
         {
-          "from": "db",
+          "from": "config",
           "to": "wire",
           "at": "apps/server/src/platform/http/oidc.ts"
         }
@@ -695,10 +646,6 @@
           "role": "wire"
         },
         {
-          "where": "apps/server/src/harness/user-mcp.ts",
-          "role": "domain"
-        },
-        {
           "where": "apps/server/src/integrations/mcp-url.ts",
           "role": "domain"
         },
@@ -713,14 +660,14 @@
       ],
       "translations": [
         {
-          "from": "db",
-          "to": "domain",
-          "at": "apps/server/src/harness/user-mcp.ts"
-        },
-        {
           "from": "wire",
           "to": "ui",
           "at": "apps/desktop/src/views/settings/sections/McpSection.tsx"
+        },
+        {
+          "from": "db",
+          "to": "wire",
+          "at": "apps/server/src/platform/http/user-mcp.ts"
         }
       ]
     }
@@ -825,10 +772,6 @@
     {
       "where": "apps/server/src/execpolicy/rule-parser.ts",
       "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/storage/postgres/index.ts",
-      "reason": "barrel"
     }
   ],
   "shared_canonical": [

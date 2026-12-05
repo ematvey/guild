@@ -135,9 +135,9 @@
       ],
       "translations": [
         {
-          "from": "domain",
-          "to": "wire",
-          "at": "apps/server/src/machine_link.rs"
+          "from": "wire",
+          "to": "domain",
+          "at": "crates/app-server/src/machine_link.rs"
         }
       ]
     },

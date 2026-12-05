@@ -511,6 +511,12 @@ export class AgentThreadStore {
   /** Renames a thread and locks the title against regeneration. */
   async renameThread(agentId: string, userId: string, threadId: string, title: string): Promise<ListedThread> {
     await withTransaction(this.pool, async (client) => {
+      await client.query(
+        `SELECT c.id FROM chats c JOIN agent_threads t ON t.chat_id = c.id
+         WHERE t.agent_id = $1 AND t.user_id = $2 AND t.id = $3 AND NOT c.internal
+         FOR UPDATE OF c`,
+        [agentId, userId, threadId],
+      );
       const res = await client.query<{ chat_id: string }>(
         `UPDATE agent_threads SET title = $4, title_locked = true
          WHERE agent_id = $1 AND user_id = $2 AND id = $3
@@ -531,25 +537,5 @@ export class AgentThreadStore {
       agentId,
       threadId,
     ]);
-  }
-
-  /** Fills an empty, unlocked thread title from the first user message and
-   *  mirrors it onto the chat journal row. A manual rename locks the title
-   *  and wins over this path. */
-  async deriveThreadTitle(agentId: string, threadId: string, message: string): Promise<void> {
-    const title = deriveTitleFromMessage(message);
-    if (title === "") return;
-    await withTransaction(this.pool, async (client) => {
-      const res = await client.query<{ chat_id: string }>(
-        `UPDATE agent_threads SET title = $3
-         WHERE agent_id = $1 AND id = $2 AND title = '' AND title_locked = false
-         RETURNING chat_id`,
-        [agentId, threadId, title],
-      );
-      const row = res.rows[0];
-      if (row !== undefined) {
-        await client.query("UPDATE chats SET title = $2 WHERE id = $1", [row.chat_id, title]);
-      }
-    });
   }
 }

@@ -7,19 +7,23 @@ export { namespacedTool } from "../platform/domain/mcp.js";
 // re-resolved at call time.
 
 import { randomUUID } from "node:crypto";
-import { builtinMcpByName, type IntegrationToolSpec, type Connector } from "./loader.js";
+import { builtinMcpByName, type IntegrationToolSpec } from "./loader.js";
 import { traitSpec } from "@guild/integration-sdk";
-import { connectorFor, readTraitBindings, type ConnectorSource, type TraitBindings } from "./connectors.js";
+import { readTraitBindings, type TraitBindings } from "./connectors.js";
 import type { OrgKvStore } from "../platform/store/org-kv.js";
 import { mcpRequestHeaders } from "./mcp-headers.js";
-import { connectorToolClass, mcpToolClass } from "./policy.js";
+import { mcpToolClass } from "./policy.js";
 import { singleLineDescription } from "../platform/registry-manifest.js";
-import { mcpConnect, type McpTool } from "./mcp.js";
+import type { Config } from "../config.js";
+import type { McpTool } from "./mcp.js";
+import { connectMcp, mcpEndpoint } from "./mcp-gateway.js";
+import type { RegistryStore } from "../platform/store/registry.js";
 import type { JsonObject } from "./shared.js";
 
 /** The narrow store surface the dispatcher re-resolves secrets through
  *  (structurally the GatewayCtx slice; no store values ride the snapshot). */
 export interface PluginSecretSource {
+  readonly config?: Pick<Config, "mcpGateway">;
   integrationSecrets: {
     names(orgId: string, integration: string): Promise<string[]>;
     resolve(orgId: string, integration: string, names: string[], masterKey: Buffer): Promise<[string, string][]>;
@@ -29,9 +33,9 @@ export interface PluginSecretSource {
 
 /** The gateway slice plugin resolution needs (structurally the GatewayCtx
  *  slice): the integration rows, the secret store, the registry whose
- *  approvals gate MCP manifests and code plugins, the object store the code
- *  bundles load from, and the org KV holding the trait bindings. */
-export interface IntegrationGateway extends PluginSecretSource, ConnectorSource {
+ *  approvals gate MCP manifests, and the org KV holding the trait bindings. */
+export interface IntegrationGateway extends PluginSecretSource {
+  registry: Pick<RegistryStore, "approvedBundle" | "getVersion">;
   integrations: {
     listEnabled(
       orgId: string,
@@ -40,13 +44,8 @@ export interface IntegrationGateway extends PluginSecretSource, ConnectorSource 
   orgKv: Pick<OrgKvStore, "get">;
 }
 
-/** How a plugin executes: an in-process connector (a built-in or an
- *  approved registry code plugin) or a remote MCP server. */
-export type IntegrationExecutor = "connector" | "mcp";
-
 export interface IntegrationToolInfo {
-  /** The declaration the model sees. For a trait tool this is the
-   *  Guild-provided spec, not the provider's. */
+  /** The declaration the model sees. */
   spec: IntegrationToolSpec;
   class: string;
   /** The provider's own tool name — what the connector receives. */
@@ -57,9 +56,10 @@ export interface IntegrationToolInfo {
 
 /** The trait a connector's tool implements, when its manifest maps one to
  *  it. */
-function traitOfTool(connector: Connector, raw: string): string | undefined {
-  for (const [trait, tool] of Object.entries(connector.traits)) {
-    if (tool === raw) return trait;
+function traitOfTool(traits: unknown, raw: string): string | undefined {
+  if (traits === null || typeof traits !== "object" || Array.isArray(traits)) return undefined;
+  for (const [trait, tool] of Object.entries(traits)) {
+    if (tool === raw && traitSpec(trait) !== undefined) return trait;
   }
   return undefined;
 }
@@ -67,7 +67,6 @@ function traitOfTool(connector: Connector, raw: string): string | undefined {
 /** Resolution snapshot for one enabled plugin — everything the script API
  *  routes need: the executor kind, the tool list, and the row config. */
 export interface IntegrationTurn {
-  executor: IntegrationExecutor;
   /** The instance slug: the secret key, the tool prefix, the audit name. */
   slug: string;
   /** The catalog item this instance instantiates: what resolves a connector
@@ -194,7 +193,9 @@ export async function mcpSecretNames(
 }
 
 function toMcpToolInfo(slug: string, manifest: JsonObject, rowConfig: JsonObject, tool: McpTool): IntegrationToolInfo {
+  const trait = traitOfTool(manifest["traits"], tool.name);
   return {
+    ...(trait === undefined ? {} : { trait }),
     spec: {
       name: namespacedTool(slug, tool.name),
       description: tool.description,
@@ -206,7 +207,7 @@ function toMcpToolInfo(slug: string, manifest: JsonObject, rowConfig: JsonObject
 }
 
 /** Turn-start resolution for the enabled plugins of one org: connectors
- *  (built-ins and approved code plugins) declare their tools from the
+ *  (built-ins) declare their tools from the
  *  manifest; MCP plugins connect
  *  live and merge the discovered tools. A broken plugin degrades: skipped
  *  with a warning, the caller continues without it. */
@@ -214,66 +215,16 @@ export async function resolveIntegrations(
   gateway: IntegrationGateway,
   orgId: string,
   warn: (message: string) => void = () => {},
+  onlyMcpSlug?: string,
 ): Promise<IntegrationTurn[]> {
   const rows = await gateway.integrations.listEnabled(orgId);
   const masterKey = gateway.masterKey();
   const out: IntegrationTurn[] = [];
   for (const row of rows) {
+    if (onlyMcpSlug !== undefined && row.name !== onlyMcpSlug) continue;
     const config = (row.config ?? {}) as JsonObject;
-    // An installed v2 bundle is the admin's explicit choice — a row
-    // carrying an mcp.url resolves as MCP even when a compiled-in connector
-    // of the same kind exists.
-    const mcpUrl =
-      config["mcp"] !== null && typeof config["mcp"] === "object" && !Array.isArray(config["mcp"])
-        ? (config["mcp"] as JsonObject)["url"]
-        : undefined;
-    if (typeof mcpUrl !== "string" || mcpUrl === "") {
-      let connector: Connector | undefined;
-      try {
-        connector = await connectorFor(gateway, orgId, row.kind);
-      } catch (error) {
-        warn(`${(error as Error).message}, skipping`);
-        continue;
-      }
-      if (connector === undefined) continue; // unknown kind with no mcp.url — nothing to resolve
-      const secretNames = connector.secret_names;
-      // Presence check only — values never ride the snapshot.
-      try {
-        await gateway.integrationSecrets.resolve(orgId, row.name, secretNames, masterKey);
-      } catch {
-        warn(`integration ${row.name}: secrets unresolved, skipping`);
-        continue;
-      }
-      let specs: IntegrationToolSpec[];
-      try {
-        specs = await connector.toolSpecs(config);
-      } catch {
-        warn(`integration ${row.name}: broken config, skipping`);
-        continue;
-      }
-      const resolved = connector;
-      out.push({
-        executor: "connector",
-        slug: row.name,
-        kind: row.kind,
-        description: resolved.summary,
-        guide: firstSkill(resolved),
-        tools: specs.map((spec) => {
-          const trait = traitOfTool(resolved, spec.name);
-          return {
-            spec: { ...spec, name: namespacedTool(row.name, spec.name) },
-            class: connectorToolClass(config, resolved, spec.name),
-            raw: spec.name,
-            ...(trait !== undefined ? { trait } : {}),
-          };
-        }),
-        rowConfig: config,
-        secretNames,
-        identityKey: resolved.identity_key,
-        impersonated: resolved.auth_kind === "org_secret_impersonated",
-      });
-      continue;
-    }
+    const mcpUrl = mcpEndpoint(config);
+    if (mcpUrl === undefined) continue;
     // MCP plugin: tools come from the plugin server's list_tools, classes
     // from the registry manifest. The connect happens before curation
     // filtering deliberately: drift detection (new remote tools landing
@@ -296,8 +247,8 @@ export async function resolveIntegrations(
     }
     let peer;
     try {
-      peer = await mcpConnect(
-        mcpUrl,
+      peer = await connectMcp(
+        gateway.config?.mcpGateway, mcpUrl,
         mcpRequestHeaders(config, { callId: randomUUID(), orgId, caller: null, actingAs: null }, secrets),
       );
     } catch {
@@ -313,7 +264,6 @@ export async function resolveIntegrations(
     }
     const auth = manifest["auth"];
     out.push({
-      executor: "mcp",
       impersonated:
         auth !== null &&
         typeof auth === "object" &&
@@ -338,8 +288,8 @@ export async function resolveIntegrations(
 
 /** One integration answers each trait: the org's bound provider when it is
  *  among the resolved integrations, else the first one declaring it. Its
- *  namespaced tool uses the Guild-provided description and schema. Other
- *  providers keep their non-trait tools. */
+ *  namespaced tool uses the MCP server's schema or the Guild connector
+ *  schema. Other providers keep their non-trait tools. */
 export function assignTraits(turns: IntegrationTurn[], bindings: TraitBindings = {}): void {
   const winner = new Map<string, string>();
   for (const turn of turns) {
@@ -361,10 +311,7 @@ export function assignTraits(turns: IntegrationTurn[], bindings: TraitBindings =
       }
       const spec = traitSpec(info.trait);
       if (spec === undefined || winner.get(info.trait) !== turn.slug) continue;
-      kept.push({
-        ...info,
-        spec: { name: info.spec.name, description: spec.description, parameters: spec.parameters },
-      });
+      kept.push(info);
     }
     turn.tools = kept;
   }

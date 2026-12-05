@@ -57,6 +57,7 @@ Two streams reach a shown Thread:
 
 - `thread_events` carries durable rows past the client's sequence number.
 - `live_frame` carries a running Step's text, thinking and tool progress. It is never stored. It comes straight from the running Turn and is stamped with the current sequence number.
+- Hosted kagent tool calls and results are durable Thread events. Guild projects them from the Task stream and reconciles them against the Task snapshot. The tool events and final answer share a Turn.
 
 Both go through the Thread's one ordered chain, so a durable row never overtakes its own live frames. A client drops a `thread_state` that is not newer than the one it holds.
 
@@ -105,6 +106,10 @@ The only state the client owns is a pending send and the Member's drafts. A pend
 
 The chat header and transcript do not show a generic Working label. Actual Run details, streaming responses and Stop controls communicate execution progress.
 
+The Work composer submits to the Thread’s kagent Agent without requiring a Guild model route. The context meter reads archived measurements from the member socket and uses the measured model’s historical catalog entry when available.
+
+Guild names an untitled Member Thread using its first nonblank message. Guild uses its configured model gateway to generate the title and may try again on a later message if the gateway returns no usable title. When no gateway is configured, Guild derives a short label from the first message. Guild pushes the title through the Member WebSocket. A manually named Thread keeps its title.
+
 The transcript keeps the server's Turn identity on committed assistant blocks. A settled Turn keeps its final message visible and folds its intermediate messages into the work row. A steer does not split a Turn, and a child result waking an idle parent does not fold the preceding Turn's final message. Posted messages remain visible outside that grouping.
 
 The Activity list address adds its filters and visible row limit to `sync`. The server sends an authorized `activity_list` snapshot on connect, filter changes, and conversation or analytics changes. A read that fails sends `activity_list_unavailable` for the same query, and the view offers a retry that asks the socket to sync again; the next list that reads whole replaces the failure. Loading more rows increases the limit and replaces the whole list in activity order. The Activity conversation address adds its Chat ID to `sync`. Authorized sockets receive pages of durable Thread events through `activity_conversation` when the Thread or its related Threads change. The reader renders these events in the regular chat pane without write controls. A missing or inaccessible Conversation clears the transcript. HTTP supplies the initial page and older pages. A socket page wins over an HTTP seed that arrives later.
@@ -127,7 +132,7 @@ build version. Desktop clients invalidate pending update offers when it changes.
 
 ## Assistant visibility
 
-The Member's assistant is an ordinary Thread at its canonical `/thread/<chat-id>` address, and the Chats tab opens on it: the tab root asks the server for the Member's inbox Thread and replaces the address with that Thread. A rail entry, a page and an activity view of their own do not exist. The inbox composer hides the Thread approval control because the coordinator executes its requests. Internal coordinator and reflection Threads are visible only in admin Activity and never send Web Push.
+The Member's assistant is an ordinary Thread at its canonical `/thread/<chat-id>` address. The Chats tab resolves the Member's inbox Thread and replaces its root address with that Thread. Activity can display historical internal Threads according to the viewer's access.
 
 Chats opens the regular chat composer. A new chat runs with the Member’s personal Assistant. Existing chats keep their Agent. Shared Agent inboxes appear in Recent and carry `shared_agent_inbox` in `thread_list` and `chat_row` frames. Their composer omits context usage, and their header and sidebar row omit Thread actions.
 

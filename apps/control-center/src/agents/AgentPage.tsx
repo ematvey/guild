@@ -1,15 +1,10 @@
 import {
   ArrowRight,
-  Clock,
-  FileText,
   MessageSquare,
-  Pencil,
   Plus,
-  Wrench,
 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { relativeTime } from "../../../desktop/src/lib/relative-time";
-import { count } from "../../../desktop/src/lib/format";
 import {
   createAgentThread,
   type Agent,
@@ -35,9 +30,7 @@ import {
 } from "../../../desktop/src/views/agents/agent-ui";
 import { PageHeader } from "../../../desktop/src/components/page-header";
 import { ActivityPage } from "./ActivityPage";
-import { AgentFiles } from "./AgentFiles";
 import { AgentRoutinesPage } from "../../../desktop/src/views/agents/AgentRoutines";
-import { ModelName } from "../../../desktop/src/views/agents/agent-model";
 import { ThreadList } from "./AgentThreadList";
 import { AgentActions, AgentSettings } from "./agent-settings";
 import { useAgentList, useAgentThreads } from "../../../desktop/src/views/agents/agents-store";
@@ -57,7 +50,6 @@ export function AgentPage({
   agentId,
   tab,
   routineId,
-  filePath,
   filters,
   viewer,
   onNavigate,
@@ -66,7 +58,6 @@ export function AgentPage({
   agentId: string;
   tab: AgentTab;
   routineId?: string;
-  filePath?: string;
   filters?: ActivityFilters;
   viewer: Viewer;
   onNavigate: (route: AgentsRoute, options?: { replace?: boolean }) => void;
@@ -169,10 +160,6 @@ export function AgentPage({
             <span>{agent.owner_label ?? "Unknown owner"}</span>
             <span>·</span>
             <VisibilityBadge agent={agent} />
-            <span>·</span>
-            <ModelName id={agent.model} alias={agent.model_alias} />
-            <span>·</span>
-            <span>{count(agent.tools.length, "tool")}</span>
           </span>
         }
         actions={
@@ -208,68 +195,59 @@ export function AgentPage({
           />
         }
       />
-      {tab === "files" ? (
-        <AgentFiles
-          agentId={agent.id}
-          filePath={filePath}
-          onNavigate={onNavigate}
-          onOpenChat={onOpenChat}
-        />
-      ) : (
-        <PageBody>
-          {tab === "overview" && (
-            <AgentOverview
-              agent={agent}
-              onOpenThread={openExistingThread}
-              onNavigate={onNavigate}
-              onNewThread={newThread}
-            />
-          )}
-          {tab === "threads" && (
-            <ThreadList
-              agent={agent}
-              onOpenThread={openExistingThread}
-              onNewThread={newThread}
-            />
-          )}
-          {tab === "routines" && (
-            <AgentRoutinesPage
+      <PageBody>
+        {tab === "overview" && (
+          <AgentOverview
+            agent={agent}
+            onOpenThread={openExistingThread}
+            onNavigate={onNavigate}
+            onNewThread={newThread}
+          />
+        )}
+        {tab === "threads" && (
+          <ThreadList
+            agent={agent}
+            onOpenThread={openExistingThread}
+            onNewThread={newThread}
+          />
+        )}
+        {tab === "routines" && (
+          <AgentRoutinesPage
+            agentId={agent.id}
+            routineId={routineId}
+            canManage={manage}
+            onNavigate={onNavigate}
+            onOpenChat={(chatId) => onOpenChat?.(chatId)}
+          />
+        )}
+        {tab === "activity" && (
+          <>
+            <ActivityPage
+              embedded
+              role={viewer.role}
               agentId={agent.id}
-              routineId={routineId}
-              canManage={manage}
+              filters={filters ?? DEFAULT_ACTIVITY_FILTERS}
+              onFiltersChange={(next, options) =>
+                onNavigate(
+                  { view: "agent", agentId, tab: "activity", filters: next },
+                  options,
+                )
+              }
               onNavigate={onNavigate}
-              onOpenChat={(chatId) => onOpenChat?.(chatId)}
-            />
-          )}
-          {tab === "activity" && (
-            <>
-              <ActivityPage
-                embedded
-                role={viewer.role}
-                agentId={agent.id}
-                filters={filters ?? DEFAULT_ACTIVITY_FILTERS}
-                onFiltersChange={(next, options) =>
-                  onNavigate(
-                    { view: "agent", agentId, tab: "activity", filters: next },
-                    options,
-                  )
-                }
-                onNavigate={onNavigate}
-                onOpenChat={onOpenChat}
-              />
-            </>
-          )}
-          {tab === "settings" && (
-            <AgentSettings
-              agent={agent}
-              manage={manage}
-              viewer={viewer}
               onOpenChat={onOpenChat}
-              onDeleted={() => onNavigate({ view: "directory" })}
             />
-          )}
-        </PageBody>
-      )}
+          </>
+        )}
+        {tab === "settings" && (
+          <AgentSettings
+            agent={agent}
+            manage={manage}
+            viewer={viewer}
+            onOpenChat={onOpenChat}
+            onDeleted={() => onNavigate({ view: "directory" })}
+          />
+        )}
+      </PageBody>
     </div>
   );
 }
@@ -297,28 +275,6 @@ function AgentOverview({
             <p className="text-sm text-muted-foreground">{agent.description}</p>
           </Section>
         ) : null}
-        <Section
-          title="Configuration files"
-          description="AGENTS.md and MEMORY.md live in the workspace and load into every thread."
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                onNavigate({ view: "agent", agentId: agent.id, tab: "files" })
-              }
-            >
-              <Pencil />
-              Edit files
-            </Button>
-          }
-        >
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            The agent reads these files at the start of each thread and can edit
-            them itself. Changes apply on the next turn.
-          </p>
-        </Section>
-
         <Section
           title="Recent threads"
         >
@@ -381,12 +337,6 @@ function AgentOverview({
         <Section title="Configuration">
           <dl className="space-y-2 text-sm">
             <div className="flex justify-between gap-2">
-              <dt className="text-muted-foreground">Model</dt>
-              <dd className="truncate text-xs">
-                <ModelName id={agent.model} alias={agent.model_alias} />
-              </dd>
-            </div>
-            <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">Access</dt>
               <dd>{agentAccessLabel(agent)}</dd>
             </div>
@@ -399,70 +349,6 @@ function AgentOverview({
               <dd>{relativeTime(agent.created_at)}</dd>
             </div>
           </dl>
-        </Section>
-
-        <Section
-          title="Tools"
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                onNavigate({
-                  view: "agent",
-                  agentId: agent.id,
-                  tab: "settings",
-                })
-              }
-            >
-              <Wrench />
-              Manage
-            </Button>
-          }
-        >
-          {agent.tools.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No tools selected.</p>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {agent.tools.map((tool) => (
-                <span
-                  key={tool}
-                  className="rounded-md border border-border bg-background px-2 py-0.5 font-mono text-2xs text-muted-foreground"
-                >
-                  {tool}
-                </span>
-              ))}
-            </div>
-          )}
-        </Section>
-
-        <Section title="Workspace">
-          <div className="flex flex-col gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() =>
-                onNavigate({ view: "agent", agentId: agent.id, tab: "files" })
-              }
-            >
-              <FileText />
-              Browse files
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                onNavigate({
-                  view: "agent",
-                  agentId: agent.id,
-                  tab: "routines",
-                })
-              }
-            >
-              <Clock />
-              Routines
-            </Button>
-          </div>
         </Section>
       </div>
     </div>

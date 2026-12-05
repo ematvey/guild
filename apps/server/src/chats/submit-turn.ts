@@ -1,11 +1,10 @@
 // Turn submission: validates a turn request, adopts or binds the chat's
-// agent, resolves the route and project binding, journals the turn command,
-// and submits the message to the durable conversation as a member-message
-// input; its thread row is projected when the inbox places it.
+// agent, resolves the project binding, journals the turn command, and
+// submits the member message to the kagent-backed Thread.
 // The thread routes (POST /api/v1/threads/:id/turns and its
 // /api/v1/gateway/chat alias) and the agent turn routes share it.
 
-import type { ChatsCtx, GatewayCtx, IdentityCtx } from "../platform/route-contexts.js";
+import type { ChatsCtx, IdentityCtx } from "../platform/route-contexts.js";
 import type { ObjectStore } from "../platform/s3.js";
 import { ApiError } from "../platform/errors.js";
 import { sortedJson } from "../platform/domain/json.js";
@@ -13,12 +12,11 @@ import { isUuid, uuidv7 } from "../platform/time.js";
 import type { UserRow } from "../platform/store/identity.js";
 import type { ChatRow } from "../platform/store/chats.js";
 import { ThreadAgentLocked } from "../harness/runtime.js";
-import { buildTurnText, loadMediaMap, mediaPartsFor } from "./turn-text.js";
+import { buildTurnText } from "./turn-text.js";
 import { memberMessageEntry } from "./member-message.js";
 
 export async function submitTurn(
   chats: ChatsCtx,
-  gateway: GatewayCtx,
   auth: IdentityCtx,
   objects: ObjectStore,
   user: UserRow,
@@ -33,8 +31,7 @@ export async function submitTurn(
   const chatIdRaw: unknown = pathChatId ?? body["chat_id"];
   if (chatIdRaw === undefined) throw ApiError.badRequest("chat_id is required");
   if (typeof chatIdRaw !== "string" || !isUuid(chatIdRaw)) throw ApiError.badRequest("chat_id must be a UUID");
-  if (body["model"] === undefined) throw ApiError.badRequest("model is required");
-  if (typeof body["model"] !== "string") throw ApiError.badRequest("model must be a string");
+  if (body["model"] !== undefined && typeof body["model"] !== "string") throw ApiError.badRequest("model must be a string");
   if (body["messages"] === undefined) throw ApiError.badRequest("messages is required");
   if (!Array.isArray(body["messages"])) throw ApiError.badRequest("messages must be an array");
   if (body["server_workspace"] !== undefined && body["server_workspace"] !== null) {
@@ -44,7 +41,7 @@ export async function submitTurn(
   const chatId = chatIdRaw.toLowerCase();
   // Every conversation belongs to an agent. A plain chat is adopted by the
   // caller's personal agent on its first turn; from then on the turn runs
-  // with the agent's model and tools, and each pi-durable run is an agent run.
+  // with the mapped kagent Agent's model and tools.
   const chat = preloadedChat ?? (await chats.chats.getOwnChat(user.org_id, chatId, user));
   const requestedAgent = typeof body["agent_id"] === "string" ? body["agent_id"] : null;
   const messages = body["messages"] as { role?: unknown; content?: unknown }[];
@@ -65,24 +62,20 @@ export async function submitTurn(
   // model and agent), so it does not depend on what the binding resolves.
   const request = canonicalChatRequest(body, chatId, commandId);
   const existing = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
-  if (existing) return commandAck(existing);
+  if (existing && existing.status !== "pending") return commandAck(existing);
 
-  const adopted =
-    requestedAgent === null
-      ? await chats.runtime.adoptChatAgent(chatId, user.org_id, user.id, chat.title ?? "")
-      : await chats.runtime
-          .bindChatAgent(chatId, user.id, requestedAgent, chat.title ?? "", user)
-          .catch((error: unknown) => {
-            if (error instanceof ThreadAgentLocked) {
-              throw ApiError.conflict("thread_agent_locked", error.message);
-            }
-            throw error;
-          });
-  const model = await resolveTurnModel(
-    gateway,
-    user.org_id,
-    adopted === null ? (body["model"] as string) : adopted.model,
-  );
+  if (requestedAgent === null) {
+    await chats.runtime.adoptChatAgent(chatId, user.org_id, user.id, chat.title ?? "");
+  } else {
+    await chats.runtime
+      .bindChatAgent(chatId, user.id, requestedAgent, chat.title ?? "", user)
+      .catch((error: unknown) => {
+        if (error instanceof ThreadAgentLocked) {
+          throw ApiError.conflict("thread_agent_locked", error.message);
+        }
+        throw error;
+      });
+  }
 
   const userMessage = [...messages].reverse().find((m) => m?.role === "user")?.content ?? "";
   const userMessageText = typeof userMessage === "string" ? userMessage : "";
@@ -114,36 +107,15 @@ export async function submitTurn(
     }
   }
 
-  // Arrival-turn user event (chips + inlined document text), gated by the
-  // resolved route's modalities.
   const attachmentIds = optionalUuidArrayField(body, "attachment_ids");
-  let routeModalities: string[] = [];
-  try {
-    const route = await gateway.gatewayStore.resolveRoute(user.org_id, model, gateway.masterKey());
-    routeModalities = route.modalities;
-  } catch {
-    // A missing route fails later at submission time; the visible message must
-    // not depend on it.
-  }
   const attachmentRows = await auth.attachments.list(user.org_id, chatId);
-  const media = await loadMediaMap(objects, user.org_id, attachmentRows, [], attachmentIds);
-  const { chips, inline } = buildTurnText(attachmentIds, media, attachmentRows, routeModalities);
+  const { chips, inline, images } = await buildTurnText(objects, user.org_id, attachmentIds, attachmentRows);
   const content = [userMessageText, inline].filter((part) => part !== "").join("\n\n");
-  const { images } = mediaPartsFor(routeModalities, chips);
-  // The machine turn's client-assembled skills index (additive wire field;
-  // the desktop sends it, browser clients do not).
-  const skillsIndex = typeof body["skills_index"] === "string" ? body["skills_index"] : undefined;
-  // The desktop's project instruction chain (global config-dir file + the
-  // project's AGENTS.md chain). Additive like skills_index: the server
-  // appends it to the agent's workspace instructions under its own cap.
-  const agentsMd = typeof body["agents_md"] === "string" ? body["agents_md"] : undefined;
-
   const payload = {
     user_message_id: commandId,
     org_id: user.org_id,
     user_id: user.id,
     chat_id: chatId,
-    model,
     user_message: userMessageText,
     client_tools: body["client_tools"] === true,
     project_id: projectId,
@@ -158,42 +130,25 @@ export async function submitTurn(
   // the flag from durable work, so it never clears a turn another request
   // started meanwhile.
   await chats.chats.reserveGenerating(user.org_id, chatId);
-  const sendMode =
-    body["send_mode"] === "steer" ? ("steer" as const) : body["send_mode"] === "queue" ? ("queue" as const) : undefined;
   let command;
   try {
     command = await chats.turnCommands.accept(commandId, user.org_id, user.id, chatId, request, payload);
-    const submissionId = await chats.runtime.submitTurn(chatId, user.org_id, {
-      orgId: user.org_id,
+    await chats.runtime.submitTurn(chatId, user.org_id, {
       requestId: commandId,
       content,
       images,
-      model,
-      ...(sendMode !== undefined ? { sendMode } : {}),
-      ...(skillsIndex !== undefined ? { skillsIndex } : {}),
-      ...(agentsMd !== undefined ? { agentsMd } : {}),
-      // The thread row is projected from this entry when the inbox places
-      // the message; until then it is in the chat's queue.
       entry: memberMessageEntry({ message_id: commandId, text: content, attachments: chips }),
     });
-    await chats.turnCommands.submitted(commandId, `sub:${submissionId}`);
-    // Name the thread from the first message while the turn runs; the run
-    // lifecycle retries once if this call fails.
-    if (adopted !== null && (chat.title ?? "").trim() === "") {
-      void chats.runtime.generateThreadTitle(chatId, adopted.thread_id).catch(() => {});
-    }
   } catch (error) {
-    // The delivery failed after the accept committed. A turn the
-    // conversation admitted stands (the failure came after it); one it never
-    // admitted leaves the thread with its command, so the thread shows only
-    // what the agent has and a retry under the same id starts over.
-    const admitted = await chats.runtime.discardUnsent(chatId, commandId).catch(() => undefined);
-    if (admitted === undefined) await chats.turnCommands.failUnsubmitted(commandId).catch(() => {});
-    if (admitted === undefined || admitted === null) {
-      await chats.chats.reconcileGenerating(user.org_id, chatId).catch(() => {});
-      throw error;
-    }
-    await chats.turnCommands.submitted(commandId, `sub:${admitted}`);
+    // Admission by a concurrent retry or withdrawal settles this request
+    // even if this process did not claim the command.
+    await chats.turnCommands.discardUnsubmitted(commandId).catch(async () => {
+      await chats.turnCommands.failUnsubmitted(commandId).catch(() => {});
+    });
+    await chats.chats.reconcileGenerating(user.org_id, chatId).catch(() => {});
+    const accepted = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
+    if (accepted?.status === "cancelled" || accepted?.invocation_id?.startsWith("kagent:")) return commandAck(accepted);
+    throw error;
   }
   await chats.chats.reconcileGenerating(user.org_id, chatId);
   const refreshed = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
@@ -214,31 +169,18 @@ function commandAck(command: { id: string; status: string; invocation_id: string
   );
 }
 
-/** The route this turn runs on: the requested model while the org still has
- *  it, else the default (first enabled) route. A chat carries no pinned
- *  model, so a client whose catalog predates an admin's route change — an
- *  open tab, an older desktop bundle — keeps working instead of failing the
- *  turn on a model that no longer exists. An org with no routes keeps the
- *  request as sent, so the submission fails with the route error. */
-async function resolveTurnModel(gateway: GatewayCtx, orgId: string, requested: string): Promise<string> {
-  const routes = await gateway.gatewayStore.listModels(orgId);
-  if (routes.length === 0) return requested;
-  if (routes.some((route) => route.model === requested)) return requested;
-  return routes[0]!.model;
-}
-
 /** The request in canonical form (fixed field order, defaults filled,
  *  absent optionals skipped) — the turn-command idempotency material. A
- *  retry with the same id must produce identical material. The model is the
- *  one requested, not the one the agent binding resolves, and the requested
- *  agent rides along, so the same id sent to another agent conflicts. */
+ *  retry with the same id must produce identical material. The legacy model
+ *  field participates when supplied. The requested Agent participates so
+ *  sending the same id to another Agent conflicts. */
 function canonicalChatRequest(body: Record<string, unknown>, chatId: string, commandId: string): unknown {
   const messages = (body["messages"] as unknown[] | undefined)?.map((m) => sortedJson(m)) ?? [];
   const out: Record<string, unknown> = {};
   // The resolved id (client-sent or minted) always rides the material.
   out.user_message_id = commandId;
   out.chat_id = chatId;
-  out.model = body["model"];
+  if (typeof body["model"] === "string") out.model = body["model"];
   if (typeof body["agent_id"] === "string") out.agent_id = body["agent_id"].toLowerCase();
   out.messages = messages;
   if (body["tools"] !== undefined && body["tools"] !== null) out.tools = sortedJson(body["tools"]);

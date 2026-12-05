@@ -1,11 +1,4 @@
-// Server-Sent-Events stream decoder for provider responses: parses the
-// wire bytes into `data:` payload strings (eventsource_stream semantics —
-// multi-line data joined with \n, CRLF tolerated, comment/empty frames
-// skipped). `event:` names are irrelevant to both provider adapters: the
-// OpenAI shape dispatches on frame content, the Anthropic shape on the
-// JSON `type` field.
-
-import { ProviderError } from "./types.js";
+// Server-Sent Events data framing for the kagent A2A stream.
 
 export interface SseDecoder {
   /** Pushes bytes; yields complete data payloads in order. */
@@ -15,6 +8,7 @@ export interface SseDecoder {
 }
 
 export function createSseDecoder(): SseDecoder {
+  const decoder = new TextDecoder();
   let buffer = "";
   let dataLines: string[] = [];
   const frames: string[] = [];
@@ -41,7 +35,7 @@ export function createSseDecoder(): SseDecoder {
 
   return {
     push(chunk: Uint8Array): string[] {
-      buffer += new TextDecoder().decode(chunk);
+      buffer += decoder.decode(chunk, { stream: true });
       for (;;) {
         const nl = buffer.indexOf("\n");
         if (nl === -1) break;
@@ -53,6 +47,7 @@ export function createSseDecoder(): SseDecoder {
       return out;
     },
     end(): string[] {
+      buffer += decoder.decode();
       if (buffer !== "") {
         consumeLine(buffer.replace(/\r$/, ""));
         buffer = "";
@@ -61,40 +56,4 @@ export function createSseDecoder(): SseDecoder {
       return frames.splice(0, frames.length);
     },
   };
-}
-
-/** Wraps a response body into an async iterator of decoded SSE data
- *  payloads; a stalled read (120s idle) or a broken stream fails with a
- *  stream error. */
-export async function* sseDataStreams(res: Response, providerLabel: string): AsyncIterable<string | ProviderError> {
-  const body = res.body;
-  if (body === null) {
-    yield ProviderError.stream(`${providerLabel} stream ended without a body`);
-    return;
-  }
-  const decoder = createSseDecoder();
-  const reader = body.getReader();
-  try {
-    for (;;) {
-      const chunk = await Promise.race([
-        reader.read(),
-        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 120_000)),
-      ]);
-      if (chunk === "timeout") {
-        yield ProviderError.stream("provider did not respond within 120s");
-        return;
-      }
-      if (chunk.done) break;
-      for (const frame of decoder.push(chunk.value)) yield frame;
-    }
-    for (const frame of decoder.end()) yield frame;
-  } finally {
-    reader.releaseLock();
-    // Best-effort cancel so the upstream connection is not left hanging.
-    try {
-      await body.cancel();
-    } catch {
-      // already closed
-    }
-  }
 }

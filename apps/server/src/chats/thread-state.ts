@@ -8,8 +8,6 @@ import type { ThreadEventRow } from "../platform/domain/thread-events.js";
 import type { ChatStore } from "../platform/store/chats.js";
 import type { ThreadStore } from "../platform/store/thread.js";
 import type { LiveBuffers } from "./bridge.js";
-import type { DurableQueryable } from "../storage/postgres/queries.js";
-import { compactionInFlight } from "./compaction.js";
 import { serializeServerMsg, type WsServerMsg } from "../hub/protocol.js";
 import type { QueuedInput } from "@guild/wire/types";
 import { ApiError } from "../platform/errors.js";
@@ -20,7 +18,7 @@ import type { UserRow } from "../platform/store/identity.js";
 export interface ThreadStateReads {
   readonly chats: Pick<ChatStore, "getChat" | "projectOf" | "generatingOf">;
   readonly threads: Pick<ThreadStore, "listEventPage" | "watermark">;
-  readonly runtime: { liveBuffers(chatId: string): LiveBuffers; chatQueue(chatId: string): Promise<QueuedInput[]> };
+  readonly runtime: { liveBuffers(chatId: string): LiveBuffers };
 }
 
 export interface ThreadStateCapture {
@@ -71,21 +69,16 @@ function fitWindow(rows: ThreadEventRow[], hasMore: boolean): { rows: ThreadEven
 
 /** One atomic capture: history + the unpersisted model buffers + the chat
  *  status, with the watermark reserved AFTER the event read (seq is always
- *  newer than every row it carries). `pool` reads the durable compaction
- *  state. `caller` omitted = the org-scoped path (the notify-driven
- *  republish, and the socket's sync bracket, which gates first): no
+ *  newer than every row it carries). Omitting `caller` selects the org-scoped path used by
+ *  the notify-driven republish and the socket sync bracket. This path has no
  *  per-user gate; the payload is org-gated by construction. */
 export async function captureThreadState(
   chats: ThreadStateReads,
-  pool: DurableQueryable,
   orgId: string,
   chatId: string,
   caller?: UserRow,
 ): Promise<ThreadStateCapture> {
   if (caller !== undefined) await chats.chats.getChat(orgId, chatId, caller);
-  // The queue is read before the events: an input placed between the two
-  // reads then shows as its row, never as neither.
-  const queue = await chats.runtime.chatQueue(chatId);
   const page = await chats.threads.listEventPage(orgId, chatId, { limit: THREAD_STATE_EVENT_LIMIT });
   const window = fitWindow(page.rows, page.hasMore);
   const seq = await chats.threads.watermark();
@@ -93,7 +86,6 @@ export async function captureThreadState(
   const generating = await chats.chats.generatingOf(orgId, chatId);
   if (generating === null) throw ApiError.notFound("chat not found");
   const project = await chats.chats.projectOf(orgId, chatId);
-  const compacting = await compactionInFlight(pool, chatId);
   return {
     chatId,
     seq,
@@ -105,8 +97,8 @@ export async function captureThreadState(
     projectName: project?.name,
     projectMachineLabel: project?.label ?? undefined,
     hasMoreEvents: window.hasMore,
-    compacting,
-    queue,
+    compacting: false,
+    queue: [],
   };
 }
 

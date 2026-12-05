@@ -66,14 +66,14 @@ export function assistantMessageEvent(
 /** A message posted into a thread outside a run (a Routine's `send_message`,
  *  an agent's message to another thread). It is a message of its own, not a
  *  step of the thread's turn, so a settled turn never folds it. */
-export function postedMessageEvent(turn: number, text: string, model: string): ThreadEvent {
+export function postedMessageEvent(turn: number, text: string): ThreadEvent {
   return {
     type: "assistant_message",
     turn,
     step: 1,
     blocks: [{ type: "text", text }],
     usage: { tokens_in: 0, tokens_out: 0, cost_usd: 0 },
-    model,
+    model: "",
     posted: true,
   };
 }
@@ -374,18 +374,6 @@ export function normalizeThreadEvent(payload: Record<string, unknown>): ThreadEv
     default:
       return undefined;
   }
-}
-
-/** Renders the model-facing summary text of a pi-durable CompactionEntry as
- *  the Guild Compaction event's `summary` (strips pi-durable's wrapper when
- *  present; older rows carry the bare summary already). */
-export function unwrapCompactionSummary(text: string): string {
-  const prefix = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
-  const suffix = "\n</summary>";
-  if (text.startsWith(prefix) && text.endsWith(suffix)) {
-    return text.slice(prefix.length, text.length - suffix.length);
-  }
-  return text;
 }
 
 /** The readable text of one stored thread event, as the history and read

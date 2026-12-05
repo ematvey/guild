@@ -143,7 +143,7 @@ describe("thread event pages", () => {
         attachments: [],
       });
     }
-    const capture = await captureThreadState(platform, platform.pool, stack.orgId, chatId);
+    const capture = await captureThreadState(platform, stack.orgId, chatId);
     expect(capture.events).toHaveLength(1);
     expect((capture.events[0]!.event as { content?: string }).content?.startsWith("c")).toBe(true);
     expect(capture.hasMoreEvents).toBe(true);
@@ -155,7 +155,7 @@ describe("thread event pages", () => {
     const chatId = await createChat("long");
     await appendUserMessages(chatId, THREAD_STATE_EVENT_LIMIT + 30);
 
-    const capture = await captureThreadState(platform, platform.pool, stack.orgId, chatId);
+    const capture = await captureThreadState(platform, stack.orgId, chatId);
     expect(capture.events).toHaveLength(THREAD_STATE_EVENT_LIMIT);
     expect(capture.hasMoreEvents).toBe(true);
     expect(capture.events.at(-1)!.event.type).toBe("user_message");

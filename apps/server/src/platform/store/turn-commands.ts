@@ -1,14 +1,14 @@
-// Durable accepted chat commands. The rows keep the gateway's idempotency
-// contract (user_message_id
-// dedupe + the `command_ack` response shape) and the generating-flag
-// bookkeeping; delivery itself is the pi-durable submission (the bridge
-// flips running/completed from run_start/run_end — no outbox pump, the
-// admission is synchronous and durable).
+// Guild command identity and its correlation with the kagent Task.
 
-import { submissionRequestId } from "../../storage/postgres/queries.js";
+import { createHash } from "node:crypto";
 import { ApiError } from "../errors.js";
-import { withTransaction, type PlatformPool } from "../db.js";
+import { withTransaction, type PlatformPool, type PoolClient } from "../db.js";
 import { jsonbText, jsonValue } from "../domain/text.js";
+
+export function kagentEventId(key: string): string {
+  const hex = createHash("sha256").update("kagent:").update(key).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 export interface TurnCommand {
   id: string;
@@ -24,8 +24,63 @@ export interface TurnCommand {
   position: number | null;
 }
 
+export interface KagentCommand {
+  id: string;
+  chat_id: string;
+  org_id: string;
+  user_id: string;
+  invocation_id: string;
+  kagent_task_id: string | null;
+  kagent_target: string | null;
+  created_at: Date;
+  position: string;
+  member_text: string | null;
+}
+
 export class TurnCommandStore {
   constructor(private readonly pool: PlatformPool) {}
+
+  async admitKagent(
+    chatId: string, orgId: string, requestId: string, agentId: string, target: string,
+  ): Promise<KagentCommand> {
+    const found = await withTransaction(this.pool, async (client) => {
+      await client.query("SELECT id FROM chats WHERE id = $1 FOR UPDATE", [chatId]);
+      return client.query<KagentCommand>(
+      `UPDATE turn_commands tc SET status = 'running', invocation_id = 'kagent:' || tc.position,
+         payload = tc.payload || jsonb_build_object('kagent_target', $5::text, 'machine_binding', (
+           SELECT jsonb_build_array(p.id, p.machine_id, p.folder) FROM projects p WHERE p.id = c.project_id
+         ))
+       FROM chats c WHERE tc.id = $1 AND tc.chat_id = $2 AND tc.org_id = $3
+         AND c.id = tc.chat_id AND c.user_id = tc.user_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
+         AND tc.status = 'pending'
+         AND EXISTS (SELECT 1 FROM agent_threads t WHERE t.chat_id = c.id AND t.agent_id = $4)
+         AND NOT EXISTS (
+           SELECT 1 FROM turn_commands a WHERE a.chat_id = c.id
+             AND a.status = 'running' AND a.invocation_id LIKE 'kagent:%'
+         )
+       RETURNING tc.*,
+         tc.payload->>'user_message' AS member_text, tc.payload->>'kagent_target' AS kagent_target`,
+      [requestId, chatId, orgId, agentId, target],
+      );
+    }).catch((error: unknown) => {
+      if ((error as { code?: string }).code === "23505") throw ApiError.conflict("thread_busy", "Wait for the current turn to finish");
+      throw error;
+    });
+    const command = found.rows[0];
+    if (!command) throw ApiError.conflict("thread_busy", "This thread cannot start another turn");
+    return command;
+  }
+
+  async activeKagent(chatId?: string): Promise<KagentCommand[]> {
+    const result = await this.pool.query<KagentCommand>(
+      `SELECT tc.*,
+         tc.payload->>'user_message' AS member_text, tc.payload->>'kagent_target' AS kagent_target
+       FROM turn_commands tc WHERE tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+         AND ($1::uuid IS NULL OR tc.chat_id = $1)`,
+      [chatId ?? null],
+    );
+    return result.rows;
+  }
 
   /** The command row when `id` was accepted for exactly this
    *  (org, user, chat, request); a reused id with a different command is a
@@ -145,66 +200,8 @@ export class TurnCommandStore {
     });
   }
 
-  /** Marks the command submitted to the durable conversation
-   *  (invocation_id = the submission id). */
-  async submitted(id: string, invocation: string): Promise<void> {
-    await this.pool.query(
-      "UPDATE turn_commands SET invocation_id = coalesce(invocation_id,$2), status = CASE WHEN status = 'pending' THEN 'submitted' ELSE status END WHERE id = $1",
-      [id, invocation],
-    );
-  }
-
-  /** The command enters its run (the bridge's run_start). None = unknown
-   *  command (legacy); Some(false) = someone else's / already finished. */
-  async begin(id: string, chat: string, invocation: string): Promise<boolean | undefined> {
-    return withTransaction(this.pool, async (client) => {
-      const res = await client.query<{ status: string; invocation_id: string | null }>(
-        "SELECT status, invocation_id FROM turn_commands WHERE id = $1 AND chat_id = $2 FOR UPDATE",
-        [id, chat],
-      );
-      const row = res.rows[0];
-      if (!row) {
-        return undefined;
-      }
-      if (row.status === "running") {
-        return row.invocation_id === invocation;
-      }
-      // An archived or deleted chat runs nothing: the command settles cancelled.
-      const closed = await client.query<{ closed: boolean }>(
-        "SELECT (archived_at IS NOT NULL OR deleted_at IS NOT NULL) AS closed FROM chats WHERE id = $1",
-        [chat],
-      );
-      if (closed.rows[0]?.closed) {
-        await client.query(
-          "UPDATE turn_commands SET status = 'cancelled', finished_at = coalesce(finished_at, now()) WHERE id = $1 AND finished_at IS NULL",
-          [id],
-        );
-        return false;
-      }
-      if (row.status !== "pending" && row.status !== "submitted") {
-        return false;
-      }
-      if (row.invocation_id !== null && row.invocation_id !== invocation) {
-        return false;
-      }
-      await client.query(
-        "UPDATE turn_commands SET status = 'running', invocation_id = $2, started_seq = coalesce(started_seq, nextval(pg_get_serial_sequence('thread_events','seq'))) WHERE id = $1",
-        [id, invocation],
-      );
-      return true;
-    });
-  }
-
-  /** The chat's command a submission's request id names. Request identity
-   *  is durable before the HTTP acknowledgement updates invocation_id. */
-  async forSubmission(chatId: string, submissionId: number): Promise<TurnCommand[]> {
-    const requestId = await submissionRequestId(this.pool, submissionId);
-    if (requestId === null) return [];
-    const result = await this.pool.query<TurnCommand>(
-      "SELECT tc.* FROM turn_commands tc WHERE tc.chat_id=$1 AND tc.id::text=$2",
-      [chatId, requestId],
-    );
-    return result.rows;
+  async lockHostedCommand(chatId: string, commandId: string, db: PoolClient): Promise<void> {
+    await db.query("SELECT id FROM turn_commands WHERE id = $1 AND chat_id = $2 FOR UPDATE", [commandId, chatId]);
   }
 
   async finish(id: string, invocation: string, failed: boolean): Promise<void> {
@@ -221,6 +218,18 @@ export class TurnCommandStore {
       "UPDATE turn_commands SET status = 'cancelled', finished_at = coalesce(finished_at, now()) WHERE id = $1 AND invocation_id = $2 AND finished_at IS NULL",
       [id, invocation],
     );
+  }
+
+  /** Records a stop even while kagent admission has no Task ID yet. */
+  async requestKagentStop(chatId: string): Promise<string[]> {
+    const { rows } = await this.pool.query<{ id: string }>(
+      `UPDATE turn_commands SET payload = payload || '{"kagent_stop_requested":true}'::jsonb
+       WHERE chat_id = $1 AND status = 'running' AND invocation_id LIKE 'kagent:%'
+         AND payload->'kagent_stop_requested' IS DISTINCT FROM 'true'::jsonb
+       RETURNING id`,
+      [chatId],
+    );
+    return rows.map(({ id }) => id);
   }
 
   /** Cancels the oldest unfinished command of a chat (stop / archive
@@ -250,14 +259,15 @@ export class TurnCommandStore {
     return res.rows[0];
   }
 
-  /** Marks one unfinished command cancelled regardless of its submission
-   *  identity (the withdraw path: a never-submitted command has no
-   *  invocation; a settled row keeps its outcome). */
-  async settleCancelledById(id: string, chat: string): Promise<void> {
-    await this.pool.query(
-      "UPDATE turn_commands SET status = 'cancelled', finished_at = coalesce(finished_at, now()) WHERE id = $1 AND chat_id = $2 AND finished_at IS NULL",
+  /** Withdraws an accepted command only while it can still be kept out of kagent. */
+  async withdrawPending(id: string, chat: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE turn_commands SET status = 'cancelled', finished_at = now()
+       WHERE id = $1 AND chat_id = $2 AND status = 'pending'
+         AND invocation_id IS NULL AND finished_at IS NULL`,
       [id, chat],
     );
+    return result.rowCount === 1;
   }
 
   /** Marks one command failed when its delivery into the durable
@@ -278,29 +288,6 @@ export class TurnCommandStore {
       "DELETE FROM turn_commands WHERE id = $1 AND status IN ('pending', 'failed') AND invocation_id IS NULL",
       [id],
     );
-  }
-
-  /** Fails every never-delivered command older than the bound: a pending
-   *  row older than a few seconds means its submit threw (the accept and
-   *  the submit run back to back), and a wedged durable layer once left
-   *  such rows forever. Queued (delivered, waiting) commands carry later
-   *  statuses and are untouched. Returns the swept commands. */
-  async sweepExpired(maxAgeSeconds: number): Promise<{ id: string; chat_id: string }[]> {
-    const res = await this.pool.query<{ id: string; chat_id: string }>(
-      "UPDATE turn_commands SET status = 'failed', finished_at = now() WHERE status = 'pending' AND finished_at IS NULL AND created_at < now() - ($1 || ' seconds')::interval RETURNING id, chat_id",
-      [String(maxAgeSeconds)],
-    );
-    return res.rows;
-  }
-
-  /** Finds a command by its durable submission identity (the bridge's
-   *  run_start/run_end carry submission ids). */
-  async byInvocation(invocation: string): Promise<TurnCommand[]> {
-    const res = await this.pool.query<TurnCommand>(
-      "SELECT id, org_id, user_id, chat_id, request, payload, status, invocation_id, position FROM turn_commands WHERE invocation_id = $1",
-      [invocation],
-    );
-    return res.rows;
   }
 }
 

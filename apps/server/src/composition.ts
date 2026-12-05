@@ -1,7 +1,6 @@
-import { AgentCoordination } from "./agents/coordination.js";
 // The composition root. It builds the per-process Postgres pool, object
 // store, ClickHouse sinks, typed store facades and the services above them
-// (runtime, hub, feed, scheduler, push) once, then hands each route group a
+// (runtime, hub, feed, push) once, then hands each route group a
 // narrow slice from platform/route-contexts.ts. It sits above every layer,
 // so platform/ never imports the services it wires. `start()` is the one
 // bootstrap: every migration, the boot repairs, then the runtime.
@@ -14,10 +13,7 @@ import { createPlatformPool, type PlatformPool } from "./platform/db.js";
 import { applyPlatformMigrations } from "./platform/migrations.js";
 import { ObjectStore } from "./platform/s3.js";
 import { createStores, type PlatformStores } from "./platform/stores.js";
-import { MediaResolver } from "./platform/media-ref.js";
-import { pendingWorkQuery, seedRecoveryBoundary } from "./storage/postgres/queries.js";
-import { applyPostgresMigrations } from "./storage/postgres/index.js";
-import { SharedPoolDatabase } from "./chats/durable-mapping.js";
+import { applyPostgresMigrations } from "./storage/postgres/migrations.js";
 import { syncSeams } from "./chats/ws-sync.js";
 import { PushNotifier, turnEndPushTarget } from "./push/notifier.js";
 import { webPushSender } from "./push/sender.js";
@@ -26,32 +22,26 @@ import { LiveHub } from "./hub/live.js";
 import { TicketStore } from "./hub/tickets.js";
 import { FeedForwarder } from "./hub/feed.js";
 import { machineDispatch, type MachineDispatch } from "./machines/dispatch.js";
-import { GuildRuntime, type TurnPlacement } from "./harness/runtime.js";
+import { GuildRuntime } from "./harness/runtime.js";
 import { AgentStore } from "./agents/store.js";
-import { AgentScheduler } from "./agents/scheduler.js";
-import { ForkSupervisor } from "./worker/supervisor.js";
 import { NotifyHub } from "./platform/notify.js";
 import { clickhouseFromConfig, type ClickhouseClient } from "./platform/clickhouse.js";
 import { reportMalformedEventRows } from "./hub/protocol.js";
 import { SkillReadSink } from "./platform/skill-reads.js";
+import { KagentSchedules } from "./harness/kagent-schedules.js";
 import { UsageSink } from "./platform/usage.js";
 import { UsageReports } from "./platform/store/usage.js";
 import { TraceStore } from "./platform/trace.js";
 import { masterKeyBytes } from "./platform/crypto.js";
 import { IdpRecheck } from "./platform/idp-recheck.js";
-import { hubMachineFacts } from "./machines/hub-facts.js";
-import { gatewayCredential } from "./platform/http/auth.js";
-import type { GatewayCredential } from "./platform/llm-gateway.js";
 import type { SocketSeams } from "./platform/route-contexts.js";
 import pino, { type Logger } from "pino";
 
 /** Every schema step, in order: the platform migrations (which create the
- *  chat ↔ conversation mapping), the durable storage migrations, then the
- *  legacy task boundary the task-failure projection reads. Idempotent. */
+ *  chat ↔ conversation mapping), then the historical Pi schema. */
 export async function migrateSchema(pool: PlatformPool, log: Logger): Promise<void> {
   await applyPlatformMigrations(pool, { log });
-  await applyPostgresMigrations(new SharedPoolDatabase(pool));
-  await seedRecoveryBoundary(pool);
+  await applyPostgresMigrations(pool);
 }
 
 export class PlatformContext implements PlatformStores {
@@ -95,6 +85,7 @@ export class PlatformContext implements PlatformStores {
    *  credentials. */
   readonly idpRecheck: IdpRecheck;
   readonly usage: UsageSink;
+  readonly kagentSchedules: KagentSchedules;
   /** The org usage reads the admin assistant's guild tools make. */
   readonly usageReports: UsageReports;
   /** GenAI trace export and call analytics. */
@@ -104,23 +95,14 @@ export class PlatformContext implements PlatformStores {
   /** The ClickHouse skill-read sink (read_skill analytics; the skill
    *  detail page reads the query side). */
   readonly skillReads: SkillReadSink;
-  /** Image references resolve to bytes here, cached per process: a durable
-   *  entry names its images and never carries them (chats/media-ref.ts). */
-  readonly media: MediaResolver;
   readonly clickhouse: ClickhouseClient;
   /** Postgres LISTEN hub — one dedicated connection shared by all
    *  subscribers. */
   readonly notify: NotifyHub;
-  /** The process's one agent store: routes, the runtime, the scheduler and
+  /** The process's one agent store: routes, the runtime and
    *  the agent feed read through it. */
   readonly agents: AgentStore;
   readonly runtime: GuildRuntime;
-  /** The routine scheduler loop (started after the runtime opens). */
-  readonly scheduler: AgentScheduler;
-  readonly coordination: AgentCoordination;
-  /** Worker-per-chat: the fork supervisor (undefined when worker mode is
-   *  off). The runtime routes admission through it and closes it. */
-  readonly supervisor: ForkSupervisor | undefined;
   /** The member-socket feed forwarder: notify fan-in → thread views, live
    *  generation frames, chat status, org events and workspace lists, to the
    *  chat owner's sinks. */
@@ -185,11 +167,6 @@ export class PlatformContext implements PlatformStores {
     });
     this.clickhouse = clickhouseFromConfig(config);
     this.usage = new UsageSink(this.clickhouse);
-    this.media = new MediaResolver({
-      objects: this.objects,
-      artifacts: this.toolArtifacts,
-      attachments: this.attachments,
-    });
     this.usageReports = new UsageReports(this.clickhouse);
     this.trace = new TraceStore(this.clickhouse, config.tracePayloads, config.otlpTraceEndpoint, this.pool, config.otlpTraceUserEmail);
     this.conversationHistory = stores.conversationHistory;
@@ -200,59 +177,19 @@ export class PlatformContext implements PlatformStores {
       pool: this.pool,
       chats: stores.chats,
       trace: this.trace,
-      workspaceRoot: config.agentWorkspaceWriteRoot,
     });
-    // Worker-per-chat mode: the server forks one worker per active chat and
-    // holds no harness itself; admission routes over IPC.
-    this.supervisor =
-      config.workerMode === "on"
-        ? new ForkSupervisor(
-            config,
-            log,
-            pendingWorkQuery(this.pool),
-            (call, signal) => this.machineDispatch.dispatch(call, signal),
-            { machineFacts: hubMachineFacts(this.hub) },
-          )
-        : undefined;
-    const placement: TurnPlacement =
-      this.supervisor === undefined ? { kind: "in-process" } : { kind: "workers", supervisor: this.supervisor };
+    this.kagentSchedules = new KagentSchedules(config.kagent, this.pool, log, {
+      chats: this.chats, threads: this.threads, identity: this.identity, agents: this.agents,
+    });
     this.runtime = new GuildRuntime({
       config,
       pool: this.pool,
       log,
       stores,
       agents: this.agents,
-      masterKey: () => this.masterKey(),
-      placement,
-      objects: this.objects,
       hub: this.hub,
-      skillReads: this.skillReads,
-      trace: this.trace,
-      usageReports: this.usageReports,
     });
-    this.supervisor?.setRemoteSubmit((chatId, input) => this.runtime.submitTurn(chatId, input.orgId, input));
     this.runtime.setTurnEnded((chatId, failed) => this.pushTurnEnded(chatId, failed));
-    this.coordination = new AgentCoordination({
-      identity: this.identity,
-      threads: this.threads,
-      maxDepth: config.agentMaxDepth,
-      maxChildrenPerNode: config.agentMaxChildrenPerNode,
-      databaseUrl: config.databaseUrl,
-      pool: this.pool,
-      store: this.agents,
-      runtime: this.runtime,
-      routeSupportsImages: this.runtime.routeSupportsImages,
-      log,
-    });
-    this.scheduler = new AgentScheduler({
-      pool: this.pool,
-      store: this.agents,
-      threads: this.threads,
-      runtime: this.runtime,
-      log,
-      enabled: config.agentsScheduler,
-      workspaceRoot: config.agentWorkspaceWriteRoot,
-    });
     // The machine dispatch registry settles pending tool waiters when a
     // machine's slot dies (the unknown-outcome sweep).
     this.hub.onMachineDisconnected = (_machineId, connId) => this.machineDispatch.unregisterConnection(connId);
@@ -327,16 +264,9 @@ export class PlatformContext implements PlatformStores {
     return vapidKeys(this.kv);
   }
 
-  /** Resolves a gateway bearer token to the credential the LLM gateway
-   *  endpoints meter against (platform/http/auth.ts). */
-  gatewayCredential(req: { headers: Record<string, unknown> }): Promise<GatewayCredential> {
-    return gatewayCredential(this, req);
-  }
-
   /** The bootstrap: every migration, the boot repairs (a send interrupted
    *  by the previous shutdown left its chat flagged as generating; the
-   *  journal decides the truth), the skill_reads table, then the runtime
-   *  and the routine loop (a no-op when the scheduler flag is off). */
+   *  journal decides the truth), the skill_reads table, then the runtime. */
   async start(): Promise<void> {
     await migrateSchema(this.pool, this.log);
     await this.chats.reconcileAllGenerating();
@@ -348,8 +278,8 @@ export class PlatformContext implements PlatformStores {
       this.log.warn({ err: error }, "skill_reads table ensure failed");
     }
     await this.runtime.start();
-    this.scheduler.start();
-    this.coordination.start();
+    this.kagentSchedules.start();
+
   }
 
   /** A turn ended for a chat: the notifier decides, after its grace period,
@@ -383,9 +313,8 @@ export class PlatformContext implements PlatformStores {
   /** Closes everything the constructor opened, in dependency order. Safe
    *  after a failed start. */
   async close(): Promise<void> {
-    this.scheduler.stop();
-    this.coordination.stop();
     this.feed.stop();
+    await this.kagentSchedules.close();
     await this.runtime.close();
     await this.trace.drain(4_000);
     await this.notify.close();

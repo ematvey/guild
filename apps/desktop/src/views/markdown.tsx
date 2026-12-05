@@ -36,7 +36,7 @@ function fencedCode(node: HastNode | undefined): { className: string; text: stri
 export const CHAT_MD_PLUGINS = [remarkGfm, remarkBreaks];
 
 /// Anchor for markdown content: every link routes through `openExternal`.
-/// Images load by the org's remote-image policy.
+/// Images load by the deployment's remote-image policy.
 export const mdComponents: Components = {
   // A fenced `openui` block is Generated UI: it renders as components.
   pre: ({ node, children, ...rest }) => {
@@ -58,7 +58,7 @@ export const mdComponents: Components = {
       {children}
     </a>
   ),
-  // Images follow the org's remote-image policy (see genui/image.tsx).
+  // Images follow the deployment's remote-image policy (see genui/image.tsx).
   img: ({ node: _node, src, alt }) => (
     <ContentImage
       src={typeof src === "string" ? src : undefined}

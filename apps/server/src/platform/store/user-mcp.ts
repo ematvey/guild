@@ -7,11 +7,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { decryptSecret, encryptSecret, maskSecretLen } from "../crypto.js";
 import { pgTimestampToRfc3339, utcText } from "../time.js";
-import { mcpConnect, type McpPeer } from "../../integrations/mcp.js";
-import { validateUrl } from "../../integrations/mcp-url.js";
-import { oauthPost } from "../../integrations/mcp-oauth.js";
 import { ApiError } from "../errors.js";
 import { withTransaction, type PlatformPool, type PoolClient } from "../db.js";
+
+type RequestOAuthToken = (url: string, params: URLSearchParams, signal: AbortSignal) => Promise<Record<string, unknown>>;
 
 export interface UserMcpRow {
   id: string;
@@ -183,7 +182,9 @@ export class UserMcpStore {
     };
   }
 
-  async exchangeOAuthCompletion(completion: string, orgId: string, userId: string, key: Buffer) {
+  async exchangeOAuthCompletion(
+    completion: string, orgId: string, userId: string, key: Buffer, requestToken: RequestOAuthToken,
+  ) {
     return withTransaction(this.pool, async (db) => {
       await db.query("SET LOCAL lock_timeout = '12s'");
       const hash = hashState(completion);
@@ -197,7 +198,7 @@ export class UserMcpStore {
       const draft = unseal<UserMcpOAuthDraft>(encrypted, key);
       if (draft.client.accessToken) return draft;
       if (!draft.code) return null;
-      const tokens = await oauthPost(
+      const tokens = await requestToken(
         draft.client.tokenEndpoint,
         new URLSearchParams({
           grant_type: "authorization_code",
@@ -233,57 +234,10 @@ export class UserMcpStore {
     });
   }
 
-  async connect(row: UserMcpRow, masterKey: Buffer, signal?: AbortSignal) {
-    await validateUrl(row.url);
-    if (row.oauth_enc === null) return mcpConnect(row.url, this.resolveHeaders(row.headers_enc, masterKey), signal);
-    const initialHeaders = await this.connectionHeaders(row, masterKey, signal);
-    const connectWith = async (headers: Record<string, string>) => ({
-      headers,
-      peer: await mcpConnect(row.url, headers, signal, "error"),
-    });
-    const reconnect = async (rejected: Record<string, string>) =>
-      connectWith(await this.connectionHeaders(row, masterKey, signal, rejected["Authorization"]));
-    const retryUnauthorized = async <T>(run: () => Promise<T>, retry: () => Promise<T>) => {
-      try {
-        return await run();
-      } catch (error) {
-        if (!(error instanceof Error) || error.cause !== 401) throw error;
-        return retry();
-      }
-    };
-    let connection = await retryUnauthorized(
-      () => connectWith(initialHeaders),
-      () => reconnect(initialHeaders),
-    );
-    const call = <T>(run: (target: McpPeer) => Promise<T>) => {
-      const attempted = connection;
-      return retryUnauthorized(
-        () => run(attempted.peer),
-        async () => {
-          if (connection === attempted) connection = await reconnect(attempted.headers);
-          return run(connection.peer);
-        },
-      );
-    };
-    // Read from the live peer: a 401 retry replaces it.
-    return {
-      get serverName() {
-        return connection.peer.serverName;
-      },
-      get description() {
-        return connection.peer.description;
-      },
-      get instructions() {
-        return connection.peer.instructions;
-      },
-      listTools: () => call((target) => target.listTools()),
-      callTool: (...args: Parameters<McpPeer["callTool"]>) => call((target) => target.callTool(...args)),
-    };
-  }
-
   async connectionHeaders(
     row: UserMcpRow,
     masterKey: Buffer,
+    requestToken: RequestOAuthToken,
     signal?: AbortSignal,
     rejected?: string,
   ): Promise<Record<string, string>> {
@@ -310,7 +264,7 @@ export class UserMcpStore {
           resource: oauth.resource,
         });
         const timeout = AbortSignal.timeout(10_000);
-        const tokens = await oauthPost(
+        const tokens = await requestToken(
           oauth.tokenEndpoint,
           params,
           signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -325,8 +279,7 @@ export class UserMcpStore {
     });
   }
 
-  /** Decrypts the stored header object (the probe path and the runtime's
-   *  call-time re-resolution are the only readers). */
+  /** Decrypts the stored header object for an authorized connection probe. */
   resolveHeaders(enc: Buffer | null, masterKey: Buffer): Record<string, string> {
     if (enc === null) return {};
     let parsed: unknown;

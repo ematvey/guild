@@ -2,17 +2,11 @@
 // guild-plugin: builds, publishes, and catalogs Guild integration plugins.
 //
 //   guild-plugin pack [entry] [--out dist]
-//       Bundles the plugin module (default src/integration.ts) and this SDK
-//       into one plugin.js, derives manifest.json from the plugin's
-//       manifest, and writes <out>/<slug>-<version>.guildplugin (a tar.gz
-//       with manifest.json, plugin.js, and the nearest logo.svg between the
-//       entry's folder and the working directory).
-//       An entry whose default export is an `mcpIntegration(...)` packs
-//       without code: manifest.json (the server, settings and header
-//       templates), logo.svg and README.md. The server discovers its tools
-//       live once an admin configures it.
+//       Packs an mcpIntegration default export (default src/integration.ts)
+//       into <out>/<slug>-<version>.guildplugin with manifest.json and any
+//       README.md and logo.svg found beside the entry or in its parents.
 //
-//   guild-plugin publish <bundle> [--server URL] [--token TOKEN] [--approve]
+////   guild-plugin publish <bundle> [--server URL] [--token TOKEN] [--approve]
 //       Uploads the bundle to a Guild server's registry. --approve (admin
 //       token) also approves that exact hash and installs it for the org.
 //       Defaults: $GUILD_SERVER, $GUILD_TOKEN.
@@ -29,8 +23,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { c as tarCreate } from "tar";
-import { isMcpPlugin, type GuildPlugin } from "../src/types.js";
-import { mcpRegistryManifest, registryManifest } from "../src/bundle-manifest.js";
+import { isMcpPlugin } from "../src/types.js";
+import { mcpRegistryManifest } from "../src/bundle-manifest.js";
 
 const CATALOG_FORMAT = "guild-plugin-catalog/1";
 
@@ -90,7 +84,13 @@ function bundleManifest(bytes: Buffer): Record<string, unknown> {
     const name = header.subarray(0, 100).toString("utf8").replace(/\0.*$/s, "");
     const size = Number.parseInt(header.subarray(124, 136).toString("utf8").replace(/\0.*$/s, "").trim() || "0", 8);
     const body = tar.subarray(off + 512, off + 512 + size);
-    if (name === "manifest.json" || name === "./manifest.json") return JSON.parse(body.toString("utf8"));
+    if (name === "manifest.json" || name === "./manifest.json") {
+      const manifest = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+      if (manifest?.["kind"] !== "integration" || manifest["runtime"] === "code" || manifest["mcp"] == null) {
+        die("the bundle must declare an MCP integration");
+      }
+      return manifest;
+    }
     off += 512 + Math.ceil(size / 512) * 512;
   }
   die("the bundle has no manifest.json");
@@ -100,32 +100,14 @@ async function pack(positional: string[], flags: Record<string, string | true>):
   const entry = path.resolve(positional[0] ?? "src/integration.ts");
   if (!existsSync(entry)) die(`no plugin entry at ${entry}`);
   const outDir = path.resolve(flag(flags, "out") ?? "dist");
-  mkdirSync(outDir, { recursive: true });
-  const built = await Bun.build({ entrypoints: [entry], target: "node", format: "esm", minify: false });
-  if (!built.success) {
-    for (const log of built.logs) console.error(log);
-    die("build failed");
-  }
-  const code = Buffer.from(await built.outputs[0]!.arrayBuffer());
-  const codePath = path.join(outDir, "plugin.js");
-  writeFileSync(codePath, code);
-  const mod = (await import(`${pathToFileURL(codePath).href}?t=${Date.now()}`)) as { default?: GuildPlugin };
+  const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
   const plugin = mod.default;
-  if (plugin?.manifest === undefined) die(`${entry} has no default plugin export`);
-  let files: Record<string, Buffer | string>;
-  if (isMcpPlugin(plugin)) {
-    // An MCP plugin runs no code: the bundle is its manifest and pages.
-    rmSync(codePath, { force: true });
-    files = { "manifest.json": `${JSON.stringify(mcpRegistryManifest(plugin.manifest), null, 2)}\n` };
-  } else {
-    if (typeof plugin.execute !== "function" || typeof plugin.testConnection !== "function") {
-      die("the plugin export lacks execute or testConnection");
-    }
-    files = {
-      "manifest.json": `${JSON.stringify(registryManifest(plugin.manifest), null, 2)}\n`,
-      "plugin.js": code,
-    };
+  if (!isMcpPlugin(plugin)) {
+    die(`${entry} must export an MCP integration as its default export`);
   }
+  const files: Record<string, Buffer | string> = {
+    "manifest.json": `${JSON.stringify(mcpRegistryManifest(plugin.manifest), null, 2)}\n`,
+  };
   const m = plugin.manifest;
   // The nearest logo.svg and README.md from the entry's folder up to the
   // working directory (a plugin folder keeps them beside src/).
@@ -141,6 +123,7 @@ async function pack(positional: string[], flags: Record<string, string | true>):
     }
   }
   const bytes = packFiles(files);
+  mkdirSync(outDir, { recursive: true });
   const out = path.join(outDir, `${m.name}-${m.version}.guildplugin`);
   writeFileSync(out, bytes);
   console.log(`${out}\nsha256 ${sha256(bytes)}`);

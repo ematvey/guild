@@ -104,7 +104,7 @@ export function toolArtifactBlobUrl(id: string): Promise<string | null> {
 /// interrupts the in-flight turn and runs the message immediately.
 export async function sendChatNoStream(
   chatId: string,
-  model: string,
+  model: string | undefined,
   prompt: string,
   attachmentIds: string[] = [],
   projectId?: string | null,

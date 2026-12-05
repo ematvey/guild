@@ -4,7 +4,7 @@
 import type { IntegrationToolInfo, IntegrationTurn } from "./plugins.js";
 import type { McpTool } from "./mcp.js";
 import type { JsonObject } from "./shared.js";
-import { classRank, isToolClass, toolClassOf, type ToolClass } from "../platform/domain/tool-class.js";
+import { classRank, isToolClass, type ToolClass } from "../platform/domain/tool-class.js";
 
 /** Per-tool approval value forcing a durable approval prompt on every call. */
 export const TOOL_APPROVAL_ALWAYS_ASK = "always_ask";
@@ -65,20 +65,9 @@ function declaredMcpClass(manifest: JsonObject | null, rawTool: string): ToolCla
   return isToolClass(declared) ? declared : null;
 }
 
-/** The class a compiled-in tool runs under: the admin's curated class when
- *  set, else the connector's declaration. */
-export function connectorToolClass(
-  rowConfig: JsonObject,
-  connector: { classes: Record<string, string> },
-  rawTool: string,
-): ToolClass {
-  return toolCurate(rowConfig, rawTool).cls ?? (toolClassOf(connector, rawTool) as ToolClass);
-}
-
 /** The class an MCP tool runs under: the admin's curated class when set,
  *  else the registry manifest's declaration, else the class suggested from
- *  the live tool's hints and name. A compiled-in tool's class is its code
- *  declaration, unless the admin curates one. */
+ *  the live tool's hints and name. */
 export function mcpToolClass(
   rowConfig: JsonObject,
   manifest: JsonObject | null,

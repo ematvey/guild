@@ -7,7 +7,7 @@
 // reaches the registry.
 
 import { ApiError } from "../platform/errors.js";
-import { parseBundle, readBundleFile } from "../platform/bundle.js";
+import { parseBundle } from "../platform/bundle.js";
 import { BundleWriteError, bundleSha256, publishRegistryBundle, type Publisher } from "../platform/registry-publish.js";
 import { singleLineDescription, validateV2, type Manifest } from "../platform/registry-manifest.js";
 import type { RegistryStore } from "../platform/store/registry.js";
@@ -16,7 +16,6 @@ import type { TeamStore } from "../platform/store/teams.js";
 import type { EventStore } from "../platform/store/events.js";
 import type { ObjectStore } from "../platform/s3.js";
 import { isBuiltinSlug } from "./loader.js";
-import { CODE_ENTRY, loadCodePlugin } from "./code-plugins.js";
 
 export interface PluginInstallDeps {
   readonly integrations: Pick<IntegrationStore, "getByName" | "upsert">;
@@ -33,7 +32,7 @@ export interface InstalledPlugin {
   slug: string;
   version: string;
   sha256: string;
-  runtime: "code" | "mcp";
+  runtime: "mcp";
   /** True when this install created the org's integration row. */
   created: boolean;
 }
@@ -59,21 +58,9 @@ export async function installPluginBundle(
   const slug = manifest.slug as string;
   const version = manifest.version as string;
   const sha256 = bundleSha256(bytes);
-  const isCode = manifest.runtime === "code";
-  const isMcp = manifest.mcp !== null && manifest.mcp !== undefined;
-  if (!isCode && !isMcp) throw ApiError.badRequest("the bundle is neither a code plugin nor an MCP integration");
+  if (manifest.mcp == null) throw ApiError.badRequest("integration installs require an MCP server");
   if (isBuiltinSlug(slug)) {
     throw ApiError.conflict("slug_taken", `${slug} is the name of a built-in integration`);
-  }
-  if (isCode) {
-    if (readBundleFile(parsed, CODE_ENTRY) === null) {
-      throw ApiError.badRequest(`code plugin bundles must contain ${CODE_ENTRY} at the root`);
-    }
-    try {
-      await loadCodePlugin(async () => bytes, sha256, slug, version);
-    } catch (error) {
-      throw ApiError.badRequest(`the plugin failed to start: ${(error as Error).message}`);
-    }
   }
   const description = singleLineDescription(
     typeof manifest.summary === "string"
@@ -96,12 +83,10 @@ export async function installPluginBundle(
   await deps.registry.setReview(orgId, "integration", slug, "approved", version, sha256);
   let created = false;
   if ((await deps.integrations.getByName(orgId, slug)) === null) {
-    const config = isMcp
-      ? {
-          mcp: manifest.mcp,
-          auth: manifest.auth ?? { kind: "org_secret", secret_names: [], identity_key: "email" },
-        }
-      : {};
+    const config = {
+      mcp: manifest.mcp,
+      auth: manifest.auth ?? { kind: "org_secret", secret_names: [], identity_key: "email" },
+    };
     await deps.integrations.upsert(orgId, slug, config, false);
     created = true;
   }
@@ -116,5 +101,5 @@ export async function installPluginBundle(
   } catch {
     // best-effort audit
   }
-  return { slug, version, sha256, runtime: isCode ? "code" : "mcp", created };
+  return { slug, version, sha256, runtime: "mcp", created };
 }

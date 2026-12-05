@@ -9,7 +9,8 @@ import crypto from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { setupGatewayStack, type GatewayStack } from "./support/gateway-stack.js";
 import { ScriptedClient } from "./platform/ws-driver.js";
-import type { PlatformContext } from "../composition.js";
+import { createRoutine } from "../agents/routines.js";
+import { clickhouseDateTime64 } from "../platform/clickhouse.js";
 import { AgentStateFeed, BURST_MAX_MS, BURST_QUIET_MS, type AgentStateDeps } from "../hub/agent-state.js";
 
 const TEST_TIMEOUT = 30_000;
@@ -137,7 +138,7 @@ async function insertRun(
 }
 
 describe("agent and skill state frames", () => {
-  it("pushes coordination outcomes to their owner and authorized admin, and broadcasts pause", {
+  it("preserves coordination history visibility and declines retired commands", {
     timeout: TEST_TIMEOUT,
   }, async () => {
     const { token: otherToken } = await memberToken("coordination-viewer@example.com");
@@ -156,9 +157,23 @@ describe("agent and skill state frames", () => {
         socket.send(JSON.stringify({ type: "sync", coordination_agent_id: agent.id }));
         await expect(waitFrame(socket, belongs)).resolves.toMatchObject({ snapshot: { paused: false, outcomes: [] } });
       }
-      const { input_id } = await api<{ input_id: string }>(stack.memberToken, "POST", root + "/sources/project/events", {
-        event_id: "activity-event", content: "Untrusted project update",
-      });
+      for (const [method, path] of [
+        ["POST", "/sources/project/events"], ["PUT", "/coordination/pause"],
+        ["POST", "/coordination/input/reevaluate"], ["POST", "/work/input/retry"],
+      ] as const) {
+        const response = await stack.env.app.inject({
+          method, url: root + path, headers: { authorization: `Bearer ${stack.memberToken}` }, payload: {},
+        });
+        expect(response.statusCode).toBe(409);
+        expect(response.json().error.code).toBe("coordination_unavailable");
+      }
+      const { rows: [{ id: input_id }] } = await stack.env.db.query<{ id: string }>(
+        `INSERT INTO agent_coordination_inputs
+           (agent_id,user_id,kind,content,source_name,source_key,source_policy,decision,decision_reason,delivered_at)
+         VALUES ($1,$2,'candidate','Archived project update','project','archived-event','{}','ignored','Archived',now())
+         RETURNING id`,
+        [agent.id, stack.memberId],
+      );
       const hasOutcome = (frame: Frame) => belongs(frame) && outcomes(frame).length > 0;
       await expect(waitFrame(owner, hasOutcome)).resolves.toMatchObject({
         snapshot: { paused: false, outcomes: [{ id: input_id, decision: "ignored", owned: true }] },
@@ -170,7 +185,10 @@ describe("agent and skill state frames", () => {
         snapshot: { paused: false, outcomes: [{ id: input_id, owned: true }] },
       });
       expect(textFrames(other).some(hasOutcome)).toBe(false);
-      await api(stack.memberToken, "PUT", root + "/coordination/pause", { paused: true });
+      await stack.env.db.query(
+        "INSERT INTO agent_coordination_state(agent_id,paused_at,reflection_started_at) VALUES($1,now(),now())",
+        [agent.id],
+      );
       const paused = (f: Frame) => belongs(f) && (f.snapshot as { paused: boolean }).paused;
       await expect(waitFrame(other, paused)).resolves.toMatchObject({ snapshot: { paused: true, outcomes: [] } });
       await expect(waitFrame(owner, paused)).resolves.toMatchObject({ snapshot: { paused: true, outcomes: [{ id: input_id }] } });
@@ -375,11 +393,14 @@ describe("agent and skill state frames", () => {
       const expanded = await waitFrame(admin, (frame) => isList(frame) && rows(frame).length === 2);
       expect(rows(expanded).map((row) => row.id)).toEqual([first.id, second.id]);
 
-      await stack.env.app.platform.trace.recordSpan({
+      await stack.env.app.platform.clickhouse.insert("agent_spans", [{
         span_id: crypto.randomUUID(), trace_id: crypto.randomUUID(), org_id: stack.orgId,
-        session_id: first.id, name: "Model call", span_type: "llm", status: "error",
-        start_time: new Date(), cost_usd: 0.01,
-      });
+        session_id: first.id, span_type: "llm", status: "error",
+        start_time: clickhouseDateTime64(new Date()), cost_usd: 0.01,
+      }]);
+      await stack.env.db.query(
+        "SELECT pg_notify('guild_activity_list', json_build_object('org_id', $1::text)::text)", [stack.orgId],
+      );
       const updated = await waitFrame(admin, (frame) => isList(frame) && rows(frame)[0]?.calls === 1);
       expect(rows(updated)[0]).toMatchObject({ id: first.id, errors: 1, cost_usd: 0.01 });
 
@@ -547,19 +568,13 @@ describe("agent and skill state frames", () => {
       const runId = await insertRun(agentId, stack.memberId, "running");
       const running = await waitFrame(owner, (f) => f.type === "agent_run" && (f.run as { id: string }).id === runId);
       expect(running.run).not.toHaveProperty("call_count");
-      const platform = (stack.env.app as unknown as { platform: PlatformContext }).platform;
-      const spans: ("llm" | "tool")[] = ["llm", "tool", "llm", "llm"];
-      for (const [index, spanType] of spans.entries()) {
-        await platform.trace.recordSpan({
-          span_id: crypto.randomUUID(),
-          trace_id: runId,
-          run_id: runId,
-          org_id: stack.orgId,
-          name: `${spanType}-${index}`,
-          span_type: spanType,
-          start_time: new Date(),
-        });
-      }
+      await stack.env.app.platform.clickhouse.insert("agent_spans", ["llm", "tool", "llm", "llm"].map((spanType) => ({
+        span_id: crypto.randomUUID(),
+        trace_id: runId,
+        org_id: stack.orgId,
+        span_type: spanType,
+        start_time: clickhouseDateTime64(new Date()),
+      })));
       await stack.env.db.query("UPDATE agent_runs SET status = 'succeeded', finished_at = now() WHERE id = $1", [
         runId,
       ]);
@@ -585,25 +600,21 @@ describe("agent and skill state frames", () => {
     const admin = await memberSocket(stack.adminToken);
     try {
       const agentId = await createAgent(stack.memberToken, `routines-${crypto.randomUUID().slice(0, 8)}`, "org");
-      const routine = await api<{ routine: { id: string } }>(
-        stack.memberToken,
-        "POST",
-        `/api/v1/agents/${agentId}/routines`,
-        {
-          name: "Morning digest",
-          kind: "cron",
-          schedule: "0 9 * * 1-5",
-          timezone: "UTC",
-          prompt: "Summarize yesterday.",
-        },
-      );
+      const routine = await createRoutine(stack.env.db, agentId, {
+        created_by_user_id: stack.memberId,
+        name: "Morning digest",
+        kind: "cron",
+        schedule: "0 9 * * 1-5",
+        timezone: "UTC",
+        prompt: "Summarize yesterday.",
+      });
       for (const ws of [owner, peer]) {
         const frame = await waitFrame(
           ws,
           (f) =>
             f.type === "agent_routines" &&
             f.agent_id === agentId &&
-            (f.routines as { id: string }[]).some((r) => r.id === routine.routine.id),
+            (f.routines as { id: string }[]).some((r) => r.id === routine.id),
         );
         expect((frame.routines as { name: string }[])[0]!.name).toBe("Morning digest");
       }

@@ -74,7 +74,7 @@ describe("applyRoutePatch (navigation precedence)", () => {
   it("a settings section pick resets the sub-page unless it names one", () => {
     const settings = applyRoutePatch(route(), {
       tab: "settings",
-      settingsSection: "models",
+      settingsSection: "mcp",
       settingsDetail: "route-a",
     });
     expect(settings.settingsDetail).toBe("route-a");

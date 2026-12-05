@@ -19,7 +19,6 @@ export type AgentRoutineContext = "isolated";
 /** Where a routine run's send_message lands: appended to the routine's one
  *  conversation with the user, or a new conversation per message. */
 export type AgentRoutineDelivery = "thread" | "new_chat";
-export type AgentRoutineOccurrenceStatus = "pending" | "claimed" | "done" | "failed" | "skipped";
 
 /** Built-in agent tools. Integration/MCP tool names are added by the runtime
  *  on top of this union. */
@@ -191,22 +190,13 @@ export interface AgentRoutine {
   prompt: string;
   context: AgentRoutineContext;
   delivery: AgentRoutineDelivery;
+  schedule_managed_by?: "kagent";
   enabled: boolean;
   next_run_at: string | null;
   created_at: string;
   updated_at: string;
   /** Newest run for this routine, when the list is read through the store. */
   last_run?: AgentRun | null;
-}
-
-export interface AgentRoutineOccurrence {
-  id: string;
-  routine_id: string;
-  scheduled_for: string;
-  run_id: string | null;
-  status: AgentRoutineOccurrenceStatus;
-  attempts: number;
-  last_error: string | null;
 }
 
 export interface AgentNotice {

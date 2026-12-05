@@ -1,15 +1,15 @@
 // Agent turn wire: POST /agents/:id/turns creates a run, submits through the
-// canonical chat path, derives the thread title from the first message, and
+// canonical chat path, names the thread, and
 // the run completes through the transcript projection.
 
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { readdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { setupGatewayStack, type GatewayStack } from "../support/gateway-stack.js";
-import { agentWorkspaceSubpath } from "../../agents/workspace.js";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { kagentAnswer, setupGatewayStack, type GatewayStack } from "../support/gateway-stack.js";
+import { createRoutine } from "../../agents/routines.js";
 import { waitFor } from "../support/wait.js";
 
 let stack: GatewayStack;
@@ -32,6 +32,16 @@ beforeAll(async () => {
   await stack.routeModel("GLM-Test-Model");
 }, 60_000);
 
+beforeEach(() => {
+  stack.mock.setResponses([kagentAnswer("hello"), kagentAnswer("hello")]);
+});
+
+function mapAgent(id: string): void {
+  const mappings = stack.env.app.platform.config.kagent.agents;
+  if (!(mappings instanceof Map)) throw new Error("Expected mutable fixture mappings");
+  mappings.set(id, "kagent/test-assistant");
+}
+
 afterAll(async () => {
   await stack.close();
   rmSync(agentRoot, { recursive: true, force: true });
@@ -43,7 +53,46 @@ const auth = (): Record<string, string> => ({
 });
 
 describe("agent turns", () => {
-  it("creates a running run, derives the title and completes it", async () => {
+  it("uses the configured title gateway for an Agent Turn", async () => {
+    const response = await stack.env.app.inject({
+      method: "POST", url: "/api/v1/agents", headers: auth(),
+      payload: { name: "Title test agent", model: "GLM-Test-Model" },
+    });
+    expect(response.statusCode).toBe(200);
+    const agentId = response.json().agent.id as string;
+    mapAgent(agentId);
+
+    const config = stack.env.app.platform.config.kagent;
+    const prior = config.titleModel;
+    const url = "https://gateway.example.test/v1/chat/completions";
+    config.titleModel = { url, model: "conversation-title" };
+    const pendingTitle = Promise.withResolvers<Response>();
+    const fetchImpl = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) =>
+      input === url ? pendingTitle.promise : fetchImpl(input, init));
+    try {
+      const turn = await stack.env.app.inject({
+        method: "POST", url: `/api/v1/agents/${agentId}/turns`, headers: auth(),
+        payload: { message: "Please compare our connector coverage" },
+      });
+      expect(turn.statusCode).toBe(200);
+      pendingTitle.resolve(Response.json({ choices: [{ message: { content: "Connector Coverage Comparison" } }] }));
+      await waitFor(async () => {
+        const { rows } = await stack.env.db.query(
+          "SELECT t.title AS thread_title, c.title AS chat_title FROM agent_threads t JOIN chats c ON c.id=t.chat_id WHERE t.agent_id=$1",
+          [agentId],
+        );
+        return rows.some((row) => row.thread_title === "Connector Coverage Comparison" && row.chat_title === row.thread_title);
+      });
+      expect(fetchSpy.mock.calls.filter(([input]) => input === url)).toHaveLength(1);
+    } finally {
+      pendingTitle.resolve(new Response(null, { status: 503 }));
+      config.titleModel = prior;
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("creates a Run, preserves the starter Thread and projects the result", async () => {
     const created = await stack.env.app.inject({
       method: "POST",
       url: "/api/v1/agents",
@@ -53,6 +102,7 @@ describe("agent turns", () => {
     expect(created.statusCode).toBe(200);
     const agent = (JSON.parse(created.body) as { agent: { id: string } }).agent;
 
+    mapAgent(agent.id);
     const turn = await stack.env.app.inject({
       method: "POST",
       url: `/api/v1/agents/${agent.id}/turns`,
@@ -78,7 +128,6 @@ describe("agent turns", () => {
       [agent.id],
     );
     expect(run.rows[0]).toMatchObject({ status: "succeeded", summary: "hello" });
-    expect(run.rows[0]!.tokens).toBeGreaterThan(0);
 
     // A turn without a thread names a new one; the thread made with the
     // agent keeps its name.
@@ -122,7 +171,7 @@ describe("reading another member's agent", () => {
       headers: { authorization: `Bearer ${stack.adminToken}` },
     });
     expect(listed.statusCode, listed.body).toBe(200);
-    expect((JSON.parse(listed.body) as { threads: unknown[] }).threads).toEqual([]);
+    expect(listed.json().threads.map((thread: { user_id: string }) => thread.user_id)).toEqual([stack.memberId]);
 
     const rows = await stack.env.db.query<{ n: string }>(
       "SELECT count(*) AS n FROM agent_threads WHERE agent_id = $1",
@@ -152,6 +201,7 @@ describe("skills stay out of the agent workspace", () => {
     expect(created.statusCode).toBe(200);
     const agent = (JSON.parse(created.body) as { agent: { id: string; org_id: string } }).agent;
 
+    mapAgent(agent.id);
     const turn = await stack.env.app.inject({
       method: "POST",
       url: `/api/v1/agents/${agent.id}/turns`,
@@ -170,13 +220,12 @@ describe("skills stay out of the agent workspace", () => {
     // work to do; the agent workspace must still hold no skill files.
     const install = await stack.env.db.query("SELECT 1 FROM skill_installs WHERE slug = 'workspace-isolation'");
     expect(install.rows).toHaveLength(1);
-    const workspace = path.join(agentRoot, agentWorkspaceSubpath(agent.org_id, agent.id));
-    expect(existsSync(path.join(workspace, "skills"))).toBe(false);
+    expect(readdirSync(agentRoot)).toEqual([]);
   }, 40_000);
 });
 
 describe("manual routine runs", () => {
-  it("returns the execution chat only to callers who can read it", async () => {
+  it("keeps historical routines accessible without starting an execution", async () => {
     const adminHeaders = { ...auth(), authorization: `Bearer ${stack.adminToken}` };
     const created = await stack.env.app.inject({
       method: "POST",
@@ -186,30 +235,23 @@ describe("manual routine runs", () => {
     });
     expect(created.statusCode).toBe(200);
     const agentId = created.json().agent.id as string;
+    mapAgent(agentId);
     await stack.env.db.query("INSERT INTO agent_access (agent_id, user_id, level) VALUES ($1, $2, 'edit')",
       [agentId, stack.memberId]);
     const routines = `/api/v1/control/agents/${agentId}/routines`;
-    const scheduled = await stack.env.app.inject({
-      method: "POST",
-      url: routines,
-      headers: adminHeaders,
-      payload: { name: "Shared digest", schedule: "0 8 * * 1-5", prompt: "Write a digest.", enabled: false },
+    const scheduled = await createRoutine(stack.env.db, agentId, {
+      created_by_user_id: stack.adminId,
+      kind: "cron", name: "Shared digest", schedule: "0 8 * * 1-5", prompt: "Write a digest.", enabled: false,
     });
-    expect(scheduled.statusCode).toBe(200);
-    const url = `${routines}/${scheduled.json().routine.id}/run`;
-
-    const editorRun = await stack.env.app.inject({ method: "POST", url, headers: { authorization: auth().authorization! } });
-    expect(editorRun.statusCode).toBe(200);
-    expect(editorRun.json()).toMatchObject({ run: { user_id: stack.adminId }, chat_id: null });
-    const ownerRun = await stack.env.app.inject({
-      method: "POST", url, headers: { authorization: adminHeaders.authorization },
-    });
-    expect(ownerRun.statusCode).toBe(200);
-    const ownerChatId = ownerRun.json().chat_id;
-    expect(typeof ownerChatId).toBe("string");
-    const chat = `/api/v1/threads/${ownerChatId}`;
-    expect((await stack.env.app.inject({ url: chat, headers: adminHeaders })).statusCode).toBe(200);
-    expect((await stack.env.app.inject({ url: chat, headers: auth() })).statusCode).toBe(404);
+    const url = `${routines}/${scheduled.id}`;
+    expect((await stack.env.app.inject({ url, headers: adminHeaders })).json().routine.id).toBe(scheduled.id);
+    expect((await stack.env.app.inject({ url: url + "/runs", headers: adminHeaders })).statusCode).toBe(200);
+    for (const headers of [adminHeaders, auth()]) {
+      const response = await stack.env.app.inject({ method: "POST", url: url + "/run", headers, payload: {} });
+      expect(response.statusCode, response.body).toBe(409);
+    }
+    const result = await stack.env.db.query("SELECT id FROM agent_runs WHERE routine_id = $1", [scheduled.id]);
+    expect(result.rows).toHaveLength(0);
   });
 });
 
@@ -247,6 +289,11 @@ describe("plain chat adoption", () => {
         [chatId],
       );
       return run.rows[0] !== undefined && run.rows[0].status !== "running";
+    });
+
+    await waitFor(async () => {
+      const active = await stack.env.db.query("SELECT 1 FROM turn_commands WHERE chat_id = $1 AND status = 'running'", [chatId]);
+      return active.rows.length === 0;
     });
 
     // A second turn keeps the same thread: adoption is idempotent.
@@ -362,6 +409,8 @@ describe("turn idempotency and agent binding", () => {
     };
     const first = await make("Retry first agent");
     const second = await make("Retry second agent");
+    mapAgent(first);
+    mapAgent(second);
     const chat = await stack.env.app.inject({
       method: "POST",
       url: "/api/v1/chats",
@@ -376,7 +425,6 @@ describe("turn idempotency and agent binding", () => {
         url: `/api/v1/threads/${chatId}/turns`,
         headers: auth(),
         payload: {
-          model: "GLM-Test-Model",
           agent_id: agentId,
           user_message_id: userMessageId,
           messages: [{ role: "user", content: "Once only" }],

@@ -2,7 +2,8 @@
 // metadata in Postgres, bytes in object storage under the object key.
 
 import { ApiError } from "../errors.js";
-import type { PlatformPool } from "../db.js";
+import { withTransaction, type PlatformPool, type PoolClient } from "../db.js";
+import { kagentEventId } from "./turn-commands.js";
 import { pgTimestampToRfc3339, utcText } from "../time.js";
 
 export interface AttachmentRow {
@@ -90,52 +91,55 @@ export class AttachmentStore {
     sizeBytes: number;
     objectKey: string;
     authorId: string;
-    sourcePath: string;
-  }): Promise<AttachmentRow> {
-    const res = await this.pool.query<AttachmentDbRow>(
-      `INSERT INTO attachments
-         (id, org_id, chat_id, filename, content_type, size_bytes, object_key,
-          author_kind, author_id, source_path)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'agent', $8, $9)
-       RETURNING ${ATTACHMENT_COLUMNS},
-         ${utcText("created_at")} AS created_at`,
-      [
-        input.id,
-        input.orgId,
-        input.chatId,
-        input.filename,
-        input.contentType,
-        input.sizeBytes,
-        input.objectKey,
-        input.authorId,
-        input.sourcePath,
-      ],
-    );
-    return toRow(res.rows[0]!);
+    commandId: string;
+  }, persist: () => Promise<void>): Promise<AttachmentRow> {
+    return withTransaction(this.pool, async (client) => {
+      const command = await client.query<{ status: string }>(
+        `SELECT status FROM turn_commands
+         WHERE id = $1 AND chat_id = $2 AND org_id = $3 AND invocation_id LIKE 'kagent:%' FOR UPDATE`,
+        [input.commandId, input.chatId, input.orgId],
+      );
+      if (!command.rows[0]) throw ApiError.notFound("no active Turn");
+      const existing = await client.query<AttachmentDbRow>(
+        `SELECT ${ATTACHMENT_COLUMNS}, ${utcText("created_at")} AS created_at
+         FROM attachments WHERE id = $1 AND hosted_command_id = $2`,
+        [input.id, input.commandId],
+      );
+      if (existing.rows[0]) return toRow(existing.rows[0]);
+
+      const outcome = await client.query("SELECT id FROM thread_events WHERE id = $1", [kagentEventId(`result:${input.commandId}`)]);
+      if (command.rows[0].status !== "running" || outcome.rowCount) {
+        throw ApiError.conflict("hosted_files_closed", "This Turn has finished accepting files");
+      }
+      await persist();
+      const res = await client.query<AttachmentDbRow>(
+        `INSERT INTO attachments
+           (id, org_id, chat_id, filename, content_type, size_bytes, object_key,
+            author_kind, author_id, hosted_command_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'agent', $8, $9)
+         RETURNING ${ATTACHMENT_COLUMNS}, ${utcText("created_at")} AS created_at`,
+        [input.id, input.orgId, input.chatId, input.filename, input.contentType, input.sizeBytes,
+          input.objectKey, input.authorId, input.commandId],
+      );
+      return toRow(res.rows[0]!);
+    });
   }
 
-  /** The chat's agent-authored attachments that no assistant event carries
-   *  yet, oldest first. The transcript projection stamps them onto the
-   *  turn's terminal assistant message. */
-  async pendingAgentFiles(chatId: string): Promise<AttachmentRow[]> {
-    const res = await this.pool.query<AttachmentDbRow>(
-      `SELECT ${ATTACHMENT_COLUMNS},
-         ${utcText("created_at")} AS created_at
-       FROM attachments
-       WHERE chat_id = $1 AND author_kind = 'agent' AND event_id IS NULL
-       ORDER BY created_at ASC, id ASC`,
-      [chatId],
+  async hostedFiles(chatId: string, commandId: string, db: PoolClient): Promise<AttachmentRow[]> {
+    const res = await db.query<AttachmentDbRow>(
+      `SELECT ${ATTACHMENT_COLUMNS}, ${utcText("created_at")} AS created_at
+       FROM attachments WHERE chat_id = $1 AND hosted_command_id = $2 ORDER BY created_at, id`,
+      [chatId, commandId],
     );
     return res.rows.map(toRow);
   }
 
-  /** Binds every unpublished agent attachment of a chat to its assistant
-   *  event. Called once when the run reaches a terminal assistant event. */
-  async publishAgentAttachments(chatId: string, eventId: string): Promise<void> {
-    await this.pool.query(
-      `UPDATE attachments SET event_id = $2
-       WHERE chat_id = $1 AND author_kind = 'agent' AND event_id IS NULL`,
-      [chatId, eventId],
+  async publishHostedFiles(chatId: string, commandId: string, eventId: string, attachmentIds: string[], db: PoolClient): Promise<void> {
+    if (attachmentIds.length === 0) return;
+    await db.query(
+      `UPDATE attachments SET event_id = $3 WHERE chat_id = $1 AND hosted_command_id = $2
+       AND id = ANY($4::uuid[]) AND event_id IS NULL`,
+      [chatId, commandId, eventId, attachmentIds],
     );
   }
 

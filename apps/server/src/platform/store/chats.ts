@@ -5,7 +5,6 @@
 // machine binding, the approval-mode override, and the generating flag with
 // its same-transaction `guild_chat_status` notify.
 
-import { generationWorkSql } from "../../storage/postgres/queries.js";
 import { ApiError } from "../errors.js";
 import { readsWholeOrg } from "../domain/access.js";
 import { withTransaction, type PlatformPool } from "../db.js";
@@ -535,6 +534,9 @@ export class ChatStore {
            machine_id, machine_label, generating, project_id`,
         [orgId, chatId, title ?? null, archived ?? null, title !== undefined, pinned ?? null],
       );
+      if (title !== undefined) {
+        await client.query("UPDATE agent_threads SET title = COALESCE($2::text, ''), title_locked = $2::text IS NOT NULL WHERE chat_id = $1", [chatId, title]);
+      }
       if (archived === true) {
         await client.query(
           "UPDATE turn_commands SET status = 'cancelled', finished_at = now() WHERE chat_id = $1 AND finished_at IS NULL AND status IN ('pending','submitted')",
@@ -730,6 +732,41 @@ export class ChatStore {
     });
   }
 
+  async activeMemberForSession(sessionId: string, namespace: string, agent: string) {
+    const { rows } = await this.pool.query<{ chat_id: string; org_id: string; user_id: string; agent_id: string; task_id: string; command_id: string; attachment_ids: unknown }>(
+      `SELECT c.id AS chat_id, c.org_id, c.user_id, t.agent_id, tc.kagent_task_id AS task_id, tc.id AS command_id, tc.payload->'attachment_ids' AS attachment_ids
+         FROM chats c
+         JOIN agent_threads t ON t.chat_id = c.id AND t.user_id = c.user_id AND t.closed_at IS NULL
+         JOIN turn_commands tc ON tc.chat_id = c.id AND tc.status = 'running' AND tc.kagent_task_id IS NOT NULL
+           AND tc.org_id = c.org_id AND tc.user_id = c.user_id
+         WHERE c.kagent_session_id = $1 AND c.kagent_agent IN ($2, $3)
+           AND c.archived_at IS NULL AND c.deleted_at IS NULL AND NOT c.internal
+         LIMIT 2`,
+      [sessionId, `${namespace}/${agent}`, namespace === "kagent" ? agent : ""],
+    );
+    return rows.length === 1 ? rows[0] : undefined;
+  }
+
+  async machineProjectForSession(sessionId: string, namespace: string, agent: string) {
+    const result = await this.pool.query<{
+      chat_id: string; org_id: string; user_id: string; agent_id: string; folder: string; machine_id: string;
+      task_id: string; write_bound: boolean;
+    }>(
+      `SELECT c.id AS chat_id, c.org_id, c.user_id, t.agent_id, p.folder, p.machine_id,
+              tc.kagent_task_id AS task_id,
+              COALESCE(tc.payload->'machine_binding' = jsonb_build_array(p.id, p.machine_id, p.folder), false) AS write_bound
+         FROM chats c
+         JOIN turn_commands tc ON tc.chat_id = c.id AND tc.status = 'running' AND tc.kagent_task_id IS NOT NULL
+         JOIN agent_threads t ON t.chat_id = c.id AND t.user_id = c.user_id AND t.closed_at IS NULL
+         JOIN projects p ON p.id = c.project_id AND p.org_id = c.org_id AND p.user_id = c.user_id
+         JOIN machines m ON m.machine_id = p.machine_id AND m.org_id = c.org_id AND m.user_id = c.user_id
+         WHERE c.kagent_session_id = $1 AND c.kagent_agent IN ($2, $3)
+           AND c.archived_at IS NULL AND c.deleted_at IS NULL AND p.archived_at IS NULL`,
+      [sessionId, `${namespace}/${agent}`, namespace === "kagent" ? agent : ""],
+    );
+    return result.rows[0];
+  }
+
   /** The caller-visible project binding (projects().get): name, folder,
    *  machine id + label. Undefined when the project doesn't exist or the
    *  caller has no visibility over it (an admin sending on another
@@ -850,33 +887,37 @@ export class ChatStore {
     return res.rows[0]?.prior ?? false;
   }
 
-  /** Reconcile the UI projection against current durable work in one SQL
-   * statement, rather than clearing a flag from an earlier run's snapshot. */
+  /** Serialize with kagent admission so a finishing turn cannot clear a
+   * newly admitted turn's status. */
   async reconcileGenerating(orgId: string, chatId: string): Promise<void> {
-    await this.pool.query(
-      withStatusNotify(
-        `WITH work AS (
-          SELECT EXISTS (SELECT 1 FROM chat_conversations c WHERE c.chat_id=$2 AND (${generationWorkSql})) AS generating
-        ) UPDATE chats c SET generating=work.generating FROM work
-          WHERE c.org_id=$1 AND c.id=$2 AND c.generating IS DISTINCT FROM work.generating
-          RETURNING c.org_id, c.user_id, c.id, c.generating`,
-      ),
-      [orgId, chatId],
-    );
+    await withTransaction(this.pool, async (client) => {
+      await client.query("SELECT id FROM chats WHERE org_id = $1 AND id = $2 FOR UPDATE", [orgId, chatId]);
+      await client.query(
+        withStatusNotify(
+          `WITH work AS (
+            SELECT EXISTS (
+              SELECT 1 FROM turn_commands tc WHERE tc.chat_id = $2
+                AND tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+            ) AS generating
+          ) UPDATE chats c SET generating = work.generating FROM work
+            WHERE c.org_id = $1 AND c.id = $2 AND c.generating IS DISTINCT FROM work.generating
+            RETURNING c.org_id, c.user_id, c.id, c.generating`,
+        ),
+        [orgId, chatId],
+      );
+    });
   }
 
-  /** Boot repair: a send that was in flight when the process stopped left
-   *  the flag set with no durable work behind it, and nothing would ever
-   *  clear it — the chat spins forever. Recompute every set flag against the
-   *  journal once, so a restart cannot leave one behind. */
+  /** Recover Thread status from in-flight kagent commands at startup. */
   async reconcileAllGenerating(): Promise<void> {
     await this.pool.query(
       withStatusNotify(
         `WITH work AS (
           SELECT ch.id, EXISTS (
-            SELECT 1 FROM chat_conversations c WHERE c.chat_id = ch.id AND (${generationWorkSql})
+            SELECT 1 FROM turn_commands tc WHERE tc.chat_id = ch.id
+              AND tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
           ) AS generating
-          FROM chats ch WHERE ch.generating
+          FROM chats ch
         ) UPDATE chats c SET generating = work.generating FROM work
           WHERE c.id = work.id AND c.generating IS DISTINCT FROM work.generating
           RETURNING c.org_id, c.user_id, c.id, c.generating`,
@@ -884,27 +925,38 @@ export class ChatStore {
     );
   }
 
-  /** Fills an empty chat title with a generated name and mirrors it onto
-   *  the thread. A locked or already-named thread is left alone; the first
-   *  writer wins, so two queued runs cannot race a title in. */
-  async setGeneratedTitle(orgId: string, chatId: string, threadId: string, title: string): Promise<void> {
-    const clean = title.trim();
-    if (clean === "") return;
+  async firstMessageForTitle(orgId: string, chatId: string): Promise<string | null> {
+    const found = await this.pool.query<{ text: string }>(
+      `SELECT e.payload->>'content' AS text FROM chats c
+       JOIN thread_events e ON e.chat_id = c.id
+       WHERE c.org_id = $1 AND c.id = $2 AND (c.title IS NULL OR c.title = '') AND c.deleted_at IS NULL
+         AND e.type = 'user_message' AND (e.payload->>'content') ~ '[^[:space:]]'
+         AND EXISTS (SELECT 1 FROM agent_threads t WHERE t.chat_id = c.id
+           AND t.type = 'user' AND t.title_locked = false AND (t.title IS NULL OR t.title = ''))
+       ORDER BY e.seq LIMIT 1`,
+      [orgId, chatId],
+    );
+    return found.rows[0]?.text ?? null;
+  }
+
+  /** A concurrent manual rename takes precedence over a generated title. */
+  async setGeneratedTitle(orgId: string, chatId: string, title: string): Promise<void> {
+    if (title === "") return;
     const ownerId = await withTransaction(this.pool, async (client) => {
-      const chat = await client.query<{ user_id: string }>(
-        `UPDATE chats SET title = $3
-         WHERE org_id = $1 AND id = $2 AND (title IS NULL OR title = '')
-         RETURNING user_id`,
-        [orgId, chatId, clean],
+      const found = await client.query<{ user_id: string; title: string }>(
+        `UPDATE chats c SET title = $3
+         WHERE c.org_id = $1 AND c.id = $2 AND (c.title IS NULL OR c.title = '') AND c.deleted_at IS NULL
+           AND EXISTS (SELECT 1 FROM agent_threads t WHERE t.chat_id = c.id
+             AND t.type = 'user' AND t.title_locked = false AND (t.title IS NULL OR t.title = ''))
+         RETURNING c.user_id, c.title`,
+        [orgId, chatId, title],
       );
-      const row = chat.rows[0];
-      // An already-named chat wrote nothing: the empty transaction commits.
-      if (row === undefined) return null;
+      const row = found.rows[0];
+      if (!row) return null;
       await client.query(
-        `UPDATE agent_threads SET title = $3
-         WHERE id = $1 AND chat_id = $2 AND title_locked = false
-           AND (title IS NULL OR title = '')`,
-        [threadId, chatId, clean],
+        `UPDATE agent_threads SET title = $2 WHERE chat_id = $1 AND type = 'user'
+           AND title_locked = false AND (title IS NULL OR title = '')`,
+        [chatId, row.title],
       );
       return row.user_id;
     });

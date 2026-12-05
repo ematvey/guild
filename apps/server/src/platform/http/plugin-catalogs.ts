@@ -25,8 +25,31 @@ import {
   type CatalogDeps,
 } from "../../integrations/catalogs.js";
 import { installPluginBundle, type InstallOrigin, type PluginInstallDeps } from "../../integrations/plugin-install.js";
-import { orgConnectors, readTraitBindings, writeTraitBinding } from "../../integrations/connectors.js";
-import { isBuiltinSlug } from "../../integrations/loader.js";
+import { readTraitBindings, writeTraitBinding } from "../../integrations/connectors.js";
+import { BUILTIN_MCP, isBuiltinSlug } from "../../integrations/loader.js";
+
+import { approvedManifest } from "../../integrations/plugins.js";
+import { mcpEndpoint } from "../../integrations/mcp-gateway.js";
+import type { JsonObject } from "../../integrations/shared.js";
+
+async function traitProviders(gateway: GatewayCtx, orgId: string, rows: Awaited<ReturnType<GatewayCtx["integrations"]["list"]>>) {
+  const providers: { slug: string; title: string; enabled: boolean; traits: Record<string, string> }[] = [];
+  for (const row of rows) {
+    if (!mcpEndpoint(row.config)) continue;
+    const manifest = await approvedManifest(gateway, orgId, row.kind).catch(() => null);
+    const traits = manifest?.["traits"];
+    if (traits && typeof traits === "object" && !Array.isArray(traits)) {
+      providers.push({ slug: row.name, title: row.label || row.name, enabled: row.enabled, traits: traits as Record<string, string> });
+    }
+  }
+  for (const plugin of BUILTIN_MCP) {
+    const traits = plugin.manifest["traits"] as JsonObject | undefined;
+    if (traits && !rows.some((r) => r.kind === plugin.name)) {
+      providers.push({ slug: plugin.name, title: String(plugin.manifest["title"]), enabled: false, traits: traits as Record<string, string> });
+    }
+  }
+  return providers;
+}
 
 function publisherOf(admin: UserRow): Publisher {
   return {
@@ -273,22 +296,14 @@ export function registerPluginCatalogRoutes(app: FastifyInstance, gateway: Gatew
   // declares it (with whether the org has it enabled).
   app.get("/api/v1/admin/integrations/traits", async (req, reply) => {
     const admin = await requireAdminUser(identity, req);
-    const [connectors, rows, bindings] = await Promise.all([
-      orgConnectors(gateway, admin.org_id),
+    const [rows, bindings] = await Promise.all([
       gateway.integrations.list(admin.org_id),
       readTraitBindings(identity.orgKv, admin.org_id),
     ]);
-    // A provider is an instance: a Trait binding names the slug the Turn
-    // resolves under. A kind the org has not configured keeps one disabled
-    // entry under its own name, so the admin can see what could answer.
+    const available = await traitProviders(gateway, admin.org_id, rows);
     const traits = traitNames().map((name) => {
-      const providers: { slug: string; title: string; enabled: boolean }[] = [];
-      for (const c of connectors) {
-        if (c.traits[name] === undefined) continue;
-        const instances = rows.filter((r) => r.kind === c.name);
-        if (instances.length === 0) providers.push({ slug: c.name, title: c.title, enabled: false });
-        else for (const r of instances) providers.push({ slug: r.name, title: r.label || c.title, enabled: r.enabled });
-      }
+      const providers = available.filter((p) => typeof p.traits[name] === "string")
+        .map(({ slug, title, enabled }) => ({ slug, title, enabled }));
       const firstEnabled = providers.find((p) => p.enabled)?.slug ?? null;
       const bound = bindings[name] ?? null;
       const active = bound !== null && providers.some((p) => p.slug === bound && p.enabled) ? bound : firstEnabled;
@@ -304,16 +319,11 @@ export function registerPluginCatalogRoutes(app: FastifyInstance, gateway: Gatew
     if (!traitNames().includes(trait)) throw ApiError.notFound(`unknown trait ${trait}`);
     const body = requireJsonBody(req);
     const provider = typeof body["provider"] === "string" && body["provider"] !== "" ? body["provider"] : null;
-    const connectors = provider === null ? [] : await orgConnectors(gateway, admin.org_id);
     const bindings = await writeTraitBinding(identity.orgKv, admin.org_id, trait, provider, async (client) => {
       if (provider === null) return;
       const rows = await gateway.integrations.list(admin.org_id, client);
-      const declares =
-        rows.some(
-          (r) => r.name === provider && connectors.some((c) => c.name === r.kind && c.traits[trait] !== undefined),
-        ) ||
-        (connectors.some((c) => c.name === provider && c.traits[trait] !== undefined) &&
-          !rows.some((r) => r.kind === provider));
+      const declares = (await traitProviders(gateway, admin.org_id, rows))
+        .some((entry) => entry.slug === provider && typeof entry.traits[trait] === "string");
       if (!declares) throw ApiError.badRequest(`${provider} does not provide ${trait}`);
     });
     sendJson(reply, { bindings });

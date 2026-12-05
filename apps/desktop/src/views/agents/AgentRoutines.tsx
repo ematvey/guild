@@ -1,16 +1,15 @@
 import Markdown from "react-markdown";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { useEffect, useState } from "react";
-import { Clock, Ellipsis, Loader2, Pencil, Play, Plus } from "lucide-react";
+import { Clock, Loader2, Play } from "lucide-react";
 import { PageHeader } from "../../components/page-header";
 import { Button } from "@guild/ui/components/button";
 import { nextRunLabel } from "../../lib/relative-time";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
-import { createAgentThread, sendAgentTurn, getScheduledTaskDeliveryChat, listRoutineRuns, runRoutine, updateRoutine, type AgentRoutine, type AgentRun } from "./agents-api";
+import { getScheduledTaskDeliveryChat, listRoutineRuns, runRoutine, updateRoutine, type AgentRoutine, type AgentRun } from "./agents-api";
 import { upsertRun, useAgentRoutines, useAgentRunUpdates } from "./agents-store";
 import type { AgentsRoute } from "./agents-route";
 import { ErrorState, LoadingRows, RunStatusBadge, ToneBadge } from "./agent-ui";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@guild/ui/components/dropdown-menu";
 import { EmptyState } from "@guild/ui/components/empty-state";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -75,124 +74,32 @@ export function AgentRoutinesPage({ agentId, routineId, routineRunId, canManage,
   onNavigate: (route: AgentsRoute) => void;
   onOpenChat: (chatId: string) => void;
 }) {
-  /** Routines are written in chat: open a fresh thread and hand the agent the
-   *  intent, so the schedule, prompt and later changes all live in the
-   *  transcript instead of a form. */
-  const startRoutineThread = async (title: string, message: string) => {
-    const row = await createAgentThread(agentId, title);
-    await sendAgentTurn(agentId, { thread_id: row.id, message });
-    onOpenChat(row.chat_id);
-  };
-
-  const newRoutine = () =>
-    startRoutineThread(
-      "New scheduled task",
-      "I want to create a scheduled task. Ask me what it should do, how often it should run " +
-        "(for example weekdays at 09:00), and the timezone. Once I answer, create it with " +
-        "create_routine and show me the human-readable schedule.",
-    );
-
-  const editRoutine = (routine: AgentRoutine) => {
-    const current =
-      routine.kind === "once"
-        ? `once on ${routine.run_at ? new Date(routine.run_at).toLocaleString() : "an unset date"}`
-        : `${humanSchedule(routine.schedule ?? "")} (${routine.timezone})`;
-    return startRoutineThread(
-      `Edit scheduled task: ${routine.name}`,
-      `I want to change the scheduled task "${routine.name}" (${routine.id}). Its current schedule is ` +
-        `${current}. Ask me what to change, then update it with update_routine. If I ask to remove ` +
-        "it, use delete_routine. Describe schedule changes in plain language, not cron.",
-    );
-  };
-
-  return <AgentRoutines agentId={agentId} routineId={routineId} routineRunId={routineRunId} canManage={canManage}
-    onNavigate={onNavigate} onNewRoutine={newRoutine} onEditRoutine={editRoutine} onOpenChat={onOpenChat} />;
-}
-
-export function AgentRoutines({
-  agentId,
-  routineId,
-  routineRunId,
-  canManage,
-  onNavigate,
-  onNewRoutine,
-  onEditRoutine,
-  onOpenChat,
-}: {
-  agentId: string;
-  routineId?: string;
-  routineRunId?: string;
-  canManage: boolean;
-  onNavigate: (route: AgentsRoute) => void;
-  onNewRoutine: () => Promise<void>;
-  onEditRoutine: (routine: AgentRoutine) => Promise<void>;
-  onOpenChat: (chatId: string) => void;
-}) {
   if (routineId && routineId !== "new") {
     return (
-      <RoutineDetail agentId={agentId} routineId={routineId} routineRunId={routineRunId} canManage={canManage} onNavigate={onNavigate} onEditRoutine={onEditRoutine} onOpenChat={onOpenChat} />
+      <RoutineDetail agentId={agentId} routineId={routineId} routineRunId={routineRunId} canManage={canManage} onNavigate={onNavigate} onOpenChat={onOpenChat} />
     );
   }
-  return <RoutineList agentId={agentId} canManage={canManage} onNavigate={onNavigate} onNewRoutine={onNewRoutine} />;
+  return <RoutineList agentId={agentId} onNavigate={onNavigate} />;
 }
 
-function RoutineList({
-  agentId,
-  canManage,
-  onNavigate,
-  onNewRoutine,
-}: {
+function RoutineList({ agentId, onNavigate }: {
   agentId: string;
-  canManage: boolean;
-  onNavigate: (routes: AgentsRoute) => void;
-  onNewRoutine: () => Promise<void>;
+  onNavigate: (route: AgentsRoute) => void;
 }) {
-  // Live: the member socket pushes the routines whenever one is created,
-  // changed, scheduled, run or deleted.
   const { rows: routines, error: loadError, retry } = useAgentRoutines(agentId);
-  const [error, setError] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
-
-  const start = async () => {
-    setStarting(true);
-    setError(null);
-    try {
-      await onNewRoutine();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not open a chat for this scheduled task.");
-    } finally {
-      setStarting(false);
-    }
-  };
-
   const work = import.meta.env.MODE !== "control";
-  const create = canManage && (
-    <Button variant={work ? "ghost" : "default"} size={work ? "icon" : "sm"}
-      aria-label="New scheduled task" title={work ? "New scheduled task" : undefined}
-      onClick={() => void start()} disabled={starting}>
-      {starting ? <Loader2 className="animate-spin" /> : <Plus />}
-      {!work && "New scheduled task"}
-    </Button>
-  );
 
   return (
     <>
-      {work && <PageHeader variant="work" title="Scheduled tasks" actions={create || undefined} />}
+      {work && <PageHeader variant="work" title="Scheduled tasks" />}
       <div className={work ? "work-page-content space-y-4 pb-8" : "space-y-4"}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm text-muted-foreground">
-            Create or change scheduled tasks in chat.
-          </p>
-          {!work && create}
-        </div>
-        {error !== null && <ErrorState title="Could not open a chat for this scheduled task" message={error} />}
         {loadError !== null && <ErrorState title="Could not load scheduled tasks" message={loadError} onRetry={retry} />}
         {routines === null && loadError === null && <LoadingRows rows={3} />}
         {routines !== null && routines.length === 0 && (
           <EmptyState
             icon={Clock}
             title="No scheduled tasks yet"
-            hint={canManage ? "Start a chat with the agent and describe what should run, when, and in which timezone." : undefined}
+            hint="Schedules are configured in kagent."
           />
         )}
         {routines !== null && routines.length > 0 && (
@@ -215,15 +122,18 @@ function RoutineList({
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-1.5">
                     <span className="truncate text-sm font-medium">{routine.name}</span>
-                    {!routine.enabled && <ToneBadge tone="neutral">Paused</ToneBadge>}
+                    {routine.schedule_managed_by
+                      ? !routine.enabled && <ToneBadge tone="neutral">Paused</ToneBadge>
+                      : <ToneBadge tone="neutral">Historical</ToneBadge>}
                     {routine.kind === "once" && <ToneBadge tone="info">Reminder</ToneBadge>}
+                    {routine.schedule_managed_by && <ToneBadge tone="neutral">Managed by kagent</ToneBadge>}
                   </span>
                   <span
                     className="mt-0.5 block truncate text-xs text-muted-foreground"
                     title={routine.schedule ?? undefined}
                   >
                     {scheduleLabel(routine)}
-                    {routine.next_run_at ? ` · next ${nextRunLabel(routine.next_run_at)}` : ""}
+                    {routine.schedule_managed_by && routine.next_run_at ? ` · next ${nextRunLabel(routine.next_run_at)}` : ""}
                   </span>
                 </span>
                 {routine.last_run && routine.last_run.status !== "succeeded" && <RunStatusBadge status={routine.last_run.status} />}
@@ -242,7 +152,6 @@ function RoutineDetail({
   routineRunId,
   canManage,
   onNavigate,
-  onEditRoutine,
   onOpenChat,
 }: {
   agentId: string;
@@ -250,7 +159,6 @@ function RoutineDetail({
   routineRunId?: string;
   canManage: boolean;
   onNavigate: (routes: AgentsRoute) => void;
-  onEditRoutine: (routine: AgentRoutine) => Promise<void>;
   onOpenChat: (chatId: string) => void;
 }) {
   // The routine comes from the agent's pushed routines; its run history is
@@ -261,8 +169,6 @@ function RoutineDetail({
   const [runs, setRuns] = useState<AgentRun[] | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [changingSchedule, setChangingSchedule] = useState(false);
   const [openingDelivery, setOpeningDelivery] = useState(false);
   const [deliveryMessage, setDeliveryMessage] = useState<string | null>(null);
 
@@ -323,32 +229,6 @@ function RoutineDetail({
     }
   };
 
-  const toggleSchedule = async () => {
-    if (!routine) return;
-    setChangingSchedule(true);
-    setActionError(null);
-    try {
-      await updateRoutine(agentId, routineId, { enabled: !routine.enabled });
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not change the schedule status.");
-    } finally {
-      setChangingSchedule(false);
-    }
-  };
-
-  const edit = async () => {
-    if (!routine) return;
-    setEditing(true);
-    setActionError(null);
-    try {
-      await onEditRoutine(routine);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not open a chat for this scheduled task.");
-    } finally {
-      setEditing(false);
-    }
-  };
-
   const work = import.meta.env.MODE !== "control";
   const destinations = { label: "Scheduled tasks", onClick: () => onNavigate({ view: "agent", agentId, tab: "routines" }) } as const;
   const header = (
@@ -403,37 +283,22 @@ function RoutineDetail({
               <dt className="text-muted-foreground">Schedule</dt>
               <dd className="mt-1 flex flex-wrap items-center gap-2" title={routine.schedule ?? undefined}>
                 {scheduleLabel(routine)}
-                {!routine.enabled && <ToneBadge tone="neutral">Paused</ToneBadge>}
+                {routine.schedule_managed_by
+                  ? !routine.enabled && <ToneBadge tone="neutral">Paused</ToneBadge>
+                  : <ToneBadge tone="neutral">Historical</ToneBadge>}
               </dd>
             </div>
             <div>
               <dt className="text-muted-foreground">Next run</dt>
-              <dd className="mt-1">{routine.next_run_at ? nextRunLabel(routine.next_run_at) : "Not scheduled"}</dd>
+              <dd className="mt-1">{routine.schedule_managed_by && routine.next_run_at ? nextRunLabel(routine.next_run_at) : "Not scheduled"}</dd>
             </div>
           </dl>
-          {canManage && (
+          {canManage && routine.schedule_managed_by === "kagent" && (
             <div className="flex items-center gap-1">
               <Button variant="outline" onClick={() => void runNow()} disabled={running}>
                 {running ? <Loader2 className="animate-spin" /> : <Play />}
                 Run now
               </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label="Scheduled task actions" title="Scheduled task actions">
-                    <Ellipsis />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => void edit()} disabled={editing}>
-                    <Pencil /> Edit in chat
-                  </DropdownMenuItem>
-                  {routine.kind === "cron" && (
-                    <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
-                      {routine.enabled ? "Pause schedule" : "Resume schedule"}
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
             </div>
           )}
         </div>

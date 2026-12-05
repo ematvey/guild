@@ -39,31 +39,6 @@ export interface AgentRoutineOccurrence {
   last_error?: string | null;
 }
 
-export interface AgentFileEntry {
-  name: string;
-  path: string;
-  kind: "file" | "dir" | "symlink";
-  size: number | null;
-  mtime: string | null;
-  symlink?: boolean;
-  hidden?: boolean;
-}
-
-export interface AgentDirListing {
-  path: string;
-  entries: AgentFileEntry[];
-  /** Present when the requested path named a file; `path` is then its parent. */
-  file?: string;
-}
-
-export interface AgentToolInfo {
-  name: string;
-  label: string;
-  group: string;
-  description: string;
-  safe: boolean;
-}
-
 export interface CreateAgentInput {
   name: string;
   description?: string;
@@ -87,14 +62,6 @@ export interface UpdateAgentInput {
   generative_ui?: boolean;
   /** The agent's whole Integration list; omitted leaves it unchanged. */
   integrations?: { slug: string; ceiling: "read" | "write" | "admin" }[];
-}
-
-export interface AgentFileContent {
-  text?: string;
-  language?: string | null;
-  content_type?: string | null;
-  size?: number | null;
-  truncated?: boolean;
 }
 
 const agentBase = (id: string) => `/api/v1/agents/${encodeURIComponent(id)}`;
@@ -144,18 +111,6 @@ export async function exportAgent(id: string): Promise<unknown> {
 
 export async function deleteAgent(id: string): Promise<void> {
   await request<void>("DELETE", agentBase(id));
-}
-
-export async function pauseCoordination(agentId: string, paused: boolean): Promise<void> {
-  await request("PUT", `${agentBase(agentId)}/coordination/pause`, { paused });
-}
-
-export async function reevaluateCoordination(agentId: string, inputId: string): Promise<void> {
-  await request("POST", `${agentBase(agentId)}/coordination/${encodeURIComponent(inputId)}/reevaluate`);
-}
-
-export async function retryCoordination(agentId: string, inputId: string): Promise<void> {
-  await request("POST", `${agentBase(agentId)}/work/${encodeURIComponent(inputId)}/retry`);
 }
 
 export async function listAgentThreads(id: string): Promise<AgentThread[]> {
@@ -272,154 +227,6 @@ export async function listRoutineRuns(
       `${agentBase(id)}/routines/${encodeURIComponent(routineId)}/runs`,
     )
   ).runs;
-}
-
-export async function listAgentFiles(
-  id: string,
-  path: string,
-  hidden = false,
-): Promise<AgentFileEntry[]> {
-  return (await listAgentDir(id, path, hidden)).entries;
-}
-
-/** One listing request for any path. A file path answers with its parent
- *  folder's entries plus `file`, so a file deep link needs no second call. */
-export async function listAgentDir(
-  id: string,
-  path: string,
-  hidden = false,
-): Promise<AgentDirListing> {
-  const query = new URLSearchParams({ path });
-  if (hidden) query.set("hidden", "1");
-  return request<AgentDirListing>("GET", `${agentBase(id)}/files?${query}`);
-}
-
-export async function getAgentFileContent(
-  id: string,
-  path: string,
-): Promise<AgentFileContent> {
-  const query = new URLSearchParams({ path });
-  return request<AgentFileContent>(
-    "GET",
-    `${agentBase(id)}/files/content?${query}`,
-  );
-}
-
-export function agentFileContentUrl(id: string, path: string): string {
-  return `${agentBase(id)}/files/content?${new URLSearchParams({ path })}`;
-}
-
-export function agentFileDownloadUrl(id: string, path: string): string {
-  return `${agentBase(id)}/files/download?${new URLSearchParams({ path })}`;
-}
-
-/** The org's tool catalog. Servers that predate the endpoint answer 404;
- *  the caller falls back to the safe baseline so creation still works. */
-export async function listAgentTools(): Promise<AgentToolInfo[]> {
-  return (
-    await request<{ tools: AgentToolInfo[] }>("GET", "/api/v1/agents/tools")
-  ).tools;
-}
-
-/** The spec's safe baseline: workspace read/write/list, conversation search,
- *  send_message and schedule_reminder. */
-export const SAFE_BASELINE_TOOLS: AgentToolInfo[] = [
-  {
-    name: "read",
-    label: "Read file",
-    group: "Workspace",
-    description: "Read a file from the agent workspace.",
-    safe: true,
-  },
-  {
-    name: "write",
-    label: "Write file",
-    group: "Workspace",
-    description: "Create or overwrite a workspace file.",
-    safe: true,
-  },
-  {
-    name: "bash",
-    label: "Shell / list files",
-    group: "Workspace",
-    description:
-      "Run shell commands in the workspace (includes listing files).",
-    safe: true,
-  },
-  {
-    name: "conversations_search",
-    label: "Search conversations",
-    group: "Memory",
-    description: "Search this agent's own thread history.",
-    safe: true,
-  },
-  {
-    name: "conversations_list",
-    label: "List conversations",
-    group: "Memory",
-    description:
-      "List this agent's own threads with type and archive filters, sorted and paginated.",
-    safe: true,
-  },
-  {
-    name: "send_message",
-    label: "Send message",
-    group: "Messaging",
-    description: "Open a new thread with a message to the user.",
-    safe: true,
-  },
-  {
-    name: "schedule_reminder",
-    label: "Schedule reminder",
-    group: "Scheduled tasks",
-    description: "Schedule a one-shot reminder for this agent.",
-    safe: true,
-  },
-  {
-    name: "list_routines",
-    label: "List routines",
-    group: "Scheduled tasks",
-    description: "List this agent's routines and their schedules.",
-    safe: true,
-  },
-  {
-    name: "create_routine",
-    label: "Create routine",
-    group: "Scheduled tasks",
-    description: "Create a recurring routine from a cron or interval schedule.",
-    safe: true,
-  },
-  {
-    name: "update_routine",
-    label: "Update routine",
-    group: "Scheduled tasks",
-    description: "Change a routine's schedule, prompt or enabled state.",
-    safe: true,
-  },
-  {
-    name: "delete_routine",
-    label: "Delete routine",
-    group: "Scheduled tasks",
-    description: "Delete a routine and stop its schedule.",
-    safe: true,
-  },
-];
-
-/** Baseline names, for the creation form's preselection. */
-export const SAFE_BASELINE_NAMES = SAFE_BASELINE_TOOLS.map((t) => t.name);
-
-/** Group tools for the creation/settings checklists, stable by group order
- *  of first appearance. */
-export function groupTools(
-  tools: AgentToolInfo[],
-): { group: string; tools: AgentToolInfo[] }[] {
-  const groups: { group: string; tools: AgentToolInfo[] }[] = [];
-  for (const tool of tools) {
-    const found = groups.find((g) => g.group === tool.group);
-    if (found) found.tools.push(tool);
-    else groups.push({ group: tool.group, tools: [tool] });
-  }
-  return groups;
 }
 
 /** A conversation read over HTTP includes optional analytics, defaulted to zero. */

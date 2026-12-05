@@ -59,17 +59,10 @@ const SECTION_DETAILS = {
   appearance: null,
   notifications: null,
   machine: null,
-  gateway: null,
-  general: null,
   usage: null,
-  telemetry: null,
-  assistant: null,
   users: entityDetailCodec,
   teams: entityDetailCodec,
-  models: rowDetailCodec,
   mcp: rowDetailCodec,
-  sso: null,
-  security: null,
   registry: registryDetailCodec,
   about: null,
 } as const;
@@ -84,15 +77,9 @@ export function isSettingsSection(id: string): id is SettingsSectionId {
 
 /** The workspace sections only an admin may open. */
 const ADMIN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set<SettingsSectionId>([
-  "general",
   "usage",
-  "telemetry",
-  "assistant",
   "users",
   "teams",
-  "models",
-  "sso",
-  "security",
   "registry",
 ]);
 
@@ -123,5 +110,5 @@ export function canonicalSettings(
 }
 
 export function isControlSection(id: string | null): boolean {
-  return id !== null && (id === "gateway" || (isSettingsSection(id) && isAdminSection(id)));
+  return id !== null && isSettingsSection(id) && isAdminSection(id);
 }

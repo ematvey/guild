@@ -1,47 +1,11 @@
-// GenAI traces go to the configured OTLP endpoint. ClickHouse keeps only
-// call facts used by Guild analytics. Payloads are never mirrored locally.
+// Guild exports Run spans over OTLP and reads historical call facts from ClickHouse.
 
 import { createHash } from "node:crypto";
-import { clickhouseDateTime64, type ClickhouseClient } from "./clickhouse.js";
+import type { ClickhouseClient } from "./clickhouse.js";
 import type { PlatformPool } from "./db.js";
-import { errorText, primaryTeamId } from "./usage.js";
+import { primaryTeamId } from "./usage.js";
 
-export type SpanType = "llm" | "tool" | "run";
-export type SpanStatus = "ok" | "error" | "running";
-
-export interface TraceSpanInput {
-  span_id: string;
-  trace_id: string;
-  /** The agent run id; null for a plain chat turn. */
-  run_id?: string | null;
-  parent_span_id?: string | null;
-  org_id: string;
-  user_id?: string | null;
-  /** The chat id: the session that groups traces. */
-  session_id?: string | null;
-  chat_id?: string | null;
-  name: string;
-  span_type: SpanType;
-  status?: SpanStatus;
-  start_time: Date;
-  end_time?: Date | null;
-  duration_ms?: number;
-  model?: string;
-  provider?: string;
-  tokens_in?: number;
-  tokens_out?: number;
-  reasoning_tokens?: number;
-  cost_usd?: number;
-  error?: string;
-  input?: string;
-  output?: string;
-  attributes?: Record<string, unknown>;
-  /** The gateway request id (LLM spans); also the payload join key. */
-  request_id?: string | null;
-  systemInstructions?: string;
-  /** 'model' or 'judge' for LLM spans; empty otherwise. */
-  caller?: string;
-}
+const otlpId = (value: string, length: number) => createHash("sha256").update(value).digest("hex").slice(0, length);
 
 export interface TraceRecordInput {
   trace_id: string;
@@ -52,52 +16,16 @@ export interface TraceRecordInput {
   session_id?: string | null;
   thread_id?: string | null;
   parent_trace_id?: string | null;
+  kagent_task_id?: string;
+  kagent_session_id?: string;
+  approvals?: { approved: number; denied: number };
   routine_id?: string | null;
   trigger?: string;
   status?: string;
-  name?: string;
-  summary?: string;
-  error?: string;
   started_at: Date;
   finished_at?: Date | null;
   input?: string;
   output?: string;
-}
-
-export interface LlmTraceCall {
-  ts: Date;
-  request_id: string;
-  org_id: string;
-  user_id: string | null;
-  session_id: string;
-  /** The agent run this call belongs to; null outside an agent run. */
-  run_id?: string | null;
-  /** Caller-supplied chat context (the in-app lanes; null elsewhere). */
-  chat_id: string | null;
-  conversation_id: number | null;
-  turn: number | null;
-  /** 'model' (gateway) or 'judge' (self-reported by the approval gate). */
-  caller: string;
-  /** Why the call happened: 'turn-step', 'approval-gate:<tool>:<call_id>'… */
-  cause: string;
-  model: string;
-  provider: string;
-  tokens_in: number;
-  tokens_out: number;
-  reasoning_tokens: number;
-  cost_usd: number;
-  duration_ms: number;
-  finish_reason: string;
-  stream: boolean;
-  error: string;
-  /** Judge rows only; null for model calls. */
-  verdict: boolean | null;
-  verdict_reason: string;
-  input?: string;
-  output?: string;
-  systemInstructions?: string;
-  prompt_chars: number;
-  completion_chars: number;
 }
 
 export class TraceStore {
@@ -169,8 +97,8 @@ export class TraceStore {
   }
 
   /** Export the Run after its terminal transition commits. */
-  recordTrace(trace: TraceRecordInput, exportTerminal = true): Promise<void> {
-    if (exportTerminal && trace.finished_at) {
+  recordTrace(trace: TraceRecordInput): Promise<void> {
+    if (trace.finished_at) {
       this.exportSpan(trace.trace_id, trace.trace_id, trace.parent_trace_id, "invoke_agent",
         trace.started_at, trace.finished_at, trace.status === "failed", {
           "gen_ai.operation.name": "invoke_agent",
@@ -180,6 +108,11 @@ export class TraceStore {
           "gen_ai.output.messages": this.capturesOtlpContent ? trace.output : undefined,
           "gen_ai.conversation.id": trace.session_id,
           "guild.run.id": trace.trace_id,
+          "guild.turn.id": trace.kagent_task_id ? trace.trace_id : undefined,
+          "a2a.task.id": trace.kagent_task_id,
+          "guild.kagent.session.id": trace.kagent_session_id,
+          "guild.approvals.approved": trace.approvals?.approved,
+          "guild.approvals.denied": trace.approvals?.denied,
           "guild.parent_run.id": trace.parent_trace_id,
           "guild.run.trigger": trace.trigger,
           "guild.routine.id": trace.routine_id,
@@ -189,74 +122,15 @@ export class TraceStore {
     return Promise.resolve();
   }
 
-  /** Export the span and record the call facts for analytics. */
-  recordSpan(span: TraceSpanInput): Promise<void> {
-    if (span.run_id && span.end_time && (span.span_type === "llm" || span.span_type === "tool")) {
-      const modelCall = span.span_type === "llm";
-      const operation = modelCall ? "chat" : "execute_tool";
-      const target = modelCall ? span.model : span.name;
-      const callId = modelCall ? undefined : span.attributes?.call_id;
-      const parentCallId = modelCall ? undefined : span.attributes?.parent_call_id;
-      // Nested calls can finish before their parent. Derive both IDs from the
-      // recorded call identity so export order does not affect the tree.
-      const spanId = typeof callId === "string" && callId ? `${span.run_id}:tool:${callId}` : span.span_id;
-      const parentId = typeof parentCallId === "string" && parentCallId
-        ? `${span.run_id}:tool:${parentCallId}`
-        : span.run_id;
-      this.exportSpan(span.trace_id, spanId, parentId, target ? `${operation} ${target}` : operation,
-        span.start_time, span.end_time, span.status === "error", {
-          "gen_ai.operation.name": operation,
-          "gen_ai.conversation.id": span.session_id,
-          "gen_ai.provider.name": span.provider,
-          "gen_ai.request.model": span.model,
-          "gen_ai.response.finish_reasons": typeof span.attributes?.finish_reason === "string" && span.attributes.finish_reason
-            ? [span.attributes.finish_reason] : undefined,
-          "guild.model.cost_usd": modelCall ? span.cost_usd : undefined,
-          "gen_ai.system_instructions": modelCall && this.capturesOtlpContent ? span.systemInstructions : undefined,
-          "gen_ai.usage.input_tokens": span.tokens_in,
-          "gen_ai.usage.output_tokens": span.tokens_out,
-          "gen_ai.usage.reasoning.output_tokens": span.reasoning_tokens || undefined,
-          "gen_ai.tool.name": modelCall ? undefined : span.name,
-          "gen_ai.tool.call.id": typeof callId === "string" ? callId : undefined,
-          "guild.run.id": span.run_id,
-          [modelCall ? "gen_ai.input.messages" : "gen_ai.tool.call.arguments"]:
-            this.capturesOtlpContent ? span.input : undefined,
-          [modelCall ? "gen_ai.output.messages" : "gen_ai.tool.call.result"]:
-            this.capturesOtlpContent ? span.output : undefined,
-        }, modelCall ? 3 : 1);
-    } else if (span.span_type === "run" && span.run_id && span.parent_span_id && span.end_time) {
-      const attributes = Object.fromEntries(Object.entries(span.attributes ?? {}).filter(([, value]) =>
-        typeof value === "string" || typeof value === "number" ||
-        (Array.isArray(value) && value.every((item) => typeof item === "string")),
-      )) as Record<string, string | number | string[]>;
-      this.exportSpan(span.trace_id, span.span_id, span.parent_span_id, span.name, span.start_time, span.end_time,
-        span.status === "error", attributes);
-    }
-    return this.trackWrite(this.writeSpan(span));
+  /** Derive the trace context for the Run admission. */
+  async runTraceparent(runId: string): Promise<string | undefined> {
+    if (!this.otlpEndpoint) return undefined;
+    const identity = await this.runIdentity(runId);
+    return `00-${otlpId(identity?.root_id ?? runId, 32)}-${otlpId(runId, 16)}-01`;
   }
 
-  private exportSpan(
-    traceId: string,
-    spanId: string,
-    parentId: string | null | undefined,
-    name: string,
-    start: Date,
-    end: Date,
-    failed: boolean,
-    attributes: Record<string, string | number | string[] | null | undefined>,
-    kind = 1,
-  ): void {
-    if (!this.otlpEndpoint) return;
-    if (this.exportQueue.length >= 256) {
-      console.warn("OTLP trace export queue full");
-      return;
-    }
-    const endpoint = this.otlpEndpoint;
-    const id = (value: string, length: number) => createHash("sha256").update(value).digest("hex").slice(0, length);
-    const timestamp = (value: Date) => String(BigInt(value.getTime()) * 1_000_000n);
-    const send = async () => {
-      const headers = new Headers({ "content-type": "application/json" });
-      const identity = await this.pool?.query<{
+  private async runIdentity(traceId: string) {
+    return this.pool?.query<{
         root_id: string;
         user_id: string | null;
         user_email: string | null;
@@ -290,6 +164,28 @@ export class TraceStore {
          LEFT JOIN agent_threads t ON t.id = root.thread_id
          LEFT JOIN agent_threads current_thread ON current_thread.id = current_run.thread_id`, [traceId, this.includeUserEmail])
         .then((result) => result.rows[0]).catch(() => undefined);
+  }
+
+  private exportSpan(
+    traceId: string,
+    spanId: string,
+    parentId: string | null | undefined,
+    name: string,
+    start: Date,
+    end: Date,
+    failed: boolean,
+    attributes: Record<string, string | number | string[] | null | undefined>,
+  ): void {
+    if (!this.otlpEndpoint) return;
+    if (this.exportQueue.length >= 256) {
+      console.warn("OTLP trace export queue full");
+      return;
+    }
+    const endpoint = this.otlpEndpoint;
+    const timestamp = (value: Date) => String(BigInt(value.getTime()) * 1_000_000n);
+    const send = async () => {
+      const headers = new Headers({ "content-type": "application/json" });
+      const identity = await this.runIdentity(traceId);
       const teamId = identity?.user_id
         ? await primaryTeamId(this.pool ?? null, identity.user_id, identity.org_id).catch(() => null)
         : null;
@@ -334,11 +230,11 @@ export class TraceStore {
             scopeSpans: [{
               scope: { name: "guild.genai" },
               spans: [{
-                traceId: id(identity?.root_id ?? traceId, 32),
-                spanId: id(spanId, 16),
-                parentSpanId: parentId ? id(parentId, 16) : undefined,
+                traceId: otlpId(identity?.root_id ?? traceId, 32),
+                spanId: otlpId(spanId, 16),
+                parentSpanId: parentId ? otlpId(parentId, 16) : undefined,
                 name,
-                kind,
+                kind: 1,
                 startTimeUnixNano: timestamp(start),
                 endTimeUnixNano: timestamp(end),
                 attributes: otlpAttributes,
@@ -362,88 +258,6 @@ export class TraceStore {
       });
       if (this.activeExports < 8) this.exportQueue.shift()?.();
     }));
-  }
-
-  private async writeSpan(span: TraceSpanInput): Promise<void> {
-    try {
-      await this.ensureOnce();
-      const start = span.start_time;
-      const end = span.end_time ?? null;
-      const duration = span.duration_ms ?? (end === null ? 0 : Math.max(0, end.getTime() - start.getTime()));
-      await this.client.insert("agent_spans", [
-        {
-          span_id: span.span_id,
-          trace_id: span.trace_id,
-          org_id: span.org_id,
-          user_id: span.user_id ?? null,
-          session_id: span.session_id ?? null,
-          span_type: span.span_type,
-          status: span.status ?? "ok",
-          start_time: clickhouseDateTime64(start),
-          duration_ms: Math.min(4_294_967_295, Math.round(duration)),
-          model: span.model ?? "",
-          provider: span.provider ?? "",
-          tokens_in: span.tokens_in ?? 0,
-          tokens_out: span.tokens_out ?? 0,
-          reasoning_tokens: span.reasoning_tokens ?? 0,
-          cost_usd: span.cost_usd ?? 0,
-          caller: span.caller ?? "",
-        },
-      ]);
-      if (span.session_id) {
-        await this.pool?.query(
-          "SELECT pg_notify('guild_activity_list', json_build_object('org_id', $1::text)::text)",
-          [span.org_id],
-        ).catch((error: unknown) => console.warn(`activity analytics notification dropped: ${errorText(error)}`));
-      }
-    } catch (error) {
-      console.warn(`agent span row dropped: ${errorText(error)}`);
-    }
-  }
-
-  /** Record one LLM call with its gateway request ID. */
-  async record(call: LlmTraceCall): Promise<void> {
-    const traceId = call.run_id ?? call.chat_id ?? call.request_id;
-    await this.recordSpan({
-      span_id: call.request_id,
-      trace_id: traceId,
-      run_id: call.run_id ?? null,
-      org_id: call.org_id,
-      user_id: call.user_id,
-      session_id: call.chat_id,
-      chat_id: call.chat_id,
-      name: call.caller === "judge" ? "approval judge" : "model call",
-      span_type: "llm",
-      status: call.error === "" ? "ok" : "error",
-      start_time: new Date(call.ts.getTime() - call.duration_ms),
-      end_time: call.ts,
-      duration_ms: call.duration_ms,
-      input: call.input,
-      systemInstructions: call.systemInstructions,
-      output: call.output,
-      model: call.model,
-      provider: call.provider,
-      tokens_in: call.tokens_in,
-      tokens_out: call.tokens_out,
-      reasoning_tokens: call.reasoning_tokens,
-      cost_usd: call.cost_usd,
-      error: call.error,
-      attributes: {
-        caller: call.caller,
-        cause: call.cause,
-        conversation_id: call.conversation_id,
-        turn: call.turn,
-        finish_reason: call.finish_reason,
-        stream: call.stream,
-        verdict: call.verdict,
-        verdict_reason: call.verdict_reason,
-        prompt_chars: call.prompt_chars,
-        completion_chars: call.completion_chars,
-        session_id: call.session_id,
-      },
-      request_id: call.request_id,
-      caller: call.caller,
-    });
   }
 
   async callCounts(orgId: string, runId: string): Promise<{ call_count: number; tool_count: number }> {

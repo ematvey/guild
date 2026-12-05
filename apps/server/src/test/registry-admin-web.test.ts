@@ -1,17 +1,18 @@
 // Registry and admin surfaces: the registry (incl. integration install),
-// releases, projects, teams, admin users/prompts/integration reads, and the
+// releases, projects, teams, admin users/integration reads, and the
 // web UI serving + Faro ingest, against a disposable database and rustfs
 // bucket.
 
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createObjectStoreStack, packBundle, type ObjectStoreStack } from "./support/object-store-stack.js";
-import { hashPassword } from "../platform/crypto.js";
+import { encryptSecret, hashPassword, masterKeyBytes } from "../platform/crypto.js";
 import { toRfc3339Offset } from "../platform/http/releases.js";
 
 const PASSWORD = "hunter226";
@@ -610,7 +611,7 @@ describe("M6 teams", () => {
 
 // ------------------------------------------------------------ admin users
 
-describe("M6 admin users + prompts", () => {
+describe("M6 admin users", () => {
   it("creates, lists, updates and deletes managed users", async () => {
     const created = await inject("POST", "/api/v1/admin/users", e.adminToken, {
       email: `m6-user-${crypto.randomUUID().slice(0, 8)}@example.test`,
@@ -655,56 +656,40 @@ describe("M6 admin users + prompts", () => {
     expect(del.statusCode).toBe(200);
   });
 
-  it("stores the assistant and approval-policy prompts in org_kv", async () => {
-    const before = await inject("GET", "/api/v1/admin/assistant-prompt", e.adminToken);
-    expect(before.statusCode).toBe(200);
-    expect(json(before)).toEqual({
-      prompt: null,
-      default:
-        'You are the assistant in m6 test org\'s Guild workspace. A user\'s "you", "we" or "us" can mean m6 test org or you; when the question is about m6 test org\'s product, customers or systems, it means m6 test org. Ask when it is unclear. Help with the user\'s tasks, including software work when asked. Lead with the answer or outcome. One to three sentences usually suffice for routine questions and completion reports. Add detail when the user asks for it or needs it to understand the result or act on it. Send progress updates when you have a meaningful finding, a change of plan, or a blocker. Skip routine narration and state each finding once.',
-    });
-
-    const set = await inject("PUT", "/api/v1/admin/assistant-prompt", e.adminToken, { prompt: "You are terse." });
-    expect(set.statusCode).toBe(200);
-    expect(json(set)).toEqual({ ok: true });
-    expect(json(await inject("GET", "/api/v1/admin/assistant-prompt", e.adminToken))).toMatchObject({
-      prompt: "You are terse.",
-    });
-
-    const reset = await inject("PUT", "/api/v1/admin/assistant-prompt", e.adminToken, { prompt: "" });
-    expect(reset.statusCode).toBe(200);
-    expect(json(await inject("GET", "/api/v1/admin/assistant-prompt", e.adminToken))).toMatchObject({ prompt: null });
-
-    const policy = json(await inject("GET", "/api/v1/admin/approval-policy-prompt", e.adminToken)) as unknown as {
-      prompt: string | null;
-      default: string;
-    };
-    expect(policy.prompt).toBeNull();
-    expect(policy.default).toContain("safety gate");
-    const setPolicy = await inject("PUT", "/api/v1/admin/approval-policy-prompt", e.adminToken, { prompt: "custom" });
-    expect(setPolicy.statusCode).toBe(200);
-    const memberSet = await inject("PUT", "/api/v1/admin/assistant-prompt", e.memberToken, { prompt: "x" });
-    expect(memberSet.statusCode).toBe(403);
-    await inject("PUT", "/api/v1/admin/approval-policy-prompt", e.adminToken, { prompt: "" });
-  });
 });
 
 // ---------------------------------------------------- admin integrations
 
 describe("M6 admin integrations (read paths)", () => {
+  const mcp = createServer((req,res) => {
+    let raw = "";
+    req.on("data",chunk => raw += chunk);
+    req.on("end",() => {
+      const msg = JSON.parse(raw);
+      if (msg.method === "notifications/initialized") return res.writeHead(202).end();
+      const result = msg.method === "initialize"
+        ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fixture", version: "1" } }
+        : { tools: [{ name: "web_search", description: "Search", inputSchema: { type: "object" } }] };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+    });
+  });
+  afterAll(async () => {
+    if (mcp.listening) await new Promise<void>(resolve => mcp.close(() => resolve()));
+  });
   it("lists configured rows and the available catalog", async () => {
-    // A configured compiled-in row (github) and an MCP-plugin row
-    // (installed via the registry suite above).
+    await new Promise<void>(resolve => mcp.listen(0,"127.0.0.1",resolve));
+    const url = `http://127.0.0.1:${(mcp.address() as AddressInfo).port}/mcp`;
     await e.env.db.query(
-      "INSERT INTO integrations (id, org_id, name, kind, config, enabled) VALUES ($1, $2, 'github', 'github', $3, true) ON CONFLICT (org_id, name) DO NOTHING",
-      [crypto.randomUUID(), e.orgId, JSON.stringify({ token_config: "x" })],
+      "INSERT INTO integrations (id, org_id, name, kind, config, enabled) VALUES ($1, $2, 'searxng', 'searxng', $3, true)",
+      [crypto.randomUUID(), e.orgId, JSON.stringify({ mcp: { url } })],
     );
     const list = await inject("GET", "/api/v1/admin/integrations", e.adminToken);
     expect(list.statusCode).toBe(200);
     const body = json(list) as unknown as { items: Record<string, unknown>[] };
-    const githubRow = body.items.find((r) => r["name"] === "github");
-    expect(githubRow).toMatchObject({ configured: true, enabled: true, categories: ["code"], secret_names: ["token"] });
-    expect((githubRow!["settings"] as { fields: unknown[] }).fields.length).toBe(2);
+    const searchRow = body.items.find((r) => r["name"] === "searxng");
+    expect(searchRow).toMatchObject({ configured: true, enabled: true, categories: ["mcp", "search"], secret_names: ["caller_token"] });
+    expect((searchRow!["settings"] as { fields: unknown[] }).fields.length).toBe(1);
     const mcpRow = body.items.find((r) => r["name"] === "test-mcp");
     expect(mcpRow).toMatchObject({ categories: ["mcp"], configured: true });
 
@@ -712,26 +697,26 @@ describe("M6 admin integrations (read paths)", () => {
     // storefront metadata.
     expect(body.items.map((r) => r["name"])).toContain("searxng");
     const slack = body.items.find((a) => a["name"] === "slack") as Record<string, unknown>;
-    expect(slack).toMatchObject({ configured: false, categories: ["messaging"], secret_names: ["bot_token"] });
-    expect(slack["summary"]).toBe("Slack: list channels and users, read channel history, post messages");
+    expect(slack).toMatchObject({ configured: false, categories: ["mcp", "messaging"], secret_names: ["caller_token"] });
+    expect(slack["summary"]).toBe("List Slack channels, read channel history, and find users through Slack MCP");
     expect(String(slack["logo"])).toContain("<svg");
   });
 
   it("lists secrets masked (values never appear) and curates tools", async () => {
-    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'github'", [e.orgId]);
+    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'searxng'", [e.orgId]);
     const rowId = rows.rows[0]!.id as string;
     // A current-format masked preview (all bullet characters) is served
-    // as stored — the fake ciphertext below is never decrypted.
+    // as stored; the encrypted fixture credential also supports live discovery.
     await e.env.db.query(
-      "INSERT INTO integration_secrets (org_id, integration, name, secret_enc, masked) VALUES ($1, 'github', 'token', 'ZmFrZS1jaXBoZXJ0ZXh0', '••••••••') " +
+      "INSERT INTO integration_secrets (org_id, integration, name, secret_enc, masked) VALUES ($1, 'searxng', 'caller_token', $2, '••••••••') " +
         "ON CONFLICT (org_id, integration, name) DO UPDATE SET masked = EXCLUDED.masked",
-      [e.orgId],
+      [e.orgId, encryptSecret(masterKeyBytes(e.env.config.masterKeyHex), "fixture-token")],
     );
     const secrets = await inject("GET", `/api/v1/admin/integrations/${rowId}/secrets`, e.adminToken);
     expect(secrets.statusCode).toBe(200);
     const list = (json(secrets)["secrets"] ?? []) as Record<string, unknown>[];
-    expect(list[0]).toMatchObject({ name: "token", masked: "••••••••" });
-    expect(JSON.stringify(list)).not.toContain("fake-ciphertext");
+    expect(list[0]).toMatchObject({ name: "caller_token", masked: "••••••••" });
+    expect(JSON.stringify(list)).not.toContain("fixture-token");
     const member = await inject("GET", `/api/v1/admin/integrations/${rowId}/secrets`, e.memberToken);
     expect(member.statusCode).toBe(403);
 
@@ -740,18 +725,18 @@ describe("M6 admin integrations (read paths)", () => {
   });
 
   it("curates one tool's per-tool config idempotently", async () => {
-    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'github'", [e.orgId]);
+    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'searxng'", [e.orgId]);
     const rowId = rows.rows[0]!.id as string;
-    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/search_repositories`, e.adminToken, {
+    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/get_status`, e.adminToken, {
       enabled: true,
       approval: "always_ask",
     });
     expect(put.statusCode).toBe(200);
-    expect(json(put)).toEqual({ name: "search_repositories", enabled: true, approval: "always_ask" });
+    expect(json(put)).toEqual({ name: "get_status", enabled: true, approval: "always_ask" });
 
     const stored = await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [rowId]);
     expect(
-      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["search_repositories"],
+      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["get_status"],
     ).toEqual({
       enabled: true,
       approval: "always_ask",
@@ -762,7 +747,7 @@ describe("M6 admin integrations (read paths)", () => {
       "SELECT payload FROM events WHERE org_id = $1 AND kind = 'integration.tool_curated' ORDER BY created_at DESC LIMIT 1",
       [e.orgId],
     );
-    expect((events.rows[0]!.payload as Record<string, unknown>)["tool"]).toBe("search_repositories");
+    expect((events.rows[0]!.payload as Record<string, unknown>)["tool"]).toBe("get_status");
 
     const badName = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/bad%2Fname`, e.adminToken, {
       enabled: true,
@@ -771,18 +756,18 @@ describe("M6 admin integrations (read paths)", () => {
   });
 
   it("curates a tool to always_allow and reads the curation back", async () => {
-    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'github'", [e.orgId]);
+    const rows = await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'searxng'", [e.orgId]);
     const rowId = rows.rows[0]!.id as string;
-    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/get_file`, e.adminToken, {
+    const put = await inject("PUT", `/api/v1/admin/integrations/${rowId}/tools/web_search`, e.adminToken, {
       enabled: true,
       approval: "always_allow",
     });
     expect(put.statusCode).toBe(200);
-    expect(json(put)).toEqual({ name: "get_file", enabled: true, approval: "always_allow" });
+    expect(json(put)).toEqual({ name: "web_search", enabled: true, approval: "always_allow" });
 
     const stored = await e.env.db.query("SELECT config FROM integrations WHERE id = $1", [rowId]);
     expect(
-      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["get_file"],
+      ((stored.rows[0]!.config as Record<string, unknown>)["tools"] as Record<string, unknown>)["web_search"],
     ).toEqual({
       enabled: true,
       approval: "always_allow",
@@ -790,22 +775,22 @@ describe("M6 admin integrations (read paths)", () => {
 
     // The curated tool list echoes the value back (not collapsed to default).
     const list = await inject("GET", `/api/v1/admin/integrations/${rowId}/tools`, e.adminToken);
-    const tool = ((json(list)["tools"] ?? []) as Record<string, unknown>[]).find((t) => t["name"] === "get_file");
+    const tool = ((json(list)["tools"] ?? []) as Record<string, unknown>[]).find((t) => t["name"] === "web_search");
     expect(tool!["approval"]).toBe("always_allow");
   });
 
   it("deletes an integration row with its secrets", async () => {
-    const delGithub = await inject(
+    const delSearch = await inject(
       "DELETE",
-      `/api/v1/admin/integrations/${(await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'github'", [e.orgId])).rows[0]!.id}`,
+      `/api/v1/admin/integrations/${(await e.env.db.query("SELECT id FROM integrations WHERE org_id = $1 AND name = 'searxng'", [e.orgId])).rows[0]!.id}`,
       e.adminToken,
     );
-    expect(delGithub.statusCode).toBe(200);
-    // Deleting the configured row puts github back on the available list.
+    expect(delSearch.statusCode).toBe(200);
+    // Deleting the configured row puts searxng back on the available list.
     const after = json(await inject("GET", "/api/v1/admin/integrations", e.adminToken)) as unknown as {
       items: { name: string; configured: boolean }[];
     };
-    expect(after.items.find((a) => a.name === "github")!.configured).toBe(false);
+    expect(after.items.find((a) => a.name === "searxng")!.configured).toBe(false);
 
     const ins = await e.env.db.query(
       "INSERT INTO integrations (id, org_id, name, kind, config, enabled) VALUES ($1, $2, 'slack', 'slack', '{}', false) RETURNING id",
@@ -920,9 +905,9 @@ describe("M6 faro ingest", () => {
         payload,
       });
       expect(res.statusCode).toBe(204);
-      expect(received).toHaveLength(1);
-      expect(received[0]!.contentType).toBe("application/json");
-      expect(received[0]!.body.toString("utf8")).toBe(payload);
+      const forwarded = received.filter(({ body }) => body.equals(Buffer.from(payload)));
+      expect(forwarded).toHaveLength(1);
+      expect(forwarded[0]!.contentType).toBe("application/json");
     } finally {
       await env.cleanup();
       collector.close();

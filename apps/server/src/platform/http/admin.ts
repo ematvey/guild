@@ -5,7 +5,7 @@
 
 import { IntegrationAccessStore } from "../store/integration-access.js";
 import { agentWarnings, isAudience, isGrantCeiling } from "../domain/integration-access.js";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import type { GatewayCtx, IdentityCtx } from "../route-contexts.js";
 import { ApiError } from "../errors.js";
 import {
@@ -29,12 +29,8 @@ import { clampDays, integrationUsage, usageSummary } from "../store/integration-
 import { createOrgMcp, probeOrgMcp } from "../../integrations/org-mcp.js";
 import { isToolClass } from "../domain/tool-class.js";
 import type { ObjectStore } from "../s3.js";
-import { DEFAULT_APPROVAL_POLICY_PROMPT } from "../../harness/approvals.js";
-import { defaultPersona } from "../../harness/extension.js";
-import { APPROVAL_POLICY_PROMPT_KEY, ASSISTANT_PROMPT_KEY } from "../store/org-kv.js";
 /** Upper bound on a custom prompt — personas are short; this is abuse
  *  protection, not a context-window budget. */
-const ASSISTANT_PROMPT_MAX = 10_000;
 
 // ---------- users ----------
 
@@ -111,54 +107,6 @@ function ensureMinPasswordLen(password: string): void {
   }
 }
 
-// ---------- org prompts (org_kv) ----------
-
-export function registerAdminPromptRoutes(app: FastifyInstance, ctx: IdentityCtx): void {
-  app.get("/api/v1/admin/assistant-prompt", async (req, reply) => {
-    const admin = await requireAdminUser(ctx, req);
-    const prompt = await ctx.orgKv.get(admin.org_id, ASSISTANT_PROMPT_KEY);
-    const org = await ctx.orgs.get(admin.org_id);
-    sendJson(reply, { prompt, default: defaultPersona(org.name) });
-    return reply;
-  });
-
-  app.put("/api/v1/admin/assistant-prompt", async (req, reply) => {
-    const admin = await requireAdminUser(ctx, req);
-    await setOrgPrompt(ctx, admin.org_id, ASSISTANT_PROMPT_KEY, req);
-    sendJson(reply, { ok: true });
-    return reply;
-  });
-
-  app.get("/api/v1/admin/approval-policy-prompt", async (req, reply) => {
-    const admin = await requireAdminUser(ctx, req);
-    const prompt = await ctx.orgKv.get(admin.org_id, APPROVAL_POLICY_PROMPT_KEY);
-    sendJson(reply, { prompt, default: DEFAULT_APPROVAL_POLICY_PROMPT });
-    return reply;
-  });
-
-  app.put("/api/v1/admin/approval-policy-prompt", async (req, reply) => {
-    const admin = await requireAdminUser(ctx, req);
-    await setOrgPrompt(ctx, admin.org_id, APPROVAL_POLICY_PROMPT_KEY, req);
-    sendJson(reply, { ok: true });
-    return reply;
-  });
-}
-
-/** Sets an org prompt. An empty string resets to the built-in default. */
-async function setOrgPrompt(ctx: IdentityCtx, orgId: string, key: string, req: FastifyRequest): Promise<void> {
-  const record = optionalJsonBody(req);
-  const prompt = record["prompt"];
-  if (typeof prompt !== "string") throw ApiError.badRequest('missing "prompt" string');
-  if ([...prompt].length > ASSISTANT_PROMPT_MAX) {
-    throw ApiError.badRequest("prompt exceeds 10,000 characters");
-  }
-  if (prompt === "") {
-    await ctx.orgKv.delete(orgId, key);
-  } else {
-    await ctx.orgKv.put(orgId, key, prompt);
-  }
-}
-
 export function registerAdminIntegrationRoutes(
   app: FastifyInstance,
   gateway: GatewayCtx,
@@ -200,7 +148,7 @@ export function registerAdminIntegrationRoutes(
   // approves the manifest and stores the enabled row in one step.
   app.post("/api/v1/admin/integrations/mcp/probe", async (req, reply) => {
     const admin = await requireAdminUser(identity, req);
-    const tools = await probeOrgMcp(admin.org_id, requireJsonBody(req));
+    const tools = await probeOrgMcp(admin.org_id, requireJsonBody(req), gateway.config?.mcpGateway);
     sendJson(reply, { tools });
     return reply;
   });
@@ -209,6 +157,7 @@ export function registerAdminIntegrationRoutes(
     const admin = await requireAdminUser(identity, req);
     const slug = await createOrgMcp(
       {
+        config: gateway.config,
         integrations: gateway.integrations,
         integrationSecrets: gateway.integrationSecrets,
         registry: gateway.registry,

@@ -1,11 +1,7 @@
-// Compaction state read from the durable journal: a manual compaction's
-// outcome (GET /threads/:id/compactions/:taskId) and whether one is in
-// flight (the ThreadState frame's `compacting`). Task and submission records
-// are pi-durable JSON text; they decode here.
+// Historical compaction outcomes from imported Pi task and submission rows.
 
 import {
   chatSubmission,
-  compactionActivity,
   compactionTask,
   type DurableQueryable,
 } from "../storage/postgres/queries.js";
@@ -54,21 +50,4 @@ export async function compactionStatus(
     return { status: "completed", compacted: outcome.result?.entryId !== undefined };
   }
   return { status: "failed", error: outcome?.error?.message ?? outcome?.reason ?? "Compaction did not complete" };
-}
-
-/** Whether a compaction of the chat's conversation is in flight: its task
- *  is not terminal yet, or the summary it produced is a queued write that
- *  waits for the running turn to end. Every other outcome (a summary, no
- *  summary, a failure) reads false. The only writes a conversation queues
- *  are compaction summaries. */
-export async function compactionInFlight(db: DurableQueryable, chatId: string): Promise<boolean> {
-  const { running, queued } = await compactionActivity(db, chatId);
-  if (running) return true;
-  return queued.some((record) => {
-    try {
-      return (JSON.parse(record) as { type?: unknown }).type === "write";
-    } catch {
-      return false;
-    }
-  });
 }

@@ -17,13 +17,10 @@ import {
 
 const routes: AgentsRoute[] = [
   { view: "directory" },
-  { view: "new" },
   { view: "agent", agentId: "a1", tab: "overview" },
   { view: "agent", agentId: "a1", tab: "threads" },
   { view: "agent", agentId: "a1", tab: "routines" },
   { view: "agent", agentId: "a1", tab: "routines", routineId: "r1" },
-  { view: "agent", agentId: "a1", tab: "files" },
-  { view: "agent", agentId: "a1", tab: "files", filePath: "notes/today.md" },
   {
     view: "agent",
     agentId: "a1",
@@ -43,13 +40,11 @@ const routes: AgentsRoute[] = [
   { view: "run", runId: "run-1" },
   { view: "trace", traceId: "trace-1" },
   { view: "chat", chatId: "chat-1" },
-  { view: "new", step: "model" },
-  { view: "new", step: "tools" },
   { view: "run", runId: "run-1", traceView: "tree" },
   { view: "trace", traceId: "trace-1", traceView: "timeline" },
 ];
 
-describe("trace view and create step addresses", () => {
+describe("trace and legacy addresses", () => {
   it("puts the trace view in the query, transcript being the bare URL", () => {
     expect(agentsRoutePath({ view: "run", runId: "r" })).toBe("/runs/r");
     expect(
@@ -61,12 +56,10 @@ describe("trace view and create step addresses", () => {
     });
   });
 
-  it("gives each wizard step its own path; unknown steps start over", () => {
-    expect(agentsRoutePath({ view: "new" })).toBe("/agents/new");
-    expect(agentsRoutePath({ view: "new", step: "tools" })).toBe(
-      "/agents/new/tools",
-    );
-    expect(parseAgentsRoute("/agents/new/bogus")).toEqual({ view: "new" });
+  it("resolves legacy creation links to the agent directory", () => {
+    const route = parseAgentsRoute("/agents/new/tools");
+    expect(route).toEqual({ view: "directory" });
+    expect(route && agentsRoutePath(route)).toBe("/agents");
   });
 });
 
@@ -84,7 +77,7 @@ describe("agents route contract", () => {
     expect(agentsRailTab({ view: "trace", traceId: "t" })).toBe("activity");
     expect(agentsRailTab({ view: "chat", chatId: "c" })).toBe("activity");
     expect(agentsRailTab({ view: "directory" })).toBe("agents");
-    expect(agentsRailTab({ view: "agent", agentId: "a", tab: "files" })).toBe(
+    expect(agentsRailTab({ view: "agent", agentId: "a", tab: "settings" })).toBe(
       "agents",
     );
     expect(
@@ -118,16 +111,15 @@ describe("agents route contract", () => {
     expect(parseAgentsRoute("/")).toBeNull();
   });
 
-  it("decodes ids and file segments with reserved characters", () => {
+  it("canonicalizes a retired file link to its Agent overview", () => {
     const route = parseAgentsRoute("/agents/a%2Fb/files/my%20notes/a%3Fb.md");
     expect(route).toEqual({
       view: "agent",
       agentId: "a/b",
-      tab: "files",
-      filePath: "my notes/a?b.md",
+      tab: "overview",
     });
     expect(agentsRoutePath(route!)).toBe(
-      "/agents/a%2Fb/files/my%20notes/a%3Fb.md",
+      "/agents/a%2Fb",
     );
   });
 

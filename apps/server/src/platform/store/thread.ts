@@ -1,23 +1,10 @@
-// Thread event log store: the
-// append-only `thread_events` table stays the client-render surface and the
-// chat_reads read-marker space. The durable pi-durable conversation is the
-// agent state; the bridge (chats/bridge.ts) appends the equivalent events
-// here so GET /thread, the member WS, and unread derivation keep their
-// exact contracts.
+// Thread events back history, the member socket and read markers.
 
 import { ApiError } from "../errors.js";
 import { withTransaction, type PlatformPool, type PoolClient } from "../db.js";
 import { jsonbText } from "../domain/text.js";
-import { pgTimestampToRfc3339, utcText, uuidv5, uuidv7 } from "../time.js";
+import { pgTimestampToRfc3339, utcText, uuidv7 } from "../time.js";
 import { normalizeThreadEvent, type ThreadEvent, type ThreadEventRow } from "../domain/thread-events.js";
-
-export interface ProjectionCursor {
-  entryId: number;
-  turn: number;
-  step: number;
-  runOpen: boolean;
-  legacyThrough?: number;
-}
 
 interface EventRowDb {
   id: string;
@@ -75,7 +62,7 @@ function pageOf(rows: readonly MessageEventDb[], limit: number): { rows: Message
 
 /** Inserts one event row (an id conflict returns the existing row) and
  *  notifies `guild_thread_committed` inside the caller's transaction. */
-async function insertEvent(
+export async function insertEvent(
   client: PoolClient,
   chatId: string,
   eventId: string,
@@ -126,7 +113,14 @@ export class ThreadStore {
    *  Notifies `guild_thread_committed` in the same transaction (the
    *  member-socket sync channel). */
   appendEvent(chatId: string, event: ThreadEvent, id?: string): Promise<ThreadEventRow> {
-    return this.persistEvent({ chatId, event, id });
+    return withTransaction(this.pool, async (client) => {
+      if (event.type === "approval_decision") {
+        await client.query("SELECT id FROM chats WHERE id = $1 FOR UPDATE", [chatId]);
+        const recorded = await recordedDecision(client, chatId, event.call_id);
+        if (recorded !== undefined) return recorded;
+      }
+      return insertEvent(client, chatId, id ?? uuidv7(), event);
+    });
   }
 
   /** Settles one approval call from the client's decision. Under the chat
@@ -150,156 +144,6 @@ export class ThreadStore {
       const row = await insertEvent(client, chatId, uuidv7(), decide(chat.rows[0]!.generating));
       return { row, appended: true };
     });
-  }
-
-  private async persistEvent(input: {
-    chatId: string;
-    event: ThreadEvent;
-    id?: string;
-    source?: { kind: "entry" | "task"; id: number; adoptLegacy: boolean };
-  }): Promise<ThreadEventRow> {
-    const { chatId, event, id } = input;
-    const sourceId = input.source?.id;
-    const adoptLegacy = input.source?.adoptLegacy ?? false;
-    const table = input.source?.kind === "task" ? "chat_task_projections" : "chat_entry_projections";
-    const column = input.source?.kind === "task" ? "task_id" : "entry_id";
-    const payload = jsonbText(event);
-    const eventType = event.type;
-    const eventId = id ?? uuidv7();
-    return withTransaction(this.pool, async (client) => {
-      if (event.type === "approval_decision" && sourceId === undefined) {
-        await client.query("SELECT id FROM chats WHERE id=$1 FOR UPDATE", [chatId]);
-        const recorded = await recordedDecision(client, chatId, event.call_id);
-        if (recorded !== undefined) return recorded;
-      }
-      if (sourceId !== undefined) {
-        // The chat lock serializes adoption of pre-projection legacy rows.
-        await client.query("SELECT id FROM chats WHERE id=$1 FOR UPDATE", [chatId]);
-        const existing = await client.query<EventRowDb>(
-          `SELECT e.id,e.chat_id,e.seq,e.payload,${utcText("e.created_at")} AS created_at FROM thread_events e
-           JOIN ${table} p ON p.event_id=e.id WHERE p.${column}=$1 AND p.chat_id=$2`,
-          [sourceId, chatId],
-        );
-        const legacy =
-          existing.rows[0] || !adoptLegacy
-            ? existing
-            : await client.query<EventRowDb>(
-                `SELECT e.id,e.chat_id,e.seq,e.payload,${utcText("e.created_at")} AS created_at FROM thread_events e
-           WHERE e.chat_id=$1 AND e.type=$2 AND NOT EXISTS
-             (SELECT 1 FROM ${table} p WHERE p.event_id=e.id)
-             AND ((e.payload - 'turn' - 'step') = ($3::jsonb - 'turn' - 'step')
-               OR ($2='tool_result' AND e.payload->>'call_id'=$3::jsonb->>'call_id'))
-           ORDER BY e.seq LIMIT 1`,
-                [chatId, eventType, payload],
-              );
-        const found = legacy.rows[0];
-        if (found) {
-          await client.query(
-            `INSERT INTO ${table}(${column},chat_id,event_id) VALUES($1,$2,$3) ON CONFLICT(${column}) DO NOTHING`,
-            [sourceId, chatId, found.id],
-          );
-          const normalized = toRow(found);
-          if (!normalized) throw ApiError.internal("projected event does not parse");
-          return normalized;
-        }
-      }
-      const row = await insertEvent(client, chatId, eventId, event);
-      if (sourceId !== undefined) {
-        await client.query(`INSERT INTO ${table}(${column},chat_id,event_id) VALUES($1,$2,$3)`, [
-          sourceId,
-          chatId,
-          eventId,
-        ]);
-      }
-      return row;
-    });
-  }
-
-  /** Appends the row an entry projects, once per entry. `id` names the row
-   *  (a member message keeps its message id); by default it derives from
-   *  the entry. */
-  appendProjectedEntry(input: {
-    chatId: string;
-    entryId: number;
-    event: ThreadEvent;
-    adoptLegacy: boolean;
-    id?: string;
-  }): Promise<ThreadEventRow> {
-    const { chatId, entryId, event, adoptLegacy } = input;
-    const id = input.id ?? uuidv5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", `guild-entry:${entryId}`);
-    return this.persistEvent({ chatId, event, id, source: { kind: "entry", id: entryId, adoptLegacy } });
-  }
-
-  async appendTaskFailure(chatId: string, taskId: number, event: ThreadEvent): Promise<ThreadEventRow> {
-    const boundary = await this.pool.query<{ legacy_task_id: number }>(
-      "SELECT legacy_task_id FROM chat_recovery_metadata WHERE singleton=true",
-    );
-    return this.persistEvent({
-      chatId,
-      event,
-      id: uuidv5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", `guild-task-failure:${taskId}`),
-      source: { kind: "task", id: taskId, adoptLegacy: taskId <= Number(boundary.rows[0]?.legacy_task_id ?? 0) },
-    });
-  }
-
-  async projectionCursor(chatId: string, conversationId: number): Promise<ProjectionCursor> {
-    const res = await this.pool.query<{
-      entry_id: number;
-      turn: number;
-      step: number;
-      run_open: boolean;
-      legacy_through_entry_id: number;
-    }>(
-      "SELECT entry_id,turn,step,run_open,legacy_through_entry_id FROM chat_projection_cursors WHERE chat_id=$1 AND conversation_id=$2",
-      [chatId, conversationId],
-    );
-    const row = res.rows[0];
-    return row
-      ? {
-          entryId: Number(row.entry_id),
-          turn: row.turn,
-          step: row.step,
-          runOpen: row.run_open,
-          legacyThrough: Number(row.legacy_through_entry_id),
-        }
-      : { entryId: 0, turn: 0, step: 0, runOpen: false };
-  }
-
-  async advanceProjection(chatId: string, conversationId: number, cursor: ProjectionCursor): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO chat_projection_cursors(chat_id,conversation_id,entry_id,turn,step,run_open,legacy_through_entry_id)
-      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(chat_id) DO UPDATE SET
-      conversation_id=EXCLUDED.conversation_id,entry_id=EXCLUDED.entry_id,turn=EXCLUDED.turn,step=EXCLUDED.step,run_open=EXCLUDED.run_open,legacy_through_entry_id=EXCLUDED.legacy_through_entry_id
-      WHERE chat_projection_cursors.conversation_id<>EXCLUDED.conversation_id OR chat_projection_cursors.entry_id<EXCLUDED.entry_id`,
-      [chatId, conversationId, cursor.entryId, cursor.turn, cursor.step, cursor.runOpen, cursor.legacyThrough ?? 0],
-    );
-  }
-
-  /** The attachment ids of the inputs one run has taken: every member
-   *  message and child result placed since the previous run's last answer.
-   *  An input placed mid-run (a steer, a child result) is included once its
-   *  row is projected. */
-  async turnAttachmentIds(chatId: string, startedAt: string): Promise<string[]> {
-    const inputs = await this.pool.query<{ payload: Record<string, unknown> }>(
-      `SELECT payload FROM thread_events
-       WHERE chat_id = $1 AND type IN ('user_message', 'child_result')
-         AND seq > COALESCE((SELECT max(seq) FROM thread_events
-                             WHERE chat_id = $1 AND type = 'assistant_message'
-                               AND created_at < $2::timestamptz), 0)
-       ORDER BY seq`,
-      [chatId, startedAt],
-    );
-    const ids = new Set<string>();
-    for (const row of inputs.rows) {
-      const list = Array.isArray(row.payload.attachments) ? row.payload.attachments : [];
-      for (const item of list) {
-        if (typeof item === "string") ids.add(item);
-        else if (item !== null && typeof item === "object" && typeof (item as { id?: unknown }).id === "string") {
-          ids.add((item as { id: string }).id);
-        }
-      }
-    }
-    return [...ids];
   }
 
   /** The type of the chat's newest durable event; undefined for an empty
@@ -374,6 +218,49 @@ export class ThreadStore {
       [chatId, sinceSeq],
     );
     return res.rows.map(toRow).filter((row): row is ThreadEventRow => row !== undefined);
+  }
+
+  /** Claims one exact hosted tool approval. A dispatch with an uncertain outcome
+   * requires a fresh approval rather than replaying the original operation. */
+  async claimKagentDispatch(
+    chatId: string, taskId: string, tool: "project_write_text" | "project_execute" | "personal_mcp_call" | "org_mcp_call", args: string,
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      `INSERT INTO kagent_dispatch_approvals(request_event_id)
+       SELECT req.id
+       FROM thread_events req
+       JOIN thread_events decision ON decision.chat_id = req.chat_id AND decision.type = 'approval_decision'
+         AND decision.payload->>'call_id' = req.payload->>'call_id' AND decision.seq > req.seq
+       JOIN chats c ON c.id = req.chat_id
+       JOIN turn_commands tc ON tc.chat_id = c.id AND tc.kagent_task_id = $2 AND tc.status = 'running'
+         AND tc.org_id = c.org_id AND tc.user_id = c.user_id
+       WHERE req.chat_id = $1 AND req.type = 'approval_request'
+         AND starts_with(req.payload->>'call_id', 'kagent:' || $2 || ':')
+         AND req.payload->>'name' = $3 AND req.payload->>'arguments' = $4
+         AND decision.payload->>'approved' = 'true' AND decision.payload->>'expired' = 'false'
+         AND c.archived_at IS NULL AND c.deleted_at IS NULL
+         AND CASE WHEN $3 IN ('personal_mcp_call', 'org_mcp_call') THEN NOT c.internal ELSE EXISTS (
+           SELECT 1 FROM projects p WHERE p.id = c.project_id AND p.org_id = c.org_id
+             AND p.user_id = c.user_id AND p.archived_at IS NULL
+             AND tc.payload->'machine_binding' = jsonb_build_array(p.id, p.machine_id, p.folder)
+         ) END
+         AND NOT EXISTS (SELECT 1 FROM kagent_dispatch_approvals claimed WHERE claimed.request_event_id = req.id)
+       ORDER BY req.seq LIMIT 1
+       ON CONFLICT DO NOTHING`,
+      [chatId, taskId, tool, args],
+    );
+    return result.rowCount === 1;
+  }
+
+  async hostedApprovalCounts(chatId: string, callPrefix: string): Promise<{ approved: number; denied: number }> {
+    const { rows } = await this.pool.query<{ approved: number; denied: number }>(
+      `SELECT count(*) FILTER (WHERE payload->>'approved' = 'true')::int AS approved,
+              count(*) FILTER (WHERE payload->>'approved' = 'false')::int AS denied
+       FROM thread_events WHERE chat_id = $1 AND type = 'approval_decision'
+         AND starts_with(payload->>'call_id', $2)`,
+      [chatId, callPrefix],
+    );
+    return rows[0]!;
   }
 
   /** The latest decision journaled for one approval call, if any. */
@@ -456,8 +343,17 @@ export class ThreadStore {
   }
 
   /** Highest `turn` value in the chat's log (0 when empty). */
-  async latestTurn(chatId: string): Promise<number> {
-    const res = await this.pool.query<{ max: number | null }>(
+  async projectedActivityAnchor(chatId: string, eventId: string, db: PoolClient) {
+    return (await db.query<{ turn: number; call_id: string; type: string }>(
+      `SELECT (payload->>'turn')::int AS turn, type,
+        coalesce(payload->>'call_id', payload->'blocks'->0->>'id') AS call_id
+        FROM thread_events WHERE chat_id = $1 AND id = $2`,
+      [chatId, eventId],
+    )).rows[0];
+  }
+
+  async latestTurn(chatId: string, db: PlatformPool | PoolClient = this.pool): Promise<number> {
+    const res = await db.query<{ max: number | null }>(
       "SELECT max((payload->>'turn')::int) AS max FROM thread_events WHERE chat_id = $1",
       [chatId],
     );

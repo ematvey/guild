@@ -9,11 +9,11 @@ import type { MachineRow, MachineStore } from "../platform/store/machines.js";
 import type { ProjectRow, ProjectStore } from "../platform/store/projects.js";
 import type { ChatStore } from "../platform/store/chats.js";
 import type { OrgStore } from "../platform/store/orgs.js";
-import type { OrgKvStore, RemoteImagesPolicy } from "../platform/store/org-kv.js";
+import type { OrgKvStore } from "../platform/store/org-kv.js";
 import type { GatewayStore } from "../platform/store/gateway.js";
 import type { Chat, MachineInfo, UserInfo } from "@guild/wire/rest";
 import { userInfo } from "../platform/domain/user-info.js";
-import type { ModelOption } from "@guild/wire/types";
+import type { ModelOption, RemoteImagesPolicy } from "@guild/wire/types";
 import { servedWebBundle } from "../platform/web-bundle.js";
 import { chatWire, type ChatWireHub } from "../chats/chat-wire.js";
 import { DEFAULT_CONTEXT_WINDOW } from "../chats/context-usage.js";
@@ -22,12 +22,12 @@ type Caller = Pick<UserRow, "org_id" | "id">;
 
 /** The stores and hub reads the workspace snapshots take. */
 export interface WorkspaceReads {
-  readonly config: Pick<Config, "webDistDir" | "serverVersion">;
+  readonly config: Pick<Config, "webDistDir" | "serverVersion" | "remoteImages">;
   readonly hub: ChatWireHub;
   readonly chats: Pick<ChatStore, "listChats" | "listArchivedChats">;
   readonly projects: Pick<ProjectStore, "list" | "listArchived">;
   readonly orgs: Pick<OrgStore, "get">;
-  readonly orgKv: Pick<OrgKvStore, "telemetryEnabled" | "remoteImages">;
+  readonly orgKv: Pick<OrgKvStore, "telemetryEnabled">;
   readonly gatewayStore: Pick<GatewayStore, "listModels">;
   readonly machines: Pick<MachineStore, "listForUser">;
   readonly identity: Pick<IdentityStore, "getUser">;
@@ -61,7 +61,7 @@ export async function projectListSnapshot(
 }
 
 /** The workspace's display identity: the name and logo the app shell shows
- *  in its title, the admin-controlled telemetry switch and remote-image
+ *  in its title, the telemetry switch and deployment remote-image
  *  policy the clients obey, and the identity of the web bundle this server
  *  serves. */
 export async function workspaceIdentitySnapshot(
@@ -75,10 +75,9 @@ export async function workspaceIdentitySnapshot(
   web_bundle?: string;
   server_version: string;
 }> {
-  const [org, telemetry, remoteImages] = await Promise.all([
+  const [org, telemetry] = await Promise.all([
     ctx.orgs.get(orgId),
     ctx.orgKv.telemetryEnabled(orgId),
-    ctx.orgKv.remoteImages(orgId),
   ]);
   const bundle = servedWebBundle(ctx.config);
   return {
@@ -86,7 +85,7 @@ export async function workspaceIdentitySnapshot(
     server_version: ctx.config.serverVersion,
     ...(org.logo_url !== null ? { logo_url: org.logo_url } : {}),
     telemetry,
-    remote_images: remoteImages,
+    remote_images: ctx.config.remoteImages,
     ...(bundle !== null ? { web_bundle: bundle } : {}),
   };
 }

@@ -1,94 +1,72 @@
 # 004 Capabilities
 
-Capabilities are what a Turn can use: the model behind each Step, the Tools it can call, the Skills it can load, the Generated UI it can write and the Apps it can publish. The Org supplies all of them. This document builds on [001 Domain model](001-domain.md) through [003 Execution](003-execution.md).
+Capabilities include the configured model, tool bindings, Skills, Generated UI and Apps. This document builds on [001 Domain model](001-domain.md) through [003 Execution](003-execution.md).
 
 ## Concepts
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Provider | One model vendor account: a protocol (`openai` or `anthropic`) and an encrypted key | Per Org. The key never leaves the server | The Org holds its own provider contracts |
-| Model route | One model name mapped to a Provider, with prices, limits and an optional monthly quota | Unique per (Org, model). Disabled or keyless routes refuse calls. The model id is the wire identifier; the alias is only a display name | The Org decides which models exist and what they cost |
-| Usage event | One model request's tokens and cost, attributed to Org, Member, Team and key | Written for every gateway call, including a stream aborted after its first frame | Spend is visible and enforceable |
+| Provider | An upstream model service | Configured at deployment through agentgateway | A model endpoint and its credential |
+| ModelConfig | A kagent model resource | Links the AgentTemplate to an upstream route | The model used by a hosted Turn |
+| Usage event | Tokens and cost attributed to work | Hosted Task tokens are projected when kagent reports them. Historical usage retains its stored amounts | Activity and usage reporting |
 | Tool | One capability the model can call | Is a built-in tool, an Integration tool, a Member's MCP tool or a Skill tool. Reaches a Turn only through the access rules of 002 | Everything an Agent does outside the model |
 | Integration | A third-party service the Org connects: built in, an installed Plugin, or served by MCP | Off until an admin enables it. Has an audience that decides who may add it to an Agent (see 002). Its secrets are encrypted and resolved at call time. Every Tool it declares has a class | Org data sources, under Org control |
-| Trait | A capability Guild names and an Integration implements: `web_search`, `web_fetch` | The provider prefixes the callable Tool name. Guild supplies the description and schema | Agents keep the same allowlist entry when the Org swaps vendors |
+| Trait | A capability Guild names and an Integration implements: `web_search`, `web_fetch` | The provider prefixes the callable Tool name. Guild supplies the connector description and schema. MCP tools use the server’s description and schema | Agents keep the same allowlist entry when the Org swaps vendors |
 | Skill | A versioned instruction bundle in the Org registry: `SKILL.md` and its files | Published through one path. Each version is content-addressed by its sha256. A Member installs it, following the latest or a pinned version | Knowledge an Agent loads when it needs it, with provenance |
-| Generated UI | Interactive components an Agent writes into a reply: an `openui` fenced block holding an OpenUI Lang program over Guild's component library | Per Agent, on by default. Takes one answer: the first user message after it settles its controls. Only the library's components render; a block runs no Tool and no HTML. A click leaves the block only as the Member's next message in the Thread or a web link opened outside the app. Spawned Threads never get it | Answers that need structure, numbers or input read as UI, not prose |
+| Generated UI | Interactive components in an `openui` block in an Agent reply | AgentTemplate instructions describe the component library. The client renders the components and sends interactions as Member messages or opens links | Replies can show structured data or request input |
 | App | An HTML page an Agent publishes, with named data functions, that a Member opens from the Apps page | Owned by the Member the publishing Thread acts for. Who may open and edit it is its Access list (see 002): everyone in the Org, Teams, or named Members. Each publish is a new version and the newest runs. The page has no network: it reads Integrations only through its data functions, and every call acts for the viewer. An Agent discovers the Apps its Member can open, reads one with its page, publishes a version of any App that Member may edit, changes that App's list, and calls its functions for that Member | Live views of Org data (dashboards, trackers) that outlast the Thread that made them |
 | Data function | One named call an App's page may make: one Integration tool, fixed arguments, and typed, bounded parameters the page fills in | Declared at publish and checked against the publisher's reach. Runs with the viewer's own reach, the Org's curation and the audit of a script call. A `write`/`admin`-class or `always_ask` tool asks the viewer before a call, unless they granted that function of that App version | The page never chooses a tool or the shape of its arguments, so the manifest says everything an App can do |
 | Registry item | A catalog entry: a `skill`, an `mcp` server or an `integration` | Unique per (Org, kind, slug). Its review approves one version and hash, and any change returns it to draft | One reviewed catalog for everything installable |
 
 ## Models and the gateway
 
-Every model call goes through the Org gateway. Agent Turns call it on a loopback provider, and outside callers use the same surfaces with an API key:
-
-| Surface | Shape |
-| --- | --- |
-| `/openai/v1/chat/completions`, `/openai/v1/models` | OpenAI-shaped |
-| `/anthropic/v1/messages` | Anthropic-shaped |
-
-A call resolves its Model route and checks the route's quota, then streams from the Provider. A quota is a month-to-date spend in UTC; when it is reached, calls answer `quota_exceeded`. An unknown model answers 404, a disabled one `model_disabled`, and a keyless one `key_missing`.
-
-A Provider answer that fails before its first frame is retried: a transport failure, a 408, 409, 425, 429 or any 5xx gets three attempts with exponential backoff. A 200 answer that closes, times out or reports an error before its first frame counts as such a failure. The Provider's `Retry-After` wins over the computed wait; a requested wait longer than 10 seconds ends the call at once, so no attempt starts inside an active cooldown. A durable Turn asks for one attempt only: its run retries the failed gateway call. A failure after the first frame is not repeated, because the client already read part of the answer. A terminal failure answers `provider error`; the upstream status and body stay in the server log, and the Thread records the failure class, not the upstream text.
-
-An Agent has exactly one model. A new personal Agent takes the first enabled route. Every surface shows a route's alias, never the raw provider id.
+The mapped kagent Agent selects the model and tools for a Guild Turn. Its model configuration points to agentgateway. Deployment operators configure upstream models, provider credentials and routing policy there. Guild's model catalog supplies display metadata for existing Threads.
 
 ## Tools
 
+The hosted `project_status` tool checks the existing Project folder on the
+Thread owner's paired Machine. Guild resolves the Actor credential through
+kagent, matches its Session and Agent to an active Thread, verifies current
+Agent access and Project ownership, and uses the recorded Project root as
+the machine request's workdir. The `project_read_text` tool reads UTF-8 files
+up to 64 KiB. The paired Machine scopes this operation to the Project root
+and rejects symlinks that resolve outside it. The `project_write_text` tool
+claims a Member's approval for the exact arguments and the Project binding
+captured at Turn admission. Each approval permits one dispatch. The paired
+Machine confines the write to that Project and caps the content at 64 KiB.
+A deployment with `GUILD_ALLOW_SHELL_TOOLS=1` exposes `project_execute`. Guild
+checks the static execution policy and claims approval for the exact command
+and Project binding before dispatch. The command starts in the Project
+folder under the paired Machine's account with a ten-second limit.
+
 ### The tools of a Turn
 
-A Turn's tool set is assembled at admission, in this order:
+The mapped kagent AgentTemplate declares the hosted tool set. Org and personal MCP tools can expose connection names and descriptions for the active Thread, then dispatch through agentgateway. Guild checks current Agent and Member access and the applicable approval receipt before dispatch.
 
-1. **Base tools,** narrowed by the Agent's allowlist. Code mode is always kept.
-2. **Integration tools:** the Integrations in the Agent's Integration list, each narrowed to the classes within its entry's ceiling. Trait tools follow the allowlist instead. An Integration with no offered tool disappears.
-3. **The Member's own MCP servers.**
-4. **Conversation tools,** narrowed by the allowlist.
+For hosted file transfer, Guild verifies a kagent Actor credential with the
+`guild-hosted-files` audience, resolves its current Task and checks the
+Member's Agent access. The route lists the Thread's files, marks current
+Turn inputs, and streams original bytes. Outputs uploaded under the current
+command are attached to that Task's successful assistant reply. Repeating
+the filename, content type and bytes within the same command reuses the
+attachment.
 
-Workspace file, shell, and Skill tools are called directly. Namespaced tools are called through code mode: the model writes a short script that calls `tools.<name>`, and each nested call is gated on its own.
 
-Before a code-mode script executes, its static check refuses straight-line loops of independent Integration reads and batches of four consecutive independent reads, with a correction asking for `Promise.all`. Read effects come from the admitted Integration declarations; known HubSpot GET and CRM search requests also qualify. Pagination, ordered writes and uncertain dependencies remain sequential. A post-execution timing hint covers serial batches the static check cannot establish.
+### Integration reach
 
-Each conversation has at most eight tool operations in flight. Installed tool implementations and the approval classifier's Integration discovery share this limit, including dynamically installed tools. A queued operation cancelled before execution is removed; authorization is checked when its classification runs. The timing hint is conditional because combined durations do not establish whether calls overlapped, and its batching advice preserves dependencies on both results and side effects.
-
-Integration calls compare their approval classification with fresh policy when execution begins. A stricter policy ends the call with a retry instruction so it can pass the approval gate again; it never opens an interactive approval while holding an execution slot. The static check declines scripts with shadowed capabilities, duplicate function declarations or unknown object mutations, and excludes file-producing reads from batching advice.
-
-The Code Mode system section lists eligible namespaces by name and short description. A namespace groups Guild tools, an Integration’s tools under its slug, or a personal MCP server’s tools. Scripts use `describeNamespace` for tool names and server usage guidance, `describeTool` for a selected declaration, and `tools.<name>` for execution.
-
-### The allowlist
-
-An Agent's allowlist is `all` or `selected`. `all` means every built-in tool and Trait tool, resolved at each Turn, so a tool added in a later release reaches the Agent without an edit. It also covers Integrations, through a derived Integration list that follows the Integrations' audiences: an Integration an admin enables or opens up reaches every `all` Agent whose users it covers (see 002). A `selected` Agent's Integrations are an explicit list. A personal Agent starts with `all`.
-
-| Group | Tools |
-| --- | --- |
-| Files and shell | `read`, `write`, `edit`, `list`, `bash` |
-| Web | The `web_search` and `web_fetch` Trait IDs grant access to the selected providers’ tools |
-| Skills | `read_skill`, `search_skills` |
-| Conversations | `conversations_search`, `conversations_list`, `conversation_read` |
-| Messaging | `send_message`, `send_file` |
-| Apps | `list_apps`, `read_app`, `publish_app`, `set_app_access`, `call_app` |
-| Routines | `schedule_reminder`, `list_routines`, `create_routine`, `update_routine`, `delete_routine` |
-| Agent tree | `subagents` (one entry for spawn, send, read, list, cancel and close) |
-| Org (admin only) | `guild_overview`, `guild_members`, `guild_usage`, `guild_threads`, `guild_thread_read`, `guild_agents` |
-
-The tree tools are one entry because an Agent that can spawn but not cancel or close leaves trees it cannot clean up.
-
-The org tools are the admin's read of the whole Org: member counts and teams, the usage events, every member's Thread and its transcript, and every Agent. They reach a Turn only when the Agent is its owner's personal Agent and the owner is an admin; every other Agent's Turn has none of them. They read the same stores the admin's HTTP surfaces read, so a Member's Thread that the sidebar list never shows an admin is still listed and readable there. They are script-callable only, under the `guild` namespace of code mode.
+Guild's Integration list records the connectors available to an Agent and their class ceilings. An `all` Agent follows enabled Integrations within the derived audience. A `selected` Agent uses explicit grants. The hosted MCP connector enforces current grants at dispatch. kagent configuration controls which connector tools the Agent can call.
 
 ### Integrations
 
-An Integration is a plugin with a manifest: its fields, its Tools, its Traits and how it authenticates. It comes in three kinds:
+An Integration uses a built-in MCP manifest or an approved registry bundle naming an MCP server. A registry Integration runs while approval covers its latest version and hash. Guild discovers its Tools live. A Tool's class comes from the row's curation, the manifest, or the server's annotations and tool name.
 
-| Kind | Where it comes from | How it runs |
-| --- | --- | --- |
-| Built-in | A plugin folder compiled into the server: code, or an MCP plugin wrapping a remote MCP server | A code built-in runs in the server process, and a Tool's class is its code declaration unless an admin curates one. An MCP built-in serves its manifest as an approved MCP item would, with no publishing, and runs as the MCP kind below |
-| Plugin | An approved registry item whose bundle carries a `plugin.js` (`runtime: "code"`), built against `@guild/integration-sdk`. It may not reuse a built-in slug | In a worker thread of the server, loaded from the approved bundle bytes (checked against the approved hash). A Tool's class is its code declaration unless an admin curates one |
-| MCP | A built-in catalog manifest or an approved registry item naming a remote MCP server. An admin connects one from the Integrations page, which publishes and approves the item in the same step, or installs an MCP plugin bundle (`mcpIntegration` packed with no code) from a catalog, a file or a URL | On the remote server. A registry item runs only while approval covers its latest version and hash. Its Tools are discovered live. A Tool's class is the admin's choice for that row, else the manifest's (`tool_classes`), else the class the server's read-only and destructive hints suggest, else `read` for a name that starts with a read verb and `write` for any other |
+An Org connects Google Workspace through an approved MCP integration. The deployment gateway uses the authenticated Member identity for Workspace delegation and returns file results as chat attachments. Structured generic API results carry the response content, HTTP status, and truncation flag.
 
 An Integration row is one instance of a kind. The row's `kind` names the catalog item it instantiates and its `name` is the instance's own slug; its `label` is the name an admin gives it, shown in the panel. One kind runs any number of instances: five ClickHouse clusters are five instances of one kind, each with its own URL, credentials, Tool curation, audience and grants. The instance slug is the secret key and the Tool namespace, so two instances never collide; a rename moves stored secrets and Trait bindings, and the Tools take the new prefix. Identity changes, settings, and submitted credentials in one save commit together. An admin names the slug and the label when it creates an instance and edits them later.
 
-A Plugin reaches an Org's registry three ways, all ending in the same install: an admin installs a version from one of the Org's catalogs, uploads a `.guildplugin` file, or names a bundle URL; or a publisher pushes it with `guild-plugin publish` and an admin approves it. Install checks the bundle, starts it once, publishes it, approves its exact hash and adds a disabled row. The Org never depends on the source afterwards. Approval is the trust decision: the worker contains a Plugin's crashes and hangs, but it is not a sandbox.
+Admins install MCP plugin bundles from a catalog, a file or a bundle URL. Install validates the manifest, publishes the bundle, approves its exact hash and creates a disabled Integration row. Archived code bundles remain downloadable through the registry under its access and approval rules.
 
-A catalog is a static index (`guild-plugin-catalog/1`) listing plugins, their versions, each bundle's sha256 and its location. It lists code Plugins and MCP plugin bundles alike, and both install through the same path. Each Org keeps its own catalog list. A catalog is read from a public URL, or from a file in a GitHub or GitLab repository through the Org's own GitHub or GitLab Integration token, so private repositories work. A bundle the catalog names by relative path is read through the same source; its bytes must match the listed sha256.
+A catalog is a static index (`guild-plugin-catalog/1`) listing plugins, their versions, each bundle's sha256 and its location. It lists MCP plugin bundles. Each Org keeps its own catalog list. A catalog is read from a public URL, or from a file in a GitHub or GitLab repository through the Org's own GitHub or GitLab Integration token, so private repositories work. A bundle the catalog names by relative path is read through the same source; its bytes must match the listed sha256.
 
 An Integration speaks to two readers. Its manifest `description` is what the agent reads; its `README.md` (beside a built-in's plugin folder, or inside a Plugin's bundle) is the landing page an admin reads before installing. Each settings field may carry an `obtain` note on where the value comes from, shown beside the field. The Integrations page lists what is installed and what the catalog offers. A catalog entry's landing page is read from the bundle the catalog lists (checked against its sha256, never run) before any install. An installed Integration reads as one of: needs setup (a required setting or credential is missing), off, failing (its last call failed), active or idle. An admin can test its connection against what is stored at any time. Usage is read from the `integration.tool_called` audit events, which record the tool, caller, outcome, latency and error of every call.
 
@@ -96,13 +74,19 @@ The slugs `catalog`, `connect` and `sources` are reserved: they are addresses of
 
 Each Trait has one provider per Turn: the Integration instance the Org bound to it when that one is enabled, else the first enabled instance that declares it (built-ins, then Plugins by slug). The losers keep their other Tools.
 
-An MCP Integration sends Guild's identity headers (`x-guild-org`, `-caller`, `-acting-as`, `-call-id`) unless the row turns them off. Its credentials are Integration secrets: a row with a header map sends each one in the header whose template names it; a row without one sends them as `x-guild-secret-<name>`. Every Tool the server serves, including one it starts serving later, is on until an admin turns it off; its class (the admin's, the manifest's, else the one the server's hints and the tool name suggest, `write` when unsure) and the reach ceilings decide who gets it.
+An MCP Integration uses the deployment gateway when configured. Hosted Turns discover organization connections granted to their Agent by name, then fetch the selected tool descriptions. The call path checks the current Agent ceiling, Member role, tool curation and impersonation rules, and claims one approval for the active Task and exact integration revision, tool and arguments. It sends Guild's identity headers (`x-guild-org`, `-caller`, `-acting-as`, `-call-id`) unless the row turns them off. Its credentials are Integration secrets: a row with a header map sends each one in the header whose template names it; a row without one sends them as `x-guild-secret-<name>`. Every Tool the server serves, including one it starts serving later, is on until an admin turns it off; its class (the admin's, the manifest's, else the one the server's hints and the tool name suggest, `write` when unsure) and the reach ceilings decide who gets it.
 
 Each Integration adds its Tools as `<slug>_<tool>`. This includes the selected providers’ Trait Tools. Each Integration exposes a `<slug>_list_tools` tool that returns the exact names and JSON schemas of its Tools the Turn may call. The Tools themselves are deferred: they are callable from a script, and the prompt carries the Integration's one-line index entry rather than their declarations. A `<slug>_guide` tool joins them only when the Integration's manifest names a skill in `skills`; the first slug is the guide, and the tool returns that skill's `SKILL.md`. Curation and the Agent's Integration list decide which of its Tools a Turn sees (see 002). Curation is per Tool: on or off, the approval rule, and the class. The admin sets the class on any Tool, not only an MCP one, because the class states what the credential behind the Tool can do: a key that cannot write marks its raw API Tool `read`. The Integration page's Access tab sets the audience and lists every Agent that uses it, with its warnings.
 
-The HubSpot Integration offers read-class tools for marketing emails, delivery events, audience lists and memberships, campaign assets and v4 workflows. Email attribution keeps the creator, publisher and visible sender address separate from a list maintainer. CRM reads can return property history. These tools preserve complete JSON and the vendor pagination fields; callers follow each page to establish a full result. `hubspot_check_capabilities` probes CRM, email, events, lists, campaigns and workflows independently; the connection save gate checks contacts access only.
+For an authenticated hosted tool call, Guild forwards the runtime trace context through agentgateway so connector spans join the Task trace.
 
-A Member adds their own MCP servers in Settings by URL. Guild uses the server name reported during initialization to assign a slug, which the Member can rename. Tools are called as `<slug>_<tool>`. When an available personal MCP tool has the same callable name as an organization tool, the personal tool takes precedence for that Turn and Guild records the collision in tracing. Guild keeps built-in tools when their names collide and uses the first personal connection in slug order when two personal tools have the same callable name. A connection can use static headers or browser authorization. For browser authorization, Guild discovers the authorization server from the remote MCP endpoint and registers a client when the authorization server offers dynamic registration. The Member enters a one-time code from the consent browser to finish connecting. Guild verifies tool access before saving the connection, stores credentials encrypted, and refreshes access tokens when they expire or the MCP server rejects them. The server's tools are discovered at every Turn of that Member's Threads. Code Mode shows the connection name and a fixed description in its directory. Server-provided descriptions and usage instructions arrive through namespace discovery.
+The HubSpot Integration discovers typed tools through agentgateway. CRM search, property history, email attribution, delivery events, audience membership, campaigns, workflows, and traffic analytics use the upstream API's request and response formats. Guild applies the Integration's access ceiling and approval policy to CRM mutations and protected directory and schema reads.
+
+A Member adds their own MCP servers in Settings by URL. Guild uses the server name reported during initialization to assign a slug, which the Member can rename. A connection can use static headers or browser authorization. Guild discovers the authorization server from the remote MCP endpoint and registers a client when dynamic registration is available. The Member enters a one-time code from the consent browser. Guild verifies tool discovery before saving the connection, stores credentials encrypted, and refreshes expired or rejected credentials on the saved connection probe. Hosted Turns discover the tools configured on the mapped kagent Agent through agentgateway. Member-owned connector records and their discovery probes remain available in Settings. The personal connection directory lists enabled names for the Member of the active Thread after kagent verifies the Actor's Session and Guild rechecks Agent access. Host deployments can enable on-demand tool descriptions for those connections. The deployment gateway owns the exact remote routes, and Guild resolves and forwards only the current Member's credentials. A personal MCP call claims one Member approval for the active Task, exact connection revision, tool name, and arguments. The receipt is consumed before dispatch, including when the remote outcome is uncertain.
+
+Hosted agent instructions come from the kagent AgentTemplate and durable
+recall comes from Hindsight. File access for a paired Project uses its paired
+Machine and scope.
 
 ## Skills
 
@@ -138,11 +122,11 @@ The Machine converges its folder to the list: it verifies each bundle's sha256, 
 
 ### Specialists
 
-The specialist pack is a set of ordinary Org Agents: Source, Ops and Clients. Each has a fixed tool list and a playbook written into its `AGENTS.md`. Installing the pack is admin-only. It creates a missing file and never overwrites an existing one.
+Specialist instructions and tool bindings live in the deployment’s kagent AgentTemplate. Guild stores the Agent’s identity and access. Control Center lists provisioned Agents and manages their Guild access. Deployment operators provision and configure hosted Agent definitions.
 
 ## Generated UI
 
-An Agent with `generative_ui` on gets a `<generated_ui>` section in its instructions: when a UI block helps, the OpenUI Lang syntax and the signature of every component in the library (`packages/genui`). The section is static, so prompt caching holds across Turns. A spawned child's reply goes to its parent Agent, not a person, so its Threads never get the section.
+A hosted Agent can emit OpenUI Lang when its kagent AgentTemplate includes the OpenUI component instructions.
 
 The reply stays Markdown. A fenced block tagged `openui` renders in place as components, streaming as it arrives; every other fence stays code. The library is layout (Stack, Card, Grid, Tabs, Accordion, Modal, Carousel), content (Text, Metric, Callout, List, Facts, Tags, Progress, Steps, EntityList, CodeBlock, Image, ImageGallery), data (Table, BarChart, LineChart, PieChart, ScatterChart, RadarChart, RadialChart, StackedBar) and interaction (Buttons, FollowUps, Form and its fields: Input, TextArea, Select, Checkbox, RadioGroup, CheckBoxGroup, Switch, Slider, DatePicker, OptionCards, Chips, EditableTable). Programs may use `$variables` with `@Set`/`@Reset` and the built-in data functions; those act inside the block and send nothing. A program can only instantiate those components:
 
@@ -150,7 +134,7 @@ The reply stays Markdown. A fenced block tagged `openui` renders in place as com
 - `@OpenUrl(url)` opens an `http`, `https` or `mailto` link outside the app; any other scheme is dropped.
 - `Query`, `Mutation` and custom actions have no provider: a block never calls a Tool, so every Tool still passes the Approval and exec-policy gates of a Turn.
 
-Images in agent content — Generated UI and chat Markdown alike — come from three sources. A Guild attachment (`attachment:<id>`, the id `send_file` returns) and an inline `data:image` URL always show. A remote `http(s)` image follows the Org's **remote-image policy**, an admin setting in Control Center → Security: `auto` (the default) loads it at once, `click` shows a placeholder with its description and full URL until the reader clicks, `never` shows only its description and full URL (the path and query are where an exfiltration attempt would sit, so the reader sees all of it). A remote request goes out without a referrer, but its host sees the full URL, so content that steers the model can carry data out in an image URL; the policy is the admin's trade-off. The policy reaches clients on the `workspace_identity` frame.
+Images in agent content — Generated UI and chat Markdown alike — come from three sources. A Guild attachment (`attachment:<id>`, the id `send_file` returns) and an inline `data:image` URL always show. A remote `http(s)` image follows the deployment's **remote-image policy**, set by `GUILD_REMOTE_IMAGES`: `auto` (the default) loads it at once, `click` shows a placeholder with its description and full URL until the reader clicks, `never` shows only its description and full URL (the path and query are where an exfiltration attempt would sit, so the reader sees all of it). A remote request goes out without a referrer, but its host sees the full URL, so content that steers the model can carry data out in an image URL; the policy is set by the deployment operator. The policy reaches clients on the `workspace_identity` frame.
 
 A block is a dialog: it takes one answer. Once any user message follows it in the Thread (a click on one of its buttons, or anything the Member typed), its buttons and fields settle, and the button whose message answered it stays marked. The state comes from the transcript, so it holds on reload and on every device; Tabs still switch and `@OpenUrl` buttons still open. Controls are also disabled while the block streams and wherever the transcript is read-only (Activity). A block that renders nothing shows as its code.
 
@@ -173,15 +157,6 @@ Every call acts for the viewer: their Integration audience ceilings (the script 
 An Agent's `call_app` runs the same function through the same rules, for the Member the Thread acts for, with the same audit event. A `read`-class function runs at once. A function curated `always_ask` asks in an interactive Thread. In coordinator-managed work and Routines it receives the unattended judge decision as a tool result (see 002). A `write`- or `admin`-class function goes to the Thread's approval mode, so `full_access` runs it and `ask` asks. The Agent never inherits a viewer's standing grant: the card is the Agent's question, and the page's grants stay the page's.
 
 An App's Access list decides who may open it and who may edit it: an `edit` entry publishes a new version, renames the App and changes its list. The owner, or an admin, deletes it. A new App starts with an empty list, so only its owner opens it.
-
-## Org prompts
-
-An admin can replace two built-in prompts, each up to 10,000 characters; an empty value restores the default:
-
-| Prompt | Used by |
-| --- | --- |
-| Assistant prompt | The Guild section of every Turn's system prompt |
-| Auto-approval policy | The judge that decides Approvals (see 002) |
 
 ## Rejected
 
@@ -225,7 +200,3 @@ Release workflows run on develop and master pushes. Stable version increments
 originate on master and synchronize to develop through a version-only PR after
 publication. Develop release retention keeps the newest ten, those younger than
 fourteen days, and installation pins; stable releases are retained.
-
-## Coordinator capability surface
-
-Coordinator and reflection roles are provisioned before Integration or MCP resolution. No external capability is registered for either role. Coordinator Workspace tools reject a Machine target. Its `spawn` starts a worker on the same Agent and requires a trusted Input ID. Workers discover their available tools progressively using the existing Integration catalog and disclosure tools, without a coordinator-selected schema whitelist. Reflection receives read/edit/write only, with an enforced operation budget.

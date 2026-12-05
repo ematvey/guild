@@ -8,7 +8,7 @@ import type { RenderBlock } from "../../lib/thread-reducer";
 import { ThreadPane } from "./thread-pane";
 
 const blocks: RenderBlock[] = [
-  { kind: "user", text: "go", key: "u", ts: "2026-10-15T12:00:00.000Z" },
+  { kind: "user", text: "go", key: "u", eventId: "00000000-0000-4000-8000-000000000001", ts: "2026-10-15T12:00:00.000Z" },
   { kind: "text", text: "first message", key: "x1", ts: "2026-10-15T12:00:01.000Z" },
   {
     kind: "tool",
@@ -28,19 +28,20 @@ const blocks: RenderBlock[] = [
   { kind: "text", text: "final message", key: "x3", ts: "2026-10-15T12:00:06.000Z" },
 ];
 
-function render(busy: boolean): string {
+function render(busy: boolean, memoryAgentId?: string, readOnly?: boolean): string {
   return renderToStaticMarkup(
     <ThreadPane
       blocks={blocks}
       loading={false}
       viewChatId="chat"
-      noModels={false}
       navigating={false}
       hasMore={false}
       loadingEarlier={false}
       onLoadEarlier={() => {}}
       compacting={false}
       busy={busy}
+      memoryAgentId={memoryAgentId}
+      readOnly={readOnly}
       stopping={{}}
       subagentNodes={[]}
       originLink={null}
@@ -72,4 +73,11 @@ describe("ThreadPane turn folding", () => {
     expect(html).toContain("final message");
     expect(html).toContain("Agent worked for 4s");
   });
+});
+
+
+it("offers private memory on the Member message in an editable, bound Thread", () => {
+  expect(render(false, "agent").match(/aria-label="Remember privately"/g)).toHaveLength(1);
+  expect(render(false)).not.toContain("Remember privately");
+  expect(render(false, "agent", true)).not.toContain("Remember privately");
 });

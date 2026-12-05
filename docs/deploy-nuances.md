@@ -18,11 +18,12 @@ stops collecting live.
 
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the installation’s OpenTelemetry
-Collector base URL. Guild exports GenAI spans over OTLP/HTTP JSON under
-the `guild.genai` instrumentation scope. The Collector routes traces and
-holds backend credentials. Guild records call counts, outcomes, token usage and cost in ClickHouse for analytics. The exporter sends Run, model and tool spans with
-OpenTelemetry GenAI attributes. `GUILD_TRACE_PAYLOADS=0` disables OTLP
-message content and tool arguments and results.
+Collector base URL. Guild exports Run spans over OTLP/HTTP JSON under
+the `guild.genai` instrumentation scope. kagent and agentgateway export their
+own model, tool and transport observations. The Collector routes traces and
+holds backend credentials. Activity reads historical call facts from ClickHouse.
+`GUILD_TRACE_PAYLOADS=0` disables content capture on Guild spans. Configure
+payload capture for kagent and agentgateway on their respective runtimes.
 GenAI traces include the originating member's email as `user.email` by
 default. Set `GUILD_OTLP_TRACE_USER_EMAIL=0` in the installation Secret to
 omit it. The member UUID remains `user.id`. Internal root Runs have neither
@@ -38,6 +39,85 @@ Override endpoints via `GUILD_TEST_PG_URL`, `GUILD_TEST_CLICKHOUSE_URL`, and
 gitignored `test.env` at the repository root.
 
 ---
+
+## Agent execution and memory
+
+Set `GUILD_KAGENT_URL` to the private kagent controller URL.
+`GUILD_KAGENT_PERSONAL_AGENT` names the default kagent Agent for personal
+Threads in `namespace/name` form. `GUILD_KAGENT_AGENTS` is a JSON object
+mapping Guild Agent UUIDs to kagent Agent names in the same form.
+Guild checks the Member's Agent grants and pins the target when kagent
+creates the Session. A different mapping applies to new Threads.
+
+Set kagent Helm’s `config.sessions.idleTtl` to `0s` for installations
+that retain live Sessions with their Guild Threads. kagent owns the durable
+Session and its checkpoint storage. Guild reads and projects the Task state.
+
+Set `GUILD_HINDSIGHT_URL` for private recall and explicit Agent memory
+publication. Supply `GUILD_HINDSIGHT_API_KEY` from a Secret when the service
+requires a credential. Agent managers publish and remove documents at
+`/api/v1/agents/:id/memory/:documentId`. Publication accepts JSON with
+a `content` field and a stable document UUID.
+
+A Member with Agent use access can save and remove a private note at
+`/api/v1/agents/:id/private-memory/:documentId`. Guild uses the authenticated
+Member's bank, scoped to the Org and Agent. Sending a message alone never
+retains it in Hindsight.
+
+Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` to name new Threads
+through an OpenAI-compatible chat-completions endpoint and a gateway model
+alias. Leave both unset to derive titles from the first nonblank message.
+
+## MCP gateway
+
+Set `GUILD_MCP_GATEWAY_URL` to an internal agentgateway origin to
+route organization MCP discovery and calls, and the hosted tools for a Member's enabled connections. Give this listener
+its own ingress policy admitting Guild. For each allowed MCP endpoint and OAuth
+token endpoint, configure an exact POST route at `/connectors/<sha256>`. The
+hash is lowercase hex over the UTF-8 canonical URL (`new URL(endpoint).href`).
+The URL may contain a path. Credentials, query strings, and fragments are
+excluded from this route form. Use a static backend and rewrite the authority
+and path to that same endpoint. Enable backend TLS for HTTPS endpoints.
+
+Guild selects the route after checking the active Session and the Member's
+Agent access. The gateway forwards the Member's credential with the request.
+A connector whose route is missing stays unavailable to the Turn. Configure the
+kagent RemoteMCPServer to request the `guild-personal-mcp` and
+`kagent-agent-info` Actor audiences. Use separate AgentTemplate tool bindings
+for discovery and dispatch, and require approval on the `personal_mcp_call` binding.
+The organization tools use the `guild-org-mcp` and `kagent-agent-info` Actor
+audiences and require approval on the `org_mcp_call` binding. Give the personal
+and organization RemoteMCPServers distinct origins so kagent can install
+separate Actor credentials for each authority.
+
+## OIDC sign-in
+
+Set `GUILD_OIDC_ISSUER`, `GUILD_OIDC_CLIENT_ID` and
+`GUILD_OIDC_CLIENT_SECRET` on the server. Supply the client secret from the
+installation's Secret. Register `/api/v1/auth/oidc/callback` at the public
+origin configured by `GUILD_API_URL`. Leaving all three settings empty
+disables OIDC. A partial configuration fails startup.
+
+## Experimental deployment origin
+
+Set `publicOrigin` in the experiment chart to the HTTPS origin served by
+the deployment's reverse proxy. The proxy forwards HTTP and WebSocket
+traffic to the Guild Service. OIDC callbacks and browser sign-in use the
+same origin. Register its callback with the identity provider.
+
+The experiment uses its own PostgreSQL database, object storage, ClickHouse,
+kagent, and Hindsight. When importing a Develop installation, copy Guild
+records and the referenced object data into those stores. Bring across the
+source encryption key for imported encrypted Guild records, configure a new
+session signing key, and point connectors and service URLs at the intended
+experimental targets.
+
+## Remote images
+
+Set `GUILD_REMOTE_IMAGES` to `auto`, `click`, or `never` on the server.
+The default is `auto`. The selected policy applies to every Org in the
+deployment. Set it explicitly when importing an Org that requires click
+to load or blocks remote images.
 
 ## 1. Build and deploy the server
 
@@ -56,7 +136,7 @@ docker build -f Dockerfile.server-ts \
 ```
 
 Publish the image to the installation's registry, or load it onto the eligible
-nodes when the installation uses preloaded images. Set `images.server` to the
+nodes when the installation uses preloaded images. Set `image` to the
 image reference in the installation's managed Helm values. For a first
 installation, follow the [Helm setup guide](../deploy/kubernetes/README.md#apply-and-verify).
 For an existing installation, set `chart`, `context`, `namespace`, and
@@ -128,10 +208,6 @@ Compare the served asset hash with the bundle in the new image.
 | `webui` | node:22 | `npm ci --workspace apps/desktop` + `vite build` (chat SPA, needs `packages/ui/src` + `packages/wire/src`) |
 | runtime | node:22-slim + Bun | production `node_modules` + the server sources + the SPA dist + the static exec-policy rules + migrations; `bun src/index.ts` |
 
-`Dockerfile.sandbox` is the one image that compiles server code: its build
-stage runs `npm run build --workspace apps/server` (`tsc`) and copies only
-the sandbox agent's emitted files.
-
 Notes:
 
 - npm deps are hoisted via root workspaces; each stage copies
@@ -145,21 +221,9 @@ Notes:
 
 ## 4. Cluster specifics
 
-- The chart (`deploy/kubernetes/chart`) installs the server, the fetch
-  service, the Substrate adapter, the actor worker pool, JuiceFS and the
-  workspace CSI. `deploy/kubernetes/README.md` is the install and upgrade
-  procedure.
-- Server-side tools run in gVisor sandboxes created by the Substrate actor
-  workers, never in the server pod; see `docs/domain/003-execution.md`.
-- Agent workspaces and plain chats mount through the workspace CSI.
-- `curl-fetch` (`deploy/curl-fetch`, python + curl_cffi) is `web_fetch`'s
-  fallback transport, reached at `GUILD_CURL_FETCH_URL`. It replays a Chrome
-  TLS and HTTP/2 fingerprint for URLs firecrawl cannot return: JSON and
-  plain-text endpoints, and pages whose text is too thin for firecrawl's
-  content heuristics. It is never published outside the cluster.
-- Registry bundles live in the installation's S3 bucket.
-- Server-side agent sessions store under `GUILD_DATA_DIR`
-  (`workspaces/<org>/<name>`, plain chats `chats/<org>/<id>`).
+- The chart at `deploy/kubernetes/kagent-poc` installs Guild and its network policies and can provision ClickHouse and object storage. The [Helm guide](../deploy/kubernetes/README.md) describes its dependencies.
+- kagent runs hosted Tasks and Sessions on Substrate. Hindsight stores scoped memory.
+- Registry bundles and attachments live in the installation's S3 bucket.
 
 ---
 
@@ -167,9 +231,9 @@ Notes:
 
 - Bootstrap (once, until an admin exists):
   `POST /api/v1/auth/bootstrap` with `{"email","password"}`.
-- Provider keys & model routes are configured via the admin API (see
-  `deploy/README.md` for copy-paste examples) or the admin Settings sections
-  in the app at `/settings/<section>`.
+- Configure hosted model routes in agentgateway and Agent instructions in the
+  kagent AgentTemplate. Control Center manages Guild access, Agents, Skills,
+  Apps, registry approvals, and Activity.
 - Desktop pairing: generate a code in the web app (Settings → Connect
   desktop app); the desktop client pairs against the public host.
 

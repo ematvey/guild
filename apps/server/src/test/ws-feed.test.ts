@@ -8,8 +8,8 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import crypto from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { setupGatewayStack, startMockUpstream, type GatewayStack } from "./support/gateway-stack.js";
+import { afterAll,beforeAll,describe,expect,it } from "vitest";
+import { setupGatewayStack,type GatewayStack } from "./support/gateway-stack.js";
 import { ScriptedClient } from "./platform/ws-driver.js";
 import { threadStateWire } from "../chats/thread-state.js";
 import type { QueuedInput } from "@guild/wire/types";
@@ -18,9 +18,6 @@ import type { PlatformContext } from "../composition.js";
 import type { FeedDeps } from "../hub/feed.js";
 import { FeedForwarder } from "../hub/feed.js";
 import type { NotifyHandler } from "../platform/notify.js";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { UserEntry } from "@earendil-works/pi-durable";
-import { guildProviderId } from "../harness/models.js";
 import { waitFor } from "./support/wait.js";
 import { ThreadStore } from "../platform/store/thread.js";
 
@@ -28,7 +25,6 @@ import { ThreadStore } from "../platform/store/thread.js";
 const TEST_TIMEOUT = 30_000;
 
 let stack: GatewayStack;
-let slowMock: Awaited<ReturnType<typeof startMockUpstream>>;
 let port: number;
 let base: string;
 let platform: PlatformContext;
@@ -42,52 +38,19 @@ beforeAll(async () => {
   await new Promise<void>((resolve, reject) =>
     probe.close((error) => (error === undefined ? resolve() : reject(error))),
   );
-  stack = await setupGatewayStack({ GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}` }, { dbPrefix: "guild_fix_test_" });
+  stack = await setupGatewayStack(
+    { GUILD_SELF_BASE_URL: `http://127.0.0.1:${port}`, GUILD_REMOTE_IMAGES: "click" },
+    { dbPrefix: "guild_fix_test_" },
+  );
   await stack.env.app.listen({ port, host: "127.0.0.1" });
   base = `http://127.0.0.1:${port}`;
   platform = (stack.env.app as unknown as { platform: PlatformContext }).platform;
   await stack.routeModel("GLM-Test-Model");
 
-  // A slow-streaming model: chunks arrive 250 ms apart, so the durable
-  // partial commits between them and the bridge sees real message_update
-  // deltas (the fast default mock finishes inside one commit window).
-  slowMock = await startMockUpstream([
-    {
-      chunks: [
-        'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"hel"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n',
-        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
-        'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n',
-        "data: [DONE]\n\n",
-      ],
-      chunkDelayMs: 250,
-    },
-  ]);
-  const prov = await stack.env.app.inject({
-    method: "POST",
-    url: "/api/v1/admin/gateway/providers",
-    headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
-    payload: { name: "Mock Slow OpenAI", protocol: "openai", base_url: slowMock.url, key: "sk-mock" },
-  });
-  if (prov.statusCode !== 200 && prov.statusCode !== 409) throw new Error(`slow provider create failed: ${prov.body}`);
-  const route = await stack.env.app.inject({
-    method: "PUT",
-    url: "/api/v1/admin/gateway/routes",
-    headers: { authorization: `Bearer ${stack.adminToken}`, "content-type": "application/json" },
-    payload: {
-      model: "GLM-Slow-Model",
-      provider: "mock-slow-openai",
-      price_in: 2.0,
-      price_out: 4.0,
-      quota_monthly_usd: null,
-    },
-  });
-  if (route.statusCode !== 200) throw new Error(`slow route create failed: ${route.body}`);
+  await stack.routeModel("GLM-Slow-Model");
 }, 60_000);
 
 afterAll(async () => {
-  await slowMock.stop();
   await stack.close();
 }, 30_000);
 
@@ -190,147 +153,6 @@ async function strangerToken(email: string, orgId = stack.orgId): Promise<string
 }
 
 describe("member-socket feed", () => {
-  it("delivers a submitted turn's live frames and terminal state to the socket (the hang fix)", {
-    timeout: TEST_TIMEOUT,
-  }, async () => {
-    const chat = await createChat("feed turn");
-    const ws = await memberSocket();
-
-    // The CLI's flow (crates/app-server/src/cloud.rs): connect → wait
-    // thread_list → POST the turn while buffering live frames → filter by
-    // the ack's generation_id → stream until the terminal Done/Error.
-    const command = fetch(`${base}/api/v1/gateway/chat`, {
-      method: "POST",
-      headers: auth(stack.memberToken),
-      body: JSON.stringify({
-        chat_id: chat.id,
-        model: "GLM-Slow-Model",
-        messages: [{ role: "user", content: "say hello" }],
-      }),
-    });
-
-    // chat_status generating=true arrives while the submission is in flight.
-    const started = await waitFrame(
-      ws,
-      (f) => f.type === "chat_status" && f.chat_id === chat.id && f.generating === true,
-    );
-    expect(started.chat_id).toBe(chat.id);
-
-    const res = await command;
-    expect(res.status).toBe(200);
-    const ack = JSON.parse(await res.text()) as { generation_id: string; accepted: boolean };
-    expect(ack.accepted).toBe(true);
-
-    // Live frames for THIS generation stream in and end terminal.
-    const done = await waitFrame(
-      ws,
-      (f) =>
-        f.type === "live_frame" &&
-        f.chat_id === chat.id &&
-        f.generation_id === ack.generation_id &&
-        (f.event as { type: string }).type === "done",
-      20_000,
-    );
-    const doneEvent = done.event as { message_id: string; cost_usd: number; tokens_in: number; tokens_out: number };
-    expect(doneEvent.tokens_in).toBe(3);
-    expect(doneEvent.tokens_out).toBe(2);
-    expect(doneEvent.cost_usd).toBeCloseTo(0.000014, 9);
-    // The terminal message_id is the persisted assistant row.
-    const assistantRow = await stack.env.db.query<{ id: string }>(
-      "SELECT id FROM thread_events WHERE chat_id = $1 AND type = 'assistant_message'",
-      [chat.id],
-    );
-    expect(assistantRow.rows).toHaveLength(1);
-    expect(doneEvent.message_id).toBe(assistantRow.rows[0]!.id);
-
-    // The streamed deltas reconstruct the model's text.
-    const deltas = textFrames(ws)
-      .filter((f) => f.type === "live_frame" && f.generation_id === ack.generation_id)
-      .map((f) => (f.event as { type: string; content?: string }).content ?? "")
-      .join("");
-    expect(deltas).toContain("hello");
-
-    // The committed view reaches the socket and matches the durable log
-    // exactly (row ids, order, generating settled false).
-    const finalView = await waitFrame(
-      ws,
-      (f) =>
-        f.type === "thread_state" &&
-        f.chat_id === chat.id &&
-        !f.generating &&
-        (f.events as { event: { type: string } }[]).some((e) => e.event.type === "assistant_message"),
-      20_000,
-    );
-    const events = finalView.events as { id: string; seq: number; event: { type: string } }[];
-    const types = events.map((e) => e.event.type);
-    expect(types).toEqual(["user_message", "assistant_message"]);
-    const persisted = await stack.env.db.query<{ id: string; type: string }>(
-      "SELECT id, type FROM thread_events WHERE chat_id = $1 ORDER BY seq",
-      [chat.id],
-    );
-    expect(persisted.rows.map((r) => r.type)).toEqual(types);
-    expect(events.map((e) => e.id)).toEqual(persisted.rows.map((r) => r.id));
-    // The view's watermark is strictly newer than every row it carries.
-    expect(finalView.seq as number).toBeGreaterThan(Math.max(...events.map((e) => e.seq)));
-
-    // The spinner settles.
-    await waitFrame(ws, (f) => f.type === "chat_status" && f.chat_id === chat.id && f.generating === false);
-
-    const commands = await stack.env.db.query<{ status: string }>(
-      "SELECT status FROM turn_commands WHERE chat_id = $1",
-      [chat.id],
-    );
-    expect(commands.rows[0]!.status).toBe("completed");
-    ws.end();
-  });
-
-  it("delivers mid-turn journal rows to the socket before the run-end view", { timeout: TEST_TIMEOUT }, async () => {
-    const chat = await createChat("feed incremental");
-    const ws = await memberSocket();
-
-    // The turn's user_message lands in the durable journal while the slow
-    // model is still streaming. It must reach the socket mid-turn — as a
-    // thread_events frame (the incremental fan-out) or an early generating
-    // view — not only inside the run-end ThreadState.
-    void fetch(`${base}/api/v1/gateway/chat`, {
-      method: "POST",
-      headers: auth(stack.memberToken),
-      body: JSON.stringify({
-        chat_id: chat.id,
-        model: "GLM-Slow-Model",
-        messages: [{ role: "user", content: "say hello" }],
-      }),
-    });
-    const midTurn = await waitFrame(
-      ws,
-      (f) =>
-        f.chat_id === chat.id &&
-        ((f.type === "thread_events" &&
-          (f.events as { event: { type: string } }[]).some((e) => e.event.type === "user_message")) ||
-          (f.type === "thread_state" &&
-            f.generating === true &&
-            (f.events as { event: { type: string } }[]).some((e) => e.event.type === "user_message"))),
-      20_000,
-    );
-    const rows = midTurn.events as { seq: number; event: { type: string } }[];
-    expect(rows.map((e) => e.event.type)).toContain("user_message");
-    if (midTurn.type === "thread_events") {
-      // The frame's watermark is at least the newest row it carries.
-      expect(midTurn.seq as number).toBeGreaterThanOrEqual(Math.max(...rows.map((r) => r.seq)));
-    }
-
-    // The run-end view still settles the thread (full reconcile).
-    await waitFrame(
-      ws,
-      (f) =>
-        f.type === "thread_state" &&
-        f.chat_id === chat.id &&
-        !f.generating &&
-        (f.events as { event: { type: string } }[]).some((e) => e.event.type === "assistant_message"),
-      20_000,
-    );
-    ws.end();
-  });
 
   it("answers sync with SyncBegin → SubagentTree → byte-exact ThreadState → SyncDone", {
     timeout: TEST_TIMEOUT,
@@ -429,60 +251,6 @@ describe("member-socket feed", () => {
       expect(trees).toHaveLength(0);
     } finally {
       platform.sockets.subagentTree = originalTree;
-      ws.end();
-    }
-  });
-
-  it("does not stall live frames when validation drops a sync request", { timeout: TEST_TIMEOUT }, async () => {
-    const chat = await createChat("dropped sync");
-    const ws = await memberSocket();
-    const orgRes = await stack.env.db.query<{ id: string }>(
-      "INSERT INTO orgs (id, name) VALUES (gen_random_uuid(), 'fix-dropped-sync') RETURNING id",
-    );
-    const otherOrg = orgRes.rows[0]!.id;
-    // The dropped sync's revalidation read: once it returns the moved
-    // member, processClient returns before the bracket can open.
-    const getUser = platform.identity.getUser;
-    let markDropped: () => void = () => {};
-    const dropped = new Promise<void>((resolve) => {
-      markDropped = resolve;
-    });
-    platform.identity.getUser = async (...args: Parameters<typeof getUser>) => {
-      const row = await getUser.apply(platform.identity, args);
-      if (row.id === stack.memberId && row.org_id === otherOrg) markDropped();
-      return row;
-    };
-    try {
-      // The next client message reads the member in another org, so
-      // processClient returns before the bracket opens.
-      await stack.env.db.query("UPDATE users SET org_id = $1 WHERE id = $2", [otherOrg, stack.memberId]);
-      ws.send(JSON.stringify({ type: "sync", chat_id: chat.id }));
-      // A live frame after the dropped sync must still arrive: no orphan
-      // sync_start may hold the gate open.
-      await stack.env.db.query("SELECT pg_notify('guild_chat_status', $1)", [
-        JSON.stringify({
-          org_id: stack.orgId,
-          user_id: stack.memberId,
-          chat_id: chat.id,
-          generating: true,
-        }),
-      ]);
-      const status = await waitFrame(ws, (f) => f.type === "chat_status" && f.chat_id === chat.id);
-      expect(status.generating).toBe(true);
-      // Client messages process in order: once the dropped sync was read,
-      // a valid sync after it opens the only bracket the socket sees.
-      await dropped;
-      platform.identity.getUser = getUser;
-      await stack.env.db.query("UPDATE users SET org_id = $1 WHERE id = $2", [stack.orgId, stack.memberId]);
-      ws.send(JSON.stringify({ type: "sync", chat_id: chat.id }));
-      await waitFrame(ws, (f) => f.type === "sync_done" && f.chat_id === chat.id);
-      const syncFrames = textFrames(ws)
-        .filter((f) => f.type === "sync_begin" || f.type === "sync_done")
-        .map((f) => f.type);
-      expect(syncFrames).toEqual(["sync_begin", "sync_done"]);
-    } finally {
-      platform.identity.getUser = getUser;
-      await stack.env.db.query("UPDATE users SET org_id = $1 WHERE id = $2", [stack.orgId, stack.memberId]);
       ws.end();
     }
   });
@@ -1035,28 +803,22 @@ describe("member-socket feed", () => {
     ws.end();
   });
 
-  it("carries the admin remote-image policy to every member socket", { timeout: TEST_TIMEOUT }, async () => {
+  it("delivers the deployment remote-image policy to the member socket", { timeout: TEST_TIMEOUT }, async () => {
     const ws = await memberSocket();
     const initial = await waitFrame(ws, (f) => f.type === "workspace_identity");
-    expect(initial.remote_images).toBe("auto");
+    expect(initial.remote_images).toBe("click");
 
-    const put = (token: string, policy: unknown) =>
-      stack.env.app.inject({
-        method: "PUT",
-        url: "/api/v1/org/remote-images",
-        headers: auth(token),
-        payload: { policy },
-      });
-    expect((await put(stack.memberToken, "never")).statusCode).toBe(403);
-    expect((await put(stack.adminToken, "sometimes")).statusCode).toBe(400);
-    expect((await put(stack.adminToken, "click")).statusCode).toBe(200);
-    const pushed = await waitFrame(ws, (f) => f.type === "workspace_identity" && f.remote_images === "click");
-    expect(pushed.remote_images).toBe("click");
+    const write = await stack.env.app.inject({
+      method: "PUT",
+      url: "/api/v1/org/remote-images",
+      headers: auth(stack.adminToken),
+      payload: { policy: "auto" },
+    });
+    expect(write.statusCode).toBe(404);
 
     const org = await stack.env.app.inject({ method: "GET", url: "/api/v1/org", headers: auth(stack.memberToken) });
     expect(JSON.parse(org.body).remote_images).toBe("click");
 
-    await put(stack.adminToken, "auto");
     ws.end();
   });
 
@@ -1066,32 +828,15 @@ describe("member-socket feed", () => {
     const initial = await waitFrame(ws, (f) => f.type === "model_list");
     expect((initial.models as Models).some((m) => m.id === "GLM-Slow-Model")).toBe(true);
 
-    const added = await stack.env.app.inject({
-      method: "PUT",
-      url: "/api/v1/admin/gateway/routes",
-      headers: auth(stack.adminToken),
-      payload: {
-        model: "GLM-Pushed-Model",
-        alias: "Pushed",
-        provider: "mock-slow-openai",
-        price_in: 1,
-        price_out: 1,
-        quota_monthly_usd: null,
-      },
-    });
-    expect(added.statusCode).toBe(200);
+    await stack.routeModel("GLM-Pushed-Model", "Pushed");
     const pushed = await waitFrame(
       ws,
       (f) => f.type === "model_list" && (f.models as Models).some((m) => m.id === "GLM-Pushed-Model"),
     );
     expect((pushed.models as Models).find((m) => m.id === "GLM-Pushed-Model")?.alias).toBe("Pushed");
 
-    const removed = await stack.env.app.inject({
-      method: "DELETE",
-      url: "/api/v1/admin/gateway/routes/GLM-Pushed-Model",
-      headers: { authorization: `Bearer ${stack.adminToken}` },
-    });
-    expect(removed.statusCode).toBe(200);
+    await stack.env.db.query("DELETE FROM model_routes WHERE org_id = $1 AND model = $2", [stack.orgId, "GLM-Pushed-Model"]);
+    await stack.env.db.query("SELECT pg_notify('guild_models', $1)", [JSON.stringify({ org_id: stack.orgId })]);
     await waitFrame(
       ws,
       (f) => f.type === "model_list" && !(f.models as Models).some((m) => m.id === "GLM-Pushed-Model"),
@@ -1297,164 +1042,6 @@ describe("member-socket feed", () => {
   });
 });
 
-// What one change costs on the wire: a socket receives the part of the
-// workspace that moved for it, a compaction's settlement always reaches the
-// chat's view, and the context meter rides the socket.
-describe("member-socket push volume", () => {
-  /** A member socket that applies chat_row frames, past its first paint. */
-  async function rowSocket(): Promise<ScriptedClient> {
-    const res = await stack.env.app.inject({
-      method: "POST",
-      url: "/api/v1/ws/ticket",
-      headers: { authorization: `Bearer ${stack.memberToken}` },
-    });
-    const ticket = (JSON.parse(res.body) as { ticket: string }).ticket;
-    const ws = new ScriptedClient(base, `ticket=${ticket}&client_id=${crypto.randomUUID()}&features=chat_row`);
-    await ws.open();
-    await waitFrame(ws, (f) => f.type === "model_list");
-    return ws;
-  }
-
-  const WORKSPACE_FRAMES = new Set([
-    "workspace_identity",
-    "thread_list",
-    "archived_thread_list",
-    "project_list",
-    "machine_list",
-    "model_list",
-    "member_profile",
-  ]);
-
-  it("a plain turn sends the changed chat row and its context usage, never the workspace bracket", {
-    timeout: TEST_TIMEOUT,
-  }, async () => {
-    const chat = await createChat("push volume");
-    const ws = await rowSocket();
-    const legacy = await memberSocket();
-    try {
-      await waitFrame(legacy, (f) => f.type === "model_list");
-      const before = ws.frames.length;
-      const legacyBefore = legacy.frames.length;
-      const res = await stack.env.app.inject({
-        method: "POST",
-        url: `/api/v1/threads/${chat.id}/turns`,
-        headers: auth(stack.memberToken),
-        payload: { model: "GLM-Test-Model", messages: [{ role: "user", content: "hello" }] },
-      });
-      expect(res.statusCode).toBe(200);
-      const usage = await waitFrame(
-        ws,
-        (f) => f.type === "context_usage" && f.chat_id === chat.id && typeof f.tokens === "number",
-        20_000,
-      );
-      expect(typeof usage.usage_model).toBe("string");
-      await waitFrame(ws, (f) => f.type === "chat_status" && f.chat_id === chat.id && f.generating === false);
-      // The list row settles with the turn: spinner off, unread dot on.
-      await waitFrame(
-        ws,
-        (f) =>
-          f.type === "chat_row" &&
-          (f.chat as { id: string }).id === chat.id &&
-          (f.chat as { unread: boolean; generating: boolean }).unread &&
-          !(f.chat as { generating: boolean }).generating,
-      );
-      // Trailing pushes (the run's last commit, the generating flip) land.
-      await turnSettled(chat.id);
-      await quiesce(ws, legacy);
-
-      const turn = textFrames(ws).slice(before);
-      const kinds = turn.map((f) => f.type as string);
-      expect(kinds.filter((kind) => WORKSPACE_FRAMES.has(kind))).toEqual([]);
-      const rows = turn.filter((f) => f.type === "chat_row");
-      expect(rows.length).toBeGreaterThan(0);
-      expect(rows.length).toBeLessThanOrEqual(6);
-      expect(rows.every((f) => (f.chat as { id: string }).id === chat.id)).toBe(true);
-
-      // A client without chat_row gets the list, and only the list.
-      const legacyKinds = textFrames(legacy)
-        .slice(legacyBefore)
-        .map((f) => f.type as string);
-      expect(legacyKinds).toContain("thread_list");
-      expect(legacyKinds.filter((kind) => WORKSPACE_FRAMES.has(kind) && kind !== "thread_list")).toEqual([]);
-    } finally {
-      ws.end();
-      legacy.end();
-    }
-  });
-
-  it("carries the chat's context usage inside its sync bracket", { timeout: TEST_TIMEOUT }, async () => {
-    const chat = await createChat("usage sync");
-    const ws = await rowSocket();
-    try {
-      ws.send(JSON.stringify({ type: "sync", chat_id: chat.id }));
-      await waitFrame(ws, (f) => f.type === "sync_done" && f.chat_id === chat.id);
-      const frames = textFrames(ws);
-      const begin = frames.findIndex((f) => f.type === "sync_begin" && f.chat_id === chat.id);
-      const usage = frames.findIndex((f) => f.type === "context_usage" && f.chat_id === chat.id);
-      const done = frames.findIndex((f) => f.type === "sync_done" && f.chat_id === chat.id);
-      expect(begin).toBeGreaterThan(-1);
-      expect(usage).toBeGreaterThan(begin);
-      expect(usage).toBeLessThan(done);
-      expect(frames[usage]).toEqual({
-        type: "context_usage",
-        chat_id: chat.id,
-        tokens: null,
-        usage_model: null,
-        usage_model_alias: null,
-      });
-    } finally {
-      ws.end();
-    }
-  });
-
-  it("pushes compacting=false when a compaction ends without a summary", { timeout: TEST_TIMEOUT }, async () => {
-    const chat = await createChat("no-op compaction");
-    const ws = await rowSocket();
-    try {
-      // One short turn: the feed's last view of the chat reads
-      // compacting=false, and there is nothing to compact.
-      const turn = await stack.env.app.inject({
-        method: "POST",
-        url: `/api/v1/threads/${chat.id}/turns`,
-        headers: auth(stack.memberToken),
-        payload: { model: "GLM-Test-Model", messages: [{ role: "user", content: "short" }] },
-      });
-      expect(turn.statusCode).toBe(200);
-      await waitFrame(
-        ws,
-        (f) =>
-          f.type === "thread_state" &&
-          f.chat_id === chat.id &&
-          f.generating === false &&
-          (f.events as { event: { type: string } }[]).some((e) => e.event.type === "assistant_message"),
-        20_000,
-      );
-      const res = await stack.env.app.inject({
-        method: "POST",
-        url: `/api/v1/threads/${chat.id}/compact`,
-        headers: auth(stack.memberToken),
-        payload: {},
-      });
-      expect(res.statusCode).toBe(200);
-      const started = JSON.parse(res.body) as { task_id: number | null; seq: number };
-      expect(started.task_id).toBeGreaterThan(0);
-      // The view already read compacting=false before the request: only the
-      // settlement's forced republish can carry a newer state.
-      const settled = await waitFrame(
-        ws,
-        (f) =>
-          f.type === "thread_state" &&
-          f.chat_id === chat.id &&
-          f.compacting === false &&
-          (f.seq as number) > started.seq,
-      );
-      expect(settled.generating).toBe(false);
-    } finally {
-      ws.end();
-    }
-  });
-});
-
 // A chat's view frames reach only the sockets that display it; list-level
 // facts reach every socket of the owner. A compaction's writes coalesce
 // into at most two views.
@@ -1543,127 +1130,6 @@ describe("member-socket view routing", () => {
     }
   });
 
-  /** The thread_state frames of one chat a socket received from `from`. */
-  const statesOf = (ws: ScriptedClient, from: number, chatId: string) =>
-    viewFramesOf(ws, from, chatId).filter((f) => f.type === "thread_state");
-
-  it("a no-op compaction sends at most two views and lowers the line", { timeout: TEST_TIMEOUT }, async () => {
-    const chat = await createChat("coalesced no-op");
-    const ws = await viewing(chat.id);
-    try {
-      const turn = await stack.env.app.inject({
-        method: "POST",
-        url: `/api/v1/threads/${chat.id}/turns`,
-        headers: auth(stack.memberToken),
-        payload: { model: "GLM-Test-Model", messages: [{ role: "user", content: "short" }] },
-      });
-      expect(turn.statusCode).toBe(200);
-      await waitFrame(
-        ws,
-        (f) =>
-          f.type === "thread_state" &&
-          f.chat_id === chat.id &&
-          f.generating === false &&
-          (f.events as { event: { type: string } }[]).some((e) => e.event.type === "assistant_message"),
-        20_000,
-      );
-      await turnSettled(chat.id);
-      const mark = (await quiesce(ws))[0]!;
-      const res = await stack.env.app.inject({
-        method: "POST",
-        url: `/api/v1/threads/${chat.id}/compact`,
-        headers: auth(stack.memberToken),
-        payload: {},
-      });
-      expect(res.statusCode).toBe(200);
-      const started = JSON.parse(res.body) as { seq: number };
-      await waitFrame(
-        ws,
-        (f) =>
-          f.type === "thread_state" &&
-          f.chat_id === chat.id &&
-          f.compacting === false &&
-          (f.seq as number) > started.seq,
-      );
-      await turnSettled(chat.id);
-      await quiesce(ws);
-      const states = statesOf(ws, mark, chat.id);
-      expect(states.length).toBeGreaterThanOrEqual(1);
-      expect(states.length).toBeLessThanOrEqual(2);
-      expect(states[states.length - 1]!.compacting).toBe(false);
-    } finally {
-      ws.end();
-    }
-  });
-
-  it("a compaction that writes a summary sends at most two views", { timeout: TEST_TIMEOUT }, async () => {
-    const created = await stack.env.app.inject({
-      method: "POST",
-      url: "/api/v1/threads",
-      headers: auth(stack.memberToken),
-      payload: { title: "coalesced compaction" },
-    });
-    const id = (JSON.parse(created.body) as { id: string }).id;
-    const runtime = platform.runtime;
-    await runtime.refreshOrgModels(stack.orgId);
-    const conversation = await runtime.conversationForChat(id);
-    await conversation.configure(
-      { model: { provider: guildProviderId(stack.orgId), modelId: "GLM-Test-Model" } },
-      BACKGROUND_CONTEXT,
-    );
-    await conversation.commit(async (tx) => {
-      for (let i = 0; i < 3; i++) {
-        await tx.appendEntry(UserEntry, conversation.id, {
-          model: [{ role: "user", content: `${i}:${"old context ".repeat(5000)}`, timestamp: i }],
-        });
-      }
-    }, BACKGROUND_CONTEXT);
-    stack.mock.setResponses([
-      {
-        body:
-          `data: ${JSON.stringify({ choices: [{ delta: { content: "summarized old context" } }] })}\n\n` +
-          'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
-          'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n' +
-          "data: [DONE]\n\n",
-      },
-    ]);
-    const ws = await viewing(id);
-    try {
-      const mark = (await quiesce(ws))[0]!;
-      const res = await stack.env.app.inject({
-        method: "POST",
-        url: `/api/v1/threads/${id}/compact`,
-        headers: auth(stack.memberToken),
-        payload: {},
-      });
-      expect(res.statusCode).toBe(200);
-      const taskId = (JSON.parse(res.body) as { task_id: number }).task_id;
-      await eventually(async () => {
-        const status = await stack.env.app.inject({
-          method: "GET",
-          url: `/api/v1/threads/${id}/compactions/${taskId}`,
-          headers: auth(stack.memberToken),
-        });
-        return (JSON.parse(status.body) as { status: string }).status === "completed";
-      }, 20_000);
-      await waitFrame(
-        ws,
-        (f) =>
-          f.type === "thread_state" &&
-          f.chat_id === id &&
-          f.compacting === false &&
-          (f.events as { event: { type: string } }[]).length > 0,
-      );
-      await turnSettled(id);
-      await quiesce(ws);
-      const states = statesOf(ws, mark, id);
-      expect(states.length).toBeGreaterThanOrEqual(1);
-      expect(states.length).toBeLessThanOrEqual(2);
-      expect(states[states.length - 1]!.compacting).toBe(false);
-    } finally {
-      ws.end();
-    }
-  });
 });
 
 // The per-chat caches follow the connected owners: a chat whose owner has

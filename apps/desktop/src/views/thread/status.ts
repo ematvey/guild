@@ -217,7 +217,6 @@ export function pendingAfterFrame(pendingSend: string | null, frameChatId: strin
 export type SendButtonMode = "send" | "pending" | "stop" | "stopping";
 export function sendButtonState(input: {
   hasContent: boolean;
-  hasModel: boolean;
   generating: boolean;
   stopping: boolean;
   submitting: boolean;

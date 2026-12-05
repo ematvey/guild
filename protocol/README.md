@@ -1,10 +1,6 @@
 # protocol
 
-The wire, in one place. Nothing outside this directory decides a frame shape
-that crosses a boundary we do not own. A wire between two modules of this
-server stays beside its code: the sandbox frames and their value encoding are
-in `apps/server/src/sandbox/protocol.ts`, because the sandbox is an
-implementation detail of the server and both ends ship together.
+This directory contains the Guild wire contracts for clients and Machines.
 
 ## What is here
 

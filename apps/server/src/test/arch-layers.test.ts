@@ -3,13 +3,12 @@
 //   composition root (app.ts, composition.ts, index.ts)
 //     → platform/http/* (routes, the member socket, web serving)
 //     → services (agents, chats, execpolicy, harness, hub, integrations,
-//                 machines, push, sandbox, worker)
+//                 machines, push)
 //     → DAL (platform/store/*, platform/domain/*, platform/provider/*, the
 //            platform root modules, and the agents lane's agents/store/*)
 //     → durable storage (storage/postgres) and infra (platform/db, …)
 //
-// No layer imports the composition root (worker/main.ts is the worker
-// process's own root and builds its runtime from the same parts). The DAL
+// No layer imports the composition root. The DAL
 // imports nothing upward; the service folders import no HTTP layer and no
 // fastify. platform/route-contexts.ts is the HTTP-facing contract the route
 // groups are typed to: it names service types (type-only) and constructs
@@ -36,8 +35,6 @@ const SERVICE_DIRS = [
   "integrations",
   "machines",
   "push",
-  "sandbox",
-  "worker",
 ] as const;
 
 /** Every top-level entry of src/ and the layer it belongs to: a new folder

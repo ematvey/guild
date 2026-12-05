@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ThreadStore } from "../platform/store/thread.js";
+import { approvalDecisionEvent, approvalRequestEvent } from "../platform/domain/thread-events.js";
 import { ChatStore } from "../platform/store/chats.js";
 import { createAgentsTestEnv } from "./agents/harness.js";
 
@@ -38,4 +40,91 @@ describe.skipIf(env === null)("chat generating flag", () => {
     await chats.reconcileGenerating(orgId, chat.id);
     expect(await chats.isGenerating(orgId, chat.id)).toBe(false);
   });
+
+  it("projects live generation from kagent commands even when imported Pi work is still queued", async () => {
+    const chat = await chats.createChat(orgId, userId, "imported thread", null);
+    const db = env!.db;
+    const commandId = randomUUID();
+    await db.query("INSERT INTO chat_conversations(chat_id, conversation_id) VALUES ($1, 902)", [chat.id]);
+    await db.query("INSERT INTO submissions(id, conversation_id, status, record) VALUES (903, 902, 'queued', '{}')");
+    await db.query(
+      `INSERT INTO turn_commands(id, org_id, user_id, chat_id, request, payload, status, invocation_id)
+       VALUES ($1, $2, $3, $4, '{}', '{}', 'running', 'sub:903')`,
+      [commandId, orgId, userId, chat.id],
+    );
+
+    await chats.setGenerating(orgId, chat.id, true);
+    await chats.reconcileAllGenerating();
+    expect(await chats.isGenerating(orgId, chat.id)).toBe(false);
+
+    await db.query("UPDATE turn_commands SET invocation_id = 'kagent:fixture' WHERE id = $1", [commandId]);
+    await chats.reconcileAllGenerating();
+    expect(await chats.isGenerating(orgId, chat.id)).toBe(true);
+
+    await db.query("UPDATE turn_commands SET status = 'completed' WHERE id = $1", [commandId]);
+    await chats.reconcileGenerating(orgId, chat.id);
+    expect(await chats.isGenerating(orgId, chat.id)).toBe(false);
+    expect((await db.query("SELECT status FROM submissions WHERE id = 903")).rows[0]?.status).toBe("queued");
+  });
+
+  it("claims a write approval once for the exact Task, arguments and Project binding", async () => {
+    const chat = await chats.createChat(orgId, userId, "write approval fixture", null);
+    const db = env!.db;
+    const threads = new ThreadStore(db);
+    const project = randomUUID();
+    const command = randomUUID();
+    const task = randomUUID();
+    const call = `kagent:${task}:write-fixture`;
+    const args = '{"content":"fixture","path":"work.txt"}';
+    await db.query("INSERT INTO machines(machine_id, org_id, user_id) VALUES ('write-machine', $1, $2)", [orgId, userId]);
+    await db.query(
+      "INSERT INTO projects(id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Fixture', '/fixture', 'write-machine')",
+      [project, orgId, userId],
+    );
+    await db.query("UPDATE chats SET project_id = $1 WHERE id = $2", [project, chat.id]);
+    await db.query(
+      `INSERT INTO turn_commands(id, org_id, user_id, chat_id, request, payload, status, invocation_id, kagent_task_id)
+       VALUES ($1, $2, $3, $4, '{}', $5, 'running', 'kagent:write-fixture', $6)`,
+      [command, orgId, userId, chat.id, { machine_binding: [project, "write-machine", "/fixture"] }, task],
+    );
+    await threads.appendEvent(chat.id, approvalRequestEvent(call, "project_write_text", args));
+    expect(await threads.claimKagentDispatch(chat.id, task, "project_write_text", args)).toBe(false);
+
+    await threads.appendEvent(chat.id, approvalDecisionEvent(call, true));
+    expect(await threads.claimKagentDispatch(chat.id, randomUUID(), "project_write_text", args)).toBe(false);
+    expect(await threads.claimKagentDispatch(chat.id, task, "project_write_text", args.replace("fixture", "changed"))).toBe(false);
+    await db.query("UPDATE projects SET folder = '/other' WHERE id = $1", [project]);
+    expect(await threads.claimKagentDispatch(chat.id, task, "project_write_text", args)).toBe(false);
+    await db.query("UPDATE projects SET folder = '/fixture' WHERE id = $1", [project]);
+    expect(await threads.claimKagentDispatch(chat.id, task, "project_execute", args)).toBe(false);
+    const claims = await Promise.all([
+      threads.claimKagentDispatch(chat.id, task, "project_write_text", args),
+      threads.claimKagentDispatch(chat.id, task, "project_write_text", args),
+    ]);
+    expect(claims.sort()).toEqual([false, true]);
+    expect(await threads.claimKagentDispatch(chat.id, task, "project_write_text", args)).toBe(false);
+  });
+  it("claims a personal connector approval only once without a Project", async () => {
+    const chat = await chats.createChat(orgId, userId, "connector approval fixture", null);
+    const db = env!.db;
+    const threads = new ThreadStore(db);
+    const task = randomUUID();
+    const call = `kagent:${task}:connector-fixture`;
+    const args = '{"args":{"value":1},"connection":"fixture","connection_ref":"version","tool":"sample"}';
+    await db.query(
+      `INSERT INTO turn_commands(id, org_id, user_id, chat_id, request, payload, status, invocation_id, kagent_task_id)
+       VALUES ($1, $2, $3, $4, '{}', '{}', 'running', 'kagent:connector-fixture', $5)`,
+      [randomUUID(), orgId, userId, chat.id, task],
+    );
+    await threads.appendEvent(chat.id, approvalRequestEvent(call, "personal_mcp_call", args));
+    expect(await threads.claimKagentDispatch(chat.id, task, "personal_mcp_call", args)).toBe(false);
+    await threads.appendEvent(chat.id, approvalDecisionEvent(call, true));
+    expect(await threads.claimKagentDispatch(chat.id, task, "personal_mcp_call", args.replace('"value":1', '"value":2'))).toBe(false);
+    expect(await threads.claimKagentDispatch(chat.id, randomUUID(), "personal_mcp_call", args)).toBe(false);
+    expect(await Promise.all([
+      threads.claimKagentDispatch(chat.id, task, "personal_mcp_call", args),
+      threads.claimKagentDispatch(chat.id, task, "personal_mcp_call", args),
+    ]).then((claims) => claims.sort())).toEqual([false, true]);
+  });
+
 });

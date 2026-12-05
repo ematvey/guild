@@ -1,14 +1,10 @@
-// Installing integration plugins over the admin API: an uploaded code
-// bundle lands in the org's registry approved and serves as a connector;
-// catalogs (a public URL, a private GitHub repository read through the
-// org's GitHub integration) list plugins with install state and install by
-// the sha256 they list; trait bindings pick the provider.
+// MCP plugin upload, catalog and install behavior through the admin API.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createObjectStoreStack, type ObjectStoreStack } from "./support/object-store-stack.js";
-import { fixtureBundle } from "./support/code-plugin-fixture.js";
+import { fixtureMcpBundle } from "./support/mcp-plugin-fixture.js";
 import { compareVersions } from "../platform/http/plugin-catalogs.js";
 
 const PASSWORD = "hunter227";
@@ -23,6 +19,10 @@ let filesBase: string;
 /** Paths the fake file host served, and the authorization each carried. */
 const served: { url: string; auth: string | undefined }[] = [];
 const hosted = new Map<string, Buffer | string>();
+
+function fixtureBundle(slug: string, version: string, options?: { readme?: string; legacyCode?: boolean }) {
+  return fixtureMcpBundle(slug, version, `${filesBase}/fixture/mcp`, options);
+}
 
 function index(entries: { slug: string; versions: { version: string; sha256: string; bundle: string }[] }[]): string {
   return JSON.stringify({
@@ -83,9 +83,46 @@ beforeAll(async () => {
   files = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = req.url ?? "";
     served.push({ url, auth: req.headers["authorization"] as string | undefined });
-    if (url === "/gh/user") {
-      res.writeHead(req.headers["authorization"] === "Bearer gh-token" ? 200 : 401);
-      res.end("{}");
+    if (url === "/fixture/mcp") {
+      if (req.headers.authorization !== "Bearer good") {
+        res.writeHead(401).end();
+        return;
+      }
+      let body = "";
+      req.on("data", (chunk: Buffer) => { body += chunk; });
+      req.on("end", () => {
+        const msg = JSON.parse(body) as { method: string; id?: string };
+        if (msg.method === "notifications/initialized") {
+          res.writeHead(202).end();
+          return;
+        }
+        const result = msg.method === "initialize"
+          ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
+          : { tools: ["echo", "search"].map((name) => ({ name, inputSchema: { type: "object" } })) };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+      });
+      return;
+    }
+    if (url === "/gh/mcp") {
+      if (req.headers["x-github-mcp-caller"] !== "caller-token" || req.headers["x-github-upstream-token"] !== "gh-token") {
+        res.writeHead(401).end();
+        return;
+      }
+      let body = "";
+      req.on("data", (chunk: Buffer) => { body += chunk; });
+      req.on("end", () => {
+        const msg = JSON.parse(body) as { method: string; id?: string };
+        if (msg.method === "notifications/initialized") {
+          res.writeHead(202).end();
+          return;
+        }
+        const result = msg.method === "initialize"
+          ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fixture", version: "1" } }
+          : { tools: [] };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+      });
       return;
     }
     if (url.startsWith("/gh/repos/")) {
@@ -116,20 +153,19 @@ afterAll(async () => {
   await env.cleanup();
 });
 
-describe("uploaded code plugins", () => {
+describe("uploaded MCP plugins", () => {
   it("install approved, show in the shop, and save through the plugin's own connection test", async () => {
     const { bytes } = fixtureBundle("acme-upload", "1.0.0", { readme: "## What agents can do\n\nEcho." });
     const up = await api("POST", "/api/v1/admin/integrations/plugins/upload", bytes);
     expect(up.status).toBe(200);
-    expect(up.body).toMatchObject({ slug: "acme-upload", version: "1.0.0", runtime: "code", created: true });
+    expect(up.body).toMatchObject({ slug: "acme-upload", version: "1.0.0", runtime: "mcp", created: true });
 
     const shop = await api("GET", "/api/v1/admin/integrations");
     const item = shop.body.items.find((i: { name: string }) => i.name === "acme-upload");
-    expect(item).toMatchObject({ source: "registry", configured: true, enabled: false, logo: "<svg/>" });
+    expect(item).toMatchObject({ source: "mcp", configured: true, enabled: false, logo: "<svg/>" });
     expect(item.secret_names).toEqual(["token"]);
     expect(item.readme).toContain("What agents can do");
     expect(item.missing).toEqual(["Token"]);
-    expect(item.tools.map((t: { name: string }) => t.name)).toEqual(["echo", "search", "hang", "crash"]);
     const untested = await api("POST", `/api/v1/admin/integrations/${item.id}/test`);
     expect(untested.body).toEqual({ ok: false, error: "missing secrets: Token" });
 
@@ -139,7 +175,7 @@ describe("uploaded code plugins", () => {
       enabled: true,
     });
     expect(bad.status).toBe(400);
-    expect(JSON.stringify(bad.body)).toContain("acme rejected the token");
+    expect(JSON.stringify(bad.body)).toContain("401");
     const ok = await api("PUT", `/api/v1/admin/integrations/${item.id}`, {
       config: { greeting: "hey" },
       secrets: { token: "good" },
@@ -155,17 +191,17 @@ describe("uploaded code plugins", () => {
     expect(after.missing).toEqual([]);
 
     const tools = await api("GET", `/api/v1/admin/integrations/${item.id}/tools`);
-    expect(tools.body.kind).toBe("connector");
-    expect(tools.body.tools.map((t: { name: string }) => t.name)).toEqual(["echo", "search", "hang", "crash"]);
+    expect(tools.body.kind).toBe("mcp");
+    expect(tools.body.tools.map((t: { name: string }) => t.name)).toEqual(["echo", "search"]);
   });
 
-  it("are refused when they reuse a built-in slug or do not start", async () => {
+  it("refuse built-in slugs and executable archives", async () => {
     const clash = fixtureBundle("github", "1.0.0");
     expect((await api("POST", "/api/v1/admin/integrations/plugins/upload", clash.bytes)).status).toBe(409);
-    const broken = fixtureBundle("acme-broken", "1.0.0", { source: "export default {};" });
+    const broken = fixtureBundle("acme-broken", "1.0.0", { legacyCode: true });
     const res = await api("POST", "/api/v1/admin/integrations/plugins/upload", broken.bytes);
     expect(res.status).toBe(400);
-    expect(JSON.stringify(res.body)).toContain("failed to start");
+    expect(JSON.stringify(res.body)).toContain("require an MCP server");
   });
 
   it("may not take a slug the integrations page reserves", async () => {
@@ -247,11 +283,7 @@ describe("catalogs", () => {
     expect(landing.body.version).toMatchObject({ version: "1.1.0", sha256: v2.sha256 });
     expect(landing.body.plugin).toMatchObject({ slug: "acme-cat", installed_version: null, latest: "1.1.0" });
     expect(landing.body.logo).toBe("<svg/>");
-    expect(landing.body.manifest.tools.declared[0]).toEqual({
-      name: "echo",
-      class: "read",
-      description: "Echo the text",
-    });
+    expect(landing.body.manifest.tools.classes).toEqual({ echo: "read", search: "read" });
     expect(landing.body.manifest.settings.fields[1].obtain).toContain("Settings → Tokens");
     const older = await api("GET", `/api/v1/admin/integrations/catalogs/${id}/plugins/acme-cat?version=1.0.0`);
     expect(older.body.version.version).toBe("1.0.0");
@@ -292,7 +324,7 @@ describe("catalogs", () => {
 
   it("refuse a bundle that does not match the listed sha256", async () => {
     const real = fixtureBundle("acme-tamper", "1.0.0");
-    hosted.set("/tamper/b.guildplugin", fixtureBundle("acme-tamper", "1.0.0", { source: "export default 1;" }).bytes);
+    hosted.set("/tamper/b.guildplugin", fixtureBundle("acme-tamper", "1.0.0", { readme: "tampered" }).bytes);
     hosted.set(
       "/tamper/index.json",
       index([{ slug: "acme-tamper", versions: [{ version: "1.0.0", sha256: real.sha256, bundle: "b.guildplugin" }] }]),
@@ -327,8 +359,8 @@ describe("catalogs", () => {
 
     const gh = await api("POST", "/api/v1/admin/integrations", {
       name: "github",
-      config: { api_url: `${filesBase}/gh` },
-      secrets: { token: "gh-token" },
+      config: { api_url: `${filesBase}/gh`, mcp: { url: `${filesBase}/gh/mcp`, headers: { "X-GitHub-MCP-Caller": "{caller_token}", "X-GitHub-Upstream-Token": "{token}" } } },
+      secrets: { token: "gh-token", caller_token: "caller-token" },
       enabled: true,
     });
     expect(gh.status).toBe(200);

@@ -268,7 +268,6 @@ export function ConversationPage({
                 blocks={blocks}
                 loading={snapshot === null}
                 viewChatId={chatId}
-                noModels={false}
                 navigating={false}
                 hasMore={detail?.has_more ?? false}
                 loadingEarlier={loadingEarlier}

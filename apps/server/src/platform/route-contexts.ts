@@ -8,7 +8,7 @@
 //   Infra      — process-level infrastructure, frozen and shared by reference
 //   IdentityCtx — identity/org/auth-facing stores plus what auth needs
 //   ChatsCtx   — the chat/thread/hub world (stores, runtime, live hub, seams)
-//   GatewayCtx — the gateway/registry/integration stores + LLM credential wiring
+//   GatewayCtx — the gateway/registry/integration stores
 //
 // A store used by exactly one group lives only in that group; a store used
 // across groups attaches to the group it belongs to and the other groups
@@ -52,7 +52,7 @@ import type { NotifyHub } from "./notify.js";
 import type { GuildRuntime } from "../harness/runtime.js";
 import type { FeedForwarder } from "../hub/feed.js";
 import type { MachineDispatch } from "../machines/dispatch.js";
-import type { GatewayContext, GatewayCredential } from "./llm-gateway.js";
+import type { GatewayStore } from "./store/gateway.js";
 
 /** Process-level infrastructure (pool, object store, ClickHouse, usage
  *  sink). Frozen: shared by reference, never rebuilt. */
@@ -147,13 +147,13 @@ export interface SocketSeams {
   log: (message: string) => void;
 }
 
-/** The gateway/registry lane: the provider route table, the registry and
- *  release stores, projects, and the integration stores — plus
- *  the LLM pipeline's needs (master key, usage sink, and the credential
- *  extractor the /openai and /anthropic surfaces meter against). */
-export interface GatewayCtx extends GatewayContext {
-  /** The object store registry bundles (code plugins among them) load
-   *  from. */
+/** The model catalog, registry, projects and integration stores. */
+export interface GatewayCtx {
+  readonly config?: Pick<Config, "mcpGateway">;
+  readonly gatewayStore: GatewayStore;
+  readonly trace: TraceStore;
+  masterKey(): Buffer;
+  /** Object storage for registry bundles. */
   readonly objects: ObjectStore;
   /** Org settings the integration runtime reads (trait bindings, plugin
    *  catalogs). */
@@ -165,8 +165,4 @@ export interface GatewayCtx extends GatewayContext {
   /** The ClickHouse skill-read sink: spec §3's detail-page usage stats
    *  (read analytics; writes ride the read_skill tool). */
   readonly skillReads: SkillReadSink;
-  /** Resolves a gateway bearer token (gk_… key or the config-minted
-   *  internal key) to the credential the LLM gateway endpoints meter
-   *  against. */
-  gatewayCredential(req: { headers: Record<string, unknown> }): Promise<GatewayCredential>;
 }

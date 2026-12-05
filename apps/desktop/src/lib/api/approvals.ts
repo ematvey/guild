@@ -49,18 +49,6 @@ export async function postApproval(
 /// chat's tool-approval default; null = the account-level policy applies.
 export type ChatApprovalMode = "ask" | "approve_for_me" | "full_access";
 
-export async function getApprovalPolicyPrompt(): Promise<{ prompt: string | null; default: string }> {
-  const v = await request<{ prompt?: string | null; default?: string } | undefined>(
-    "GET",
-    "/api/v1/admin/approval-policy-prompt",
-  );
-  return { prompt: v?.prompt ?? null, default: v?.default ?? "" };
-}
-
-export async function setApprovalPolicyPrompt(prompt: string): Promise<void> {
-  await request<unknown>("PUT", "/api/v1/admin/approval-policy-prompt", { prompt });
-}
-
 /** The chat's approval mode; null when the chat has none or it cannot be
  *  read. */
 export async function getChatApproval(chatId: string): Promise<ChatApprovalMode | null> {
@@ -82,25 +70,4 @@ export async function setChatApproval(chatId: string, mode: ChatApprovalMode | "
 export async function getApproval(): Promise<ApprovalPolicy | null> {
   const v = await request<{ approval?: ApprovalPolicy | null } | ApprovalPolicy | null>("GET", "/api/v1/me/approval");
   return ((v as { approval?: ApprovalPolicy | null } | null)?.approval ?? v ?? null) as ApprovalPolicy | null;
-}
-
-/// Reads the org's admin-configured assistant system prompt and the
-/// effective default the server uses when no override is stored. Admin API.
-export interface AssistantPrompt {
-  prompt: string | null;
-  default: string;
-}
-
-export async function getAssistantPrompt(): Promise<AssistantPrompt | null> {
-  const v = await request<{ prompt?: string | null; default?: string } | undefined>(
-    "GET",
-    "/api/v1/admin/assistant-prompt",
-  );
-  return { prompt: v?.prompt ?? null, default: v?.default ?? "" };
-}
-
-/// Saves the org's assistant system prompt (empty string resets to the
-/// built-in default). Throws with the API's validation message on failure.
-export async function setAssistantPrompt(prompt: string): Promise<void> {
-  await request<unknown>("PUT", "/api/v1/admin/assistant-prompt", { prompt });
 }

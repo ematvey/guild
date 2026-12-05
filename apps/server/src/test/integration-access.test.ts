@@ -12,10 +12,6 @@ import {
   type AccessContext,
   type IntegrationAudience,
 } from "../platform/domain/integration-access.js";
-import { scopeCeiling, toolOffered, type IntegrationScope } from "../integrations/policy.js";
-import { integrationScopeForChat } from "../harness/integrations.js";
-import { IntegrationAccessStore } from "../platform/store/integration-access.js";
-import type { IntegrationToolInfo, IntegrationTurn } from "../integrations/plugins.js";
 
 const SALES = "00000000-0000-4000-8000-0000000000a1";
 const SUPPORT = "00000000-0000-4000-8000-0000000000a2";
@@ -166,49 +162,6 @@ describe("an agent with all tools", () => {
   });
 });
 
-describe("turn scope", () => {
-  const turn = { slug: "hubspot", executor: "connector", rowConfig: {} } as unknown as IntegrationTurn;
-  const tool = (name: string, cls: string, trait?: string): IntegrationToolInfo => ({
-    spec: { name, description: "", parameters: {} },
-    class: cls,
-    raw: name.replace("hubspot_", ""),
-    ...(trait === undefined ? {} : { trait }),
-  });
-  const scope = (entries: [string, "read" | "write" | "admin"][], traits: IntegrationScope["traits"] = "all") => ({
-    traits,
-    integrations: new Map(entries),
-  });
-  const offered = (s: IntegrationScope, info: IntegrationToolInfo, role = "member") =>
-    toolOffered(turn, info, scopeCeiling(s, turn.slug, info), role);
-
-  it("rejects account impersonation for every shared Agent even with admin read grants", () => {
-    const impersonated = { ...turn, impersonated: true };
-    const read = tool("hubspot_search_deals", "read");
-    for (const role of ["member", "admin"]) expect(toolOffered(impersonated, read, "admin", role, true)).toBe(false);
-    expect(toolOffered(impersonated, read, "read", "member", false)).toBe(true);
-  });
-
-  it("an Integration outside the agent's list offers nothing", () => {
-    expect(offered(scope([]), tool("hubspot_search_deals", "read"))).toBe(false);
-  });
-
-  it("the agent's ceiling caps the class; admin-class tools stay admin-only", () => {
-    const read = scope([["hubspot", "read"]]);
-    expect(offered(read, tool("hubspot_search_deals", "read"))).toBe(true);
-    expect(offered(read, tool("hubspot_update_deal", "write"))).toBe(false);
-    const admin = scope([["hubspot", "admin"]]);
-    expect(offered(admin, tool("hubspot_purge", "admin"))).toBe(false);
-    expect(offered(admin, tool("hubspot_purge", "admin"), "admin")).toBe(true);
-  });
-
-  it("a Trait tool follows the built-in allowlist, not the Integration list", () => {
-    const search = tool("searxng_web_search", "read", "web_search");
-    expect(offered(scope([]), search)).toBe(true);
-    expect(offered(scope([], new Set(["read"])), search)).toBe(false);
-    expect(offered(scope([], new Set(["web_search"])), search)).toBe(true);
-  });
-});
-
 describe("integration access over HTTP", () => {
   let stack: GatewayStack;
   let integrationId: string;
@@ -273,14 +226,6 @@ describe("integration access over HTTP", () => {
     expect(agent.integrations).toEqual([{ slug: "hubspot", ceiling: "write" }]);
     expect(agent.integration_warnings).toEqual([]);
 
-    // The Turn scope reads the same list.
-    const thread = await stack.env.db.query("SELECT chat_id FROM agent_threads WHERE agent_id = $1 LIMIT 1", [agentId]);
-    const scope = await integrationScopeForChat(
-      new IntegrationAccessStore(stack.env.db),
-      thread.rows[0].chat_id as string,
-    );
-    expect([...scope.integrations]).toEqual([["hubspot", "write"]]);
-
     // Shared with every member, the agent warns: the org is wider than Sales.
     const shared = await call(stack.memberToken, "PATCH", `/api/v1/agents/${agentId}`, { visibility: "org" });
     const warnings = (JSON.parse(shared.body) as { agent: { integration_warnings: { subject: string }[] } }).agent
@@ -329,13 +274,6 @@ describe("integration access over HTTP", () => {
     expect(opened.integration_warnings).toEqual([]);
     const stored = await stack.env.db.query("SELECT 1 FROM agent_integrations WHERE agent_id = $1", [agentId]);
     expect(stored.rows).toEqual([]);
-
-    const thread = await stack.env.db.query("SELECT chat_id FROM agent_threads WHERE agent_id = $1 LIMIT 1", [agentId]);
-    const scope = await integrationScopeForChat(
-      new IntegrationAccessStore(stack.env.db),
-      thread.rows[0].chat_id as string,
-    );
-    expect(scope.integrations.get("crm2")).toBe("write");
 
     const view = await call(stack.adminToken, "GET", `/api/v1/admin/integrations/${crmId}/access`);
     const agents = (JSON.parse(view.body) as { agents: { id: string; ceiling: string }[] }).agents;

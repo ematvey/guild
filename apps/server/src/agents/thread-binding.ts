@@ -1,7 +1,6 @@
 // A chat's binding to an agent thread: adoption by the caller's personal
 // agent on a first turn, the composer's agent picker, the thread context the
-// agent's instructions name, the run row a chat turn opens, and the name a
-// fresh thread gets from its first message. The agent_threads rows these
+// agent's instructions name, and the run row a chat turn opens. The agent_threads rows these
 // read and write are the agent store's; the runtime calls through here.
 
 import type { PlatformPool } from "../platform/db.js";
@@ -16,9 +15,7 @@ import {
   moveChatThread,
   spawnedByRow,
   threadContextRow,
-  titleSourceRow,
 } from "./store/bindings.js";
-import { firstUserMessage } from "./store/events.js";
 
 /** Thrown when a chat's thread belongs to an agent the caller cannot leave. */
 export class ThreadAgentLocked extends Error {
@@ -32,7 +29,6 @@ export class ThreadAgentLocked extends Error {
 export interface ChatAgentBinding {
   agent_id: string;
   thread_id: string;
-  model: string;
 }
 
 /** The thread's own context: an isolated routine run, or a thread the agent
@@ -55,11 +51,6 @@ export interface SpawnedBy {
 }
 
 /** What a thread title is generated from. */
-export interface TitleSource {
-  orgId: string;
-  model: string;
-  firstMessage: string;
-}
 
 type BindingStore = Pick<AgentStore, "fetchAgent" | "ensurePersonalAgentFor" | "requireAccess"> & {
   readonly tree: Pick<AgentTreeStore, "childCount" | "closeSubtree">;
@@ -74,14 +65,12 @@ export class ThreadBinding {
 
   /** Makes a plain chat an agent chat: the caller's personal agent adopts it
    *  on the first turn, so every conversation has an agent. Idempotent — a
-   *  chat that already belongs to an agent keeps it. Returns the agent whose
-   *  model and tools the turn must use, or null when the org has no model.
+   *  chat that already belongs to an agent keeps it.
    *  A chat whose agent is being deleted refuses the turn (409). */
-  async adopt(chatId: string, orgId: string, userId: string, title: string): Promise<ChatAgentBinding | null> {
+  async adopt(chatId: string, orgId: string, userId: string, title: string): Promise<ChatAgentBinding> {
     const existing = await agentThreadForChat(this.pool, chatId);
     if (existing !== null) return this.bound(existing);
     const personal = await this.store.ensurePersonalAgentFor(orgId, userId);
-    if (personal === null) return null;
     const id = await insertUserThread(this.pool, { agentId: personal.id, userId, chatId, title });
     if (id === null) {
       // A concurrent turn adopted it first.
@@ -89,7 +78,7 @@ export class ThreadBinding {
       if (again === null) throw new Error("chat adoption lost its thread");
       return this.bound(again);
     }
-    return { agent_id: personal.id, thread_id: id, model: personal.model };
+    return { agent_id: personal.id, thread_id: id };
   }
 
   /** Binds a chat to a chosen agent (the composer's agent picker). A chat
@@ -103,17 +92,17 @@ export class ThreadBinding {
     if (existing !== null) {
       if (existing.agent_id !== agent.id) {
         if (!(await this.switchAllowed(chatId))) throw new ThreadAgentLocked();
-        await moveChatThread(this.pool, chatId, agent.id);
+        if (!(await moveChatThread(this.pool, chatId, agent.id))) throw new ThreadAgentLocked();
       }
-      return { agent_id: agent.id, thread_id: existing.thread_id, model: agent.model };
+      return { agent_id: agent.id, thread_id: existing.thread_id };
     }
     const id = await insertUserThread(this.pool, { agentId: agent.id, userId, chatId, title });
     if (id === null) {
       const again = await agentThreadForChat(this.pool, chatId);
       if (again === null) throw new Error("agent binding lost its thread");
-      return { agent_id: again.agent_id, thread_id: again.thread_id, model: agent.model };
+      return { agent_id: again.agent_id, thread_id: again.thread_id };
     }
-    return { agent_id: agent.id, thread_id: id, model: agent.model };
+    return { agent_id: agent.id, thread_id: id };
   }
 
   /** The agent bound to a chat, for the composer's chip. */
@@ -128,7 +117,7 @@ export class ThreadBinding {
   async switchAllowed(chatId: string): Promise<boolean> {
     const row = await chatThreadKind(this.pool, chatId);
     if (row === null) return true;
-    if (row.execution_role !== "thread") return false;
+    if (row.execution_role !== "thread" || row.kagent_session_id !== null) return false;
     return row.type === "user";
   }
 
@@ -169,24 +158,9 @@ export class ThreadBinding {
     };
   }
 
-  /** What a fresh thread's title is generated from: its org, its agent's
-   *  model and its first user message. Null for explicitly named threads
-   *  (title_locked), non-chat threads, threads that already carry a title,
-   *  and threads with no text or no model. */
-  async titleSource(chatId: string, threadId: string): Promise<TitleSource | null> {
-    const row = await titleSourceRow(this.pool, chatId, threadId);
-    if (row === null) return null;
-    if (row.type !== "user" || row.title_locked) return null;
-    if ((row.title ?? "").trim() !== "") return null;
-    const first = await firstUserMessage(this.pool, chatId);
-    const text = (first ?? "").trim();
-    if (text === "" || row.model === null) return null;
-    return { orgId: row.org_id, model: row.model, firstMessage: text };
-  }
-
   private async bound(ref: { agent_id: string; thread_id: string }): Promise<ChatAgentBinding> {
     const agent = await this.store.fetchAgent(ref.agent_id);
     refuseDeletingAgent(agent);
-    return { agent_id: agent.id, thread_id: ref.thread_id, model: agent.model };
+    return { agent_id: agent.id, thread_id: ref.thread_id };
   }
 }

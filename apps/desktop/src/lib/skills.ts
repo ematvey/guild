@@ -1,16 +1,6 @@
-//! Skills discovery, the prompt index, `/name` expansion and the org
-//! installs merge, over the fs bridge. Discovery order: config scope → user
-//! `~/.agents` → repo chain (git root → cwd) → legacy `.guild`; later
-//! entries win a name collision. The index budget is 8000 bytes with
-//! description clipping at 120/60/24 then tail-dropping with an omission
-//! notice.
+//! Skill discovery and explicit mention expansion over the filesystem bridge.
 
 import { parentOf, type BridgeFs } from "./fs-bridge";
-
-/** UTF-8 byte length: the index and instruction budgets count bytes. */
-export function byteLength(s: string): number {
-  return new TextEncoder().encode(s).length;
-}
 
 export interface SkillEntry {
   name: string;
@@ -229,40 +219,6 @@ export async function disabledPaths(
   return out;
 }
 
-const INDEX_BUDGET = 8_000;
-
-/**
- * The skills index injected into the system prompt (skills.rs prompt_index):
- * full descriptions while it fits, then clipping at 120/60/24 chars, then
- * dropping entries from the end with an omission notice.
- */
-export function promptIndex(skills: SkillEntry[]): string {
-  if (skills.length === 0) return "";
-  const header = "\n# Available skills\nWhen a task matches a skill, read its SKILL.md with read_file and follow it.\n";
-  const clipDesc = (e: SkillEntry, clip: number): string => {
-    if (clip === Number.MAX_SAFE_INTEGER) return e.description;
-    const cut = e.description.slice(0, clip);
-    return cut.length < e.description.length ? `${cut}…` : cut;
-  };
-  const render = (list: SkillEntry[], clip: number, omitted?: number): string => {
-    let s = header;
-    for (const e of list) s += `- ${e.name}: ${clipDesc(e, clip)} (${e.path})\n`;
-    if (omitted !== undefined) s += `(${omitted} skills omitted — index over budget)\n`;
-    return s;
-  };
-  for (const clip of [Number.MAX_SAFE_INTEGER, 120, 60, 24]) {
-    const s = render(skills, clip);
-    if (byteLength(s) <= INDEX_BUDGET) return s;
-  }
-  let kept = [...skills];
-  while (kept.length > 0) {
-    kept = kept.slice(0, -1);
-    const s = render(kept, 24, skills.length - kept.length);
-    if (byteLength(s) <= INDEX_BUDGET) return s;
-  }
-  return header;
-}
-
 /**
  * `/name` mentions in the prompt, expanded with the full SKILL.md body
  * (skills.rs mention_expansions): the token matches the composer's
@@ -389,4 +345,31 @@ export async function setSkillDisabled(
   disabled[skillPath] = enabled;
   v.skillsDisabled = disabled;
   return fs.writeText(undefined, `${configDir}/settings.json`, `${JSON.stringify(v, null, 2)}\n`);
+}
+
+/** Expand selected local or organization skills into the outgoing message. */
+export async function assembleTurnContext(
+  fs: BridgeFs,
+  scopes: { configDir: string | null; home: string | null },
+  prompt: string,
+  projectDir?: string,
+  orgApi?: OrgSkillsApi,
+): Promise<{ prompt: string }> {
+  const { configDir, home } = scopes;
+  if (!configDir || !home) {
+    const org = await installedOrgSkills(orgApi, null);
+    const mentions = await mentionExpansions(fs, projectDir, prompt, org, orgApi);
+    const expanded = mentionBlock(mentions);
+    return { prompt: expanded === null ? prompt : `${prompt}${expanded}` };
+  }
+  // Org installs merge first: a locally-materialized copy (real
+  // frontmatter description) wins the name collision.
+  const merged: SkillEntry[] = [];
+  for (const e of await installedOrgSkills(orgApi, home)) merge(merged, e);
+  for (const e of await discoverSkills(fs, projectDir, configDir, home)) merge(merged, e);
+  const disabled = await disabledPaths(fs, projectDir, configDir, home);
+  const enabled = merged.filter((s) => !disabled.has(s.path));
+  const mentions = await mentionExpansions(fs, projectDir, prompt, enabled, orgApi);
+  const expanded = mentionBlock(mentions);
+  return { prompt: expanded === null ? prompt : `${prompt}${expanded}` };
 }

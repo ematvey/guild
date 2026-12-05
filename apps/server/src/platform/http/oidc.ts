@@ -5,10 +5,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
-import { decryptSecret, encryptSecret, maskSecretLen } from "../crypto.js";
+import { encryptSecret } from "../crypto.js";
+import { oidcProviderKey } from "../../config.js";
 import { ApiError } from "../errors.js";
-import { sortedJson } from "../domain/json.js";
-import { requireJsonBody, requireAdminUser, queryParam } from "./error.js";
+import { queryParam } from "./error.js";
 import { isUuid } from "../time.js";
 import type { UserRow } from "../store/identity.js";
 
@@ -196,60 +196,6 @@ export async function resolveOidcUser(
 }
 
 export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void {
-  // ---------- admin config ----------
-
-  app.put("/api/v1/admin/oidc", async (req, reply) => {
-    const admin = await requireAdminUser(ctx, req);
-    const body = requireJsonBody(req);
-    const issuer = body["issuer"];
-    const clientId = body["client_id"];
-    if (typeof issuer !== "string") throw ApiError.badRequest("missing issuer");
-    if (typeof clientId !== "string") throw ApiError.badRequest("missing client_id");
-    // Blank secret = keep the stored one (the edit form's contract); an
-    // empty string must not overwrite the encrypted secret.
-    const clientSecret =
-      typeof body["client_secret"] === "string" && body["client_secret"] !== "" ? body["client_secret"] : null;
-    await ctx.oidc.upsert(admin.org_id, issuer, clientId, clientSecret, ctx.masterKey());
-    return reply.status(200).send({});
-  });
-
-  app.get("/api/v1/admin/oidc", async (req, reply) => {
-    const admin = await requireAdminUser(ctx, req);
-    // The redirect URI the server actually uses (built from the configured
-    // API URL): IdP registration must match this, so settings shows it
-    // instead of a window.location.origin guess that diverges inside the
-    // desktop webview.
-    const redirectUri = `${serverOrigin(ctx)}/api/v1/auth/oidc/callback`;
-    const row = await ctx.oidc.get(admin.org_id);
-    if (row === null) {
-      return reply.status(200).send({ configured: false, redirect_uri: redirectUri });
-    }
-    // Length-only bullet preview so the edit form's secret field can show a
-    // mask of the real stored length (never any content).
-    let secretMasked: string | null = null;
-    try {
-      const secret = decryptSecret(ctx.masterKey(), row.encrypted_client_secret);
-      secretMasked = maskSecretLen([...secret].length);
-    } catch {
-      secretMasked = null;
-    }
-    return reply.status(200).send(
-      sortedJson({
-        configured: true,
-        issuer: row.issuer,
-        client_id: row.client_id,
-        secret_masked: secretMasked,
-        redirect_uri: redirectUri,
-      }),
-    );
-  });
-
-  app.delete("/api/v1/admin/oidc", async (req, reply) => {
-    const admin = await requireAdminUser(ctx, req);
-    await ctx.oidc.remove(admin.org_id);
-    return reply.status(200).send({});
-  });
-
   // ---------- login flow ----------
 
   // Public: tells the sign-in page whether SSO is available and where to
@@ -257,7 +203,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
   app.get("/api/v1/auth/oidc/status", async (_req, reply) => {
     const org = await ctx.oidc.firstOrgId();
     if (org === null) return reply.status(200).send({ configured: false });
-    const configured = (await ctx.oidc.get(org)) !== null;
+    const configured = ctx.config.oidc !== undefined;
     return reply.status(200).send({ configured, org_id: org });
   });
 
@@ -271,8 +217,8 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
     if (orgId === undefined || !isUuid(orgId)) {
       throw ApiError.badRequest("missing org_id");
     }
-    const row = await ctx.oidc.get(orgId);
-    if (row === null) throw ApiError.notFound("no oidc config for org");
+    const row = ctx.config.oidc;
+    if (!row || await ctx.oidc.firstOrgId() !== orgId) throw ApiError.notFound("no oidc config for org");
     const discovery = await fetchDiscovery(row.issuer);
     const appOrigin = serverOrigin(ctx);
     const redirectUri = `${appOrigin}/api/v1/auth/oidc/callback`;
@@ -288,7 +234,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
     const authUrl = new URL(discovery.authorization_endpoint);
     for (const [k, v] of [
       ["response_type", "code"],
-      ["client_id", row.client_id],
+      ["client_id", row.clientId],
       ["redirect_uri", redirectUri],
       ["scope", "openid email profile offline_access"],
       ["state", state],
@@ -316,14 +262,8 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
     verifyBrowserNonce(cookieHeaders, oidcState.nonce);
     const org = oidcState.org;
 
-    const row = await ctx.oidc.get(org);
-    if (row === null) throw ApiError.notFound("no oidc config for org");
-    let clientSecret: string;
-    try {
-      clientSecret = decryptSecret(ctx.masterKey(), row.encrypted_client_secret);
-    } catch (error) {
-      throw ApiError.internal(`secret decrypt failed: ${(error as Error).message}`);
-    }
+    const row = ctx.config.oidc;
+    if (!row || await ctx.oidc.firstOrgId() !== org) throw ApiError.notFound("no oidc config for org");
     const discovery = await fetchDiscovery(row.issuer);
     const redirectUri = `${oidcState.app.replace(/\/+$/, "")}/api/v1/auth/oidc/callback`;
 
@@ -336,8 +276,8 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
           grant_type: "authorization_code",
           code,
           redirect_uri: redirectUri,
-          client_id: row.client_id,
-          client_secret: clientSecret,
+          client_id: row.clientId,
+          client_secret: row.clientSecret,
         }).toString(),
       });
       if (!res.ok) {
@@ -389,6 +329,7 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
         user.id,
         discovery.token_endpoint,
         encryptSecret(ctx.masterKey(), tokenResp.refresh_token),
+        oidcProviderKey(row),
       );
     }
     const [, token] = await ctx.identity.createSession(user.id);

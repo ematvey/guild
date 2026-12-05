@@ -136,23 +136,7 @@ const PREPARE: Record<string, (ctx: { orgId: string }) => Promise<void>> = {
   "org-get": async ({ orgId }) => {
     await db.query("UPDATE orgs SET name = 'm1-capture org' WHERE id = $1", [orgId]);
   },
-  "oidc-admin-config-get": async ({ orgId }) => {
-    // The capture org had no OIDC config at this point (the config the
-    // status fixture saw belongs to another org).
-    await db.query("DELETE FROM oidc_configs WHERE org_id = $1", [orgId]);
-  },
-  "oidc-status": async ({ orgId }) => {
-    // The capture org had an OIDC config at status time; provision the same
-    // on the replay org (the admin PUT/GET fixtures ran before this point
-    // in the capture sequence).
-    const existing = await db.query("SELECT 1 FROM oidc_configs WHERE org_id = $1", [orgId]);
-    if (existing.rows.length === 0) {
-      await db.query(
-        "INSERT INTO oidc_configs (id, org_id, issuer, client_id, encrypted_client_secret) VALUES ($1, $2, $3, $4, $5)",
-        [uuidv7(), orgId, "https://idp.example.test", "cid", "ab".repeat(32)],
-      );
-    }
-  },
+
 };
 
 /** Post-substitution request overrides per fixture. */

@@ -6,7 +6,6 @@
 import { randomUUID } from "node:crypto";
 import { ApiError } from "../platform/errors.js";
 import { RESERVED_INTEGRATION_SLUGS } from "../platform/registry-manifest.js";
-import { toolClassOf } from "../platform/domain/tool-class.js";
 import type {
   IntegrationInstance,
   IntegrationRow,
@@ -14,11 +13,10 @@ import type {
   IntegrationStore,
 } from "../platform/store/integrations.js";
 import type { RegistryStore } from "../platform/store/registry.js";
-import { BUILTIN_MCP, builtinByName, builtinMcpByName, isBuiltinSlug } from "./loader.js";
-import { connectorFor, orgConnectors } from "./connectors.js";
-import { isCodeManifest } from "./code-plugins.js";
+import { BUILTIN_MCP, builtinMcpByName, isBuiltinSlug } from "./loader.js";
 import type { ObjectStore } from "../platform/s3.js";
-import { mcpConnect } from "./mcp.js";
+import type { Config } from "../config.js";
+import { connectMcp } from "./mcp-gateway.js";
 import {
   approvedManifest,
   mcpSecretNames,
@@ -32,6 +30,7 @@ import { parseBundle, readBundleFile } from "../platform/bundle.js";
 
 /** The stores the admin paths read and write. */
 export interface IntegrationAdminDeps {
+  readonly config?: Pick<Config, "mcpGateway">;
   readonly integrations: IntegrationStore;
   readonly integrationSecrets: IntegrationSecretStore;
   readonly registry: RegistryStore;
@@ -85,8 +84,7 @@ function shopEntry(
     traits: Record<string, string>;
     secret_names: string[];
     settings: unknown;
-    /** builtin: compiled into the server; registry: an installed code
-     *  plugin; mcp: a remote MCP server. */
+    /** Catalog source for the integration. */
     source: "builtin" | "registry" | "mcp";
     /** The README the landing page renders; "" when none ships. */
     readme: string;
@@ -180,8 +178,7 @@ export function missingRequired(settings: unknown, config: unknown, storedSecret
   return missing;
 }
 
-/** The integration shop: every connector of the org (built-ins and
- *  installed code plugins) with its storefront metadata and this org's
+/** The integration shop: every built-in connector with its storefront metadata and this org's
  *  install state, plus the approved registry MCP plugins. One list; the
  *  client filters and renders it. */
 export async function integrationShop(
@@ -196,36 +193,6 @@ export async function integrationShop(
     rowsByKind.set(r.kind, list);
   }
   const items: Record<string, unknown>[] = [];
-  for (const connector of await orgConnectors(gateway, orgId)) {
-    // A registry MCP bundle of the same kind shadows the compiled-in one.
-    const manifest = await latestIntegrationManifest(gateway, orgId, connector.name);
-    const mcpClaimed = manifest !== null && manifest["mcp"] !== null && manifest["mcp"] !== undefined;
-    if (mcpClaimed) continue;
-    items.push(
-      ...(await shopEntriesForKind(
-        gateway,
-        orgId,
-        {
-          kind: connector.name,
-          title: connector.title,
-          version: connector.version,
-          publisher: connector.publisher,
-          summary: connector.summary,
-          description: connector.description,
-          docs_url: connector.docs_url,
-          logo: connector.logo,
-          categories: connector.categories,
-          traits: connector.traits,
-          secret_names: connector.secret_names,
-          settings: connector.fields.length > 0 ? { fields: connector.fields } : null,
-          source: connector.origin,
-          readme: connector.readme,
-          tools: connector.tools.map((t) => ({ name: t.name, class: t.class, description: t.description })),
-        },
-        rowsByKind.get(connector.name) ?? [],
-      )),
-    );
-  }
   for (const builtin of BUILTIN_MCP) {
     const m = builtin.manifest;
     const auth = m["auth"] as { secret_names: string[] };
@@ -326,8 +293,7 @@ function bodyString(body: Record<string, unknown>, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-/** Creates one instance of a kind: a compiled-in connector, an installed
- *  code plugin, or a registry MCP server. `kind` names the catalog item;
+/** Creates one instance of a kind: a compiled-in connector or a registry MCP server. `kind` names the catalog item;
  *  `name` is the instance slug (default: the kind) and `label` its display
  *  name. */
 export async function createIntegration(
@@ -341,9 +307,9 @@ export async function createIntegration(
   if (!INSTANCE_SLUG.test(kind)) throw ApiError.badRequest("kind is required and must be an integration slug");
   assertInstanceSlug(name, kind);
   // Known kinds only: a compiled-in connector, or an installed registry
-  // bundle (a code plugin or one whose manifest declares an MCP server).
+  // bundle whose manifest declares an MCP server.
   const manifest = await latestIntegrationManifest(gateway, orgId, kind);
-  const known = builtinByName(kind) !== undefined || manifest?.["mcp"] != null || isCodeManifest(manifest);
+  const known = manifest?.["mcp"] != null;
   if (!known) throw ApiError.notFound(`unknown integration ${kind}`);
   if ((await gateway.integrations.getByName(orgId, name)) !== null) {
     throw ApiError.conflict("already_configured", `integration ${name} already has a configuration`);
@@ -368,22 +334,7 @@ export async function integrationTools(
   if (integrationRow === null) throw ApiError.notFound("unknown integration");
   const rowConfig = (integrationRow.config ?? {}) as Record<string, unknown>;
   const mcpUrl = readMcpUrl(rowConfig);
-  if (mcpUrl === null) {
-    const connector = await connectorOrError(gateway, orgId, integrationRow.kind);
-    if (connector === undefined) {
-      throw ApiError.notFound(`unknown integration kind ${integrationRow.kind}`);
-    }
-    let specs;
-    try {
-      specs = await connector.toolSpecs(rowConfig);
-    } catch (error) {
-      throw ApiError.badRequest(`invalid integration config: ${(error as Error).message}`);
-    }
-    const tools = specs.map((spec) =>
-      curatedToolJson(spec.name, integrationRow.name, toolClassOf(connector, spec.name), spec.description, rowConfig),
-    );
-    return { resolved: true, kind: "connector", tools };
-  }
+  if (mcpUrl === null) throw ApiError.notFound(`unknown integration kind ${integrationRow.kind}`);
   // MCP-bound: live discovery merged with the stored config. A disabled
   // row is not resolved (it serves nothing); a reachable one lists every
   // tool it currently serves, each with the stored curation (absent =
@@ -407,7 +358,7 @@ export async function integrationTools(
   const headers = mcpRequestHeaders(rowConfig, { callId: randomUUID(), orgId, caller: null, actingAs: null }, secrets);
   let peer;
   try {
-    peer = await mcpConnect(mcpUrl, headers);
+    peer = await connectMcp(gateway.config?.mcpGateway, mcpUrl, headers);
   } catch (error) {
     throw ApiError.badRequest(`MCP server unreachable: ${(error as Error).message}`);
   }
@@ -421,16 +372,6 @@ export async function integrationTools(
     curatedToolJson(t.name, integrationRow.name, mcpToolClass(rowConfig, manifest, t), t.description, rowConfig),
   );
   return { resolved: true, kind: "mcp", tools };
-}
-
-/** The org's connector of one slug; a code plugin that fails to load is a
- *  400 with the load error. */
-async function connectorOrError(gateway: IntegrationAdminDeps, orgId: string, name: string) {
-  try {
-    return await connectorFor(gateway, orgId, name);
-  } catch (error) {
-    throw ApiError.badRequest(`integration ${name} failed to load: ${(error as Error).message}`);
-  }
 }
 
 /** The mcp.url setting of an integration row config, when set. */
@@ -469,6 +410,7 @@ function validateMcpConfig(config: Record<string, unknown>): void {
 /** Connection test for an MCP plugin: a full pool connect plus tools/list
  *  handshake with the would-be secret headers. */
 async function mcpTestConnection(
+  gateway: IntegrationAdminDeps,
   config: Record<string, unknown>,
   url: string,
   secrets: [string, string][],
@@ -477,7 +419,7 @@ async function mcpTestConnection(
   const headers = mcpRequestHeaders(config, { callId: randomUUID(), orgId, caller: null, actingAs: null }, secrets);
   let peer;
   try {
-    peer = await mcpConnect(url, headers);
+    peer = await connectMcp(gateway.config?.mcpGateway, url, headers);
   } catch (error) {
     throw ApiError.badRequest(`MCP server unreachable: ${(error as Error).message}`);
   }
@@ -547,124 +489,47 @@ export async function saveIntegration(
   )
     .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== "")
     .map(([k, v]) => [k, v]);
-  if (v2Claimed) {
-    // v2 MCP plugin installed from the registry: config fields merge
-    // shallowly over the stored row (an empty object on create) so partial
-    // updates keep mcp/auth. The tools curation map never comes from a
-    // settings save — the PUT tools endpoint is its only writer.
-    const config: Record<string, unknown> = { ...existingConfig };
-    const patch = body["config"];
-    if (patch !== null && typeof patch === "object" && !Array.isArray(patch)) {
-      for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
-        if (k === "tools") continue;
-        config[k] = v;
-      }
-    }
-    validateMcpConfig(config);
-    const enabled = typeof body["enabled"] === "boolean" ? body["enabled"] : (existing?.enabled ?? false);
-    const declared = requiredSecretNames(registryManifestValue ?? {});
-    if (enabled && readMcpUrl(config) === null) {
-      throw ApiError.badRequest("mcp plugin needs an mcp.url before enabling");
-    }
-    // Resolve stored secrets, overlay the submitted values in memory, and
-    // test the connection before anything is written. A save that neither
-    // enables nor writes credentials touches neither.
-    if (declared.length > 0 || submitted.length > 0) {
-      let secrets = await gateway.integrationSecrets.resolve(
-        orgId,
-        instance.name,
-        await gateway.integrationSecrets.names(orgId, instance.name),
-        master,
-      );
-      for (const [k, v] of submitted) {
-        secrets = secrets.filter(([n]) => n !== k);
-        secrets.push([k, v]);
-      }
-      if (enabled) {
-        const missing = declared.filter((d) => !secrets.some(([n]) => n === d));
-        if (missing.length > 0) {
-          throw ApiError.conflict("missing_secrets", `missing secrets: ${missing.join(", ")}`);
-        }
-        await mcpTestConnection(config, readMcpUrl(config) ?? "", secrets, orgId);
-      }
-    }
-    await gateway.integrations.saveWithSecrets(
-      gateway.integrationSecrets,
-      orgId,
-      target,
-      config,
-      enabled,
-      submitted,
-      master,
-      existing ?? undefined,
-    );
-    return target;
-  }
-  const connector = await connectorOrError(gateway, orgId, instance.kind);
-  if (connector === undefined) throw ApiError.notFound(`unknown integration ${instance.kind}`);
-  const config = body["config"] !== undefined ? body["config"] : (existing?.config ?? {});
-  // Per-tool curation is admin state with a single writer — the PUT tools
-  // endpoint. A settings save never changes it: the client-sent tools map (a
-  // stale snapshot by definition) is dropped and the stored selection rides
-  // through.
-  if (config !== null && typeof config === "object" && !Array.isArray(config)) {
-    const obj = config as Record<string, unknown>;
-    delete obj["tools"];
-    if (existing !== null && existingConfig["tools"] !== undefined) {
-      obj["tools"] = existingConfig["tools"];
+  if (!v2Claimed) throw ApiError.notFound(`unknown integration ${instance.kind}`);
+
+  // v2 MCP plugin installed from the registry: config fields merge
+  // shallowly over the stored row (an empty object on create) so partial
+  // updates keep mcp/auth. The tools curation map never comes from a
+  // settings save — the PUT tools endpoint is its only writer.
+  const config: Record<string, unknown> = { ...existingConfig };
+  const patch = body["config"];
+  if (patch !== null && typeof patch === "object" && !Array.isArray(patch)) {
+    for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
+      if (k === "tools") continue;
+      config[k] = v;
     }
   }
-  const configForTools = (config ?? {}) as Record<string, unknown>;
-  // Validate via the connector's own config check before saving.
-  try {
-    await connector.toolSpecs(configForTools);
-  } catch (error) {
-    throw ApiError.badRequest(`invalid integration config: ${(error as Error).message}`);
-  }
-  const schemaFields = connector.fields;
+  validateMcpConfig(config);
   const enabled = typeof body["enabled"] === "boolean" ? body["enabled"] : (existing?.enabled ?? false);
-  // Required settings must be filled (a missing optional falls back to the
-  // manifest default or stays absent). Each kind has its own "present": a
-  // number field is filled when the config carries a finite number. Credential
-  // fields are skipped here — they are enforced by the missing-secrets gate
-  // below, which reports the proper conflict code.
-  for (const f of schemaFields) {
-    if (!f.required || f.kind === "secret") continue;
-    const value = configForTools[f.name];
-    const present =
-      f.kind === "boolean"
-        ? typeof value === "boolean"
-        : f.kind === "number"
-          ? typeof value === "number" && Number.isFinite(value)
-          : typeof value === "string" && value !== "";
-    if (!present) {
-      const label = f.label ?? f.name;
-      throw ApiError.badRequest(`field ${label} is required`);
+  const declared = requiredSecretNames(registryManifestValue ?? {});
+  if (enabled && readMcpUrl(config) === null) {
+    throw ApiError.badRequest("mcp plugin needs an mcp.url before enabling");
+  }
+  // Resolve stored secrets, overlay the submitted values in memory, and
+  // test the connection before anything is written. A save that neither
+  // enables nor writes credentials touches neither.
+  if (declared.length > 0 || submitted.length > 0) {
+    let secrets = await gateway.integrationSecrets.resolve(
+      orgId,
+      instance.name,
+      await gateway.integrationSecrets.names(orgId, instance.name),
+      master,
+    );
+    for (const [k, v] of submitted) {
+      secrets = secrets.filter(([n]) => n !== k);
+      secrets.push([k, v]);
     }
-  }
-  // Merge stored + submitted credentials in memory and test before anything
-  // is written.
-  const declared = schemaFields.filter((f) => f.kind === "secret").map((f) => f.name);
-  let secrets = await gateway.integrationSecrets.resolve(
-    orgId,
-    instance.name,
-    await gateway.integrationSecrets.names(orgId, instance.name),
-    master,
-  );
-  for (const [k, v] of submitted) {
-    secrets = secrets.filter(([n]) => n !== k);
-    secrets.push([k, v]);
-  }
-  if (enabled) {
-    const missing = declared.filter((d) => !secrets.some(([n]) => n === d));
-    if (missing.length > 0) {
-      throw ApiError.conflict("missing_secrets", `missing secrets: ${missing.join(", ")}`);
+    if (enabled) {
+      const missing = declared.filter((d) => !secrets.some(([n]) => n === d));
+      if (missing.length > 0) {
+        throw ApiError.conflict("missing_secrets", `missing secrets: ${missing.join(", ")}`);
+      }
+      await mcpTestConnection(gateway, config, readMcpUrl(config) ?? "", secrets, orgId);
     }
-  }
-  try {
-    await connector.testConnection(configForTools, secrets);
-  } catch (error) {
-    throw ApiError.badRequest((error as Error).message);
   }
   await gateway.integrations.saveWithSecrets(
     gateway.integrationSecrets,
@@ -700,7 +565,7 @@ export interface IntegrationTestDraft {
 /** Runs the integration's connection test against the stored config and
  *  secrets with the draft laid over them in memory; nothing is written.
  *  Draft config merges shallowly over the stored row for an MCP plugin and
- *  replaces it for a code plugin, as a save would; draft secrets override
+ *  replaces it for a built-in connector, as a save would; draft secrets override
  *  the stored ones of the same name. Throws the same errors a
  *  save would; resolves with the elapsed milliseconds. */
 export async function testIntegration(
@@ -725,34 +590,21 @@ export async function testIntegration(
   }
   const manifest = await saveManifest(gateway, orgId, instance.kind);
   const isMcp = (manifest !== null && manifest["mcp"] != null) || readMcpUrl(stored) !== null;
-  if (isMcp) {
-    const config: Record<string, unknown> = { ...stored };
-    for (const [k, v] of Object.entries(draft.config ?? {})) if (k !== "tools") config[k] = v;
-    validateMcpConfig(config);
-    const mcpUrl = readMcpUrl(config);
-    if (mcpUrl === null) throw ApiError.badRequest("no MCP server URL is configured");
-    const missing = requiredSecretNames(manifest ?? {}).filter((n) => !secrets.some(([s]) => s === n));
-    if (missing.length > 0) {
-      throw ApiError.conflict(
-        "missing_secrets",
-        `missing secrets: ${secretLabels(manifest ?? {}, missing).join(", ")}`,
-      );
-    }
-    await mcpTestConnection(config, mcpUrl, secrets, orgId);
-    return Date.now() - started;
+  if (!isMcp) throw ApiError.notFound(`unknown integration ${instance.kind}`);
+
+  const config: Record<string, unknown> = { ...stored };
+  for (const [k, v] of Object.entries(draft.config ?? {})) if (k !== "tools") config[k] = v;
+  validateMcpConfig(config);
+  const mcpUrl = readMcpUrl(config);
+  if (mcpUrl === null) throw ApiError.badRequest("no MCP server URL is configured");
+  const missing = requiredSecretNames(manifest ?? {}).filter((n) => !secrets.some(([s]) => s === n));
+  if (missing.length > 0) {
+    throw ApiError.conflict(
+      "missing_secrets",
+      `missing secrets: ${secretLabels(manifest ?? {}, missing).join(", ")}`,
+    );
   }
-  const config = draft.config ?? stored;
-  const connector = await connectorOrError(gateway, orgId, instance.kind);
-  if (connector === undefined) throw ApiError.notFound(`unknown integration ${instance.kind}`);
-  const missing = connector.fields
-    .filter((f) => f.kind === "secret" && f.required && !secrets.some(([n]) => n === f.name))
-    .map((f) => f.label ?? f.name);
-  if (missing.length > 0) throw ApiError.conflict("missing_secrets", `missing secrets: ${missing.join(", ")}`);
-  try {
-    await connector.testConnection(config, secrets);
-  } catch (error) {
-    throw ApiError.badRequest((error as Error).message);
-  }
+  await mcpTestConnection(gateway, config, mcpUrl, secrets, orgId);
   return Date.now() - started;
 }
 

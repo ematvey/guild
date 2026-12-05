@@ -7,8 +7,9 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assertPublicFetchTarget } from "@guild/integration-sdk";
-import { readBodyCapped, requestJson, jsonErrors } from "../integrations/shared.js";
-import { firecrawlExecute } from "../integrations/firecrawl/execute.js";
+import { readCatalogFile } from "../integrations/catalogs.js";
+import { callPlugin } from "../integrations/execute.js";
+import type { IntegrationTurn } from "../integrations/plugins.js";
 
 describe("assertPublicFetchTarget", () => {
   it.each([
@@ -39,28 +40,19 @@ describe("assertPublicFetchTarget", () => {
   });
 
   it("firecrawl refuses a private target before calling the service", async () => {
-    let calls = 0;
-    const server = createServer((_req, res) => {
-      calls += 1;
-      res.end("{}");
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    try {
-      await expect(
-        firecrawlExecute({ base_url: base }, "web_fetch", { url: "http://127.0.0.1:5432/" }, [], null),
-      ).rejects.toThrow(/not allowed/);
-      await expect(
-        firecrawlExecute({ base_url: base }, "map", { url: "file:///etc/passwd" }, [], null),
-      ).rejects.toThrow(/http\(s\)/);
-      expect(calls).toBe(0);
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    const turn = { kind: "firecrawl" } as IntegrationTurn;
+    const source = {} as Parameters<typeof callPlugin>[0];
+    const identity = { orgId: "org", callerId: "member", callId: "call", actingAs: null };
+    await expect(
+      callPlugin(source, turn, "firecrawl_scrape", { url: "http://127.0.0.1:5432/" }, identity),
+    ).rejects.toThrow(/not allowed/);
+    await expect(
+      callPlugin(source, turn, "firecrawl_map", { url: "file:///etc/passwd" }, identity),
+    ).rejects.toThrow(/http\(s\)/);
   });
 });
 
-describe("bounded vendor bodies", () => {
+describe("bounded catalog downloads", () => {
   let server: Server;
   let base: string;
 
@@ -98,17 +90,18 @@ describe("bounded vendor bodies", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it("cuts a body at the byte cap and reports truncation", async () => {
-    const res = await fetch(`${base}/huge`);
-    const read = await readBodyCapped(res, 1000);
-    expect(read.truncated).toBe(true);
-    expect(read.text.length).toBe(1000);
+  const read = (file: string, max: number) => readCatalogFile(
+    {} as Parameters<typeof readCatalogFile>[0],
+    "fixture",
+    { kind: "url", url: `${base}/${file}` }, null, max,
+  );
+
+  it("rejects a streamed catalog body at the byte cap", async () => {
+    await expect(read("huge", 1000)).rejects.toThrow("exceeds 1000 bytes");
   });
 
-  it("requestJson keeps the vendor's wording for a status and parses a small body", async () => {
-    await expect(requestJson(`${base}/ok`, {}, 5_000, jsonErrors("vendor"))).resolves.toEqual({ ok: true });
-    await expect(requestJson(`${base}/fail`, {}, 5_000, jsonErrors("vendor"))).rejects.toThrow(
-      "vendor returned 502: upstream exploded",
-    );
+  it("returns small files and reports upstream status errors", async () => {
+    expect((await read("ok", 1000)).toString()).toBe('{"ok":true}');
+    await expect(read("fail", 1000)).rejects.toThrow("502");
   });
 });

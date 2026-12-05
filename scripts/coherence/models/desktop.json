@@ -277,7 +277,7 @@
     },
     {
       "id": "workspace-identity",
-      "definition": "The workspace's pushed identity: its name and logo, the admin's telemetry switch, and the web bundle the server serves.",
+      "definition": "The workspace's pushed identity: its name and logo, the telemetry switch, the deployment's remote-image policy, and the web bundle the server serves.",
       "canonical": "apps/desktop/src/lib/workspace-store.ts",
       "types": [
         "WorkspaceIdentity"
@@ -293,10 +293,6 @@
         {
           "where": "apps/desktop/src/lib/socket-client.ts",
           "role": "wire"
-        },
-        {
-          "where": "apps/control-center/src/settings/GeneralSection.tsx",
-          "role": "ui"
         }
       ],
       "translations": [
@@ -304,11 +300,6 @@
           "from": "wire",
           "to": "domain",
           "at": "apps/desktop/src/lib/socket-client.ts"
-        },
-        {
-          "from": "domain",
-          "to": "ui",
-          "at": "apps/control-center/src/settings/GeneralSection.tsx"
         }
       ]
     }
