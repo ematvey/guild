@@ -118,10 +118,11 @@
     },
     {
       "id": "turn-command",
-      "definition": "A queued instruction about a running turn: stop, steer or withdraw.",
+      "definition": "A durable Guild record for a submitted Turn and its admission, kagent Task correlation, withdrawal, and terminal status.",
       "canonical": "apps/server/src/platform/store/turn-commands.ts",
       "types": [
-        "TurnCommand"
+        "TurnCommand",
+        "KagentCommand"
       ],
       "aliases": [
         "queued-command"
@@ -134,13 +135,17 @@
         {
           "where": "apps/server/src/chats/bridge.ts",
           "role": "domain"
+        },
+        {
+          "where": "apps/server/src/harness/kagent-turns.ts",
+          "role": "domain"
         }
       ],
       "translations": [
         {
           "from": "db",
           "to": "domain",
-          "at": "apps/server/src/chats/bridge.ts"
+          "at": "apps/server/src/harness/kagent-turns.ts"
         }
       ]
     },

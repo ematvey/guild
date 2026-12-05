@@ -38,30 +38,6 @@
       ]
     },
     {
-      "id": "admission",
-      "definition": "The serialized acceptance of one turn into a chat, with a cancellation signal for a stop.",
-      "canonical": "apps/server/src/harness/operations.ts",
-      "types": [
-        "AdmissionCancelled",
-        "SingleFlight",
-        "ConversationAdmissions"
-      ],
-      "aliases": [
-        "turn-admission"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/harness/operations.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/harness/runtime.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
-    },
-    {
       "id": "inbox",
       "definition": "The pending input fields of the ThreadState wire contract. kagent-backed Threads carry an empty pending list.",
       "canonical": "apps/server/src/chats/thread-state.ts",
