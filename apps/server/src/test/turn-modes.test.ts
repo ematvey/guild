@@ -412,30 +412,31 @@ describe("turn flow", () => {
       .toEqual(["SendStreamingMessage", "GetTask", "GetTask"]);
   });
 
-  it("uses the Run trace across a subscription and retains its terminal usage", async () => {
+  it.each([true, false])("retains the Run trace and usage on subscription with terminal snapshot %s", async (snapshot) => {
     const chatId = await createChat();
     const task = { id: crypto.randomUUID(), contextId: crypto.randomUUID(), status: { state: "TASK_STATE_WORKING" } };
     const traceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
     const parent = vi.spyOn(stack.env.app.platform.agents.runs, "hostedTraceparent").mockResolvedValue(traceparent);
     const baseline = stack.mock.requests.length;
+    const completed = { ...task, status: { state: "TASK_STATE_COMPLETED" },
+      artifacts: [{ artifactId: "result", parts: [{ text: "Resubscribed answer" }] }],
+    };
+    const statusUpdate = { taskId: task.id, contextId: task.contextId, status: completed.status,
+      metadata: { "https://kagent.dev/extensions/usage/v1": { inputTokens: 80, outputTokens: 9 } },
+    };
     stack.mock.setResponses([
       { body: `data: ${JSON.stringify({ result: { task } })}\n\n` },
       { contentType: "application/json", body: JSON.stringify({ result: task }) },
-      { body: `data: ${JSON.stringify({ result: { statusUpdate: {
-        taskId: task.id, contextId: task.contextId, status: { state: "TASK_STATE_COMPLETED" },
-        metadata: { "https://kagent.dev/extensions/usage/v1": { inputTokens: 80, outputTokens: 9 } },
-      } } })}\n\n` },
-      { contentType: "application/json", body: JSON.stringify({ result: { ...task,
-        status: { state: "TASK_STATE_COMPLETED" }, artifacts: [{ artifactId: "result", parts: [{ text: "Resubscribed answer" }] }],
-      } }) },
+      { body: `data: ${JSON.stringify({ result: snapshot ? { task: { ...completed, metadata: statusUpdate.metadata } } : { statusUpdate } })}\n\n` },
+      ...(!snapshot ? [{ contentType: "application/json", body: JSON.stringify({ result: completed }) }] : []),
     ]);
     try {
       await submit(chatId, "Reconnect to the Task");
       await waitFor(async () => (await assistantTexts(chatId)).includes("Resubscribed answer"));
       await waitFor(async () => (await generating(chatId)) === false);
       const attempts = stack.mock.requests.slice(baseline);
-      expect(attempts.map(({ body }) => body.method)).toEqual(["SendStreamingMessage", "GetTask", "SubscribeToTask", "GetTask"]);
-      expect(attempts.map(({ headers }) => headers.traceparent)).toEqual(Array(4).fill(traceparent));
+      expect(attempts.map(({ body }) => body.method)).toEqual(["SendStreamingMessage", "GetTask", "SubscribeToTask", ...(!snapshot ? ["GetTask"] : [])]);
+      expect(attempts.map(({ headers }) => headers.traceparent)).toEqual(Array(attempts.length).fill(traceparent));
       const { rows } = await stack.env.app.platform.threads.listEventPage(stack.orgId, chatId, {
         limit: 1, types: ["assistant_message"],
       });

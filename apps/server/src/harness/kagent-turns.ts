@@ -361,7 +361,11 @@ export class KagentTurns {
           await this.projectUpdate(command, event);
           const status = event.statusUpdate;
           if (status && terminal.has(status.status.state)) usage = taskUsage(status.metadata) ?? usage;
-          const state = event.task?.status.state ?? event.statusUpdate?.status.state;
+          if (event.task && terminal.has(event.task.status.state)) {
+            await this.settle(command, event.task, usage);
+            return;
+          }
+          const state = event.task?.status.state ?? status?.status.state;
           if (state && (terminal.has(state) || state === "TASK_STATE_INPUT_REQUIRED")) break;
         }
         backoff = 250;
