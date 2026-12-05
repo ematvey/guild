@@ -543,10 +543,6 @@
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/lib/api/models.ts",
-          "role": "ui"
-        },
-        {
           "where": "crates/protocol/src/ws.rs",
           "role": "wire"
         },

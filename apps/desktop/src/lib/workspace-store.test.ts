@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyWorkspaceIdentity, clearWorkspaceIdentity, runningWebBundle, webBundleOutdated } from "./workspace-store";
-import { applyModelList, clearModelList, modelsSnapshot, seedModelList, subscribeModels } from "./models-store";
+import { applyModelList, clearModelList, modelsSnapshot, subscribeModels } from "./models-store";
 
 const page = (src: string | null) => ({
   querySelector: () => (src === null ? null : ({ getAttribute: () => src } as unknown as Element)),
@@ -27,14 +27,13 @@ describe("web bundle identity", () => {
 });
 
 describe("model list store", () => {
-  it("a push replaces the list; a seed never overwrites a pushed list", () => {
+  it("a model push replaces the list and sign-out clears it", () => {
     clearModelList();
     let changes = 0;
     const off = subscribeModels(() => changes++);
-    seedModelList([{ id: "seeded", alias: "" }]);
-    expect(modelsSnapshot()).toEqual([{ id: "seeded", alias: "" }]);
+    applyModelList([{ id: "previous", alias: "" }]);
+    expect(modelsSnapshot()).toEqual([{ id: "previous", alias: "" }]);
     applyModelList([{ id: "pushed", alias: "Auto" }]);
-    seedModelList([{ id: "stale", alias: "" }]);
     expect(modelsSnapshot()).toEqual([{ id: "pushed", alias: "Auto" }]);
     clearModelList();
     expect(modelsSnapshot()).toBeNull();

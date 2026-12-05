@@ -25,7 +25,7 @@ import type { StreamEvent, ThreadEventRow, ThreadState } from "./thread-events";
 import type { ChatSubagentNode, ChatSummary } from "./api/chats";
 import type { Project } from "./api/projects";
 import type { MachineInfo } from "./api/machines";
-import type { ModelOption } from "./api/models";
+import type { ModelOption } from "@guild/wire/types";
 import type { WorkspaceIdentity } from "./workspace-store";
 import type { ContextUsage } from "./context-usage-store";
 

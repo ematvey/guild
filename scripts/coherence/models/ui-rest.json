@@ -225,11 +225,6 @@
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/agents/agent-model.tsx",
-      "concept": "agent",
-      "role": "ui"
-    },
-    {
       "where": "apps/desktop/src/views/device-setup.tsx",
       "concept": "release",
       "role": "ui"
