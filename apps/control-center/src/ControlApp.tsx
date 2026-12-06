@@ -217,7 +217,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
 
   const sidebar = (
     <>
-      <div className="flex h-16 shrink-0 items-center gap-3 px-4">
+      <div className="flex h-16 shrink-0 items-center gap-3 border-b border-sidebar-border px-4">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card">
           <img src="/brand/guild-icon-light.svg" alt="" className="size-5 dark:hidden" />
           <img src="/brand/guild-icon-dark.svg" alt="" className="hidden size-5 dark:block" />
@@ -227,19 +227,19 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
           {workspace?.name && <span className="block truncate text-xs text-muted-foreground">{workspace.name}</span>}
         </div>
       </div>
-      <nav aria-label="Guild Control Center navigation" className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 py-3">
+      <nav aria-label="Guild Control Center navigation" className="min-h-0 flex-1 space-y-6 overflow-y-auto px-3 py-5">
         {groups
           .filter(({ items }) => items.length > 0)
           .map(({ label, items }) => (
             <section key={label} aria-label={label}>
-              <h2 className="mb-1 px-2 text-xs font-medium text-muted-foreground">{label}</h2>
+              <h2 className="mb-2 px-2 text-xs font-medium text-muted-foreground">{label}</h2>
               <ul className="space-y-0.5">
                 {items.map((item) => (
                   <li key={item.label}>
                     <a
                       {...nav(item.destination)}
                       aria-current={item.active ? "page" : undefined}
-                      className="guild-sidebar-current flex min-h-8 items-center gap-2.5 rounded-md px-2 text-sm text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:font-medium [&>svg]:size-4 [&>svg]:shrink-0"
+                      className="guild-sidebar-current flex min-h-9 items-center gap-2.5 rounded-md px-2.5 text-sm text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:font-medium [&>svg]:size-4 [&>svg]:shrink-0"
                     >
                       {item.icon}
                       <span className="truncate">{item.label}</span>
@@ -282,9 +282,9 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
 
   return (
     <div className="guild-sidebar-theme flex h-dvh bg-sidebar text-foreground">
-      <aside className="hidden w-60 shrink-0 flex-col text-sidebar-foreground md:flex">{sidebar}</aside>
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background md:my-2 md:mr-2 md:rounded-xl md:border md:border-border md:shadow-sm">
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 sm:px-5">
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-sidebar-border text-sidebar-foreground md:flex xl:w-60">{sidebar}</aside>
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-3 sm:px-6">
           <Sheet open={isMobile && drawerOpen} onOpenChange={setDrawerOpen}>
             <SheetTrigger asChild>
               <Button variant="ghost" size="icon" className="size-8 md:hidden" aria-label="Open navigation">
@@ -310,7 +310,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
             )}
           </div>
         </header>
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+        <main className="control-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
           {route.agents && displayAgent && (
             <AgentsPage
               route={route.agents}

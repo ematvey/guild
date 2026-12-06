@@ -1,3 +1,13 @@
 @import "../../desktop/src/index.css";
 @source "./";
 @source "../../desktop/src";
+
+/* Data pages share a readable inset even when a title or action wraps. */
+.control-surface header h1 {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.control-surface header p {
+  white-space: normal;
+}
