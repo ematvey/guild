@@ -337,7 +337,7 @@ function AssistantDetails({ uid, listTitle, onClose }: { uid: string; listTitle:
             <div className="console-panel-heading">
               <h2>Prompt and instructions</h2>
               <p className="mt-1 text-sm font-normal text-muted-foreground">
-                System prompt from the AgentTemplate, plus the static guidance Guild adds to thread messages.
+                The AgentTemplate supplies the system prompt. Guild sends the thread message and the caller identity with each A2A request.
               </p>
             </div>
             <div className="space-y-5 p-4 sm:p-5">
@@ -350,18 +350,26 @@ function AssistantDetails({ uid, listTitle, onClose }: { uid: string; listTitle:
                 ) : <p className="mt-1 text-sm text-muted-foreground">The rendered system prompt is unavailable.</p>}
                 {!agent.ready && <p className="mt-2 text-xs text-muted-foreground">The current configuration is waiting for a ready revision.</p>}
               </div>
-              <div>
-                <h3 className="text-sm font-semibold">Guild message guidance</h3>
-                <dl className="mt-2 divide-y divide-border rounded-md border border-border">
-                  {agent.messageGuidance.map(({ purpose, text, when }) => (
-                    <div key={purpose} className="space-y-1 p-3">
-                      <dt className="text-sm font-medium">{purpose}</dt>
-                      <dd className="text-xs text-muted-foreground">{when}</dd>
-                      <dd className="whitespace-pre-wrap font-mono text-sm [overflow-wrap:anywhere]">{text}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </div>
+              {agent.turnTemplate && (
+                <>
+                  <div>
+                    <h3 className="text-sm font-semibold">A2A user message template</h3>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Guild fills these placeholders for each turn. The order below matches the message parts.
+                      Images are sent as binary parts when attached.
+                    </p>
+                    <pre className="mt-2 whitespace-pre-wrap rounded-md bg-muted/60 p-3 text-sm [overflow-wrap:anywhere]">{agent.turnTemplate.parts}</pre>
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold">Caller identity</h3>
+                    <p className="mt-1 text-xs text-muted-foreground">Guild supplies identity to kagent through HTTP request headers.</p>
+                    <pre className="mt-2 whitespace-pre-wrap rounded-md bg-muted/60 p-3 text-sm [overflow-wrap:anywhere]">{
+                      agent.turnTemplate.memberHeader +
+                      (agent.turnTemplate.delegatedAuthorization ? "\nAuthorization: Bearer {{delegatedMemberToken}}" : "")
+                    }</pre>
+                  </div>
+                </>
+              )}
             </div>
           </section>
         )}

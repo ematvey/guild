@@ -45,8 +45,9 @@ configured primary name or starts with that name followed by a hyphen, and its
 `guild.dev/managed-agent` annotation equals its namespace and name joined by a
 slash. The Control Center edits the shared prompt and reconciles the templates
 referenced by Guild-provisioned Agents. The Agent detail shows the configured
-system prompt and the static message guidance Guild attaches conditionally
-for files, retrieved memory, and prior Thread history. Tool descriptions are
+system prompt, a placeholder view of the A2A message parts, and the separate
+caller identity headers. Guild attaches guidance for files, retrieved memory,
+and prior Thread history when those parts are present. Tool descriptions are
 provided through the Agent’s tool bindings. External Agents keep their own
 templates.
 

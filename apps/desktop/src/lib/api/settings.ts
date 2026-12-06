@@ -263,7 +263,7 @@ export function inspectAssistant(uid: string) {
     templateName: string | null;
     modelConfig: { name?: string } | null;
     systemPrompt: string | null;
-    messageGuidance: { purpose: string; text: string; when: string }[];
+    turnTemplate: { memberHeader: string; delegatedAuthorization: boolean; parts: string } | null;
     tools: { mcp?: { server?: { name?: string }; tools?: string[]; requireApproval?: boolean }; subAgent?: { name?: string } }[];
     egressPolicies: string[];
     revision: string | null;

@@ -20,7 +20,7 @@ import { ApiError } from "../platform/errors.js";
 import type { createStores } from "../platform/stores.js";
 import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
-import { THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, THREAD_MEMORY_GUIDANCE, AGENT_AVAILABILITY, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
+import { THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, THREAD_MEMORY_GUIDANCE, THREAD_MEMBER_MESSAGE_LABEL, kagentMemberKey, AGENT_AVAILABILITY, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 const sessionNameRequest = protobuf.parse(`
@@ -106,7 +106,7 @@ export class KagentTurns {
 
   private client(command: KagentCommand, agent: string): Kagent {
     const [namespace, name] = agent.includes("/") ? agent.split("/") : ["kagent", agent];
-    return new Kagent(this.config.url, namespace!, name!, `${command.org_id}:${command.user_id}`);
+    return new Kagent(this.config.url, namespace!, name!, kagentMemberKey(command.org_id, command.user_id));
   }
 
   private async delegatedBearer(command: KagentCommand): Promise<string | undefined> {
@@ -218,7 +218,7 @@ export class KagentTurns {
       published: sharedFacts ?? [],
     };
     const text = context.private.length || context.published.length
-      ? `${THREAD_MEMORY_GUIDANCE}\n${JSON.stringify(context)}\n\nMember message:\n${input.content}`
+      ? `${THREAD_MEMORY_GUIDANCE}\n${JSON.stringify(context)}\n\n${THREAD_MEMBER_MESSAGE_LABEL}\n${input.content}`
       : input.content;
     const filesOrigin = hostedFilesOriginFor(this.config, agent);
     const files = filesOrigin ? {
