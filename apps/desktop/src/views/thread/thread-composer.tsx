@@ -4,7 +4,9 @@
 // project chip, approval mode, context ring, send / stop).
 import {
   ArrowUp,
+  Bot,
   Check,
+  ChevronDown,
   CornerDownRight,
   Loader2,
   Plus,
@@ -25,6 +27,7 @@ import { Skeleton } from "@guild/ui/components/skeleton";
 import { ContextRing } from "../../components/context-ring";
 import { FadeTitle } from "../sidebar/chrome";
 import { projectChipLabel, type PickedProject } from "../projects/projects";
+import type { WorkspaceIdentity } from "../../lib/workspace-store";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
 import type { OutgoingCommand } from "../../lib/outgoing-command";
 import type { RenderBlock } from "../../lib/thread-reducer";
@@ -153,12 +156,63 @@ export interface ComposerSend {
   requestStop: () => Promise<string | undefined>;
 }
 
+function AgentMenu({
+  options,
+  selectedUid,
+  onSelect,
+  disabled,
+}: {
+  options: NonNullable<WorkspaceIdentity["assistant_options"]>;
+  selectedUid: string;
+  onSelect: (uid: string) => void;
+  disabled: boolean;
+}) {
+  const selected = options.find(({ uid }) => uid === selectedUid);
+  const label = selected?.displayName ?? selected?.target ??
+    (selectedUid ? "Agent unavailable" : "Default Guild Agent");
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-8 min-w-0 max-w-44 gap-1 rounded-full px-2 text-muted-foreground hover:bg-foreground/10 hover:text-foreground data-[state=open]:bg-foreground/10 pointer-coarse:h-10"
+          aria-label={`Agent: ${label}`}
+          title={label}
+          disabled={disabled}
+        >
+          <Bot className="size-4 shrink-0" />
+          <span className="hidden truncate sm:inline">{label}</span>
+          <ChevronDown className="size-3 shrink-0" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" className="max-h-72 w-64 overflow-y-auto">
+        <DropdownMenuLabel className="text-xs text-muted-foreground">Agent</DropdownMenuLabel>
+        <DropdownMenuItem role="menuitemradio" aria-checked={!selectedUid} onSelect={() => onSelect("")}>
+          <span className="flex-1">Default Guild Agent</span>
+          {!selectedUid && <Check className="size-4 shrink-0" />}
+        </DropdownMenuItem>
+        {options.map(({ uid, displayName, target, guildProvisioned }) => (
+          <DropdownMenuItem key={uid} role="menuitemradio" aria-checked={uid === selectedUid} onSelect={() => onSelect(uid)}>
+            <span className="min-w-0 flex-1 break-words">
+              {displayName ?? target}
+              {!guildProvisioned && <span className="block text-xs text-muted-foreground">External Agent</span>}
+            </span>
+            {uid === selectedUid && <Check className="size-4 shrink-0" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function ThreadComposer({
   assistantInbox,
   composer,
   sending,
   approval,
-  agentSelector,
+  agentPicker,
   externalAgentWarning,
   viewChatId,
   blocks,
@@ -181,7 +235,7 @@ export function ThreadComposer({
     accountDefault: string;
     pickApprovalMode: (mode: keyof typeof APPROVAL_MODES) => void;
   };
-  agentSelector?: React.ReactNode;
+  agentPicker?: Omit<React.ComponentProps<typeof AgentMenu>, "disabled">;
   externalAgentWarning?: boolean;
   viewChatId: string | null;
   blocks: RenderBlock[];
@@ -528,7 +582,7 @@ export function ThreadComposer({
               </Button>
               <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
-              {agentSelector}
+              {agentPicker && <AgentMenu {...agentPicker} disabled={navigating || holdingFirstSend} />}
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
               {!assistantInbox && (

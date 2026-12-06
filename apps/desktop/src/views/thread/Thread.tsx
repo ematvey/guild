@@ -995,25 +995,11 @@ function ThreadView(props: ThreadProps) {
                   composer={composer}
                   sending={outgoing}
                   approval={approval}
-                  agentSelector={!viewChatId && !!workspace?.assistant_options?.length && !assistantInbox && (
-                    <select
-                      aria-label="Agent"
-                      title="Agent"
-                      className="min-w-0 max-w-36 truncate rounded-md bg-transparent px-1.5 py-1 text-sm text-foreground enabled:hover:bg-accent"
-                      value={kagentAgentUid} disabled={navigating || holdingFirstSend}
-                      onChange={(event) => setKagentAgentUid(event.currentTarget.value)}
-                    >
-                      <option value="">Default Guild Agent</option>
-                      {kagentAgentUid && !chosenKagentAgent && (
-                        <option value={kagentAgentUid} disabled>Agent unavailable</option>
-                      )}
-                      {workspace.assistant_options.map((agent) => (
-                        <option key={agent.uid} value={agent.uid}>
-                          {agent.displayName ?? agent.target}{agent.guildProvisioned ? "" : " (external)"}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  agentPicker={!viewChatId && workspace?.assistant_options?.length && !assistantInbox ? {
+                    options: workspace.assistant_options,
+                    selectedUid: kagentAgentUid,
+                    onSelect: setKagentAgentUid,
+                  } : undefined}
                   externalAgentWarning={!viewChatId && !!chosenKagentAgent && !chosenKagentAgent.guildProvisioned}
                   viewChatId={viewChatId}
                   blocks={blocks}
