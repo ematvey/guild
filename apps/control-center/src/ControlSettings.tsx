@@ -171,8 +171,8 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
             onDetailChange(agent.uid);
-          }} className="break-all font-medium text-primary hover:underline">{agent.target}</a>
-          <p className="mt-1 break-all text-xs text-muted-foreground lg:hidden">
+          }} className="block font-medium text-primary [overflow-wrap:anywhere] hover:underline">{agent.target}</a>
+          <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere] lg:hidden">
             {agent.harness} · {agent.ready ? "Ready" : "Not ready"}
           </p>
         </div>
@@ -189,7 +189,7 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
       header: "Availability",
       enableSorting: false,
       cell: ({ row: { original: agent } }) => (
-        <select aria-label={`Availability of ${agent.target}`} className="max-w-full rounded-md border border-input bg-background px-1.5 py-1 text-sm sm:px-2.5"
+        <select aria-label={`Availability of ${agent.target}`} className="w-28 max-w-full rounded-md border border-input bg-background px-1.5 py-1 text-sm sm:w-auto sm:px-2.5"
           disabled={pending} value={agent.override === null ? "default" : String(agent.override)}
           onChange={(event) => {
             const choice = event.currentTarget.value;
@@ -201,7 +201,7 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
               }));
             });
           }}>
-          <option value="default">Default ({agent.guildProvisioned ? "available" : "hidden"})</option>
+          <option value="default">Default · {agent.guildProvisioned ? "on" : "off"}</option>
           <option value="true">Available</option>
           <option value="false">Hidden</option>
         </select>
