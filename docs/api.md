@@ -36,17 +36,13 @@ selects the model. Clients may omit `model`. For retries, send the same
 
 ## Agent memory
 
-An Agent manager can publish a note to a shared Agent. The document ID is a UUID. Reusing it replaces that note. The request accepts nonempty UTF-8 text up to 16 KiB.
+Guild sends completed hosted Turns to the Member's private Hindsight bank
+in the background. The Member message ID is the document identity. Recall
+uses the private bank and any existing published Agent memory after checking
+Agent access.
 
-- `PUT /api/v1/agents/:id/memory/:documentId` accepts `{"content":"Note to share with members who use this agent."}` and returns the document ID.
-- `DELETE /api/v1/agents/:id/memory/:documentId` removes the note and returns `204`.
-
-A Member with Agent use access can retain a private note with the same request body and response. The authenticated Member owns the bank.
-
-- `PUT /api/v1/agents/:id/private-memory/:documentId` saves a private note.
-- `DELETE /api/v1/agents/:id/private-memory/:documentId` removes a private note.
-
-Hosted Turns can recall private and published notes after Guild verifies Agent access. Sending a Turn message alone does not retain it in Hindsight.
+- `DELETE /api/v1/agents/:id/private-memory/:documentId` removes a private memory document.
+- `DELETE /api/v1/agents/:id/memory/:documentId` lets an Agent manager remove a published document from a shared Agent.
 
 ## Agent routines
 

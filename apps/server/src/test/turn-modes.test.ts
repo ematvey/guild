@@ -89,12 +89,19 @@ describe("turn flow", () => {
     }
   });
 
-  it("continues a Turn when one Hindsight bank returns malformed recall data", async () => {
+  it("retains the completed turn privately in the background even when recall is malformed", async () => {
     const fixture = await setupGatewayStack({ GUILD_HINDSIGHT_URL: "https://memory.example.test" });
     const fetchImpl = globalThis.fetch;
+    const retained = Promise.withResolvers<{ path: string; body: unknown }>();
+    const release = Promise.withResolvers<void>();
     const fake = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = new URL(String(input));
       if (url.hostname !== "memory.example.test") return fetchImpl(input, init);
+      if (url.pathname.endsWith("/memories")) {
+        retained.resolve({ path: decodeURIComponent(url.pathname), body: JSON.parse(String(init?.body)) });
+        await release.promise;
+        return Response.json({ success: true }, { status: 202 });
+      }
       return decodeURIComponent(url.pathname).startsWith("/v1/default/banks/private:")
         ? Response.json({ results: null })
         : Response.json({ results: [null, { text: 42 }, { text: "Shared fixture note" }] });
@@ -121,9 +128,34 @@ describe("turn flow", () => {
       expect(envelope).toContain("Shared fixture note");
       expect(envelope).toContain("Continue with the task");
       expect(fixture.mock.requests).toHaveLength(1);
+      const { path, body } = await retained.promise;
+      const { user_message_id: commandId } = turn.json();
+      const { rows: [command] } = await fixture.env.db.query(
+        "SELECT status, payload ? 'pending_memory' AS pending FROM turn_commands WHERE id=$1", [commandId],
+      );
+      expect(command).toEqual({ status: "completed", pending: true });
+      expect(path).toMatch(new RegExp(`/banks/private:${fixture.orgId}:[^:]+:${fixture.memberId}/memories$`));
+      const agentId = path.split(":")[2];
+      const manualSave = await fixture.env.app.inject({
+        method: "PUT", url: `/api/v1/agents/${agentId}/private-memory/${commandId}`,
+        headers, payload: { content: "manual note" },
+      });
+      expect(manualSave.statusCode).toBe(404);
+      expect(body).toEqual({
+        items: [{ document_id: commandId, content: JSON.stringify({ member: "Continue with the task", answer: "Completed" }) }],
+        async: true,
+      });
+      release.resolve();
+      await waitFor(async () => {
+        const { rows: [row] } = await fixture.env.db.query(
+          "SELECT payload ? 'pending_memory' AS pending FROM turn_commands WHERE id=$1", [commandId],
+        );
+        return row?.pending === false;
+      });
     } finally {
-      fake.mockRestore();
+      release.resolve();
       await fixture.close();
+      fake.mockRestore();
     }
   });
 

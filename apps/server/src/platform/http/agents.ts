@@ -326,15 +326,6 @@ export function registerAgentRoutes(
   };
   for (const kind of ["private", "published"] as const) {
     const route = `/api/v1/agents/:id/${kind === "published" ? "memory" : "private-memory"}/:documentId`;
-    app.put(route, async (req, reply) => {
-      const { bank, documentId } = await resolveMemory(req, kind);
-      const content = jsonBody(req)["content"];
-      if (typeof content !== "string" || !content.trim() || Buffer.byteLength(content, "utf8") > 16_384) {
-        throw ApiError.badRequest("Supply memory content up to 16 KiB");
-      }
-      await bank.retain(documentId, content.trim(), false);
-      return reply.status(200).send({ document_id: documentId });
-    });
     app.delete(route, async (req, reply) => {
       const { bank, documentId } = await resolveMemory(req, kind);
       await bank.forget(documentId);

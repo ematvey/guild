@@ -14,7 +14,7 @@ export class AgentMemory {
     this.bank = new URL(`/v1/default/banks/${id}/`, base);
   }
 
-  private async request(path: string, method: "POST" | "DELETE", data?: object, missingIsEmpty = false): Promise<Response> {
+  private async request(path: string, method: "POST" | "DELETE", data?: object, missingIsEmpty = false, signal?: AbortSignal): Promise<Response> {
     const headers = new Headers({ "Content-Type": "application/json" });
     if (this.apiKey) headers.set("Authorization", `Bearer ${this.apiKey}`);
     const response = await fetch(new URL(path, this.bank), {
@@ -22,7 +22,7 @@ export class AgentMemory {
       redirect: "error",
       headers,
       body: data === undefined ? undefined : JSON.stringify(data),
-      signal: AbortSignal.timeout(15_000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
     });
     if (!response.ok && !(missingIsEmpty && response.status === 404)) {
       await response.body?.cancel();
@@ -46,11 +46,11 @@ export class AgentMemory {
         ? [item.text] : []);
   }
 
-  async retain(documentId: string, content: string, asynchronous = true): Promise<void> {
+  async retain(documentId: string, content: string, signal?: AbortSignal): Promise<void> {
     const response = await this.request("memories", "POST", {
       items: [{ content, document_id: documentId }],
-      async: asynchronous,
-    });
+      async: true,
+    }, false, signal);
     await response.body?.cancel();
   }
 

@@ -87,6 +87,8 @@ export class KagentTurns {
   private readonly projectingApprovals = new Map<string, Promise<void>>();
   private readonly resuming = new Set<string>();
   private readonly live = new Map<string, LiveBuffers & { commandId: string; artifacts: Map<string, LiveBuffers & { toolActivity: boolean }> }>();
+  private memoryRequested = false;
+  private memoryWorker: Promise<void> | undefined;
   private readonly settling = new Set<string>();
   private readonly sessionClient: Client;
   private readonly naming = new Set<string>();
@@ -865,6 +867,48 @@ export class KagentTurns {
     });
   }
 
+  private flushMemory(): void {
+    if (!this.memoryConfig || this.shutdown.signal.aborted) return;
+    this.memoryRequested = true;
+    if (this.memoryWorker) return;
+    this.memoryWorker = this.retainCompletedTurns().finally(() => {
+      this.memoryWorker = undefined;
+      if (this.memoryRequested) this.flushMemory();
+    });
+    this.observe(this.memoryWorker);
+  }
+
+  private async retainCompletedTurns(): Promise<void> {
+    const config = this.memoryConfig!;
+    const signal = this.shutdown.signal;
+    while (!signal.aborted) {
+      this.memoryRequested = false;
+      try {
+        const item = await this.stores.turnCommands.pendingMemory();
+        if (!item) return;
+        const session = await this.stores.conversations.sessionOf(item.chat_id, item.org_id, item.user_id);
+        if (session) {
+          const { agent } = await this.agents.requireAccess(await this.stores.identity.getUser(item.user_id), item.agent_id, "use")
+            .catch((err: unknown) => {
+              if (err instanceof ApiError && [403, 404].includes(err.status)) return { agent: null };
+              throw err;
+            });
+          if (agent?.status === "active") {
+            const bank = new AgentMemory(config.url, {
+              kind: "private", orgId: item.org_id, agentId: item.agent_id, memberId: item.user_id,
+            }, config.apiKey);
+            await bank.retain(item.id, item.content, signal);
+          }
+        }
+        await this.stores.turnCommands.finishMemory(item.id);
+      } catch (err) {
+        if (signal.aborted) return;
+        this.log.warn({ err }, "Background memory retention delayed");
+        await delay(10_000, undefined, { signal }).catch(() => {});
+      }
+    }
+  }
+
   private async projectOutcome(
     command: KagentCommand, task: A2aTask | null, reportedUsage: ReturnType<typeof taskUsage>,
   ): Promise<void> {
@@ -874,6 +918,12 @@ export class KagentTurns {
     if (task) await this.projectActivity(command, taskActivity(task), task.artifacts);
     const text = answerTail(task?.artifacts ?? [], (artifact) => hasToolActivity(artifact.parts))
       .map((artifact) => answerText(artifact.parts)).join("");
+    const memberText = command.member_text?.trim();
+    const memoryContent = !failed && this.memoryConfig && memberText && text.trim()
+      ? JSON.stringify({ member: memberText.slice(0, 4_000), answer: text.slice(0, 4_000) })
+      : null;
+    const ref = memoryContent ? await agentThreadForChat(this.pool, chat) : null;
+    const remember = ref && !ref.internal && ref.org_id === command.org_id && ref.user_id === command.user_id;
     const summary = task?.artifacts?.map(artifactReasoningSummary).filter(Boolean).join("\n\n").slice(0, 4_000);
     const usage = { tokens_in: reportedUsage?.tokensIn ?? 0, tokens_out: reportedUsage?.tokensOut ?? 0, cost_usd: 0 };
     const detail = answerText(task?.status.message?.parts ?? [])
@@ -898,6 +948,9 @@ export class KagentTurns {
       );
       if (result.event.type === "assistant_message") {
         await this.stores.attachments.publishHostedFiles(chat, command.id, id, result.event.attachments?.map(file => file.id) ?? [], db);
+        if (remember && memoryContent) {
+          await this.stores.turnCommands.stageMemory(db, command, ref.agent_id, memoryContent);
+        }
       }
     });
     await this.projectRun(command, {
@@ -919,12 +972,14 @@ export class KagentTurns {
     } else {
       await this.stores.turnCommands.finish(command.id, command.invocation_id, failed);
     }
+    if (remember) this.flushMemory();
     await this.stores.chats.reconcileGenerating(command.org_id, chat);
     this.observe(this.drain(chat));
     await this.ended?.(chat, failed);
   }
 
   async recover(): Promise<void> {
+    this.flushMemory();
     this.observe(this.reconcileSessionTitles());
     const active = await this.stores.turnCommands.activeKagent();
     for (const command of active) {

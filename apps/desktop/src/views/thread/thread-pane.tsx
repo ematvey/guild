@@ -3,8 +3,6 @@
 // the jump-to-bottom button.
 import { memo, useMemo, type RefObject, type UIEvent } from "react";
 import Markdown from "react-markdown";
-import { toast } from "sonner";
-import { request } from "../../lib/api/request";
 import { ArrowDown, CornerUpLeft, Loader2 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
@@ -27,25 +25,6 @@ import { ApprovalCard } from "./approval-card";
 import { QuestionCard } from "./question-card";
 import { GenuiPlacementContext, answersAfter } from "../genui/actions";
 import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
-
-async function rememberMessage(agentId: string, documentId: string, content: string): Promise<void> {
-  const path = `/api/v1/agents/${encodeURIComponent(agentId)}/private-memory/${encodeURIComponent(documentId)}`;
-  try {
-    await request("PUT", path, { content });
-    toast.success("Saved to private memory", {
-      action: { label: "Undo", onClick: () => {
-        void request("DELETE", path).then(
-          () => toast.success("Removed from private memory"),
-          () => toast.error("Could not remove the private note"),
-        );
-      } },
-    });
-  } catch (error) {
-    toast.error("Could not save to private memory", {
-      description: error instanceof Error ? error.message : undefined,
-    });
-  }
-}
 
 /** A settled agent text block. Markdown parsing dominates a long transcript,
  *  and the reducer keeps earlier block objects identical across live deltas
@@ -151,7 +130,6 @@ export function ThreadPane({
   onOpenChildChat,
   scroll,
   readOnly = false,
-  memoryAgentId,
 }: {
   blocks: RenderBlock[];
   loading: boolean;
@@ -172,7 +150,6 @@ export function ThreadPane({
   onOpenChildChat: (chatId: string) => void;
   scroll: ThreadPaneScroll;
   readOnly?: boolean;
-  memoryAgentId?: string;
 }) {
   const displayEntries = useDisplayEntries(blocks, busy);
   const isStopping = !!(viewChatId && stopping[viewChatId]);
@@ -250,11 +227,7 @@ export function ThreadPane({
                 </div>
               )}
             </div>
-            <MessageStamp ts={e.b.ts} copyText={e.b.text} remember={
-              !readOnly && memoryAgentId && e.b.eventId && !e.b.pending && e.b.text.trim()
-                ? () => rememberMessage(memoryAgentId, e.b.eventId!, e.b.text)
-                : undefined
-            } />
+            <MessageStamp ts={e.b.ts} copyText={e.b.text} />
           </div>
         ) : e.b.kind === "question" && e.b.question ? (
           (e.b.question.answers || readOnly || !busy) && (
@@ -293,7 +266,6 @@ export function ThreadPane({
       blocks,
       onOpenChildChat,
       onOpenChat,
-      memoryAgentId,
       originLink,
       firstTextIndex,
       answers,

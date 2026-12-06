@@ -28,7 +28,7 @@ const blocks: RenderBlock[] = [
   { kind: "text", text: "final message", key: "x3", ts: "2026-10-15T12:00:06.000Z" },
 ];
 
-function render(busy: boolean, memoryAgentId?: string, readOnly?: boolean): string {
+function render(busy: boolean): string {
   return renderToStaticMarkup(
     <ThreadPane
       blocks={blocks}
@@ -40,8 +40,6 @@ function render(busy: boolean, memoryAgentId?: string, readOnly?: boolean): stri
       onLoadEarlier={() => {}}
       compacting={false}
       busy={busy}
-      memoryAgentId={memoryAgentId}
-      readOnly={readOnly}
       stopping={{}}
       subagentNodes={[]}
       originLink={null}
@@ -76,8 +74,6 @@ describe("ThreadPane turn folding", () => {
 });
 
 
-it("offers private memory on the Member message in an editable, bound Thread", () => {
-  expect(render(false, "agent").match(/aria-label="Remember privately"/g)).toHaveLength(1);
+it("leaves memory out of the message footer", () => {
   expect(render(false)).not.toContain("Remember privately");
-  expect(render(false, "agent", true)).not.toContain("Remember privately");
 });

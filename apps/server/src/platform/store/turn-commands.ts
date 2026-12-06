@@ -241,6 +241,31 @@ export class TurnCommandStore {
     );
   }
 
+  async stageMemory(db: PoolClient, command: KagentCommand, agentId: string, content: string): Promise<void> {
+    await db.query(
+      `UPDATE turn_commands SET payload = payload || jsonb_build_object(
+         'pending_memory', jsonb_build_object('agent_id', $3::text, 'content', $4::text))
+       WHERE id = $1 AND invocation_id = $2 AND status = 'running'`,
+      [command.id, command.invocation_id, agentId, content],
+    );
+  }
+
+  async pendingMemory() {
+    const { rows } = await this.pool.query<{
+      id: string; org_id: string; user_id: string; chat_id: string; agent_id: string; content: string;
+    }>(
+      `SELECT id, org_id, user_id, chat_id, payload->'pending_memory'->>'agent_id' AS agent_id,
+         payload->'pending_memory'->>'content' AS content
+       FROM turn_commands WHERE status = 'completed' AND payload ? 'pending_memory'
+       ORDER BY position LIMIT 1`,
+    );
+    return rows[0];
+  }
+
+  async finishMemory(id: string): Promise<void> {
+    await this.pool.query("UPDATE turn_commands SET payload = payload - 'pending_memory' WHERE id = $1", [id]);
+  }
+
   /** Marks a withdrawn (aborted / archived) command cancelled — only an
    *  unfinished one; a settled row keeps its outcome. */
   async settleCancelled(id: string, invocation: string): Promise<void> {

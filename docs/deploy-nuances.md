@@ -53,16 +53,11 @@ Set kagent Helm’s `config.sessions.idleTtl` to `0s` for installations
 that retain live Sessions with their Guild Threads. kagent owns the durable
 Session and its checkpoint storage. Guild reads and projects the Task state.
 
-Set `GUILD_HINDSIGHT_URL` for private recall and explicit Agent memory
-publication. Supply `GUILD_HINDSIGHT_API_KEY` from a Secret when the service
-requires a credential. Agent managers publish and remove documents at
-`/api/v1/agents/:id/memory/:documentId`. Publication accepts JSON with
-a `content` field and a stable document UUID.
-
-A Member with Agent use access can save and remove a private note at
-`/api/v1/agents/:id/private-memory/:documentId`. Guild uses the authenticated
-Member's bank, scoped to the Org and Agent. Sending a message alone never
-retains it in Hindsight.
+Set `GUILD_HINDSIGHT_URL` for background private retention and recall.
+Supply `GUILD_HINDSIGHT_API_KEY` from a Secret when the service requires
+a credential. Guild retries a pending save after a restart using the same
+document ID. Hindsight extracts and indexes the retained text asynchronously.
+Guild reads existing published memory in addition to private memory.
 
 Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` to name new Threads
 through an OpenAI-compatible chat-completions endpoint and a gateway model

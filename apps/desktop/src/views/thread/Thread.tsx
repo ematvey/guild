@@ -214,8 +214,6 @@ function ThreadView(props: ThreadProps) {
   const personalAgent = pushed
     ? allAgents?.find((item) => item.is_personal && item.owner_user_id === pushed.id && item.status === "active")
     : undefined;
-  const boundAgentId = childTree?.chat_id === viewChatId ? childTree.agent_id : null;
-  const chatAgent = boundAgentId ? allAgents?.find((item) => item.id === boundAgentId) : personalAgent;
   // The open chat's server-side turn flag, from its status entry — the same
   // truth the sidebar spinner shows.
   const openStatus = viewChatId ? chatStatus[viewChatId] : undefined;
@@ -967,7 +965,6 @@ function ThreadView(props: ThreadProps) {
                       blocks={blocks}
                       loading={threadLoading}
                       viewChatId={viewChatId}
-                      memoryAgentId={!foreignChat && !chatArchived && chatAgent?.status === "active" ? boundAgentId ?? undefined : undefined}
                       navigating={navigating}
                       hasMore={hasMore}
                       loadingEarlier={loadingEarlier}
