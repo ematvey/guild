@@ -748,6 +748,13 @@ export class KagentTurns {
         || typeof part.data !== "object" || part.data === null) return [];
       const data = part.data as Record<string, unknown>;
       if (typeof data.id !== "string" || !data.id || typeof data.name !== "string" || !data.name || data.name === "ask_user") return [];
+      if (kind === "function_response" && typeof data.response === "object" && data.response !== null
+          && "error" in data.response && Object.keys(data.response).length === 1
+          && data.response.error === `error tool "${data.name}" requires confirmation, please approve or reject`) {
+        // ADK sends a placeholder with the same call ID as the eventual tool result.
+        // The A2A approval request represents this pause in the Thread.
+        return [];
+      }
       return [{ kind, id: kagentEventId(`tool:${command.id}:${data.id}`), name: data.name, data }];
     });
     if (!activity.length) return;
