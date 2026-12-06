@@ -184,6 +184,36 @@ describe("turn flow", () => {
     expect(activity[1].call_id).toBe(activity[0].blocks[0].id);
   });
 
+  it("keeps tool-round commentary out of the final answer and preserves parallel calls", async () => {
+    const chatId = await createChat();
+    const task = { id: crypto.randomUUID(), contextId: crypto.randomUUID() };
+    const activity = (kind: string, id: string) => ({
+      data: { id, name: "fixture_tool", ...(kind === "function_call" ? { args: {} } : { response: { ok: true } }) },
+      metadata: { "kagent.dev/a2a/part-type": kind },
+    });
+    const rounds = [
+      { artifactId: "tools", parts: [{ text: "Checking two sources." }, activity("function_call", "a"), activity("function_call", "b")] },
+      { artifactId: "results", parts: [activity("function_response", "a"), activity("function_response", "b")] },
+      { artifactId: "final", parts: [{ text: "Both sources agree." }] },
+    ];
+    stack.mock.setResponses([{
+      body: ({ body }) => [
+        { artifactUpdate: { taskId: task.id, contextId: task.contextId, artifact: rounds[0] } },
+        { task: { ...task, status: { state: "TASK_STATE_COMPLETED" }, artifacts: rounds } },
+      ].map((result) => `data: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`).join(""),
+    }]);
+    await submit(chatId, "Check two sources");
+    await waitFor(async () => (await assistantTexts(chatId)).includes("Both sources agree."));
+    const { rows } = await stack.env.app.platform.threads.listEventPage(stack.orgId, chatId, { limit: 50 });
+    const messages = rows.flatMap(({ event }) => event.type === "assistant_message" ? [event] : []);
+    const text = (message: typeof messages[number]) =>
+      message.blocks.flatMap((block) => block.type === "text" ? [block.text] : []);
+    expect(messages.filter((message) => message.step === 1).flatMap(text)).toEqual(["Checking two sources."]);
+    expect(messages.filter((message) => message.step === 2).flatMap(text)).toEqual(["Both sources agree."]);
+    expect(messages.flatMap((message) => message.blocks).filter(({ type }) => type === "tool_call")).toHaveLength(2);
+    expect(rows.filter(({ event }) => event.type === "tool_result")).toHaveLength(2);
+  });
+
   it("preserves artifact order, replaces interim text and excludes thoughts from live deltas", async () => {
     const chatId = await createChat();
     const { feed, runtime } = stack.env.app.platform;

@@ -45,9 +45,40 @@ function messageActivity(message?: A2aMessage): A2aPart[] {
   return message?.role === "ROLE_AGENT" && !message.metadata?.[HITL_EXTENSION] ? message.parts : [];
 }
 
+function hasToolActivity(parts: A2aPart[]): boolean {
+  return parts.some((part) => {
+    const kind = part.metadata?.["kagent.dev/a2a/part-type"];
+    return kind === "function_call" || kind === "function_response";
+  });
+}
+
 function taskActivity(task: A2aTask): A2aPart[] {
   return [...(task.history ?? []).flatMap(messageActivity), ...messageActivity(task.status.message),
     ...(task.artifacts ?? []).flatMap((artifact) => artifact.parts)];
+}
+
+/** ADK includes tool rounds in the Task's artifacts. Text through the
+ * last tool round is commentary. Subsequent artifacts compose the answer. */
+function answerTail<T>(items: readonly T[], hasTool: (item: T) => boolean): readonly T[] {
+  return items.slice(items.findLastIndex(hasTool) + 1);
+}
+
+function toolCommentary(artifacts: NonNullable<A2aTask["artifacts"]>): Map<string, string> {
+  const commentary = new Map<string, string>();
+  let text = "";
+  for (const artifact of artifacts) {
+    text += answerText(artifact.parts);
+    for (const part of artifact.parts) {
+      if (part.metadata?.["kagent.dev/a2a/part-type"] !== "function_call") continue;
+      const data = part.data as { id?: unknown; name?: unknown } | undefined;
+      if (typeof data?.id === "string" && data.name !== "ask_user" && text.trim()) {
+        commentary.set(data.id, text);
+      }
+      text = "";
+    }
+    if (hasToolActivity(artifact.parts)) text = "";
+  }
+  return commentary;
 }
 
 /** Projects kagent's task into Guild's Thread and existing member feed.
@@ -55,7 +86,7 @@ function taskActivity(task: A2aTask): A2aPart[] {
 export class KagentTurns {
   private readonly projectingApprovals = new Map<string, Promise<void>>();
   private readonly resuming = new Set<string>();
-  private readonly live = new Map<string, LiveBuffers & { commandId: string; artifacts: Map<string, LiveBuffers> }>();
+  private readonly live = new Map<string, LiveBuffers & { commandId: string; artifacts: Map<string, LiveBuffers & { toolActivity: boolean }> }>();
   private readonly settling = new Set<string>();
   private readonly sessionClient: Client;
   private readonly naming = new Set<string>();
@@ -681,7 +712,7 @@ export class KagentTurns {
         }
         await this.projectRun(command);
         if (task.status.state === "TASK_STATE_INPUT_REQUIRED") {
-          await this.projectActivity(command, taskActivity(task));
+          await this.projectActivity(command, taskActivity(task), task.artifacts);
           await this.projectPause(command, task);
           const question = this.pendingQuestion(task);
           const first = this.approvalCalls(task)[0];
@@ -744,7 +775,7 @@ export class KagentTurns {
   private async projectUpdate(command: KagentCommand, event: A2aUpdate): Promise<void> {
     await this.projectActivity(command, event.task ? taskActivity(event.task) : [
       ...messageActivity(event.statusUpdate?.status.message), ...(event.artifactUpdate?.artifact.parts ?? []),
-    ]);
+    ], event.task?.artifacts ?? (event.artifactUpdate ? [event.artifactUpdate.artifact] : []));
     const status = event.task?.status ?? event.statusUpdate?.status;
     const taskId = event.task?.id ?? event.statusUpdate?.taskId;
     const contextId = event.task?.contextId ?? event.statusUpdate?.contextId;
@@ -761,6 +792,7 @@ export class KagentTurns {
     if (event.task?.artifacts) {
       stream.artifacts = new Map(event.task.artifacts.map((artifact) => [artifact.artifactId, {
         text: answerText(artifact.parts), thinking: artifactReasoningSummary(artifact),
+        toolActivity: hasToolActivity(artifact.parts),
       }]));
     } else if (event.artifactUpdate) {
       const { artifact, append } = event.artifactUpdate;
@@ -768,13 +800,14 @@ export class KagentTurns {
       stream.artifacts.set(artifact.artifactId, {
         text: (previous?.text ?? "") + answerText(artifact.parts),
         thinking: artifactReasoningSummary(artifact) || previous?.thinking || "",
+        toolActivity: previous?.toolActivity === true || hasToolActivity(artifact.parts),
       });
     } else return;
 
     const previousText = stream.text;
     const previousThinking = stream.thinking;
     const artifacts = [...stream.artifacts.values()];
-    stream.text = artifacts.map(({ text }) => text).join("");
+    stream.text = answerTail(artifacts, (artifact) => artifact.toolActivity).map(({ text }) => text).join("");
     stream.thinking = artifacts.map(({ thinking }) => thinking).filter(Boolean).join("\n\n").slice(0, 4_000);
     if (stream.text === previousText && stream.thinking === previousThinking) return;
     // Deltas are append-only. Artifact revisions reach the next Thread snapshot.
@@ -787,7 +820,10 @@ export class KagentTurns {
     this.sink?.dirty(command.chat_id);
   }
 
-  private async projectActivity(command: KagentCommand, parts: A2aPart[]): Promise<void> {
+  private async projectActivity(
+    command: KagentCommand, parts: A2aPart[], artifacts: NonNullable<A2aTask["artifacts"]> = [],
+  ): Promise<void> {
+    const commentary = toolCommentary(artifacts);
     const activity = parts.flatMap((part) => {
       const kind = part.metadata?.["kagent.dev/a2a/part-type"];
       if ((kind !== "function_call" && kind !== "function_response")
@@ -801,7 +837,7 @@ export class KagentTurns {
         // The A2A approval request represents this pause in the Thread.
         return [];
       }
-      return [{ kind, id: kagentEventId(`tool:${command.id}:${data.id}`), name: data.name, data }];
+      return [{ kind, id: kagentEventId(`tool:${command.id}:${data.id}`), name: data.name, data, commentary: commentary.get(data.id) }];
     });
     if (!activity.length) return;
     const chat = command.chat_id;
@@ -809,13 +845,17 @@ export class KagentTurns {
       await this.stores.turnCommands.lockHostedCommand(chat, command.id, db);
       let anchor = await this.stores.threads.projectedActivityAnchor(chat, kagentEventId(`activity:${command.id}`), db);
       const turn = anchor?.turn ?? (await this.stores.threads.latestTurn(chat, db)) + 1;
-      for (const { kind, id, name, data } of activity) {
+      for (const { kind, id, name, data, commentary } of activity) {
         const response = data.response;
         const fields = typeof response === "object" && response !== null ? response as Record<string, unknown> : undefined;
         const error = fields?.isError === true || Boolean(fields?.error);
+        const usage = { tokens_in: 0, tokens_out: 0, cost_usd: 0 };
+        if (kind === "function_call" && commentary) {
+          await insertEvent(db, chat, kagentEventId(`progress:${id}`),
+            assistantMessageEvent(turn, 1, [{ type: "text", text: commentary }], usage, ""));
+        }
         const event = kind === "function_call"
-          ? assistantMessageEvent(turn, 1, [{ type: "tool_call", id, name, arguments: JSON.stringify(data.args ?? {}) }],
-            { tokens_in: 0, tokens_out: 0, cost_usd: 0 }, "")
+          ? assistantMessageEvent(turn, 1, [{ type: "tool_call", id, name, arguments: JSON.stringify(data.args ?? {}) }], usage, "")
           : toolResultEvent(turn, 1, id, name, typeof response === "string" ? response : JSON.stringify(response ?? null), error);
         if (anchor?.call_id === id && anchor.type === event.type) continue;
         const eventId = kagentEventId(anchor ? `${event.type}:${id}` : `activity:${command.id}`);
@@ -831,8 +871,9 @@ export class KagentTurns {
     const chat = command.chat_id;
     const id = kagentEventId(`result:${command.id}`);
     const failed = task?.status.state !== "TASK_STATE_COMPLETED";
-    if (task) await this.projectActivity(command, taskActivity(task));
-    const text = task?.artifacts?.map((artifact) => answerText(artifact.parts)).join("") ?? "";
+    if (task) await this.projectActivity(command, taskActivity(task), task.artifacts);
+    const text = answerTail(task?.artifacts ?? [], (artifact) => hasToolActivity(artifact.parts))
+      .map((artifact) => answerText(artifact.parts)).join("");
     const summary = task?.artifacts?.map(artifactReasoningSummary).filter(Boolean).join("\n\n").slice(0, 4_000);
     const usage = { tokens_in: reportedUsage?.tokensIn ?? 0, tokens_out: reportedUsage?.tokensOut ?? 0, cost_usd: 0 };
     const detail = answerText(task?.status.message?.parts ?? [])
