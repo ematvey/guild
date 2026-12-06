@@ -24,6 +24,7 @@ export function oidcProviderKey(provider: OidcProviderConfig): string {
 export interface KagentConfig {
   url: string;
   personalAgent: string;
+  managedAgent?: { target: string; harness: string; modelConfig: string; organizationMcpServer?: string };
   hostedFilesOrigin?: string;
   titleModel?: { url: string; model: string };
   agents: ReadonlyMap<string, string>;
@@ -233,7 +234,16 @@ function parseOidcProvider(env: NodeJS.ProcessEnv): OidcProviderConfig | undefin
 function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
   const name = "[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?";
   const endpoint = new RegExp(`^${name}/${name}$`);
-  const personalAgent = env.GUILD_KAGENT_PERSONAL_AGENT?.trim() || "kagent/guild-assistant";
+  const target = env.GUILD_KAGENT_MANAGED_AGENT?.trim();
+  const harness = env.GUILD_KAGENT_HARNESS?.trim();
+  const modelConfig = env.GUILD_KAGENT_MODEL_CONFIG?.trim();
+  const organizationMcpServer = env.GUILD_KAGENT_ORGANIZATION_MCP_SERVER?.trim() || undefined;
+  const localName = new RegExp(`^${name}$`);
+  if (target && (!endpoint.test(target) || !harness || !localName.test(harness) ||
+      !modelConfig || !localName.test(modelConfig) || (organizationMcpServer && !localName.test(organizationMcpServer)))) {
+    throw new Error("Managed kagent Agent requires a namespace/name target and local Harness and ModelConfig names");
+  }
+  const personalAgent = target || env.GUILD_KAGENT_PERSONAL_AGENT?.trim() || "kagent/guild-assistant";
   if (!endpoint.test(personalAgent)) throw new Error("GUILD_KAGENT_PERSONAL_AGENT must be namespace/name");
   const configured: unknown = JSON.parse(env.GUILD_KAGENT_AGENTS || "{}");
   if (!configured || typeof configured !== "object" || Array.isArray(configured)) {
@@ -259,6 +269,7 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
     url: parseUrl(env.GUILD_KAGENT_URL || "http://kagent-controller.kagent.svc.cluster.local:8083", "GUILD_KAGENT_URL"),
     personalAgent,
     agents,
+    ...(target && harness && modelConfig ? { managedAgent: { target, harness, modelConfig, organizationMcpServer } } : {}),
     ...(filesOrigin ? { hostedFilesOrigin: parseUrl(filesOrigin, "GUILD_HOSTED_FILES_ORIGIN") } : {}),
     ...(completionUrl && titleModel ? { titleModel: { url: completionUrl.href, model: titleModel } } : {}),
   };

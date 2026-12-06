@@ -24,7 +24,12 @@ spec:
       labels:
         app: guild
     spec:
+      {{- if .Values.managedAgent.enabled }}
+      serviceAccountName: {{ .Release.Name }}-agent-manager
+      automountServiceAccountToken: true
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       {{- with .Values.hostAliases }}
       hostAliases:
         {{- toYaml . | nindent 8 }}
@@ -43,6 +48,16 @@ spec:
             {{- end }}
             - name: GUILD_API_URL
               value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.managedAgent.enabled }}
+            - name: GUILD_KAGENT_MANAGED_AGENT
+              value: {{ printf "%s/%s-managed" .Values.kagentNamespace .Release.Name | quote }}
+            - name: GUILD_KAGENT_HARNESS
+              value: {{ required "managedAgent.harness is required" .Values.managedAgent.harness | quote }}
+            - name: GUILD_KAGENT_MODEL_CONFIG
+              value: {{ required "managedAgent.modelConfig is required" .Values.managedAgent.modelConfig | quote }}
+            - name: GUILD_KAGENT_ORGANIZATION_MCP_SERVER
+              value: {{ .Values.managedAgent.organizationMcpServer | quote }}
             {{- end }}
             - name: GUILD_KAGENT_URL
               value: http://kagent-controller.{{ .Values.kagentNamespace }}.svc.cluster.local:8083
@@ -125,4 +140,9 @@ spec:
     {{- end }}
     {{- with .Values.oidcEgress }}
     {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if .Values.managedAgent.enabled }}
+    {{- with .Values.managedAgent.apiEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
     {{- end }}

@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import type { KagentConfig } from "../config.js";
 import type { ThreadQuestion } from "@guild/wire/rest";
 import { createSseDecoder } from "../platform/provider/sse.js";
 
@@ -217,4 +219,78 @@ export class Kagent {
   async cancel(id: string, signal: AbortSignal, traceparent?: string): Promise<A2aTask> {
     return unwrap(await (await this.request("CancelTask", { id }, signal, false, traceparent)).json());
   }
+}
+
+/** Reconcile the installation's primary hosted Agent against existing platform resources. */
+export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["managedAgent"]>, systemPrompt: string): Promise<void> {
+  const [namespace, name] = managed.target.split("/") as [string, string];
+  const credentials = "/var/run/secrets/kubernetes.io/serviceaccount";
+  const [token, ca] = await Promise.all([
+    readFile(`${credentials}/token`, "utf8"),
+    readFile(`${credentials}/ca.crt`, "utf8"),
+  ]);
+  const base = `https://kubernetes.default.svc/apis/api.kagent.dev/v1alpha3/namespaces/${namespace}`;
+  const request = (path: string, method: string, body?: unknown) => {
+    const options = {
+      method,
+      tls: { ca },
+      headers: {
+        authorization: `Bearer ${token.trim()}`,
+        "content-type": method === "PATCH" ? "application/merge-patch+json" : "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    };
+    return fetch(base + path, options);
+  };
+
+  const ownership = "guild.dev/managed-agent";
+  async function reconcile(kind: string, collection: string, spec: Record<string, unknown>): Promise<void> {
+    const path = `/${collection}/${name}`;
+    const current = await request(path, "GET");
+    if (current.status === 404) {
+      await current.body?.cancel();
+      const created = await request(`/${collection}`, "POST", {
+        apiVersion: "api.kagent.dev/v1alpha3",
+        kind,
+        metadata: { name, namespace, annotations: { [ownership]: managed.target } },
+        spec,
+      });
+      await created.body?.cancel();
+      if (!created.ok) throw new Error(`Kubernetes rejected Guild ${kind} creation (HTTP ${created.status})`);
+      return;
+    }
+    if (!current.ok) {
+      await current.body?.cancel();
+      throw new Error(`Kubernetes rejected Guild ${kind} lookup (HTTP ${current.status})`);
+    }
+    const { metadata } = await current.json() as {
+      metadata: { resourceVersion: string; annotations?: Record<string, string> };
+    };
+    if (metadata.annotations?.[ownership] !== managed.target) {
+      throw new Error(`Guild ${kind} ${managed.target} is already owned by another manager`);
+    }
+    const updated = await request(path, "PATCH", { metadata: { resourceVersion: metadata.resourceVersion }, spec });
+    await updated.body?.cancel();
+    if (!updated.ok) throw new Error(`Kubernetes rejected Guild ${kind} update (HTTP ${updated.status})`);
+  }
+
+  const machine = { kind: "RemoteMCPServer", name: "guild-machine-tools" };
+  await reconcile("AgentTemplate", "agenttemplates", {
+    description: "Guild Assistant",
+    systemPrompt,
+    modelConfig: { name: managed.modelConfig },
+    tools: [
+      { mcp: { server: machine, tools: ["project_status", "project_read_text"] } },
+      { mcp: { server: machine, tools: ["project_write_text", "project_execute"], requireApproval: true } },
+      ...(managed.organizationMcpServer ? [{
+        mcp: { server: { kind: "RemoteMCPServer", name: managed.organizationMcpServer } },
+      }] : []),
+    ],
+  });
+  await reconcile("Agent", "agents", {
+    template: { ref: { name } },
+    harnessRef: { name: managed.harness },
+    egressPolicyRefs: [{ name: "guild-hosted-files" }],
+  });
 }

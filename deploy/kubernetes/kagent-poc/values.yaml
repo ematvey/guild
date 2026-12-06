@@ -19,3 +19,11 @@ data:
 oidcEgress: []
 # Local DNS overrides for private installation services.
 hostAliases: []
+# Use an existing kagent Harness and ModelConfig in kagentNamespace.
+managedAgent:
+  enabled: false
+  harness: ""
+  modelConfig: ""
+  organizationMcpServer: ""
+  # Installation-specific NetworkPolicy egress to the Kubernetes API.
+  apiEgress: []

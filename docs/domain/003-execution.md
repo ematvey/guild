@@ -2,6 +2,13 @@
 
 Guild admits Member requests and projects results into Threads, Activity and Routine history. kagent executes hosted Turns and owns their runtime state.
 
+
+The managed hosted Assistant uses a Guild-owned kagent AgentTemplate and Agent.
+The installation selects an existing Harness and ModelConfig. Guild attaches
+its machine tools and hosted-file egress policy, and can bind an existing
+organization MCP endpoint. kagent owns compilation and Session revision
+pinning.
+
 ## Admitting a Turn
 
 A Member submits a message to their Thread. Guild validates the request, checks current Agent access and adopts an unbound Thread into the Member's personal Agent. Guild provisions the personal Agent without consulting the historical model catalog. A Member can select an Agent before execution. The configured mapping resolves the Guild Agent to a kagent Agent for a new Session. A Thread with a pinned kagent Session keeps its stored target while the Guild Agent still has a mapping and the Member can use it.
