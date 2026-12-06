@@ -217,7 +217,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
 
   const sidebar = (
     <>
-      <div className="flex h-16 shrink-0 items-center gap-3 border-b border-sidebar-border px-4">
+      <div className="flex h-16 shrink-0 items-center gap-3 border-b border-border px-4">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card">
           <img src="/brand/guild-icon-light.svg" alt="" className="size-5 dark:hidden" />
           <img src="/brand/guild-icon-dark.svg" alt="" className="hidden size-5 dark:block" />
@@ -282,7 +282,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
 
   return (
     <div className="guild-sidebar-theme flex h-dvh bg-sidebar text-foreground">
-      <aside className="hidden w-56 shrink-0 flex-col border-r border-sidebar-border text-sidebar-foreground md:flex xl:w-60">{sidebar}</aside>
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-border text-sidebar-foreground md:flex xl:w-60">{sidebar}</aside>
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-3 sm:px-6">
           <Sheet open={isMobile && drawerOpen} onOpenChange={setDrawerOpen}>

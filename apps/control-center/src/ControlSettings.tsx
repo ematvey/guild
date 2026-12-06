@@ -109,14 +109,14 @@ function ManagedAssistantSettings() {
               <fieldset disabled={saving} className="space-y-4">
                 <label className="grid gap-1 text-sm">
                   Harness
-                  <select className="rounded-md border bg-background p-2" value={settings.harness}
+                  <select className="rounded-md border border-input bg-background p-2" value={settings.harness}
                     onChange={(event) => setSettings({ ...settings, harness: event.currentTarget.value })}>
                     {settings.harnesses.map((name) => <option key={name}>{name}</option>)}
                   </select>
                 </label>
                 <label className="grid gap-1 text-sm">
                   System prompt
-                  <textarea className="min-h-56 w-full resize-y rounded-md border bg-background px-3 py-2 leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" value={settings.prompt}
+                  <textarea className="min-h-56 w-full resize-y rounded-md border border-input bg-background px-3 py-2 leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" value={settings.prompt}
                     maxLength={32768} required
                     onChange={(event) => setSettings({ ...settings, prompt: event.currentTarget.value })} />
                 </label>
@@ -173,7 +173,7 @@ function AssistantRegistry() {
       {!registry && !error && <p role="status" className="p-4 text-sm text-muted-foreground">Loading Agents…</p>}
       {registry && (
         <>
-          <form id="guild-provision-agent" hidden={!provisionOpen} className="space-y-3 border-t bg-background p-4 sm:p-5" onSubmit={(event) => {
+          <form id="guild-provision-agent" hidden={!provisionOpen} className="space-y-3 border-t border-border bg-background p-4 sm:p-5" onSubmit={(event) => {
             event.preventDefault();
             run(async () => {
               await provisionAssistant(name, harness, prompt.trim() ? prompt : undefined);
@@ -187,12 +187,12 @@ function AssistantRegistry() {
             <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2" disabled={pending}>
               <label className="grid gap-1 text-sm">
                 Agent name
-                <input className="rounded-md border bg-background p-2" required pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                <input className="rounded-md border border-input bg-background p-2" required pattern="[a-z0-9]+(-[a-z0-9]+)*"
                   value={name} onChange={(event) => setName(event.currentTarget.value)} />
               </label>
               <label className="grid gap-1 text-sm">
                 Harness
-                <select className="rounded-md border bg-background p-2" required value={harness}
+                <select className="rounded-md border border-input bg-background p-2" required value={harness}
                   onChange={(event) => setHarness(event.currentTarget.value)}>
                   <option value="">Select a Harness</option>
                   {registry.harnesses.map((item) => <option key={item}>{item}</option>)}
@@ -200,7 +200,7 @@ function AssistantRegistry() {
               </label>
               <label className="grid min-w-0 gap-1 text-sm sm:col-span-2">
                 System prompt
-                <textarea className="min-h-24 rounded-md border bg-background p-2" value={prompt}
+                <textarea className="min-h-24 rounded-md border border-input bg-background p-2" value={prompt}
                   placeholder="Use the default Guild prompt" maxLength={32768}
                   onChange={(event) => setPrompt(event.currentTarget.value)} />
               </label>
@@ -212,18 +212,18 @@ function AssistantRegistry() {
             <Input type="search" aria-label="Search Agent registry" placeholder="Search Agents"
               className="pl-9" value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
           </div>
-          {agents?.length === 0 && <p className="border-t p-5 text-sm text-muted-foreground">No Agents match your search.</p>}
-          <ul className="max-h-[34rem] divide-y overflow-y-auto border-t">
+          {agents?.length === 0 && <p className="border-t border-border p-5 text-sm text-muted-foreground">No Agents match your search.</p>}
+          <ul className="max-h-[34rem] divide-y divide-border overflow-y-auto border-t border-border">
             {agents?.map((agent) => (
               <li key={agent.uid} className="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:px-5">
                 <div className="min-w-0">
                   <div className="break-words text-sm font-medium">{agent.target}</div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                    <span className="rounded border px-1.5 py-0.5">{agent.guildProvisioned ? "Guild-provisioned" : "External"}</span>
+                    <span className="rounded border border-border px-1.5 py-0.5">{agent.guildProvisioned ? "Guild-provisioned" : "External"}</span>
                     <span className="break-all">{agent.harness}</span>
                   </div>
                 </div>
-                <select aria-label={`Availability of ${agent.target}`} className="rounded-md border bg-background p-2 text-sm"
+                <select aria-label={`Availability of ${agent.target}`} className="rounded-md border border-input bg-background p-2 text-sm"
                   disabled={pending} value={agent.override === null ? "default" : String(agent.override)}
                   onChange={(event) => {
                     const choice = event.currentTarget.value;

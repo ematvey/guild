@@ -11,3 +11,71 @@
 .control-surface header p {
   white-space: normal;
 }
+
+html[data-surface="control"] {
+  --background: #f7f9fc;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --foreground: #1c2738;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: #edf1f7;
+  --muted-foreground: #53637b;
+  --secondary: #eaf0f8;
+  --secondary-foreground: #263853;
+  --accent: #e9eff9;
+  --accent-foreground: #213d6c;
+  --border: #e0e6ef;
+  --input: #cbd5e3;
+  --primary: #365c99;
+  --primary-foreground: #ffffff;
+  --ring: #4c72b1;
+}
+
+html.dark[data-surface="control"] {
+  color-scheme: dark;
+  --background: #151a23;
+  --card: #1b2230;
+  --popover: #212a3a;
+  --foreground: #e6ecf5;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: #232c3b;
+  --muted-foreground: #a2b0c5;
+  --secondary: #273345;
+  --secondary-foreground: #d9e3f2;
+  --accent: #29384e;
+  --accent-foreground: #deebfd;
+  --border: #2b3648;
+  --input: #3a4960;
+  --primary: #8aafea;
+  --primary-foreground: #142239;
+  --ring: #a2c3f7;
+}
+
+html[data-surface="control"] .guild-sidebar-theme {
+  --sidebar: #eff3f9;
+  --sidebar-foreground: #233148;
+  --sidebar-accent: #e5ecf7;
+  --guild-sidebar-selection: #dce8fa;
+  --guild-sidebar-selection-text: #264c86;
+}
+
+html.dark[data-surface="control"] .guild-sidebar-theme {
+  --sidebar: #181f2c;
+  --sidebar-foreground: #dce5f2;
+  --sidebar-accent: #262f40;
+  --guild-sidebar-selection: #283b58;
+  --guild-sidebar-selection-text: #d8e8ff;
+}
+
+@layer base {
+  html[data-surface="control"] :where(*, ::before, ::after) {
+    border-color: var(--border);
+  }
+}
+
+.control-surface :is(select, textarea):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
