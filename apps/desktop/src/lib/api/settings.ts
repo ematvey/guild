@@ -221,3 +221,17 @@ export function putIntegrationTool(id: string, toolName: string, body: unknown):
 export function reviewRegistryItem(kind: string, slug: string, body: unknown): Promise<void> {
   return request<void>("POST", registryReviewPath(kind, slug), body);
 }
+
+type ManagedAssistant = { enabled: false } | {
+  enabled: true;
+  prompt: string;
+  harness: string;
+  harnesses: string[];
+};
+const MANAGED_ASSISTANT_PATH = "/api/v1/org/managed-assistant";
+export function getManagedAssistant() {
+  return request<ManagedAssistant>("GET", MANAGED_ASSISTANT_PATH);
+}
+export function saveManagedAssistant(prompt: string, harness: string) {
+  return request<ManagedAssistant>("PUT", MANAGED_ASSISTANT_PATH, { prompt, harness });
+}

@@ -71,7 +71,10 @@ import { ControlSettings } from "./ControlSettings";
 
 const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const APPS = { ...APPS_HOME, management: true } as const;
-const SECTIONS = SETTINGS_SECTIONS.filter(({ group }) => group === "workspace");
+const SECTIONS = [
+  ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
+  { id: "managed-assistant" as const, label: "Assistant", icon: <Bot />, admin: true },
+];
 
 function Management({ profile, signOut }: { profile: Profile; signOut: () => void }) {
   const member = useMemberProfile();
@@ -192,7 +195,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         ...(admin ? [{ label: "Apps", icon: <LayoutGrid />, active: !!route.apps, destination: { apps: APPS } }] : []),
       ],
     },
-    { label: "Administration", items: settings(["users", "teams"]) },
+    { label: "Administration", items: settings(["users", "teams", "managed-assistant"]) },
     {
       label: "Monitoring",
       items: admin

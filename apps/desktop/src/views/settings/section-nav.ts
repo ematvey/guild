@@ -60,6 +60,7 @@ const SECTION_DETAILS = {
   notifications: null,
   machine: null,
   usage: null,
+  "managed-assistant": null,
   users: entityDetailCodec,
   teams: entityDetailCodec,
   mcp: rowDetailCodec,
@@ -78,6 +79,7 @@ export function isSettingsSection(id: string): id is SettingsSectionId {
 /** The workspace sections only an admin may open. */
 const ADMIN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set<SettingsSectionId>([
   "usage",
+  "managed-assistant",
   "users",
   "teams",
   "registry",

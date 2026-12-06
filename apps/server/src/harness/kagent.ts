@@ -221,16 +221,23 @@ export class Kagent {
   }
 }
 
-/** Reconcile the installation's primary hosted Agent against existing platform resources. */
-export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["managedAgent"]>, systemPrompt: string): Promise<void> {
-  const [namespace, name] = managed.target.split("/") as [string, string];
+export const MANAGED_AGENT_SETTINGS = "managed_agent_settings";
+export const DEFAULT_MANAGED_PROMPT = "You are Guild Assistant. Help the member get their work done.";
+
+export function managedAgentSettings(managed: NonNullable<KagentConfig["managedAgent"]>, saved: string | null) {
+  return saved === null
+    ? { prompt: DEFAULT_MANAGED_PROMPT, harness: managed.harness }
+    : JSON.parse(saved) as { prompt: string; harness: string };
+}
+
+async function kubernetesKagent(namespace: string) {
   const credentials = "/var/run/secrets/kubernetes.io/serviceaccount";
   const [token, ca] = await Promise.all([
     readFile(`${credentials}/token`, "utf8"),
     readFile(`${credentials}/ca.crt`, "utf8"),
   ]);
   const base = `https://kubernetes.default.svc/apis/api.kagent.dev/v1alpha3/namespaces/${namespace}`;
-  const request = (path: string, method: string, body?: unknown) => {
+  return (path: string, method: string, body?: unknown) => {
     const options = {
       method,
       tls: { ca },
@@ -244,6 +251,22 @@ export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["man
     return fetch(base + path, options);
   };
 
+}
+export async function managedAgentHarnesses(managed: NonNullable<KagentConfig["managedAgent"]>): Promise<string[]> {
+  const request = await kubernetesKagent(managed.target.split("/")[0]!);
+  const response = await request("/harnesses", "GET");
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Kubernetes rejected Harness listing (HTTP ${response.status})`);
+  }
+  const { items } = await response.json() as { items: { metadata: { name: string } }[] };
+  return items.map(({ metadata }) => metadata.name).sort();
+}
+
+/** Reconcile the installation's primary hosted Agent against existing platform resources. */
+export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["managedAgent"]>, systemPrompt: string): Promise<void> {
+  const [namespace, name] = managed.target.split("/") as [string, string];
+  const request = await kubernetesKagent(namespace);
   const ownership = "guild.dev/managed-agent";
   async function reconcile(kind: string, collection: string, spec: Record<string, unknown>): Promise<void> {
     const path = `/${collection}/${name}`;

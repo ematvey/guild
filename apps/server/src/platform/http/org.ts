@@ -6,6 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
+import { MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentSettings, reconcileGuildAgent } from "../../harness/kagent.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
 
@@ -20,6 +21,45 @@ const LOGO_TYPES: ReadonlyArray<readonly [string, string]> = [
 const LOGO_MAX_BYTES = 2 * 1024 * 1024;
 
 export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, objects: ObjectStore): void {
+  let saving = false;
+  app.get("/api/v1/org/managed-assistant", async (req) => {
+    const admin = await requireAdminUser(identity, req);
+    if (admin.org_id !== await identity.oidc.firstOrgId()) {
+      throw ApiError.forbidden("Only administrators of the installation organization can manage the Assistant");
+    }
+    const managed = identity.config.kagent.managedAgent;
+    if (!managed) return { enabled: false } as const;
+    const [saved, harnesses] = await Promise.all([
+      identity.kv.get(MANAGED_AGENT_SETTINGS),
+      managedAgentHarnesses(managed),
+    ]);
+    return { enabled: true, ...managedAgentSettings(managed, saved), harnesses } as const;
+  });
+
+  app.put("/api/v1/org/managed-assistant", async (req) => {
+    const admin = await requireAdminUser(identity, req);
+    if (admin.org_id !== await identity.oidc.firstOrgId()) {
+      throw ApiError.forbidden("Only administrators of the installation organization can manage the Assistant");
+    }
+    const managed = identity.config.kagent.managedAgent;
+    if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
+    const { prompt, harness } = requireJsonBody(req);
+    if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 32768 || typeof harness !== "string") {
+      throw ApiError.badRequest("A Harness and a prompt of up to 32768 characters are required");
+    }
+    if (saving) throw ApiError.conflict("assistant_save_in_progress", "Another Assistant update is in progress");
+    saving = true;
+    try {
+      const harnesses = await managedAgentHarnesses(managed);
+      if (!harnesses.includes(harness)) throw ApiError.badRequest("Select an existing Harness");
+      await reconcileGuildAgent({ ...managed, harness }, prompt);
+      await identity.kv.put(MANAGED_AGENT_SETTINGS, JSON.stringify({ prompt, harness }));
+      return { enabled: true, prompt, harness, harnesses } as const;
+    } finally {
+      saving = false;
+    }
+  });
+
   app.get("/api/v1/org", async (req, reply) => {
     const user = await requireUser(identity, req);
     const [org, telemetry] = await Promise.all([
