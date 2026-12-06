@@ -158,6 +158,8 @@ export function ThreadComposer({
   composer,
   sending,
   approval,
+  agentSelector,
+  externalAgentWarning,
   viewChatId,
   blocks,
   busy,
@@ -179,6 +181,8 @@ export function ThreadComposer({
     accountDefault: string;
     pickApprovalMode: (mode: keyof typeof APPROVAL_MODES) => void;
   };
+  agentSelector?: React.ReactNode;
+  externalAgentWarning?: boolean;
   viewChatId: string | null;
   blocks: RenderBlock[];
   busy: boolean;
@@ -502,6 +506,11 @@ export function ThreadComposer({
             aria-label="Message"
             className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-3 pb-2 pt-3 text-foreground shadow-none"
           />
+          {externalAgentWarning && (
+            <p className="px-3 pb-1 text-sm text-muted-foreground">
+              External Agent. Guild machine control and hosted-file access may be unavailable.
+            </p>
+          )}
           {/* One line, never wrapping: on narrow screens the labeled badges
               collapse to their icons (text stays in the title tooltip). */}
           <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-1">
@@ -519,6 +528,7 @@ export function ThreadComposer({
               </Button>
               <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
+              {agentSelector}
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
               {!assistantInbox && (

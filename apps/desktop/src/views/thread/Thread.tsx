@@ -990,34 +990,31 @@ function ThreadView(props: ThreadProps) {
                   </GenuiHostContext.Provider>
                 </PreviewProvider>
 
-                {!viewChatId && !!workspace?.assistant_options?.length && (
-                  <div className="mx-auto w-full max-w-3xl px-4 pb-2">
-                    <label className="flex flex-wrap items-center gap-2 text-sm">
-                      Agent
-                      <select className="max-w-full rounded-md border bg-background px-2 py-1"
-                        value={kagentAgentUid} disabled={busy || navigating}
-                        onChange={(event) => setKagentAgentUid(event.currentTarget.value)}>
-                        <option value="">Default Guild Agent</option>
-                        {kagentAgentUid && !chosenKagentAgent && (
-                          <option value={kagentAgentUid} disabled>Selected Agent is no longer available</option>
-                        )}
-                        {workspace.assistant_options.map((agent) => (
-                          <option key={agent.uid} value={agent.uid}>{agent.displayName ?? agent.target}{agent.guildProvisioned ? "" : " (external)"}</option>
-                        ))}
-                      </select>
-                    </label>
-                    {chosenKagentAgent && !chosenKagentAgent.guildProvisioned && (
-                      <p className="pt-1 text-sm text-muted-foreground">
-                        External Agent. Guild machine control and hosted-file access may be unavailable.
-                      </p>
-                    )}
-                  </div>
-                )}
                 <ThreadComposer
                   assistantInbox={assistantInbox}
                   composer={composer}
                   sending={outgoing}
                   approval={approval}
+                  agentSelector={!viewChatId && !!workspace?.assistant_options?.length && !assistantInbox && (
+                    <select
+                      aria-label="Agent"
+                      title="Agent"
+                      className="min-w-0 max-w-36 truncate rounded-md bg-transparent px-1.5 py-1 text-sm text-foreground enabled:hover:bg-accent"
+                      value={kagentAgentUid} disabled={navigating || holdingFirstSend}
+                      onChange={(event) => setKagentAgentUid(event.currentTarget.value)}
+                    >
+                      <option value="">Default Guild Agent</option>
+                      {kagentAgentUid && !chosenKagentAgent && (
+                        <option value={kagentAgentUid} disabled>Agent unavailable</option>
+                      )}
+                      {workspace.assistant_options.map((agent) => (
+                        <option key={agent.uid} value={agent.uid}>
+                          {agent.displayName ?? agent.target}{agent.guildProvisioned ? "" : " (external)"}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  externalAgentWarning={!viewChatId && !!chosenKagentAgent && !chosenKagentAgent.guildProvisioned}
                   viewChatId={viewChatId}
                   blocks={blocks}
                   busy={busy}
