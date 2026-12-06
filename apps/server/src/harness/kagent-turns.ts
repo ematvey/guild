@@ -20,7 +20,7 @@ import { ApiError } from "../platform/errors.js";
 import type { createStores } from "../platform/stores.js";
 import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
-import { answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
+import { AGENT_AVAILABILITY, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 const sessionNameRequest = protobuf.parse(`
@@ -62,7 +62,7 @@ export class KagentTurns {
   constructor(
     private readonly config: KagentConfig,
     private readonly pool: PlatformPool,
-    private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity" | "attachments">,
+    private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity" | "attachments" | "kv" | "oidc">,
     private readonly agents: Pick<AgentStore, "requireAccess" | "runs">,
     private readonly log: Logger,
     private readonly memoryConfig: Config["hindsight"],
@@ -129,10 +129,25 @@ export class KagentTurns {
     if (!ref || ref.org_id !== orgId || ref.user_id !== owner.user_id) throw ApiError.notFound("no such Agent Thread");
     const { agent } = await this.agents.requireAccess(await this.stores.identity.getUser(owner.user_id), ref.agent_id, "use");
     if (agent.status !== "active") throw ApiError.conflict("agent_inactive", "This Agent is inactive");
-    const target = this.config.agents.get(agent.id) ?? (agent.is_personal ? this.config.personalAgent : undefined);
+    let target = this.config.agents.get(agent.id) ?? (agent.is_personal ? this.config.personalAgent : undefined);
     if (!target) throw ApiError.conflict("agent_not_configured", "This Agent has no kagent mapping");
     const session = await this.stores.conversations.sessionOf(chatId, orgId, owner.user_id);
     if (!session) throw ApiError.notFound("no such thread");
+    const managed = this.config.managedAgent;
+    const selectable = managed && agent.is_personal && !this.config.agents.has(agent.id)
+      && !session.agent && orgId === await this.stores.oidc.firstOrgId();
+    if (input.kagentAgentUid && !selectable) {
+      throw ApiError.conflict("agent_selection_locked", "Select a registry Agent when starting a new personal Thread");
+    }
+    if (selectable) {
+      const saved = await this.stores.kv.get(AGENT_AVAILABILITY);
+      const options = (await kagentRegistry(managed, saved)).filter((entry) => entry.available && entry.ready);
+      const chosen = input.kagentAgentUid
+        ? options.find((entry) => entry.uid === input.kagentAgentUid)
+        : options.find((entry) => entry.target === target) ?? options.find((entry) => entry.guildProvisioned);
+      if (!chosen) throw ApiError.conflict("agent_unavailable", "Choose an available kagent Agent");
+      target = chosen.target;
+    }
     const upstreamAgent = session.agent ?? target;
     const command = await this.stores.turnCommands.admitKagent(chatId, orgId, input.requestId, agent.id, upstreamAgent);
     this.observe(this.send(command, input, agent.id, upstreamAgent, session.sessionId));

@@ -236,3 +236,23 @@ export function getManagedAssistant() {
 export function saveManagedAssistant(prompt: string, harness: string) {
   return request<ManagedAssistant>("PUT", MANAGED_ASSISTANT_PATH, { prompt, harness });
 }
+
+const ASSISTANT_REGISTRY = "/api/v1/org/assistant-registry";
+export interface RegisteredAssistant {
+  target: string;
+  uid: string;
+  harness: string;
+  guildProvisioned: boolean;
+  available: boolean;
+  override: boolean | null;
+  ready: boolean;
+}
+export function getAssistantRegistry() {
+  return request<{ agents: RegisteredAssistant[]; harnesses: string[] }>("GET", ASSISTANT_REGISTRY);
+}
+export function setAssistantAvailability(uid: string, available: boolean | null) {
+  return request<RegisteredAssistant>("PUT", ASSISTANT_REGISTRY, { uid, available });
+}
+export function provisionAssistant(name: string, harness: string, prompt?: string) {
+  return request<{ target: string }>("POST", ASSISTANT_REGISTRY, { name, harness, prompt });
+}

@@ -43,6 +43,10 @@ export async function submitTurn(
   // caller's personal agent on its first turn; from then on the turn runs
   // with the mapped kagent Agent's model and tools.
   const chat = preloadedChat ?? (await chats.chats.getOwnChat(user.org_id, chatId, user));
+  const selectedKagent = body["kagent_agent_uid"];
+  if (selectedKagent !== undefined && (typeof selectedKagent !== "string" || !isUuid(selectedKagent))) {
+    throw ApiError.badRequest("Invalid kagent Agent UID");
+  }
   const requestedAgent = typeof body["agent_id"] === "string" ? body["agent_id"] : null;
   const messages = body["messages"] as { role?: unknown; content?: unknown }[];
   if (body["client_tools"] !== undefined && typeof body["client_tools"] !== "boolean") {
@@ -135,6 +139,7 @@ export async function submitTurn(
     command = await chats.turnCommands.accept(commandId, user.org_id, user.id, chatId, request, payload);
     await chats.runtime.submitTurn(chatId, user.org_id, {
       requestId: commandId,
+      kagentAgentUid: selectedKagent,
       content,
       images,
       entry: memberMessageEntry({ message_id: commandId, text: content, attachments: chips }),
@@ -182,6 +187,7 @@ function canonicalChatRequest(body: Record<string, unknown>, chatId: string, com
   out.chat_id = chatId;
   if (typeof body["model"] === "string") out.model = body["model"];
   if (typeof body["agent_id"] === "string") out.agent_id = body["agent_id"].toLowerCase();
+  if (typeof body["kagent_agent_uid"] === "string") out.kagent_agent_uid = body["kagent_agent_uid"];
   out.messages = messages;
   if (body["tools"] !== undefined && body["tools"] !== null) out.tools = sortedJson(body["tools"]);
   if (body["system"] !== undefined && body["system"] !== null) out.system = body["system"];

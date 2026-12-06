@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
-import { MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
+import { AGENT_AVAILABILITY, DEFAULT_MANAGED_PROMPT, kagentRegistry, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
 
@@ -67,6 +67,75 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     } finally {
       saving = false;
     }
+  });
+
+  const registryPath = "/api/v1/org/assistant-registry";
+  app.get("/api/v1/org/assistant-options", async (req) => {
+    const member = await requireUser(identity, req);
+    const managed = identity.config.kagent.managedAgent;
+    if (!managed || member.org_id !== await identity.oidc.firstOrgId()) return { agents: [] };
+    const saved = await identity.kv.get(AGENT_AVAILABILITY);
+    const agents = await kagentRegistry(managed, saved);
+    return { agents: agents.filter((agent) => agent.available && agent.ready)
+      .map(({ target, uid, guildProvisioned }) => ({ target, uid, guildProvisioned })) };
+  });
+  app.get(registryPath, async (req) => {
+    const admin = await requireAdminUser(identity, req);
+    if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
+    const managed = identity.config.kagent.managedAgent;
+    if (!managed) return { agents: [], harnesses: [] };
+    const [agents, harnesses] = await Promise.all([
+      identity.kv.get(AGENT_AVAILABILITY).then((saved) => kagentRegistry(managed, saved)),
+      managedAgentHarnesses(managed),
+    ]);
+    return { agents, harnesses };
+  });
+
+  let changingRegistry = false;
+  app.put(registryPath, async (req) => {
+    const admin = await requireAdminUser(identity, req);
+    if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
+    const managed = identity.config.kagent.managedAgent;
+    if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
+    const { uid, available } = requireJsonBody(req);
+    if (typeof uid !== "string" || (available !== null && typeof available !== "boolean")) {
+      throw ApiError.badRequest("An Agent ID and availability decision are required");
+    }
+    if (changingRegistry) throw ApiError.conflict("registry_update_in_progress", "Another update is in progress");
+    changingRegistry = true;
+    try {
+      const saved = await identity.kv.get(AGENT_AVAILABILITY);
+      const agents = await kagentRegistry(managed, saved);
+      const agent = agents.find((entry) => entry.uid === uid);
+      if (!agent) throw ApiError.notFound("No such kagent Agent");
+      const overrides = JSON.parse(saved ?? "{}") as Record<string, boolean>;
+      if (available === null) delete overrides[uid];
+      else overrides[uid] = available;
+      await identity.kv.put(AGENT_AVAILABILITY, JSON.stringify(overrides));
+      return { ...agent, available: available ?? agent.guildProvisioned, override: available };
+    } finally {
+      changingRegistry = false;
+    }
+  });
+
+  app.post(registryPath, async (req) => {
+    const admin = await requireAdminUser(identity, req);
+    if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
+    const managed = identity.config.kagent.managedAgent;
+    if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
+    const { name, harness, prompt = DEFAULT_MANAGED_PROMPT } = requireJsonBody(req);
+    if (typeof name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
+        || typeof harness !== "string" || typeof prompt !== "string" || !prompt.trim() || prompt.length > 32768) {
+      throw ApiError.badRequest("A lowercase Agent name, Harness, and prompt are required");
+    }
+    const target = `${managed.target}-${name}`;
+    if (target.split("/")[1]!.length > 63) throw ApiError.badRequest("Agent name is too long");
+    if (!(await managedAgentHarnesses(managed)).includes(harness)) throw ApiError.badRequest("Select an existing Harness");
+    if ((await kagentRegistry(managed, null)).some((agent) => agent.target === target)) {
+      throw ApiError.conflict("agent_exists", "An Agent with this name already exists");
+    }
+    await reconcileGuildAgent({ ...managed, target, harness }, prompt, true);
+    return { target };
   });
 
   app.get("/api/v1/org", async (req, reply) => {

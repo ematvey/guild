@@ -31,7 +31,9 @@ export interface KagentConfig {
 }
 
 export function hostedFilesOriginFor(config: KagentConfig, agent: string): string | undefined {
-  return (config.managedAgent?.target === agent ? config.managedAgent.filesOrigin : undefined) ?? config.hostedFilesOrigin;
+  const managed = config.managedAgent;
+  return (managed && (agent === managed.target || agent.startsWith(managed.target + "-"))
+    ? managed.filesOrigin : undefined) ?? config.hostedFilesOrigin;
 }
 
 export interface Config {

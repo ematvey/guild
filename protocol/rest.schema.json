@@ -324,6 +324,7 @@
         "type": { "const": "child_spawned" },
         "thread_id": { "$ref": "#/$defs/Uuid" },
         "run_id": { "$ref": "#/$defs/Uuid" },
+        "kagent_agent_uid": { "$ref": "#/$defs/Uuid", "description": "Registry selection for a new personal Thread." },
         "chat_id": { "$ref": "#/$defs/Uuid" },
         "agent_name": { "type": "string" },
         "title": { "type": "string" },

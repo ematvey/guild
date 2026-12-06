@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@guild/ui/components/button";
-import { getManagedAssistant, saveManagedAssistant } from "../../desktop/src/lib/api/settings";
+import { getAssistantRegistry, getManagedAssistant, provisionAssistant, saveManagedAssistant, setAssistantAvailability } from "../../desktop/src/lib/api/settings";
 import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
 import TeamsSection from "./settings/TeamsSection";
@@ -118,6 +118,102 @@ function ManagedAssistantSettings() {
           </fieldset>
         </form>
       )}
+      {settings?.enabled && <AssistantRegistry />}
     </section>
+  );
+}
+
+function AssistantRegistry() {
+  const [registry, setRegistry] = useState<Awaited<ReturnType<typeof getAssistantRegistry>>>();
+  const [name, setName] = useState("");
+  const [harness, setHarness] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let mounted = true;
+    void getAssistantRegistry().then(
+      (value) => { if (mounted) setRegistry(value); },
+      (cause: unknown) => { if (mounted) setError(String(cause)); },
+    );
+    return () => { mounted = false; };
+  }, []);
+
+  const run = (work: () => Promise<void>) => {
+    setPending(true);
+    setError(undefined);
+    void work().catch((cause: unknown) => setError(String(cause))).finally(() => setPending(false));
+  };
+
+  return (
+    <div className="space-y-4 border-t pt-4">
+      <h2 className="text-lg font-semibold">Agent registry</h2>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {registry && (
+        <>
+          <ul className="divide-y">
+            {registry.agents.map((agent) => (
+              <li key={agent.uid} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div className="min-w-0">
+                  <div className="break-all text-sm">{agent.target}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {agent.guildProvisioned ? "Guild-provisioned" : "External"} · {agent.harness}
+                  </div>
+                </div>
+                <select aria-label={`Availability of ${agent.target}`} className="rounded-md border bg-background p-2 text-sm"
+                  disabled={pending} value={agent.override === null ? "default" : String(agent.override)}
+                  onChange={(event) => {
+                    const choice = event.currentTarget.value;
+                    run(async () => {
+                      const updated = await setAssistantAvailability(agent.uid, choice === "default" ? null : choice === "true");
+                      setRegistry((current) => current && ({
+                        ...current,
+                        agents: current.agents.map((entry) => entry.uid === updated.uid ? updated : entry),
+                      }));
+                    });
+                  }}>
+                  <option value="default">Default ({agent.guildProvisioned ? "available" : "hidden"})</option>
+                  <option value="true">Available</option>
+                  <option value="false">Hidden</option>
+                </select>
+              </li>
+            ))}
+          </ul>
+          <form className="space-y-2" onSubmit={(event) => {
+            event.preventDefault();
+            run(async () => {
+              await provisionAssistant(name, harness, prompt.trim() ? prompt : undefined);
+              setRegistry(await getAssistantRegistry());
+              setName("");
+              setPrompt("");
+            });
+          }}>
+            <h3 className="text-sm font-semibold">Provision a Guild Agent</h3>
+            <fieldset className="space-y-2" disabled={pending}>
+              <label className="grid gap-1 text-sm">
+                Agent name
+                <input className="rounded-md border bg-background p-2" required pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                  value={name} onChange={(event) => setName(event.currentTarget.value)} />
+              </label>
+              <label className="grid gap-1 text-sm">
+                Harness
+                <select className="rounded-md border bg-background p-2" required value={harness}
+                  onChange={(event) => setHarness(event.currentTarget.value)}>
+                  <option value="">Select a Harness</option>
+                  {registry.harnesses.map((item) => <option key={item}>{item}</option>)}
+                </select>
+              </label>
+              <label className="grid gap-1 text-sm">
+                System prompt
+                <textarea className="rounded-md border bg-background p-2" value={prompt}
+                  placeholder="Use the default Guild prompt" maxLength={32768}
+                  onChange={(event) => setPrompt(event.currentTarget.value)} />
+              </label>
+              <Button type="submit">Provision Agent</Button>
+            </fieldset>
+          </form>
+        </>
+      )}
+    </div>
   );
 }

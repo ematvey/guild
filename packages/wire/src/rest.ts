@@ -948,6 +948,7 @@ export interface MachineInfo {
 
 /** `POST /api/v1/gateway/chat` body: the in-app turn submission. */
 export interface ChatCompletionRequest {
+  kagent_agent_uid?: string;
   /** Stable identity for the committed user-message echo. */
   user_message_id?: string;
   chat_id: string;

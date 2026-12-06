@@ -9,6 +9,12 @@ its machine tools and hosted-file egress policy, and can bind an existing
 organization MCP endpoint. kagent owns compilation and Session revision
 pinning.
 
+Control Center lists Agents in the configured kagent namespace and identifies
+Guild provisioning from the owned resource marker. The installation
+administrator can provision another Agent using an installed Harness.
+Registry availability defaults to Guild-provisioned Agents. An explicit
+override applies to the Kubernetes resource UID.
+
 ## Admitting a Turn
 
 A Member submits a message to their Thread. Guild validates the request, checks current Agent access and adopts an unbound Thread into the Member's personal Agent. Guild provisions the personal Agent without consulting the historical model catalog. A Member can select an Agent before execution. The configured mapping resolves the Guild Agent to a kagent Agent for a new Session. A Thread with a pinned kagent Session keeps its stored target while the Guild Agent still has a mapping and the Member can use it.

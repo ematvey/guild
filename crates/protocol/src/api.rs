@@ -374,6 +374,9 @@ pub struct ToolCall {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ChatCompletionRequest {
+    /// Registry selection for a new personal Thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kagent_agent_uid: Option<Uuid>,
     /// Optional stable identity for the committed user-message echo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_message_id: Option<Uuid>,
