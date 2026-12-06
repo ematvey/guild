@@ -227,13 +227,14 @@ type ManagedAssistant = { enabled: false } | {
   prompt: string;
   harness: string;
   harnesses: string[];
+  propagation?: { updated: number; failed: string[] };
   rollout?: { state: "ready"; revision: string } | { state: "pending" } | { state: "rejected"; message: string };
 };
 const MANAGED_ASSISTANT_PATH = "/api/v1/org/managed-assistant";
 export function getManagedAssistant() {
   return request<ManagedAssistant>("GET", MANAGED_ASSISTANT_PATH);
 }
-export function saveManagedAssistant(prompt: string, harness: string) {
+export function saveManagedAssistant(prompt: string, harness?: string) {
   return request<ManagedAssistant>("PUT", MANAGED_ASSISTANT_PATH, { prompt, harness });
 }
 
@@ -253,6 +254,19 @@ export function getAssistantRegistry() {
 export function setAssistantAvailability(uid: string, available: boolean | null) {
   return request<RegisteredAssistant>("PUT", ASSISTANT_REGISTRY, { uid, available });
 }
-export function provisionAssistant(name: string, harness: string, prompt?: string) {
-  return request<{ target: string }>("POST", ASSISTANT_REGISTRY, { name, harness, prompt });
+export function provisionAssistant(name: string, harness: string) {
+  return request<{ target: string }>("POST", ASSISTANT_REGISTRY, { name, harness });
+}
+
+export function inspectAssistant(uid: string) {
+  return request<RegisteredAssistant & {
+    templateName: string | null;
+    modelConfig: { name?: string } | null;
+    systemPrompt: string | null;
+    tools: { mcp?: { server?: { name?: string }; tools?: string[]; requireApproval?: boolean }; subAgent?: { name?: string } }[];
+    egressPolicies: string[];
+    revision: string | null;
+    desiredRevision: string | null;
+    conditions: { type: string; status: string; reason: string; message?: string }[];
+  }>("GET", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}`);
 }

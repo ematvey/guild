@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
-import { AGENT_AVAILABILITY, DEFAULT_MANAGED_PROMPT, kagentRegistry, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
+import { AGENT_AVAILABILITY, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
 import { notifyOrgIdentity } from "../store/orgs.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
@@ -44,27 +44,27 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     }
     const managed = identity.config.kagent.managedAgent;
     if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
-    const { prompt, harness } = requireJsonBody(req);
-    if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 32768 || typeof harness !== "string") {
-      throw ApiError.badRequest("A Harness and a prompt of up to 32768 characters are required");
+    const { prompt, harness: requestedHarness } = requireJsonBody(req);
+    if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 32768
+      || (requestedHarness !== undefined && typeof requestedHarness !== "string")) {
+      throw ApiError.badRequest("A prompt of up to 32768 characters is required");
     }
-    if (saving) throw ApiError.conflict("assistant_save_in_progress", "Another Assistant update is in progress");
+    if (saving) throw ApiError.conflict("assistant_save_in_progress", "Another Agent update is in progress");
     saving = true;
     try {
+      const previous = managedAgentSettings(managed, await identity.kv.get(MANAGED_AGENT_SETTINGS));
+      const harness = requestedHarness ?? previous.harness;
       const harnesses = await managedAgentHarnesses(managed);
       if (!harnesses.includes(harness)) throw ApiError.badRequest("Select an existing Harness");
-      const [saved, inspect] = await Promise.all([
-        identity.kv.get(MANAGED_AGENT_SETTINGS),
-        managedAgentRevision(managed),
-      ]);
-      const previous = managedAgentSettings(managed, saved);
+      const inspect = await managedAgentRevision(managed);
       const prior = await inspect();
       await reconcileGuildAgent({ ...managed, harness }, prompt);
       await identity.kv.put(MANAGED_AGENT_SETTINGS, JSON.stringify({ prompt, harness }));
+      const propagation = await reconcileGuildPrompt(managed, prompt);
       const rollout = await waitForManagedAgentRevision(
         inspect, prior, previous.harness !== harness || previous.prompt !== prompt,
       ).catch(() => ({ state: "pending" as const }));
-      return { enabled: true, prompt, harness, harnesses, rollout } as const;
+      return { enabled: true, prompt, harness, harnesses, rollout, propagation: { updated: propagation.updated + 1, failed: propagation.failed } } as const;
     } finally {
       saving = false;
     }
@@ -81,6 +81,16 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
       managedAgentHarnesses(managed),
     ]);
     return { agents, harnesses };
+  });
+
+  app.get(registryPath + "/:uid", async (req) => {
+    const admin = await requireAdminUser(identity, req);
+    if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
+    const managed = identity.config.kagent.managedAgent;
+    if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
+    const agent = await inspectKagentAgent(managed, parseUuidParam(req, "uid"));
+    if (!agent) throw ApiError.notFound("No such kagent Agent");
+    return agent;
   });
 
   let changingRegistry = false;
@@ -116,23 +126,30 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
     const managed = identity.config.kagent.managedAgent;
     if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
-    const { name, harness, prompt = DEFAULT_MANAGED_PROMPT } = requireJsonBody(req);
+    const { name, harness } = requireJsonBody(req);
     if (typeof name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
-        || typeof harness !== "string" || typeof prompt !== "string" || !prompt.trim() || prompt.length > 32768) {
-      throw ApiError.badRequest("A lowercase Agent name, Harness, and prompt are required");
+        || typeof harness !== "string") {
+      throw ApiError.badRequest("A lowercase Agent name and a Harness are required");
     }
     const target = `${managed.target}-${name}`;
     if (target.split("/")[1]!.length > 63) throw ApiError.badRequest("Agent name is too long");
-    if (!(await managedAgentHarnesses(managed)).includes(harness)) throw ApiError.badRequest("Select an existing Harness");
-    if ((await kagentRegistry(managed, null)).some((agent) => agent.target === target)) {
-      throw ApiError.conflict("agent_exists", "An Agent with this name already exists");
+    if (saving) throw ApiError.conflict("assistant_save_in_progress", "Another Agent update is in progress");
+    saving = true;
+    try {
+      const { prompt } = managedAgentSettings(managed, await identity.kv.get(MANAGED_AGENT_SETTINGS));
+      if (!(await managedAgentHarnesses(managed)).includes(harness)) throw ApiError.badRequest("Select an existing Harness");
+      if ((await kagentRegistry(managed, null)).some((agent) => agent.target === target)) {
+        throw ApiError.conflict("agent_exists", "An Agent with this name already exists");
+      }
+      const additional = { ...managed, target, harness };
+      await reconcileGuildAgent(additional, prompt, true);
+      const inspect = await managedAgentRevision(additional);
+      await waitForManagedAgentRevision(inspect, {}, false).catch(() => undefined);
+      await notifyOrgIdentity(identity.orgKv.pool, admin.org_id);
+      return { target };
+    } finally {
+      saving = false;
     }
-    const additional = { ...managed, target, harness };
-    await reconcileGuildAgent(additional, prompt, true);
-    const inspect = await managedAgentRevision(additional);
-    await waitForManagedAgentRevision(inspect, {}, false).catch(() => undefined);
-    await notifyOrgIdentity(identity.orgKv.pool, admin.org_id);
-    return { target };
   });
 
   app.get("/api/v1/org", async (req, reply) => {

@@ -39,6 +39,13 @@ A native kagent approval pauses the Task. Guild projects the request to the Thre
 
 A paired Machine executes within the Thread's recorded Project binding. Guild checks current ownership and the binding captured at Turn admission. The Machine confines file paths to the Project root. Shell execution also uses the static execution policy. [004 Capabilities](004-capabilities.md) names the exposed Machine tools and limits.
 
+Guild-provisioned Agents take the installation’s shared prompt from their
+Guild-owned AgentTemplates. An Agent is Guild-provisioned when its name is the
+configured primary name or starts with that name followed by a hyphen, and its
+`guild.dev/managed-agent` annotation equals its namespace and name joined by a
+slash. The Control Center edits the shared prompt and reconciles the templates
+referenced by Guild-provisioned Agents. External Agents keep their own templates.
+
 A kagent `ask_user` request pauses the same Task for one or more
 questions. Guild delivers the questions and the first recorded answer through
 the Thread journal on the member WebSocket. Questions accept free text,

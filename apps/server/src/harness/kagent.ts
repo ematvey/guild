@@ -349,6 +349,85 @@ export async function kagentRegistry(managed: NonNullable<KagentConfig["managedA
   }).sort((a, b) => a.target.localeCompare(b.target));
 }
 
+export async function inspectKagentAgent(managed: NonNullable<KagentConfig["managedAgent"]>, uid: string) {
+  const agent = (await kagentRegistry(managed, null)).find((entry) => entry.uid === uid);
+  if (!agent) return null;
+  const [namespace, name] = agent.target.split("/") as [string, string];
+  const request = await kubernetesKagent(namespace);
+  const response = await request(`/agents/${name}`, "GET");
+  if (!response.ok) {
+    await response.body?.cancel();
+    return null;
+  }
+  const resource = await response.json() as {
+    metadata: { uid: string };
+    spec: { template: { ref?: { name: string }; inline?: Record<string, unknown> }; egressPolicyRefs?: { name: string }[] };
+    status?: { desiredRevision?: string; latestSuccessfulRevision?: string; conditions?: { type: string; status: string; reason: string; message?: string }[] };
+  };
+  if (resource.metadata.uid !== uid) return null;
+  const ref = resource.spec.template?.ref?.name;
+  type Template = {
+    modelConfig?: { name: string };
+    systemPrompt?: string;
+    tools?: {
+      mcp?: { server?: { name?: string }; tools?: string[]; requireApproval?: boolean };
+      subAgent?: { name?: string };
+    }[];
+  };
+  let template = resource.spec.template?.inline as Template | undefined;
+  if (ref && /^[a-z0-9][a-z0-9.-]*$/.test(ref)) {
+    const found = await request(`/agenttemplates/${ref}`, "GET");
+    if (found.ok) template = (await found.json() as { spec: Template }).spec;
+    else await found.body?.cancel();
+  }
+  return {
+    ...agent, templateName: ref ?? null,
+    modelConfig: template?.modelConfig ?? null,
+    systemPrompt: agent.guildProvisioned ? template?.systemPrompt ?? null : null,
+    tools: template?.tools?.map(({ mcp, subAgent }) => ({
+      ...(mcp && { mcp: { server: { name: mcp.server?.name }, tools: mcp.tools, requireApproval: mcp.requireApproval } }),
+      ...(subAgent && { subAgent: { name: subAgent.name } }),
+    })) ?? [],
+    egressPolicies: resource.spec.egressPolicyRefs?.map(({ name: policy }) => policy) ?? [],
+    revision: resource.status?.latestSuccessfulRevision ?? null,
+    desiredRevision: resource.status?.desiredRevision ?? null,
+    conditions: resource.status?.conditions ?? [],
+  };
+}
+
+/** Converge Guild-owned templates without changing their Agent configuration. */
+export async function reconcileGuildPrompt(managed: NonNullable<KagentConfig["managedAgent"]>, prompt: string) {
+  const [namespace] = managed.target.split("/") as [string, string];
+  const agents = (await kagentRegistry(managed, null)).filter((agent) => agent.guildProvisioned && agent.target !== managed.target);
+  const request = await kubernetesKagent(namespace);
+  const results = await Promise.allSettled(agents.map(async (agent) => {
+    const name = agent.target.split("/")[1]!;
+    const resource = await request(`/agents/${name}`, "GET");
+    if (!resource.ok) {
+      await resource.body?.cancel();
+      throw new Error(`Kubernetes rejected Agent lookup (HTTP ${resource.status})`);
+    }
+    const { metadata, spec } = await resource.json() as {
+      metadata: { uid: string; annotations?: Record<string, string> };
+      spec: { template?: { ref?: { name: string } } };
+    };
+    if (metadata.uid !== agent.uid || metadata.annotations?.[GUILD_AGENT_OWNER] !== agent.target
+      || spec.template?.ref?.name !== name) {
+      throw new Error("Guild Agent no longer references its provisioned template");
+    }
+    const updated = await request(`/agenttemplates/${name}`, "PATCH", [
+      { op: "test", path: "/metadata/annotations/guild.dev~1managed-agent", value: agent.target },
+      { op: "add", path: "/spec/systemPrompt", value: prompt },
+    ]);
+    await updated.body?.cancel();
+    if (!updated.ok) throw new Error(`Kubernetes rejected Guild prompt update (HTTP ${updated.status})`);
+  }));
+  return {
+    updated: results.filter(({ status }) => status === "fulfilled").length,
+    failed: agents.filter((_, index) => results[index]?.status === "rejected").map(({ target }) => target),
+  };
+}
+
 /** Reconcile the installation's primary hosted Agent against existing platform resources. */
 export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["managedAgent"]>, systemPrompt: string, createOnly = false): Promise<void> {
   const [namespace, name] = managed.target.split("/") as [string, string];

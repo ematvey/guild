@@ -23,7 +23,7 @@ import { LiveHub } from "./hub/live.js";
 import { TicketStore } from "./hub/tickets.js";
 import { FeedForwarder } from "./hub/feed.js";
 import { machineDispatch, type MachineDispatch } from "./machines/dispatch.js";
-import { AGENT_AVAILABILITY, kagentRegistry, MANAGED_AGENT_SETTINGS, managedAgentSettings, reconcileGuildAgent } from "./harness/kagent.js";
+import { AGENT_AVAILABILITY, kagentRegistry, MANAGED_AGENT_SETTINGS, managedAgentSettings, reconcileGuildAgent, reconcileGuildPrompt } from "./harness/kagent.js";
 import { GuildRuntime } from "./harness/runtime.js";
 import { AgentStore } from "./agents/store.js";
 import { NotifyHub } from "./platform/notify.js";
@@ -314,6 +314,8 @@ export class PlatformContext implements PlatformStores {
       const managed = this.config.kagent.managedAgent;
       const saved = managedAgentSettings(managed, await this.kv.get(MANAGED_AGENT_SETTINGS));
       await reconcileGuildAgent({ ...managed, harness: saved.harness }, saved.prompt);
+      const propagation = await reconcileGuildPrompt(managed, saved.prompt);
+      if (propagation.failed.length) this.log.warn({ agents: propagation.failed }, "Guild prompt propagation incomplete");
     }
     await this.chats.reconcileAllGenerating();
     // ClickHouse being down must not block startup: reads degrade to zero
