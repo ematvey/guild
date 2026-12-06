@@ -133,7 +133,7 @@ export function FolderBrowser({
           }
         }}
         placeholder={homeLinux ? "~" : "/"}
-        className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm outline-none focus:ring-1 focus:ring-ring"
+        className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm"
         title="Type a path (~ = home), Enter to jump in"
       />
       <div className="flex items-center gap-0.5 overflow-x-auto text-xs">

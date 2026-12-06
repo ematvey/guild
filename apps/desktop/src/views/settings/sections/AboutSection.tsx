@@ -54,7 +54,7 @@ export function AboutSection() {
           </label>
           <select
             id="update-channel"
-            className="mt-2 h-9 w-full rounded-md border border-input bg-card px-3 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="mt-2 h-9 w-full rounded-md border border-input bg-card px-3 text-base"
             value={updates?.channel ?? ""}
             disabled={!updates || savingChannel || updates.phase === "installing"}
             onChange={(event) => {
