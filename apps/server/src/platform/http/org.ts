@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
-import { MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentSettings, reconcileGuildAgent } from "../../harness/kagent.js";
+import { MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
 
@@ -52,9 +52,18 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     try {
       const harnesses = await managedAgentHarnesses(managed);
       if (!harnesses.includes(harness)) throw ApiError.badRequest("Select an existing Harness");
+      const [saved, inspect] = await Promise.all([
+        identity.kv.get(MANAGED_AGENT_SETTINGS),
+        managedAgentRevision(managed),
+      ]);
+      const previous = managedAgentSettings(managed, saved);
+      const prior = await inspect();
       await reconcileGuildAgent({ ...managed, harness }, prompt);
       await identity.kv.put(MANAGED_AGENT_SETTINGS, JSON.stringify({ prompt, harness }));
-      return { enabled: true, prompt, harness, harnesses } as const;
+      const rollout = await waitForManagedAgentRevision(
+        inspect, prior, previous.harness !== harness || previous.prompt !== prompt,
+      ).catch(() => ({ state: "pending" as const }));
+      return { enabled: true, prompt, harness, harnesses, rollout } as const;
     } finally {
       saving = false;
     }

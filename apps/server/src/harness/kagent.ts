@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import type { KagentConfig } from "../config.js";
 import type { ThreadQuestion } from "@guild/wire/rest";
@@ -261,6 +262,59 @@ export async function managedAgentHarnesses(managed: NonNullable<KagentConfig["m
   }
   const { items } = await response.json() as { items: { metadata: { name: string } }[] };
   return items.map(({ metadata }) => metadata.name).sort();
+}
+
+// A save returns a bounded receipt for the applied configuration. The
+// browser does not poll the Kubernetes control plane.
+export async function managedAgentRevision(
+  managed: NonNullable<KagentConfig["managedAgent"]>,
+) {
+  const [namespace, name] = managed.target.split("/") as [string, string];
+  const request = await kubernetesKagent(namespace);
+  return async () => {
+    const response = await request(`/agents/${name}`, "GET");
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`Kubernetes rejected Guild Agent status lookup (HTTP ${response.status})`);
+    }
+    const { metadata, status } = await response.json() as {
+      metadata: { generation: number };
+      status?: {
+        observedGeneration?: number;
+        desiredRevision?: string;
+        latestSuccessfulRevision?: string;
+        conditions?: { type: string; status: string; reason: string; message?: string }[];
+      };
+    };
+    const ready = status?.conditions?.find(({ type }) => type === "Ready");
+    const rejected = status?.conditions?.find(({ type, status: state }) =>
+      state === "False" && ["Accepted", "EgressPoliciesApplied", "ResolvedRefs", "Compatible"].includes(type));
+    return {
+      revision: status?.desiredRevision,
+      ready: status?.observedGeneration === metadata.generation && ready?.status === "True"
+        && !!status?.desiredRevision && status.desiredRevision === status.latestSuccessfulRevision,
+      rejected: status?.observedGeneration === metadata.generation ? rejected?.message : undefined,
+    };
+  };
+}
+
+export async function waitForManagedAgentRevision(
+  inspect: Awaited<ReturnType<typeof managedAgentRevision>>,
+  previous: { revision?: string; rejected?: string },
+  changed: boolean,
+) {
+  const deadline = Date.now() + 18_000;
+  do {
+    const status = await inspect();
+    if (status.rejected && (!changed || status.rejected !== previous.rejected)) {
+      return { state: "rejected" as const, message: status.rejected };
+    }
+    if (status.ready && (!changed || status.revision !== previous.revision)) {
+      return { state: "ready" as const, revision: status.revision! };
+    }
+    await delay(500);
+  } while (Date.now() < deadline);
+  return { state: "pending" as const };
 }
 
 /** Reconcile the installation's primary hosted Agent against existing platform resources. */

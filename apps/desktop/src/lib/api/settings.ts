@@ -227,6 +227,7 @@ type ManagedAssistant = { enabled: false } | {
   prompt: string;
   harness: string;
   harnesses: string[];
+  rollout?: { state: "ready"; revision: string } | { state: "pending" } | { state: "rejected"; message: string };
 };
 const MANAGED_ASSISTANT_PATH = "/api/v1/org/managed-assistant";
 export function getManagedAssistant() {

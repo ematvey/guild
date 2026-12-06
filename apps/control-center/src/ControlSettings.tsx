@@ -85,7 +85,18 @@ function ManagedAssistantSettings() {
           setError("");
           setNotice("");
           void saveManagedAssistant(settings.prompt, settings.harness).then(
-            (value) => { setSettings(value); setNotice("Settings saved and sent to kagent."); },
+            (value) => {
+              setSettings(value);
+              if (!value.enabled) return;
+              const rollout = value.rollout;
+              if (rollout?.state === "rejected") {
+                setError(rollout.message);
+              } else {
+                setNotice(rollout?.state === "ready"
+                  ? `Saved. kagent revision ${rollout.revision.slice(0, 12)} is ready.`
+                  : "Saved. kagent has not reported the new revision ready yet.");
+              }
+            },
             (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
           ).finally(() => setSaving(false));
         }}>
