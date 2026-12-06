@@ -42,8 +42,8 @@ A paired Machine executes within the Thread's recorded Project binding. Guild ch
 A kagent `ask_user` request pauses the same Task for one or more
 questions. Guild delivers the questions and the first recorded answer through
 the Thread journal on the member WebSocket. Questions accept free text,
-one choice, or several choices. The Member answers the whole request in
-its original order. A pending question replaces the Thread composer until the
+one choice, or several choices. The Member can answer any subset. Guild preserves the request order
+and tells kagent which questions the Member skipped. A pending question replaces the Thread composer until the
 Member answers it or dismisses it by stopping the Run. Guild correlates the answer with the paused Task and
 Session and relays it through the kagent HITL extension. Requests propagated
 from a child Agent show the child's name, and the response resumes the

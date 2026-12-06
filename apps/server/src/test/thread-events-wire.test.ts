@@ -25,6 +25,8 @@ describe("thread event wire", () => {
     expect(question.questions[0]!.choices).toEqual([]);
     const answers = [["Release"], ["Brief"], ["Security", "Reliability"]];
     expect(validQuestionAnswers(question.questions, answers)).toBe(true);
+    expect(validQuestionAnswers(question.questions, [[], ["Brief"], []])).toBe(true);
+    expect(validQuestionAnswers(question.questions, [[], [], []])).toBe(false);
     expect(validQuestionAnswers(question.questions, [["Release"], ["Other"], ["Security"]])).toBe(false);
     expect(validQuestionAnswers(question.questions, [["Release"], ["Brief", "Full"], []])).toBe(false);
     expect(validQuestionAnswers(question.questions, answers.slice(0, 2))).toBe(false);

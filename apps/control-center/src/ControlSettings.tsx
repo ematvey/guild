@@ -116,7 +116,7 @@ function ManagedAssistantSettings() {
                 </label>
                 <label className="grid gap-1 text-sm">
                   System prompt
-                  <textarea className="min-h-56 w-full resize-y rounded-md border border-input bg-background px-3 py-2 leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" value={settings.prompt}
+                  <textarea className="min-h-56 w-full resize-y rounded-md border border-input bg-background px-3 py-2 leading-relaxed" value={settings.prompt}
                     maxLength={32768} required
                     onChange={(event) => setSettings({ ...settings, prompt: event.currentTarget.value })} />
                 </label>

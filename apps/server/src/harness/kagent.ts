@@ -56,9 +56,10 @@ export function askUserRequest(message?: A2aMessage) {
 }
 
 export function validQuestionAnswers(questions: ThreadQuestion[], answers: unknown): answers is string[][] {
-  return Array.isArray(answers) && answers.length === questions.length && answers.every((answer, index) => {
+  return Array.isArray(answers) && answers.length === questions.length &&
+    answers.some((answer) => Array.isArray(answer) && answer.length > 0) && answers.every((answer, index) => {
     const question = questions[index]!;
-    return Array.isArray(answer) && answer.length > 0 && (question.multiple || answer.length === 1) &&
+    return Array.isArray(answer) && (question.multiple || answer.length <= 1) &&
       new Set(answer).size === answer.length && answer.every((selection) =>
         typeof selection === "string" && selection.trim() !== "" &&
         (question.choices.length === 0 || question.choices.includes(selection)));

@@ -466,7 +466,7 @@ export class KagentTurns {
       throw ApiError.conflict("question_not_pending", "The Agent is no longer waiting for this answer");
     }
     if (!validQuestionAnswers(question.questions, answers)) {
-      throw ApiError.badRequest("Answer each question with the requested number of selections");
+      throw ApiError.badRequest("Provide at least one answer and follow each question’s selection rules");
     }
     const { command, client, task, traceparent } = pending;
     const row = await withTransaction(this.pool, async (db) => {
@@ -495,7 +495,8 @@ export class KagentTurns {
       extensions: [HITL_EXTENSION],
       parts: [{ text: "The Thread owner answered the questions." }],
       metadata: { [HITL_EXTENSION]: { type: "ask_user_response", id: question.id,
-        answers: answers.map((answer) => ({ answer })) } },
+        // kagent requires a nonempty positional answer for each question.
+        answers: answers.map((answer) => ({ answer: answer.length ? answer : ["(Skipped by the user)"] })) } },
     }, traceparent);
   }
 

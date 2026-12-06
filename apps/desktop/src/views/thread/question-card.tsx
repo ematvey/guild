@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { MessageCircleQuestion } from "lucide-react";
+import { MessageSquareText } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { postQuestionAnswer } from "../../lib/api/approvals";
 import type { RenderBlock } from "../../lib/thread-reducer";
@@ -18,7 +18,8 @@ export function QuestionCard({
   const [error, setError] = useState<string>();
   const settled = question.answers;
   const canAnswer = chatId !== null && !settled;
-  const complete = answers.every((answer) => answer.some((value) => value.trim() !== ""));
+  const selections = answers.map((answer) => answer.filter((value) => value.trim() !== ""));
+  const hasAnswer = selections.some((answer) => answer.length > 0);
   function setAnswer(index: number, value: string[]) {
     setAnswers((current) => current.map((previous, i) => i === index ? value : previous));
   }
@@ -30,6 +31,7 @@ export function QuestionCard({
         {question.questions.map(({ question: prompt }, index) => (
           <div key={index}>
             <p>{prompt}</p>
+            {settled?.[index]?.length === 0 && <p className="text-muted-foreground">Skipped</p>}
             {settled?.[index]?.map((answer, i) => (
               <p className="whitespace-pre-wrap break-words text-muted-foreground" key={i}>{answer}</p>
             ))}
@@ -42,22 +44,15 @@ export function QuestionCard({
   return (
     <section aria-labelledby={id} className="overflow-hidden rounded-3xl">
       <header className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
-        <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
-          <MessageCircleQuestion className="size-5" aria-hidden />
-        </div>
-        <div className="min-w-0">
-          <h2 id={id} className="break-words text-base font-semibold">
-            {question.asked_by ? `Questions from ${question.asked_by}` : "Agent questions"}
-          </h2>
-          <p className="text-xs text-muted-foreground"><span className="font-medium text-foreground" title="Blocked">Blocked</span> · Waiting for your answers</p>
-        </div>
+        <MessageSquareText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <h2 id={id} className="text-base font-semibold">Questions for you</h2>
       </header>
       <form onSubmit={(event) => {
         event.preventDefault();
-        if (!chatId || !canAnswer || sending || stopping || !complete) return;
+        if (!chatId || !canAnswer || sending || stopping || !hasAnswer) return;
         setSending(true);
         setError(undefined);
-        void postQuestionAnswer(chatId, question.request_id, answers).catch((cause: unknown) => {
+        void postQuestionAnswer(chatId, question.request_id, selections).catch((cause: unknown) => {
           setError(cause instanceof Error ? cause.message : "Could not send your answers");
           setSending(false);
         });
@@ -104,10 +99,10 @@ export function QuestionCard({
               setError(undefined);
               void onDismiss().then(setError);
             }}>
-              {stopping ? "Stopping…" : "Dismiss and stop"}
+              {stopping ? "Stopping…" : "Dismiss"}
             </Button>
           )}
-          <Button size="sm" type="submit" disabled={!complete || sending || stopping}>
+          <Button size="sm" type="submit" disabled={!hasAnswer || sending || stopping}>
             {sending ? "Sending…" : question.questions.length === 1 ? "Send answer" : "Send answers"}
           </Button>
         </footer>
