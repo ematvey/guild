@@ -190,6 +190,7 @@ export class PlatformContext implements PlatformStores {
       stores,
       agents: this.agents,
       hub: this.hub,
+      objects: this.objects,
       idpRecheck: this.idpRecheck,
     });
     this.runtime.setTurnEnded((chatId, failed) => this.pushTurnEnded(chatId, failed));

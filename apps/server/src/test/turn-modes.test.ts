@@ -571,7 +571,7 @@ describe("turn flow", () => {
     const { runtime, turnCommands } = stack.env.app.platform;
     const agent = await runtime.adoptChatAgent(chatId, stack.orgId, stack.memberId, "withdrawal");
     expect(agent).not.toBeNull();
-    await turnCommands.accept(id, stack.orgId, stack.memberId, chatId, {}, { model: MODEL });
+    await turnCommands.accept(id, stack.orgId, stack.memberId, chatId, {}, { model: MODEL, kagent_target: "kagent/assistant", agent_id: agent!.agent_id });
     const withdraw = () => stack.env.app.inject({
       method: "DELETE",
       url: `/api/v1/threads/${chatId}/pending/${id}`,
@@ -579,8 +579,7 @@ describe("turn flow", () => {
     });
     const [response, admission] = await Promise.all([
       withdraw(),
-      turnCommands.admitKagent(chatId, stack.orgId, id, agent!.agent_id, "kagent/assistant")
-        .then(() => true, () => false),
+      turnCommands.admitKagent(chatId).then(Boolean),
     ]);
     expect(response.statusCode).toBe(admission ? 409 : 200);
     expect(await turnCommands.byId(id, chatId)).toMatchObject({
@@ -596,7 +595,7 @@ describe("turn flow", () => {
     expect((await withdraw()).statusCode).toBe(409);
   });
 
-  it("admits one active Task and allows a new turn after failure", async () => {
+  it("queues a second turn on Guild and sends it after the active Task fails", async () => {
     const chatId = await createChat();
     const first = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -630,20 +629,24 @@ describe("turn flow", () => {
       });
       expect(withdrawal.statusCode).toBe(409);
       expect(withdrawal.json()).toMatchObject({ error: { code: "already_placed" } });
-      const overlapping = await stack.env.app.inject({
+      const queuedId = crypto.randomUUID();
+      const enqueue = () => stack.env.app.inject({
         method: "POST",
         url: `/api/v1/threads/${chatId}/turns`,
         headers: headers(),
-        payload: { model: MODEL, messages: [{ role: "user", content: "overlapping turn" }] },
+        payload: { user_message_id: queuedId, model: MODEL, messages: [{ role: "user", content: "overlapping turn" }] },
       });
-      expect(overlapping.statusCode).toBe(409);
-      expect(overlapping.json()).toMatchObject({ error: { code: "thread_busy" } });
+      for (const response of [await enqueue(), await enqueue()]) {
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({ accepted: true, queued: true, status: "pending", user_message_id: queuedId });
+      }
+      expect(await stack.env.app.platform.threads.queuedInputs(stack.orgId, chatId)).toEqual([
+        { id: queuedId, kind: "message", mode: "queue", text: "overlapping turn", attachments: [] },
+      ]);
       expect(stack.mock.requests.slice(baseline)).toHaveLength(1);
     } finally {
       release.resolve();
     }
-    await waitFor(async () => (await generating(chatId)) === false);
-    await submit(chatId, "follow-up");
     await waitFor(async () => (await assistantTexts(chatId)).includes("follow-up answer"));
     await waitFor(async () => (await generating(chatId)) === false);
     const { rows } = await stack.env.db.query(

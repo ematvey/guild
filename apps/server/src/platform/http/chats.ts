@@ -13,7 +13,6 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ChatsCtx, GatewayCtx, IdentityCtx } from "../route-contexts.js";
-import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, queryParam, requireJsonBody, requireUser, sendJson } from "./error.js";
@@ -78,7 +77,6 @@ export function registerChatsRoutes(
   chats: ChatsCtx,
   gateway: GatewayCtx,
   auth: IdentityCtx,
-  objects: ObjectStore,
 ): void {
   const createThread = async (req: FastifyRequest, reply: FastifyReply) => {
     const user = await requireUser(auth, req);
@@ -170,6 +168,7 @@ export function registerChatsRoutes(
     await chats.chats.getOwnChat(user.org_id, chatId, user);
     await chats.turnCommands.cancelWaitingHead(chatId);
     await chats.runtime.stopChat(chatId);
+    await chats.chats.reconcileGenerating(user.org_id, chatId);
     return sendJson(reply, { stopped: true });
   };
   // Deprecated alias: POST /api/v1/gateway/chat/:id/stop.
@@ -307,7 +306,7 @@ export function registerChatsRoutes(
     return reply
       .status(200)
       .type("application/json")
-      .send(await submitTurn(chats, auth, objects, user, body));
+      .send(await submitTurn(chats, user, body));
   });
   // The composer's agent picker: reads and sets the chat's agent. Setting it
   // before the first turn binds the chat; afterwards it moves the existing
@@ -351,7 +350,7 @@ export function registerChatsRoutes(
     return reply
       .status(200)
       .type("application/json")
-      .send(await submitTurn(chats, auth, objects, user, body, chatId));
+      .send(await submitTurn(chats, user, body, chatId));
   });
 
   /** Withdraws one command before the hosted runtime claims admission. */
@@ -361,6 +360,7 @@ export function registerChatsRoutes(
     const messageId = parseUuidParam(req, "messageId");
     await chats.chats.getOwnChat(user.org_id, chatId, user);
     if (await chats.turnCommands.withdrawPending(messageId, chatId)) {
+      await chats.chats.reconcileGenerating(user.org_id, chatId);
       return sendJson(reply, { withdrawn: true });
     }
     const command = await chats.turnCommands.byId(messageId, chatId);

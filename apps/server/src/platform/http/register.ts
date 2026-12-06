@@ -75,7 +75,7 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     registerMachineRoutes(scope, chats, auth);
     registerMachineTools(scope, ctx);
     registerWsRoutes(scope, chats, auth);
-    registerChatsRoutes(scope, chats, gateway, auth, ctx.objects);
+    registerChatsRoutes(scope, chats, gateway, auth);
     registerToolArtifactRoutes(scope, chats, auth, infra);
     registerPreviewLinkRoutes(scope, chats, auth);
     registerRegistryRoutes(scope, gateway, auth, ctx.objects);
@@ -87,7 +87,7 @@ export async function registerPlatformRoutes(app: FastifyInstance, ctx: Platform
     registerProjectRoutes(scope, gateway, auth);
     registerTeamRoutes(scope, auth);
     registerAdminUserRoutes(scope, auth);
-    registerAgentRoutes(scope, auth, infra, chats, ctx.objects, ctx.kagentSchedules);
+    registerAgentRoutes(scope, auth, infra, chats, ctx.kagentSchedules);
     registerAppRoutes(scope, auth, ctx.apps);
     registerAccessRoutes(scope, auth, ctx.access, {
       agent: {

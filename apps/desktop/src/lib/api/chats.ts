@@ -99,9 +99,8 @@ export function toolArtifactBlobUrl(id: string): Promise<string | null> {
 
 /// Sends a chat command over HTTP. The member WebSocket delivers every
 /// resulting content. The JSON acknowledgment only confirms submission.
-/// `sendMode` matters only while a turn is already generating: "queue"
-/// (default) commits the message for the turn's next pause, "steer"
-/// interrupts the in-flight turn and runs the message immediately.
+/// The hosted runtime accepts busy-thread sends into the server queue and
+/// delivers them once the active turn settles.
 export async function sendChatNoStream(
   chatId: string,
   model: string | undefined,

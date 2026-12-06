@@ -220,6 +220,9 @@ export class FeedForwarder implements GenerationStreamSink {
       this.track("guild_thread_committed", chatId, this.committed(chatId));
       this.track("guild_thread_committed", chatId, this.agentState.committedActivity(chatId));
     },
+    guild_turn_queue: (chatId) => {
+      if (!this.stopped) this.markDirty(chatId, true);
+    },
     guild_chat_status: (status) => {
       if (this.stopped) return;
       // Owner-scoped: only the owner's sockets get the frame.

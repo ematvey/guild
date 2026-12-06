@@ -17,7 +17,7 @@ import type { UserRow } from "../platform/store/identity.js";
  *  and watermark, and the turn's unpersisted buffers. */
 export interface ThreadStateReads {
   readonly chats: Pick<ChatStore, "getChat" | "projectOf" | "generatingOf">;
-  readonly threads: Pick<ThreadStore, "listEventPage" | "watermark">;
+  readonly threads: Pick<ThreadStore, "listEventPage" | "watermark" | "queuedInputs">;
   readonly runtime: { liveBuffers(chatId: string): LiveBuffers };
 }
 
@@ -81,6 +81,7 @@ export async function captureThreadState(
   if (caller !== undefined) await chats.chats.getChat(orgId, chatId, caller);
   const page = await chats.threads.listEventPage(orgId, chatId, { limit: THREAD_STATE_EVENT_LIMIT });
   const window = fitWindow(page.rows, page.hasMore);
+  const queue = await chats.threads.queuedInputs(orgId, chatId);
   const seq = await chats.threads.watermark();
   const buffers = chats.runtime.liveBuffers(chatId);
   const generating = await chats.chats.generatingOf(orgId, chatId);
@@ -98,7 +99,7 @@ export async function captureThreadState(
     projectMachineLabel: project?.label ?? undefined,
     hasMoreEvents: window.hasMore,
     compacting: false,
-    queue: [],
+    queue,
   };
 }
 

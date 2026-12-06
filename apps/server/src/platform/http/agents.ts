@@ -15,7 +15,6 @@ import { canReadOwned, readsWholeOrg } from "../domain/access.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, queryParam, requireUser } from "./error.js";
 import { submitTurn } from "../../chats/submit-turn.js";
-import type { ObjectStore } from "../s3.js";
 import type { KagentSchedules } from "../../harness/kagent-schedules.js";
 import { deleteRoutine, getRoutine } from "../../agents/routines.js";
 import { search } from "../../agents/search.js";
@@ -306,7 +305,6 @@ export function registerAgentRoutes(
   auth: IdentityCtx,
   infra: InfraContext,
   chats: ChatsCtx,
-  objects: ObjectStore,
   schedules: Pick<KagentSchedules, "createRoutine" | "updateRoutine" | "triggerRoutine" | "deleteRoutine">,
 ): void {
   const store = chats.runtime.agents;
@@ -426,8 +424,6 @@ export function registerAgentRoutes(
     const chat = await chats.chats.getChatInOrg(agent.org_id, thread.chat_id);
     const ack = await submitTurn(
       chats,
-      auth,
-      objects,
       user,
       {
         model: agent.model,

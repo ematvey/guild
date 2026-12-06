@@ -4,11 +4,13 @@ import { agentThreadForChat } from "../agents/store/bindings.js";
 import type { AgentRunStore } from "../agents/store/runs.js";
 import type { AgentStore } from "../agents/store.js";
 import { hostedFilesOriginFor, type Config, type KagentConfig } from "../config.js";
-import { kagentEventId, type KagentCommand } from "../platform/store/turn-commands.js";
+import { kagentEventId, type KagentCommand, type TurnCommand } from "../platform/store/turn-commands.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import type { GenerationStreamSink, LiveBuffers } from "../chats/bridge.js";
-import { memberMessageOf } from "../chats/member-message.js";
+import type { ObjectStore } from "../platform/s3.js";
+import { buildTurnText } from "../chats/turn-text.js";
+import { memberMessageEntry, memberMessageOf } from "../chats/member-message.js";
 import { withTransaction, type PlatformPool } from "../platform/db.js";
 import { hostedFileUrl } from "../platform/store/attachments.js";
 import type { IdpRecheck } from "../platform/idp-recheck.js";
@@ -71,6 +73,7 @@ export class KagentTurns {
     private readonly memoryConfig: Config["hindsight"],
     private readonly oidc: Config["oidc"],
     private readonly idpRecheck: Pick<IdpRecheck, "exchangeMcpToken">,
+    private readonly objects: ObjectStore,
     private readonly execPolicy: ExecPolicy | null = null,
   ) {
     const url = new URL(config.url);
@@ -126,7 +129,10 @@ export class KagentTurns {
     void tracked.finally(() => this.watching.delete(tracked));
   }
 
-  async submit(chatId: string, orgId: string, input: SubmitTurnInput): Promise<number> {
+  async submit(
+    chatId: string, orgId: string, requestId: string, request: unknown,
+    payload: Record<string, unknown>, kagentAgentUid?: string,
+  ): Promise<TurnCommand> {
     const owner = await this.stores.chats.ownerOf(chatId);
     if (!owner || owner.org_id !== orgId) throw ApiError.notFound("no such thread");
     const ref = await agentThreadForChat(this.pool, chatId);
@@ -140,22 +146,62 @@ export class KagentTurns {
     const managed = this.config.managedAgent;
     const selectable = managed && agent.is_personal && !this.config.agents.has(agent.id)
       && !session.agent && orgId === await this.stores.oidc.firstOrgId();
-    if (input.kagentAgentUid && !selectable) {
+    if (kagentAgentUid && !selectable) {
       throw ApiError.conflict("agent_selection_locked", "Select a registry Agent when starting a new personal Thread");
     }
     if (selectable) {
       const saved = await this.stores.kv.get(AGENT_AVAILABILITY);
       const options = (await kagentRegistry(managed, saved)).filter((entry) => entry.available && entry.ready);
-      const chosen = input.kagentAgentUid
-        ? options.find((entry) => entry.uid === input.kagentAgentUid)
+      const chosen = kagentAgentUid
+        ? options.find((entry) => entry.uid === kagentAgentUid)
         : options.find((entry) => entry.target === target) ?? options.find((entry) => entry.guildProvisioned);
       if (!chosen) throw ApiError.conflict("agent_unavailable", "Choose an available kagent Agent");
       target = chosen.target;
     }
-    const upstreamAgent = session.agent ?? target;
-    const command = await this.stores.turnCommands.admitKagent(chatId, orgId, input.requestId, agent.id, upstreamAgent);
-    this.observe(this.send(command, input, agent.id, upstreamAgent, session.sessionId));
-    return Number(command.position);
+    const accepted = await this.stores.turnCommands.accept(requestId, orgId, owner.user_id, chatId, request, {
+      ...payload, kagent_target: session.agent ?? target, agent_id: agent.id,
+    });
+    await this.drain(chatId).catch((err: unknown) => {
+      this.log.warn({ err, chatId }, "Queued Turn admission deferred");
+      this.observe(delay(1_000, undefined, { signal: this.shutdown.signal }).then(() => this.drain(chatId)));
+    });
+    return await this.stores.turnCommands.byId(requestId, chatId).catch(() => undefined) ?? accepted;
+  }
+
+  private async drain(chatId: string): Promise<void> {
+    if (this.shutdown.signal.aborted) return;
+    const command = await this.stores.turnCommands.admitKagent(chatId);
+    if (!command) return;
+    this.observe(this.runQueued(command));
+  }
+
+  private async runQueued(command: KagentCommand): Promise<void> {
+    const chatId = command.chat_id;
+    try {
+      const ref = await agentThreadForChat(this.pool, chatId);
+      const payload = command.payload;
+      if (!ref || ref.agent_id !== payload?.agent_id || ref.org_id !== command.org_id || ref.user_id !== command.user_id
+          || !command.kagent_target) throw new Error("Queued Turn lost its Agent binding");
+      if (payload.project_id && !command.project_context) throw new Error("Queued Turn Project is unavailable");
+      const member = await this.stores.identity.getUser(command.user_id);
+      const { agent } = await this.agents.requireAccess(member, ref.agent_id, "use");
+      if (agent.status !== "active") throw new Error("Queued Turn Agent is inactive");
+      const session = await this.stores.conversations.sessionOf(chatId, command.org_id, command.user_id);
+      if (!session) throw new Error("Queued Turn lost its Thread session");
+      const ids = payload.attachment_ids ?? [];
+      const { chips, inline, images } = await buildTurnText(this.objects, command.org_id, ids,
+        ids.length ? await this.stores.attachments.list(command.org_id, chatId) : []);
+      const content = [command.member_text, inline].filter(Boolean).join("\n\n");
+      await this.send(command, {
+        requestId: command.id, content, images,
+        entry: memberMessageEntry({ message_id: command.id, text: content, attachments: chips }),
+      }, agent.id, command.kagent_target, session.sessionId);
+    } catch (err) {
+      if (this.shutdown.signal.aborted) return;
+      this.log.warn({ err, chatId, commandId: command.id }, "Queued Turn interrupted");
+      if (!command.kagent_task_id) await this.settle(command, null);
+      else await this.follow(command, this.client(command, command.kagent_target!));
+    }
   }
 
   private async nameThread(command: KagentCommand): Promise<void> {
@@ -833,12 +879,14 @@ export class KagentTurns {
       await this.stores.turnCommands.finish(command.id, command.invocation_id, failed);
     }
     await this.stores.chats.reconcileGenerating(command.org_id, chat);
+    this.observe(this.drain(chat));
     await this.ended?.(chat, failed);
   }
 
   async recover(): Promise<void> {
     this.observe(this.reconcileSessionTitles());
-    for (const command of await this.stores.turnCommands.activeKagent()) {
+    const active = await this.stores.turnCommands.activeKagent();
+    for (const command of active) {
       this.openStream(command);
       const session = await this.stores.conversations.sessionOf(command.chat_id, command.org_id, command.user_id);
       const agent = session?.agent ?? command.kagent_target;
@@ -851,6 +899,7 @@ export class KagentTurns {
         ? this.follow(command, client, true)
         : this.recoverAdmission(command, client, agent, session?.sessionId ?? null));
     }
+    for (const chatId of await this.stores.turnCommands.queuedKagentChats()) this.observe(this.drain(chatId));
   }
 
   async stop(chatId: string): Promise<void> {

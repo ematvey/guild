@@ -4,21 +4,16 @@
 // The thread routes (POST /api/v1/threads/:id/turns and its
 // /api/v1/gateway/chat alias) and the agent turn routes share it.
 
-import type { ChatsCtx, IdentityCtx } from "../platform/route-contexts.js";
-import type { ObjectStore } from "../platform/s3.js";
+import type { ChatsCtx } from "../platform/route-contexts.js";
 import { ApiError } from "../platform/errors.js";
 import { sortedJson } from "../platform/domain/json.js";
 import { isUuid, uuidv7 } from "../platform/time.js";
 import type { UserRow } from "../platform/store/identity.js";
 import type { ChatRow } from "../platform/store/chats.js";
 import { ThreadAgentLocked } from "../harness/runtime.js";
-import { buildTurnText } from "./turn-text.js";
-import { memberMessageEntry } from "./member-message.js";
 
 export async function submitTurn(
   chats: ChatsCtx,
-  auth: IdentityCtx,
-  objects: ObjectStore,
   user: UserRow,
   body: Record<string, unknown>,
   /** The thread API takes the chat from the path; the legacy
@@ -66,7 +61,7 @@ export async function submitTurn(
   // model and agent), so it does not depend on what the binding resolves.
   const request = canonicalChatRequest(body, chatId, commandId);
   const existing = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
-  if (existing && existing.status !== "pending") return commandAck(existing);
+  if (existing && (existing.status !== "pending" || (existing.payload as { kagent_target?: string })?.kagent_target)) return commandAck(existing);
 
   if (requestedAgent === null) {
     await chats.runtime.adoptChatAgent(chatId, user.org_id, user.id, chat.title ?? "");
@@ -112,9 +107,6 @@ export async function submitTurn(
   }
 
   const attachmentIds = optionalUuidArrayField(body, "attachment_ids");
-  const attachmentRows = await auth.attachments.list(user.org_id, chatId);
-  const { chips, inline, images } = await buildTurnText(objects, user.org_id, attachmentIds, attachmentRows);
-  const content = [userMessageText, inline].filter((part) => part !== "").join("\n\n");
   const payload = {
     user_message_id: commandId,
     org_id: user.org_id,
@@ -134,31 +126,13 @@ export async function submitTurn(
   // the flag from durable work, so it never clears a turn another request
   // started meanwhile.
   await chats.chats.reserveGenerating(user.org_id, chatId);
-  let command;
   try {
-    command = await chats.turnCommands.accept(commandId, user.org_id, user.id, chatId, request, payload);
-    await chats.runtime.submitTurn(chatId, user.org_id, {
-      requestId: commandId,
-      kagentAgentUid: selectedKagent,
-      content,
-      images,
-      entry: memberMessageEntry({ message_id: commandId, text: content, attachments: chips }),
-    });
+    const command = await chats.runtime.submitTurn(chatId, user.org_id, commandId, request, payload, selectedKagent);
+    return commandAck(command);
   } catch (error) {
-    // Admission by a concurrent retry or withdrawal settles this request
-    // even if this process did not claim the command.
-    await chats.turnCommands.discardUnsubmitted(commandId).catch(async () => {
-      await chats.turnCommands.failUnsubmitted(commandId).catch(() => {});
-    });
-    await chats.chats.reconcileGenerating(user.org_id, chatId).catch(() => {});
-    const accepted = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
-    if (accepted?.status === "cancelled" || accepted?.invocation_id?.startsWith("kagent:")) return commandAck(accepted);
+    await chats.chats.reconcileGenerating(user.org_id, chatId);
     throw error;
   }
-  await chats.chats.reconcileGenerating(user.org_id, chatId);
-  const refreshed = await chats.turnCommands.existing(commandId, user.org_id, user.id, chatId, request);
-  // An admitted turn implies the accept committed, so `command` is set.
-  return commandAck(refreshed ?? command!);
 }
 
 function commandAck(command: { id: string; status: string; invocation_id: string | null }): string {

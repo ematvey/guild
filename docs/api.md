@@ -106,13 +106,16 @@ LISTEN/NOTIFY to the member WebSocket as `org_event` frames.
 `GET /api/v1/events` returns the latest 200. Emitted on registry
 publish/update/unpublish/fork, skill install/uninstall/pin, and member join.
 
-## Promote a queued message to steering
+## Queue a message while a Thread is busy
 
-While an agent runs, queued message chips offer **Steer now**. This keeps the
-message identity and delivers it at the next tool boundary. The session-auth
-endpoint is `POST /api/v1/threads/:chatId/pending/:messageId/steer` (empty body,
-or `{}` with JSON content type). It returns `{ "steering": true }`, or 409
-when the message has already been placed or admission is still pending.
+`POST /api/v1/threads/:chatId/turns` accepts the message with
+`queued: true` and `status: "pending"` if another kagent Task owns
+the Thread. Guild dispatches waiting commands in their accepted order.
+Retry a delivery with the same `user_message_id` to receive the command's
+current status. The member WebSocket's ThreadState carries the queue.
+`DELETE /api/v1/threads/:chatId/pending/:messageId` withdraws a command
+while it is waiting. The hosted kagent path does not promote a pending
+command to steering.
 
 ## Wire types
 

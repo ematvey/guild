@@ -905,7 +905,8 @@ export class ChatStore {
           `WITH work AS (
             SELECT EXISTS (
               SELECT 1 FROM turn_commands tc WHERE tc.chat_id = $2
-                AND tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+                AND (tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+                  OR tc.status = 'pending' AND tc.payload ? 'kagent_target')
             ) AS generating
           ) UPDATE chats c SET generating = work.generating FROM work
             WHERE c.org_id = $1 AND c.id = $2 AND c.generating IS DISTINCT FROM work.generating
@@ -923,7 +924,8 @@ export class ChatStore {
         `WITH work AS (
           SELECT ch.id, EXISTS (
             SELECT 1 FROM turn_commands tc WHERE tc.chat_id = ch.id
-              AND tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+              AND (tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+                  OR tc.status = 'pending' AND tc.payload ? 'kagent_target')
           ) AS generating
           FROM chats ch
         ) UPDATE chats c SET generating = work.generating FROM work

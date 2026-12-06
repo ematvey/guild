@@ -1,5 +1,7 @@
 // Thread events back history, the member socket and read markers.
 
+import type { QueuedInput } from "@guild/wire/types";
+import { modalityOf } from "../domain/mime.js";
 import { ApiError } from "../errors.js";
 import { withTransaction, type PlatformPool, type PoolClient } from "../db.js";
 import { jsonbText } from "../domain/text.js";
@@ -144,6 +146,29 @@ export class ThreadStore {
       const row = await insertEvent(client, chatId, uuidv7(), decide(chat.rows[0]!.generating));
       return { row, appended: true };
     });
+  }
+
+  async queuedInputs(orgId: string, chatId: string): Promise<QueuedInput[]> {
+    const { rows } = await this.pool.query<{
+      id: string;
+      text: string;
+      attachments: Omit<QueuedInput["attachments"][number], "modality">[];
+    }>(
+      `SELECT tc.id, COALESCE(tc.payload->>'user_message', '') AS text, COALESCE((
+         SELECT jsonb_agg(jsonb_build_object('id', a.id, 'filename', a.filename,
+           'content_type', a.content_type, 'size_bytes', a.size_bytes) ORDER BY a.created_at)
+         FROM attachments a WHERE a.org_id = tc.org_id AND a.chat_id = tc.chat_id
+           AND (tc.payload->'attachment_ids') ? a.id::text
+       ), '[]'::jsonb) AS attachments
+       FROM turn_commands tc WHERE tc.org_id = $1 AND tc.chat_id = $2 AND tc.payload ? 'kagent_target'
+         AND (tc.status = 'pending' OR (tc.status = 'running'
+           AND NOT EXISTS (SELECT 1 FROM thread_events e WHERE e.id = tc.id)))
+       ORDER BY tc.position`, [orgId, chatId],
+    );
+    return rows.map(({ id, text, attachments }) => ({
+      id, text, kind: "message", mode: "queue",
+      attachments: attachments.map((attachment) => ({ ...attachment, modality: modalityOf(attachment.content_type) })),
+    }));
   }
 
   async questionAnswer(chatId: string, requestId: string): Promise<string[][] | undefined> {

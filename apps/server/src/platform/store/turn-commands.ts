@@ -35,44 +35,61 @@ export interface KagentCommand {
   created_at: Date;
   position: string;
   member_text: string | null;
+  payload?: { attachment_ids?: string[]; agent_id?: string; project_id?: string | null };
   project_context?: { name: string; machine: string | null } | null;
 }
 
 export class TurnCommandStore {
   constructor(private readonly pool: PlatformPool) {}
 
-  async admitKagent(
-    chatId: string, orgId: string, requestId: string, agentId: string, target: string,
-  ): Promise<KagentCommand> {
-    const found = await withTransaction(this.pool, async (client) => {
+  async admitKagent(chatId: string): Promise<KagentCommand | undefined> {
+    return withTransaction(this.pool, async (client) => {
       await client.query("SELECT id FROM chats WHERE id = $1 FOR UPDATE", [chatId]);
-      return client.query<KagentCommand>(
-      `UPDATE turn_commands tc SET status = 'running', invocation_id = 'kagent:' || tc.position,
-         payload = tc.payload || jsonb_build_object('kagent_target', $5::text, 'machine_binding', (
-           SELECT jsonb_build_array(p.id, p.machine_id, p.folder) FROM projects p WHERE p.id = c.project_id
-         ))
-       FROM chats c WHERE tc.id = $1 AND tc.chat_id = $2 AND tc.org_id = $3
-         AND c.id = tc.chat_id AND c.user_id = tc.user_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
-         AND tc.status = 'pending'
-         AND EXISTS (SELECT 1 FROM agent_threads t WHERE t.chat_id = c.id AND t.agent_id = $4)
-         AND NOT EXISTS (
-           SELECT 1 FROM turn_commands a WHERE a.chat_id = c.id
-             AND a.status = 'running' AND a.invocation_id LIKE 'kagent:%'
-         )
-       RETURNING tc.*,
-         tc.payload->>'user_message' AS member_text, tc.payload->>'kagent_target' AS kagent_target,
-         (SELECT jsonb_build_object('name', p.name, 'machine', m.label)
-          FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id
-          WHERE p.id = c.project_id AND p.org_id = tc.org_id AND p.user_id = tc.user_id) AS project_context`,
-      [requestId, chatId, orgId, agentId, target],
+      const { rows } = await client.query<KagentCommand>(
+        `UPDATE turn_commands tc SET status = 'running', invocation_id = 'kagent:' || tc.position,
+           payload = tc.payload || jsonb_build_object('kagent_target', COALESCE(c.kagent_agent, tc.payload->>'kagent_target'), 'machine_binding', (
+             SELECT jsonb_build_array(p.id, p.machine_id, p.folder) FROM projects p
+             WHERE p.id = (tc.payload->>'project_id')::uuid AND p.org_id = tc.org_id AND p.user_id = tc.user_id AND p.archived_at IS NULL
+           ))
+         FROM chats c WHERE c.id = $1 AND c.id = tc.chat_id
+           AND c.org_id = tc.org_id AND c.user_id = tc.user_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
+           AND tc.id = (
+             SELECT q.id FROM turn_commands q WHERE q.chat_id = c.id
+               AND q.status = 'pending' AND q.payload ? 'kagent_target'
+             ORDER BY q.position LIMIT 1
+           )
+           AND tc.status = 'pending'
+           AND NOT EXISTS (
+             SELECT 1 FROM turn_commands a WHERE a.chat_id = c.id
+               AND a.status = 'running' AND a.invocation_id LIKE 'kagent:%'
+           )
+         RETURNING tc.*,
+           tc.payload->>'user_message' AS member_text, tc.payload->>'kagent_target' AS kagent_target,
+           (SELECT jsonb_build_object('name', p.name, 'machine', m.label)
+            FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id
+            WHERE p.id = (tc.payload->>'project_id')::uuid AND p.org_id = tc.org_id
+              AND p.user_id = tc.user_id AND p.archived_at IS NULL) AS project_context`,
+        [chatId],
       );
-    }).catch((error: unknown) => {
-      if ((error as { code?: string }).code === "23505") throw ApiError.conflict("thread_busy", "Wait for the current turn to finish");
-      throw error;
+      const command = rows[0];
+      if (command?.payload?.project_id && command.project_context) {
+        await client.query(
+          `UPDATE chats c SET project_id = p.id, machine_id = p.machine_id,
+             machine_label = (SELECT label FROM machines WHERE machine_id = p.machine_id)
+           FROM projects p WHERE c.id = $1 AND p.id = $2
+             AND p.org_id = c.org_id AND p.user_id = c.user_id AND p.archived_at IS NULL`,
+          [chatId, command.payload.project_id],
+        );
+      }
+      return command;
     });
-    const command = found.rows[0];
-    if (!command) throw ApiError.conflict("thread_busy", "This thread cannot start another turn");
-    return command;
+  }
+
+  async queuedKagentChats(): Promise<string[]> {
+    const { rows } = await this.pool.query<{ chat_id: string }>(
+      `SELECT DISTINCT chat_id FROM turn_commands WHERE status = 'pending' AND payload ? 'kagent_target'`,
+    );
+    return rows.map(({ chat_id }) => chat_id);
   }
 
   async activeKagent(chatId?: string): Promise<KagentCommand[]> {
@@ -186,7 +203,16 @@ export class TurnCommandStore {
       ) {
         throw ApiError.conflict("command_id_conflict", "message ID was already used for a different command");
       }
-      if (inserted.rowCount === 1) {
+      if (inserted.rowCount === 0 && row.status === "pending"
+          && typeof payloadObj.kagent_target === "string" && !(row.payload as Record<string, unknown>).kagent_target) {
+        const target = { kagent_target: payloadObj.kagent_target, agent_id: payloadObj.agent_id };
+        await client.query("UPDATE turn_commands SET payload = payload || $2::jsonb WHERE id = $1", [id, jsonbText(target)]);
+        row.payload = { ...(row.payload as Record<string, unknown>), ...target };
+      }
+      if (row.status === "pending" && payloadObj.kagent_target) {
+        await client.query("SELECT pg_notify('guild_turn_queue', $1)", [chat]);
+      }
+      if (inserted.rowCount === 1 && !payloadObj.kagent_target) {
         if (binding) {
           if (binding.machine_id !== null || binding.label !== null) {
             await client.query("UPDATE chats SET project_id=$2, machine_id=$3, machine_label=$4 WHERE id=$1", [
@@ -240,8 +266,11 @@ export class TurnCommandStore {
    *  settles queued successors). */
   async cancelWaitingHead(chat: string): Promise<void> {
     await this.pool.query(
-      "UPDATE turn_commands SET status = 'cancelled', finished_at = now() WHERE id = (SELECT id FROM turn_commands WHERE chat_id = $1 AND finished_at IS NULL ORDER BY position LIMIT 1) AND status IN ('pending','submitted')",
-      [chat],
+      `WITH cancelled AS (
+         UPDATE turn_commands SET status = 'cancelled', finished_at = now()
+         WHERE id = (SELECT id FROM turn_commands WHERE chat_id = $1 AND finished_at IS NULL ORDER BY position LIMIT 1)
+           AND status IN ('pending','submitted') RETURNING chat_id
+       ) SELECT pg_notify('guild_turn_queue', chat_id::text) FROM cancelled`, [chat],
     );
   }
 
@@ -266,9 +295,11 @@ export class TurnCommandStore {
   /** Withdraws an accepted command only while it can still be kept out of kagent. */
   async withdrawPending(id: string, chat: string): Promise<boolean> {
     const result = await this.pool.query(
-      `UPDATE turn_commands SET status = 'cancelled', finished_at = now()
-       WHERE id = $1 AND chat_id = $2 AND status = 'pending'
-         AND invocation_id IS NULL AND finished_at IS NULL`,
+      `WITH cancelled AS (
+         UPDATE turn_commands SET status = 'cancelled', finished_at = now()
+         WHERE id = $1 AND chat_id = $2 AND status = 'pending'
+           AND invocation_id IS NULL AND finished_at IS NULL RETURNING chat_id
+       ) SELECT pg_notify('guild_turn_queue', chat_id::text) FROM cancelled`,
       [id, chat],
     );
     return result.rowCount === 1;

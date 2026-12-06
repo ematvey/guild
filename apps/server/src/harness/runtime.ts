@@ -4,6 +4,7 @@ import { ThreadBinding } from "../agents/thread-binding.js";
 import type { GenerationStreamSink } from "../chats/bridge.js";
 import type { LiveHub } from "../hub/index.js";
 import type { Config } from "../config.js";
+import type { ObjectStore } from "../platform/s3.js";
 import type { PlatformPool } from "../platform/db.js";
 import type { IdpRecheck } from "../platform/idp-recheck.js";
 import type { PlatformStores } from "../platform/stores.js";
@@ -11,7 +12,7 @@ import type { UserRow } from "../platform/store/identity.js";
 import { execPolicy } from "../execpolicy/matcher.js";
 import { KagentTurns } from "./kagent-turns.js";
 import { SkillRuntime } from "./skills.js";
-import type { SubmitTurnInput } from "./turn-backend.js";
+
 
 export { ThreadAgentLocked } from "../agents/thread-binding.js";
 export type { SubmitTurnInput } from "./turn-backend.js";
@@ -23,6 +24,7 @@ interface RuntimeDeps {
   stores: PlatformStores;
   agents: AgentStore;
   hub: LiveHub;
+  objects: ObjectStore;
   idpRecheck: Pick<IdpRecheck, "exchangeMcpToken">;
 }
 
@@ -41,7 +43,7 @@ export class GuildRuntime {
     });
     this.turns = new KagentTurns(
       config.kagent, pool, stores, agents, log, config.hindsight, config.oidc, deps.idpRecheck,
-      config.allowShellTools ? execPolicy(config.execPolicyRulesPath ?? undefined) : null,
+      deps.objects, config.allowShellTools ? execPolicy(config.execPolicyRulesPath ?? undefined) : null,
     );
     this.skillsRuntime = new SkillRuntime({
       log,
@@ -58,8 +60,8 @@ export class GuildRuntime {
   start(): Promise<void> { return this.turns.recover(); }
   close(): Promise<void> { return this.turns.close(); }
 
-  async submitTurn(chatId: string, orgId: string, input: SubmitTurnInput): Promise<number> {
-    return this.turns.submit(chatId, orgId, input);
+  submitTurn(...args: Parameters<KagentTurns["submit"]>) {
+    return this.turns.submit(...args);
   }
 
   adoptChatAgent(chatId: string, orgId: string, userId: string, title: string) {
