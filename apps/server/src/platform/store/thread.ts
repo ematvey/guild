@@ -161,8 +161,12 @@ export class ThreadStore {
            AND (tc.payload->'attachment_ids') ? a.id::text
        ), '[]'::jsonb) AS attachments
        FROM turn_commands tc WHERE tc.org_id = $1 AND tc.chat_id = $2 AND tc.payload ? 'kagent_target'
-         AND (tc.status = 'pending' OR (tc.status = 'running'
-           AND NOT EXISTS (SELECT 1 FROM thread_events e WHERE e.id = tc.id)))
+         AND tc.finished_at IS NULL AND tc.status = 'pending'
+         AND EXISTS (
+           SELECT 1 FROM turn_commands ahead
+           WHERE ahead.chat_id = tc.chat_id AND ahead.position < tc.position
+             AND ahead.finished_at IS NULL AND ahead.payload ? 'kagent_target' AND ahead.status IN ('pending', 'running')
+         )
        ORDER BY tc.position`, [orgId, chatId],
     );
     return rows.map(({ id, text, attachments }) => ({

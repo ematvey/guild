@@ -288,7 +288,7 @@ export function ThreadComposer({
         return false;
       }),
     );
-  const queuedChips = blocks.filter((b) => b.kind === "user" && b.queued);
+  const queuedChips = blocks.filter((b) => b.kind === "user" && b.queued && !b.pending);
 
   // While a turn generates the composer stays usable: with content the send
   // queues (Ctrl/Cmd+Enter steers); empty, the button turns into Stop. A

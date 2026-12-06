@@ -33,8 +33,9 @@ If Guild loses the admission response, it searches kagent Task history for the e
 
 Accepted Member sends are stored as Turn Commands. When a Thread is busy,
 Guild keeps its accepted commands in arrival order and admits the next one
-after the active Task settles. Startup restores the queue from the command
-store. Withdrawal can cancel a waiting command before it is admitted.
+after the active Task settles. The ThreadState queue shows commands waiting
+behind earlier Turns. Startup restores the queue from the command store.
+Withdrawal can cancel a waiting command before it is admitted.
 
 ## Tools and approval
 

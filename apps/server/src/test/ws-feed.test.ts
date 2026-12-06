@@ -162,6 +162,18 @@ describe("member-socket feed", () => {
     ws.send(JSON.stringify({ type: "sync", chat_id: chat.id }));
     await waitFrame(ws, (frame) => frame.type === "sync_done");
 
+    const afterSync = ws.frames.length;
+    const first = crypto.randomUUID();
+    await platform.turnCommands.accept(first, stack.orgId, stack.memberId, chat.id, {}, {
+      kagent_target: "kagent/assistant", user_message: "starts immediately",
+    });
+    expect(await platform.threads.queuedInputs(stack.orgId, chat.id)).toEqual([]);
+    const idle = await waitFrame(ws, (frame) => frame.type === "thread_state" &&
+      frame.chat_id === chat.id, 15_000, afterSync);
+    expect(idle.queue).toEqual([]);
+    expect((await platform.turnCommands.admitKagent(chat.id))?.id).toBe(first);
+    expect(await platform.threads.queuedInputs(stack.orgId, chat.id)).toEqual([]);
+
     const id = crypto.randomUUID();
     await platform.turnCommands.accept(id, stack.orgId, stack.memberId, chat.id, {}, {
       kagent_target: "kagent/assistant", user_message: "queued on Guild",
