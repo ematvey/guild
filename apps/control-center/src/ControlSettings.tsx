@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, Plug, Plus } from "lucide-react";
 import { DataTable } from "@guild/ui/components/data-table";
 import type { ColumnDef } from "@tanstack/react-table";
 import { PageHeader } from "../../desktop/src/components/page-header";
 import { Button } from "@guild/ui/components/button";
-import { getAssistantRegistry, getAssistantToolCatalog, getManagedAssistant, inspectAssistant, provisionAssistant, saveManagedAssistant, setAssistantAvailability, setAssistantDisplayName, setAssistantTools } from "../../desktop/src/lib/api/settings";
+import { getAssistantRegistry, getManagedAssistant, inspectAssistant, provisionAssistant, saveManagedAssistant, setAssistantAvailability, setAssistantDisplayName } from "../../desktop/src/lib/api/settings";
+import { AssistantTools } from "./AssistantTools";
 import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
 import TeamsSection from "./settings/TeamsSection";
@@ -218,9 +219,13 @@ function AssistantRegistry({ detail, onDetailChange }: {
   ];
 
   if (detail) {
-    return <AssistantDetails key={detail} uid={detail} listTitle={title} onClose={() => onDetailChange(null)}
+    const [uid, page, server] = detail.split("/");
+    const toolRoute = page === "tools" ? { server: server ?? null } : null;
+    return <AssistantDetails key={uid} uid={uid!} listTitle={title}
+      toolRoute={toolRoute} onOpenTools={(server) => onDetailChange(server ? `${uid}/tools/${server}` : `${uid}/tools`)}
+      onClose={() => onDetailChange(toolRoute ? uid! : null)}
       onRename={(displayName) => setRegistry((current) => current && ({
-        ...current, agents: current.agents.map((agent) => agent.uid === detail ? { ...agent, displayName, available: agent.override ?? (agent.guildProvisioned || !!displayName) } : agent),
+        ...current, agents: current.agents.map((agent) => agent.uid === uid ? { ...agent, displayName, available: agent.override ?? (agent.guildProvisioned || !!displayName) } : agent),
       }))} />;
   }
 
@@ -301,39 +306,13 @@ function AssistantRegistry({ detail, onDetailChange }: {
   );
 }
 
-function AssistantDetails({ uid, listTitle, onClose, onRename }: {
+function AssistantDetails({ uid, listTitle, toolRoute, onOpenTools, onClose, onRename }: {
+  toolRoute: { server: string | null } | null; onOpenTools: (server?: string) => void;
   uid: string; listTitle: string; onClose: () => void; onRename: (name: string | null) => void;
 }) {
   const [agent, setAgent] = useState<Awaited<ReturnType<typeof inspectAssistant>>>();
   const [error, setError] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof getAssistantToolCatalog>>["servers"]>();
-  const [catalogError, setCatalogError] = useState("");
-  const [server, setServer] = useState("");
-  const [selectedTools, setSelectedTools] = useState<string[]>([]);
-  const [savingTools, setSavingTools] = useState(false);
-  const [toolFilter, setToolFilter] = useState("");
-
-  const activeServer = catalog?.find((entry) => entry.name === server);
-  const activeBinding = agent?.tools.find(({ mcp }) => mcp?.server?.name === server)?.mcp;
-  const boundTools = activeBinding?.tools ?? (activeBinding ? activeServer?.tools?.map(({ name }) => name) : []) ?? [];
-  const changedTools = selectedTools.length !== boundTools.length || selectedTools.some((tool) => !boundTools.includes(tool));
-
-  const chooseServer = (name: string) => {
-    const binding = agent?.tools.find(({ mcp }) => mcp?.server?.name === name)?.mcp;
-    const discovered = catalog?.find((entry) => entry.name === name)?.tools;
-    setServer(name);
-    setSelectedTools(binding?.tools ?? (binding ? discovered?.map((tool) => tool.name) : []) ?? []);
-    setToolFilter("");
-  };
-
-  const loadToolCatalog = () => {
-    setCatalogError("");
-    void getAssistantToolCatalog().then(({ servers }) => setCatalog(
-      [...servers].sort((a, b) => a.name.localeCompare(b.name)),
-    )).catch((cause: unknown) => setCatalogError(String(cause)));
-  };
-
   const [renaming, setRenaming] = useState(false);
   useEffect(() => {
     let mounted = true;
@@ -347,6 +326,10 @@ function AssistantDetails({ uid, listTitle, onClose, onRename }: {
     );
     return () => { mounted = false; };
   }, [uid]);
+  if (toolRoute && agent) {
+    return <AssistantTools agent={agent} server={toolRoute.server} onOpenServer={onOpenTools} onBack={onClose} onSaved={setAgent} />;
+  }
+
   return (
     <section>
       <PageHeader
@@ -393,82 +376,39 @@ function AssistantDetails({ uid, listTitle, onClose, onRename }: {
             ))}
           </dl>
         </div>
-        <div className="console-panel space-y-4 p-4 sm:p-5">
-          <div>
-            <h2 className="text-base font-semibold">Tools and egress</h2>
-            <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
+        <section className="console-panel self-start">
+          <div className="console-panel-heading flex flex-wrap items-center justify-between gap-2">
+            <h2>Tools</h2>
+            <Button size="sm" variant="outline" onClick={() => onOpenTools()}>
+              {agent.guildProvisioned ? "Manage tools" : "View tools"} <ChevronRight />
+            </Button>
+          </div>
+          {agent.tools.length ? (
+            <ul className="divide-y divide-border">
               {agent.tools.map((binding, index) => (
-                <li className="break-words" key={index}>
-                  {binding.mcp?.server?.name ?? binding.subAgent?.name ?? "Tool binding"}
-                  {binding.mcp?.tools?.length ? ` · ${binding.mcp.tools.join(", ")}` : ""}
-                  {binding.mcp?.requireApproval ? " · Approval required" : ""}
+                <li key={index} className="flex min-w-0 items-center gap-3 px-4 py-3 sm:px-5">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"><Plug className="size-4" /></span>
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-medium">{binding.mcp?.server?.name ?? binding.subAgent?.name ?? "Tool binding"}</p>
+                    {binding.mcp && <p className="text-xs text-muted-foreground">
+                      {binding.mcp.tools?.length ? `${binding.mcp.tools.length} selected` : "All available tools"}
+                      {binding.mcp.requireApproval ? " · Approval required" : ""}
+                    </p>}
+                  </div>
                 </li>
               ))}
-              {agent.egressPolicies.map((policy) => <li key={policy}>Egress policy: {policy}</li>)}
-              {!agent.tools.length && !agent.egressPolicies.length && <li>No bindings declared.</li>}
             </ul>
+          ) : <p className="px-4 py-4 text-sm text-muted-foreground sm:px-5">No tools attached.</p>}
+          <div className="space-y-2 border-t border-border px-4 py-3 text-sm sm:px-5">
+            {agent.egressPolicies.length > 0 && <p className="break-words text-muted-foreground">Egress policies · {agent.egressPolicies.join(", ")}</p>}
+            {agent.conditions.length > 0 && <details>
+              <summary className="cursor-pointer font-medium">kagent conditions</summary>
+              <ul className="mt-2 space-y-1 text-muted-foreground">
+                {agent.conditions.map((condition) => <li key={condition.type}>{condition.type} · {condition.reason}{condition.message ? ` · ${condition.message}` : ""}</li>)}
+              </ul>
+            </details>}
           </div>
-          {agent.guildProvisioned && (
-            <div className="space-y-3 border-t border-border pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-semibold">Configure MCP tools</h3>
-                {!catalog && <Button type="button" size="sm" variant="outline" onClick={loadToolCatalog}>Discover tools</Button>}
-              </div>
-              {catalogError && <p role="alert" className="text-sm text-destructive">{catalogError}</p>}
-              {catalog && (
-                <label className="grid gap-1 text-sm">
-                  MCP server
-                  <select value={server} onChange={(event) => chooseServer(event.currentTarget.value)} disabled={savingTools}
-                    className="rounded-md border border-input bg-background px-2 py-1.5">
-                    <option value="">Select a server</option>
-                    {catalog.map((entry) => (
-                      <option key={entry.name} value={entry.name}>{entry.name} · {entry.source}</option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {activeServer?.tools === null && <p className="text-sm text-muted-foreground">Tool discovery is unavailable for this server.</p>}
-              {activeServer?.tools && (
-                <>
-                  <input type="search" aria-label="Filter tools" placeholder="Filter tools" value={toolFilter}
-                    onChange={(event) => setToolFilter(event.currentTarget.value)}
-                    className="w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm" />
-                  <fieldset disabled={savingTools} className="max-h-72 divide-y divide-border overflow-y-auto">
-                    {activeServer.tools.filter(({ name }) => name.toLowerCase().includes(toolFilter.trim().toLowerCase()))
-                      .map(({ name, description }) => (
-                        <label key={name} className="flex cursor-pointer items-start gap-2 py-2 text-sm">
-                          <input type="checkbox" className="mt-1" checked={selectedTools.includes(name)}
-                            onChange={(event) => {
-                              const checked = event.currentTarget.checked;
-                              setSelectedTools((current) => checked ? [...current, name] : current.filter((tool) => tool !== name));
-                            }} />
-                          <span className="min-w-0 break-words">{name}
-                            {description && <span className="block text-xs text-muted-foreground">{description}</span>}
-                          </span>
-                        </label>
-                      ))}
-                  </fieldset>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm text-muted-foreground">{selectedTools.length} selected</span>
-                    <Button type="button" size="sm" disabled={!changedTools || savingTools} onClick={() => {
-                      setSavingTools(true);
-                      setCatalogError("");
-                      void setAssistantTools(uid, server, selectedTools).then(setAgent)
-                        .catch((cause: unknown) => setCatalogError(String(cause)))
-                        .finally(() => setSavingTools(false));
-                    }}>{savingTools ? "Saving…" : "Save tools"}</Button>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-          {agent.conditions.length > 0 && <details>
-            <summary className="cursor-pointer text-sm font-semibold">kagent conditions</summary>
-            <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
-              {agent.conditions.map((condition) => <li key={condition.type}>{condition.type} · {condition.reason}{condition.message ? ` · ${condition.message}` : ""}</li>)}
-            </ul>
-          </details>}
-        </div>
+        </section>
         {agent.guildProvisioned && (
           <section className="console-panel lg:col-span-2">
             <div className="console-panel-heading">
