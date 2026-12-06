@@ -36,7 +36,6 @@ import { Skeleton, SkeletonForm } from "@guild/ui/components/skeleton";
 import { PageHeader } from "../../../desktop/src/components/page-header";
 import { Field } from "../../../desktop/src/views/settings/components/field";
 import { EmptyState } from "@guild/ui/components/empty-state";
-import { FactCard, FactGrid } from "../../../desktop/src/views/settings/components/fact-card";
 
 interface UserRow {
   id: string;
@@ -212,7 +211,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
     <div>
       <PageHeader
         title="Users"
-        description="Everyone who signs in to this organization."
+        description="Manage organization members and their access."
         actions={
           <Button size="sm" onClick={() => open({ kind: "new" })}>
             <UserPlus className="size-3.5" /> Add user
@@ -222,6 +221,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
       {error && <p className="mb-3 text-sm text-destructive">{error}</p>}
       <DataTable
         columns={columns}
+        className="console-users-table"
         data={users}
         search={(u) => `${u.email} ${u.role}`}
         searchPlaceholder="Search users…"
@@ -324,46 +324,49 @@ function UserDetail({
           }
           back={{ label: "Users", onClick: onBack }}
         />
-        <div className="max-w-xl space-y-5 rounded-lg border border-border bg-card p-5">
-          {creating && (
-            <Field label="Email">
+        <form className="console-panel max-w-2xl" onSubmit={(event) => { event.preventDefault(); if (!busy) void save(); }}>
+          <h2 className="console-panel-heading">Sign-in and access</h2>
+          <div className="space-y-4 p-4 sm:p-5">
+            {creating && (
+              <Field label="Email">
+                <Input
+                  type="email"
+                  required
+                  placeholder="user@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </Field>
+            )}
+            <Field
+              label={creating ? "Password" : "New password"}
+              hint={creating ? undefined : "Leave blank to keep the current password."}
+            >
               <Input
-                type="email"
-                placeholder="user@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                type="password"
+                required={creating}
+                placeholder={creating ? "password" : "••••••••"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
               />
             </Field>
-          )}
-          <Field
-            label={creating ? "Password" : "New password"}
-            hint={creating ? undefined : "Leave blank to keep the current password."}
-          >
-            <Input
-              type="password"
-              placeholder={creating ? "password" : "••••••••"}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </Field>
-          <Field label="Role">
-            <Select value={role} onValueChange={setRole}>
-              <SelectTrigger className="max-w-48">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="member">member</SelectItem>
-                <SelectItem value="admin">admin</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-          {error && <p className="text-sm text-destructive">{error}</p>}
-          <div className="flex items-center gap-2">
-            <Button disabled={busy || (creating && (!email || !password))} onClick={save}>
-              {busy ? "Saving…" : "Save"}
-            </Button>
+            <Field label="Role">
+              <Select value={role} onValueChange={setRole}>
+                <SelectTrigger className="max-w-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="member">member</SelectItem>
+                  <SelectItem value="admin">admin</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          </div>
+          <div className="console-panel-footer">
             {!creating && (
               <Button
+                type="button"
                 variant="ghost"
                 onClick={() => {
                   setPassword("");
@@ -375,8 +378,11 @@ function UserDetail({
                 Cancel
               </Button>
             )}
+            <Button disabled={busy || (creating && (!email || !password))} type="submit">
+              {busy ? "Saving…" : "Save"}
+            </Button>
           </div>
-        </div>
+        </form>
       </div>
     );
   }
@@ -386,7 +392,7 @@ function UserDetail({
     <div>
       <PageHeader
         title={user!.email}
-        description="Organization user — role and sign-in method below."
+        description="Organization member"
         back={{ label: "Users", onClick: onBack }}
         actions={
           <>
@@ -397,12 +403,13 @@ function UserDetail({
           </>
         }
       />
-      <FactGrid>
-        <FactCard label="Role">
-          <RoleBadge role={user!.role} />
-        </FactCard>
-        <FactCard label="Sign-in">{user!.identity_type === "password" ? "password" : user!.identity_type}</FactCard>
-      </FactGrid>
+      <section className="console-panel max-w-2xl">
+        <h2 className="console-panel-heading">Sign-in and access</h2>
+        <dl className="console-facts">
+          <div><dt>Role</dt><dd><RoleBadge role={user!.role} /></dd></div>
+          <div><dt>Sign-in method</dt><dd>{user!.identity_type}</dd></div>
+        </dl>
+      </section>
       {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>

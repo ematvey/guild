@@ -64,85 +64,87 @@ export function ActivityPage({
 
   const content = (
     <div className="space-y-4">
-      {!embedded && <PageHeader title="Activity" />}
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="flex min-w-0 items-center gap-2 rounded-md border px-3">
-          <Search className="size-4 text-muted-foreground" />
-          <input
-            aria-label="Search conversations"
-            placeholder="Search conversations"
-            className="h-9 min-w-0 bg-transparent text-sm outline-none"
-            maxLength={256}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-        </label>
-        <Select value={filters.period} onValueChange={(period) => changeFilters({ ...filters, period: period as ActivityPeriod })}>
-          <SelectTrigger aria-label="Activity period" className="w-24"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {PERIODS.map((period) => <SelectItem key={period} value={period}>{period}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        {role === "admin" && (
-          <label className="flex items-center gap-2 text-sm">
+      {!embedded && <PageHeader title="Activity" description="Inspect conversations, model calls, and tool activity." />}
+      <section className="console-panel">
+        <div className="console-toolbar" aria-label="Activity filters">
+          <label className="flex min-w-0 items-center gap-2 rounded-md border px-3">
+            <Search className="size-4 text-muted-foreground" />
             <input
-              type="checkbox"
-              checked={query.background}
-              onChange={(event) => changeFilters({ ...filters, background: event.target.checked })}
+              aria-label="Search conversations"
+              placeholder="Search conversations"
+              className="h-9 min-w-0 bg-transparent text-sm outline-none"
+              maxLength={256}
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
             />
-            Include background threads
           </label>
-        )}
-      </div>
-      {listFailed ? (
-        <ErrorState
-          title="Could not load conversations"
-          message="The activity list could not be read."
-          onRetry={retryActivityList}
-        />
-      ) : result === null ? (
-        <InlineLoading label="Loading conversations" />
-      ) : result.conversations.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No conversations found.</p>
-      ) : (
-        <>
-          <ul className="divide-y divide-border rounded-lg border">
-            {result.conversations.map((row) => (
-              <li key={row.id}>
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-3 px-3 py-3 text-left hover:bg-accent focus-visible:bg-accent"
-                  onClick={() => onNavigate({ view: "chat", chatId: row.id, activityReturn })}
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">{row.title || "Untitled thread"}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {[row.owner.display_name || row.owner.email, row.agent?.name, row.internal ? "Background" : null].filter(Boolean).join(" · ")}
+          <Select value={filters.period} onValueChange={(period) => changeFilters({ ...filters, period: period as ActivityPeriod })}>
+            <SelectTrigger aria-label="Activity period" className="w-24"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {PERIODS.map((period) => <SelectItem key={period} value={period}>{period}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          {role === "admin" && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={query.background}
+                onChange={(event) => changeFilters({ ...filters, background: event.target.checked })}
+              />
+              Include background threads
+            </label>
+          )}
+        </div>
+        {listFailed ? (
+          <ErrorState
+            title="Could not load conversations"
+            message="The activity list could not be read."
+            onRetry={retryActivityList}
+          />
+        ) : result === null ? (
+          <div className="p-4"><InlineLoading label="Loading conversations" /></div>
+        ) : result.conversations.length === 0 ? (
+          <p className="p-5 text-sm text-muted-foreground">No conversations match the current filters.</p>
+        ) : (
+          <>
+            <ul className="divide-y divide-border">
+              {result.conversations.map((row) => (
+                <li key={row.id}>
+                  <button
+                    type="button"
+                    className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 px-4 py-3 text-left hover:bg-accent focus-visible:bg-accent sm:grid-cols-[minmax(0,1fr)_7rem_5rem_5rem_auto] lg:grid-cols-[minmax(0,1fr)_7rem_10rem_5rem_5rem_auto]"
+                    onClick={() => onNavigate({ view: "chat", chatId: row.id, activityReturn })}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">{row.title || "Untitled thread"}</span>
+                      <span className="block truncate text-xs text-muted-foreground">
+                        {[row.owner.display_name || row.owner.email, row.agent?.name, row.internal ? "Background" : null].filter(Boolean).join(" · ")}
+                      </span>
                     </span>
-                  </span>
-                  <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">{count(row.messages, "message")}</span>
-                  <span className="hidden text-xs tabular-nums text-muted-foreground lg:block">
-                    {count(row.calls, "model call")} · {count(row.tool_calls, "tool call")}
-                    {row.errors > 0 && ` · ${row.errors} failed`}
-                  </span>
-                  <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">{money(row.cost_usd)}</span>
-                  <time className="text-xs text-muted-foreground" dateTime={row.last_activity_at}>{time(row.last_activity_at)}</time>
-                  <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-                </button>
-              </li>
-            ))}
-          </ul>
-          {result.conversations.length < result.total && (query.limit < ACTIVITY_LIST_MAX ? (
-            <Button variant="ghost" onClick={() => onFiltersChange({
-              ...filters, limit: Math.min(ACTIVITY_LIST_MAX, query.limit + ACTIVITY_LIST_PAGE),
-            })}>Load more conversations</Button>
-          ) : <p className="text-sm text-muted-foreground">Narrow the filters to see more conversations.</p>)}
-        </>
-      )}
+                    <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">{count(row.messages, "message")}</span>
+                    <span className="hidden text-xs tabular-nums text-muted-foreground lg:block">
+                      {count(row.calls, "model call")} · {count(row.tool_calls, "tool call")}
+                      {row.errors > 0 && ` · ${row.errors} failed`}
+                    </span>
+                    <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">{money(row.cost_usd)}</span>
+                    <time className="text-xs text-muted-foreground" dateTime={row.last_activity_at}>{time(row.last_activity_at)}</time>
+                    <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {result.conversations.length < result.total && (query.limit < ACTIVITY_LIST_MAX ? (
+              <Button variant="ghost" onClick={() => onFiltersChange({
+                ...filters, limit: Math.min(ACTIVITY_LIST_MAX, query.limit + ACTIVITY_LIST_PAGE),
+              })}>Load more conversations</Button>
+            ) : <p className="text-sm text-muted-foreground">Narrow the filters to see more conversations.</p>)}
+          </>
+        )}
+      </section>
     </div>
   );
 
-  return embedded ? content : <PageBody>{content}</PageBody>;
+  return embedded ? content : <PageBody className="console-content">{content}</PageBody>;
 }
 
 export function ConversationPage({

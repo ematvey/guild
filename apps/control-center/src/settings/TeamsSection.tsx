@@ -114,7 +114,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
     <div>
       <PageHeader
         title="Teams"
-        description="Teams group users inside the organization."
+        description="Manage teams and their members."
         actions={
           <Button size="sm" onClick={() => open({ kind: "new" })}>
             <Plus className="size-3.5" /> Add team
@@ -266,22 +266,23 @@ function TeamDetail({
           }
           back={{ label: "Teams", onClick: onBack }}
         />
-        <div className="max-w-xl space-y-5 rounded-lg border border-border bg-card p-5">
-          <Field label="Team name">
-            <Input
-              placeholder="e.g. platform"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && save()}
-            />
-          </Field>
-          {error && <p className="text-sm text-destructive">{error}</p>}
-          <div className="flex items-center gap-2">
-            <Button disabled={busy || !name} onClick={save}>
-              {busy ? "Saving…" : "Save"}
-            </Button>
+        <form className="console-panel max-w-2xl" onSubmit={(event) => { event.preventDefault(); if (!busy) void save(); }}>
+          <h2 className="console-panel-heading">Team details</h2>
+          <div className="space-y-4 p-4 sm:p-5">
+            <Field label="Team name">
+              <Input
+                placeholder="e.g. platform"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </Field>
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          </div>
+          <div className="console-panel-footer">
             {!creating && (
               <Button
+                type="button"
                 variant="ghost"
                 onClick={() => {
                   setName(team!.name);
@@ -292,8 +293,11 @@ function TeamDetail({
                 Cancel
               </Button>
             )}
+            <Button disabled={busy || !name} type="submit">
+              {busy ? "Saving…" : "Save"}
+            </Button>
           </div>
-        </div>
+        </form>
       </div>
     );
   }
@@ -303,7 +307,7 @@ function TeamDetail({
     <div className="space-y-5">
       <PageHeader
         title={team?.name || "…"}
-        description="Members of this team. Adding or removing takes effect immediately."
+        description="Team membership"
         back={{ label: "Teams", onClick: onBack }}
         actions={
           <>
@@ -315,11 +319,18 @@ function TeamDetail({
         }
       />
 
-      <div className="rounded-lg border border-border bg-card">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <p className="text-sm font-medium">Members</p>
-          <Badge variant="secondary">{members?.length ?? "…"}</Badge>
-        </div>
+      <section className="console-panel">
+        <h2 className="console-panel-heading flex items-center gap-2">
+          Members {members && <span className="text-sm font-normal text-muted-foreground">({members.length})</span>}
+        </h2>
+        <form className="console-toolbar" onSubmit={(event) => { event.preventDefault(); if (addUserId && !busy) void addMember(); }}>
+          <select aria-label="Member to add" className="h-8 min-w-0 max-w-full rounded-md border border-input bg-background px-2 text-sm"
+            value={addUserId} onChange={(event) => setAddUserId(event.currentTarget.value)}>
+            <option value="">Choose a member</option>
+            {addable.map((user) => <option key={user.id} value={user.id}>{user.email}</option>)}
+          </select>
+          <Button size="sm" type="submit" disabled={!addUserId || busy}><Plus className="size-3.5" /> Add member</Button>
+        </form>
         {members === null ? (
           <div className="space-y-2 p-4">
             <SkeletonRows rows={1} />
@@ -338,7 +349,7 @@ function TeamDetail({
                 <button
                   className="text-muted-foreground transition-colors hover:text-destructive disabled:opacity-50"
                   disabled={busy}
-                  title="Remove from team"
+                  aria-label={`Remove ${m.email} from team`}
                   onClick={() => removeMember(m)}
                 >
                   <X className="size-4" />
@@ -347,24 +358,7 @@ function TeamDetail({
             ))}
           </ul>
         )}
-        <div className="flex items-center gap-2 border-t border-border px-4 py-3">
-          <select
-            className="h-8 min-w-56 rounded-md border border-input bg-transparent px-2 text-sm"
-            value={addUserId}
-            onChange={(e) => setAddUserId(e.target.value)}
-          >
-            <option value="">Add a member…</option>
-            {addable.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.email}
-              </option>
-            ))}
-          </select>
-          <Button size="sm" disabled={!addUserId || busy} onClick={addMember}>
-            <Plus className="size-3.5" /> Add
-          </Button>
-        </div>
-      </div>
+      </section>
 
       {error && <p className="text-sm text-destructive">{error}</p>}
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>

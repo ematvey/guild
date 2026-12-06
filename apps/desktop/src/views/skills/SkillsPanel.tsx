@@ -329,7 +329,7 @@ export function SkillsPanel({
       <PageHeader
         variant={route.management ? "bar" : "work"}
         title={route.management ? "Skills" : "Customize"}
-        actions={route.management ? <>{searchField}{publishAction}</> : publishAction}
+        actions={publishAction}
         tabs={
           <>
             <div role="tablist" aria-label="Skills sections" className="flex gap-0.5">
@@ -353,9 +353,6 @@ export function SkillsPanel({
                 </button>
               ))}
             </div>
-            {route.management && tab === "catalog" && (
-              <><div className="flex-1" />{catalogFilters}</>
-            )}
           </>
         }
       />
@@ -366,11 +363,12 @@ export function SkillsPanel({
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto" data-scrollable>
-        <div className={route.management ? "mx-auto w-full max-w-[56rem] px-5 pt-4 pb-12" : "work-page-content pb-8 pt-3"}>
+        <div className={route.management ? "console-content" : "work-page-content pb-8 pt-3"}>
           {import.meta.env.MODE === "control" && tab === "activity" && <ActivityFeed />}
           {tab === "machine" && HAS_ENGINE && <LocalSkills />}
           {tab === "catalog" && (
-            <div className={route.management ? "flex flex-col gap-1.5" : "grid gap-3 lg:grid-cols-2"}>
+            <div className={route.management ? "console-panel divide-y divide-border" : "grid gap-3 lg:grid-cols-2"}>
+              {route.management && <div className="console-toolbar border-b-0">{searchField}{catalogFilters}</div>}
               {skills === null && [0, 1, 2, 3, 4, 5].map((i) => <SkeletonRows key={i} rows={1} />)}
               {skills !== null &&
                 filtered.map((item) => {
@@ -381,7 +379,7 @@ export function SkillsPanel({
                       role="button"
                       tabIndex={0}
                       aria-label={`Open skill ${row.slug}`}
-                      className="cursor-pointer rounded-xl border border-border bg-card p-4 outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                      className={route.management ? "cursor-pointer px-4 py-3 outline-none hover:bg-accent focus-visible:bg-accent sm:px-5" : "cursor-pointer rounded-xl border border-border bg-card p-4 outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"}
                       onClick={() => onNavigate({ view: "catalog", slug: row.slug, editor: null })}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
@@ -390,7 +388,7 @@ export function SkillsPanel({
                         }
                       }}
                     >
-                      <div className={route.management ? "flex items-start justify-between gap-3" : "flex flex-col gap-3"}>
+                      <div className={route.management ? "flex flex-col justify-between gap-2 sm:flex-row sm:items-start sm:gap-3" : "flex flex-col gap-3"}>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-sm font-semibold">{row.slug}</span>

@@ -60,27 +60,20 @@ export function AgentsDirectory({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      <PageHeader
-        variant="bar"
-        title="Agents"
-        description="Browse agents, their access, conversations and routines."
-        actions={
-          <>
-            <div className="relative w-full sm:w-[260px]">
+      <PageBody className="console-content">
+        <PageHeader
+          title="Conversations and routines"
+          description="Choose an Agent to inspect its conversations, routines, and access."
+        />
+        <div className="console-panel mb-4">
+          <div className="console-toolbar border-b-0">
+            <div className="relative w-full max-w-xs">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                type="search"
-                value={query}
-                aria-label="Search agents"
-                placeholder="Search agents"
-                className="pl-8"
-                onChange={(e) => setQuery(e.target.value)}
-              />
+              <Input type="search" value={query} aria-label="Search agents" placeholder="Search agents"
+                className="h-8 pl-8" onChange={(event) => setQuery(event.currentTarget.value)} />
             </div>
-          </>
-        }
-      />
-      <PageBody>
+          </div>
+        </div>
         {agents === null && <LoadingRows rows={5} />}
         {agents !== null && visible.length === 0 && (
           <EmptyState
@@ -129,11 +122,11 @@ function AgentGroup({
 }) {
   if (agents.length === 0) return null;
   return (
-    <section>
-      <h2 className="mb-1.5 px-3 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
+    <section className="console-panel">
+      <h2 className="console-panel-heading">
         {title}
       </h2>
-      <ul className="divide-y divide-border/60 overflow-hidden rounded-lg border border-border/60 bg-card/40">
+      <ul className="divide-y divide-border/60">
         {agents.map((agent) => (
           <li key={agent.id}>
             <AgentRow agent={agent} onNavigate={onNavigate} />
@@ -169,7 +162,7 @@ export function AgentRow({
         onNavigate({ view: "agent", agentId: agent.id, tab: "overview" })
       }
       aria-label={`Open agent ${agent.name}`}
-      className="flex w-full items-start gap-3 px-3 py-3 text-left outline-none transition-colors hover:bg-accent/40 focus-visible:bg-accent/60"
+      className="flex w-full items-start gap-3 px-4 py-3 text-left sm:px-5 outline-none transition-colors hover:bg-accent/40 focus-visible:bg-accent/60"
     >
       <AgentGlyph name={agent.name} className="mt-0.5" />
       <div className="min-w-0 flex-1">

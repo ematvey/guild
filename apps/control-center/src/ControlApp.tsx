@@ -317,7 +317,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
             )}
             {route.skills?.management && <SkillsPage route={route.skills} me={viewer} pushRoute={pushRoute} />}
             {admin && route.apps?.management && (
-              <AppsSurface route={route.apps} isMobile={isMobile} pushRoute={pushRoute} onOpenChat={openChat} />
+              <AppsSurface route={route.apps} pushRoute={pushRoute} onOpenChat={openChat} />
             )}
             {route.tab === "settings" &&
               SECTIONS.some((section) => section.id === route.settingsSection && (!section.admin || admin)) && (

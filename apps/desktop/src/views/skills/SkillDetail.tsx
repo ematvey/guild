@@ -9,7 +9,7 @@
 // plus the breadcrumb in the top bar.
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { ChevronRight, Info, Lock } from "lucide-react";
+import { Info, Lock } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
@@ -215,22 +215,7 @@ function DetailHeader({ slug, onBack, actions }: { slug: string; onBack: () => v
   if (import.meta.env.MODE !== "control") {
     return <PageHeader variant="work" title={slug} back={{ label: "Customize", onClick: onBack }} actions={actions} />;
   }
-  return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-border bg-background px-5 py-2.5">
-      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-sm">
-        <button
-          className="shrink-0 rounded-sm text-muted-foreground outline-none hover:text-foreground"
-          onClick={onBack}
-        >
-          Skills
-        </button>
-        <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate font-semibold">{slug}</span>
-      </nav>
-      <div className="flex-1" />
-      {actions !== undefined && <div className="flex flex-wrap items-center justify-end gap-2">{actions}</div>}
-    </div>
-  );
+  return <PageHeader variant="bar" title={slug} back={{ label: "Skills", onClick: onBack }} actions={actions} />;
 }
 
 export interface SkillDetailProps {
@@ -553,14 +538,10 @@ export function SkillDetail({
     <div className="flex min-h-0 w-full flex-1 flex-col">
       <DetailHeader slug={detail.slug} onBack={onBack} actions={control ? actionButtons : undefined} />
       <div className={`min-h-0 flex-1 overflow-y-auto ${management ? "" : "bg-muted/25"}`} data-scrollable>
-        <div className={management ? "mx-auto w-full max-w-[56rem] px-5 pt-4 pb-12" : "work-page-content pt-4 pb-12"}>
-          <section className={management ? undefined : "rounded-xl border border-border bg-card p-4 sm:p-6"}>
+        <div className={management ? "console-content" : "work-page-content pt-4 pb-12"}>
+          <section className={management ? "console-panel p-4 sm:p-5" : "rounded-xl border border-border bg-card p-4 sm:p-6"}>
           <div className="flex flex-wrap items-center gap-2.5">
-            {control ? (
-              management && <h1 className="text-xl font-semibold leading-tight">{detail.slug}</h1>
-            ) : (
-              <h2 className="min-w-0 break-words text-base font-bold">{detail.slug}</h2>
-            )}
+            {!control && <h2 className="min-w-0 break-words text-base font-bold">{detail.slug}</h2>}
             {detail.maintainer_gated && (
               <Badge variant="secondary" className="gap-1">
                 <Lock className="size-3" /> {editAccessLabel(editAccess(detail), detail.owner?.label)}

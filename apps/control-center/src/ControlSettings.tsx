@@ -17,7 +17,7 @@ export function ControlSettings({ route, pushRoute }: { route: ChatRoute; pushRo
   const onDetailChange = (settingsDetail: string | null) => pushRoute({ tab: "settings", settingsDetail });
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-      <div className="w-full px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
+      <div className="console-content">
         <SettingsBody
           section={route.settingsSection}
           detail={detail}
@@ -81,51 +81,54 @@ function ManagedAssistantSettings() {
     <section>
       <PageHeader title="Shared Guild prompt" description="Applies to all Guild-managed Agents and to Agents you provision later." />
       <div className="max-w-5xl">
-        <section aria-label="Guild system prompt" className="min-w-0 space-y-4 rounded-md border border-border bg-card p-4 sm:p-5">
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          {notice && <p role="status" className="text-sm">{notice}</p>}
-          {!settings && !error && <p role="status">Loading Assistant settings…</p>}
-          {settings?.enabled === false && <p>Managed provisioning is disabled for this installation.</p>}
-          {settings?.enabled && (
-            <form className="space-y-4" onSubmit={(event) => {
-              event.preventDefault();
-              if (saving) return;
-              setSaving(true);
-              setError("");
-              setNotice("");
-              void saveManagedAssistant(settings.prompt).then(
-                (value) => {
-                  setSettings(value);
-                  if (!value.enabled) return;
-                  if (value.propagation?.failed.length) {
-                    setError(`The prompt was saved. These Agents still need the update: ${value.propagation.failed.join(", ")}. Save again to retry.`);
-                    return;
-                  }
-                  const rollout = value.rollout;
-                  if (rollout?.state === "rejected") {
-                    setError(rollout.message);
-                  } else {
-                    setNotice(rollout?.state === "ready"
-                      ? `Shared prompt saved for ${value.propagation?.updated ?? 1} Agents. The primary revision is ready.`
-                      : "Saved. kagent has not reported the new revision ready yet.");
-                  }
-                },
-                (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
-              ).finally(() => setSaving(false));
-            }}>
-              <fieldset disabled={saving} className="space-y-4">
-                <label className="grid gap-1 text-sm">
-                  System prompt
-                  <textarea className="min-h-80 w-full resize-y rounded-md border border-input bg-background px-3 py-2 leading-relaxed" value={settings.prompt}
-                    maxLength={32768} required
-                    onChange={(event) => setSettings({ ...settings, prompt: event.currentTarget.value })} />
-                </label>
-                <div className="flex justify-end border-t border-border pt-4">
-                  <Button type="submit">{saving ? "Saving…" : "Apply shared prompt"}</Button>
-                </div>
-              </fieldset>
-            </form>
-          )}
+        <section aria-label="Guild system prompt" className="console-panel">
+          <h2 className="console-panel-heading">System prompt</h2>
+          <div className="space-y-3 p-4 sm:p-5">
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            {notice && <p role="status" className="text-sm">{notice}</p>}
+            {!settings && !error && <p role="status">Loading Assistant settings…</p>}
+            {settings?.enabled === false && <p>Managed provisioning is disabled for this installation.</p>}
+            {settings?.enabled && (
+              <form className="space-y-4" onSubmit={(event) => {
+                event.preventDefault();
+                if (saving) return;
+                setSaving(true);
+                setError("");
+                setNotice("");
+                void saveManagedAssistant(settings.prompt).then(
+                  (value) => {
+                    setSettings(value);
+                    if (!value.enabled) return;
+                    if (value.propagation?.failed.length) {
+                      setError(`The prompt was saved. These Agents still need the update: ${value.propagation.failed.join(", ")}. Save again to retry.`);
+                      return;
+                    }
+                    const rollout = value.rollout;
+                    if (rollout?.state === "rejected") {
+                      setError(rollout.message);
+                    } else {
+                      setNotice(rollout?.state === "ready"
+                        ? `Shared prompt saved for ${value.propagation?.updated ?? 1} Agents. The primary revision is ready.`
+                        : "Saved. kagent has not reported the new revision ready yet.");
+                    }
+                  },
+                  (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
+                ).finally(() => setSaving(false));
+              }}>
+                <fieldset disabled={saving} className="space-y-4">
+                  <label className="grid gap-1 text-sm">
+                    <span className="sr-only">System prompt</span>
+                    <textarea className="min-h-80 w-full resize-y rounded-md border border-input bg-background px-3 py-2 leading-relaxed" value={settings.prompt}
+                      maxLength={32768} required
+                      onChange={(event) => setSettings({ ...settings, prompt: event.currentTarget.value })} />
+                  </label>
+                  <div className="flex justify-end pt-3">
+                    <Button type="submit">{saving ? "Saving…" : "Apply shared prompt"}</Button>
+                  </div>
+                </fieldset>
+              </form>
+            )}
+          </div>
         </section>
       </div>
     </section>
@@ -292,9 +295,9 @@ function AssistantDetails({ uid, listTitle, onClose }: { uid: string; listTitle:
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {!agent && !error && <p role="status" className="text-sm text-muted-foreground">Loading Agent…</p>}
       {agent && <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <div className="self-start rounded-md border border-border bg-card">
-          <h2 className="border-b border-border px-4 py-3 text-base font-semibold">Configuration</h2>
-          <dl className="grid gap-3 px-4 py-4 text-sm sm:grid-cols-2">
+        <div className="console-panel self-start">
+          <h2 className="console-panel-heading">Configuration</h2>
+          <dl className="console-facts">
             {([
               ["Harness", agent.harness], ["Agent template", agent.templateName ?? "Inline"],
               ["Model configuration", agent.modelConfig?.name ?? "Harness default"], ["Ready revision", agent.revision ?? "Pending"],
@@ -307,7 +310,7 @@ function AssistantDetails({ uid, listTitle, onClose }: { uid: string; listTitle:
             ))}
           </dl>
         </div>
-        <div className="min-w-0 space-y-4 rounded-md border border-border bg-card p-4">
+        <div className="console-panel space-y-4 p-4 sm:p-5">
           <div>
             <h2 className="text-base font-semibold">Tools and egress</h2>
             <ul className="mt-2 space-y-1 text-sm text-muted-foreground">

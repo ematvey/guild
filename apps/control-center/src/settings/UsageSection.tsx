@@ -39,7 +39,7 @@ interface SeriesRow {
   requests: number;
 }
 
-const card = "rounded-lg border border-border bg-card p-4";
+const card = "console-panel p-4 sm:p-5";
 const money = (v: number | undefined) => `$${(v ?? 0).toFixed(4)}`;
 const compact = (n: number) =>
   n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}k` : String(n);
@@ -145,8 +145,11 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
     <div className="space-y-5">
       <PageHeader
         title="Usage"
-        description="Spend and request volume across the organization, scoped by period."
-        actions={<MetricPicker metric={metric} onPick={(m) => pick({ metric: m })} />}
+        description="Model usage and spend across the organization."
+        actions={<>
+          <PeriodPicker period={period} onPick={(p) => pick({ period: p })} />
+          <MetricPicker metric={metric} onPick={(m) => pick({ metric: m })} />
+        </>}
       />
       {error && <p className="text-sm text-destructive">{error}</p>}
 
@@ -173,18 +176,15 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
               .flat()
               .map((s) => (
                 <div key={s.label} className={card}>
-                  <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{s.label}</p>
+                  <p className="text-sm font-medium text-muted-foreground">{s.label}</p>
                   <p className="mt-1 text-2xl font-semibold tabular-nums">{s.value}</p>
                 </div>
               ))}
       </div>
 
       {/* cost over time */}
-      <div className="rounded-lg border border-border bg-card">
-        <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Usage, last {period}</p>
-          <PeriodPicker period={period} onPick={(p) => pick({ period: p })} />
-        </div>
+      <section className="console-panel">
+        <h2 className="console-panel-heading">Usage over time</h2>
         <div className="p-4">
           {timeline === null && seriesRes.error ? (
             <p role="alert" className="text-sm text-destructive">
@@ -206,30 +206,26 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
             <CostChart timeline={timeline} metric={metric} />
           )}
         </div>
-      </div>
+      </section>
 
-      {/* breakdown: bars + table */}
-      <div className="rounded-lg border border-border bg-card">
-        <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Usage breakdown</p>
-          <div className="flex items-center gap-3">
-            <PeriodPicker period={period} onPick={(p) => pick({ period: p })} />
-            <div className="flex items-center gap-1">
-              <span className="mr-1 text-xs text-muted-foreground">group by</span>
-              {GROUPS.map((g) => (
-                <button
-                  key={g}
-                  onClick={() => pick({ group: g })}
-                  className={`rounded-md px-2 py-1 text-xs transition-colors ${
-                    group === g
-                      ? "bg-primary text-primary-foreground"
-                      : "bg-accent/50 text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {g}
-                </button>
-              ))}
-            </div>
+      <section className="console-panel">
+        <div className="console-toolbar justify-between">
+          <h2 className="text-base font-semibold">Usage breakdown</h2>
+          <div role="group" aria-label="Group usage by" className="flex flex-wrap items-center gap-1">
+            {GROUPS.map((g) => (
+              <button
+                key={g}
+                aria-pressed={group === g}
+                onClick={() => pick({ group: g })}
+                className={`rounded-md px-2 py-1 text-xs transition-colors ${
+                  group === g
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-accent/50 text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {g}
+              </button>
+            ))}
           </div>
         </div>
         {rows !== null && rows.length > 0 && (
@@ -280,33 +276,35 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
         ) : rows.length === 0 ? (
           <p className="p-4 text-sm text-muted-foreground">No usage in the last {period}.</p>
         ) : (
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs text-muted-foreground">
-              <tr>
-                <th className="px-4 py-2 font-medium capitalize">{group}</th>
-                <th className="py-2 pr-3 font-medium">tokens in</th>
-                <th className="py-2 pr-3 font-medium">tokens out</th>
-                <th className="py-2 pr-3 font-medium">requests</th>
-                <th className="py-2 pr-4 text-right font-medium">cost</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.group} className="border-t border-border/60">
-                  {/* emails/team names read as text; model ids stay mono */}
-                  <td className={`max-w-48 truncate px-4 py-2 text-xs ${group === "model" ? "font-mono" : ""}`}>
-                    {r.group === "none" && group === "team" ? "no team" : r.group}
-                  </td>
-                  <td className="py-2 pr-3 tabular-nums">{compact(r.tokens_in)}</td>
-                  <td className="py-2 pr-3 tabular-nums">{compact(r.tokens_out)}</td>
-                  <td className="py-2 pr-3 tabular-nums">{compact(r.requests)}</td>
-                  <td className="py-2 pr-4 text-right tabular-nums">{money(r.cost_usd)}</td>
+          <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Usage breakdown table">
+            <table className="w-full min-w-max text-sm">
+              <thead className="text-left text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-2 font-medium capitalize">{group}</th>
+                  <th className="py-2 pr-3 font-medium">Input tokens</th>
+                  <th className="py-2 pr-3 font-medium">Output tokens</th>
+                  <th className="py-2 pr-3 font-medium">Requests</th>
+                  <th className="py-2 pr-4 text-right font-medium">Cost</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.group} className="border-t border-border/60">
+                    {/* emails/team names read as text; model ids stay mono */}
+                    <td className={`max-w-48 truncate px-4 py-2 text-xs ${group === "model" ? "font-mono" : ""}`}>
+                      {r.group === "none" && group === "team" ? "no team" : r.group}
+                    </td>
+                    <td className="py-2 pr-3 tabular-nums">{compact(r.tokens_in)}</td>
+                    <td className="py-2 pr-3 tabular-nums">{compact(r.tokens_out)}</td>
+                    <td className="py-2 pr-3 tabular-nums">{compact(r.requests)}</td>
+                    <td className="py-2 pr-4 text-right tabular-nums">{money(r.cost_usd)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }
@@ -377,10 +375,11 @@ function CostChart({
 
 function PeriodPicker({ period, onPick }: { period: Period; onPick: (p: Period) => void }) {
   return (
-    <div className="flex items-center gap-1">
+    <div role="group" aria-label="Usage period" className="flex items-center gap-1">
       {PERIODS.map((p) => (
         <button
           key={p}
+          aria-pressed={period === p}
           onClick={() => onPick(p)}
           className={`rounded-md px-2 py-1 text-xs transition-colors ${
             period === p
@@ -397,10 +396,11 @@ function PeriodPicker({ period, onPick }: { period: Period; onPick: (p: Period) 
 
 function MetricPicker({ metric, onPick }: { metric: Metric; onPick: (m: Metric) => void }) {
   return (
-    <div className="flex items-center gap-1">
+    <div role="group" aria-label="Usage metric" className="flex items-center gap-1">
       {METRICS.map((m) => (
         <button
           key={m}
+          aria-pressed={metric === m}
           onClick={() => onPick(m)}
           className={`rounded-md px-2 py-1 text-xs capitalize transition-colors ${
             metric === m

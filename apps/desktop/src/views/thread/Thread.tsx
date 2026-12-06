@@ -741,7 +741,6 @@ function ThreadView(props: ThreadProps) {
       <RoutePage title="Apps" onOpenDrawer={openDrawerFromContent}>
         <AppsSurface
           route={route.apps}
-          isMobile={isMobile}
           pushRoute={pushRoute}
           onOpenChat={openChat}
           onCreateApp={() => openCreationChat("Help me build an app. Ask what it should do, who will use it, and what data it needs.")}

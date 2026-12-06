@@ -124,7 +124,7 @@ export function AgentPage({
             </Button>
           }
         />
-        <PageBody>
+        <PageBody className="console-content">
           <ErrorState message={error} />
         </PageBody>
       </div>
@@ -134,7 +134,7 @@ export function AgentPage({
     return (
       <div className="flex min-h-0 w-full flex-1 flex-col">
         <PageHeader variant="bar" title="Agent" />
-        <PageBody>
+        <PageBody className="console-content">
           <InlineLoading label="Loading agent" />
         </PageBody>
       </div>
@@ -145,6 +145,7 @@ export function AgentPage({
     <div className="flex min-h-0 w-full flex-1 flex-col">
       <PageHeader
         variant="bar"
+        back={{ label: "Conversations and routines", onClick: () => onNavigate({ view: "directory" }) }}
         title={
           <span className="flex min-w-0 items-center gap-2">
             <AgentGlyph
@@ -195,7 +196,7 @@ export function AgentPage({
           />
         }
       />
-      <PageBody>
+      <PageBody className="console-content">
         {tab === "overview" && (
           <AgentOverview
             agent={agent}

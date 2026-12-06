@@ -7,13 +7,11 @@ import type { PushRoute } from "../hooks/use-thread-route";
 
 export function AppsSurface({
   route,
-  isMobile,
   pushRoute,
   onOpenChat,
   onCreateApp,
 }: {
   route: AppsRoute;
-  isMobile: boolean;
   pushRoute: PushRoute;
   onOpenChat: (chatId: string) => void;
   onCreateApp?: () => void;
@@ -22,7 +20,6 @@ export function AppsSurface({
     <div className="flex min-h-0 flex-1 flex-col">
       <AppsPage
         route={route}
-        isMobile={isMobile}
         onOpenChat={onOpenChat}
         onCreateApp={onCreateApp}
         navigate={(next, options) =>

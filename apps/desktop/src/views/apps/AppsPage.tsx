@@ -1,13 +1,11 @@
 import { Input } from "@guild/ui/components/input";
+import { DataTable } from "@guild/ui/components/data-table";
+import type { ColumnDef } from "@tanstack/react-table";
 import { PageHeader } from "../../components/page-header";
-// The Apps page: the Apps the member sees on the left — their own and those
-// shared with the org — and the open App on the right, running in its frame.
-// On a phone the list and the App take turns. Every state is an /apps
-// address; the list is socket state (`app_list`).
+// App collections and details have separate URLs. The member socket supplies the collection.
 
 import { useEffect, useState } from "react";
 import {
-  ArrowLeft,
   ChevronDown,
   Plus,
   Globe,
@@ -29,8 +27,7 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import type { App } from "@guild/wire/rest";
 import { useMemberProfile } from "../../lib/profile-store";
-import { CollapseButton } from "../sidebar/chrome";
-import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { CAPTION_BUTTONS_INSET } from "../../lib/titlebar";
 import { relativeTime } from "../../lib/relative-time";
 import { useApps } from "./apps-store";
 import { APPS_HOME, type AppsRoute } from "./apps-route";
@@ -50,14 +47,6 @@ import {
 } from "@guild/ui/components/dialog";
 
 type Navigate = (next: AppsRoute, options?: { replace?: boolean }) => void;
-
-function GroupLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="px-2.5 pb-1 pt-4 text-xs font-medium text-muted-foreground first:pt-1">
-      {children}
-    </p>
-  );
-}
 
 function AppRow({
   app,
@@ -100,70 +89,6 @@ function AppRow({
   );
 }
 
-function ListPane({
-  apps,
-  route,
-  navigate,
-  me,
-  onCollapse,
-}: {
-  apps: App[] | null;
-  route: AppsRoute;
-  navigate: Navigate;
-  me: string | null;
-  /** Desktop only: collapse the sidebar from its own header. */
-  onCollapse?: () => void;
-}) {
-  const mine = (apps ?? []).filter((app) => app.owner_user_id === me);
-  const shared = (apps ?? []).filter((app) => app.owner_user_id !== me);
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div {...titleBarDragDeep} className={`flex items-center justify-between gap-2 px-4 ${TOP_ROW}`}>
-        <h1 className="text-lg font-semibold">Apps</h1>
-        <CollapseButton onCollapse={onCollapse} />
-      </div>
-      <nav
-        aria-label="Apps"
-        className="min-h-0 flex-1 overflow-y-auto px-2 pb-6"
-        data-scrollable
-      >
-        {apps === null ? (
-          <div className="space-y-2 px-2 pt-3">
-            <SkeletonRows rows={4} />
-          </div>
-        ) : apps.length === 0 ? (
-          <p className="px-2.5 pt-1 text-sm text-muted-foreground">
-            No apps yet.
-          </p>
-        ) : (
-          (
-            [
-              ["Yours", mine],
-              ["Shared with the org", shared],
-            ] as const
-          )
-            .filter(([, list]) => list.length > 0)
-            .map(([label, list]) => (
-              <div key={label}>
-                <GroupLabel>{label}</GroupLabel>
-                <ul className="space-y-0.5">
-                  {list.map((app) => (
-                    <AppRow
-                      key={app.id}
-                      app={app}
-                      selected={route.appId === app.id}
-                      onClick={() => navigate({ appId: app.id })}
-                    />
-                  ))}
-                </ul>
-              </div>
-            ))
-        )}
-      </nav>
-    </div>
-  );
-}
-
 function NoApps() {
   return (
     <div className="flex h-full items-center justify-center p-6">
@@ -188,7 +113,6 @@ function AppHeader({
   detail,
   canShare,
   canDelete,
-  showBack,
   onBack,
   onOpenChat,
   onDeleted,
@@ -199,7 +123,6 @@ function AppHeader({
   detail: AppDetail | null;
   canShare: boolean;
   canDelete: boolean;
-  showBack: boolean;
   onBack: () => void;
   onOpenChat: ((chatId: string) => void) | null;
   onDeleted: () => void;
@@ -306,16 +229,7 @@ function AppHeader({
       {work ? (
         <PageHeader variant="work" inlineActions title={app.name} back={{ label: "Apps", onClick: onBack }} actions={actions || undefined} />
       ) : (
-        <div className="flex items-center gap-2">
-          {showBack && (
-            <Button variant="ghost" size="icon" aria-label="All apps" onClick={onBack}><ArrowLeft /></Button>
-          )}
-          <div className="min-w-0 flex-1">
-            <h2 className="truncate text-base font-bold">{app.name}</h2>
-            {metadata}
-          </div>
-          {actions}
-        </div>
+        <PageHeader variant="bar" title={app.name} description={metadata} back={{ label: "Apps", onClick: onBack }} actions={actions || undefined} />
       )}
       {error !== null && (
         <p role="alert" className={`mt-2 text-xs text-destructive ${work ? "work-page-content" : ""}`}>
@@ -339,14 +253,12 @@ function OpenApp({
   app,
   management,
   me,
-  showBack,
   navigate,
   onOpenChat,
 }: {
   app: App;
   management: boolean;
   me: { id: string; role: string } | null;
-  showBack: boolean;
   navigate: Navigate;
   onOpenChat: ((chatId: string) => void) | null;
 }) {
@@ -383,7 +295,6 @@ function OpenApp({
         detail={current}
         canShare={canShare}
         canDelete={canDelete}
-        showBack={showBack}
         onBack={() => navigate(APPS_HOME)}
         onOpenChat={onOpenChat}
         onDeleted={() => navigate(APPS_HOME, { replace: true })}
@@ -425,13 +336,11 @@ function OpenApp({
 export function AppsPage({
   route,
   navigate,
-  isMobile,
   onOpenChat,
   onCreateApp,
 }: {
   route: AppsRoute;
   navigate: Navigate;
-  isMobile: boolean;
   onOpenChat: ((chatId: string) => void) | null;
   onCreateApp?: () => void;
 }) {
@@ -452,7 +361,6 @@ export function AppsPage({
         app={open}
         management={route.management === true}
         me={me}
-        showBack={isMobile || !route.management}
         navigate={navigate}
         onOpenChat={onOpenChat}
       />
@@ -517,30 +425,41 @@ export function AppsPage({
     );
   }
 
-  if (isMobile) {
-    return route.appId === null ? (
-      <ListPane
-        apps={apps}
-        route={route}
-        navigate={navigate}
-        me={me?.id ?? null}
-      />
-    ) : (
-      page
-    );
-  }
-  const list = (
-    <ListPane
-      apps={apps}
-      route={route}
-      navigate={navigate}
-      me={me?.id ?? null}
-    />
-  );
+  if (route.appId !== null) return page;
+
+  const columns: ColumnDef<App>[] = [
+    {
+      accessorKey: "name",
+      header: "App",
+      cell: ({ row }) => (
+        <div className="min-w-0">
+          <span className="font-medium text-primary [overflow-wrap:anywhere]">{row.original.name}</span>
+          {row.original.description && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{row.original.description}</p>}
+        </div>
+      ),
+    },
+    {
+      id: "access",
+      accessorFn: (app) => app.owner_user_id === me?.id ? "Owned by you" : "Shared",
+      header: "Access",
+    },
+    {
+      accessorKey: "updated_at",
+      header: "Updated",
+      cell: ({ row }) => <time dateTime={row.original.updated_at}>{relativeTime(row.original.updated_at)}</time>,
+    },
+  ];
   return (
-    <div className="flex h-full min-h-0">
-      <aside className="w-64 shrink-0 border-r border-border bg-sidebar">{list}</aside>
-      <section className="min-w-0 flex-1">{page}</section>
-    </div>
+    <section className="console-content min-h-0 overflow-y-auto">
+      <PageHeader title="Apps" description="Browse apps published to this workspace." />
+      <DataTable
+        columns={columns}
+        data={apps}
+        search={(app) => `${app.name} ${app.description ?? ""}`}
+        searchPlaceholder="Search apps"
+        onRowClick={(app) => navigate({ appId: app.id })}
+        empty={<EmptyState icon={LayoutGrid} title={apps?.length ? "No matching apps" : "No apps published"} />}
+      />
+    </section>
   );
 }
