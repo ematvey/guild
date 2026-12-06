@@ -243,7 +243,7 @@ async function kubernetesKagent(namespace: string) {
       tls: { ca },
       headers: {
         authorization: `Bearer ${token.trim()}`,
-        "content-type": method === "PATCH" ? "application/merge-patch+json" : "application/json",
+        "content-type": method === "PATCH" ? "application/json-patch+json" : "application/json",
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
@@ -288,12 +288,15 @@ export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["man
       throw new Error(`Kubernetes rejected Guild ${kind} lookup (HTTP ${current.status})`);
     }
     const { metadata } = await current.json() as {
-      metadata: { resourceVersion: string; annotations?: Record<string, string> };
+      metadata: { annotations?: Record<string, string> };
     };
     if (metadata.annotations?.[ownership] !== managed.target) {
       throw new Error(`Guild ${kind} ${managed.target} is already owned by another manager`);
     }
-    const updated = await request(path, "PATCH", { metadata: { resourceVersion: metadata.resourceVersion }, spec });
+    const updated = await request(path, "PATCH", [
+      { op: "test", path: "/metadata/annotations/guild.dev~1managed-agent", value: managed.target },
+      { op: "replace", path: "/spec", value: spec },
+    ]);
     await updated.body?.cancel();
     if (!updated.ok) throw new Error(`Kubernetes rejected Guild ${kind} update (HTTP ${updated.status})`);
   }
