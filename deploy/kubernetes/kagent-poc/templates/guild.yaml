@@ -57,7 +57,7 @@ spec:
             - name: GUILD_KAGENT_MODEL_CONFIG
               value: {{ required "managedAgent.modelConfig is required" .Values.managedAgent.modelConfig | quote }}
             - name: GUILD_KAGENT_ORGANIZATION_MCP_SERVER
-              value: {{ .Values.managedAgent.organizationMcpServer | quote }}
+              value: {{ if .Values.managedAgent.organizationMcpUrl }}{{ printf "%s-organization-mcp" .Release.Name | quote }}{{ else }}{{ .Values.managedAgent.organizationMcpServer | quote }}{{ end }}
             {{- if .Values.managedAgent.gateway.name }}
             - name: GUILD_KAGENT_MANAGED_MACHINE_TOOLS
               value: {{ printf "%s-machine-tools" .Release.Name | quote }}

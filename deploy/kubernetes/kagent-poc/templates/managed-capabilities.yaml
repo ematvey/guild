@@ -86,3 +86,23 @@ spec:
         header: Authorization
         prefix: "Bearer "
 {{- end }}
+{{- if and .Values.managedAgent.enabled .Values.managedAgent.organizationMcpUrl }}
+{{- if .Values.managedAgent.organizationMcpServer }}
+{{- fail "Set either managedAgent.organizationMcpUrl or managedAgent.organizationMcpServer" }}
+{{- end }}
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: {{ .Release.Name }}-organization-mcp
+  namespace: {{ .Values.kagentNamespace }}
+  labels:
+    kagent.dev/discovery: disabled
+spec:
+  description: Organization tools through the shared Agent Gateway
+  protocol: STREAMABLE_HTTP
+  terminateOnClose: true
+  timeout: 30s
+  tokenPassthrough: true
+  url: {{ .Values.managedAgent.organizationMcpUrl | quote }}
+{{- end }}

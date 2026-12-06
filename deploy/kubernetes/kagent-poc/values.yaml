@@ -24,6 +24,9 @@ managedAgent:
   enabled: false
   harness: ""
   modelConfig: ""
+  # Bind a company endpoint with a release-owned registration, or reference an
+  # existing kagent RemoteMCPServer when its settings are managed separately.
+  organizationMcpUrl: ""
   organizationMcpServer: ""
   # Installation-specific NetworkPolicy egress to the Kubernetes API.
   apiEgress: []

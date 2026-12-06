@@ -415,8 +415,10 @@ ten previews, all previews under fourteen days old, and installation pins; see
 
 Enable `managedAgent` in the experiment chart. Select an existing kagent
 Harness and ModelConfig, and allow the Guild service account to reach the
-Kubernetes API. Set `managedAgent.organizationMcpServer` to the existing
-company MCP registration when the Assistant should offer those tools.
+Kubernetes API. Set `managedAgent.organizationMcpUrl` to the existing company MCP endpoint.
+The chart creates the kagent registration and forwards delegated caller
+tokens. Use `managedAgent.organizationMcpServer` to bind an existing
+registration with platform-managed settings.
 
 Set `managedAgent.gateway.name`, namespace, listener and port to attach
 the release's machine and hosted-file routes to an existing Agent Gateway.
