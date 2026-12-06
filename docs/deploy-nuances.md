@@ -66,7 +66,9 @@ retains it in Hindsight.
 
 Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` to name new Threads
 through an OpenAI-compatible chat-completions endpoint and a gateway model
-alias. Leave both unset to derive titles from the first nonblank message.
+alias. The same endpoint and alias serve the hosted tool approval judge
+in Approve for me mode. Leave both unset to derive titles from the first
+nonblank message and ask the Member when a tool decision needs a judge.
 
 ## MCP gateway
 
