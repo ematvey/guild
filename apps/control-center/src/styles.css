@@ -12,6 +12,18 @@
   white-space: normal;
 }
 
+/* Keep dedicated page titles aligned across the console's content surfaces. */
+.control-surface header h1 {
+  font-size: var(--text-xl);
+  line-height: var(--text-xl--line-height);
+}
+
+@media (width < 64rem) {
+  .control-agent-table :is(th, td):is(:nth-child(2), :nth-child(3)) {
+    display: none;
+  }
+}
+
 html[data-surface="control"] {
   --background: #f7f9fc;
   --card: #ffffff;

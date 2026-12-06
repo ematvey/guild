@@ -227,119 +227,104 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
   const accountLabel = member?.display_name ?? profile.display_name ?? profile.email;
 
   const sidebar = (
-    <>
-      <div className="flex h-16 shrink-0 items-center gap-3 border-b border-border px-4">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card">
-          <img src="/brand/guild-icon-light.svg" alt="" className="size-5 dark:hidden" />
-          <img src="/brand/guild-icon-dark.svg" alt="" className="hidden size-5 dark:block" />
-        </span>
-        <div className="min-w-0">
-          <span className="block truncate text-sm font-semibold">Guild Control Center</span>
-          {workspace?.name && <span className="block truncate text-xs text-muted-foreground">{workspace.name}</span>}
-        </div>
-      </div>
-      <nav aria-label="Guild Control Center navigation" className="min-h-0 flex-1 space-y-6 overflow-y-auto px-3 py-5">
-        {groups
-          .filter(({ items }) => items.length > 0)
-          .map(({ label, items }) => (
-            <section key={label} aria-label={label}>
-              <h2 className="mb-2 px-2 text-xs font-medium text-muted-foreground">{label}</h2>
-              <ul className="space-y-0.5">
-                {items.map((item) => (
-                  <li key={item.label}>
-                    <a
-                      {...nav(item.destination)}
-                      aria-current={item.active ? "page" : undefined}
-                      className="guild-sidebar-current flex min-h-9 items-center gap-2.5 rounded-md px-2.5 text-sm text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:font-medium [&>svg]:size-4 [&>svg]:shrink-0"
-                    >
-                      {item.icon}
-                      <span className="truncate">{item.label}</span>
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ))}
-      </nav>
-      <div className="shrink-0 space-y-2 border-t border-border p-3">
-        <Button asChild variant="ghost" size="sm" className="w-full justify-between px-2 text-muted-foreground">
-          <a href="/chats">
-            Open Work <ArrowUpRight />
-          </a>
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" className="h-auto w-full justify-start gap-2 px-2 py-1.5" aria-label="Account menu">
-              <Avatar
-                src={member?.avatar_url ?? profile.avatar_url}
-                fallback={avatarChip(accountLabel)}
-                className="size-7"
-              />
-              <span className="min-w-0 flex-1 truncate text-left text-sm">{accountLabel}</span>
-              <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" side="top" className="w-56">
-            <DropdownMenuLabel className="truncate">{profile.email}</DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={signOut}>
-              <LogOut className="size-4" /> Sign out
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-    </>
+    <nav aria-label="Guild Control Center navigation" className="min-h-0 flex-1 space-y-5 overflow-y-auto py-5">
+      {groups
+        .filter(({ items }) => items.length > 0)
+        .map(({ label, items }) => (
+          <section key={label} aria-label={label}>
+            <h2 className="mb-1.5 px-4 text-xs font-semibold text-muted-foreground">{label}</h2>
+            <ul className="space-y-0.5">
+              {items.map((item) => (
+                <li key={item.label}>
+                  <a
+                    {...nav(item.destination)}
+                    aria-current={item.active ? "page" : undefined}
+                    className="guild-sidebar-current flex min-h-9 items-center gap-2.5 border-l-2 border-transparent pl-3.5 pr-3 text-sm text-sidebar-foreground outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:border-primary aria-[current=page]:font-semibold [&>svg]:size-4 [&>svg]:shrink-0"
+                  >
+                    {item.icon}
+                    <span className="truncate">{item.label}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+    </nav>
   );
 
   return (
-    <div className="guild-sidebar-theme flex h-dvh bg-sidebar text-foreground">
-      <aside className="hidden w-56 shrink-0 flex-col border-r border-border text-sidebar-foreground md:flex xl:w-60">{sidebar}</aside>
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
-        <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-3 sm:px-6">
-          <Sheet open={isMobile && drawerOpen} onOpenChange={setDrawerOpen}>
-            <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-8 md:hidden" aria-label="Open navigation">
-                <PanelLeft />
+    <div className="guild-sidebar-theme flex h-dvh flex-col bg-background text-foreground">
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-3 sm:px-5">
+        <Sheet open={isMobile && drawerOpen} onOpenChange={setDrawerOpen}>
+          <SheetTrigger asChild>
+            <Button variant="ghost" size="icon" className="size-8 md:hidden" aria-label="Open navigation">
+              <PanelLeft />
+            </Button>
+          </SheetTrigger>
+          <SheetContent side="left" aria-describedby={undefined}
+            className="guild-sidebar-theme max-w-[calc(100vw-2rem)] gap-0 bg-sidebar text-sidebar-foreground">
+            <SheetTitle className="border-b border-border px-4 py-4 text-sm font-semibold">Control Center</SheetTitle>
+            {sidebar}
+          </SheetContent>
+        </Sheet>
+        <div className="flex min-w-0 items-center gap-2.5">
+          <img src="/brand/guild-icon-light.svg" alt="" className="size-5 shrink-0 dark:hidden" />
+          <img src="/brand/guild-icon-dark.svg" alt="" className="hidden size-5 shrink-0 dark:block" />
+          <span className="truncate text-sm font-semibold">Guild Control Center</span>
+        </div>
+        {workspace?.name && <span className="ml-2 hidden truncate border-l border-border pl-4 text-sm text-muted-foreground sm:block">{workspace.name}</span>}
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-3">
+          <Button asChild variant="ghost" size="sm" className="text-muted-foreground">
+            <a href="/chats" aria-label="Open Work"><span className="hidden sm:inline">Open Work</span><ArrowUpRight /></a>
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="sm" className="gap-2 px-2" aria-label="Account menu">
+                <Avatar src={member?.avatar_url ?? profile.avatar_url} fallback={avatarChip(accountLabel)} className="size-6" />
+                <span className="hidden max-w-36 truncate lg:inline">{accountLabel}</span>
+                <ChevronsUpDown className="hidden size-3.5 text-muted-foreground sm:block" />
               </Button>
-            </SheetTrigger>
-            <SheetContent
-              side="left"
-              aria-describedby={undefined}
-              className="guild-sidebar-theme max-w-[calc(100vw-2rem)] gap-0 bg-sidebar text-sidebar-foreground"
-            >
-              <SheetTitle className="sr-only">Guild Control Center navigation</SheetTitle>
-              {sidebar}
-            </SheetContent>
-          </Sheet>
-          <div className="flex min-w-0 items-center gap-2 text-sm">
-            <span className="truncate text-muted-foreground">{activeGroup?.label ?? "Guild Control Center"}</span>
-            {activePage && (
-              <>
-                <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate font-medium">{activePage}</span>
-              </>
-            )}
-          </div>
-        </header>
-        <main className="control-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-          {route.agents && displayAgent && (
-            <AgentsPage
-              route={route.agents}
-              viewer={viewer}
-              pushRoute={pushRoute}
-              onOpenChat={openChat}
-              onRefreshConversation={refresh}
-            />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuLabel className="truncate">{profile.email}</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={signOut}>
+                <LogOut className="size-4" /> Sign out
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </header>
+      <div className="flex min-h-0 flex-1">
+        <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground md:flex xl:w-60">{sidebar}</aside>
+        <div className="flex min-w-0 flex-1 flex-col">
+          {activeGroup && (
+            <nav aria-label="Breadcrumb" className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-4 text-xs sm:px-6 lg:px-8">
+              <span className="truncate text-muted-foreground">{activeGroup.label}</span>
+              <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+              <span className="truncate font-medium">{activePage}</span>
+            </nav>
           )}
-          {route.skills?.management && <SkillsPage route={route.skills} me={viewer} pushRoute={pushRoute} />}
-          {admin && route.apps?.management && (
-            <AppsSurface route={route.apps} isMobile={isMobile} pushRoute={pushRoute} onOpenChat={openChat} />
-          )}
-          {route.tab === "settings" &&
-            SECTIONS.some((section) => section.id === route.settingsSection && (!section.admin || admin)) && (
-              <ControlSettings route={route} pushRoute={pushRoute} />
+          <main className="control-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+            {route.agents && displayAgent && (
+              <AgentsPage
+                route={route.agents}
+                viewer={viewer}
+                pushRoute={pushRoute}
+                onOpenChat={openChat}
+                onRefreshConversation={refresh}
+              />
             )}
-        </main>
+            {route.skills?.management && <SkillsPage route={route.skills} me={viewer} pushRoute={pushRoute} />}
+            {admin && route.apps?.management && (
+              <AppsSurface route={route.apps} isMobile={isMobile} pushRoute={pushRoute} onOpenChat={openChat} />
+            )}
+            {route.tab === "settings" &&
+              SECTIONS.some((section) => section.id === route.settingsSection && (!section.admin || admin)) && (
+                <ControlSettings route={route} pushRoute={pushRoute} />
+              )}
+          </main>
+        </div>
       </div>
     </div>
   );
