@@ -43,7 +43,7 @@ export function AssistantTools({ agent, server, onOpenServer, onBack, onSaved }:
   const entries = names.map((name) => {
     const entry = catalog.find((item) => item.name === name);
     const attached = bindings.filter((binding) => binding.name === name);
-    return { name, entry, attached, title: serverTitle(name, entry?.source) };
+    return { name, entry, attached, title: entry?.tools || attached.length ? serverTitle(name, entry?.source) : name };
   });
   const filtered = entries.filter(({ name, title, entry }) =>
     `${name} ${title} ${entry?.source ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()));
@@ -68,30 +68,40 @@ export function AssistantTools({ agent, server, onOpenServer, onBack, onSaved }:
             <Input type="search" aria-label="Search MCP servers" placeholder="Search servers…" value={search}
               onChange={(event) => setSearch(event.currentTarget.value)} className="pl-8" />
           </div>
-          {([true, false] as const).map((isAttached) => {
-            const rows = filtered.filter(({ attached }) => (attached.length > 0) === isAttached)
-              .sort((a, b) => Number(b.entry?.tools != null) - Number(a.entry?.tools != null) || a.title.localeCompare(b.title));
-            return <div key={String(isAttached)} className="border-t border-border px-2 pb-2 pt-2">
-              <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">{isAttached ? "Attached" : "Available"}</h2>
-              {rows.map(({ name, title, entry, attached }) => {
-                const Icon = entry?.source === "Agent Gateway" ? Network : Server;
-                return <button key={name} type="button" aria-current={server === name ? "page" : undefined}
-                  onClick={() => onOpenServer(name)}
-                  className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent focus-visible:outline focus-visible:outline-ring/50 aria-[current=page]:bg-accent">
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"><Icon className="size-4" /></span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium" title={name}>{title}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {attached.length ? attached.some(({ tools }) => !tools?.length) ? "All tools attached" : `${attached.reduce((total, item) => total + (item.tools?.length ?? 0), 0)} attached`
-                        : entry?.tools ? `${entry.tools.length} tools` : "Catalog unavailable"}
-                      {entry ? ` · ${entry.source}` : ""}
-                    </span>
-                  </span>
-                  <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-                </button>;
-              })}
+          {(["Attached", "Available", "Discovery unavailable"] as const).map((group) => {
+            const rows = filtered.filter(({ attached, entry }) =>
+              (attached.length ? "Attached" : entry?.tools != null ? "Available" : "Discovery unavailable") === group)
+              .sort((a, b) => a.title.localeCompare(b.title));
+            if (group === "Discovery unavailable" && !rows.length) return null;
+            const items = rows.map(({ name, title, entry, attached }) => {
+              const Icon = entry?.source === "Agent Gateway" ? Network : Server;
+              const count = attached.reduce((total, item) => total + (item.tools?.length ?? 0), 0);
+              const status = attached.length
+                ? attached.some(({ tools }) => !tools?.length) ? "All tools attached" : `${count} attached`
+                : entry?.tools ? `${entry.tools.length} tools` : "Catalog unavailable";
+              return <button key={name} type="button" aria-current={server === name ? "page" : undefined}
+                onClick={() => onOpenServer(name)}
+                className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent focus-visible:outline focus-visible:outline-ring/50 aria-[current=page]:bg-accent">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"><Icon className="size-4" /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium" title={name}>{title}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{status}{entry ? ` · ${entry.source}` : ""}</span>
+                </span>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+              </button>;
+            });
+            const groupClass = "border-t border-border px-2 pb-2 pt-2";
+            if (group === "Discovery unavailable") return (
+              <details key={group} open={search.trim() || rows.some(({ name }) => name === server) ? true : undefined} className={groupClass}>
+                <summary className="cursor-pointer px-2 py-1 text-xs font-medium text-muted-foreground">{group} ({rows.length})</summary>
+                {items}
+              </details>
+            );
+            return <div key={group} className={groupClass}>
+              <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">{group}</h2>
+              {items}
               {!rows.length && <p className="px-2 py-2 text-xs text-muted-foreground">
-                {search ? "No matching servers" : isAttached ? "No servers attached" : discovering ? "Loading catalog…" : "No additional servers"}
+                {search ? "No matching servers" : group === "Attached" ? "No servers attached" : discovering ? "Loading catalog…" : "No additional servers"}
               </p>}
             </div>;
           })}
