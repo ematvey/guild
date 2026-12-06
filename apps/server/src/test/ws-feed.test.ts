@@ -154,6 +154,28 @@ async function strangerToken(email: string, orgId = stack.orgId): Promise<string
 
 describe("member-socket feed", () => {
 
+  it("pushes durable queued messages and withdrawals to the open Thread", {
+    timeout: TEST_TIMEOUT,
+  }, async () => {
+    const chat = await createChat("queue chat");
+    const ws = await memberSocket();
+    ws.send(JSON.stringify({ type: "sync", chat_id: chat.id }));
+    await waitFrame(ws, (frame) => frame.type === "sync_done");
+
+    const id = crypto.randomUUID();
+    await platform.turnCommands.accept(id, stack.orgId, stack.memberId, chat.id, {}, {
+      kagent_target: "kagent/assistant", user_message: "queued on Guild",
+    });
+    const queued = await waitFrame(ws, (frame) => frame.type === "thread_state" &&
+      frame.chat_id === chat.id && Array.isArray(frame.queue) && frame.queue.some((item: QueuedInput) => item.id === id));
+    expect(queued.queue).toEqual([{ id, text: "queued on Guild", kind: "message", mode: "queue", attachments: [] }]);
+
+    expect(await platform.turnCommands.withdrawPending(id, chat.id)).toBe(true);
+    await waitFrame(ws, (frame) => frame.type === "thread_state" && frame.chat_id === chat.id &&
+      Array.isArray(frame.queue) && frame.queue.length === 0 && Number(frame.seq) > Number(queued.seq));
+    await ws.end();
+  });
+
   it("answers sync with SyncBegin → SubagentTree → byte-exact ThreadState → SyncDone", {
     timeout: TEST_TIMEOUT,
   }, async () => {

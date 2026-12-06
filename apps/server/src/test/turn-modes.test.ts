@@ -285,10 +285,10 @@ describe("turn flow", () => {
     await waitFor(async () => (await generating(chatId)) === false);
     const initial = messageAt(before);
     expect(initial.contextId).toBeUndefined();
-    expect(initial.parts).toHaveLength(2);
+    expect(initial.parts).toHaveLength(1);
     expect(initial.parts[0]?.text).toContain('"speaker":"member","text":"A previous Member message"');
     expect(initial.parts[0]?.text).toContain('"speaker":"assistant","text":"A previous assistant answer"');
-    expect(initial.parts[1]?.text).toBe("Please continue");
+    expect(initial.parts[0]?.text).toMatch(/\n\nPlease continue$/);
 
     await submit(chatId, "Then continue again");
     await waitFor(async () => (await assistantTexts(chatId)).includes("second"));
@@ -593,6 +593,8 @@ describe("turn flow", () => {
       expect(await turnCommands.activeKagent(chatId)).toEqual([]);
     }
     expect((await withdraw()).statusCode).toBe(409);
+    const settled = await turnCommands.byId(id, chatId);
+    if (settled?.invocation_id) await turnCommands.settleCancelled(id, settled.invocation_id);
   });
 
   it("queues a second turn on Guild and sends it after the active Task fails", async () => {
@@ -660,6 +662,28 @@ describe("turn flow", () => {
     ]);
     expect(stack.mock.requests.slice(baseline).map(({ body }) => body.method))
       .toEqual(["SendStreamingMessage", "SendStreamingMessage"]);
+  });
+
+  it("recovers a durable queue without a client retry", async () => {
+    const chatId = await createChat();
+    const id = crypto.randomUUID();
+    const { runtime, turnCommands } = stack.env.app.platform;
+    const agent = await runtime.adoptChatAgent(chatId, stack.orgId, stack.memberId, "queue recovery");
+    await turnCommands.accept(id, stack.orgId, stack.memberId, chatId, {}, {
+      kagent_target: "kagent/assistant", agent_id: agent.agent_id, user_message: "queued before startup",
+    });
+    const baseline = stack.mock.requests.length;
+    stack.mock.setResponses([kagentAnswer("recovered queue answer")]);
+
+    await stack.env.app.platform.chats.reconcileAllGenerating();
+    await runtime.start();
+    await waitFor(async () => (await assistantTexts(chatId)).includes("recovered queue answer"));
+    await waitFor(async () => (await turnCommands.byId(id, chatId))?.status === "completed");
+    await waitFor(async () => (await generating(chatId)) === false);
+    const sent = stack.mock.requests.slice(baseline).filter(({ body }) => body.method === "SendStreamingMessage");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body.params).toMatchObject({ message: { messageId: id, parts: [{ text: "queued before startup" }] } });
+    expect(await turnCommands.byId(id, chatId)).toMatchObject({ status: "completed" });
   });
 
   it("cancels the original kagent Task when Stop precedes admission", async () => {
