@@ -29,7 +29,6 @@ import {
 import { ThemedToaster } from "@guild/ui/components/toaster";
 import { WebLogin, type Profile } from "../../desktop/src/components/web-login";
 import { ThemeProvider } from "../../desktop/src/theme";
-import { avatarChip } from "../../desktop/src/lib/format";
 import { apiLogout, apiMe } from "../../desktop/src/lib/api/servers";
 import { clearToken, setToken } from "../../desktop/src/lib/session";
 import { resetSessionState } from "../../desktop/src/lib/session-reset";
@@ -280,7 +279,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="sm" className="gap-2 px-2" aria-label="Account menu">
-                <Avatar src={member?.avatar_url ?? profile.avatar_url} fallback={avatarChip(accountLabel)} className="size-6" />
+                <Avatar src={member?.avatar_url ?? profile.avatar_url} className="size-6" />
                 <span className="hidden max-w-36 truncate lg:inline">{accountLabel}</span>
                 <ChevronsUpDown className="hidden size-3.5 text-muted-foreground sm:block" />
               </Button>

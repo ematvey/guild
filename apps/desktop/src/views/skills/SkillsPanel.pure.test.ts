@@ -6,7 +6,6 @@
 import { describe, expect, it } from "vitest";
 import { filterByKind, filterSkills, skillsPageHeader, skillRow, skillsEmptyState, sortSkills } from "./SkillsPanel";
 import { clampSkillsRoute, SKILLS_CATALOG, skillsPageState, type SkillsRoute } from "./skills-route";
-import { avatarChip } from "../../lib/format";
 import { versionRank } from "./version";
 import type { SkillInstall, SkillItem, SkillMe } from "./skills-api";
 
@@ -83,12 +82,6 @@ describe("skillRow", () => {
   });
 });
 
-describe("avatarChip (the row's avatar chip)", () => {
-  it("takes the first two characters, uppercased", () => {
-    expect(avatarChip("Ada")).toBe("AD");
-    expect(avatarChip("platform-team")).toBe("PL");
-  });
-});
 
 describe("filterSkills (the search box's client-side filter)", () => {
   it("matches slug, description and owner label, case-insensitively", () => {

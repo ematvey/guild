@@ -17,7 +17,6 @@ import { Badge } from "@guild/ui/components/badge";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkillDetail, editAccess, editAccessLabel } from "./SkillDetail";
-import { avatarChip } from "../../lib/format";
 import { compareVersions } from "./version";
 import { count } from "../../lib/format";
 import { SkillEditor } from "../../../../control-center/src/skills/SkillEditor";
@@ -33,7 +32,7 @@ export interface SkillRow {
   slug: string;
   description: string;
   ownerLabel: string;
-  /** The owner user's avatar URL, or null (initials chip fallback). */
+  /** The owner user's optional avatar URL. */
   ownerAvatar: string | null;
   /** "v3 · 12 installs" — versions arrive as "vN" from the server. */
   meta: string;
@@ -423,9 +422,7 @@ export function SkillsPanel({
                             <span className="flex min-w-0 items-center gap-1.5">
                               <Avatar
                                 src={row.ownerAvatar}
-                                fallback={avatarChip(row.ownerLabel)}
                                 className="size-5 border border-border"
-                                fallbackClassName="bg-secondary text-3xs font-semibold"
                               />
                               <span className="hidden max-w-32 truncate md:inline">{row.ownerLabel}</span>
                             </span>

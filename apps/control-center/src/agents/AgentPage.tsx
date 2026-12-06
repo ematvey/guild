@@ -18,7 +18,6 @@ import {
   type AgentsRoute,
 } from "../../../desktop/src/views/agents/agents-route";
 import {
-  AgentGlyph,
   AgentStatusBadge,
   ErrorState,
   InlineLoading,
@@ -145,10 +144,6 @@ export function AgentPage({
         back={{ label: "Conversations and routines", onClick: () => onNavigate({ view: "directory" }) }}
         title={
           <span className="flex min-w-0 items-center gap-2">
-            <AgentGlyph
-              name={agent.name}
-              className="size-7 rounded-md text-3xs"
-            />
             <span className="truncate">{agent.name}</span>
             <AgentStatusBadge status={agent.status} />
           </span>

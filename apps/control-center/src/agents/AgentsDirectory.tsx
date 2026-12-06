@@ -7,7 +7,6 @@ import { agentAccessLabel } from "../../../desktop/src/views/agents/agents-route
 import type { Agent } from "../../../desktop/src/views/agents/agents-api";
 import { useAgentList } from "../../../desktop/src/views/agents/agents-store";
 import {
-  AgentGlyph,
   AgentStatusBadge,
   LoadingRows,
   PageBody,
@@ -164,7 +163,6 @@ export function AgentRow({
       aria-label={`Open agent ${agent.name}`}
       className="flex w-full items-start gap-3 px-4 py-3 text-left sm:px-5 outline-none transition-colors hover:bg-accent/40 focus-visible:bg-accent/60"
     >
-      <AgentGlyph name={agent.name} className="mt-0.5" />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate text-sm font-semibold">{agent.name}</span>

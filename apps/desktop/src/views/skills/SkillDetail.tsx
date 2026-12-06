@@ -36,7 +36,6 @@ import {
 import { MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
 import { FileTree } from "./FileTree";
 import { buildFileTree, bundleFilePaths, isMarkdownPath } from "./skill-files";
-import { avatarChip } from "../../lib/format";
 import { ApiError } from "../../lib/api/request";
 import { useSkillCatalog } from "./skills-store";
 
@@ -572,9 +571,7 @@ export function SkillDetail({
               <Avatar
                 src={detail.owner.avatar_url}
                 alt={detail.owner.label}
-                fallback={avatarChip(detail.owner.label)}
                 className="size-5 border border-border"
-                fallbackClassName="bg-secondary text-3xs font-semibold text-foreground"
               />
               <span className="font-medium text-foreground">{detail.owner.label}</span>
               {detail.owner.kind === "team" && <span>(team)</span>}
@@ -645,14 +642,7 @@ export function SkillDetail({
                       </td>
                       <td className="px-2.5 py-2 text-muted-foreground">
                         {v.publisher !== null && v.publisher !== "" ? (
-                          <span className="flex items-center gap-1.5">
-                            <Avatar
-                              fallback={avatarChip(v.publisher)}
-                              className="size-5 border border-border"
-                              fallbackClassName="bg-secondary text-3xs font-semibold text-foreground"
-                            />
-                            <span className="truncate">{v.publisher}</span>
-                          </span>
+                          <span className="truncate">{v.publisher}</span>
                         ) : (
                           "—"
                         )}

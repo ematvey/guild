@@ -77,33 +77,6 @@ export function VisibilityBadge({ agent }: { agent: Agent }) {
   );
 }
 
-/** Initials from the first letters of the first two words — the agent
- *  glyph, distinct from the avatar chip's first two characters. */
-export function nameInitials(label: string | null | undefined): string {
-  const text = (label ?? "").trim();
-  if (text === "") return "?";
-  const parts = text.split(/\s+/);
-  if (parts.length === 1) return text.slice(0, 2).toUpperCase();
-  return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
-}
-
-export function AgentGlyph({
-  name,
-  className = "",
-}: {
-  name: string;
-  className?: string;
-}) {
-  return (
-    <span
-      aria-hidden="true"
-      className={`flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-secondary text-xs font-semibold text-secondary-foreground ${className}`}
-    >
-      {nameInitials(name)}
-    </span>
-  );
-}
-
 export function TabBar<T extends string>({
   label,
   tabs,

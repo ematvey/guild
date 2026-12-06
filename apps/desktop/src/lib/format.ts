@@ -14,12 +14,6 @@ export function formatBytes(bytes: number | null | undefined, opts: { binary?: b
   return `${(bytes / step ** 3).toFixed(1)} G${unit}`;
 }
 
-/** First two characters of a label, uppercased — the avatar chip fallback
- *  for an owner or account without a photo. */
-export function avatarChip(label: string): string {
-  return label.slice(0, 2).toUpperCase();
-}
-
 /** Compact elapsed time for a running clock: the largest unit down to the
  *  second — `7s`, `1m 23s`, `2h 5m 0s`, `1d 0h 0m 9s`. */
 export function formatDuration(totalSeconds: number): string {

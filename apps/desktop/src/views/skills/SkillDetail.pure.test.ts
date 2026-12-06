@@ -22,7 +22,6 @@ import {
   updateAvailable,
 } from "./SkillDetail";
 import { buildFileTree, bundleFilePaths, isMarkdownPath } from "./skill-files";
-import { avatarChip } from "../../lib/format";
 import type { SkillDetail as SkillDetailData, SkillMe } from "./skills-api";
 
 const base: SkillDetailData = {
@@ -322,11 +321,6 @@ describe("publishedLabel (the versions table's Published cell)", () => {
   });
 });
 
-describe("avatarChip (the avatar chips)", () => {
-  it("takes the first two characters, uppercased", () => {
-    expect(avatarChip("Ada")).toBe("AD");
-  });
-});
 
 describe("actionVariant (the top bar's per-action button style)", () => {
   it("installs and pin updates are primary, unpublish is ghost, the rest outline", () => {
