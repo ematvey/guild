@@ -487,10 +487,9 @@ export async function managedToolCatalog(managed: NonNullable<KagentConfig["mana
   }
   const { items } = await response.json() as { items: {
     metadata: { name: string };
-    spec: { url: string };
     status?: { discoveredTools?: { name: string; description?: string }[] };
   }[] };
-  return Promise.all(items.map(async ({ metadata: { name }, spec, status }) => {
+  return Promise.all(items.map(async ({ metadata: { name }, status }) => {
     const source = name === managed.organizationMcpServer ? "Agent Gateway" : "kagent";
     const machineRead = managed.machineTools ?? "guild-machine-tools";
     const machineWrite = managed.machineWriteTools ?? machineRead;
@@ -498,9 +497,9 @@ export async function managedToolCatalog(managed: NonNullable<KagentConfig["mana
       const names = [...(name === machineRead ? MACHINE_READ_TOOLS : []), ...(name === machineWrite ? MACHINE_WRITE_TOOLS : [])];
       return { name, source, tools: names.map((name) => ({ name, description: "" })) };
     }
-    if (source === "Agent Gateway" && gatewayToken) {
+    if (source === "Agent Gateway" && gatewayToken && managed.organizationMcpUrl) {
       try {
-        const peer = await mcpConnect(spec.url, { authorization: `Bearer ${gatewayToken}` }, AbortSignal.timeout(10_000), "error");
+        const peer = await mcpConnect(managed.organizationMcpUrl, { authorization: `Bearer ${gatewayToken}` }, AbortSignal.timeout(10_000), "error");
         const tools = (await peer.listTools()).map(({ name, description }) => ({ name, description }));
         return { name, source, tools };
       } catch {

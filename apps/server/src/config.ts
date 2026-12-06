@@ -24,7 +24,7 @@ export function oidcProviderKey(provider: OidcProviderConfig): string {
 export interface KagentConfig {
   url: string;
   personalAgent: string;
-  managedAgent?: { target: string; harness: string; modelConfig: string; organizationMcpServer?: string; machineTools?: string; machineWriteTools?: string; filesPolicy?: string; filesOrigin?: string };
+  managedAgent?: { target: string; harness: string; modelConfig: string; organizationMcpServer?: string; organizationMcpUrl?: string; machineTools?: string; machineWriteTools?: string; filesPolicy?: string; filesOrigin?: string };
   hostedFilesOrigin?: string;
   titleModel?: { url: string; model: string };
   agents: ReadonlyMap<string, string>;
@@ -244,6 +244,7 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
   const harness = env.GUILD_KAGENT_HARNESS?.trim();
   const modelConfig = env.GUILD_KAGENT_MODEL_CONFIG?.trim();
   const organizationMcpServer = env.GUILD_KAGENT_ORGANIZATION_MCP_SERVER?.trim() || undefined;
+  const organizationMcpUrl = env.GUILD_KAGENT_ORGANIZATION_MCP_URL?.trim();
   const machineTools = env.GUILD_KAGENT_MANAGED_MACHINE_TOOLS?.trim() || undefined;
   const machineWriteTools = env.GUILD_KAGENT_MANAGED_MACHINE_WRITE_TOOLS?.trim() || undefined;
   const filesPolicy = env.GUILD_KAGENT_MANAGED_FILES_POLICY?.trim() || undefined;
@@ -279,7 +280,9 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
     url: parseUrl(env.GUILD_KAGENT_URL || "http://kagent-controller.kagent.svc.cluster.local:8083", "GUILD_KAGENT_URL"),
     personalAgent,
     agents,
-    ...(target && harness && modelConfig ? { managedAgent: { target, harness, modelConfig, organizationMcpServer, machineTools, machineWriteTools, filesPolicy, filesOrigin } } : {}),
+    ...(target && harness && modelConfig ? { managedAgent: { target, harness, modelConfig, organizationMcpServer,
+      organizationMcpUrl: organizationMcpUrl ? parseUrl(organizationMcpUrl, "GUILD_KAGENT_ORGANIZATION_MCP_URL") : undefined,
+      machineTools, machineWriteTools, filesPolicy, filesOrigin } } : {}),
     ...(legacyFilesOrigin ? { hostedFilesOrigin: parseUrl(legacyFilesOrigin, "GUILD_HOSTED_FILES_ORIGIN") } : {}),
     ...(completionUrl && titleModel ? { titleModel: { url: completionUrl.href, model: titleModel } } : {}),
   };

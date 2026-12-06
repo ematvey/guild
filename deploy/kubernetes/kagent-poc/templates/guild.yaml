@@ -58,6 +58,10 @@ spec:
               value: {{ required "managedAgent.modelConfig is required" .Values.managedAgent.modelConfig | quote }}
             - name: GUILD_KAGENT_ORGANIZATION_MCP_SERVER
               value: {{ if .Values.managedAgent.organizationMcpUrl }}{{ printf "%s-organization-mcp" .Release.Name | quote }}{{ else }}{{ .Values.managedAgent.organizationMcpServer | quote }}{{ end }}
+            {{- with .Values.managedAgent.organizationMcpUrl }}
+            - name: GUILD_KAGENT_ORGANIZATION_MCP_URL
+              value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.managedAgent.gateway.name }}
             - name: GUILD_KAGENT_MANAGED_MACHINE_TOOLS
               value: {{ printf "%s-machine-tools" .Release.Name | quote }}
@@ -150,6 +154,18 @@ spec:
     {{- end }}
     {{- with .Values.oidcEgress }}
     {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if and .Values.managedAgent.enabled .Values.managedAgent.organizationMcpUrl .Values.managedAgent.gateway.name }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.managedAgent.gateway.namespace | quote }}
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: {{ .Values.managedAgent.gateway.name | quote }}
+      ports:
+        - port: {{ .Values.managedAgent.gateway.port }}
+          protocol: TCP
     {{- end }}
     {{- if .Values.managedAgent.enabled }}
     {{- with .Values.managedAgent.apiEgress }}
