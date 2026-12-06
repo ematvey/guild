@@ -244,7 +244,12 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
   const harness = env.GUILD_KAGENT_HARNESS?.trim();
   const modelConfig = env.GUILD_KAGENT_MODEL_CONFIG?.trim();
   const organizationMcpServer = env.GUILD_KAGENT_ORGANIZATION_MCP_SERVER?.trim() || undefined;
-  const organizationMcpUrl = env.GUILD_KAGENT_ORGANIZATION_MCP_URL?.trim();
+  const organizationMcpRaw = env.GUILD_KAGENT_ORGANIZATION_MCP_URL?.trim();
+  const organizationMcpUrl = organizationMcpRaw ? new URL(organizationMcpRaw) : undefined;
+  if (organizationMcpUrl && (!["http:", "https:"].includes(organizationMcpUrl.protocol)
+      || organizationMcpUrl.username || organizationMcpUrl.password || organizationMcpUrl.search || organizationMcpUrl.hash)) {
+    throw new Error("GUILD_KAGENT_ORGANIZATION_MCP_URL must be an HTTP(S) MCP endpoint");
+  }
   const machineTools = env.GUILD_KAGENT_MANAGED_MACHINE_TOOLS?.trim() || undefined;
   const machineWriteTools = env.GUILD_KAGENT_MANAGED_MACHINE_WRITE_TOOLS?.trim() || undefined;
   const filesPolicy = env.GUILD_KAGENT_MANAGED_FILES_POLICY?.trim() || undefined;
@@ -281,7 +286,7 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
     personalAgent,
     agents,
     ...(target && harness && modelConfig ? { managedAgent: { target, harness, modelConfig, organizationMcpServer,
-      organizationMcpUrl: organizationMcpUrl ? parseUrl(organizationMcpUrl, "GUILD_KAGENT_ORGANIZATION_MCP_URL") : undefined,
+      organizationMcpUrl: organizationMcpUrl?.href,
       machineTools, machineWriteTools, filesPolicy, filesOrigin } } : {}),
     ...(legacyFilesOrigin ? { hostedFilesOrigin: parseUrl(legacyFilesOrigin, "GUILD_HOSTED_FILES_ORIGIN") } : {}),
     ...(completionUrl && titleModel ? { titleModel: { url: completionUrl.href, model: titleModel } } : {}),
