@@ -143,6 +143,7 @@ export function ThreadPane({
   onLoadEarlier,
   compacting,
   busy,
+  blocked = false,
   stopping,
   subagentNodes,
   originLink,
@@ -162,6 +163,7 @@ export function ThreadPane({
   onLoadEarlier: () => void;
   compacting: boolean;
   busy: boolean;
+  blocked?: boolean;
   stopping: Record<string, true>;
   subagentNodes: ChatSubagentNode[];
   /** The run thread a delivered message came from. */
@@ -174,6 +176,7 @@ export function ThreadPane({
 }) {
   const displayEntries = useDisplayEntries(blocks, busy);
   const isStopping = !!(viewChatId && stopping[viewChatId]);
+  const working = busy && !blocked;
 
   // The transcript is the expensive subtree: every keystroke in the
   // composer re-renders the view, and a long thread holds thousands of
@@ -192,7 +195,7 @@ export function ThreadPane({
           <WorkedForBlock
             key={`work-${e.run[0]!.key}`}
             run={e.run}
-            active={busy && i === displayEntries.length - 1}
+            active={working && i === displayEntries.length - 1}
             stopping={isStopping}
             turnStart={e.turnStart}
           >
@@ -201,7 +204,7 @@ export function ThreadPane({
                 <ReasoningFrame
                   key={b.key}
                   text={b.reasoningText ?? ""}
-                  live={busy && b.key === blocks[lastBlockIndex]?.key}
+                  live={working && b.key === blocks[lastBlockIndex]?.key}
                 />
               ) : b.kind === "text" ? (
                 // An intermediate message of a settled turn: it sits in the
@@ -254,7 +257,9 @@ export function ThreadPane({
             } />
           </div>
         ) : e.b.kind === "question" && e.b.question ? (
-          <QuestionCard key={e.b.key} question={e.b.question} chatId={readOnly || !busy ? null : viewChatId} />
+          (e.b.question.answers || readOnly || !busy) && (
+            <QuestionCard key={e.b.key} question={e.b.question} chatId={null} />
+          )
         ) : e.b.kind === "approval" && e.b.approval ? (
           <ApprovalCard key={e.b.key} a={e.b.approval} chatId={readOnly ? null : viewChatId} />
         ) : e.b.kind === "compaction" && e.b.compaction ? (
@@ -280,6 +285,7 @@ export function ThreadPane({
     [
       displayEntries,
       busy,
+      working,
       viewChatId,
       readOnly,
       isStopping,

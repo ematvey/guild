@@ -139,6 +139,28 @@ const WORKING_CTE = `WITH RECURSIVE subtree AS (
     WHERE r.status IN ('queued', 'running')
   )`;
 
+/** An approval or an unanswered question on the active hosted Turn blocks the chat.
+ *  The hosted command ID is also the durable Member message ID. */
+const BLOCKED_SELECT = `(EXISTS (
+      SELECT 1 FROM thread_events e
+      WHERE e.chat_id = c.id AND e.type = 'approval_request'
+        AND e.created_at > now() - interval '10 minutes'
+        AND NOT EXISTS (
+          SELECT 1 FROM thread_events d
+          WHERE d.chat_id = e.chat_id AND d.type = 'approval_decision'
+            AND d.seq > e.seq AND d.payload->>'call_id' = e.payload->>'call_id'))
+    OR (c.generating AND EXISTS (
+      SELECT 1 FROM turn_commands tc
+      JOIN thread_events turn_input ON turn_input.chat_id = tc.chat_id AND turn_input.id = tc.id
+      JOIN thread_events q ON q.chat_id = tc.chat_id AND q.seq > turn_input.seq AND q.type = 'question_request'
+      WHERE tc.chat_id = c.id AND tc.finished_at IS NULL AND tc.status = 'running'
+        AND tc.invocation_id LIKE 'kagent:%'
+        AND NOT EXISTS (
+          SELECT 1 FROM thread_events a
+          WHERE a.chat_id = q.chat_id AND a.seq > q.seq AND a.type = 'question_answer'
+            AND a.payload->>'request_id' = q.payload->>'request_id')
+    ))) AS blocked`;
+
 /** Shared SELECT/JOIN for the sidebar lists: the unread projection reads the
  *  caller's read watermark (an assistant turn newer than the marker, on a
  *  non-generating chat); the project and machine joins feed the grouping. */
@@ -151,14 +173,7 @@ const LIST_SELECT = `${WORKING_CTE} SELECT c.id, c.org_id, c.user_id, c.title,
       SELECT 1 FROM thread_events e
       WHERE e.chat_id = c.id AND e.type = 'assistant_message'
         AND (r.last_read_seq IS NULL OR e.seq > r.last_read_seq))) AS unread,
-    EXISTS (
-      SELECT 1 FROM thread_events e
-      WHERE e.chat_id = c.id AND e.type = 'approval_request'
-        AND e.created_at > now() - interval '10 minutes'
-        AND NOT EXISTS (
-          SELECT 1 FROM thread_events d
-          WHERE d.chat_id = e.chat_id AND d.type = 'approval_decision'
-            AND d.seq > e.seq AND d.payload->>'call_id' = e.payload->>'call_id')) AS blocked,
+    ${BLOCKED_SELECT},
     ${utcText("COALESCE(le.created_at, c.created_at)")} AS last_activity_at,
     ${utcText("c.pinned_at")} AS pinned_at, c.pin_rank,
     COALESCE(xt.type, 'user') AS type, (xt.execution_role = 'inbox' AND a.is_personal) AS assistant_inbox,
@@ -334,14 +349,7 @@ export class ChatStore {
               c.machine_id, c.machine_label, c.generating,
               (c.generating OR wc.chat_id IS NOT NULL) AS working, c.project_id,
               pr.name AS project_name, m.label AS project_machine_label, false AS unread,
-              EXISTS (
-                SELECT 1 FROM thread_events e
-                WHERE e.chat_id = c.id AND e.type = 'approval_request'
-                  AND e.created_at > now() - interval '10 minutes'
-                  AND NOT EXISTS (
-                    SELECT 1 FROM thread_events d
-                    WHERE d.chat_id = e.chat_id AND d.type = 'approval_decision'
-                      AND d.seq > e.seq AND d.payload->>'call_id' = e.payload->>'call_id')) AS blocked,
+              ${BLOCKED_SELECT},
               ${utcText("COALESCE(le.created_at, c.created_at)")} AS last_activity_at,
               ${utcText("c.pinned_at")} AS pinned_at, c.pin_rank,
               COALESCE(xt.type, 'user') AS type, (xt.execution_role = 'inbox' AND a.is_personal) AS assistant_inbox,

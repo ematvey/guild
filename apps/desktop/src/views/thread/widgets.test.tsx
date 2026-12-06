@@ -46,8 +46,10 @@ it("renders free text, one choice, and multiple choices on an Agent question car
       { question: "Topics?", choices: ["Security", "Reliability"], multiple: true },
     ],
   };
-  const pending = renderToStaticMarkup(<QuestionCard question={question} chatId="chat-1" />);
+  const pending = renderToStaticMarkup(<QuestionCard question={question} chatId="chat-1" onDismiss={async () => undefined} />);
   expect(pending).toContain("Questions from researcher");
+  expect(pending).toContain("Dismiss and stop");
+  expect(pending).not.toContain("<details");
   expect(pending).toContain("<textarea");
   expect(pending).toContain('type="radio"');
   expect(pending).toContain('type="checkbox"');

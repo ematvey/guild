@@ -838,7 +838,7 @@
         },
         "blocked": {
           "type": "boolean",
-          "description": "A tool call waits for the user's approval. Always serialized; `#[serde(default)]`."
+          "description": "The chat is waiting for an approval or an answer. Always serialized; `#[serde(default)]`."
         },
         "last_activity_at": {
           "$ref": "#/$defs/DateTime",

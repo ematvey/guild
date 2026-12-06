@@ -160,7 +160,7 @@ pub struct Chat {
     /// This chat or any descendant thread has a queued or running run.
     #[serde(default)]
     pub working: bool,
-    /// A tool call in this chat waits for the user's approval.
+    /// The chat is waiting for an approval or an answer.
     #[serde(default)]
     pub blocked: bool,
     /// The chat's latest thread event, falling back to created_at for a chat

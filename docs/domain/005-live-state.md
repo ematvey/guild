@@ -78,7 +78,11 @@ Bursts are shaped:
 
 When the Postgres listener reconnects, the forwarder re-pushes the workspace, Agent and skill state of every connected Member and re-captures every shown Thread.
 
-### Unread and notifications
+### Blocked and unread Threads
+
+A Thread's list row shows Blocked when an approval or an unanswered question
+on its active hosted Turn requires the Member's input. The request, recorded
+response and Turn settlement re-push the Thread list.
 
 A Thread is unread when it is not generating and has an assistant message past the Member's read marker. Moving the marker re-pushes the Member's Thread lists.
 

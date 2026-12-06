@@ -393,13 +393,15 @@ export class FeedForwarder implements GenerationStreamSink {
     }
     // List-level state: a new user turn creates the row (and moves its
     // activity stamp), an assistant turn moves the unread count, and an
-    // approval request or decision flips the blocked flag. Each one moves
+    // approval or question moves the blocked flag. Each one moves
     // only the chat list, and each socket gets only the rows that changed.
     const lastType = await this.ctx.threads.lastEventType(chatId);
     if (
       lastType === "user_message" ||
       lastType === "approval_request" ||
       lastType === "approval_decision" ||
+      lastType === "question_request" ||
+      lastType === "question_answer" ||
       lastType === "assistant_message"
     ) {
       void this.pushWorkspace(chat.orgId, chat.userId, ["chats"]);

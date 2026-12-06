@@ -975,6 +975,7 @@ function ThreadView(props: ThreadProps) {
                       onLoadEarlier={loadEarlierNearTop}
                       compacting={compacting}
                       busy={busy}
+                      blocked={!!listedChat?.blocked}
                       stopping={stopping}
                       subagentNodes={subagentNodes}
                       originLink={childTree?.origin ?? null}

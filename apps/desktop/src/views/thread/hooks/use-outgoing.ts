@@ -459,25 +459,19 @@ export function useOutgoing(deps: OutgoingDeps) {
     const cid = chatId;
     if (!cid || stopping[cid]) return;
     setStopping((prev) => (prev[cid] ? prev : { ...prev, [cid]: true }));
+    let failure: string | undefined;
     try {
-      if (!(await stopChat(cid))) {
-        setStopping((prev) => {
-          if (!prev[cid]) return prev;
-          const next = { ...prev };
-          delete next[cid];
-          return next;
-        });
-      }
-    } catch {
-      // the turn already ended or the stop failed; the feed's own state
-      // settles the spinner
-      setStopping((prev) => {
-        if (!prev[cid]) return prev;
-        const next = { ...prev };
-        delete next[cid];
-        return next;
-      });
+      if (await stopChat(cid)) return;
+    } catch (cause) {
+      failure = cause instanceof Error ? cause.message : "Could not stop the agent";
     }
+    setStopping((prev) => {
+      if (!prev[cid]) return prev;
+      const next = { ...prev };
+      delete next[cid];
+      return next;
+    });
+    return failure;
   };
 
   return {

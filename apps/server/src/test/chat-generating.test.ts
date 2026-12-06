@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ThreadStore } from "../platform/store/thread.js";
-import { approvalDecisionEvent, approvalRequestEvent } from "../platform/domain/thread-events.js";
+import { approvalDecisionEvent, approvalRequestEvent, userMessageEvent } from "../platform/domain/thread-events.js";
 import { ChatStore } from "../platform/store/chats.js";
 import { createAgentsTestEnv } from "./agents/harness.js";
 
@@ -65,6 +65,50 @@ describe.skipIf(env === null)("chat generating flag", () => {
     await chats.reconcileGenerating(orgId, chat.id);
     expect(await chats.isGenerating(orgId, chat.id)).toBe(false);
     expect((await db.query("SELECT status FROM submissions WHERE id = 903")).rows[0]?.status).toBe("queued");
+  });
+
+  it("shows Blocked only for an unanswered question in the active hosted Turn", async () => {
+    const chat = await chats.createChat(orgId, userId, "agent question fixture", null);
+    const db = env!.db;
+    const threads = new ThreadStore(db);
+    const blocked = async () => (await chats.listChats(orgId, userId)).find((row) => row.id === chat.id)?.blocked;
+    const start = async () => {
+      const command = randomUUID();
+      await db.query(
+        `INSERT INTO turn_commands(id, org_id, user_id, chat_id, request, payload, status, invocation_id)
+         VALUES ($1, $2, $3, $4, '{}', '{}', 'running', 'kagent:question-fixture')`,
+        [command, orgId, userId, chat.id],
+      );
+      await threads.appendEvent(chat.id, userMessageEvent("Start the task"), command);
+      await chats.reconcileGenerating(orgId, chat.id);
+      return command;
+    };
+    const ask = async () => {
+      const requestId = randomUUID();
+      await threads.appendEvent(chat.id, {
+        type: "question_request", request_id: requestId,
+        questions: [{ question: "Which environment?", choices: ["Test", "Sandbox"], multiple: false }],
+      });
+      return requestId;
+    };
+
+    const command = await start();
+    expect(await blocked()).toBe(false);
+    const question = await ask();
+    expect(await blocked()).toBe(true);
+    await threads.appendEvent(chat.id, { type: "question_answer", request_id: question, answers: [["Test"]] });
+    expect(await blocked()).toBe(false);
+    expect(await chats.isGenerating(orgId, chat.id)).toBe(true);
+
+    await ask();
+    expect(await blocked()).toBe(true);
+    await db.query("UPDATE turn_commands SET status = 'cancelled', finished_at = now() WHERE id = $1", [command]);
+    await chats.reconcileGenerating(orgId, chat.id);
+    expect(await blocked()).toBe(false);
+
+    await start();
+    expect(await chats.isGenerating(orgId, chat.id)).toBe(true);
+    expect(await blocked()).toBe(false);
   });
 
   it("claims a write approval once for the exact Task, arguments and Project binding", async () => {

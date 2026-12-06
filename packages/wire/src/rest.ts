@@ -822,7 +822,7 @@ export interface Chat {
   unread: boolean;
   /** This chat or a descendant thread has a queued or running run. */
   working: boolean;
-  /** A tool call waits for the user's approval. */
+  /** The chat is waiting for an approval or an answer. */
   blocked: boolean;
   /** The latest thread event, falling back to created_at. */
   last_activity_at: string;

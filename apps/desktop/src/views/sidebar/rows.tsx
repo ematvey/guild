@@ -137,7 +137,7 @@ function RowActions({
 
 type RowState = { generating: boolean; working?: boolean; unread: boolean; blocked?: boolean };
 
-/** The row's one indicator, by priority: a blocked tool call (red) beats
+/** The row's one indicator, by priority: an input request (red) beats
  *  the working spinner, which beats the unread dot. */
 export function rowIndicator(status: RowState): "blocked" | "working" | "unread" | null {
   if (status.blocked) return "blocked";
@@ -152,7 +152,9 @@ function RowStatus({ status }: { status: RowState }) {
       return (
         <span
           className="size-2.5 shrink-0 rounded-full bg-red-500 shadow-[0_0_4px_1px_rgba(239,68,68,0.6)]"
-          title="waiting for approval"
+          role="img"
+          aria-label="Blocked"
+          title="Blocked · Waiting for you"
         />
       );
     case "working":

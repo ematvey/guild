@@ -33,6 +33,7 @@ import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
 import { APPROVAL_MODES } from "./approval";
 import { sendButtonState, type ThreadFacts } from "./status";
 import { CHAT_COLUMN_CLASS } from "./blocks";
+import { QuestionCard } from "./question-card";
 import { isImeEnter } from "./route";
 import type { ComposerHandle } from "./hooks/use-composer";
 
@@ -149,7 +150,7 @@ export interface ComposerSend {
   withdrawChip: (block: RenderBlock) => Promise<void>;
   deliverOutgoing: (command: OutgoingCommand) => Promise<unknown>;
   send: (mode: "normal" | "queue" | "steer") => Promise<unknown>;
-  requestStop: () => Promise<unknown>;
+  requestStop: () => Promise<string | undefined>;
 }
 
 export function ThreadComposer({
@@ -239,6 +240,17 @@ export function ThreadComposer({
   // honestly get. A first-send submit in flight (create/prepare/send round
   // trip, the chat not on the server yet) shows the pending spinner
   // instead: there is no turn to stop and nothing to send again.
+  let pendingQuestion: RenderBlock["question"];
+  if (busy && !navigating) {
+    for (let index = blocks.length - 1; index >= 0; index--) {
+      const block = blocks[index]!;
+      if (block.kind === "user" && !block.queued) break;
+      if (block.question && !block.question.answers) {
+        pendingQuestion = block.question;
+        break;
+      }
+    }
+  }
   const submitting = holdingFirstSend;
   const generating = openGenerating || (busy && !submitting);
   const hasContent = !!prompt.trim() || pending.length > 0;
@@ -270,6 +282,16 @@ export function ThreadComposer({
               Unarchive
             </Button>
           )}
+        </div>
+      ) : !access.unknown && pendingQuestion && viewChatId ? (
+        <div className={`${COMPOSER_SURFACE} shadow-lg shadow-black/10 ring-1 ring-primary/20`}>
+          <QuestionCard
+            key={pendingQuestion.request_id}
+            question={pendingQuestion}
+            chatId={viewChatId}
+            stopping={!!stopping[viewChatId]}
+            onDismiss={requestStop}
+          />
         </div>
       ) : access.unknown ? (
         <div
