@@ -50,6 +50,7 @@ export interface OutgoingDeps {
     currentProject: PickedProject | null;
     pickedProjectRef: RefObject<PickedProject | null>;
     approvalMode: ChatApprovalMode | "default";
+    kagentAgentUid?: string;
   };
   /** Chats the first send created, whose fresh state the view must not
    *  refetch over. */
@@ -306,6 +307,7 @@ export function useOutgoing(deps: OutgoingDeps) {
             body.sendMode,
             body.skillsIndex,
             body.instructions,
+            body.kagentAgentUid,
           );
         },
       });
@@ -393,6 +395,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     const command = captureCommand({
       id: crypto.randomUUID(),
       originChatId: chatId,
+      ...(!chatId && target.kagentAgentUid ? { kagentAgentUid: target.kagentAgentUid } : {}),
       chatId,
       text,
       createProjectId: pickedProjectRef.current?.id ?? null,

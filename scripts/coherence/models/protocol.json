@@ -9,7 +9,8 @@
       "canonical": "crates/protocol/src/ws.rs",
       "types": [
         "WsClientMsg",
-        "WsServerMsg"
+        "WsServerMsg",
+        "AssistantOption"
       ],
       "aliases": [
         "ws_message",

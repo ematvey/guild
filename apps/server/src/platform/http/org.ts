@@ -7,6 +7,7 @@ import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
 import { AGENT_AVAILABILITY, DEFAULT_MANAGED_PROMPT, kagentRegistry, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
+import { notifyOrgIdentity } from "../store/orgs.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
 
@@ -70,15 +71,6 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
   });
 
   const registryPath = "/api/v1/org/assistant-registry";
-  app.get("/api/v1/org/assistant-options", async (req) => {
-    const member = await requireUser(identity, req);
-    const managed = identity.config.kagent.managedAgent;
-    if (!managed || member.org_id !== await identity.oidc.firstOrgId()) return { agents: [] };
-    const saved = await identity.kv.get(AGENT_AVAILABILITY);
-    const agents = await kagentRegistry(managed, saved);
-    return { agents: agents.filter((agent) => agent.available && agent.ready)
-      .map(({ target, uid, guildProvisioned }) => ({ target, uid, guildProvisioned })) };
-  });
   app.get(registryPath, async (req) => {
     const admin = await requireAdminUser(identity, req);
     if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
@@ -112,6 +104,7 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
       if (available === null) delete overrides[uid];
       else overrides[uid] = available;
       await identity.kv.put(AGENT_AVAILABILITY, JSON.stringify(overrides));
+      await notifyOrgIdentity(identity.orgKv.pool, admin.org_id);
       return { ...agent, available: available ?? agent.guildProvisioned, override: available };
     } finally {
       changingRegistry = false;
@@ -134,7 +127,11 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     if ((await kagentRegistry(managed, null)).some((agent) => agent.target === target)) {
       throw ApiError.conflict("agent_exists", "An Agent with this name already exists");
     }
-    await reconcileGuildAgent({ ...managed, target, harness }, prompt, true);
+    const additional = { ...managed, target, harness };
+    await reconcileGuildAgent(additional, prompt, true);
+    const inspect = await managedAgentRevision(additional);
+    await waitForManagedAgentRevision(inspect, {}, false).catch(() => undefined);
+    await notifyOrgIdentity(identity.orgKv.pool, admin.org_id);
     return { target };
   });
 

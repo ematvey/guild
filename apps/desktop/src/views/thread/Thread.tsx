@@ -193,6 +193,10 @@ function ThreadView(props: ThreadProps) {
   // What the screen shows: the old thread while a swap is pending, the cold
   // deep-link target while its skeleton is up, and the route chat otherwise.
   const viewChatId = displayedChatId ?? chatId;
+  const workspace = useWorkspaceIdentity();
+  const [kagentAgentUid, setKagentAgentUid] = useState("");
+  const chosenKagentAgent = workspace?.assistant_options?.find(({ uid }) => uid === kagentAgentUid);
+
   const composer = useComposer({ email, chatId, onSignOut, openChatIdRef });
   const {
     signOut,
@@ -260,6 +264,7 @@ function ThreadView(props: ThreadProps) {
       currentProject,
       pickedProjectRef,
       approvalMode: approval.approvalMode,
+      kagentAgentUid: kagentAgentUid || undefined,
     },
     justCreatedApprovalRef,
     justCreatedChatRef,
@@ -300,7 +305,7 @@ function ThreadView(props: ThreadProps) {
   // A browser tab reloads into the bundle the server serves, once nothing
   // is in flight: the identity frame names the served bundle on connect and
   // after every deploy. The desktop shell runs its own local bundle.
-  const workspace = useWorkspaceIdentity();
+
   const servedBundle = workspace?.web_bundle;
   useEffect(() => {
     if (HAS_SHELL || !webBundleOutdated(servedBundle, runningWebBundle())) return;
@@ -988,6 +993,29 @@ function ThreadView(props: ThreadProps) {
                   </GenuiHostContext.Provider>
                 </PreviewProvider>
 
+                {!viewChatId && !!workspace?.assistant_options?.length && (
+                  <div className="mx-auto w-full max-w-3xl px-4 pb-2">
+                    <label className="flex flex-wrap items-center gap-2 text-sm">
+                      Agent
+                      <select className="max-w-full rounded-md border bg-background px-2 py-1"
+                        value={kagentAgentUid} disabled={busy || navigating}
+                        onChange={(event) => setKagentAgentUid(event.currentTarget.value)}>
+                        <option value="">Default Guild Agent</option>
+                        {kagentAgentUid && !chosenKagentAgent && (
+                          <option value={kagentAgentUid} disabled>Selected Agent is no longer available</option>
+                        )}
+                        {workspace.assistant_options.map((agent) => (
+                          <option key={agent.uid} value={agent.uid}>{agent.target}{agent.guildProvisioned ? "" : " (external)"}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {chosenKagentAgent && !chosenKagentAgent.guildProvisioned && (
+                      <p className="pt-1 text-sm text-muted-foreground">
+                        External Agent. Guild machine control and hosted-file access may be unavailable.
+                      </p>
+                    )}
+                  </div>
+                )}
                 <ThreadComposer
                   assistantInbox={assistantInbox}
                   composer={composer}

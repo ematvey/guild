@@ -174,6 +174,7 @@ export type ServerFrame =
   | { type: "machine_list"; machines: MachineInfo[] }
   | {
       type: "workspace_identity";
+      assistant_options?: { target: string; uid: string; guildProvisioned: boolean }[];
       name: string;
       logo_url?: string;
       telemetry: boolean;

@@ -425,6 +425,19 @@
       "required": ["type", "name", "telemetry"],
       "additionalProperties": false,
       "properties": {
+        "assistant_options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["target", "uid", "guildProvisioned"],
+            "additionalProperties": false,
+            "properties": {
+              "target": { "type": "string" },
+              "uid": { "type": "string" },
+              "guildProvisioned": { "type": "boolean" }
+            }
+          }
+        },
         "type": { "const": "workspace_identity" },
         "name": { "type": "string" },
         "logo_url": { "type": "string" },

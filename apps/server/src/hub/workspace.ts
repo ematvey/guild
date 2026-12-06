@@ -13,15 +13,17 @@ import type { OrgKvStore } from "../platform/store/org-kv.js";
 import type { GatewayStore } from "../platform/store/gateway.js";
 import type { Chat, MachineInfo, UserInfo } from "@guild/wire/rest";
 import { userInfo } from "../platform/domain/user-info.js";
-import type { ModelOption, RemoteImagesPolicy } from "@guild/wire/types";
+import type { ModelOption, RemoteImagesPolicy, ServerFrame } from "@guild/wire/types";
 import { servedWebBundle } from "../platform/web-bundle.js";
 import { chatWire, type ChatWireHub } from "../chats/chat-wire.js";
 import { DEFAULT_CONTEXT_WINDOW } from "../chats/context-usage.js";
 
+type AssistantOptions = Extract<ServerFrame, { type: "workspace_identity" }>["assistant_options"];
 type Caller = Pick<UserRow, "org_id" | "id">;
 
 /** The stores and hub reads the workspace snapshots take. */
 export interface WorkspaceReads {
+  assistantOptions?(orgId: string): Promise<AssistantOptions>;
   readonly config: Pick<Config, "webDistDir" | "serverVersion" | "remoteImages">;
   readonly hub: ChatWireHub;
   readonly chats: Pick<ChatStore, "listChats" | "listArchivedChats">;
@@ -65,7 +67,7 @@ export async function projectListSnapshot(
  *  policy the clients obey, and the identity of the web bundle this server
  *  serves. */
 export async function workspaceIdentitySnapshot(
-  ctx: Pick<WorkspaceReads, "orgs" | "orgKv" | "config">,
+  ctx: Pick<WorkspaceReads, "orgs" | "orgKv" | "config" | "assistantOptions">,
   orgId: string,
 ): Promise<{
   name: string;
@@ -74,10 +76,12 @@ export async function workspaceIdentitySnapshot(
   remote_images: RemoteImagesPolicy;
   web_bundle?: string;
   server_version: string;
+  assistant_options?: AssistantOptions;
 }> {
-  const [org, telemetry] = await Promise.all([
+  const [org, telemetry, assistantOptions] = await Promise.all([
     ctx.orgs.get(orgId),
     ctx.orgKv.telemetryEnabled(orgId),
+    ctx.assistantOptions?.(orgId),
   ]);
   const bundle = servedWebBundle(ctx.config);
   return {
@@ -85,6 +89,7 @@ export async function workspaceIdentitySnapshot(
     server_version: ctx.config.serverVersion,
     ...(org.logo_url !== null ? { logo_url: org.logo_url } : {}),
     telemetry,
+    ...(assistantOptions ? { assistant_options: assistantOptions } : {}),
     remote_images: ctx.config.remoteImages,
     ...(bundle !== null ? { web_bundle: bundle } : {}),
   };

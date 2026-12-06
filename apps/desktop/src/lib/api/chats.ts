@@ -112,6 +112,7 @@ export async function sendChatNoStream(
   sendMode?: "queue" | "steer",
   skillsIndex?: string,
   projectInstructions?: string,
+  kagentAgentUid?: string,
 ): Promise<void> {
   let acknowledgment: { accepted?: boolean } | undefined;
   try {
@@ -120,6 +121,7 @@ export async function sendChatNoStream(
       `${thread(chatId)}/turns`,
       {
         user_message_id: messageId,
+        kagent_agent_uid: kagentAgentUid,
         model,
         messages: [{ role: "user", content: prompt }],
         // Tools are declared for every client: desktop turns dispatch to the

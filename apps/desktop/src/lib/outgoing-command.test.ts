@@ -50,6 +50,17 @@ function deferred<T>() {
 }
 
 describe("outgoing command lifecycle used by WebChat", () => {
+  it("keeps the chosen kagent Agent in the prepared first send", async () => {
+    const send = command([]);
+    send.kagentAgentUid = "01a00000-0000-7000-8000-000000000001";
+    const api = io();
+    await submitCommand(send, api);
+    expect(send.prepared?.kagentAgentUid).toBe(send.kagentAgentUid);
+    expect(api.submit).toHaveBeenCalledWith(send.chatId, send.id, expect.objectContaining({
+      kagentAgentUid: send.kagentAgentUid,
+    }));
+  });
+
   it("moves a fixed attachment snapshot across delayed create and navigation", async () => {
     const files = [attachment("a")];
     const send = command(files);

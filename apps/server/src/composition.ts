@@ -1,3 +1,4 @@
+import { notifyOrgIdentity } from "./platform/store/orgs.js";
 // The composition root. It builds the per-process Postgres pool, object
 // store, ClickHouse sinks, typed store facades and the services above them
 // (runtime, hub, feed, push) once, then hands each route group a
@@ -22,7 +23,7 @@ import { LiveHub } from "./hub/live.js";
 import { TicketStore } from "./hub/tickets.js";
 import { FeedForwarder } from "./hub/feed.js";
 import { machineDispatch, type MachineDispatch } from "./machines/dispatch.js";
-import { MANAGED_AGENT_SETTINGS, managedAgentSettings, reconcileGuildAgent } from "./harness/kagent.js";
+import { AGENT_AVAILABILITY, kagentRegistry, MANAGED_AGENT_SETTINGS, managedAgentSettings, reconcileGuildAgent } from "./harness/kagent.js";
 import { GuildRuntime } from "./harness/runtime.js";
 import { AgentStore } from "./agents/store.js";
 import { NotifyHub } from "./platform/notify.js";
@@ -230,6 +231,7 @@ export class PlatformContext implements PlatformStores {
         projects: this.projects,
         orgs: this.orgs,
         orgKv: this.orgKv,
+        assistantOptions: (orgId) => this.assistantOptions(orgId),
         gatewayStore: this.gatewayStore,
         machines: this.machines,
         runtime: this.runtime,
@@ -266,6 +268,43 @@ export class PlatformContext implements PlatformStores {
     return vapidKeys(this.kv);
   }
 
+  private assistantRegistryTimer?: ReturnType<typeof setInterval>;
+
+  private async assistantOptions(orgId: string) {
+    const managed = this.config.kagent.managedAgent;
+    if (!managed || await this.oidc.firstOrgId() !== orgId) return;
+    try {
+      const agents = await kagentRegistry(managed, await this.kv.get(AGENT_AVAILABILITY));
+      return agents.filter(({ available, ready }) => available && ready)
+        .map(({ target, uid, guildProvisioned }) => ({ target, uid, guildProvisioned }));
+    } catch (error) {
+      this.log.warn({ err: error }, "Could not read selectable kagent Agents");
+    }
+  }
+
+  private startAssistantRegistry(): void {
+    if (!this.config.kagent.managedAgent) return;
+    let previous = "";
+    let running = false;
+    this.assistantRegistryTimer = setInterval(() => {
+      if (running) return;
+      running = true;
+      void (async () => {
+        const orgId = await this.oidc.firstOrgId();
+        if (!orgId) return;
+        const options = await this.assistantOptions(orgId);
+        if (options === undefined || !this.assistantRegistryTimer) return;
+        const next = JSON.stringify(options);
+        if (next === previous) return;
+        await notifyOrgIdentity(this.pool, orgId);
+        previous = next;
+      })().catch((error: unknown) => {
+        this.log.warn({ err: error }, "Could not publish selectable kagent Agents");
+      }).finally(() => { running = false; });
+    }, 10_000);
+    this.assistantRegistryTimer.unref();
+  }
+
   /** The bootstrap: every migration, the boot repairs (a send interrupted
    *  by the previous shutdown left its chat flagged as generating; the
    *  journal decides the truth), the skill_reads table, then the runtime. */
@@ -286,6 +325,7 @@ export class PlatformContext implements PlatformStores {
     }
     await this.runtime.start();
     this.kagentSchedules.start();
+    this.startAssistantRegistry();
 
   }
 
@@ -320,6 +360,8 @@ export class PlatformContext implements PlatformStores {
   /** Closes everything the constructor opened, in dependency order. Safe
    *  after a failed start. */
   async close(): Promise<void> {
+    clearInterval(this.assistantRegistryTimer);
+    this.assistantRegistryTimer = undefined;
     this.feed.stop();
     await this.kagentSchedules.close();
     await this.runtime.close();

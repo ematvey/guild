@@ -78,6 +78,14 @@ pub enum QueuedInputMode {
     Queue,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantOption {
+    pub target: String,
+    pub uid: Uuid,
+    pub guild_provisioned: bool,
+}
+
 /// Server → client. ThreadState is the only rendered-content source: both
 /// sync and live updates replace the whole view at an ordered watermark.
 /// LiveFrame is a separate, non-replayable stream for command consumers.
@@ -229,6 +237,8 @@ pub enum WsServerMsg {
     /// member socket when an admin renames the workspace. Daemons tag-peek
     /// and ignore it.
     WorkspaceIdentity {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assistant_options: Option<Vec<AssistantOption>>,
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         logo_url: Option<String>,
