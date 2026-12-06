@@ -32,7 +32,16 @@ async function hostedMessages(pool: PlatformPool, chatId: string, runId: string)
   const output = rows.find(({ id }) => id === replyId);
   const message = (event: typeof input, role: string, limit: number) => {
     const content = event && threadEventText(event.type, event.payload).slice(0, limit);
-    return content ? JSON.stringify([{ role, parts: [{ type: "text", content }] }]) : undefined;
+    const blocks = event?.payload.blocks;
+    const summary = role === "assistant" && Array.isArray(blocks)
+      ? blocks.filter((block) => block?.type === "reasoning" && typeof block.text === "string")
+        .map((block) => block.text as string).join("\n\n").slice(0, 4_000)
+      : "";
+    const parts = [
+      ...(summary ? [{ type: "reasoning", content: summary }] : []),
+      ...(content ? [{ type: "text", content }] : []),
+    ];
+    return parts.length > 0 ? JSON.stringify([{ role, parts }]) : undefined;
   };
   return { input: message(input, "user", 4_000), output: message(output, "assistant", 16_000) };
 }
