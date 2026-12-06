@@ -16,7 +16,7 @@ import type {
   SkillInstall,
   UserInfo,
 } from "@guild/wire/rest";
-import { parseServerFrame, serializeClientFrame } from "@guild/wire/parse";
+import { HOSTED_MODEL_FEATURE, parseServerFrame, serializeClientFrame } from "@guild/wire/parse";
 
 import { clientApiPath, SessionExpiredError, mintTicket, refreshSession, wsUrl } from "./session";
 import { clientId } from "./machine-rpc";
@@ -107,7 +107,7 @@ export interface SocketHandlers {
 
 /** Optional server frames this client applies: one changed chat-list row
  *  instead of the whole list. */
-export const SOCKET_FEATURES = import.meta.env.MODE === "control" ? "coordination_watch" : "chat_row";
+export const SOCKET_FEATURES = import.meta.env.MODE === "control" ? "coordination_watch" : `chat_row,${HOSTED_MODEL_FEATURE}`;
 
 /** Converts the current HTTP origin into the WebSocket origin. */
 

@@ -143,3 +143,7 @@ Chats opens the regular chat composer. A new chat runs with the Member’s perso
 The Chats panel holds Pinned, Projects, Recent, and Archived. Recent includes standalone Threads and Threads in active Projects, ordered by latest activity. Project rows expand to their Threads and offer a project-scoped composer. Opening a Project from its URL or a Thread header reveals its folder in Chats. Switching Threads preserves the expanded state of sidebar sections and folders.
 
 A Member can pin their own ordinary Threads and Projects. The server stores the pin timestamp with each row and pushes it in `thread_list`, `chat_row`, or `project_list`. Pinned accepts dragged Threads and Projects and supports a shared manual order. Pins without a rank appear first, newest pinned first. A reorder writes the ranks on the server and pushes the changed rows to every Member socket. A pinned Project is shown only in Pinned. Pinned Threads also appear in Recent and in their Project. Archiving hides pins, including pins on Threads in an archived Project. Restoring the item makes its pin visible again.
+
+Work clients that advertise `hosted_model` can send with an empty model catalog.
+An older Work socket advertising `chat_row` receives an Agent default entry
+when its model catalog is empty. The bound kagent Agent selects the runtime model.

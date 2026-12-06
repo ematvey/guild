@@ -13,6 +13,8 @@
 // Agent and skill state rides the same LISTEN through AgentStateFeed.
 
 import type { Logger } from "pino";
+import { HOSTED_MODEL_FEATURE } from "@guild/wire/parse";
+import type { ModelOption } from "@guild/wire/types";
 import { notifyDispatcher, type NotifyHandlers, type NotifyHub } from "../platform/notify.js";
 import type { PlatformPool } from "../platform/db.js";
 import type { ChatStore } from "../platform/store/chats.js";
@@ -38,7 +40,7 @@ import type { StreamWireEvent, WsServerMsg } from "./protocol.js";
 import type { UserRow } from "../platform/store/identity.js";
 import type { SocketSink } from "./sink.js";
 import type { LiveHub } from "./live.js";
-import { sendChanged, sendChatList } from "./sent-frames.js";
+import { CHAT_ROW_FEATURE, sendChanged, sendChatList } from "./sent-frames.js";
 import { KeyedChain } from "./keyed-chain.js";
 
 const VIEW_POLL_MS = 100;
@@ -727,7 +729,7 @@ export class FeedForwarder implements GenerationStreamSink {
         });
       }
       if (machines !== null) sendChanged(sink, "machine_list", { type: "machine_list", machines });
-      if (models !== null) sendChanged(sink, "model_list", { type: "model_list", models });
+      if (models !== null) this.sendModelList(sink, models);
       if (member !== null) {
         sendChanged(sink, "member_profile", { type: "member_profile", user: member });
         this.track("coordination_member_profile", userId, this.agentState.syncCoordination(this.ctx.pool, orgId, userId, sink));
@@ -751,8 +753,18 @@ export class FeedForwarder implements GenerationStreamSink {
   private async pushModelList(orgId: string): Promise<void> {
     if (this.stopped) return;
     const models = await modelListSnapshot(this.ctx, orgId);
-    const frame: WsServerMsg = { type: "model_list", models };
-    for (const sink of this.ctx.hub.sinksOfOrg(orgId)) sendChanged(sink, "model_list", frame);
+    for (const sink of this.ctx.hub.sinksOfOrg(orgId)) this.sendModelList(sink, models);
+  }
+
+  private sendModelList(sink: SocketSink, models: ModelOption[]): void {
+    // Older Work composers require a selection to send. Hosted admission uses the
+    // bound kagent Agent and retains the legacy label only for retry matching.
+    const needsSelection = models.length === 0 && sink.features.has(CHAT_ROW_FEATURE)
+      && !sink.features.has(HOSTED_MODEL_FEATURE);
+    sendChanged(sink, "model_list", {
+      type: "model_list",
+      models: needsSelection ? [{ id: "kagent-agent-default", alias: "Agent default" }] : models,
+    });
   }
 
   /** Machine presence flip: the owner's member sockets repaint the online

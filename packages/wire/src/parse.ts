@@ -4,6 +4,9 @@
 
 import type { ClientFrame, ServerFrame } from "./types.js";
 
+/** The composer can submit hosted turns with an empty model catalog. */
+export const HOSTED_MODEL_FEATURE = "hosted_model";
+
 // The tag lists are the runtime form of the frame unions. The type-level
 // assertions below fail the build when a frame is added to a union and not
 // to the list, or the other way round.
