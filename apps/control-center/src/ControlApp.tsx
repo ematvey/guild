@@ -279,9 +279,9 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="sm" className="gap-2 px-2" aria-label="Account menu">
-                <Avatar src={member?.avatar_url ?? profile.avatar_url} className="size-6" />
+                <Avatar src={member ? member.avatar_url : profile.avatar_url} className="size-6" />
                 <span className="hidden max-w-36 truncate lg:inline">{accountLabel}</span>
-                <ChevronsUpDown className="hidden size-3.5 text-muted-foreground sm:block" />
+                <ChevronsUpDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
