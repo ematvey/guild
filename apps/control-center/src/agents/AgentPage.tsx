@@ -1,6 +1,5 @@
 import {
   ArrowRight,
-  MessageSquare,
   Plus,
 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
@@ -24,16 +23,14 @@ import {
   ErrorState,
   InlineLoading,
   PageBody,
-  Section,
   TabBar,
-  VisibilityBadge,
 } from "../../../desktop/src/views/agents/agent-ui";
 import { PageHeader } from "../../../desktop/src/components/page-header";
 import { ActivityPage } from "./ActivityPage";
 import { AgentRoutinesPage } from "../../../desktop/src/views/agents/AgentRoutines";
 import { ThreadList } from "./AgentThreadList";
 import { AgentActions, AgentSettings } from "./agent-settings";
-import { useAgentList, useAgentThreads } from "../../../desktop/src/views/agents/agents-store";
+import { useAgentList, useAgentRoutines, useAgentThreads } from "../../../desktop/src/views/agents/agents-store";
 
 export interface Viewer {
   id?: string;
@@ -156,13 +153,7 @@ export function AgentPage({
             <AgentStatusBadge status={agent.status} />
           </span>
         }
-        description={
-          <span className="flex flex-wrap items-center gap-1.5">
-            <span>{agent.owner_label ?? "Unknown owner"}</span>
-            <span>·</span>
-            <VisibilityBadge agent={agent} />
-          </span>
-        }
+        description={agent.description || undefined}
         actions={
           <>
             {tab !== "threads" && (
@@ -176,20 +167,17 @@ export function AgentPage({
                 New thread
               </Button>
             )}
-            <AgentActions
-              agent={agent}
-              manage={manage}
-              onDeleted={() => onNavigate({ view: "directory" })}
-            />
+            {tab === "settings" && (
+              <AgentActions agent={agent} manage={manage} onDeleted={() => onNavigate({ view: "directory" })} />
+            )}
           </>
         }
         tabs={
           <TabBar
             label="Agent sections"
             tabs={
-              viewer.role === "admin"
-                ? AGENT_TABS
-                : AGENT_TABS.filter(([id]) => id !== "activity")
+              AGENT_TABS.filter(([id]) => id !== "activity" || viewer.role === "admin")
+                .map(([id, label]) => [id, id === "threads" ? "Conversations" : id === "settings" ? "Access and settings" : label] as const)
             }
             value={tab}
             onChange={setTab}
@@ -202,7 +190,6 @@ export function AgentPage({
             agent={agent}
             onOpenThread={openExistingThread}
             onNavigate={onNavigate}
-            onNewThread={newThread}
           />
         )}
         {tab === "threads" && (
@@ -256,101 +243,77 @@ export function AgentPage({
 function AgentOverview({
   agent,
   onNavigate,
-  onNewThread,
   onOpenThread,
 }: {
   agent: Agent;
   onNavigate: (route: AgentsRoute) => void;
-  onNewThread: () => Promise<AgentThread | null>;
   onOpenThread: (thread: AgentThread) => void;
 }) {
-  const threadSlice = useAgentThreads(agent.id);
-  const threads = threadSlice.rows;
-  const recent = (threads ?? []).slice(0, 3);
+  const threads = useAgentThreads(agent.id);
+  const routines = useAgentRoutines(agent.id);
+  const recent = (threads.rows ?? []).slice(0, 5);
+  const scheduled = routines.rows ?? [];
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-      <div className="space-y-4">
-        {agent.description ? (
-          <Section title="About">
-            <p className="text-sm text-muted-foreground">{agent.description}</p>
-          </Section>
-        ) : null}
-        <Section
-          title="Recent threads"
-        >
-          {threadSlice.error !== null ? (
-            <ErrorState
-              title="Could not load threads"
-              message={threadSlice.error}
-              onRetry={threadSlice.retry}
-            />
-          ) : threads === null ? (
-            <InlineLoading label="Loading threads" />
-          ) : recent.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No threads yet.</p>
-          ) : (
-            <ul className="divide-y divide-border">
-              {recent.map((thread) => (
-                <li key={thread.id}>
-                  <button
-                    type="button"
-                    onClick={() => onOpenThread(thread)}
-                    className="flex w-full items-center gap-2 py-2 text-left text-sm hover:text-foreground"
-                  >
-                    <MessageSquare className="size-3.5 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">
-                      {thread.title}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {relativeTime(thread.last_activity_at)}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="mt-2 flex gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void onNewThread()}
-              disabled={agent.status === "deleting"}
-            >
-              <Plus />
-              New thread
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() =>
-                onNavigate({ view: "agent", agentId: agent.id, tab: "threads" })
-              }
-            >
-              All threads
-              <ArrowRight />
+    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <section className="console-panel">
+        <div className="console-toolbar justify-between">
+          <h2 className="text-base font-semibold">Recent conversations</h2>
+          <Button size="sm" variant="ghost" onClick={() => onNavigate({ view: "agent", agentId: agent.id, tab: "threads" })}>
+            All conversations <ArrowRight />
+          </Button>
+        </div>
+        {threads.error !== null ? (
+          <div className="p-4"><ErrorState title="Could not load conversations" message={threads.error} onRetry={threads.retry} /></div>
+        ) : threads.rows === null ? (
+          <div className="p-4"><InlineLoading label="Loading conversations" /></div>
+        ) : recent.length === 0 ? (
+          <p className="p-5 text-sm text-muted-foreground">No conversations yet.</p>
+        ) : (
+          <ul className="divide-y divide-border">
+            {recent.map((thread) => (
+              <li key={thread.id}>
+                <button type="button" onClick={() => onOpenThread(thread)}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm hover:bg-accent focus-visible:bg-accent sm:px-5">
+                  <span className="min-w-0 truncate font-medium">{thread.title || "Untitled thread"}</span>
+                  <time className="shrink-0 text-xs text-muted-foreground" dateTime={thread.last_activity_at}>
+                    {relativeTime(thread.last_activity_at)}
+                  </time>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <div className="space-y-5">
+        <section className="console-panel">
+          <div className="console-toolbar justify-between">
+            <h2 className="text-base font-semibold">Scheduled tasks</h2>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate({ view: "agent", agentId: agent.id, tab: "routines" })}>
+              View schedule <ArrowRight />
             </Button>
           </div>
-        </Section>
-      </div>
-
-      <div className="space-y-4">
-        <Section title="Configuration">
-          <dl className="space-y-2 text-sm">
-            <div className="flex justify-between gap-2">
-              <dt className="text-muted-foreground">Access</dt>
-              <dd>{agentAccessLabel(agent)}</dd>
-            </div>
-            <div className="flex justify-between gap-2">
-              <dt className="text-muted-foreground">Owner</dt>
-              <dd className="truncate">{agent.owner_label ?? "Unknown"}</dd>
-            </div>
-            <div className="flex justify-between gap-2">
-              <dt className="text-muted-foreground">Created</dt>
-              <dd>{relativeTime(agent.created_at)}</dd>
-            </div>
+          {routines.error !== null ? (
+            <div className="p-4"><ErrorState title="Could not load scheduled tasks" message={routines.error} onRetry={routines.retry} /></div>
+          ) : routines.rows === null ? (
+            <div className="p-4"><InlineLoading label="Loading scheduled tasks" /></div>
+          ) : scheduled.length === 0 ? (
+            <p className="p-5 text-sm text-muted-foreground">No scheduled tasks.</p>
+          ) : (
+            <dl className="console-facts">
+              <div><dt>Scheduled tasks</dt><dd>{scheduled.length}</dd></div>
+              <div><dt>Enabled</dt><dd>{scheduled.filter(({ enabled }) => enabled).length}</dd></div>
+            </dl>
+          )}
+        </section>
+        <section className="console-panel">
+          <h2 className="console-panel-heading">Workspace access</h2>
+          <dl className="console-facts">
+            <div><dt>Visibility</dt><dd>{agentAccessLabel(agent)}</dd></div>
+            <div><dt>Maintainer</dt><dd>{agent.owner_label ?? "Unknown"}</dd></div>
           </dl>
-        </Section>
+        </section>
       </div>
     </div>
   );

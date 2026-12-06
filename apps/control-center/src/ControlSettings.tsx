@@ -331,11 +331,40 @@ function AssistantDetails({ uid, listTitle, onClose }: { uid: string; listTitle:
               {agent.conditions.map((condition) => <li key={condition.type}>{condition.type} · {condition.reason}{condition.message ? ` · ${condition.message}` : ""}</li>)}
             </ul>
           </details>}
-          {agent.systemPrompt && <details>
-            <summary className="cursor-pointer text-sm font-semibold">Applied Guild prompt</summary>
-            <pre className="mt-2 whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-sm">{agent.systemPrompt}</pre>
-          </details>}
         </div>
+        {agent.guildProvisioned && (
+          <section className="console-panel lg:col-span-2">
+            <div className="console-panel-heading">
+              <h2>Prompt and instructions</h2>
+              <p className="mt-1 text-sm font-normal text-muted-foreground">
+                System prompt from the AgentTemplate, plus the static guidance Guild adds to thread messages.
+              </p>
+            </div>
+            <div className="space-y-5 p-4 sm:p-5">
+              <div>
+                <h3 className="text-sm font-semibold">
+                  {agent.ready ? "System prompt" : "Configured system prompt"}
+                </h3>
+                {agent.systemPrompt !== null ? (
+                  <pre className="mt-2 whitespace-pre-wrap rounded-md bg-muted/60 p-3 text-sm [overflow-wrap:anywhere]">{agent.systemPrompt}</pre>
+                ) : <p className="mt-1 text-sm text-muted-foreground">The rendered system prompt is unavailable.</p>}
+                {!agent.ready && <p className="mt-2 text-xs text-muted-foreground">The current configuration is waiting for a ready revision.</p>}
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold">Guild message guidance</h3>
+                <dl className="mt-2 divide-y divide-border rounded-md border border-border">
+                  {agent.messageGuidance.map(({ purpose, text, when }) => (
+                    <div key={purpose} className="space-y-1 p-3">
+                      <dt className="text-sm font-medium">{purpose}</dt>
+                      <dd className="text-xs text-muted-foreground">{when}</dd>
+                      <dd className="whitespace-pre-wrap font-mono text-sm [overflow-wrap:anywhere]">{text}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            </div>
+          </section>
+        )}
       </div>}
     </section>
   );

@@ -88,7 +88,7 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
     const managed = identity.config.kagent.managedAgent;
     if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
-    const agent = await inspectKagentAgent(managed, parseUuidParam(req, "uid"));
+    const agent = await inspectKagentAgent(identity.config, parseUuidParam(req, "uid"));
     if (!agent) throw ApiError.notFound("No such kagent Agent");
     return agent;
   });
