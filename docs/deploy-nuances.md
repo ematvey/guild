@@ -410,3 +410,17 @@ The desktop release paired with a deployment matches the version reported by
 the running server. Daily GitHub cleanup preserves the newest
 ten previews, all previews under fourteen days old, and installation pins; see
 `docs/clients.md` §4. Stable releases are retained.
+
+### Guild-managed Assistant on an existing platform
+
+Enable `managedAgent` in the experiment chart. Select an existing kagent
+Harness and ModelConfig, and allow the Guild service account to reach the
+Kubernetes API. Set `managedAgent.organizationMcpServer` to the existing
+company MCP registration when the Assistant should offer those tools.
+
+Set `managedAgent.gateway.name`, namespace, listener and port to attach
+the release's machine and hosted-file routes to an existing Agent Gateway.
+The chart owns the two internal routes, their DNS aliases, the machine MCP
+registration and the hosted-file Actor egress policy. Guild still checks
+Actor identity and Thread authority on each call. Publish only company
+routes on external MCP ingress.

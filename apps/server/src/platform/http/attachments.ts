@@ -1,6 +1,7 @@
 // Attachment endpoints:
 // upload bytes into object storage and reference them from a chat.
 
+import { hostedFilesOriginFor } from "../../config.js";
 import { createHash } from "node:crypto";
 import type { AgentStore } from "../../agents/store.js";
 import type { Readable } from "node:stream";
@@ -143,17 +144,16 @@ export function registerHostedAttachmentRoutes(
 ): void {
   const authenticate = actorAuthenticator(app, ctx.config.kagent.url, "guild-hosted-files");
   const base = HOSTED_FILES_PATH;
-  const { hostedFilesOrigin } = ctx.config.kagent;
   const scopeOf = async (req: FastifyRequest) => {
     const actor = await authenticate(req.headers.authorization);
     if (!actor) throw ApiError.unauthorized("Actor identity required");
     const scope = (await activeActorMember(ctx, actor))?.scope;
     if (!scope) throw ApiError.notFound("no active Thread");
-    return scope;
+    return { scope, hostedFilesOrigin: hostedFilesOriginFor(ctx.config.kagent, `${actor.agent.namespace}/${actor.agent.name}`) };
   };
 
   app.get(base, async (req, reply) => {
-    const scope = await scopeOf(req);
+    const { scope, hostedFilesOrigin } = await scopeOf(req);
     const files = await ctx.attachments.list(scope.org_id, scope.chat_id);
     const current = new Set(Array.isArray(scope.attachment_ids) ? scope.attachment_ids : []);
     return reply.header("cache-control", "no-store").send({
@@ -166,7 +166,7 @@ export function registerHostedAttachmentRoutes(
   });
 
   app.get(base + "/:id", async (req, reply) => {
-    const scope = await scopeOf(req);
+    const { scope } = await scopeOf(req);
     const row = await ctx.attachments.get(scope.org_id, parseUuidParam(req, "id"));
     if (row.chat_id !== scope.chat_id) throw ApiError.notFound("no such attachment");
     return reply.header("cache-control", "no-store")
@@ -177,7 +177,7 @@ export function registerHostedAttachmentRoutes(
   });
 
   app.post(base + "/:commandId", { bodyLimit: MAX_ATTACHMENT_BYTES }, async (req, reply) => {
-    const scope = await scopeOf(req);
+    const { scope, hostedFilesOrigin } = await scopeOf(req);
     if (parseUuidParam(req, "commandId") !== scope.command_id) throw ApiError.notFound("no active Turn");
     if (!Buffer.isBuffer(req.body) || req.headers["content-type"] !== "application/octet-stream") {
       throw ApiError.badRequest("an application/octet-stream body is required");

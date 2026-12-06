@@ -1,0 +1,108 @@
+{{- if and .Values.managedAgent.enabled .Values.managedAgent.gateway.name }}
+{{- $gateway := .Values.managedAgent.gateway }}
+{{- range $capability := list "machine-tools" "hosted-files" }}
+{{- $name := printf "%s-%s" $.Release.Name $capability }}
+{{- $host := printf "%s.%s.svc.cluster.local" $name $.Release.Namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  type: ExternalName
+  externalName: {{ printf "%s.%s.svc.cluster.local" $gateway.name $gateway.namespace }}
+  ports:
+    - name: http
+      port: {{ $gateway.port }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}
+  namespace: {{ $gateway.namespace }}
+spec:
+  parentRefs:
+    - name: {{ $gateway.name }}
+      sectionName: {{ $gateway.listener }}
+  hostnames:
+    - {{ $host }}
+  rules:
+    - matches:
+        - path:
+            type: {{ if eq $capability "machine-tools" }}Exact{{ else }}PathPrefix{{ end }}
+            value: /api/v1/internal/{{ $capability }}
+          {{- if eq $capability "machine-tools" }}
+          method: POST
+          {{- end }}
+      backendRefs:
+        - name: guild
+          namespace: {{ $.Release.Namespace }}
+          port: 8080
+{{- end }}
+---
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: {{ .Release.Name }}-actor-gateway
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: {{ $gateway.namespace }}
+  to:
+    - group: ""
+      kind: Service
+      name: guild
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-actor-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app: guild
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $gateway.namespace }}
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: {{ $gateway.name }}
+      ports:
+        - {port: 8080, protocol: TCP}
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: {{ .Release.Name }}-machine-tools
+  namespace: {{ .Values.kagentNamespace }}
+  labels:
+    kagent.dev/discovery: disabled
+spec:
+  description: Scoped tools for Guild paired Machine Projects
+  protocol: STREAMABLE_HTTP
+  terminateOnClose: true
+  timeout: 30s
+  url: http://{{ .Release.Name }}-machine-tools.{{ .Release.Namespace }}.svc.cluster.local:{{ $gateway.port }}/api/v1/internal/machine-tools
+  actorJwt:
+    audiences: [guild-machine-tools, kagent-agent-info]
+    expirationSeconds: 900
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: {{ .Release.Name }}-hosted-files
+  namespace: {{ .Values.kagentNamespace }}
+spec:
+  destinations:
+    - origin: http://{{ .Release.Name }}-hosted-files.{{ .Release.Namespace }}.svc.cluster.local:{{ $gateway.port }}
+      authentication:
+        actorJwt:
+          audiences: [guild-hosted-files, kagent-agent-info]
+          expirationSeconds: 900
+        header: Authorization
+        prefix: "Bearer "
+{{- end }}

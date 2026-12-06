@@ -58,6 +58,14 @@ spec:
               value: {{ required "managedAgent.modelConfig is required" .Values.managedAgent.modelConfig | quote }}
             - name: GUILD_KAGENT_ORGANIZATION_MCP_SERVER
               value: {{ .Values.managedAgent.organizationMcpServer | quote }}
+            {{- if .Values.managedAgent.gateway.name }}
+            - name: GUILD_KAGENT_MANAGED_MACHINE_TOOLS
+              value: {{ printf "%s-machine-tools" .Release.Name | quote }}
+            - name: GUILD_KAGENT_MANAGED_FILES_POLICY
+              value: {{ printf "%s-hosted-files" .Release.Name | quote }}
+            - name: GUILD_KAGENT_MANAGED_FILES_ORIGIN
+              value: {{ printf "http://%s-hosted-files.%s.svc.cluster.local:%d" .Release.Name .Release.Namespace (int .Values.managedAgent.gateway.port) | quote }}
+            {{- end }}
             {{- end }}
             - name: GUILD_KAGENT_URL
               value: http://kagent-controller.{{ .Values.kagentNamespace }}.svc.cluster.local:8083

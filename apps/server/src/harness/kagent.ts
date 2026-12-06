@@ -301,7 +301,7 @@ export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["man
     if (!updated.ok) throw new Error(`Kubernetes rejected Guild ${kind} update (HTTP ${updated.status})`);
   }
 
-  const machine = { kind: "RemoteMCPServer", name: "guild-machine-tools" };
+  const machine = { kind: "RemoteMCPServer", name: managed.machineTools ?? "guild-machine-tools" };
   await reconcile("AgentTemplate", "agenttemplates", {
     description: "Guild Assistant",
     systemPrompt,
@@ -317,6 +317,6 @@ export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["man
   await reconcile("Agent", "agents", {
     template: { ref: { name } },
     harnessRef: { name: managed.harness },
-    egressPolicyRefs: [{ name: "guild-hosted-files" }],
+    egressPolicyRefs: [{ name: managed.filesPolicy ?? "guild-hosted-files" }],
   });
 }

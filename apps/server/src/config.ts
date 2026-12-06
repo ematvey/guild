@@ -24,10 +24,14 @@ export function oidcProviderKey(provider: OidcProviderConfig): string {
 export interface KagentConfig {
   url: string;
   personalAgent: string;
-  managedAgent?: { target: string; harness: string; modelConfig: string; organizationMcpServer?: string };
+  managedAgent?: { target: string; harness: string; modelConfig: string; organizationMcpServer?: string; machineTools?: string; filesPolicy?: string; filesOrigin?: string };
   hostedFilesOrigin?: string;
   titleModel?: { url: string; model: string };
   agents: ReadonlyMap<string, string>;
+}
+
+export function hostedFilesOriginFor(config: KagentConfig, agent: string): string | undefined {
+  return (config.managedAgent?.target === agent ? config.managedAgent.filesOrigin : undefined) ?? config.hostedFilesOrigin;
 }
 
 export interface Config {
@@ -238,6 +242,9 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
   const harness = env.GUILD_KAGENT_HARNESS?.trim();
   const modelConfig = env.GUILD_KAGENT_MODEL_CONFIG?.trim();
   const organizationMcpServer = env.GUILD_KAGENT_ORGANIZATION_MCP_SERVER?.trim() || undefined;
+  const machineTools = env.GUILD_KAGENT_MANAGED_MACHINE_TOOLS?.trim() || undefined;
+  const filesPolicy = env.GUILD_KAGENT_MANAGED_FILES_POLICY?.trim() || undefined;
+  const filesOrigin = env.GUILD_KAGENT_MANAGED_FILES_ORIGIN?.trim() || undefined;
   const localName = new RegExp(`^${name}$`);
   if (target && (!endpoint.test(target) || !harness || !localName.test(harness) ||
       !modelConfig || !localName.test(modelConfig) || (organizationMcpServer && !localName.test(organizationMcpServer)))) {
@@ -256,7 +263,7 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
     }
     agents.set(id, agent);
   }
-  const filesOrigin = env.GUILD_HOSTED_FILES_ORIGIN?.trim();
+  const legacyFilesOrigin = env.GUILD_HOSTED_FILES_ORIGIN?.trim();
   const titleUrl = env.GUILD_TITLE_MODEL_URL?.trim();
   const titleModel = env.GUILD_TITLE_MODEL?.trim();
   if (!!titleUrl !== !!titleModel) throw new Error("Title generation requires GUILD_TITLE_MODEL_URL and GUILD_TITLE_MODEL");
@@ -269,8 +276,8 @@ function parseKagentConfig(env: NodeJS.ProcessEnv): KagentConfig {
     url: parseUrl(env.GUILD_KAGENT_URL || "http://kagent-controller.kagent.svc.cluster.local:8083", "GUILD_KAGENT_URL"),
     personalAgent,
     agents,
-    ...(target && harness && modelConfig ? { managedAgent: { target, harness, modelConfig, organizationMcpServer } } : {}),
-    ...(filesOrigin ? { hostedFilesOrigin: parseUrl(filesOrigin, "GUILD_HOSTED_FILES_ORIGIN") } : {}),
+    ...(target && harness && modelConfig ? { managedAgent: { target, harness, modelConfig, organizationMcpServer, machineTools, filesPolicy, filesOrigin } } : {}),
+    ...(legacyFilesOrigin ? { hostedFilesOrigin: parseUrl(legacyFilesOrigin, "GUILD_HOSTED_FILES_ORIGIN") } : {}),
     ...(completionUrl && titleModel ? { titleModel: { url: completionUrl.href, model: titleModel } } : {}),
   };
 }
