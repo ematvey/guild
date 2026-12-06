@@ -106,7 +106,7 @@ An Integration call acts as the Member's own mapped identity; overriding it is a
 
 The static execution policy evaluates commands sent to a paired Machine. A forbidden command is denied before dispatch. A Machine write or execution claims an approval for its exact arguments and Project binding. Guild rechecks the active Member and that binding before dispatch.
 
-A kagent tool binding can require approval. The Task pauses and Guild projects a request to its Member. The first accepted decision is recorded against that request and relayed to the current Task. Guild connectors check the live grant and exact receipt before dispatching gated calls.
+A kagent tool binding can require approval. The Task pauses for a decision. Guild evaluates its paired-machine command rules first. An allowed command resumes automatically and a forbidden command is rejected. Open decisions follow the Thread approval mode. Approve for me uses the configured model gateway to review the exact tool call, and asks the Member when the judge declines or cannot decide. A shared grant that explicitly requires a human always asks. Guild records the decision against the request and relays it to the current Task. Guild connectors check the live grant and exact receipt before dispatching gated calls.
 
 App data functions keep their separate viewer grants. Their authorization and approval are scoped to the viewer, App version and function.
 

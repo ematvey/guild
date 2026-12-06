@@ -8,6 +8,7 @@ import type { PlatformPool } from "../platform/db.js";
 import type { IdpRecheck } from "../platform/idp-recheck.js";
 import type { PlatformStores } from "../platform/stores.js";
 import type { UserRow } from "../platform/store/identity.js";
+import { execPolicy } from "../execpolicy/matcher.js";
 import { KagentTurns } from "./kagent-turns.js";
 import { SkillRuntime } from "./skills.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
@@ -40,6 +41,7 @@ export class GuildRuntime {
     });
     this.turns = new KagentTurns(
       config.kagent, pool, stores, agents, log, config.hindsight, config.oidc, deps.idpRecheck,
+      config.allowShellTools ? execPolicy(config.execPolicyRulesPath ?? undefined) : null,
     );
     this.skillsRuntime = new SkillRuntime({
       log,
