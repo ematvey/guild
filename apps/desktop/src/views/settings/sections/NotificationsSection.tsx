@@ -102,7 +102,11 @@ export function NotificationsSection() {
                 <li key={row.device_id} className="py-2">
                   {row.platform === "android" ? "Android" : "Browser"} · registered{" "}
                   {new Date(row.created_at).toLocaleDateString()}
-                  {row.last_error !== null && <span className="text-destructive"> · last error: {row.last_error}</span>}
+                  {row.last_error !== null && (
+                    <span className="text-destructive">
+                      {row.last_error.trim() ? ` · Delivery failed (${row.last_error.trim()})` : " · Delivery failed"}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>

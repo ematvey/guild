@@ -72,6 +72,10 @@ describe("the device registry", () => {
     await store.recordFailure("https://push/flaky", "503 busy", false);
     const row = (await store.forUser(stack.memberId)).find((r) => r.endpoint === "https://push/flaky");
     expect(row?.last_error).toBe("503 busy");
+
+    await store.recordFailure("https://push/flaky", "", false);
+    expect((await store.forUser(stack.memberId)).find((r) => r.endpoint === "https://push/flaky")?.last_error)
+      .toBe("Push service returned no error details");
   });
 });
 

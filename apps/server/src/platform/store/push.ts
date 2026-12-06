@@ -122,7 +122,7 @@ export class PushStore {
     }
     await this.pool.query("UPDATE push_subscriptions SET last_error = $2, failed_at = now() WHERE endpoint = $1", [
       endpoint,
-      message.slice(0, 200),
+      (message.trim() || "Push service returned no error details").slice(0, 200),
     ]);
   }
 
