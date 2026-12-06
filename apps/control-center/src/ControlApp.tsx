@@ -21,7 +21,6 @@ import {
   LayoutGrid,
   ListTree,
   ScrollText,
-  ShieldCheck,
   LogOut,
   Package,
   PanelLeft,
@@ -75,8 +74,7 @@ const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const APPS = { ...APPS_HOME, management: true } as const;
 const SECTIONS = [
   ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
-  { id: "guild-agents" as const, label: "Guild-managed", icon: <ShieldCheck />, admin: true },
-  { id: "kagent-registry" as const, label: "kagent registry", icon: <ListTree />, admin: true },
+  { id: "guild-agents" as const, label: "Agents", icon: <ListTree />, admin: true },
   { id: "managed-assistant" as const, label: "Shared prompt", icon: <ScrollText />, admin: true },
 ];
 

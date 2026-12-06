@@ -41,7 +41,7 @@ folder under the paired Machine's account with a ten-second limit.
 
 ### The tools of a Turn
 
-A Guild-managed kagent Agent has an editable Guild display name and a stable kagent slug. The composer uses the display name for ready, available Agents and keeps selection bound to the Agent UID. The mapped kagent AgentTemplate declares the hosted tool set. Org and personal MCP tools can expose connection names and descriptions for the active Thread, then dispatch through agentgateway. Guild checks current Agent and Member access and the applicable approval receipt before dispatch.
+Every kagent Agent can have a Guild display name keyed by its stable Agent UID. Guild-managed and external Agents appear in separate sections of the same registry page. A display name makes an external Agent available by default, subject to readiness and any explicit availability override. The composer uses the display name and keeps selection bound to the Agent UID. The mapped kagent AgentTemplate declares the hosted tool set. Org and personal MCP tools can expose connection names and descriptions for the active Thread, then dispatch through agentgateway. Guild checks current Agent and Member access and the applicable approval receipt before dispatch.
 
 For hosted file transfer, Guild verifies a kagent Actor credential with the
 `guild-hosted-files` audience, resolves its current Task and checks the

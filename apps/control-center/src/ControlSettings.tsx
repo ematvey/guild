@@ -14,7 +14,9 @@ import type { PushRoute } from "../../desktop/src/views/thread/hooks/use-thread-
 
 export function ControlSettings({ route, pushRoute }: { route: ChatRoute; pushRoute: PushRoute }) {
   const detail = route.settingsDetail;
-  const onDetailChange = (settingsDetail: string | null) => pushRoute({ tab: "settings", settingsDetail });
+  const onDetailChange = (settingsDetail: string | null) => pushRoute({ tab: "settings", settingsDetail,
+    ...(route.settingsSection === "kagent-registry" ? { settingsSection: "guild-agents" } : {}),
+  });
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
       <div className="console-content">
@@ -52,7 +54,7 @@ function SettingsBody({
       return <ManagedAssistantSettings />;
     case "guild-agents":
     case "kagent-registry":
-      return <AssistantRegistry key={section} guildOnly={section === "guild-agents"} detail={detail} onDetailChange={onDetailChange} />;
+      return <AssistantRegistry detail={detail} onDetailChange={onDetailChange} />;
     case "users":
       return <UsersSection detail={detail} onDetailChange={onDetailChange} />;
     case "teams":
@@ -135,8 +137,7 @@ function ManagedAssistantSettings() {
   );
 }
 
-function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
-  guildOnly: boolean;
+function AssistantRegistry({ detail, onDetailChange }: {
   detail: string | null;
   onDetailChange: (uid: string | null) => void;
 }) {
@@ -163,9 +164,9 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
     void work().catch((cause: unknown) => setError(String(cause))).finally(() => setPending(false));
   };
 
-  const section = guildOnly ? "guild-agents" : "kagent-registry";
-  const title = guildOnly ? "Guild-managed Agents" : "kagent registry";
-  const agents = registry?.agents.filter((agent) => agent.guildProvisioned === guildOnly);
+  const section = "guild-agents";
+  const title = "Agents";
+  const agents = registry?.agents;
   const columns: ColumnDef<NonNullable<typeof agents>[number]>[] = [
     {
       id: "agent",
@@ -208,7 +209,7 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
               }));
             });
           }}>
-          <option value="default">Default · {agent.guildProvisioned ? "on" : "off"}</option>
+          <option value="default">Default · {agent.guildProvisioned || agent.displayName ? "on" : "off"}</option>
           <option value="true">Available</option>
           <option value="false">Hidden</option>
         </select>
@@ -219,7 +220,7 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
   if (detail) {
     return <AssistantDetails key={detail} uid={detail} listTitle={title} onClose={() => onDetailChange(null)}
       onRename={(displayName) => setRegistry((current) => current && ({
-        ...current, agents: current.agents.map((agent) => agent.uid === detail ? { ...agent, displayName } : agent),
+        ...current, agents: current.agents.map((agent) => agent.uid === detail ? { ...agent, displayName, available: agent.override ?? (agent.guildProvisioned || !!displayName) } : agent),
       }))} />;
   }
 
@@ -227,17 +228,14 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
     <section>
       <PageHeader
         title={title}
-        description={guildOnly
-          ? "Inspect Guild-managed Agents, provision new ones, and choose which ones members can use."
-          : "Inspect external Agents and choose which ones members can use."}
-        actions={guildOnly && registry ? <Button type="button" size="sm"
+        actions={registry ? <Button type="button" size="sm"
           aria-expanded={provisionOpen} aria-controls="guild-provision-agent"
           onClick={() => setProvisionOpen((open) => !open)}>
           {provisionOpen ? <ChevronDown /> : <Plus />} Provision Agent
         </Button> : undefined}
       />
       {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
-      {registry && guildOnly && (
+      {registry && (
         <form id="guild-provision-agent" hidden={!provisionOpen} className="mb-4 space-y-3 rounded-md border border-border bg-card p-4 sm:p-5" onSubmit={(event) => {
           event.preventDefault();
           run(async () => {
@@ -284,20 +282,27 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
           </fieldset>
         </form>
       )}
-      <DataTable
-        columns={columns}
-        data={agents ?? (error ? [] : null)}
-        search={(agent) => `${agent.displayName ?? ""} ${agent.target} ${agent.harness}`}
-        searchPlaceholder="Search Agents"
-        empty={<p className="p-5 text-sm text-muted-foreground">No Agents match your search.</p>}
-        className="control-agent-table"
-      />
+      <div className="space-y-6">
+        {[{ managed: true, title: "Guild-managed Agents" }, { managed: false, title: "External Agents" }].map((group) => (
+          <section key={group.title} className="space-y-2" aria-label={group.title}>
+            <h2 className="text-base font-semibold">{group.title}</h2>
+            <DataTable
+              columns={columns}
+              data={agents?.filter((agent) => agent.guildProvisioned === group.managed) ?? (error ? [] : null)}
+              search={(agent) => `${agent.displayName ?? ""} ${agent.target} ${agent.harness}`}
+              searchPlaceholder={group.managed ? "Search Guild-managed Agents" : "Search external Agents"}
+              empty={<p className="p-5 text-sm text-muted-foreground">No Agents match your search.</p>}
+              className="control-agent-table"
+            />
+          </section>
+        ))}
+      </div>
     </section>
   );
 }
 
 function AssistantDetails({ uid, listTitle, onClose, onRename }: {
-  uid: string; listTitle: string; onClose: () => void; onRename: (name: string) => void;
+  uid: string; listTitle: string; onClose: () => void; onRename: (name: string | null) => void;
 }) {
   const [agent, setAgent] = useState<Awaited<ReturnType<typeof inspectAssistant>>>();
   const [error, setError] = useState("");
@@ -327,14 +332,12 @@ function AssistantDetails({ uid, listTitle, onClose, onRename }: {
       {agent && <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className="console-panel self-start">
           <h2 className="console-panel-heading">Configuration</h2>
-          {agent.guildProvisioned && (
-            <form className="flex flex-wrap items-end gap-2 px-4 pb-2" onSubmit={(event) => {
+          <form className="flex flex-wrap items-end gap-2 px-4 pb-2" onSubmit={(event) => {
               event.preventDefault();
               setRenaming(true);
               setError("");
-              void setAssistantDisplayName(uid, displayName.trim()).then((updated) => {
-                if (!updated.displayName) return;
-                setDisplayName(updated.displayName);
+              void setAssistantDisplayName(uid, displayName.trim() || null).then((updated) => {
+                setDisplayName(updated.displayName ?? "");
                 const name = updated.displayName;
                 setAgent((current) => current && { ...current, displayName: name });
                 onRename(name);
@@ -343,14 +346,13 @@ function AssistantDetails({ uid, listTitle, onClose, onRename }: {
               <label className="grid min-w-0 flex-1 gap-1 text-sm">
                 Guild name
                 <input className="w-full rounded-md border border-input bg-background px-2 py-1"
-                  required maxLength={80} value={displayName} disabled={renaming}
+                  maxLength={80} value={displayName} disabled={renaming}
                   onChange={(event) => setDisplayName(event.currentTarget.value)} />
               </label>
-              <Button type="submit" size="sm" disabled={renaming || !displayName.trim() || displayName.trim() === agent.displayName}>
+              <Button type="submit" size="sm" disabled={renaming || displayName.trim() === (agent.displayName ?? "")}>
                 {renaming ? "Saving…" : "Save name"}
               </Button>
-            </form>
-          )}
+          </form>
           <dl className="console-facts">
             {([
               ["kagent slug", agent.target], ["Harness", agent.harness], ["Agent template", agent.templateName ?? "Inline"],

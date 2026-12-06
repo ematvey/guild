@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
-import { AGENT_AVAILABILITY, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, renameGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
+import { AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, agentDisplayNames, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
 import { notifyOrgIdentity } from "../store/orgs.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
@@ -71,13 +71,19 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
   });
 
   const registryPath = "/api/v1/org/assistant-registry";
+  const readNames = () => identity.kv.get(AGENT_DISPLAY_NAMES).then(agentDisplayNames);
+  const writeName = (uid: string, name: string) => identity.kv.pool.query(
+    `INSERT INTO server_kv (key, value, updated_at) VALUES ($1, jsonb_build_object($2::text, $3::text)::text, now())
+     ON CONFLICT (key) DO UPDATE SET value = (server_kv.value::jsonb || EXCLUDED.value::jsonb)::text, updated_at = now()`,
+    [AGENT_DISPLAY_NAMES, uid, name],
+  );
   app.get(registryPath, async (req) => {
     const admin = await requireAdminUser(identity, req);
     if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
     const managed = identity.config.kagent.managedAgent;
     if (!managed) return { agents: [], harnesses: [], modelConfigs: [], defaultModelConfig: null };
     const [agents, harnesses, modelConfigs] = await Promise.all([
-      identity.kv.get(AGENT_AVAILABILITY).then((saved) => kagentRegistry(managed, saved)),
+      Promise.all([identity.kv.get(AGENT_AVAILABILITY), readNames()]).then(([saved, names]) => kagentRegistry(managed, saved, names)),
       managedAgentHarnesses(managed),
       managedAgentModelConfigs(managed),
     ]);
@@ -89,7 +95,7 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
     const managed = identity.config.kagent.managedAgent;
     if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
-    const agent = await inspectKagentAgent(identity.config, parseUuidParam(req, "uid"));
+    const agent = await inspectKagentAgent(identity.config, parseUuidParam(req, "uid"), await readNames());
     if (!agent) throw ApiError.notFound("No such kagent Agent");
     return agent;
   });
@@ -100,13 +106,23 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     const managed = identity.config.kagent.managedAgent;
     if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
     const { displayName } = requireJsonBody(req);
-    if (typeof displayName !== "string" || !displayName.trim() || displayName.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(displayName)) {
-      throw ApiError.badRequest("Supply a display name of up to 80 characters");
+    if (displayName !== null && (typeof displayName !== "string" || !displayName.trim()
+        || displayName.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(displayName))) {
+      throw ApiError.badRequest("Supply a display name of up to 80 characters or null");
     }
-    const agent = await renameGuildAgent(managed, parseUuidParam(req, "uid"), displayName.trim());
-    if (!agent) throw ApiError.notFound("No such Guild-managed Agent");
+    const uid = parseUuidParam(req, "uid");
+    const [saved, names] = await Promise.all([identity.kv.get(AGENT_AVAILABILITY), readNames()]);
+    const agent = (await kagentRegistry(managed, saved, names)).find((entry) => entry.uid === uid);
+    if (!agent) throw ApiError.notFound("No such kagent Agent");
+    const name = displayName?.trim() ?? (agent.target === managed.target ? "Guild Assistant" : null);
+    if (displayName === null) {
+      await identity.kv.pool.query(
+        "UPDATE server_kv SET value = (value::jsonb - $2::text)::text, updated_at = now() WHERE key = $1",
+        [AGENT_DISPLAY_NAMES, uid],
+      );
+    } else await writeName(uid, displayName.trim());
     await notifyOrgIdentity(identity.orgKv.pool, admin.org_id);
-    return agent;
+    return { ...agent, displayName: name, available: agent.override ?? (agent.guildProvisioned || name !== null) };
   });
 
   let changingRegistry = false;
@@ -123,7 +139,7 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     changingRegistry = true;
     try {
       const saved = await identity.kv.get(AGENT_AVAILABILITY);
-      const agents = await kagentRegistry(managed, saved);
+      const agents = await kagentRegistry(managed, saved, await readNames());
       const agent = agents.find((entry) => entry.uid === uid);
       if (!agent) throw ApiError.notFound("No such kagent Agent");
       const overrides = JSON.parse(saved ?? "{}") as Record<string, boolean>;
@@ -131,7 +147,7 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
       else overrides[uid] = available;
       await identity.kv.put(AGENT_AVAILABILITY, JSON.stringify(overrides));
       await notifyOrgIdentity(identity.orgKv.pool, admin.org_id);
-      return { ...agent, available: available ?? agent.guildProvisioned, override: available };
+      return { ...agent, available: available ?? (agent.guildProvisioned || !!agent.displayName), override: available };
     } finally {
       changingRegistry = false;
     }
@@ -163,7 +179,12 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
       }
       if (!(await managedAgentModelConfigs(managed)).includes(modelConfig)) throw ApiError.badRequest("Select an existing ModelConfig");
       const additional = { ...managed, target, harness, modelConfig };
-      await reconcileGuildAgent(additional, prompt, true, typeof displayName === "string" ? displayName.trim() : undefined);
+      await reconcileGuildAgent(additional, prompt, true);
+      if (typeof displayName === "string") {
+        const created = (await kagentRegistry(managed, null)).find((entry) => entry.target === target);
+        if (!created) throw ApiError.notFound("The provisioned Agent could not be found");
+        await writeName(created.uid, displayName.trim());
+      }
       const inspect = await managedAgentRevision(additional);
       await waitForManagedAgentRevision(inspect, {}, false).catch(() => undefined);
       await notifyOrgIdentity(identity.orgKv.pool, admin.org_id);

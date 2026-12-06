@@ -23,7 +23,7 @@ import { LiveHub } from "./hub/live.js";
 import { TicketStore } from "./hub/tickets.js";
 import { FeedForwarder } from "./hub/feed.js";
 import { machineDispatch, type MachineDispatch } from "./machines/dispatch.js";
-import { AGENT_AVAILABILITY, kagentRegistry, MANAGED_AGENT_SETTINGS, managedAgentSettings, reconcileGuildAgent, reconcileGuildPrompt } from "./harness/kagent.js";
+import { AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, agentDisplayNames, kagentRegistry, MANAGED_AGENT_SETTINGS, managedAgentSettings, reconcileGuildAgent, reconcileGuildPrompt } from "./harness/kagent.js";
 import { GuildRuntime } from "./harness/runtime.js";
 import { AgentStore } from "./agents/store.js";
 import { NotifyHub } from "./platform/notify.js";
@@ -275,7 +275,8 @@ export class PlatformContext implements PlatformStores {
     const managed = this.config.kagent.managedAgent;
     if (!managed || await this.oidc.firstOrgId() !== orgId) return;
     try {
-      const agents = await kagentRegistry(managed, await this.kv.get(AGENT_AVAILABILITY));
+      const [saved, names] = await Promise.all([this.kv.get(AGENT_AVAILABILITY), this.kv.get(AGENT_DISPLAY_NAMES)]);
+      const agents = await kagentRegistry(managed, saved, agentDisplayNames(names));
       return agents.filter(({ available, ready }) => available && ready)
         .map(({ target, uid, guildProvisioned, displayName }) => ({ target, uid, guildProvisioned,
           ...(displayName ? { displayName } : {}),

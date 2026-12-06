@@ -255,7 +255,7 @@ export function getAssistantRegistry() {
 export function setAssistantAvailability(uid: string, available: boolean | null) {
   return request<RegisteredAssistant>("PUT", ASSISTANT_REGISTRY, { uid, available });
 }
-export function setAssistantDisplayName(uid: string, displayName: string) {
+export function setAssistantDisplayName(uid: string, displayName: string | null) {
   return request<RegisteredAssistant>("PUT", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}`, { displayName });
 }
 export function provisionAssistant(name: string, harness: string, modelConfig?: string, displayName?: string) {

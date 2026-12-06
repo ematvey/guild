@@ -24,7 +24,7 @@ import { evaluateExecute, type ExecPolicy } from "../execpolicy/matcher.js";
 import { judgeToolApproval } from "./approvals.js";
 import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
-import { GUILD_WORKSPACE_CONTEXT, THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, THREAD_MEMORY_GUIDANCE, THREAD_MEMBER_MESSAGE_LABEL, kagentMemberKey, AGENT_AVAILABILITY, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
+import { GUILD_WORKSPACE_CONTEXT, THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, THREAD_MEMORY_GUIDANCE, THREAD_MEMBER_MESSAGE_LABEL, kagentMemberKey, AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, agentDisplayNames, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 const sessionNameRequest = protobuf.parse(`
@@ -183,8 +183,8 @@ export class KagentTurns {
       throw ApiError.conflict("agent_selection_locked", "Select a registry Agent when starting a new personal Thread");
     }
     if (selectable) {
-      const saved = await this.stores.kv.get(AGENT_AVAILABILITY);
-      const options = (await kagentRegistry(managed, saved)).filter((entry) => entry.available && entry.ready);
+      const [saved, names] = await Promise.all([this.stores.kv.get(AGENT_AVAILABILITY), this.stores.kv.get(AGENT_DISPLAY_NAMES)]);
+      const options = (await kagentRegistry(managed, saved, agentDisplayNames(names))).filter((entry) => entry.available && entry.ready);
       const chosen = kagentAgentUid
         ? options.find((entry) => entry.uid === kagentAgentUid)
         : options.find((entry) => entry.target === target) ?? options.find((entry) => entry.guildProvisioned);
