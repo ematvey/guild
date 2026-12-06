@@ -547,7 +547,7 @@ export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["man
     modelConfig: { name: managed.modelConfig },
     tools: [
       { mcp: { server: machine, tools: ["project_status", "project_read_text"] } },
-      { mcp: { server: machine, tools: ["project_write_text", "project_execute"], requireApproval: true } },
+      { mcp: { server: { ...machine, name: managed.machineWriteTools ?? machine.name }, tools: ["project_write_text", "project_execute"], requireApproval: true } },
       ...(managed.organizationMcpServer ? [{
         mcp: { server: { kind: "RemoteMCPServer", name: managed.organizationMcpServer } },
       }] : []),

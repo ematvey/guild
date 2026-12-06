@@ -53,12 +53,13 @@ spec:
     - group: ""
       kind: Service
       name: guild
+{{- range $suffix := list "" "-write" }}
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
-  name: {{ .Release.Name }}-machine-tools
-  namespace: {{ .Values.kagentNamespace }}
+  name: {{ $.Release.Name }}-machine-tools{{ $suffix }}
+  namespace: {{ $.Values.kagentNamespace }}
   labels:
     kagent.dev/discovery: disabled
 spec:
@@ -66,10 +67,11 @@ spec:
   protocol: STREAMABLE_HTTP
   terminateOnClose: true
   timeout: 30s
-  url: http://{{ .Release.Name }}-machine-tools.{{ .Release.Namespace }}.svc.cluster.local:{{ $gateway.port }}/api/v1/internal/machine-tools
+  url: http://{{ $.Release.Name }}-machine-tools.{{ $.Release.Namespace }}.svc.cluster.local:{{ $gateway.port }}/api/v1/internal/machine-tools
   actorJwt:
     audiences: [guild-machine-tools, kagent-agent-info]
     expirationSeconds: 900
+{{- end }}
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy

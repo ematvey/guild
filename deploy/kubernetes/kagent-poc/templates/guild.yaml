@@ -61,6 +61,8 @@ spec:
             {{- if .Values.managedAgent.gateway.name }}
             - name: GUILD_KAGENT_MANAGED_MACHINE_TOOLS
               value: {{ printf "%s-machine-tools" .Release.Name | quote }}
+            - name: GUILD_KAGENT_MANAGED_MACHINE_WRITE_TOOLS
+              value: {{ printf "%s-machine-tools-write" .Release.Name | quote }}
             - name: GUILD_KAGENT_MANAGED_FILES_POLICY
               value: {{ printf "%s-hosted-files" .Release.Name | quote }}
             - name: GUILD_KAGENT_MANAGED_FILES_ORIGIN
