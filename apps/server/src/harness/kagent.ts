@@ -2,6 +2,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { hostedFilesOriginFor, type Config, type KagentConfig } from "../config.js";
 import type { ThreadQuestion } from "@guild/wire/rest";
+import { mcpConnect } from "../integrations/mcp.js";
+import { ApiError } from "../platform/errors.js";
 import { createSseDecoder } from "../platform/provider/sse.js";
 
 export const KAGENT_MEMBER_HEADER = "X-User-Id";
@@ -472,6 +474,83 @@ export async function inspectKagentAgent(config: Config, uid: string, names: Rec
   };
 }
 
+const MACHINE_READ_TOOLS = ["project_status", "project_read_text"];
+const MACHINE_WRITE_TOOLS = ["project_write_text", "project_execute"];
+
+export async function managedToolCatalog(managed: NonNullable<KagentConfig["managedAgent"]>, gatewayToken?: string) {
+  const [namespace] = managed.target.split("/") as [string];
+  const request = await kubernetesKagent(namespace);
+  const response = await request("/remotemcpservers", "GET");
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Kubernetes rejected MCP server listing (HTTP ${response.status})`);
+  }
+  const { items } = await response.json() as { items: {
+    metadata: { name: string };
+    spec: { url: string };
+    status?: { discoveredTools?: { name: string; description?: string }[] };
+  }[] };
+  return Promise.all(items.map(async ({ metadata: { name }, spec, status }) => {
+    const source = name === managed.organizationMcpServer ? "Agent Gateway" : "kagent";
+    const machineRead = managed.machineTools ?? "guild-machine-tools";
+    const machineWrite = managed.machineWriteTools ?? machineRead;
+    if (name === machineRead || name === machineWrite) {
+      const names = [...(name === machineRead ? MACHINE_READ_TOOLS : []), ...(name === machineWrite ? MACHINE_WRITE_TOOLS : [])];
+      return { name, source, tools: names.map((name) => ({ name, description: "" })) };
+    }
+    if (source === "Agent Gateway" && gatewayToken) {
+      try {
+        const peer = await mcpConnect(spec.url, { authorization: `Bearer ${gatewayToken}` }, AbortSignal.timeout(10_000), "error");
+        const tools = (await peer.listTools()).map(({ name, description }) => ({ name, description }));
+        return { name, source, tools };
+      } catch {
+        return { name, source, tools: null };
+      }
+    }
+    return { name, source, tools: status?.discoveredTools ?? null };
+  }));
+}
+
+export async function configureManagedToolBinding(
+  managed: NonNullable<KagentConfig["managedAgent"]>, target: string, server: string, tools: string[],
+) {
+  const [namespace, name] = target.split("/") as [string, string];
+  const request = await kubernetesKagent(namespace);
+  const path = `/agenttemplates/${name}`;
+  const machineWrite = managed.machineWriteTools ?? managed.machineTools ?? "guild-machine-tools";
+  const current = await request(path, "GET");
+  if (!current.ok) {
+    await current.body?.cancel();
+    throw ApiError.notFound("AgentTemplate unavailable");
+  }
+  const { metadata, spec } = await current.json() as {
+    metadata: { resourceVersion: string; annotations?: Record<string, string> };
+    spec: { tools?: {
+      mcp?: { server?: { kind: string; name: string; namespace?: string }; tools?: string[]; requireApproval?: boolean };
+    }[] };
+  };
+  if (metadata.annotations?.[GUILD_AGENT_OWNER] !== target) throw ApiError.forbidden("Guild does not own this AgentTemplate");
+  const currentTools = spec.tools ?? [];
+  const matches = currentTools.filter((binding) => binding.mcp?.server?.name === server
+    && binding.mcp.server.kind === "RemoteMCPServer" && !binding.mcp.server.namespace);
+  if (matches.length > 1) throw ApiError.badRequest("This MCP server has multiple bindings. Edit them in kagent.");
+  const updatedTools = currentTools.filter((binding) => !matches.includes(binding));
+  const existing = matches[0]?.mcp;
+  if (tools.length > 0) updatedTools.push({ mcp: {
+    ...existing,
+    server: { kind: "RemoteMCPServer", name: server },
+    tools,
+    ...(server === machineWrite && tools.some((tool) => MACHINE_WRITE_TOOLS.includes(tool))
+      ? { requireApproval: true } : {}),
+  } });
+  const updated = await request(path, "PATCH", [
+    { op: "test", path: "/metadata/resourceVersion", value: metadata.resourceVersion },
+    { op: "add", path: "/spec/tools", value: updatedTools },
+  ]);
+  await updated.body?.cancel();
+  if (!updated.ok) throw ApiError.conflict("template_update_failed", `kagent rejected the tool update (HTTP ${updated.status}). Reload and try again.`);
+}
+
 /** Converge Guild-owned templates without changing their Agent configuration. */
 export async function reconcileGuildPrompt(managed: NonNullable<KagentConfig["managedAgent"]>, prompt: string) {
   const [namespace] = managed.target.split("/") as [string, string];
@@ -542,7 +621,9 @@ export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["man
     }
     const updated = await request(path, "PATCH", [
       { op: "test", path: "/metadata/annotations/guild.dev~1managed-agent", value: managed.target },
-      { op: "replace", path: "/spec", value: spec },
+      ...Object.entries(spec).filter(([key]) => key !== "tools").map(([key, value]) => ({
+        op: "add", path: `/spec/${key}`, value,
+      })),
     ]);
     await updated.body?.cancel();
     if (!updated.ok) throw new Error(`Kubernetes rejected Guild ${kind} update (HTTP ${updated.status})`);
@@ -554,8 +635,8 @@ export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["man
     systemPrompt: guildSystemPrompt(systemPrompt),
     modelConfig: { name: managed.modelConfig },
     tools: [
-      { mcp: { server: machine, tools: ["project_status", "project_read_text"] } },
-      { mcp: { server: { ...machine, name: managed.machineWriteTools ?? machine.name }, tools: ["project_write_text", "project_execute"], requireApproval: true } },
+      { mcp: { server: machine, tools: MACHINE_READ_TOOLS } },
+      { mcp: { server: { ...machine, name: managed.machineWriteTools ?? machine.name }, tools: MACHINE_WRITE_TOOLS, requireApproval: true } },
       ...(managed.organizationMcpServer ? [{
         mcp: { server: { kind: "RemoteMCPServer", name: managed.organizationMcpServer } },
       }] : []),

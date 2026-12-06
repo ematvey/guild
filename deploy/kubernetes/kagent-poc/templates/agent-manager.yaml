@@ -24,7 +24,7 @@ rules:
     resourceNames: [{{ printf "%s-managed" .Release.Name | quote }}]
     verbs: ["patch"]
   - apiGroups: ["api.kagent.dev"]
-    resources: ["harnesses", "modelconfigs"]
+    resources: ["harnesses", "modelconfigs", "remotemcpservers"]
     verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

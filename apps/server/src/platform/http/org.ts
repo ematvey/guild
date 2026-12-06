@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
-import { AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, agentDisplayNames, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
+import { AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, agentDisplayNames, configureManagedToolBinding, managedToolCatalog, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
 import { notifyOrgIdentity } from "../store/orgs.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
@@ -88,6 +88,42 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
       managedAgentModelConfigs(managed),
     ]);
     return { agents, harnesses, modelConfigs, defaultModelConfig: managed.modelConfig };
+  });
+
+  app.get(registryPath + "/tool-catalog", async (req) => {
+    const admin = await requireAdminUser(identity, req);
+    if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
+    const managed = identity.config.kagent.managedAgent;
+    if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
+    return { servers: await managedToolCatalog(managed, await identity.idpRecheck.exchangeMcpToken(admin)) };
+  });
+
+  app.put(registryPath + "/:uid/tools", async (req) => {
+    const admin = await requireAdminUser(identity, req);
+    if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
+    const managed = identity.config.kagent.managedAgent;
+    if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
+    const uid = parseUuidParam(req, "uid");
+    const { server, tools } = requireJsonBody(req);
+    if (typeof server !== "string" || !/^[a-z0-9][a-z0-9.-]*$/.test(server) ||
+      !Array.isArray(tools) || tools.length > 512 || tools.some((name) => typeof name !== "string" || !name || name.length > 256)) {
+      throw ApiError.badRequest("Supply an MCP server and a list of tool names");
+    }
+    const names = await readNames();
+    const agent = await inspectKagentAgent(identity.config, uid, names);
+    if (!agent?.guildProvisioned || agent.templateName !== agent.target.split("/")[1]) {
+      throw ApiError.forbidden("Only Guild-provisioned AgentTemplates can be changed here");
+    }
+    if (tools.length) {
+      const catalog = await managedToolCatalog(managed, server === managed.organizationMcpServer
+        ? await identity.idpRecheck.exchangeMcpToken(admin) : undefined);
+      const available = catalog.find(({ name }) => name === server)?.tools;
+      if (!available || tools.some((tool) => !available.some(({ name }) => name === tool))) {
+        throw ApiError.badRequest("Select tools from the current MCP server catalog");
+      }
+    }
+    await configureManagedToolBinding(managed, agent.target, server, [...new Set<string>(tools)]);
+    return inspectKagentAgent(identity.config, uid, names);
   });
 
   app.get(registryPath + "/:uid", async (req) => {

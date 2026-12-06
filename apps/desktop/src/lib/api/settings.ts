@@ -262,8 +262,7 @@ export function provisionAssistant(name: string, harness: string, modelConfig?: 
   return request<{ target: string }>("POST", ASSISTANT_REGISTRY, { name, harness, modelConfig, displayName });
 }
 
-export function inspectAssistant(uid: string) {
-  return request<RegisteredAssistant & {
+type AssistantDetails = RegisteredAssistant & {
     templateName: string | null;
     modelConfig: { name?: string } | null;
     systemPrompt: string | null;
@@ -273,5 +272,18 @@ export function inspectAssistant(uid: string) {
     revision: string | null;
     desiredRevision: string | null;
     conditions: { type: string; status: string; reason: string; message?: string }[];
-  }>("GET", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}`);
+};
+
+export function inspectAssistant(uid: string) {
+  return request<AssistantDetails>("GET", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}`);
+}
+
+export function getAssistantToolCatalog() {
+  return request<{ servers: { name: string; source: string; tools: { name: string; description?: string }[] | null }[] }>(
+    "GET", `${ASSISTANT_REGISTRY}/tool-catalog`,
+  );
+}
+
+export function setAssistantTools(uid: string, server: string, tools: string[]) {
+  return request<AssistantDetails>("PUT", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}/tools`, { server, tools });
 }
