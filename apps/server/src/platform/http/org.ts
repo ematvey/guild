@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
-import { AGENT_AVAILABILITY, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
+import { AGENT_AVAILABILITY, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, renameGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
 import { notifyOrgIdentity } from "../store/orgs.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
@@ -94,6 +94,21 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     return agent;
   });
 
+  app.put(registryPath + "/:uid", async (req) => {
+    const admin = await requireAdminUser(identity, req);
+    if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
+    const managed = identity.config.kagent.managedAgent;
+    if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
+    const { displayName } = requireJsonBody(req);
+    if (typeof displayName !== "string" || !displayName.trim() || displayName.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(displayName)) {
+      throw ApiError.badRequest("Supply a display name of up to 80 characters");
+    }
+    const agent = await renameGuildAgent(managed, parseUuidParam(req, "uid"), displayName.trim());
+    if (!agent) throw ApiError.notFound("No such Guild-managed Agent");
+    await notifyOrgIdentity(identity.orgKv.pool, admin.org_id);
+    return agent;
+  });
+
   let changingRegistry = false;
   app.put(registryPath, async (req) => {
     const admin = await requireAdminUser(identity, req);
@@ -127,10 +142,14 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
     const managed = identity.config.kagent.managedAgent;
     if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
-    const { name, harness, modelConfig = managed.modelConfig } = requireJsonBody(req);
+    const { name, displayName, harness, modelConfig = managed.modelConfig } = requireJsonBody(req);
     if (typeof name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
         || typeof harness !== "string" || typeof modelConfig !== "string") {
       throw ApiError.badRequest("A lowercase Agent name and a Harness are required");
+    }
+    if (displayName !== undefined && (typeof displayName !== "string" || !displayName.trim()
+        || displayName.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(displayName))) {
+      throw ApiError.badRequest("Supply a display name of up to 80 characters");
     }
     const target = `${managed.target}-${name}`;
     if (target.split("/")[1]!.length > 63) throw ApiError.badRequest("Agent name is too long");
@@ -144,7 +163,7 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
       }
       if (!(await managedAgentModelConfigs(managed)).includes(modelConfig)) throw ApiError.badRequest("Select an existing ModelConfig");
       const additional = { ...managed, target, harness, modelConfig };
-      await reconcileGuildAgent(additional, prompt, true);
+      await reconcileGuildAgent(additional, prompt, true, typeof displayName === "string" ? displayName.trim() : undefined);
       const inspect = await managedAgentRevision(additional);
       await waitForManagedAgentRevision(inspect, {}, false).catch(() => undefined);
       await notifyOrgIdentity(identity.orgKv.pool, admin.org_id);

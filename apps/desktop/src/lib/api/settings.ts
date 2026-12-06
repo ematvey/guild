@@ -241,6 +241,7 @@ export function saveManagedAssistant(prompt: string, harness?: string) {
 const ASSISTANT_REGISTRY = "/api/v1/org/assistant-registry";
 export interface RegisteredAssistant {
   target: string;
+  displayName: string | null;
   uid: string;
   harness: string;
   guildProvisioned: boolean;
@@ -254,8 +255,11 @@ export function getAssistantRegistry() {
 export function setAssistantAvailability(uid: string, available: boolean | null) {
   return request<RegisteredAssistant>("PUT", ASSISTANT_REGISTRY, { uid, available });
 }
-export function provisionAssistant(name: string, harness: string, modelConfig?: string) {
-  return request<{ target: string }>("POST", ASSISTANT_REGISTRY, { name, harness, modelConfig });
+export function setAssistantDisplayName(uid: string, displayName: string) {
+  return request<RegisteredAssistant>("PUT", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}`, { displayName });
+}
+export function provisionAssistant(name: string, harness: string, modelConfig?: string, displayName?: string) {
+  return request<{ target: string }>("POST", ASSISTANT_REGISTRY, { name, harness, modelConfig, displayName });
 }
 
 export function inspectAssistant(uid: string) {

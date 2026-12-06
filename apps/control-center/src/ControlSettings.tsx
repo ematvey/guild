@@ -4,7 +4,7 @@ import { DataTable } from "@guild/ui/components/data-table";
 import type { ColumnDef } from "@tanstack/react-table";
 import { PageHeader } from "../../desktop/src/components/page-header";
 import { Button } from "@guild/ui/components/button";
-import { getAssistantRegistry, getManagedAssistant, inspectAssistant, provisionAssistant, saveManagedAssistant, setAssistantAvailability } from "../../desktop/src/lib/api/settings";
+import { getAssistantRegistry, getManagedAssistant, inspectAssistant, provisionAssistant, saveManagedAssistant, setAssistantAvailability, setAssistantDisplayName } from "../../desktop/src/lib/api/settings";
 import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
 import TeamsSection from "./settings/TeamsSection";
@@ -142,6 +142,7 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
 }) {
   const [registry, setRegistry] = useState<Awaited<ReturnType<typeof getAssistantRegistry>>>();
   const [name, setName] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [provisionOpen, setProvisionOpen] = useState(false);
   const [harness, setHarness] = useState("");
   const [modelConfig, setModelConfig] = useState("");
@@ -167,7 +168,8 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
   const agents = registry?.agents.filter((agent) => agent.guildProvisioned === guildOnly);
   const columns: ColumnDef<NonNullable<typeof agents>[number]>[] = [
     {
-      accessorKey: "target",
+      id: "agent",
+      accessorFn: (agent) => agent.displayName ?? agent.target,
       header: "Agent",
       cell: ({ row: { original: agent } }) => (
         <div>
@@ -175,7 +177,8 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
             onDetailChange(agent.uid);
-          }} className="block font-medium text-primary [overflow-wrap:anywhere] hover:underline">{agent.target}</a>
+          }} className="block font-medium text-primary [overflow-wrap:anywhere] hover:underline">{agent.displayName ?? agent.target}</a>
+          {agent.displayName && <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">{agent.target}</p>}
           <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere] lg:hidden">
             {agent.harness} · {agent.ready ? "Ready" : "Not ready"}
           </p>
@@ -214,7 +217,10 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
   ];
 
   if (detail) {
-    return <AssistantDetails key={detail} uid={detail} listTitle={title} onClose={() => onDetailChange(null)} />;
+    return <AssistantDetails key={detail} uid={detail} listTitle={title} onClose={() => onDetailChange(null)}
+      onRename={(displayName) => setRegistry((current) => current && ({
+        ...current, agents: current.agents.map((agent) => agent.uid === detail ? { ...agent, displayName } : agent),
+      }))} />;
   }
 
   return (
@@ -235,19 +241,25 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
         <form id="guild-provision-agent" hidden={!provisionOpen} className="mb-4 space-y-3 rounded-md border border-border bg-card p-4 sm:p-5" onSubmit={(event) => {
           event.preventDefault();
           run(async () => {
-            const created = await provisionAssistant(name, harness, modelConfig || undefined);
+            const created = await provisionAssistant(name, harness, modelConfig || undefined, displayName);
             const next = await getAssistantRegistry();
             setRegistry(next);
             const agent = next.agents.find(({ target }) => target === created.target);
             if (agent) onDetailChange(agent.uid);
             setName("");
+            setDisplayName("");
             setProvisionOpen(false);
           });
         }}>
           <h3 className="text-sm font-semibold">New Guild Agent</h3>
           <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2" disabled={pending}>
             <label className="grid gap-1 text-sm">
-              Agent name
+              Guild name
+              <input className="rounded-md border border-input bg-background p-2" required maxLength={80}
+                value={displayName} onChange={(event) => setDisplayName(event.currentTarget.value)} />
+            </label>
+            <label className="grid gap-1 text-sm">
+              kagent slug
               <input className="rounded-md border border-input bg-background p-2" required pattern="[a-z0-9]+(-[a-z0-9]+)*"
                 value={name} onChange={(event) => setName(event.currentTarget.value)} />
             </label>
@@ -275,7 +287,7 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
       <DataTable
         columns={columns}
         data={agents ?? (error ? [] : null)}
-        search={(agent) => `${agent.target} ${agent.harness}`}
+        search={(agent) => `${agent.displayName ?? ""} ${agent.target} ${agent.harness}`}
         searchPlaceholder="Search Agents"
         empty={<p className="p-5 text-sm text-muted-foreground">No Agents match your search.</p>}
         className="control-agent-table"
@@ -284,13 +296,21 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
   );
 }
 
-function AssistantDetails({ uid, listTitle, onClose }: { uid: string; listTitle: string; onClose: () => void }) {
+function AssistantDetails({ uid, listTitle, onClose, onRename }: {
+  uid: string; listTitle: string; onClose: () => void; onRename: (name: string) => void;
+}) {
   const [agent, setAgent] = useState<Awaited<ReturnType<typeof inspectAssistant>>>();
   const [error, setError] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [renaming, setRenaming] = useState(false);
   useEffect(() => {
     let mounted = true;
     void inspectAssistant(uid).then(
-      (value) => { if (mounted) setAgent(value); },
+      (value) => {
+        if (!mounted) return;
+        setAgent(value);
+        setDisplayName(value.displayName ?? "");
+      },
       (cause: unknown) => { if (mounted) setError(String(cause)); },
     );
     return () => { mounted = false; };
@@ -298,7 +318,7 @@ function AssistantDetails({ uid, listTitle, onClose }: { uid: string; listTitle:
   return (
     <section>
       <PageHeader
-        title={agent?.target ?? "Agent details"}
+        title={agent?.displayName ?? agent?.target ?? "Agent details"}
         description={agent && (agent.guildProvisioned ? "Guild-provisioned Agent" : "External Agent")}
         back={{ label: listTitle, onClick: onClose }}
       />
@@ -307,9 +327,33 @@ function AssistantDetails({ uid, listTitle, onClose }: { uid: string; listTitle:
       {agent && <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className="console-panel self-start">
           <h2 className="console-panel-heading">Configuration</h2>
+          {agent.guildProvisioned && (
+            <form className="flex flex-wrap items-end gap-2 px-4 pb-2" onSubmit={(event) => {
+              event.preventDefault();
+              setRenaming(true);
+              setError("");
+              void setAssistantDisplayName(uid, displayName.trim()).then((updated) => {
+                if (!updated.displayName) return;
+                setDisplayName(updated.displayName);
+                const name = updated.displayName;
+                setAgent((current) => current && { ...current, displayName: name });
+                onRename(name);
+              }).catch((cause: unknown) => setError(String(cause))).finally(() => setRenaming(false));
+            }}>
+              <label className="grid min-w-0 flex-1 gap-1 text-sm">
+                Guild name
+                <input className="w-full rounded-md border border-input bg-background px-2 py-1"
+                  required maxLength={80} value={displayName} disabled={renaming}
+                  onChange={(event) => setDisplayName(event.currentTarget.value)} />
+              </label>
+              <Button type="submit" size="sm" disabled={renaming || !displayName.trim() || displayName.trim() === agent.displayName}>
+                {renaming ? "Saving…" : "Save name"}
+              </Button>
+            </form>
+          )}
           <dl className="console-facts">
             {([
-              ["Harness", agent.harness], ["Agent template", agent.templateName ?? "Inline"],
+              ["kagent slug", agent.target], ["Harness", agent.harness], ["Agent template", agent.templateName ?? "Inline"],
               ["Model configuration", agent.modelConfig?.name ?? "Harness default"], ["Ready revision", agent.revision ?? "Pending"],
               ["Desired revision", agent.desiredRevision ?? "Pending"], ["Resource UID", agent.uid],
             ]).map(([label, value]) => (

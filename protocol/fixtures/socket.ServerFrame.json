@@ -244,7 +244,7 @@
   },
   {
     "type": "workspace_identity",
-    "assistant_options": [{ "target": "kagent/guild-assistant", "uid": "01a00000-0000-7000-8000-000000000001", "guildProvisioned": true }],
+    "assistant_options": [{ "target": "kagent/guild-assistant", "uid": "01a00000-0000-7000-8000-000000000001", "guildProvisioned": true, "displayName": "Guild Assistant" }],
     "name": "Guild",
     "telemetry": true,
     "server_version": "0.6.127-dev.200"

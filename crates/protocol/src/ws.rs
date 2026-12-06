@@ -84,6 +84,8 @@ pub struct AssistantOption {
     pub target: String,
     pub uid: Uuid,
     pub guild_provisioned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// Server → client. ThreadState is the only rendered-content source: both

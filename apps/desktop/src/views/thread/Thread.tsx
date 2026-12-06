@@ -1002,7 +1002,7 @@ function ThreadView(props: ThreadProps) {
                           <option value={kagentAgentUid} disabled>Selected Agent is no longer available</option>
                         )}
                         {workspace.assistant_options.map((agent) => (
-                          <option key={agent.uid} value={agent.uid}>{agent.target}{agent.guildProvisioned ? "" : " (external)"}</option>
+                          <option key={agent.uid} value={agent.uid}>{agent.displayName ?? agent.target}{agent.guildProvisioned ? "" : " (external)"}</option>
                         ))}
                       </select>
                     </label>

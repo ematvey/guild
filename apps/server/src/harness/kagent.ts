@@ -354,6 +354,7 @@ export async function waitForManagedAgentRevision(
 
 export const AGENT_AVAILABILITY = "kagent_agent_availability";
 const GUILD_AGENT_OWNER = "guild.dev/managed-agent";
+const GUILD_AGENT_DISPLAY_NAME = "guild.dev/display-name";
 
 export async function kagentRegistry(managed: NonNullable<KagentConfig["managedAgent"]>, saved: string | null) {
   const [namespace, primary] = managed.target.split("/") as [string, string];
@@ -376,11 +377,29 @@ export async function kagentRegistry(managed: NonNullable<KagentConfig["managedA
     const available = overrides[metadata.uid] ?? guildProvisioned;
     return {
       target, uid: metadata.uid, harness: spec.harnessRef.name, guildProvisioned, available,
+      displayName: guildProvisioned ? metadata.annotations?.[GUILD_AGENT_DISPLAY_NAME]?.trim() || null : null,
       override: overrides[metadata.uid] ?? null,
       ready: status?.observedGeneration === metadata.generation
         && status?.conditions?.some(({ type, status: state }) => type === "Ready" && state === "True") === true,
     };
   }).sort((a, b) => a.target.localeCompare(b.target));
+}
+
+export async function renameGuildAgent(
+  managed: NonNullable<KagentConfig["managedAgent"]>, uid: string, displayName: string,
+) {
+  const agent = (await kagentRegistry(managed, null)).find((entry) => entry.uid === uid && entry.guildProvisioned);
+  if (!agent) return null;
+  const [namespace, name] = agent.target.split("/") as [string, string];
+  const request = await kubernetesKagent(namespace);
+  const updated = await request(`/agents/${name}`, "PATCH", [
+    { op: "test", path: "/metadata/uid", value: uid },
+    { op: "test", path: "/metadata/annotations/guild.dev~1managed-agent", value: agent.target },
+    { op: "add", path: "/metadata/annotations/guild.dev~1display-name", value: displayName },
+  ]);
+  await updated.body?.cancel();
+  if (!updated.ok) throw new Error(`Kubernetes rejected Guild Agent rename (HTTP ${updated.status})`);
+  return { ...agent, displayName };
 }
 
 export async function inspectKagentAgent(config: Config, uid: string) {
@@ -498,7 +517,7 @@ export async function reconcileGuildPrompt(managed: NonNullable<KagentConfig["ma
 }
 
 /** Reconcile the installation's primary hosted Agent against existing platform resources. */
-export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["managedAgent"]>, systemPrompt: string, createOnly = false): Promise<void> {
+export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["managedAgent"]>, systemPrompt: string, createOnly = false, displayName?: string): Promise<void> {
   const [namespace, name] = managed.target.split("/") as [string, string];
   const request = await kubernetesKagent(namespace);
   const ownership = GUILD_AGENT_OWNER;
@@ -510,7 +529,11 @@ export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["man
       const created = await request(`/${collection}`, "POST", {
         apiVersion: "api.kagent.dev/v1alpha3",
         kind,
-        metadata: { name, namespace, annotations: { [ownership]: managed.target } },
+        metadata: { name, namespace, annotations: {
+          [ownership]: managed.target,
+          ...(kind === "Agent" && (displayName || !createOnly)
+            ? { [GUILD_AGENT_DISPLAY_NAME]: displayName ?? "Guild Assistant" } : {}),
+        } },
         spec,
       });
       await created.body?.cancel();

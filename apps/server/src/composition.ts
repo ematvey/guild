@@ -277,7 +277,9 @@ export class PlatformContext implements PlatformStores {
     try {
       const agents = await kagentRegistry(managed, await this.kv.get(AGENT_AVAILABILITY));
       return agents.filter(({ available, ready }) => available && ready)
-        .map(({ target, uid, guildProvisioned }) => ({ target, uid, guildProvisioned }));
+        .map(({ target, uid, guildProvisioned, displayName }) => ({ target, uid, guildProvisioned,
+          ...(displayName ? { displayName } : {}),
+        }));
     } catch (error) {
       this.log.warn({ err: error }, "Could not read selectable kagent Agents");
     }

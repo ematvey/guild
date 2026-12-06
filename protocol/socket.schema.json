@@ -434,7 +434,8 @@
             "properties": {
               "target": { "type": "string" },
               "uid": { "type": "string" },
-              "guildProvisioned": { "type": "boolean" }
+              "guildProvisioned": { "type": "boolean" },
+              "displayName": { "type": "string" }
             }
           }
         },
