@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
-import { AGENT_AVAILABILITY, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
+import { AGENT_AVAILABILITY, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
 import { notifyOrgIdentity } from "../store/orgs.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
@@ -75,12 +75,13 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     const admin = await requireAdminUser(identity, req);
     if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
     const managed = identity.config.kagent.managedAgent;
-    if (!managed) return { agents: [], harnesses: [] };
-    const [agents, harnesses] = await Promise.all([
+    if (!managed) return { agents: [], harnesses: [], modelConfigs: [], defaultModelConfig: null };
+    const [agents, harnesses, modelConfigs] = await Promise.all([
       identity.kv.get(AGENT_AVAILABILITY).then((saved) => kagentRegistry(managed, saved)),
       managedAgentHarnesses(managed),
+      managedAgentModelConfigs(managed),
     ]);
-    return { agents, harnesses };
+    return { agents, harnesses, modelConfigs, defaultModelConfig: managed.modelConfig };
   });
 
   app.get(registryPath + "/:uid", async (req) => {
@@ -126,9 +127,9 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
     const managed = identity.config.kagent.managedAgent;
     if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
-    const { name, harness } = requireJsonBody(req);
+    const { name, harness, modelConfig = managed.modelConfig } = requireJsonBody(req);
     if (typeof name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
-        || typeof harness !== "string") {
+        || typeof harness !== "string" || typeof modelConfig !== "string") {
       throw ApiError.badRequest("A lowercase Agent name and a Harness are required");
     }
     const target = `${managed.target}-${name}`;
@@ -141,7 +142,8 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
       if ((await kagentRegistry(managed, null)).some((agent) => agent.target === target)) {
         throw ApiError.conflict("agent_exists", "An Agent with this name already exists");
       }
-      const additional = { ...managed, target, harness };
+      if (!(await managedAgentModelConfigs(managed)).includes(modelConfig)) throw ApiError.badRequest("Select an existing ModelConfig");
+      const additional = { ...managed, target, harness, modelConfig };
       await reconcileGuildAgent(additional, prompt, true);
       const inspect = await managedAgentRevision(additional);
       await waitForManagedAgentRevision(inspect, {}, false).catch(() => undefined);

@@ -249,13 +249,13 @@ export interface RegisteredAssistant {
   ready: boolean;
 }
 export function getAssistantRegistry() {
-  return request<{ agents: RegisteredAssistant[]; harnesses: string[] }>("GET", ASSISTANT_REGISTRY);
+  return request<{ agents: RegisteredAssistant[]; harnesses: string[]; modelConfigs: string[]; defaultModelConfig: string | null }>("GET", ASSISTANT_REGISTRY);
 }
 export function setAssistantAvailability(uid: string, available: boolean | null) {
   return request<RegisteredAssistant>("PUT", ASSISTANT_REGISTRY, { uid, available });
 }
-export function provisionAssistant(name: string, harness: string) {
-  return request<{ target: string }>("POST", ASSISTANT_REGISTRY, { name, harness });
+export function provisionAssistant(name: string, harness: string, modelConfig?: string) {
+  return request<{ target: string }>("POST", ASSISTANT_REGISTRY, { name, harness, modelConfig });
 }
 
 export function inspectAssistant(uid: string) {

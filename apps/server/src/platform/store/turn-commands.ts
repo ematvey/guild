@@ -35,6 +35,7 @@ export interface KagentCommand {
   created_at: Date;
   position: string;
   member_text: string | null;
+  project_context?: { name: string; machine: string | null } | null;
 }
 
 export class TurnCommandStore {
@@ -59,7 +60,10 @@ export class TurnCommandStore {
              AND a.status = 'running' AND a.invocation_id LIKE 'kagent:%'
          )
        RETURNING tc.*,
-         tc.payload->>'user_message' AS member_text, tc.payload->>'kagent_target' AS kagent_target`,
+         tc.payload->>'user_message' AS member_text, tc.payload->>'kagent_target' AS kagent_target,
+         (SELECT jsonb_build_object('name', p.name, 'machine', m.label)
+          FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id
+          WHERE p.id = c.project_id AND p.org_id = tc.org_id AND p.user_id = tc.user_id) AS project_context`,
       [requestId, chatId, orgId, agentId, target],
       );
     }).catch((error: unknown) => {

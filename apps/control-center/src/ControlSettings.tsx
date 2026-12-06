@@ -144,6 +144,7 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
   const [name, setName] = useState("");
   const [provisionOpen, setProvisionOpen] = useState(false);
   const [harness, setHarness] = useState("");
+  const [modelConfig, setModelConfig] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -234,7 +235,7 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
         <form id="guild-provision-agent" hidden={!provisionOpen} className="mb-4 space-y-3 rounded-md border border-border bg-card p-4 sm:p-5" onSubmit={(event) => {
           event.preventDefault();
           run(async () => {
-            const created = await provisionAssistant(name, harness);
+            const created = await provisionAssistant(name, harness, modelConfig || undefined);
             const next = await getAssistantRegistry();
             setRegistry(next);
             const agent = next.agents.find(({ target }) => target === created.target);
@@ -256,6 +257,15 @@ function AssistantRegistry({ guildOnly, detail, onDetailChange }: {
                 onChange={(event) => setHarness(event.currentTarget.value)}>
                 <option value="">Select a Harness</option>
                 {registry.harnesses.map((item) => <option key={item}>{item}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm">
+              Model configuration
+              <select className="rounded-md border border-input bg-background p-2" value={modelConfig}
+                onChange={(event) => setModelConfig(event.currentTarget.value)}>
+                <option value="">Default ({registry.defaultModelConfig})</option>
+                {registry.modelConfigs.filter((item) => item !== registry.defaultModelConfig)
+                  .map((item) => <option key={item}>{item}</option>)}
               </select>
             </label>
             <div className="sm:col-span-2"><Button type="submit">{pending ? "Provisioning…" : "Create Agent"}</Button></div>
@@ -355,7 +365,7 @@ function AssistantDetails({ uid, listTitle, onClose }: { uid: string; listTitle:
                   <div>
                     <h3 className="text-sm font-semibold">A2A user message template</h3>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Guild fills these placeholders for each turn. The order below matches the message parts.
+                      Guild fills these placeholders for each turn, in the order shown below.
                       Images are sent as binary parts when attached.
                     </p>
                     <pre className="mt-2 whitespace-pre-wrap rounded-md bg-muted/60 p-3 text-sm [overflow-wrap:anywhere]">{agent.turnTemplate.parts}</pre>

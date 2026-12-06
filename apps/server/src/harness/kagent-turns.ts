@@ -20,7 +20,7 @@ import { ApiError } from "../platform/errors.js";
 import type { createStores } from "../platform/stores.js";
 import { generateThreadTitle } from "./title.js";
 import { AgentMemory } from "./memory.js";
-import { THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, THREAD_MEMORY_GUIDANCE, THREAD_MEMBER_MESSAGE_LABEL, kagentMemberKey, AGENT_AVAILABILITY, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
+import { GUILD_WORKSPACE_CONTEXT, THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, THREAD_MEMORY_GUIDANCE, THREAD_MEMBER_MESSAGE_LABEL, kagentMemberKey, AGENT_AVAILABILITY, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 const sessionNameRequest = protobuf.parse(`
@@ -62,7 +62,7 @@ export class KagentTurns {
   constructor(
     private readonly config: KagentConfig,
     private readonly pool: PlatformPool,
-    private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity" | "attachments" | "kv" | "oidc">,
+    private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity" | "orgs" | "attachments" | "kv" | "oidc">,
     private readonly agents: Pick<AgentStore, "requireAccess" | "runs">,
     private readonly log: Logger,
     private readonly memoryConfig: Config["hindsight"],
@@ -212,7 +212,24 @@ export class KagentTurns {
       this.log.warn({ err, chat }, "prior Thread messages unavailable");
       return undefined;
     });
-    const [privateFacts, sharedFacts, quote] = await Promise.all([recall(memory), recall(published), history]);
+    const managed = this.config.managedAgent;
+    const workspace = managed && (agent === managed.target || agent.startsWith(managed.target + "-"))
+      ? Promise.all([this.stores.orgs.get(command.org_id), this.stores.identity.getUser(command.user_id)])
+          .then(([org, member]) => `${GUILD_WORKSPACE_CONTEXT}\n${JSON.stringify({
+            organization: org.name,
+            member: member.display_name?.trim() || member.email,
+            project: command.project_context ?? null,
+          })}`)
+          .catch((err: unknown) => {
+            this.log.warn({ err, chat }, "Guild workspace context unavailable");
+            return command.project_context
+              ? `${GUILD_WORKSPACE_CONTEXT}\n${JSON.stringify({ project: command.project_context })}`
+              : undefined;
+          })
+      : undefined;
+    const [privateFacts, sharedFacts, quote, workspaceContext] = await Promise.all([
+      recall(memory), recall(published), history, workspace,
+    ]);
     const context = {
       private: privateFacts ?? [],
       published: sharedFacts ?? [],
@@ -239,9 +256,12 @@ export class KagentTurns {
         messageId: command.id,
         role: "ROLE_USER",
         parts: [
-          ...(quote ? [{ text: quote }] : []),
-          { text },
-          ...(files ? [{ text: `${THREAD_FILES_GUIDANCE}\n${JSON.stringify(files)}` }] : []),
+          { text: [
+            workspaceContext,
+            quote,
+            text,
+            files ? `${THREAD_FILES_GUIDANCE}\n${JSON.stringify(files)}` : undefined,
+          ].filter((part): part is string => part !== undefined && part !== "").join("\n\n") },
           ...input.images.map(({ data, mimeType, filename }) => ({ raw: data, mediaType: mimeType, filename })),
         ],
         ...(sessionId ? { contextId: sessionId } : {}),
