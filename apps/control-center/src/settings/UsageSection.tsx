@@ -146,12 +146,20 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
       <PageHeader
         title="Usage"
         description="Model usage and spend across the organization."
-        actions={<>
-          <PeriodPicker period={period} onPick={(p) => pick({ period: p })} />
-          <MetricPicker metric={metric} onPick={(m) => pick({ metric: m })} />
-        </>}
       />
       {error && <p className="text-sm text-destructive">{error}</p>}
+      <div className="console-panel">
+        <div className="console-toolbar justify-between border-b-0">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-muted-foreground">Period</span>
+            <PeriodPicker period={period} onPick={(p) => pick({ period: p })} />
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-muted-foreground">Metric</span>
+            <MetricPicker metric={metric} onPick={(m) => pick({ metric: m })} />
+          </div>
+        </div>
+      </div>
 
       {/* spend stat cards */}
       <div className="grid grid-cols-2 gap-3">

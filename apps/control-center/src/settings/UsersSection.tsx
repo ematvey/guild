@@ -364,20 +364,19 @@ function UserDetail({
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           </div>
           <div className="console-panel-footer">
-            {!creating && (
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setPassword("");
-                  setRole(user!.role);
-                  setError(null);
-                  setMode("view");
-                }}
-              >
-                Cancel
-              </Button>
-            )}
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                if (creating) return onBack();
+                setPassword("");
+                setRole(user!.role);
+                setError(null);
+                setMode("view");
+              }}
+            >
+              Cancel
+            </Button>
             <Button disabled={busy || (creating && (!email || !password))} type="submit">
               {busy ? "Saving…" : "Save"}
             </Button>

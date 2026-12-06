@@ -280,19 +280,18 @@ function TeamDetail({
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           </div>
           <div className="console-panel-footer">
-            {!creating && (
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setName(team!.name);
-                  setError(null);
-                  setMode("view");
-                }}
-              >
-                Cancel
-              </Button>
-            )}
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                if (creating) return onBack();
+                setName(team!.name);
+                setError(null);
+                setMode("view");
+              }}
+            >
+              Cancel
+            </Button>
             <Button disabled={busy || !name} type="submit">
               {busy ? "Saving…" : "Save"}
             </Button>

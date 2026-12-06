@@ -148,10 +148,10 @@ function AppHeader({
   );
   const work = import.meta.env.MODE !== "control";
   const metadata = (
-    <p className={work ? "whitespace-normal break-words text-muted-foreground" : "truncate text-xs text-muted-foreground"}>
+    <span className={work ? "whitespace-normal break-words text-muted-foreground" : "truncate text-xs text-muted-foreground"}>
       {app.visibility === "org" ? "Shared with the org" : "Private"} · by {app.owner_label}
       {app.agent_name !== null ? ` with ${app.agent_name}` : ""} · v{app.version} · updated {relativeTime(app.updated_at)}
-    </p>
+    </span>
   );
   const hasActions = canShare || canDelete || asks || (onOpenChat !== null && app.chat_id !== null);
   const actions = (work || hasActions) && (
