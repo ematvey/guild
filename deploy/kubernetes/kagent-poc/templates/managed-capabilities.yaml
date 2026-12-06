@@ -54,26 +54,6 @@ spec:
       kind: Service
       name: guild
 ---
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ .Release.Name }}-actor-gateway
-spec:
-  podSelector:
-    matchLabels:
-      app: guild
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ $gateway.namespace }}
-          podSelector:
-            matchLabels:
-              gateway.networking.k8s.io/gateway-name: {{ $gateway.name }}
-      ports:
-        - {port: 8080, protocol: TCP}
----
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
