@@ -54,6 +54,22 @@
   .console-users-table :is(th, td):nth-child(3) {
     display: none;
   }
+
+  .console-agents-table :is(th, td):nth-child(2),
+  .console-agents-table :is(th, td):nth-child(3) {
+    display: none;
+  }
+
+  .console-conversations-table :is(th, td):nth-child(2),
+  .console-conversations-table :is(th, td):nth-child(3) {
+    display: none;
+  }
+}
+
+@media (width < 48rem) {
+  .console-agents-table :is(th, td):nth-child(3) {
+    display: none;
+  }
 }
 
 html[data-surface="control"] {

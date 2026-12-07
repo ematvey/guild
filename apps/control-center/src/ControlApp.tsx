@@ -19,11 +19,11 @@ import {
   ChevronRight,
   ChevronsUpDown,
   LayoutGrid,
-  ListTree,
-  ScrollText,
   LogOut,
+  MessagesSquare,
   Package,
   PanelLeft,
+  ScrollText,
 } from "lucide-react";
 import { ThemedToaster } from "@guild/ui/components/toaster";
 import { WebLogin, type Profile } from "../../desktop/src/components/web-login";
@@ -74,7 +74,7 @@ const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const APPS = { ...APPS_HOME, management: true } as const;
 const SECTIONS = [
   ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
-  { id: "guild-agents" as const, label: "Agents", icon: <ListTree />, admin: true },
+  { id: "guild-agents" as const, label: "Agents", icon: <Bot />, admin: true },
   { id: "managed-assistant" as const, label: "Shared prompt", icon: <ScrollText />, admin: true },
 ];
 
@@ -85,6 +85,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
   const workspace = useWorkspaceIdentity();
   const isMobile = useIsMobile();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [agentTitle, setAgentTitle] = useState<{ uid: string; label: string } | null>(null);
   const { route, pushRoute } = useThreadRoute({ role });
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -190,7 +191,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         ...settings(["guild-agents", "kagent-registry", "managed-assistant"]),
         {
           label: "Conversations & routines",
-          icon: <Bot />,
+          icon: <MessagesSquare />,
           active: route.agents !== null && !["activity", "run", "trace", "chat"].includes(route.agents.view),
           destination: { agents: AGENTS_DIRECTORY },
         },
@@ -222,7 +223,18 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
   const activeGroup = groups.find(({ items }) => items.some(({ active }) => active));
   const activePage = activeGroup?.items.find(({ active }) => active)?.label;
   const agentDetail = route.settingsSection === "guild-agents" ? route.settingsDetail : null;
-  const agentView = agentDetail === "new" ? "Provision Agent" : agentDetail?.endsWith("/overview") ? "Overview" : agentDetail?.endsWith("/hooks") ? "Hooks" : agentDetail ? "Tools" : null;
+  const agentParts = agentDetail && agentDetail !== "new" ? agentDetail.split("/") : null;
+  const agentUid = agentParts?.[0] ?? null;
+  const agentView = agentDetail === "new"
+    ? "Provision agent"
+    : agentParts?.[1] === "tools"
+      ? "Tools"
+      : agentParts?.[1] === "hooks"
+        ? "Hooks"
+        : agentUid
+          ? "Overview"
+          : null;
+  const agentName = agentUid && agentTitle?.uid === agentUid ? agentTitle.label : null;
   const accountLabel = member?.display_name ?? profile.display_name ?? profile.email;
 
   const sidebar = (
@@ -306,7 +318,14 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
               {agentView ? <>
                 <a {...nav({ tab: "settings", settingsSection: "guild-agents" })} className="text-muted-foreground hover:text-foreground">Agents</a>
                 <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-                <span className="truncate font-medium">{agentView}</span>
+                {agentUid ? <>
+                  <a {...nav({ tab: "settings", settingsSection: "guild-agents", settingsDetail: `${agentUid}/overview` })}
+                    className="max-w-52 truncate text-muted-foreground hover:text-foreground">
+                    {agentName ?? "Agent"}
+                  </a>
+                  <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+                  <span className="truncate font-medium">{agentView}</span>
+                </> : <span className="truncate font-medium">{agentView}</span>}
               </> : <span className="truncate font-medium">{activePage}</span>}
             </nav>
           )}
@@ -326,7 +345,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
             )}
             {route.tab === "settings" &&
               SECTIONS.some((section) => section.id === route.settingsSection && (!section.admin || admin)) && (
-                <ControlSettings route={route} pushRoute={pushRoute} />
+                <ControlSettings route={route} pushRoute={pushRoute} onAgentTitle={setAgentTitle} />
               )}
           </main>
         </div>
