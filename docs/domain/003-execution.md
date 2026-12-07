@@ -4,16 +4,18 @@ Guild admits Member requests and projects results into Threads, Activity and Rou
 
 
 The managed hosted Assistant uses a Guild-owned kagent AgentTemplate and Agent.
-The installation selects an existing Harness and ModelConfig. Guild attaches
+The installation supplies an existing Harness and ModelConfig as provisioning defaults. Guild attaches
 its machine tools and hosted-file egress policy, and can bind an existing
 organization MCP endpoint. kagent owns compilation and Session revision
-pinning.
+pinning. The Agent and AgentTemplate hold the desired configuration. Guild provisions
+the default Assistant if it is absent and applies admin edits to the Kubernetes
+resources. Startup leaves existing resources in place.
 
 Control Center lists Agents in the configured kagent namespace and identifies
 Guild provisioning from the owned resource marker. The installation
 administrator can provision another Agent using an installed Harness.
-Registry availability defaults to Guild-provisioned Agents. An explicit
-override applies to the Kubernetes resource UID.
+Guild-provisioned Agents and Agents with a display name are available by
+default. An availability label on the Agent overrides the default.
 
 ## Admitting a Turn
 

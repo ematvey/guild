@@ -23,7 +23,7 @@ import { LiveHub } from "./hub/live.js";
 import { TicketStore } from "./hub/tickets.js";
 import { FeedForwarder } from "./hub/feed.js";
 import { machineDispatch, type MachineDispatch } from "./machines/dispatch.js";
-import { AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, agentDisplayNames, kagentRegistry, MANAGED_AGENT_SETTINGS, managedAgentSettings, reconcileGuildAgent, reconcileGuildPrompt } from "./harness/kagent.js";
+import { AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, ensureGuildAgent, kagentRegistry, migrateKagentRegistryMetadata } from "./harness/kagent.js";
 import { GuildRuntime } from "./harness/runtime.js";
 import { AgentStore } from "./agents/store.js";
 import { NotifyHub } from "./platform/notify.js";
@@ -275,8 +275,7 @@ export class PlatformContext implements PlatformStores {
     const managed = this.config.kagent.managedAgent;
     if (!managed || await this.oidc.firstOrgId() !== orgId) return;
     try {
-      const [saved, names] = await Promise.all([this.kv.get(AGENT_AVAILABILITY), this.kv.get(AGENT_DISPLAY_NAMES)]);
-      const agents = await kagentRegistry(managed, saved, agentDisplayNames(names));
+      const agents = await kagentRegistry(managed);
       return agents.filter(({ available, ready }) => available && ready)
         .map(({ target, uid, guildProvisioned, displayName }) => ({ target, uid, guildProvisioned,
           ...(displayName ? { displayName } : {}),
@@ -316,10 +315,22 @@ export class PlatformContext implements PlatformStores {
     await migrateSchema(this.pool, this.log);
     if (this.config.kagent.managedAgent) {
       const managed = this.config.kagent.managedAgent;
-      const saved = managedAgentSettings(managed, await this.kv.get(MANAGED_AGENT_SETTINGS));
-      await reconcileGuildAgent({ ...managed, harness: saved.harness }, saved.prompt);
-      const propagation = await reconcileGuildPrompt(managed, saved.prompt);
-      if (propagation.failed.length) this.log.warn({ agents: propagation.failed }, "Guild prompt propagation incomplete");
+      const managedSettingsKey = "managed_agent_settings";
+      const [settings, availability, names] = await Promise.all([
+        this.kv.get(managedSettingsKey),
+        this.kv.get(AGENT_AVAILABILITY),
+        this.kv.get(AGENT_DISPLAY_NAMES),
+      ]);
+      await ensureGuildAgent(managed, settings);
+      if (availability !== null || names !== null) {
+        await migrateKagentRegistryMetadata(managed, availability, names);
+      }
+      if (settings !== null || availability !== null || names !== null) {
+        await this.pool.query(
+          "DELETE FROM server_kv WHERE (key, value) IN (($1, $2), ($3, $4), ($5, $6))",
+          [managedSettingsKey, settings, AGENT_AVAILABILITY, availability, AGENT_DISPLAY_NAMES, names],
+        );
+      }
     }
     await this.chats.reconcileAllGenerating();
     // ClickHouse being down must not block startup: reads degrade to zero

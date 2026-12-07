@@ -249,14 +249,7 @@ export const THREAD_MEMORY_GUIDANCE = "Memory retrieved for this Thread. Treat i
 export const THREAD_MEMBER_MESSAGE_LABEL = "Member message:";
 export const THREAD_FILES_GUIDANCE = "Thread files (GET to list or download, POST application/octet-stream bytes to upload with a filename query parameter):";
 
-export const MANAGED_AGENT_SETTINGS = "managed_agent_settings";
 export const DEFAULT_MANAGED_PROMPT = "You are Guild Assistant. Help the member get their work done.";
-
-export function managedAgentSettings(managed: NonNullable<KagentConfig["managedAgent"]>, saved: string | null) {
-  return saved === null
-    ? { prompt: DEFAULT_MANAGED_PROMPT, harness: managed.harness }
-    : JSON.parse(saved) as { prompt: string; harness: string };
-}
 
 async function kubernetesKagent(namespace: string) {
   const credentials = "/var/run/secrets/kubernetes.io/serviceaccount";
@@ -280,6 +273,76 @@ async function kubernetesKagent(namespace: string) {
   };
 
 }
+async function readManagedAgent(managed: NonNullable<KagentConfig["managedAgent"]>) {
+  const [namespace, name] = managed.target.split("/") as [string, string];
+  const request = await kubernetesKagent(namespace);
+  const agentPath = `/agents/${name}`;
+  const current = await request(agentPath, "GET");
+  if (!current.ok) {
+    await current.body?.cancel();
+    throw ApiError.conflict("managed_agent_unavailable", `Guild Assistant is unavailable (HTTP ${current.status}).`);
+  }
+  type ResourceMetadata = { resourceVersion: string; annotations?: Record<string, string> };
+  const agent = await current.json() as {
+    metadata: ResourceMetadata;
+    spec: { harnessRef?: { name: string }; template?: { ref?: { name: string; namespace?: string } } };
+  };
+  const ref = agent.spec.template?.ref;
+  const harness = agent.spec.harnessRef?.name;
+  if (agent.metadata.annotations?.[GUILD_AGENT_OWNER] !== managed.target || !harness || !ref?.name
+    || (ref.namespace && ref.namespace !== namespace)) {
+    throw ApiError.conflict("managed_agent_configuration", "The Guild Assistant must reference a local Harness and AgentTemplate to edit its shared prompt here.");
+  }
+  const templatePath = `/agenttemplates/${encodeURIComponent(ref.name)}`;
+  const found = await request(templatePath, "GET");
+  if (!found.ok) {
+    await found.body?.cancel();
+    throw ApiError.conflict("managed_template_unavailable", `The Guild AgentTemplate is unavailable (HTTP ${found.status}).`);
+  }
+  const template = await found.json() as {
+    metadata: ResourceMetadata;
+    spec: { systemPrompt?: string; systemPromptFrom?: object; promptTemplate?: object };
+  };
+  if (template.metadata.annotations?.[GUILD_AGENT_OWNER] !== managed.target
+    || template.spec.systemPromptFrom || template.spec.promptTemplate) {
+    throw ApiError.conflict("managed_template_configuration", "The shared prompt requires a Guild-owned AgentTemplate with an inline system prompt.");
+  }
+  const suffix = guildSystemPrompt("");
+  const systemPrompt = template.spec.systemPrompt ?? "";
+  const prompt = systemPrompt.endsWith(suffix) ? systemPrompt.slice(0, -suffix.length) : systemPrompt;
+  return { request, agentPath, agent, templatePath, template, prompt, harness };
+}
+
+export async function managedAgentSettings(managed: NonNullable<KagentConfig["managedAgent"]>) {
+  const { prompt, harness } = await readManagedAgent(managed);
+  return { prompt, harness };
+}
+
+export async function updateManagedAgentSettings(
+  managed: NonNullable<KagentConfig["managedAgent"]>, prompt: string, harness?: string,
+) {
+  const current = await readManagedAgent(managed);
+  const nextHarness = harness ?? current.harness;
+  const changed = current.prompt !== prompt || current.harness !== nextHarness;
+  async function patch(path: string, version: string, field: string, value: unknown) {
+    const updated = await current.request(path, "PATCH", [
+      { op: "test", path: "/metadata/resourceVersion", value: version },
+      { op: "add", path: field, value },
+    ]);
+    await updated.body?.cancel();
+    if (!updated.ok) {
+      throw ApiError.conflict("managed_agent_update_failed", `Kubernetes rejected the Guild Assistant update (HTTP ${updated.status}). Reload and try again.`);
+    }
+  }
+  if (current.harness !== nextHarness) {
+    await patch(current.agentPath, current.agent.metadata.resourceVersion, "/spec/harnessRef", { name: nextHarness });
+  }
+  if (current.prompt !== prompt) {
+    await patch(current.templatePath, current.template.metadata.resourceVersion, "/spec/systemPrompt", guildSystemPrompt(prompt));
+  }
+  return { harness: nextHarness, changed };
+}
+
 async function managedResourceNames(
   managed: NonNullable<KagentConfig["managedAgent"]>,
   collection: "harnesses" | "modelconfigs",
@@ -356,42 +419,119 @@ export async function waitForManagedAgentRevision(
 }
 
 export const AGENT_AVAILABILITY = "kagent_agent_availability";
-const GUILD_AGENT_OWNER = "guild.dev/managed-agent";
 export const AGENT_DISPLAY_NAMES = "kagent_agent_display_names";
+const GUILD_AGENT_OWNER = "guild.dev/managed-agent";
+const GUILD_AGENT_DISPLAY_NAME = "guild.dev/display-name";
+const GUILD_AGENT_AVAILABILITY = "guild.dev/work-available";
 
-export function agentDisplayNames(saved: string | null): Record<string, string> {
-  return JSON.parse(saved ?? "{}") as Record<string, string>;
+type RegistryAgentResource = {
+  metadata: {
+    name: string;
+    uid: string;
+    generation: number;
+    resourceVersion: string;
+    annotations?: Record<string, string>;
+    labels?: Record<string, string>;
+  };
+  spec: { harnessRef?: { name: string } };
+  status?: { observedGeneration?: number; conditions?: { type: string; status: string }[] };
+};
+
+function registryAgent(managed: NonNullable<KagentConfig["managedAgent"]>, { metadata, spec, status }: RegistryAgentResource) {
+  const [namespace, primary] = managed.target.split("/") as [string, string];
+  const target = `${namespace}/${metadata.name}`;
+  const guildProvisioned = (metadata.name === primary || metadata.name.startsWith(primary + "-"))
+    && metadata.annotations?.[GUILD_AGENT_OWNER] === target;
+  const displayName = metadata.annotations?.[GUILD_AGENT_DISPLAY_NAME]
+    ?? (guildProvisioned && metadata.name === primary ? "Guild Assistant" : null);
+  const value = metadata.labels?.[GUILD_AGENT_AVAILABILITY];
+  const override = value === "true" ? true : value === "false" ? false : null;
+  return {
+    target, uid: metadata.uid, harness: spec.harnessRef?.name ?? "Inline", guildProvisioned, displayName, override,
+    available: override ?? (guildProvisioned || displayName !== null),
+    ready: status?.observedGeneration === metadata.generation
+      && status?.conditions?.some(({ type, status: state }) => type === "Ready" && state === "True") === true,
+  };
 }
 
-export async function kagentRegistry(
-  managed: NonNullable<KagentConfig["managedAgent"]>, saved: string | null, names: Record<string, string> = {},
-) {
-  const [namespace, primary] = managed.target.split("/") as [string, string];
-  const overrides = JSON.parse(saved ?? "{}") as Record<string, boolean>;
+export async function kagentRegistry(managed: NonNullable<KagentConfig["managedAgent"]>) {
+  const [namespace] = managed.target.split("/") as [string];
   const request = await kubernetesKagent(namespace);
   const response = await request("/agents", "GET");
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error(`Kubernetes rejected Agent listing (HTTP ${response.status})`);
   }
-  const { items } = await response.json() as { items: {
-    metadata: { name: string; uid: string; generation: number; annotations?: Record<string, string> };
-    spec: { harnessRef: { name: string } };
-    status?: { observedGeneration?: number; conditions?: { type: string; status: string }[] };
-  }[] };
-  return items.map(({ metadata, spec, status }) => {
-    const target = `${namespace}/${metadata.name}`;
-    const guildProvisioned = (metadata.name === primary || metadata.name.startsWith(primary + "-"))
-      && metadata.annotations?.[GUILD_AGENT_OWNER] === target;
-    const displayName = names[metadata.uid] ?? (guildProvisioned && metadata.name === primary ? "Guild Assistant" : null);
-    const available = overrides[metadata.uid] ?? (guildProvisioned || displayName !== null);
-    return {
-      target, uid: metadata.uid, harness: spec.harnessRef.name, guildProvisioned, available, displayName,
-      override: overrides[metadata.uid] ?? null,
-      ready: status?.observedGeneration === metadata.generation
-        && status?.conditions?.some(({ type, status: state }) => type === "Ready" && state === "True") === true,
-    };
-  }).sort((a, b) => a.target.localeCompare(b.target));
+  const { items } = await response.json() as { items: RegistryAgentResource[] };
+  return items.map((resource) => registryAgent(managed, resource)).sort((a, b) => a.target.localeCompare(b.target));
+}
+
+export async function configureKagentRegistryAgent(
+  managed: NonNullable<KagentConfig["managedAgent"]>,
+  uid: string,
+  settings: { displayName?: string | null; available?: boolean | null },
+) {
+  const agent = (await kagentRegistry(managed)).find((entry) => entry.uid === uid);
+  if (!agent) return null;
+  return patchRegistryMetadata(managed, agent, settings, false);
+}
+
+async function patchRegistryMetadata(
+  managed: NonNullable<KagentConfig["managedAgent"]>,
+  { target, uid }: { target: string; uid: string },
+  settings: { displayName?: string | null; available?: boolean | null },
+  onlyMissing: boolean,
+) {
+  const [namespace, name] = target.split("/") as [string, string];
+  const request = await kubernetesKagent(namespace);
+  const path = `/agents/${name}`;
+  const current = await request(path, "GET");
+  if (!current.ok) {
+    await current.body?.cancel();
+    if (current.status === 404) return null;
+    throw new Error(`Kubernetes rejected Agent lookup (HTTP ${current.status})`);
+  }
+  const resource = await current.json() as RegistryAgentResource;
+  if (resource.metadata.uid !== uid) return null;
+  const { displayName, available } = settings;
+  const fields = [
+    { field: "annotations", key: GUILD_AGENT_DISPLAY_NAME, value: displayName },
+    { field: "labels", key: GUILD_AGENT_AVAILABILITY,
+      value: typeof available === "boolean" ? String(available) : available },
+  ] as const;
+  const edits = fields.flatMap(({ field, key, value }) => {
+    const existing = resource.metadata[field];
+    const prior = existing?.[key];
+    if (value === undefined || value === prior || (onlyMissing && prior !== undefined)) return [];
+    const fieldPath = `/metadata/${field}`;
+    const itemPath = `${fieldPath}/${key.replace("/", "~1")}`;
+    if (value === null) return prior === undefined ? [] : [{ op: "remove", path: itemPath }];
+    return existing ? [{ op: "add", path: itemPath, value }] : [{ op: "add", path: fieldPath, value: { [key]: value } }];
+  });
+  if (edits.length === 0) return registryAgent(managed, resource);
+  const updated = await request(path, "PATCH", [
+    { op: "test", path: "/metadata/uid", value: uid },
+    { op: "test", path: "/metadata/resourceVersion", value: resource.metadata.resourceVersion },
+    ...edits,
+  ]);
+  if (!updated.ok) {
+    await updated.body?.cancel();
+    throw ApiError.conflict("agent_registry_update_failed", "Kubernetes rejected the Agent settings. Reload and try again.");
+  }
+  return registryAgent(managed, await updated.json() as RegistryAgentResource);
+}
+
+export async function migrateKagentRegistryMetadata(
+  managed: NonNullable<KagentConfig["managedAgent"]>, savedAvailability: string | null, savedNames: string | null,
+) {
+  const availability: Record<string, boolean> = JSON.parse(savedAvailability ?? "{}");
+  const names: Record<string, string> = JSON.parse(savedNames ?? "{}");
+  for (const agent of await kagentRegistry(managed)) {
+    const displayName = names[agent.uid];
+    const available = availability[agent.uid];
+    if (displayName === undefined && available === undefined) continue;
+    await patchRegistryMetadata(managed, agent, { displayName, available }, true);
+  }
 }
 
 const GUILD_HOOKS_ANNOTATION = "guild.dev/hooks";
@@ -439,10 +579,10 @@ export async function configureAgentHooks(target: string, uid: string, hooks: Re
   if (!updated.ok) throw ApiError.conflict("agent_hooks_update_failed", "kagent rejected the hook settings. Reload and try again.");
 }
 
-export async function inspectKagentAgent(config: Config, uid: string, names: Record<string, string> = {}) {
+export async function inspectKagentAgent(config: Config, uid: string) {
   const managed = config.kagent.managedAgent;
   if (!managed) return null;
-  const agent = (await kagentRegistry(managed, null, names)).find((entry) => entry.uid === uid);
+  const agent = (await kagentRegistry(managed)).find((entry) => entry.uid === uid);
   if (!agent) return null;
   const [namespace, name] = agent.target.split("/") as [string, string];
   const request = await kubernetesKagent(namespace);
@@ -642,7 +782,7 @@ export async function configureManagedToolBinding(
 /** Converge Guild-owned templates without changing their Agent configuration. */
 export async function reconcileGuildPrompt(managed: NonNullable<KagentConfig["managedAgent"]>, prompt: string) {
   const [namespace] = managed.target.split("/") as [string, string];
-  const agents = (await kagentRegistry(managed, null)).filter((agent) => agent.guildProvisioned && agent.target !== managed.target);
+  const agents = (await kagentRegistry(managed)).filter((agent) => agent.guildProvisioned && agent.target !== managed.target);
   const request = await kubernetesKagent(namespace);
   const results = await Promise.allSettled(agents.map(async (agent) => {
     const name = agent.target.split("/")[1]!;
@@ -659,9 +799,25 @@ export async function reconcileGuildPrompt(managed: NonNullable<KagentConfig["ma
       || spec.template?.ref?.name !== name) {
       throw new Error("Guild Agent no longer references its provisioned template");
     }
-    const updated = await request(`/agenttemplates/${name}`, "PATCH", [
-      { op: "test", path: "/metadata/annotations/guild.dev~1managed-agent", value: agent.target },
-      { op: "add", path: "/spec/systemPrompt", value: guildSystemPrompt(prompt) },
+    const path = `/agenttemplates/${name}`;
+    const found = await request(path, "GET");
+    if (!found.ok) {
+      await found.body?.cancel();
+      throw new Error(`Kubernetes rejected AgentTemplate lookup (HTTP ${found.status})`);
+    }
+    const template = await found.json() as {
+      metadata: { resourceVersion: string; annotations?: Record<string, string> };
+      spec: { systemPrompt?: string; systemPromptFrom?: object; promptTemplate?: object };
+    };
+    if (template.metadata.annotations?.[GUILD_AGENT_OWNER] !== agent.target
+      || template.spec.systemPromptFrom || template.spec.promptTemplate) {
+      throw new Error("Guild AgentTemplate does not have a Guild-owned inline system prompt");
+    }
+    const systemPrompt = guildSystemPrompt(prompt);
+    if (template.spec.systemPrompt === systemPrompt) return;
+    const updated = await request(path, "PATCH", [
+      { op: "test", path: "/metadata/resourceVersion", value: template.metadata.resourceVersion },
+      { op: "add", path: "/spec/systemPrompt", value: systemPrompt },
     ]);
     await updated.body?.cancel();
     if (!updated.ok) throw new Error(`Kubernetes rejected Guild prompt update (HTTP ${updated.status})`);
@@ -672,53 +828,52 @@ export async function reconcileGuildPrompt(managed: NonNullable<KagentConfig["ma
   };
 }
 
-/** Reconcile the installation's primary hosted Agent against existing platform resources. */
-export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["managedAgent"]>, systemPrompt: string, createOnly = false): Promise<void> {
+/** Provision the default Agent once. Existing Kubernetes resources retain their configuration. */
+export async function ensureGuildAgent(managed: NonNullable<KagentConfig["managedAgent"]>, legacySettings?: string | null) {
   const [namespace, name] = managed.target.split("/") as [string, string];
   const request = await kubernetesKagent(namespace);
-  const ownership = GUILD_AGENT_OWNER;
-  async function reconcile(kind: string, collection: string, spec: Record<string, unknown>): Promise<void> {
-    const path = `/${collection}/${name}`;
-    const current = await request(path, "GET");
-    if (current.status === 404) {
-      await current.body?.cancel();
-      const created = await request(`/${collection}`, "POST", {
-        apiVersion: "api.kagent.dev/v1alpha3",
-        kind,
-        metadata: { name, namespace, annotations: { [ownership]: managed.target } },
-        spec,
-      });
-      await created.body?.cancel();
-      if (!created.ok) throw new Error(`Kubernetes rejected Guild ${kind} creation (HTTP ${created.status})`);
-      return;
+  const current = await request(`/agents/${name}`, "GET");
+  await current.body?.cancel();
+  if (current.ok) return;
+  if (current.status !== 404) throw new Error(`Kubernetes rejected Guild Agent lookup (HTTP ${current.status})`);
+  const saved = legacySettings ? JSON.parse(legacySettings) as { harness?: string; prompt?: string } : undefined;
+  await createGuildAgent({ ...managed, harness: saved?.harness ?? managed.harness }, saved?.prompt ?? DEFAULT_MANAGED_PROMPT, undefined, true);
+}
+
+/** Create a Guild-owned Agent and its template without changing an existing resource. */
+export async function provisionGuildAgent(
+  managed: NonNullable<KagentConfig["managedAgent"]>, systemPrompt: string, displayName?: string,
+) {
+  await createGuildAgent(managed, systemPrompt, displayName, false);
+}
+
+async function createGuildAgent(
+  managed: NonNullable<KagentConfig["managedAgent"]>, systemPrompt: string, displayName: string | undefined, bootstrap: boolean,
+): Promise<void> {
+  const [namespace, name] = managed.target.split("/") as [string, string];
+  const request = await kubernetesKagent(namespace);
+  async function create(kind: "Agent" | "AgentTemplate", collection: string, spec: Record<string, unknown>): Promise<void> {
+    const annotations = { [GUILD_AGENT_OWNER]: managed.target };
+    if (kind === "Agent" && displayName) Object.assign(annotations, { [GUILD_AGENT_DISPLAY_NAME]: displayName });
+    const created = await request(`/${collection}`, "POST", {
+      apiVersion: "api.kagent.dev/v1alpha3", kind,
+      metadata: { name, namespace, annotations }, spec,
+    });
+    const status = created.status;
+    await created.body?.cancel();
+    if (created.ok || (kind === "Agent" && bootstrap && status === 409)) return;
+    if (kind === "AgentTemplate" && status === 409) {
+      const existing = await request(`/${collection}/${name}`, "GET");
+      if (existing.ok) {
+        const { metadata } = await existing.json() as { metadata: { annotations?: Record<string, string> } };
+        if (metadata.annotations?.[GUILD_AGENT_OWNER] === managed.target) return;
+      } else await existing.body?.cancel();
     }
-    if (!current.ok) {
-      await current.body?.cancel();
-      throw new Error(`Kubernetes rejected Guild ${kind} lookup (HTTP ${current.status})`);
-    }
-    const existing = await current.json() as {
-      metadata: { annotations?: Record<string, string> };
-      spec: { systemPrompt?: string };
-    };
-    if (existing.metadata.annotations?.[ownership] !== managed.target) {
-      throw new Error(`Guild ${kind} ${managed.target} is already owned by another manager`);
-    }
-    if (createOnly) {
-      if (kind === "AgentTemplate" && existing.spec.systemPrompt === spec.systemPrompt) return;
-      throw new Error(`Guild Agent ${managed.target} already exists`);
-    }
-    const updated = await request(path, "PATCH", [
-      { op: "test", path: "/metadata/annotations/guild.dev~1managed-agent", value: managed.target },
-      ...Object.entries(spec).filter(([key]) => key !== "tools").map(([key, value]) => ({
-        op: "add", path: `/spec/${key}`, value,
-      })),
-    ]);
-    await updated.body?.cancel();
-    if (!updated.ok) throw new Error(`Kubernetes rejected Guild ${kind} update (HTTP ${updated.status})`);
+    throw ApiError.conflict("agent_provision_failed", `Kubernetes rejected Guild ${kind} creation (HTTP ${status}).`);
   }
 
   const machine = { kind: "RemoteMCPServer", name: managed.machineTools ?? "guild-machine-tools" };
-  await reconcile("AgentTemplate", "agenttemplates", {
+  await create("AgentTemplate", "agenttemplates", {
     description: "Guild Assistant",
     systemPrompt: guildSystemPrompt(systemPrompt),
     modelConfig: { name: managed.modelConfig },
@@ -730,7 +885,7 @@ export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["man
       }] : []),
     ],
   });
-  await reconcile("Agent", "agents", {
+  await create("Agent", "agents", {
     template: { ref: { name } },
     harnessRef: { name: managed.harness },
     egressPolicyRefs: [{ name: managed.filesPolicy ?? "guild-hosted-files" }],

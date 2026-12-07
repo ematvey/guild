@@ -24,7 +24,7 @@ import { evaluateExecute, type ExecPolicy } from "../execpolicy/matcher.js";
 import { judgeToolApproval } from "./approvals.js";
 import { generateThreadTitle } from "./title.js";
 import { AgentMemory, recallAgentMemory } from "./memory.js";
-import { GUILD_WORKSPACE_CONTEXT, THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, THREAD_MEMORY_GUIDANCE, THREAD_MEMBER_MESSAGE_LABEL, kagentMemberKey, AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, agentDisplayNames, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
+import { GUILD_WORKSPACE_CONTEXT, THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, THREAD_MEMORY_GUIDANCE, THREAD_MEMBER_MESSAGE_LABEL, kagentMemberKey, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 const sessionNameRequest = protobuf.parse(`
@@ -100,7 +100,7 @@ export class KagentTurns {
   constructor(
     private readonly config: KagentConfig,
     private readonly pool: PlatformPool,
-    private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity" | "orgs" | "attachments" | "kv" | "oidc" | "orgKv">,
+    private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity" | "orgs" | "attachments" | "oidc" | "orgKv">,
     private readonly agents: Pick<AgentStore, "requireAccess" | "runs">,
     private readonly log: Logger,
     private readonly memoryConfig: Config["hindsight"],
@@ -183,8 +183,7 @@ export class KagentTurns {
       throw ApiError.conflict("agent_selection_locked", "Select a registry Agent when starting a new personal Thread");
     }
     if (selectable) {
-      const [saved, names] = await Promise.all([this.stores.kv.get(AGENT_AVAILABILITY), this.stores.kv.get(AGENT_DISPLAY_NAMES)]);
-      const options = (await kagentRegistry(managed, saved, agentDisplayNames(names))).filter((entry) => entry.available && entry.ready);
+      const options = (await kagentRegistry(managed)).filter((entry) => entry.available && entry.ready);
       const chosen = kagentAgentUid
         ? options.find((entry) => entry.uid === kagentAgentUid)
         : options.find((entry) => entry.target === target) ?? options.find((entry) => entry.guildProvisioned);
@@ -447,7 +446,7 @@ export class KagentTurns {
     const target = session.agent.includes("/") ? session.agent : `kagent/${session.agent}`;
     const managed = this.config.managedAgent;
     const ownAgent = this.execPolicy && managed && (target === managed.target || target.startsWith(managed.target + "-"))
-      && (await kagentRegistry(managed, null).catch(() => [])).some((agent) => agent.target === target && agent.guildProvisioned);
+      && (await kagentRegistry(managed).catch(() => [])).some((agent) => agent.target === target && agent.guildProvisioned);
     const policy = await this.stores.chats.approvalPolicyOf(command.chat_id);
     for (const call of calls) {
       const id = this.callId(task, call.id);
