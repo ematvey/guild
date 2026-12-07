@@ -187,7 +187,7 @@ function AssistantRegistry({ detail, onDetailChange }: {
       agents: current.agents.map((entry) => entry.uid === uid ? updated : entry),
     }));
   });
-  const directory = (selected?: string) => <div className="console-panel self-start">
+  const directory = <div className="console-panel">
     <div className="relative m-3">
       <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
       <Input type="search" aria-label="Search Agents" placeholder="Search Agents…" className="pl-9"
@@ -203,8 +203,7 @@ function AssistantRegistry({ detail, onDetailChange }: {
               if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
               event.preventDefault();
               onDetailChange(agent.uid);
-            }} aria-current={selected === agent.uid ? "page" : undefined}
-              className="group flex min-w-0 items-center gap-2.5 rounded-md p-2 outline-none hover:bg-muted/50 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50 aria-[current=page]:bg-accent">
+            }} className="group flex min-w-0 items-center gap-2.5 rounded-md p-2 outline-none hover:bg-muted/50 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50">
               <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"><Bot className="size-4" /></span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium" title={agent.target}>{agent.displayName ?? agent.target}</span>
@@ -224,9 +223,8 @@ function AssistantRegistry({ detail, onDetailChange }: {
   if (detail && !provisionOpen) {
     const [uid, page, server] = detail.split("/");
     const toolRoute = page === "overview" ? null : { server: server ?? null };
-    return <div className="grid min-w-0 items-start gap-4 2xl:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)]">
-      {error && <p role="alert" className="text-sm text-destructive 2xl:col-span-2">{error}</p>}
-      <aside className="hidden 2xl:block" aria-label="Agent directory">{registry && directory(uid)}</aside>
+    return <div className="min-w-0">
+      {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
       <AssistantDetails key={uid} uid={uid!}
       availability={registry?.agents.find((agent) => agent.uid === uid)} pendingAvailability={pending}
       onAvailability={(value) => selectAvailability(uid!, value)}
@@ -297,16 +295,7 @@ function AssistantRegistry({ detail, onDetailChange }: {
         </form>
       )}
       {!registry && !error && <SkeletonRows rows={4} />}
-      {registry && !provisionOpen && (
-        <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(17rem,23rem)_minmax(0,1fr)]">
-          {directory()}
-          <div className="console-panel hidden min-h-72 flex-col items-center justify-center px-6 py-10 text-center lg:flex">
-            <Bot className="mb-3 size-7 text-muted-foreground" />
-            <h2 className="font-semibold">Select an Agent</h2>
-            <p className="mt-1 max-w-xs text-sm text-muted-foreground">View its tools, runtime configuration and availability in Work.</p>
-          </div>
-        </div>
-      )}
+      {registry && !provisionOpen && directory}
     </section>
   );
 }
