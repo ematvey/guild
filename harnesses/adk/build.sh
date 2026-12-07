@@ -19,7 +19,7 @@ git -C "$build/source" apply "$harness_dir/kagent-v1-adk.patch"
 
 cd "$build/source/go"
 go test ./adk/pkg/a2a ./adk/pkg/models
-go test ./adk/pkg/mcp -run TestLifecycleClient
+go test ./adk/pkg/mcp -run '^TestLifecycle'
 mkdir -p "$build/image"
 CGO_ENABLED=0 go build -trimpath \
   -ldflags "-X github.com/kagent-dev/kagent/go/core/internal/version.Version=$version" \

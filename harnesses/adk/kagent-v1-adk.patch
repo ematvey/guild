@@ -1,5 +1,5 @@
 diff --git a/go/adk/cmd/main.go b/go/adk/cmd/main.go
-index 8da1fd4..2d1f6a8 100644
+index 8da1fd4..1b5fcb7 100644
 --- a/go/adk/cmd/main.go
 +++ b/go/adk/cmd/main.go
 @@ -17,6 +17,7 @@ import (
@@ -14,9 +14,9 @@ index 8da1fd4..2d1f6a8 100644
  		logger.Info("memory service enabled", "app_name", appName)
  	}
  
-+	lifecycle, err := mcp.NewLifecycleClient(ctx, os.Getenv("GUILD_HINDSIGHT_MCP_URL"))
++	lifecycle, err := mcp.ParseLifecycleActions(ctx, os.Getenv("GUILD_LIFECYCLE_MCP"))
 +	if err != nil {
-+		return fmt.Errorf("configure lifecycle MCP endpoint: %w", err)
++		logger.Error("lifecycle MCP actions disabled", "error", err)
 +	}
 +
  	runnerConfig, err := runnerpkg.CreateRunnerConfig(ctx, compiled, sessionService, appName, memoryService, controllerClient)
@@ -31,14 +31,14 @@ index 8da1fd4..2d1f6a8 100644
  	if err != nil {
  		return fmt.Errorf("create A2A executor: %w", err)
 diff --git a/go/adk/pkg/a2a/executor.go b/go/adk/pkg/a2a/executor.go
-index 03b4c84..a269986 100644
+index 03b4c84..3acd043 100644
 --- a/go/adk/pkg/a2a/executor.go
 +++ b/go/adk/pkg/a2a/executor.go
 @@ -44,6 +44,7 @@ type KAgentExecutorConfig struct {
  	Output         *configv1.ADKOutputConfig
  	Flush          func(context.Context) error
  	AgentName      string
-+	LifecycleMCP   *mcp.LifecycleClient
++	LifecycleMCP   *mcp.LifecycleActions
  }
  
  // KAgentExecutor keeps kagent's request/session glue around the upstream ADK
@@ -46,7 +46,7 @@ index 03b4c84..a269986 100644
  	flush                   func(context.Context) error
  	runningUsage            runningUsage
  	agentName               string
-+	lifecycleMCP            *mcp.LifecycleClient
++	lifecycleMCP            *mcp.LifecycleActions
  }
  
  type structuredOutput struct {
@@ -100,7 +100,7 @@ index 03b4c84..a269986 100644
  			}
 diff --git a/go/adk/pkg/a2a/guild_hooks.go b/go/adk/pkg/a2a/guild_hooks.go
 new file mode 100644
-index 0000000..e57a6a9
+index 0000000..fa80b8c
 --- /dev/null
 +++ b/go/adk/pkg/a2a/guild_hooks.go
 @@ -0,0 +1,178 @@
@@ -198,7 +198,7 @@ index 0000000..e57a6a9
 +		return ctx
 +	}
 +	turn := &guildHookTurn{id: string(req.TaskID), input: input}
-+	if !resumed && e.sessionService != nil {
++	if !resumed && e.lifecycleMCP.FirstPrompt != nil && e.sessionService != nil {
 +		session, err := e.sessionService.Get(ctx, &adksession.GetRequest{AppName: e.appName, UserID: userID, SessionID: req.ContextID})
 +		first := err == nil && session != nil && session.Session != nil
 +		if first {
@@ -210,9 +210,9 @@ index 0000000..e57a6a9
 +			}
 +		}
 +		if first {
-+			result, err := e.lifecycleMCP.Call(ctx, "recall", map[string]any{"query": input})
++			result, err := e.lifecycleMCP.FirstPrompt.Call(ctx, map[string]any{"query": input})
 +			if err != nil {
-+				e.logger.WarnContext(ctx, "Guild first-prompt recall failed")
++				e.logger.WarnContext(ctx, "Guild first-prompt lifecycle action failed")
 +			} else {
 +				turn.memory = recalledFacts(result.StructuredContent)
 +			}
@@ -268,7 +268,7 @@ index 0000000..e57a6a9
 +}
 +
 +func (e *KAgentExecutor) finishGuildHookTurn(ctx context.Context, event a2atype.Event, executionError error) {
-+	if e.lifecycleMCP == nil || executionError != nil {
++	if e.lifecycleMCP == nil || e.lifecycleMCP.SuccessfulTurn == nil || executionError != nil {
 +		return
 +	}
 +	status, ok := event.(*a2atype.TaskStatusUpdateEvent)
@@ -276,10 +276,10 @@ index 0000000..e57a6a9
 +	if !ok || status.Status.State != a2atype.TaskStateCompleted || turn == nil || turn.answer == "" {
 +		return
 +	}
-+	if _, err := e.lifecycleMCP.Call(ctx, "retain", map[string]any{
++	if _, err := e.lifecycleMCP.SuccessfulTurn.Call(ctx, map[string]any{
 +		"turn_id": turn.id, "member_text": turn.input, "agent_text": turn.answer,
 +	}); err != nil {
-+		e.logger.WarnContext(ctx, "Guild successful-turn retention failed")
++		e.logger.WarnContext(ctx, "Guild successful-turn lifecycle action failed")
 +	}
 +}
 diff --git a/go/adk/pkg/a2a/guild_hooks_test.go b/go/adk/pkg/a2a/guild_hooks_test.go
@@ -319,17 +319,20 @@ index 0000000..65ff4aa
 +}
 diff --git a/go/adk/pkg/mcp/lifecycle.go b/go/adk/pkg/mcp/lifecycle.go
 new file mode 100644
-index 0000000..05ee620
+index 0000000..cacd5dc
 --- /dev/null
 +++ b/go/adk/pkg/mcp/lifecycle.go
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,129 @@
 +package mcp
 +
 +import (
 +	"context"
++	"encoding/json"
 +	"fmt"
++	"io"
 +	"net/http"
 +	"net/url"
++	"regexp"
 +	"strings"
 +	"time"
 +
@@ -343,25 +346,71 @@ index 0000000..05ee620
 +
 +const lifecycleTimeout = 5 * time.Second
 +
-+type LifecycleClient struct {
++type LifecycleActions struct {
++	FirstPrompt    *LifecycleAction
++	SuccessfulTurn *LifecycleAction
++}
++
++type LifecycleAction struct {
++	tool      string
 +	transport mcpsdk.Transport
 +}
 +
-+// NewLifecycleClient uses a dedicated endpoint covered by a stock kagent
-+// EgressPolicy. It does not register or discover model tools.
-+func NewLifecycleClient(ctx context.Context, endpoint string) (*LifecycleClient, error) {
-+	if endpoint == "" {
-+		return nil, nil
-+	}
-+	parsed, err := url.Parse(endpoint)
-+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" ||
-+		(parsed.Scheme != "https" && (parsed.Scheme != "http" || !strings.HasSuffix(parsed.Hostname(), ".svc.cluster.local"))) {
-+		return nil, fmt.Errorf("lifecycle MCP requires an HTTPS or in-cluster Service endpoint")
-+	}
-+	return newLifecycleClient(ctx, parsed.String())
++type lifecycleBinding struct {
++	Endpoint string `json:"endpoint"`
++	Tool     string `json:"tool"`
 +}
 +
-+func newLifecycleClient(ctx context.Context, endpoint string) (*LifecycleClient, error) {
++var lifecycleTool = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
++
++// ParseLifecycleActions builds optional Streamable HTTP MCP actions. An
++// EgressPolicy supplies access and credentials for each configured origin.
++func ParseLifecycleActions(ctx context.Context, raw string) (*LifecycleActions, error) {
++	if raw == "" {
++		return nil, nil
++	}
++	var mapping *struct {
++		FirstPrompt    *lifecycleBinding `json:"firstPrompt"`
++		SuccessfulTurn *lifecycleBinding `json:"successfulTurn"`
++	}
++	decoder := json.NewDecoder(strings.NewReader(raw))
++	decoder.DisallowUnknownFields()
++	if err := decoder.Decode(&mapping); err != nil || mapping == nil || decoder.Decode(new(any)) != io.EOF {
++		return nil, fmt.Errorf("expected one lifecycle MCP mapping with firstPrompt and successfulTurn entries")
++	}
++	if mapping.FirstPrompt == nil && mapping.SuccessfulTurn == nil {
++		return nil, nil
++	}
++	actions := &LifecycleActions{}
++	for _, event := range []struct {
++		name    string
++		binding *lifecycleBinding
++		dest    **LifecycleAction
++	}{
++		{"firstPrompt", mapping.FirstPrompt, &actions.FirstPrompt},
++		{"successfulTurn", mapping.SuccessfulTurn, &actions.SuccessfulTurn},
++	} {
++		if event.binding == nil {
++			continue
++		}
++		endpoint, err := url.Parse(event.binding.Endpoint)
++		if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" ||
++			(endpoint.Scheme != "https" && (endpoint.Scheme != "http" || !strings.HasSuffix(endpoint.Hostname(), ".svc.cluster.local"))) {
++			return nil, fmt.Errorf("lifecycle MCP %s requires an HTTPS or in-cluster Service endpoint", event.name)
++		}
++		if !lifecycleTool.MatchString(event.binding.Tool) {
++			return nil, fmt.Errorf("lifecycle MCP %s has an invalid tool name", event.name)
++		}
++		action, err := newLifecycleAction(ctx, endpoint.String(), event.binding.Tool)
++		if err != nil {
++			return nil, fmt.Errorf("could not configure lifecycle MCP %s", event.name)
++		}
++		*event.dest = action
++	}
++	return actions, nil
++}
++
++func newLifecycleAction(ctx context.Context, endpoint, tool string) (*LifecycleAction, error) {
 +	transport, err := createTransport(ctx, mcpServerParams{
 +		URL: endpoint, ServerType: "http", Timeout: durationpb.New(lifecycleTimeout),
 +		Headers: map[string]string{"Authorization": "actor"},
@@ -375,12 +424,12 @@ index 0000000..05ee620
 +	stream.MaxEventSize = 32 * 1024
 +	stream.HTTPClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 +
-+	return &LifecycleClient{transport: stream}, nil
++	return &LifecycleAction{tool: tool, transport: stream}, nil
 +}
 +
-+func (c *LifecycleClient) Call(ctx context.Context, name string, arguments map[string]any) (*mcpsdk.CallToolResult, error) {
-+	ctx, span := otel.Tracer("github.com/kagent-dev/kagent/go/adk").Start(ctx, "execute_tool "+name,
-+		trace.WithAttributes(attribute.String("gen_ai.operation.name", "execute_tool"), attribute.String("gen_ai.tool.name", name)))
++func (c *LifecycleAction) Call(ctx context.Context, arguments map[string]any) (*mcpsdk.CallToolResult, error) {
++	ctx, span := otel.Tracer("github.com/kagent-dev/kagent/go/adk").Start(ctx, "execute_tool "+c.tool,
++		trace.WithAttributes(attribute.String("gen_ai.operation.name", "execute_tool"), attribute.String("gen_ai.tool.name", c.tool)))
 +	defer span.End()
 +	ctx, cancel := context.WithTimeout(ctx, lifecycleTimeout)
 +	defer cancel()
@@ -394,7 +443,7 @@ index 0000000..05ee620
 +		return nil, err
 +	}
 +	defer session.Close()
-+	result, err := session.CallTool(ctx, &mcpsdk.CallToolParams{Name: name, Arguments: arguments})
++	result, err := session.CallTool(ctx, &mcpsdk.CallToolParams{Name: c.tool, Arguments: arguments})
 +	if err == nil && (result.IsError || result.NeedsInput()) {
 +		err = fmt.Errorf("lifecycle MCP tool did not complete")
 +	}
@@ -405,10 +454,10 @@ index 0000000..05ee620
 +}
 diff --git a/go/adk/pkg/mcp/lifecycle_test.go b/go/adk/pkg/mcp/lifecycle_test.go
 new file mode 100644
-index 0000000..9068fa4
+index 0000000..cfc6948
 --- /dev/null
 +++ b/go/adk/pkg/mcp/lifecycle_test.go
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,99 @@
 +package mcp
 +
 +import (
@@ -424,7 +473,7 @@ index 0000000..9068fa4
 +	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 +)
 +
-+func TestLifecycleClientUsesActorMCPAuthAndTrace(t *testing.T) {
++func TestLifecycleActionUsesConfiguredToolAndActorTrace(t *testing.T) {
 +	type recallInput struct {
 +		Query string `json:"query"`
 +	}
@@ -432,7 +481,7 @@ index 0000000..9068fa4
 +		Items []string `json:"items"`
 +	}
 +	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "fixture", Version: "1"}, nil)
-+	mcpsdk.AddTool(server, &mcpsdk.Tool{Name: "recall"}, func(_ context.Context, _ *mcpsdk.CallToolRequest, input recallInput) (*mcpsdk.CallToolResult, recallResult, error) {
++	mcpsdk.AddTool(server, &mcpsdk.Tool{Name: "history.search"}, func(_ context.Context, _ *mcpsdk.CallToolRequest, input recallInput) (*mcpsdk.CallToolResult, recallResult, error) {
 +		return nil, recallResult{Items: []string{input.Query}}, nil
 +	})
 +	handler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return server },
@@ -455,11 +504,11 @@ index 0000000..9068fa4
 +	}))
 +	defer fixture.Close()
 +
-+	client, err := newLifecycleClient(ctx, fixture.URL)
++	client, err := newLifecycleAction(ctx, fixture.URL, "history.search")
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	result, err := client.Call(ctx, "recall", map[string]any{"query": "fixture"})
++	result, err := client.Call(ctx, map[string]any{"query": "fixture"})
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -469,10 +518,42 @@ index 0000000..9068fa4
 +	}
 +}
 +
-+func TestLifecycleClientRejectsUntrustedEndpoint(t *testing.T) {
-+	for _, endpoint := range []string{"http://example.com/mcp", "https://user@example.com/mcp", "https://example.com/mcp?bank=one"} {
-+		if client, err := NewLifecycleClient(t.Context(), endpoint); client != nil || err == nil {
-+			t.Fatalf("accepted invalid lifecycle MCP endpoint %s", endpoint)
++func TestLifecycleMappingRoutesEachEventIndependently(t *testing.T) {
++	first := "https://search.example.com/v1/mcp"
++	second := "http://store.default.svc.cluster.local:4005/service/mcp"
++	config := `{"firstPrompt":{"endpoint":"` + first + `","tool":"history.search"},"successfulTurn":{"endpoint":"` + second + `","tool":"save-turn_v2"}}`
++	actions, err := ParseLifecycleActions(t.Context(), config)
++	if err != nil || actions == nil || actions.FirstPrompt == nil || actions.SuccessfulTurn == nil {
++		t.Fatalf("lifecycle mapping failed: %v", err)
++	}
++	if actions.FirstPrompt.tool != "history.search" || actions.FirstPrompt.transport.(*mcpsdk.StreamableClientTransport).Endpoint != first {
++		t.Fatal("first prompt did not map to the configured action")
++	}
++	if actions.SuccessfulTurn.tool != "save-turn_v2" || actions.SuccessfulTurn.transport.(*mcpsdk.StreamableClientTransport).Endpoint != second {
++		t.Fatal("successful turn did not map to the configured action")
++	}
++	single, err := ParseLifecycleActions(t.Context(), `{"successfulTurn":{"endpoint":"`+second+`","tool":"save-turn_v2"}}`)
++	if err != nil || single == nil || single.FirstPrompt != nil || single.SuccessfulTurn == nil {
++		t.Fatalf("single lifecycle action mapping failed: %v", err)
++	}
++}
++
++func TestLifecycleMappingRejectsMalformedConfiguration(t *testing.T) {
++	for _, input := range []string{
++		"null", "[]", "{}{}", `{"firstPrompt":{}}`, `{"firstPromt":{}}`,
++		`{"firstPrompt":{"endpoint":"http://example.com/mcp","tool":"look"}}`,
++		`{"firstPrompt":{"endpoint":"https://user@example.com/mcp","tool":"look"}}`,
++		`{"firstPrompt":{"endpoint":"https://example.com/mcp?bank=one","tool":"look"}}`,
++		`{"firstPrompt":{"endpoint":"https://example.com/mcp","tool":"a b"}}`,
++		`{"firstPrompt":{"endpoint":"https://example.com/mcp","tool":"look"},"successfulTurn":{}}`,
++	} {
++		if actions, err := ParseLifecycleActions(t.Context(), input); actions != nil || err == nil {
++			t.Fatalf("partially accepted invalid lifecycle MCP mapping %s", input)
++		}
++	}
++	for _, input := range []string{"", "{}"} {
++		if actions, err := ParseLifecycleActions(t.Context(), input); actions != nil || err != nil {
++			t.Fatalf("failed to disable optional lifecycle MCP actions for %q", input)
 +		}
 +	}
 +}
