@@ -31,6 +31,6 @@ for component in adk controller memory; do
   esac
   output="$build/$component"
   mkdir -p "$output"
-  CGO_ENABLED=0 go build -trimpath -o "$output/app" "$package"
+  CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/kagent-dev/kagent/go/core/internal/version.Version=1.0.1" -o "$output/app" "$package"
   docker build --build-arg "BASE_IMAGE=$base" -f "$patch_dir/Dockerfile" -t "$prefix-$component" "$output"
 done
