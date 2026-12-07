@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronRight, Network, Plug, RefreshCw, Search, Server, ShieldCheck } from "lucide-react";
+import { Check, ChevronDown, Network, Plug, RefreshCw, Server, ShieldCheck } from "lucide-react";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@guild/ui/components/dropdown-menu";
 import { Input } from "@guild/ui/components/input";
 import { PageHeader } from "../../desktop/src/components/page-header";
 import { getAssistantToolCatalog, setAssistantTools, type inspectAssistant } from "../../desktop/src/lib/api/settings";
@@ -41,7 +42,6 @@ export function AssistantTools({ agent, server, onOpenServer, onBack, onOverview
   onSaved: (agent: Agent) => void;
 }) {
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
-  const [search, setSearch] = useState("");
   const [version, setVersion] = useState(0);
   const [discovering, setDiscovering] = useState(true);
   const [discoveryError, setDiscoveryError] = useState("");
@@ -67,8 +67,6 @@ export function AssistantTools({ agent, server, onOpenServer, onBack, onOverview
     const attached = bindings.filter((binding) => binding.name === name);
     return { name, entry, attached, title: entry?.tools || attached.length ? serverTitle(name, entry?.source) : name };
   });
-  const filtered = entries.filter(({ name, title, entry }) =>
-    `${name} ${title} ${entry?.source ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()));
   const selected = entries.find(({ name }) => name === (server ?? GUILD_TOOLS));
 
   return (
@@ -83,68 +81,53 @@ export function AssistantTools({ agent, server, onOpenServer, onBack, onOverview
       <AssistantTabs view="tools" onChange={onOverview} />
       {discoveryError && <p role="alert" className="mb-4 text-sm text-destructive">{discoveryError}</p>}
       {!agent.guildProvisioned && <p className="mb-4 text-sm text-muted-foreground">This Agent’s tool bindings are managed in kagent.</p>}
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(14rem,19rem)_minmax(0,1fr)]">
-        <aside aria-label="Tool sources" className={server && selected ? "console-panel hidden lg:block" : selected ? "console-panel order-2 lg:order-none" : "console-panel"}>
-          <div className="console-panel-heading">Tool sources</div>
-          <div className="relative mx-3 my-3">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
-            <Input type="search" aria-label="Search MCP servers" placeholder="Search servers…" value={search}
-              onChange={(event) => setSearch(event.currentTarget.value)} className="pl-8" />
-          </div>
-          {(["Attached", "Available", "Discovery unavailable"] as const).map((group) => {
-            const rows = filtered.filter(({ attached, entry }) =>
-              (attached.length ? "Attached" : entry?.tools != null ? "Available" : "Discovery unavailable") === group)
-              .sort((a, b) => a.title.localeCompare(b.title));
-            if (group === "Discovery unavailable" && !rows.length) return null;
-            const items = rows.map(({ name, title, entry, attached }) => {
-              const Icon = name === GUILD_TOOLS ? Plug : entry?.source === "Agent Gateway" ? Network : Server;
-              const count = attached.reduce((total, item) => total + (item.tools?.length ?? 0), 0);
-              const status = attached.length
-                ? attached.some(({ tools }) => !tools?.length) ? "All tools attached" : `${count} attached`
-                : entry?.tools ? `${entry.tools.length} tools` : "Catalog unavailable";
-              return <button key={name} type="button" aria-current={selected?.name === name ? "page" : undefined}
-                onClick={() => onOpenServer(name)}
-                className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent focus-visible:outline focus-visible:outline-ring/50 aria-[current=page]:bg-accent">
-                <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"><Icon className="size-4" /></span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium" title={name}>{title}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{status}{entry ? ` · ${entry.source}` : ""}</span>
-                </span>
-                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-              </button>;
-            });
-            const groupClass = "border-t border-border px-2 pb-2 pt-2";
-            if (group === "Discovery unavailable") return (
-              <details key={group} open={search.trim() || rows.some(({ name }) => name === server) ? true : undefined} className={groupClass}>
-                <summary className="cursor-pointer px-2 py-1 text-xs font-medium text-muted-foreground">{group} ({rows.length})</summary>
-                {items}
-              </details>
-            );
-            return <div key={group} className={groupClass}>
-              <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">{group}</h2>
-              {items}
-              {!rows.length && <p className="px-2 py-2 text-xs text-muted-foreground">
-                {search ? "No matching servers" : group === "Attached" ? "No servers attached" : discovering ? "Loading catalog…" : "No additional servers"}
-              </p>}
-            </div>;
-          })}
-        </aside>
-        {selected ? (
-          <div className="min-w-0">
-            {server && <Button size="sm" variant="ghost" className="mb-2 lg:hidden" onClick={() => onOpenServer()}>All tool sources</Button>}
-            <ServerTools key={selected.name} agent={agent} name={selected.name} title={selected.title}
-              entry={selected.entry} bindings={selected.attached} onSaved={onSaved} discovering={discovering} />
-          </div>
-        ) : (
-          <div className="console-panel flex min-h-64 flex-col items-center justify-center gap-2 px-6 py-10 text-center">
-            <Plug className="mb-2 size-6 text-muted-foreground" />
-            <h2 className="font-semibold">{server ? "MCP server unavailable" : "Select an MCP server"}</h2>
-            <p className="max-w-sm text-sm text-muted-foreground">
-              {server ? "Choose another server from the directory." : "See what the Agent can use and choose which tools to attach."}
-            </p>
-          </div>
-        )}
+      <div className="mb-4 flex flex-wrap items-center gap-2.5">
+        <span className="text-sm font-medium">Tool source</span>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" variant="outline" aria-label="Tool source" disabled={!entries.length} className="max-w-full justify-between">
+              <span className="truncate">{selected?.title ?? (discovering ? "Loading sources…" : "Select a source")}</span>
+              <ChevronDown />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="max-h-[60vh] w-72 overflow-y-auto">
+            {(["Attached", "Available", "Discovery unavailable"] as const).map((group) => {
+              const rows = entries.filter(({ attached, entry }) =>
+                (attached.length ? "Attached" : entry?.tools != null ? "Available" : "Discovery unavailable") === group)
+                .sort((a, b) => a.title.localeCompare(b.title));
+              if (!rows.length) return null;
+              return <div key={group}>
+                {group !== "Attached" && <DropdownMenuSeparator />}
+                <DropdownMenuLabel className="text-xs text-muted-foreground">{group}</DropdownMenuLabel>
+                {rows.map(({ name, title, entry, attached }) => {
+                  const Icon = name === GUILD_TOOLS ? Plug : entry?.source === "Agent Gateway" ? Network : Server;
+                  const count = attached.reduce((total, item) => total + (item.tools?.length ?? 0), 0);
+                  const status = attached.length
+                    ? attached.some(({ tools }) => !tools?.length) ? "All tools attached" : `${count} attached`
+                    : entry?.tools ? `${entry.tools.length} tools` : "Catalog unavailable";
+                  return <DropdownMenuItem key={name} role="menuitemradio" aria-checked={selected?.name === name}
+                    onSelect={() => onOpenServer(name)}>
+                    <Icon className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{title}</span>
+                      <span className="block text-xs text-muted-foreground">{status}{entry ? ` · ${entry.source}` : ""}</span>
+                    </span>
+                    {selected?.name === name && <Check className="size-4 shrink-0" />}
+                  </DropdownMenuItem>;
+                })}
+              </div>;
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
+      {selected ? (
+        <ServerTools key={selected.name} agent={agent} name={selected.name} title={selected.title}
+          entry={selected.entry} bindings={selected.attached} onSaved={onSaved} discovering={discovering} />
+      ) : (
+        <p className="console-panel px-5 py-6 text-sm text-muted-foreground">
+          {discovering ? "Loading tool sources…" : entries.length ? "Select a tool source to see its tools." : "No tool sources found."}
+        </p>
+      )}
       <p className="mt-4 text-xs text-muted-foreground">
         Attached tools come from the AgentTemplate. Catalogs come from kagent discovery and the configured Agent Gateway endpoint.
       </p>
