@@ -82,6 +82,11 @@ For a linked Routine, a manual trigger returns a queued Run keyed by the native 
 
 ## Memory and files
 
-Guild automatically recalls relevant memory on the Thread’s first Member message when it starts a new kagent Session. An Agent can call `recall_memory` later to search the same authorized banks. Guild checks the active Actor and Member’s Agent access before reading memories. A private bank is scoped to the Org, Agent and Member. A published bank is scoped to the Org and Agent. After a successful Member Turn, Guild queues bounded excerpts of the Member message and final answer for background retention in the private bank. The command ID identifies the document across retries. Tool payloads, attachment bytes and reasoning blocks stay outside the retention input. Hindsight owns memory extraction, indexing, storage and recall.
+A hosted Agent can opt into lifecycle hooks through a compatible Harness. The
+first-prompt hook can recall relevant memory through the Hindsight MCP endpoint
+on agentgateway. The successful-turn hook submits bounded excerpts of the
+Member message and final answer for retention. The MCP service derives the
+bank from the verified Actor’s Agent and Session owner. Hindsight owns memory
+extraction, indexing, storage and recall.
 
 A paired Project's working files stay on its Machine. Attachments are stored as Guild objects and accessed under their Thread's authorization. An embedded binary resource in a successful Organization MCP tool result is staged as a Thread attachment, and the kagent Actor fetches it from a direct gateway URL. The gateway supplies Actor identity, and Guild checks the active Thread before serving the file. An Actor can upload output to the same gateway using its Turn upload URL. Guild reads a prefix of each document and caps the total text appended to an arriving message and sends PNG, JPEG, WebP and GIF attachments as kagent file parts, up to 8 MiB of image bytes per Turn.

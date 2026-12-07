@@ -85,8 +85,6 @@ spec:
             - name: GUILD_TITLE_MODEL
               value: {{ required "titleModel.model is required" .model | quote }}
             {{- end }}
-            - name: GUILD_HINDSIGHT_URL
-              value: http://hindsight:8888
             - name: GUILD_REMOTE_IMAGES
               value: {{ .Values.remoteImages | quote }}
             {{- with .Values.telemetry.collector }}
@@ -137,10 +135,9 @@ spec:
             matchExpressions:
               - key: app
                 operator: In
-                values: [postgres, hindsight, clickhouse, guild-objects, agentgateway]
+                values: [postgres, clickhouse, guild-objects, agentgateway]
       ports:
         - {port: 5432, protocol: TCP}
-        - {port: 8888, protocol: TCP}
         - {port: 8123, protocol: TCP}
         - {port: 9000, protocol: TCP}
         - {port: 4000, protocol: TCP}
