@@ -222,7 +222,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
   const activeGroup = groups.find(({ items }) => items.some(({ active }) => active));
   const activePage = activeGroup?.items.find(({ active }) => active)?.label;
   const agentDetail = route.settingsSection === "guild-agents" ? route.settingsDetail : null;
-  const agentView = agentDetail === "new" ? "Provision Agent" : agentDetail?.endsWith("/overview") ? "Overview" : agentDetail ? "Tools" : null;
+  const agentView = agentDetail === "new" ? "Provision Agent" : agentDetail?.endsWith("/overview") ? "Overview" : agentDetail?.endsWith("/hooks") ? "Hooks" : agentDetail ? "Tools" : null;
   const accountLabel = member?.display_name ?? profile.display_name ?? profile.email;
 
   const sidebar = (

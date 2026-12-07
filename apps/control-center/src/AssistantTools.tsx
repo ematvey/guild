@@ -18,13 +18,15 @@ function serverTitle(name: string, source?: string) {
   return name;
 }
 
-export function AssistantTabs({ view, onChange }: { view: "tools" | "overview"; onChange: () => void }) {
-  const tabs = [{ id: "tools", label: "Tools" }, { id: "overview", label: "Overview" }] as const;
+type AgentSection = "tools" | "overview" | "hooks";
+
+export function AssistantTabs({ view, onChange }: { view: AgentSection; onChange: (view: AgentSection) => void }) {
+  const tabs = [{ id: "tools", label: "Tools" }, { id: "overview", label: "Overview" }, { id: "hooks", label: "Hooks" }] as const;
   return (
     <nav aria-label="Agent sections" className="mb-5 flex gap-4 border-b border-border">
       {tabs.map(({ id, label }) => (
         <button key={id} type="button" aria-current={id === view ? "page" : undefined}
-          onClick={id === view ? undefined : onChange}
+          onClick={id === view ? undefined : () => onChange(id)}
           className="border-b-2 border-transparent px-1 pb-2 pt-1 text-sm text-muted-foreground hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-foreground">
           {label}
         </button>
@@ -33,12 +35,12 @@ export function AssistantTabs({ view, onChange }: { view: "tools" | "overview"; 
   );
 }
 
-export function AssistantTools({ agent, server, onOpenServer, onBack, onOverview, onSaved }: {
+export function AssistantTools({ agent, server, onOpenServer, onBack, onSectionChange, onSaved }: {
   agent: Agent;
   server: string | null;
   onOpenServer: (server?: string) => void;
   onBack: () => void;
-  onOverview: () => void;
+  onSectionChange: (view: AgentSection) => void;
   onSaved: (agent: Agent) => void;
 }) {
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
@@ -78,7 +80,7 @@ export function AssistantTools({ agent, server, onOpenServer, onBack, onOverview
             setDiscovering(true);
             setVersion((value) => value + 1);
           }}><RefreshCw className={discovering ? "animate-spin" : undefined} /> {discovering ? "Refreshing…" : "Refresh catalog"}</Button>} />
-      <AssistantTabs view="tools" onChange={onOverview} />
+      <AssistantTabs view="tools" onChange={onSectionChange} />
       {discoveryError && <p role="alert" className="mb-4 text-sm text-destructive">{discoveryError}</p>}
       {!agent.guildProvisioned && <p className="mb-4 text-sm text-muted-foreground">This Agent’s tool bindings are managed in kagent.</p>}
       <div className="mb-4 flex flex-wrap items-center gap-2.5">

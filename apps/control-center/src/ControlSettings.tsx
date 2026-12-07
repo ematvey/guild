@@ -222,15 +222,16 @@ function AssistantRegistry({ detail, onDetailChange }: {
 
   if (detail && !provisionOpen) {
     const [uid, page, server] = detail.split("/");
-    const toolRoute = page === "overview" ? null : { server: server ?? null };
+    const view = page === "overview" || page === "hooks" ? page : "tools";
     return <div className="min-w-0">
       {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
       <AssistantDetails key={uid} uid={uid!}
       availability={registry?.agents.find((agent) => agent.uid === uid)} pendingAvailability={pending}
       onAvailability={(value) => selectAvailability(uid!, value)}
-      toolRoute={toolRoute} onOpenTools={(server) => onDetailChange(server ? `${uid}/tools/${server}` : `${uid}/tools`)}
-      onOpenOverview={() => onDetailChange(`${uid}/overview`)}
-      onClose={() => onDetailChange(toolRoute ? null : uid!)}
+      view={view} server={server ?? null}
+      onOpenTools={(server) => onDetailChange(server ? `${uid}/tools/${server}` : `${uid}/tools`)}
+      onSectionChange={(section) => onDetailChange(`${uid}/${section}`)}
+      onClose={() => onDetailChange(null)}
       onRename={(displayName) => setRegistry((current) => current && ({
         ...current, agents: current.agents.map((agent) => agent.uid === uid ? { ...agent, displayName, available: agent.override ?? (agent.guildProvisioned || !!displayName) } : agent),
       }))} />
@@ -300,9 +301,10 @@ function AssistantRegistry({ detail, onDetailChange }: {
   );
 }
 
-function AssistantDetails({ uid, toolRoute, onOpenTools, onOpenOverview, availability, pendingAvailability, onAvailability, onClose, onRename }: {
+function AssistantDetails({ uid, view, server, onOpenTools, onSectionChange, availability, pendingAvailability, onAvailability, onClose, onRename }: {
   availability?: RegisteredAssistant; pendingAvailability: boolean; onAvailability: (value: string) => void;
-  toolRoute: { server: string | null } | null; onOpenTools: (server?: string) => void; onOpenOverview: () => void;
+  view: "tools" | "overview" | "hooks"; server: string | null;
+  onOpenTools: (server?: string) => void; onSectionChange: (view: "tools" | "overview" | "hooks") => void;
   uid: string; onClose: () => void; onRename: (name: string | null) => void;
 }) {
   const [agent, setAgent] = useState<Awaited<ReturnType<typeof inspectAssistant>>>();
@@ -321,8 +323,8 @@ function AssistantDetails({ uid, toolRoute, onOpenTools, onOpenOverview, availab
     );
     return () => { mounted = false; };
   }, [uid]);
-  if (toolRoute && agent) {
-    return <AssistantTools agent={agent} server={toolRoute.server} onOpenServer={onOpenTools} onBack={onClose} onOverview={onOpenOverview} onSaved={setAgent} />;
+  if (view === "tools" && agent) {
+    return <AssistantTools agent={agent} server={server} onOpenServer={onOpenTools} onBack={onClose} onSectionChange={onSectionChange} onSaved={setAgent} />;
   }
 
   return (
@@ -330,12 +332,17 @@ function AssistantDetails({ uid, toolRoute, onOpenTools, onOpenOverview, availab
       <PageHeader
         title={agent?.displayName ?? agent?.target ?? "Agent details"}
         description={agent && (agent.guildProvisioned ? "Guild-provisioned Agent" : "External Agent")}
-        back={{ label: "Tools", onClick: onClose }}
+        back={{ label: "Agents", onClick: onClose }}
       />
-      <AssistantTabs view="overview" onChange={() => onOpenTools()} />
+      <AssistantTabs view={view} onChange={onSectionChange} />
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {!agent && !error && <p role="status" className="text-sm text-muted-foreground">Loading Agent…</p>}
-      {agent && <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      {agent && view === "hooks" && (agent.hooks
+        ? <AgentHookSettings agent={agent} hooks={agent.hooks} onSaved={setAgent} />
+        : <p className="text-sm text-muted-foreground">{agent.guildProvisioned
+          ? "This harness does not expose configurable hooks."
+          : "This Agent’s hooks are managed in kagent."}</p>)}
+      {agent && view === "overview" && <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className="console-panel self-start">
           <h2 className="console-panel-heading">Configuration</h2>
           <form className="flex flex-wrap items-end gap-2 px-4 pb-2" onSubmit={(event) => {
@@ -404,7 +411,6 @@ function AssistantDetails({ uid, toolRoute, onOpenTools, onOpenOverview, availab
             </details>}
           </div>
         </section>
-        {agent.hooks && <AgentHookSettings agent={agent} hooks={agent.hooks} onSaved={setAgent} />}
         {agent.guildProvisioned && (
           <section className="console-panel lg:col-span-2">
             <div className="console-panel-heading">
@@ -460,17 +466,17 @@ function AgentHookSettings({ agent, hooks, onSaved }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const changed = draft.firstPrompt !== hooks.firstPrompt || draft.successfulTurn !== hooks.successfulTurn;
-  return <form className="console-panel lg:col-span-2" onSubmit={(event) => {
+  return <form className="console-panel" onSubmit={(event) => {
     event.preventDefault();
     setSaving(true);
     setError("");
     void setAssistantHooks(agent.uid, draft).then(onSaved).catch((cause: unknown) => setError(String(cause))).finally(() => setSaving(false));
   }}>
-    <h2 className="console-panel-heading">Memory hooks</h2>
+    <h2 className="console-panel-heading">Lifecycle hooks</h2>
     <fieldset disabled={saving} className="divide-y divide-border px-4 sm:px-5">
       {([
-        ["firstPrompt", "Recall on the first prompt", "Look up relevant remembered facts before the first turn."],
-        ["successfulTurn", "Retain after successful turns", "Send the member message and final answer to memory."],
+        ["firstPrompt", "First prompt", "Run when a session receives its first prompt."],
+        ["successfulTurn", "Successful turn", "Run after a turn completes successfully."],
       ] as const).map(([id, label, description]) => <label key={id} className="flex items-start gap-3 py-3 text-sm">
         <input type="checkbox" className="mt-1 size-4 shrink-0 accent-primary" checked={draft[id]}
           onChange={(event) => {
