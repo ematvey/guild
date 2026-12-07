@@ -394,6 +394,51 @@ export async function kagentRegistry(
   }).sort((a, b) => a.target.localeCompare(b.target));
 }
 
+const GUILD_HOOKS_ANNOTATION = "guild.dev/hooks";
+
+function agentHooks(raw?: string) {
+  let parsed: { firstPrompt?: unknown; successfulTurn?: unknown } | undefined;
+  try { parsed = raw ? JSON.parse(raw) : undefined; } catch { /* An invalid annotation is repaired on save. */ }
+  return { firstPrompt: parsed?.firstPrompt === true, successfulTurn: parsed?.successfulTurn === true };
+}
+
+async function harnessAcceptsHooks(request: Awaited<ReturnType<typeof kubernetesKagent>>, harness: string) {
+  const found = await request(`/harnesses/${encodeURIComponent(harness)}`, "GET");
+  if (!found.ok) {
+    await found.body?.cancel();
+    return false;
+  }
+  const { metadata } = await found.json() as { metadata: { annotations?: Record<string, string> } };
+  return metadata.annotations?.[GUILD_HOOKS_ANNOTATION] === "v1";
+}
+
+export async function configureAgentHooks(target: string, uid: string, hooks: ReturnType<typeof agentHooks>) {
+  const [namespace, name] = target.split("/") as [string, string];
+  const request = await kubernetesKagent(namespace);
+  const path = `/agents/${name}`;
+  const found = await request(path, "GET");
+  if (!found.ok) {
+    await found.body?.cancel();
+    throw ApiError.notFound("Agent unavailable");
+  }
+  const { metadata, spec } = await found.json() as {
+    metadata: { uid: string; resourceVersion: string; annotations?: Record<string, string> };
+    spec: { harnessRef: { name: string } };
+  };
+  if (metadata.uid !== uid || metadata.annotations?.[GUILD_AGENT_OWNER] !== target) {
+    throw ApiError.forbidden("Only Guild-provisioned Agents can be changed here");
+  }
+  if (!(await harnessAcceptsHooks(request, spec.harnessRef.name))) {
+    throw ApiError.badRequest("This Harness does not support Guild hooks");
+  }
+  const updated = await request(path, "PATCH", [
+    { op: "test", path: "/metadata/resourceVersion", value: metadata.resourceVersion },
+    { op: "add", path: "/metadata/annotations/guild.dev~1hooks", value: JSON.stringify(hooks) },
+  ]);
+  await updated.body?.cancel();
+  if (!updated.ok) throw ApiError.conflict("agent_hooks_update_failed", "kagent rejected the hook settings. Reload and try again.");
+}
+
 export async function inspectKagentAgent(config: Config, uid: string, names: Record<string, string> = {}) {
   const managed = config.kagent.managedAgent;
   if (!managed) return null;
@@ -407,7 +452,7 @@ export async function inspectKagentAgent(config: Config, uid: string, names: Rec
     return null;
   }
   const resource = await response.json() as {
-    metadata: { uid: string };
+    metadata: { uid: string; annotations?: Record<string, string> };
     spec: { template: { ref?: { name: string }; inline?: Record<string, unknown> }; egressPolicyRefs?: { name: string }[] };
     status?: { desiredRevision?: string; latestSuccessfulRevision?: string; conditions?: { type: string; status: string; reason: string; message?: string }[] };
   };
@@ -436,6 +481,8 @@ export async function inspectKagentAgent(config: Config, uid: string, names: Rec
   return {
     ...agent, templateName: ref ?? null,
     guildToolServers, guildTools,
+    hooks: agent.guildProvisioned && await harnessAcceptsHooks(request, agent.harness)
+      ? agentHooks(resource.metadata.annotations?.[GUILD_HOOKS_ANNOTATION]) : null,
     modelConfig: template?.modelConfig ?? null,
     systemPrompt: agent.guildProvisioned && !template?.systemPromptFrom && !template?.promptTemplate
       ? template?.systemPrompt ?? null : null,

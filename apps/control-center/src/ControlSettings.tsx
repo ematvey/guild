@@ -5,7 +5,7 @@ import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { PageHeader } from "../../desktop/src/components/page-header";
 import { Button } from "@guild/ui/components/button";
-import { getAssistantRegistry, getManagedAssistant, type RegisteredAssistant, inspectAssistant, provisionAssistant, saveManagedAssistant, setAssistantAvailability, setAssistantDisplayName } from "../../desktop/src/lib/api/settings";
+import { getAssistantRegistry, getManagedAssistant, type RegisteredAssistant, inspectAssistant, provisionAssistant, saveManagedAssistant, setAssistantAvailability, setAssistantDisplayName, setAssistantHooks } from "../../desktop/src/lib/api/settings";
 import { AssistantTabs, AssistantTools } from "./AssistantTools";
 import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
@@ -404,6 +404,7 @@ function AssistantDetails({ uid, toolRoute, onOpenTools, onOpenOverview, availab
             </details>}
           </div>
         </section>
+        {agent.hooks && <AgentHookSettings agent={agent} hooks={agent.hooks} onSaved={setAgent} />}
         {agent.guildProvisioned && (
           <section className="console-panel lg:col-span-2">
             <div className="console-panel-heading">
@@ -448,4 +449,41 @@ function AssistantDetails({ uid, toolRoute, onOpenTools, onOpenOverview, availab
       </div>}
     </section>
   );
+}
+
+function AgentHookSettings({ agent, hooks, onSaved }: {
+  agent: Awaited<ReturnType<typeof inspectAssistant>>;
+  hooks: NonNullable<Awaited<ReturnType<typeof inspectAssistant>>["hooks"]>;
+  onSaved: (agent: Awaited<ReturnType<typeof inspectAssistant>>) => void;
+}) {
+  const [draft, setDraft] = useState(hooks);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const changed = draft.firstPrompt !== hooks.firstPrompt || draft.successfulTurn !== hooks.successfulTurn;
+  return <form className="console-panel lg:col-span-2" onSubmit={(event) => {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    void setAssistantHooks(agent.uid, draft).then(onSaved).catch((cause: unknown) => setError(String(cause))).finally(() => setSaving(false));
+  }}>
+    <h2 className="console-panel-heading">Memory hooks</h2>
+    <fieldset disabled={saving} className="divide-y divide-border px-4 sm:px-5">
+      {([
+        ["firstPrompt", "Recall on the first prompt", "Look up relevant remembered facts before the first turn."],
+        ["successfulTurn", "Retain after successful turns", "Send the member message and final answer to memory."],
+      ] as const).map(([id, label, description]) => <label key={id} className="flex items-start gap-3 py-3 text-sm">
+        <input type="checkbox" className="mt-1 size-4 shrink-0 accent-primary" checked={draft[id]}
+          onChange={(event) => {
+            const checked = event.currentTarget.checked;
+            setDraft((previous) => ({ ...previous, [id]: checked }));
+          }} />
+        <span><span className="block font-medium">{label}</span>
+          <span className="block text-xs text-muted-foreground">{description}</span></span>
+      </label>)}
+    </fieldset>
+    <div className="console-panel-footer">
+      {error && <p role="alert" className="mr-auto text-sm text-destructive">{error}</p>}
+      <Button type="submit" size="sm" disabled={!changed || saving}>{saving ? "Saving…" : "Save hooks"}</Button>
+    </div>
+  </form>;
 }

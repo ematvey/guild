@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guild-memory-hooks
+  namespace: kagent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: guild-memory-hooks
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: guild-memory-hooks
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: memory-hooks
+          image: registry.example.com/guild/hooks-memory
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: KAGENT_CONTROLLER_ADDR
+              value: kagent-controller.kagent.svc.cluster.local:8083
+            - name: HINDSIGHT_URL
+              value: http://hindsight.memory.svc.cluster.local:8888
+          envFrom:
+            - secretRef:
+                name: guild-memory-hooks
+                optional: true
+          readinessProbe:
+            tcpSocket:
+              port: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: guild-memory-hooks
+  namespace: kagent
+spec:
+  selector:
+    app.kubernetes.io/name: guild-memory-hooks
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: guild-adk-hooks
+  namespace: kagent
+  annotations:
+    guild.dev/hooks: v1
+spec:
+  kagent: {}
+  workload:
+    image: registry.example.com/guild/hooks-adk@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  env:
+    - name: GUILD_HOOKS_ENDPOINT
+      value: https://memory-hooks.example.com/v1/hooks
+  substrate:
+    workerPoolRef:
+      name: kagent-default
+    snapshotPolicy:
+      location: s3://ate-snapshots/kagent/

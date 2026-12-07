@@ -266,6 +266,7 @@ type AssistantDetails = RegisteredAssistant & {
     templateName: string | null;
     guildToolServers: string[];
     guildTools: string[];
+    hooks: { firstPrompt: boolean; successfulTurn: boolean } | null;
     modelConfig: { name?: string } | null;
     systemPrompt: string | null;
     turnTemplate: { memberHeader: string; delegatedAuthorization: boolean; parts: string } | null;
@@ -288,4 +289,9 @@ export function getAssistantToolCatalog() {
 
 export function setAssistantTools(uid: string, server: string, tools: string[]) {
   return request<AssistantDetails>("PUT", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}/tools`, { server, tools });
+}
+
+
+export function setAssistantHooks(uid: string, hooks: NonNullable<AssistantDetails["hooks"]>) {
+  return request<AssistantDetails>("PUT", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}/hooks`, hooks);
 }

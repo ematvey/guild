@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
-import { AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, GUILD_TOOLS_CATALOG, agentDisplayNames, configureManagedToolBinding, managedToolCatalog, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
+import { AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, GUILD_TOOLS_CATALOG, agentDisplayNames, configureAgentHooks, configureManagedToolBinding, managedToolCatalog, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
 import { notifyOrgIdentity } from "../store/orgs.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
@@ -123,6 +123,21 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
       }
     }
     await configureManagedToolBinding(managed, agent.target, server, [...new Set<string>(tools)]);
+    return inspectKagentAgent(identity.config, uid, names);
+  });
+
+  app.put(registryPath + "/:uid/hooks", async (req) => {
+    const admin = await requireAdminUser(identity, req);
+    if (admin.org_id !== await identity.oidc.firstOrgId()) throw ApiError.forbidden("Installation administrator required");
+    const uid = parseUuidParam(req, "uid");
+    const { firstPrompt, successfulTurn } = requireJsonBody(req);
+    if (typeof firstPrompt !== "boolean" || typeof successfulTurn !== "boolean") {
+      throw ApiError.badRequest("Supply both memory hook settings");
+    }
+    const names = await readNames();
+    const agent = await inspectKagentAgent(identity.config, uid, names);
+    if (!agent?.guildProvisioned) throw ApiError.forbidden("Only Guild-provisioned Agents can be changed here");
+    await configureAgentHooks(agent.target, uid, { firstPrompt, successfulTurn });
     return inspectKagentAgent(identity.config, uid, names);
   });
 

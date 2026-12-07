@@ -21,7 +21,6 @@ rules:
     verbs: ["patch"]
   - apiGroups: ["api.kagent.dev"]
     resources: ["agents"]
-    resourceNames: [{{ printf "%s-managed" .Release.Name | quote }}]
     verbs: ["patch"]
   - apiGroups: ["api.kagent.dev"]
     resources: ["harnesses", "modelconfigs", "remotemcpservers"]
