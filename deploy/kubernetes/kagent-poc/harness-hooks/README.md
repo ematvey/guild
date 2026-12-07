@@ -4,7 +4,7 @@ The ADK Harness image dispatches two lifecycle hooks to an installation-managed
 memory service. The patched kagent controller takes the Agent's
 `guild.dev/hooks` annotation and compiles it into the runtime revision for a
 Harness marked `guild.dev/hooks: v1`. Control Center writes two booleans,
-`firstPrompt` and `successfulTurn`. An installation configures the HTTPS
+`firstPrompt` and `successfulTurn`. An installation configures the HTTPS or in-cluster Service
 `GUILD_HOOKS_ENDPOINT` on the Harness and points it at the memory service's
 `/v1/hooks` route.
 
@@ -21,11 +21,11 @@ the kagent Session and Task IDs as the idempotent document ID.
 Build the three images with `./build.sh KAGENT_CHECKOUT IMAGE_PREFIX`. Supply
 the active ADK overlay patch as the third argument when the installation
 uses a patched ADK baseline. The memory service listens on port 8080 behind
-the private TLS route. Configure `KAGENT_CONTROLLER_ADDR`,
+the private gateway route. Configure `KAGENT_CONTROLLER_ADDR`,
 `HINDSIGHT_URL`, and, when configured on Hindsight, `HINDSIGHT_API_KEY` on
 the service. [Example resources](example.yaml) show the workload and Harness.
 
-Restrict the memory Service to the private TLS route and permit its egress to
+Restrict the memory Service to the private gateway route and permit its egress to
 the kagent controller and Hindsight.
 
 Before enabling hooks for an existing Guild Agent, verify a direct kagent

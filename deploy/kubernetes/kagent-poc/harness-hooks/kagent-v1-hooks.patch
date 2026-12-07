@@ -54,7 +54,7 @@ index 03b4c84..f9ae46f 100644
  			}
 diff --git a/go/adk/pkg/a2a/guild_hooks.go b/go/adk/pkg/a2a/guild_hooks.go
 new file mode 100644
-index 0000000..de6bdb7
+index 0000000..d891820
 --- /dev/null
 +++ b/go/adk/pkg/a2a/guild_hooks.go
 @@ -0,0 +1,237 @@
@@ -125,8 +125,8 @@ index 0000000..de6bdb7
 +		return nil, nil
 +	}
 +	endpoint, err := url.Parse(os.Getenv("GUILD_HOOKS_ENDPOINT"))
-+	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-+		return nil, fmt.Errorf("Guild hook endpoint must be an installation-configured HTTPS URL")
++	if err != nil || (endpoint.Scheme != "https" && (endpoint.Scheme != "http" || !strings.HasSuffix(endpoint.Hostname(), ".svc.cluster.local"))) || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
++		return nil, fmt.Errorf("Guild hook endpoint must be an installation-configured HTTPS or in-cluster Service URL")
 +	}
 +	return &guildHooks{config: cfg, endpoint: endpoint.String(), client: &http.Client{
 +		Timeout:       3 * time.Second,
@@ -750,11 +750,14 @@ index a747ded..dfbd2f9 100644
  		Agent: &apiv1.AgentIdentity{
  			Namespace:   metadata.Namespace,
 diff --git a/go/core/internal/translator/compiler.go b/go/core/internal/translator/compiler.go
-index e8602b3..2ff4bba 100644
+index e8602b3..41e3624 100644
 --- a/go/core/internal/translator/compiler.go
 +++ b/go/core/internal/translator/compiler.go
-@@ -8,11 +8,13 @@ import (
+@@ -6,13 +6,16 @@ import (
+ 	"fmt"
+ 	"maps"
  	"slices"
++	"strings"
  
  	"istio.io/istio/pkg/kube/krt"
 +	corev1 "k8s.io/api/core/v1"
@@ -767,7 +770,7 @@ index e8602b3..2ff4bba 100644
  )
  
  // Compiler resolves public API objects into a complete, immutable runtime
-@@ -172,6 +174,39 @@ func (c *Compiler) compileConfiguration(ctx context.Context, agent *v1alpha3.Age
+@@ -172,6 +175,39 @@ func (c *Compiler) compileConfiguration(ctx context.Context, agent *v1alpha3.Age
  	if workerPool == nil {
  		return nil, &WorkerPoolNotFoundError{WorkerPool: workerKey}
  	}
@@ -790,8 +793,8 @@ index e8602b3..2ff4bba 100644
 +				}
 +			}
 +			origin, err := canonicalOrigin(endpoint)
-+			if err != nil || origin.Scheme != "https" {
-+				return nil, NewValidationError("Guild hooks require a Harness HTTPS endpoint")
++			if err != nil || (origin.Scheme != "https" && (origin.Scheme != "http" || !strings.HasSuffix(origin.Hostname(), ".svc.cluster.local"))) {
++				return nil, NewValidationError("Guild hooks require a Harness HTTPS or in-cluster Service endpoint")
 +			}
 +			result.Credentials = append(result.Credentials, egress.Credential{
 +				Origin: origin.String(), Header: "authorization", Prefix: "Bearer ",
