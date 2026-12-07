@@ -1,3 +1,4 @@
+import { hostedFilesOriginFor } from "../../config.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { basename } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -9,7 +10,7 @@ import { resolveIntegrations, type IntegrationTurn } from "../../integrations/pl
 import { toolOffered } from "../../integrations/policy.js";
 import { sortedJson } from "../domain/json.js";
 import type { ChatsCtx, GatewayCtx, IdentityCtx, InfraContext } from "../route-contexts.js";
-import { hostedFileUrl } from "../store/attachments.js";
+import { HOSTED_FILE_HEADERS, hostedFileUrl } from "../store/attachments.js";
 import { IntegrationAccessStore } from "../store/integration-access.js";
 import { stageHostedAttachment } from "./attachments.js";
 import { activeActorMember, actorAuthenticator, mcpText as text, registerActorMcp } from "./actor-mcp.js";
@@ -135,7 +136,7 @@ export function registerOrgMcpTools(
       });
     });
     server.registerTool("org_mcp_call", {
-      description: "Invoke a tool on an organization MCP connection after Member approval of the exact call. File results include a download_url when hosted file access is configured.",
+      description: "Invoke a tool on an organization MCP connection after Member approval of the exact call. File results include a download_url and the headers to send when hosted file access is configured.",
       inputSchema: {
         integration: slug,
         integration_ref: z.string().regex(/^[0-9a-f]{64}$/),
@@ -159,11 +160,12 @@ export function registerOrgMcpTools(
       async ({ path, bytes, contentType }) => {
         const attachment = await stageHostedAttachment(ctx, scope, basename(path.replaceAll("\\", "/")),
           contentType ?? "application/octet-stream", bytes);
+        const origin = hostedFilesOriginFor(ctx.config.kagent, `${actor.agent.namespace}/${actor.agent.name}`);
         return JSON.stringify({
           attachment_id: attachment.id,
           filename: attachment.filename,
           requested_path: path,
-          download_url: hostedFileUrl(ctx.config.kagent.hostedFilesOrigin, attachment.id),
+          ...(origin ? { download_url: hostedFileUrl(origin, attachment.id), headers: HOSTED_FILE_HEADERS } : {}),
         });
       });
       return result.ok ? text(result.content.slice(0, 32_768)) : text("The organization tool outcome could not be confirmed.", true);

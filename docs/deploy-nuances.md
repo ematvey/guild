@@ -131,15 +131,11 @@ It uses the Actor credential on the upload to Guild.
 
 Set `GUILD_HOSTED_FILES_ORIGIN` to the internal Agent Gateway origin used by
 hosted Actors. Route `/api/v1/internal/hosted-files` to Guild and admit the
-Substrate egress gateway on that listener. The Actor destination policy must
-inject its JWT in the `Authorization` header on ordinary HTTP requests and
-include the `guild-hosted-files` and `kagent-agent-info` audiences. Guild checks
-the Actor's current Thread and Turn for downloads and uploads.
-
-When the Substrate egress image uses Agent Gateway v1.7.0, build it with the
-[Actor JWT injection patch](../deploy/kubernetes/agentgateway-v1.7.0-actor-jwt.patch).
-The patch injects the JWT for an explicitly configured Actor destination even
-when the request has no authorization header.
+Substrate egress gateway on that listener. The Actor destination policy replaces the `Authorization: actor`
+placeholder with a JWT for the `guild-hosted-files` and `kagent-agent-info`
+audiences. Guild returns the placeholder in the request headers alongside the
+file URLs. Guild checks the Actor's current Thread and Turn for downloads
+and uploads.
 
 ## OIDC sign-in
 

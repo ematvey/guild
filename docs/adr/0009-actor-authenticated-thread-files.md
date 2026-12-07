@@ -14,6 +14,7 @@ Guild owns the Thread attachment record, object storage, and Member-facing acces
 
 ## Deployed evidence and limits
 
-The hosted installation verified header-free downloads of current and prior files, duplicate upload idempotency, Member download of the published output, and denial of anonymous access. The native Workspace Drive pilot consumed one exact approval, returned a direct URL, and verified the Member's downloaded bytes against the source. The deployed Agent templates use the link interface. On the pinned Agent Gateway egress release, the [Actor JWT patch](../../deploy/kubernetes/agentgateway-v1.7.0-actor-jwt.patch) enables injection for configured Actor destinations when the client sends a plain HTTP request. See the [execution contract](../domain/003-execution.md#memory-and-files) and [attachment routes](../../apps/server/src/platform/http/attachments.ts).
-
-The live Gmail attachment and upper payload and timeout checks remain open for the native shared path. Corporate MCP clients without a Guild Thread also need an agreed delivery contract for file results before shared catalog parity can be claimed.
+Substrate's stock egress policy replaces the `Authorization: actor` request
+placeholder with an Actor JWT. File responses include the non-secret header
+alongside their direct URLs. See the [execution contract](../domain/003-execution.md#memory-and-files)
+and [attachment routes](../../apps/server/src/platform/http/attachments.ts).

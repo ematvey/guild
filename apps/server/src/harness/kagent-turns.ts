@@ -12,7 +12,7 @@ import type { ObjectStore } from "../platform/s3.js";
 import { buildTurnText } from "../chats/turn-text.js";
 import { memberMessageEntry, memberMessageOf } from "../chats/member-message.js";
 import { withTransaction, type PlatformPool } from "../platform/db.js";
-import { hostedFileUrl } from "../platform/store/attachments.js";
+import { HOSTED_FILE_HEADERS, hostedFileUrl } from "../platform/store/attachments.js";
 import type { IdpRecheck } from "../platform/idp-recheck.js";
 import { insertEvent } from "../platform/store/thread.js";
 import { approvalDecisionEvent, approvalRequestEvent, assistantMessageEvent, threadEventText, toolResultEvent, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
@@ -308,6 +308,7 @@ export class KagentTurns {
       : input.content;
     const filesOrigin = hostedFilesOriginFor(this.config, agent);
     const files = filesOrigin && message?.attachments.length ? {
+      headers: HOSTED_FILE_HEADERS,
       list_url: hostedFileUrl(filesOrigin),
       upload_url: hostedFileUrl(filesOrigin, command.id),
       current: message.attachments.map(({ id, filename }) => ({ filename, download_url: hostedFileUrl(filesOrigin, id) })),

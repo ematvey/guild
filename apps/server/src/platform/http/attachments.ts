@@ -11,7 +11,7 @@ import type { InfraContext } from "../route-contexts.js";
 import { ApiError } from "../errors.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireUser, queryParam } from "./error.js";
-import { attachmentObjectKey, hostedFileUrl, HOSTED_FILES_PATH, safeFilename } from "../store/attachments.js";
+import { attachmentObjectKey, hostedFileUrl, HOSTED_FILE_HEADERS, HOSTED_FILES_PATH, safeFilename } from "../store/attachments.js";
 import { contentDisposition } from "../domain/mime.js";
 import { previewReply, verifyPreviewLink } from "./preview-link.js";
 import type { ChatStore } from "../store/chats.js";
@@ -158,6 +158,7 @@ export function registerHostedAttachmentRoutes(
     const current = new Set(Array.isArray(scope.attachment_ids) ? scope.attachment_ids : []);
     return reply.header("cache-control", "no-store").send({
       command_id: scope.command_id,
+      headers: HOSTED_FILE_HEADERS,
       upload_url: hostedFileUrl(hostedFilesOrigin, scope.command_id),
       files: files.map(({ id, filename, content_type, size_bytes }) => ({
         id, filename, content_type, size_bytes, current: current.has(id), download_url: hostedFileUrl(hostedFilesOrigin, id),
@@ -185,7 +186,7 @@ export function registerHostedAttachmentRoutes(
     const row = await stageHostedAttachment(ctx, scope, queryParam(req, "filename") ?? "",
       queryParam(req, "content_type") ?? "application/octet-stream", req.body);
     return reply.header("cache-control", "no-store").send(sortedJson({
-      ...row, download_url: hostedFileUrl(hostedFilesOrigin, row.id),
+      ...row, headers: HOSTED_FILE_HEADERS, download_url: hostedFileUrl(hostedFilesOrigin, row.id),
     }));
   });
 }

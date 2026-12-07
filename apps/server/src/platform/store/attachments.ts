@@ -6,6 +6,9 @@ import { withTransaction, type PlatformPool, type PoolClient } from "../db.js";
 import { kagentEventId } from "./turn-commands.js";
 import { pgTimestampToRfc3339, utcText } from "../time.js";
 
+// Stock Substrate replaces this non-secret marker with the Actor JWT.
+export const HOSTED_FILE_HEADERS = { Authorization: "actor" } as const;
+
 export const HOSTED_FILES_PATH = "/api/v1/internal/hosted-files";
 
 export function hostedFileUrl(origin: string | undefined, id?: string): string | undefined {
