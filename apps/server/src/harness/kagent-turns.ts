@@ -23,7 +23,7 @@ import type { createStores } from "../platform/stores.js";
 import { evaluateExecute, type ExecPolicy } from "../execpolicy/matcher.js";
 import { judgeToolApproval } from "./approvals.js";
 import { generateThreadTitle } from "./title.js";
-import { AgentMemory } from "./memory.js";
+import { AgentMemory, recallAgentMemory } from "./memory.js";
 import { GUILD_WORKSPACE_CONTEXT, THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, THREAD_MEMORY_GUIDANCE, THREAD_MEMBER_MESSAGE_LABEL, kagentMemberKey, AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, agentDisplayNames, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
@@ -280,20 +280,9 @@ export class KagentTurns {
     const client = this.client(command, agent);
     const message = memberMessageOf(input.entry);
     const query = command.member_text ?? message?.text ?? input.content;
-    const memoryConfig = this.memoryConfig;
-    const memory = memoryConfig && new AgentMemory(memoryConfig.url, {
-      kind: "private", orgId: command.org_id, agentId, memberId: command.user_id,
-    }, memoryConfig.apiKey);
-    const published = memoryConfig && new AgentMemory(memoryConfig.url, {
-      kind: "published", orgId: command.org_id, agentId,
-    }, memoryConfig.apiKey);
-    const recall = (bank?: AgentMemory) => bank?.recall(query).catch((err: unknown) => {
-      this.log.warn({ err, chat }, "memory recall unavailable");
-      return [];
-    });
     const history = sessionId ? undefined : this.quotePriorMessages(command).catch((err: unknown) => {
       this.log.warn({ err, chat }, "prior Thread messages unavailable");
-      return undefined;
+      return null;
     });
     const managed = this.config.managedAgent;
     const workspace = managed && (agent === managed.target || agent.startsWith(managed.target + "-"))
@@ -310,21 +299,19 @@ export class KagentTurns {
               : undefined;
           })
       : undefined;
-    const [privateFacts, sharedFacts, quote, workspaceContext] = await Promise.all([
-      recall(memory), recall(published), history, workspace,
-    ]);
-    const context = {
-      private: privateFacts ?? [],
-      published: sharedFacts ?? [],
-    };
-    const text = context.private.length || context.published.length
+    const [quote, workspaceContext] = await Promise.all([history, workspace]);
+    const context = !sessionId && quote === undefined && this.memoryConfig && query.trim()
+      ? await recallAgentMemory(this.memoryConfig, { orgId: command.org_id, agentId, memberId: command.user_id },
+        query, this.shutdown.signal, (err) => this.log.warn({ err, chat }, "memory recall unavailable"))
+      : undefined;
+    const text = context && (context.private.length || context.published.length)
       ? `${THREAD_MEMORY_GUIDANCE}\n${JSON.stringify(context)}\n\n${THREAD_MEMBER_MESSAGE_LABEL}\n${input.content}`
       : input.content;
     const filesOrigin = hostedFilesOriginFor(this.config, agent);
-    const files = filesOrigin ? {
+    const files = filesOrigin && message?.attachments.length ? {
       list_url: hostedFileUrl(filesOrigin),
       upload_url: hostedFileUrl(filesOrigin, command.id),
-      current: message?.attachments.map(({ id, filename }) => ({ filename, download_url: hostedFileUrl(filesOrigin, id) })) ?? [],
+      current: message.attachments.map(({ id, filename }) => ({ filename, download_url: hostedFileUrl(filesOrigin, id) })),
     } : undefined;
     let task: A2aTask | undefined;
     let updateUsage: ReturnType<typeof taskUsage>;
@@ -341,7 +328,7 @@ export class KagentTurns {
         parts: [
           { text: [
             workspaceContext,
-            quote,
+            quote ?? undefined,
             text,
             files ? `${THREAD_FILES_GUIDANCE}\n${JSON.stringify(files)}` : undefined,
           ].filter((part): part is string => part !== undefined && part !== "").join("\n\n") },

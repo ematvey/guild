@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { hostedFilesOriginFor, type Config, type KagentConfig } from "../config.js";
 import type { ThreadQuestion } from "@guild/wire/rest";
+import { RECALL_MEMORY_DESCRIPTION, RECALL_MEMORY_TOOL } from "./memory.js";
 import { mcpConnect } from "../integrations/mcp.js";
 import { ApiError } from "../platform/errors.js";
 import { createSseDecoder } from "../platform/provider/sse.js";
@@ -451,7 +452,7 @@ export async function inspectKagentAgent(config: Config, uid: string, names: Rec
         "{{/if}}",
         "",
         ...(config.hindsight ? [
-          "{{#if recalledMemory}}",
+          "{{#if firstMemberMessageWithRecalledMemory}}",
           THREAD_MEMORY_GUIDANCE,
           "{{recalledMemoryJson}}",
           "",
@@ -461,8 +462,10 @@ export async function inspectKagentAgent(config: Config, uid: string, names: Rec
         "{{memberMessage}}",
         ...(hostedFilesOriginFor(config.kagent, agent.target) ? [
           "",
+          "{{#if currentAttachments}}",
           THREAD_FILES_GUIDANCE,
           "{{threadFilesJson}}",
+          "{{/if}}",
         ] : []),
         "",
         "{{imageParts}}",
@@ -481,6 +484,7 @@ export async function inspectKagentAgent(config: Config, uid: string, names: Rec
 
 export const GUILD_TOOLS_CATALOG = "guild:tools";
 const MACHINE_READ_TOOLS = [
+  { name: RECALL_MEMORY_TOOL, description: RECALL_MEMORY_DESCRIPTION },
   { name: "project_status", description: "Check whether the bound Project is available on the paired machine." },
   { name: "project_read_text", description: "Read text files within the bound Project." },
 ];

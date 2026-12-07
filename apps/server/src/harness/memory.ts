@@ -31,8 +31,8 @@ export class AgentMemory {
     return response;
   }
 
-  async recall(query: string): Promise<string[]> {
-    const response = await this.request("memories/recall", "POST", { query, max_tokens: 1024 }, true);
+  async recall(query: string, signal?: AbortSignal): Promise<string[]> {
+    const response = await this.request("memories/recall", "POST", { query, max_tokens: 1024 }, true, signal);
     if (response.status === 404) {
       await response.body?.cancel();
       return [];
@@ -58,4 +58,23 @@ export class AgentMemory {
     const response = await this.request(`documents/${encodeURIComponent(documentId)}`, "DELETE", undefined, true);
     await response.body?.cancel();
   }
+}
+
+export const RECALL_MEMORY_TOOL = "recall_memory";
+export const RECALL_MEMORY_DESCRIPTION = "Find relevant remembered facts in the current Member’s private memory and this Agent’s published memory.";
+
+export async function recallAgentMemory(
+  config: { url: string; apiKey?: string },
+  scope: { orgId: string; agentId: string; memberId: string },
+  query: string,
+  signal?: AbortSignal,
+  onError?: (error: unknown) => void,
+) {
+  const recall = (kind: "private" | "published") =>
+    new AgentMemory(config.url, { ...scope, kind }, config.apiKey).recall(query, signal).catch((error: unknown) => {
+      onError?.(error);
+      return [];
+    });
+  const [privateFacts, published] = await Promise.all([recall("private"), recall("published")]);
+  return { private: privateFacts, published };
 }
