@@ -27,15 +27,28 @@ import (
 
 	"github.com/kagent-dev/kagent/go/adk/pkg/app"
 	"github.com/kagent-dev/kagent/go/adk/pkg/config"
+	"github.com/kagent-dev/kagent/go/adk/pkg/controllerclient"
+	"github.com/kagent-dev/kagent/go/adk/pkg/mcp"
+	"github.com/kagent-dev/kagent/go/adk/pkg/taskstore"
+	"github.com/kagent-dev/kagent/go/adk/pkg/telemetry"
+	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
+	processconfig "github.com/kagent-dev/kagent/go/core/pkg/config"
 	"github.com/kagent-dev/kagent/go/pkg/logging"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // primeExecutor forwards each kagent turn to prime-agent and rewrites the
 // returned task identity to the one kagent allocated.
 type primeExecutor struct {
-	url   string
-	token string
-	turn  sync.Mutex
+	url        string
+	token      string
+	turn       sync.Mutex
+	tasks      *taskstore.Store
+	lifecycle  *mcp.LifecycleActions
+	modelProxy *modelContextProxy
+	logger     *slog.Logger
 }
 
 func (p *primeExecutor) dial(ctx context.Context) (*a2aclient.Client, error) {
@@ -62,6 +75,17 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 		if !yield(a2a.NewSubmittedTask(ec, ec.Message), nil) {
 			return
 		}
+		ctx, span := otel.Tracer("guild.prime").Start(ctx, "invoke_agent prime",
+			trace.WithAttributes(attribute.String("gen_ai.operation.name", "invoke_agent")))
+		defer span.End()
+		var input string
+		if p.lifecycle != nil && ec.Message.Role == a2a.MessageRoleUser {
+			input = lifecycleText(ec.Message.Parts)
+		}
+		p.beginLifecycle(ctx, ec, input)
+		if p.modelProxy != nil {
+			defer p.modelProxy.turn.Store(nil)
+		}
 		client, err := p.dial(ctx)
 		if err != nil {
 			yield(nil, fmt.Errorf("dial prime-agent: %w", err))
@@ -74,10 +98,30 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 		ctx = a2aclient.AttachServiceParams(ctx, a2aclient.ServiceParams{
 			"authorization": {"Bearer " + p.token},
 		})
+		var answer string
+		var retained bool
 		for event, err := range client.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: &message}) {
 			if err != nil {
 				yield(nil, fmt.Errorf("prime-agent stream: %w", err))
 				return
+			}
+			if p.lifecycle != nil && p.lifecycle.SuccessfulTurn != nil && input != "" {
+				switch value := event.(type) {
+				case *a2a.TaskArtifactUpdateEvent:
+					if value.LastChunk && value.Artifact != nil {
+						answer = lifecycleText(value.Artifact.Parts)
+					}
+				case *a2a.TaskStatusUpdateEvent:
+					if value.Status.State == a2a.TaskStateCompleted && answer != "" && !retained {
+						retained = true
+						_, err := p.lifecycle.SuccessfulTurn.Call(ctx, map[string]any{
+							"turn_id": string(ec.TaskID), "member_text": input, "agent_text": answer,
+						})
+						if err != nil {
+							p.logger.WarnContext(ctx, "Guild successful-turn lifecycle action failed")
+						}
+					}
+				}
 			}
 			rewritten := rewrite(event, ec)
 			if rewritten == nil {
@@ -137,8 +181,40 @@ func main() {
 		fatal("create logger", err)
 	}
 
+	name := cmp.Or(runtime.Name, "prime-agent")
+	runtimeTelemetry := processconfig.RuntimeTelemetry(runtime.GetTelemetry()).WithEnvironment(os.Environ())
+	runtimeTelemetry.AgentName = name
+	runtimeTelemetry.AgentNamespace = cmp.Or(runtime.Namespace, "default")
+	providers, err := telemetry.Init(context.Background(), runtimeTelemetry)
+	if err != nil {
+		logger.Warn("initialize Prime telemetry", "error", err)
+	}
+	defer func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := providers.Shutdown(shutdown); err != nil {
+			logger.Warn("shutdown Prime telemetry", "error", err)
+		}
+	}()
+
+	lifecycle, err := mcp.ParseLifecycleActions(context.Background(), os.Getenv("GUILD_LIFECYCLE_MCP"))
+	if err != nil {
+		logger.Warn("invalid Guild lifecycle MCP configuration", "error", err)
+	}
+	var modelProxy *modelContextProxy
+	if lifecycle != nil && lifecycle.FirstPrompt != nil {
+		api, upstream, _ := providerTransport(compiled.GetAgent().GetModel())
+		if supportsModelContext(api) {
+			modelProxy, err = startModelContextProxy(upstream, api)
+			if err != nil {
+				logger.Warn("disable Prime first-prompt context", "error", err)
+			}
+		} else {
+			logger.Warn("Prime first-prompt context is unavailable for the configured model API")
+		}
+	}
 	agentDir := cmp.Or(os.Getenv("PRIME_AGENT_CODING_AGENT_DIR"), "/data/prime/agent")
-	primePlan, err := translate(compiled, agentDir)
+	primePlan, err := translate(compiled, agentDir, modelProxy)
 	if err != nil {
 		fatal("translate agent config", err)
 	}
@@ -165,8 +241,13 @@ func main() {
 		fatal("prime-agent did not become ready", err)
 	}
 
+	controller, err := controllerclient.New(controllerclient.Config{APIURL: runtime.ControlPlaneUrl, AgentName: name})
+	if err != nil {
+		fatal("create controller client", err)
+	}
+	defer controller.Close()
 	appConfig := app.AppConfig{
-		ControlPlaneURL:  runtime.ControlPlaneUrl,
+		ControllerClient: controller,
 		MaxContentLength: runtime.MaxContentLength,
 		AgentCard: a2a.AgentCard{
 			Name:         cmp.Or(runtime.Name, "prime-agent"),
@@ -174,11 +255,16 @@ func main() {
 			Version:      "v1",
 			Capabilities: a2a.AgentCapabilities{Streaming: true},
 		},
-		Port:    fmt.Sprint(cmp.Or(runtime.GetPort(), 80)),
-		AppName: cmp.Or(runtime.Name, "prime-agent"),
-		Logger:  logger,
+		Port:      fmt.Sprint(cmp.Or(runtime.GetPort(), 80)),
+		AppName:   name,
+		Logger:    logger,
+		Telemetry: runtimeTelemetry,
+		Flush:     providers.ForceFlush,
 	}
-	executor := &primeExecutor{url: primeURL, token: token}
+	executor := &primeExecutor{
+		url: primeURL, token: token, tasks: taskstore.New(controller, apia2a.RuntimeIdentityPath),
+		lifecycle: lifecycle, modelProxy: modelProxy, logger: logger,
+	}
 	application, err := app.New(appConfig, executor)
 	if err != nil {
 		fatal("create A2A application", err)
@@ -194,7 +280,7 @@ func startPrime(args []string, extraEnv map[string]string) error {
 	cmd := exec.Command("/usr/local/bin/prime-agent", args...)
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if name != "PRIME_A2A_TOKEN" && name != "KAGENT_BOOTSTRAP_JSON" {
+		if name != "PRIME_A2A_TOKEN" && name != "KAGENT_BOOTSTRAP_JSON" && name != "GUILD_LIFECYCLE_MCP" {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}

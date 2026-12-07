@@ -6,7 +6,7 @@ runtime contract, and forwards turns to Prime Agent's loopback JSON-RPC
 endpoint. It uses the stock kagent task store and controller. Prime Agent
 state is stored under `/data/prime`.
 
-Build the image from this directory and push it to a registry visible to
+Build the image from the repository root and push it to a registry visible to
 atelet. The image uses the official [Prime Agent v0.10.7 release][prime] and
 verifies its Linux archive against the pinned SHA-256. The archive's license
 and third-party notices remain in the image. The shim is built against the
@@ -14,7 +14,7 @@ kagent v1.0.1 source commit.
 
 ```sh
 image=registry.example.com/guild/prime-harness:0.10.7-kagent1.0.1
-docker build -t "$image" .
+docker build -f harnesses/prime/Dockerfile -t "$image" harnesses
 docker push "$image"
 docker inspect --format '{{index .RepoDigests 0}}' "$image"
 ```
@@ -26,8 +26,23 @@ that routes through the shared Gateway.
 
 The shim maps the Agent instructions, model, directory skills, and compatible
 MCP bindings. It skips remote MCP bindings that require approval, declare a
-tool allowlist, or use legacy SSE transport. The Harness does not advertise
-Guild lifecycle hooks, interactive questions, or cancellation. Use an Agent
-and tools configured for those limits.
+tool allowlist, or use legacy SSE transport. Prime supports ordinary streamed
+turns.
+
+Set `GUILD_LIFECYCLE_MCP` on the Harness using the [same event mapping as
+ADK](../adk/README.md#optional-guild-adk-harness). Attach the corresponding
+egress policy to each Agent. It replaces the outbound Authorization marker
+with an Actor JWT on each lifecycle endpoint. The MCP service verifies the
+Actor, resolves the Session owner, and applies the Agent's hook settings.
+Set the Harness annotation `guild.dev/hook-egress-policy` to the stock
+EgressPolicy name so Guild attaches it when an administrator enables hooks.
+
+Prime checks kagent's Session task history before recalling on the first
+prompt. It adds the returned facts as quoted system context to the outbound
+model requests for that turn. OpenAI Completions, OpenAI Responses, and
+Anthropic Messages support this injection. Both A2A histories retain the
+original Member message. Prime calls the successful-turn action with the
+final text artifact when the A2A task completes. Both hooks follow the active
+invocation trace and the turn can continue if an MCP action fails.
 
 [prime]: https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.7

@@ -54,7 +54,7 @@ func TestTranslateCoversKagentConfig(t *testing.T) {
 		},
 	}
 
-	p, err := translate(compiled, dir)
+	p, err := translate(compiled, dir, nil)
 	if err != nil {
 		t.Fatalf("translate: %v", err)
 	}

@@ -29,14 +29,14 @@ type plan struct {
 }
 
 // translate converts the compiled agent config into prime-agent configuration.
-func translate(compiled *configv1.ADKConfig, agentDir string) (*plan, error) {
+func translate(compiled *configv1.ADKConfig, agentDir string, proxy *modelContextProxy) (*plan, error) {
 	agent := compiled.GetAgent()
 	if agent == nil {
 		return nil, errors.New("config has no agent block")
 	}
 	p := &plan{env: map[string]string{}, mcp: map[string]any{}}
 
-	provider, model, thinking, err := writeModels(agent.GetModel(), agentDir)
+	provider, model, thinking, err := writeModels(agent.GetModel(), agentDir, proxy)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ func translate(compiled *configv1.ADKConfig, agentDir string) (*plan, error) {
 
 // writeModels renders models.json from the kagent model config and returns the
 // provider name, model id, and thinking level prime-agent should use.
-func writeModels(model *configv1.ADKModelConfig, agentDir string) (string, string, string, error) {
+func writeModels(model *configv1.ADKModelConfig, agentDir string, proxy *modelContextProxy) (string, string, string, error) {
 	id := model.GetModel()
 	if id == "" {
 		id = os.Getenv("PRIME_MODEL")
@@ -114,6 +114,9 @@ func writeModels(model *configv1.ADKModelConfig, agentDir string) (string, strin
 		return "", "", "", errors.New("config has no model id")
 	}
 	api, baseURL, thinking := providerTransport(model)
+	if proxy != nil {
+		baseURL = proxy.address
+	}
 	provider := "kagent"
 
 	entry := map[string]any{

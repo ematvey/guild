@@ -3,6 +3,8 @@ kind: Harness
 metadata:
   name: prime-default
   namespace: kagent
+  annotations:
+    guild.dev/hooks: v1
 spec:
   byo: {}
   workload:

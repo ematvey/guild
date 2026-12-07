@@ -29,8 +29,10 @@ turns.
 Attach a stock kagent `EgressPolicy` to the Agent to grant each configured
 origin and replace the outbound Authorization marker with an Actor JWT.
 Use a separate origin for routes with other credentials because egress
-credentials apply to an origin. The lifecycle calls leave the tools outside
-the model's catalog.
+credentials apply to an origin. Set the Harness annotation
+`guild.dev/hook-egress-policy` to the policy name so Guild attaches the
+grant when an administrator enables hooks. Lifecycle actions stay outside
+the model's tool catalog.
 
 | Event | MCP arguments | Result |
 | --- | --- | --- |

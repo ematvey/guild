@@ -4,7 +4,9 @@ RUN git init -q /src/kagent \
     && git -C /src/kagent fetch --depth 1 https://github.com/kagent-dev/kagent 558e3d761d8ed2b0d23bfef1867a9d1915210121 \
     && git -C /src/kagent checkout --detach FETCH_HEAD
 WORKDIR /src/kagent/go
-COPY shim/ ./cmd/prime-harness/
+COPY adk/kagent-v1-adk.patch /tmp/lifecycle.patch
+RUN git -C /src/kagent apply --include=go/adk/pkg/mcp/lifecycle.go /tmp/lifecycle.patch
+COPY prime/shim/ ./cmd/prime-harness/
 RUN CGO_ENABLED=0 go build -trimpath -o /out/kagent-prime-harness ./cmd/prime-harness
 
 FROM debian:bookworm-slim
@@ -30,7 +32,7 @@ RUN python3 -m venv /opt/prime-kernel \
        /usr/local/share/prime-agent/prime-agent-runtime requests httpx pyyaml tomli python-dotenv \
        pandas numpy scipy beautifulsoup4 lxml pillow
 COPY --from=shim /out/kagent-prime-harness /usr/local/bin/kagent-prime-harness
-COPY --chmod=0755 entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY --chmod=0755 prime/entrypoint.sh /usr/local/bin/entrypoint.sh
 ENV PI_PACKAGE_DIR=/usr/local/share/prime-agent \
     PRIME_AGENT_KERNEL_PYTHON=/opt/prime-kernel/bin/python
 WORKDIR /data
