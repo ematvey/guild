@@ -7,20 +7,37 @@ import { PageHeader } from "../../desktop/src/components/page-header";
 import { getAssistantToolCatalog, setAssistantTools, type inspectAssistant } from "../../desktop/src/lib/api/settings";
 
 type Agent = Awaited<ReturnType<typeof inspectAssistant>>;
+const GUILD_TOOLS = "guild:tools";
+
 type CatalogEntry = Awaited<ReturnType<typeof getAssistantToolCatalog>>["servers"][number];
 
 function serverTitle(name: string, source?: string) {
+  if (name === GUILD_TOOLS) return "Guild tools";
   if (source === "Agent Gateway") return "Organization tools";
-  if (name.endsWith("-machine-tools-write")) return "Machine write and execute";
-  if (name.endsWith("-machine-tools")) return "Machine tools";
   return name;
 }
 
-export function AssistantTools({ agent, server, onOpenServer, onBack, onSaved }: {
+export function AssistantTabs({ view, onChange }: { view: "tools" | "overview"; onChange: () => void }) {
+  const tabs = [{ id: "tools", label: "Tools" }, { id: "overview", label: "Overview" }] as const;
+  return (
+    <nav aria-label="Agent sections" className="mb-5 flex gap-4 border-b border-border">
+      {tabs.map(({ id, label }) => (
+        <button key={id} type="button" aria-current={id === view ? "page" : undefined}
+          onClick={id === view ? undefined : onChange}
+          className="border-b-2 border-transparent px-1 pb-2 pt-1 text-sm text-muted-foreground hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-foreground">
+          {label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+export function AssistantTools({ agent, server, onOpenServer, onBack, onOverview, onSaved }: {
   agent: Agent;
   server: string | null;
   onOpenServer: (server?: string) => void;
   onBack: () => void;
+  onOverview: () => void;
   onSaved: (agent: Agent) => void;
 }) {
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
@@ -38,8 +55,13 @@ export function AssistantTools({ agent, server, onOpenServer, onBack, onSaved }:
     return () => { active = false; };
   }, [version]);
 
-  const bindings = agent.tools.flatMap(({ mcp }) => mcp?.server?.name ? [{ ...mcp, name: mcp.server.name }] : []);
-  const names = [...new Set([...bindings.map(({ name }) => name), ...catalog.map(({ name }) => name)])];
+  const bindings = agent.tools.flatMap(({ mcp }) => mcp?.server?.name && !agent.guildToolServers.includes(mcp.server.name)
+    ? [{ ...mcp, name: mcp.server.name }] : []);
+  if (agent.guildTools.length && agent.guildProvisioned) bindings.push({
+    name: GUILD_TOOLS, server: { name: GUILD_TOOLS }, tools: agent.guildTools,
+  });
+  const names = [...new Set([...bindings.map(({ name }) => name), ...catalog.map(({ name }) => name)])]
+    .filter((name) => agent.guildProvisioned || name !== GUILD_TOOLS);
   const entries = names.map((name) => {
     const entry = catalog.find((item) => item.name === name);
     const attached = bindings.filter((binding) => binding.name === name);
@@ -47,22 +69,23 @@ export function AssistantTools({ agent, server, onOpenServer, onBack, onSaved }:
   });
   const filtered = entries.filter(({ name, title, entry }) =>
     `${name} ${title} ${entry?.source ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()));
-  const selected = entries.find(({ name }) => name === server);
+  const selected = entries.find(({ name }) => name === (server ?? GUILD_TOOLS));
 
   return (
     <section>
-      <PageHeader title="Tools" description={agent.displayName ?? agent.target}
-        back={{ label: agent.displayName ?? "Agent details", onClick: onBack }}
+      <PageHeader title={agent.displayName ?? agent.target} description="Choose the tools this Agent can use."
+        back={{ label: "Agents", onClick: onBack }}
         actions={<Button size="sm" variant="outline" disabled={discovering} onClick={() => {
-          setDiscoveryError("");
-          setDiscovering(true);
-          setVersion((value) => value + 1);
-        }}><RefreshCw className={discovering ? "animate-spin" : undefined} /> {discovering ? "Refreshing…" : "Refresh catalog"}</Button>} />
+            setDiscoveryError("");
+            setDiscovering(true);
+            setVersion((value) => value + 1);
+          }}><RefreshCw className={discovering ? "animate-spin" : undefined} /> {discovering ? "Refreshing…" : "Refresh catalog"}</Button>} />
+      <AssistantTabs view="tools" onChange={onOverview} />
       {discoveryError && <p role="alert" className="mb-4 text-sm text-destructive">{discoveryError}</p>}
       {!agent.guildProvisioned && <p className="mb-4 text-sm text-muted-foreground">This Agent’s tool bindings are managed in kagent.</p>}
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(14rem,19rem)_minmax(0,1fr)]">
-        <aside aria-label="MCP server directory" className={selected ? "console-panel hidden lg:block" : "console-panel"}>
-          <div className="console-panel-heading">MCP servers</div>
+        <aside aria-label="Tool sources" className={server && selected ? "console-panel hidden lg:block" : selected ? "console-panel order-2 lg:order-none" : "console-panel"}>
+          <div className="console-panel-heading">Tool sources</div>
           <div className="relative mx-3 my-3">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
             <Input type="search" aria-label="Search MCP servers" placeholder="Search servers…" value={search}
@@ -74,12 +97,12 @@ export function AssistantTools({ agent, server, onOpenServer, onBack, onSaved }:
               .sort((a, b) => a.title.localeCompare(b.title));
             if (group === "Discovery unavailable" && !rows.length) return null;
             const items = rows.map(({ name, title, entry, attached }) => {
-              const Icon = entry?.source === "Agent Gateway" ? Network : Server;
+              const Icon = name === GUILD_TOOLS ? Plug : entry?.source === "Agent Gateway" ? Network : Server;
               const count = attached.reduce((total, item) => total + (item.tools?.length ?? 0), 0);
               const status = attached.length
                 ? attached.some(({ tools }) => !tools?.length) ? "All tools attached" : `${count} attached`
                 : entry?.tools ? `${entry.tools.length} tools` : "Catalog unavailable";
-              return <button key={name} type="button" aria-current={server === name ? "page" : undefined}
+              return <button key={name} type="button" aria-current={selected?.name === name ? "page" : undefined}
                 onClick={() => onOpenServer(name)}
                 className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent focus-visible:outline focus-visible:outline-ring/50 aria-[current=page]:bg-accent">
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"><Icon className="size-4" /></span>
@@ -108,7 +131,7 @@ export function AssistantTools({ agent, server, onOpenServer, onBack, onSaved }:
         </aside>
         {selected ? (
           <div className="min-w-0">
-            <Button size="sm" variant="ghost" className="mb-2 lg:hidden" onClick={() => onOpenServer()}>All MCP servers</Button>
+            {server && <Button size="sm" variant="ghost" className="mb-2 lg:hidden" onClick={() => onOpenServer()}>All tool sources</Button>}
             <ServerTools key={selected.name} agent={agent} name={selected.name} title={selected.title}
               entry={selected.entry} bindings={selected.attached} onSaved={onSaved} discovering={discovering} />
           </div>
@@ -150,18 +173,18 @@ function ServerTools({ agent, name, title, entry, bindings, onSaved, discovering
   const editable = agent.guildProvisioned && bindings.length <= 1 && entry?.tools != null;
   const changed = chosen.size !== attached.length || attached.some((tool) => !chosen.has(tool));
   const known = new Set(available.map(({ name }) => name));
-  const tools = [...available, ...attached.filter((name) => !known.has(name)).map((name) => ({ name, description: "Missing from the current catalog" }))]
+  const tools = [...available, ...attached.filter((name) => !known.has(name)).map((name) => ({ name, description: "Missing from the current catalog", requireApproval: false }))]
     .filter(({ name, description }) => `${name} ${description ?? ""}`.toLowerCase().includes(filter.trim().toLowerCase()));
 
   return (
     <div className="console-panel">
       <div className="console-panel-heading flex flex-wrap items-start gap-3">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
-          {entry?.source === "Agent Gateway" ? <Network className="size-5" /> : <Server className="size-5" />}
+          {name === GUILD_TOOLS ? <Plug className="size-5" /> : entry?.source === "Agent Gateway" ? <Network className="size-5" /> : <Server className="size-5" />}
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="break-words">{title}</h2>
-          <p className="break-words text-xs font-normal text-muted-foreground">{title === name ? entry?.source ?? "MCP server" : name}</p>
+          <p className="break-words text-xs font-normal text-muted-foreground">{name === GUILD_TOOLS ? "Project access on a paired machine" : title === name ? entry?.source ?? "MCP server" : entry?.source}</p>
         </div>
         <Badge variant="secondary">{bindings.length ? "Attached" : "Available"}</Badge>
       </div>
@@ -191,7 +214,7 @@ function ServerTools({ agent, name, title, entry, bindings, onSaved, discovering
       </p>}
       {bindings.length > 1 && <p className="px-4 py-3 text-sm text-muted-foreground sm:px-5">This server has multiple bindings. Manage them in kagent.</p>}
       <ul className="max-h-[55vh] divide-y divide-border overflow-y-auto">
-        {tools.map(({ name, description }) => (
+        {tools.map(({ name, description, requireApproval }) => (
           <li key={name}>
             <label className="flex min-w-0 items-start gap-3 px-4 py-3 hover:bg-muted/40 sm:px-5">
               <input type="checkbox" className="mt-1 size-4 shrink-0 accent-primary"
@@ -202,10 +225,11 @@ function ServerTools({ agent, name, title, entry, bindings, onSaved, discovering
                   setSaved(false);
                   setDraft(next);
                 }} />
-              <span className="min-w-0 break-words">
+              <span className="min-w-0 flex-1 break-words">
                 <span className="block text-sm font-medium">{name}</span>
                 {description && <span className="mt-0.5 block whitespace-pre-line text-xs text-muted-foreground">{description}</span>}
               </span>
+              {requireApproval && <Badge variant="secondary" className="shrink-0"><ShieldCheck className="mr-1 size-3" /> Approval required</Badge>}
             </label>
           </li>
         ))}

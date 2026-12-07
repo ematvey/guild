@@ -4,7 +4,7 @@ status: accepted
 
 # Keep reusable memory in scoped Hindsight banks
 
-Hindsight owns the extraction, indexing, retention, and recall of reusable memory for Guild-hosted Agents. Guild owns the identity and access checks that select a bank. kagent Session history supplies conversational continuity, while Hindsight memory carries reusable knowledge across authorized Sessions. This replaces the workspace-backed memory and automatic reflection choices in [ADR 0001](0001-coordinator-worker-harness.md) for the experimental hosted runtime.
+Hindsight owns the extraction, indexing, retention, and recall of reusable memory for Guild-hosted Agents. Guild owns the identity and access checks that select a bank. kagent Session history supplies conversational continuity, while Hindsight memory carries reusable knowledge across authorized Sessions. This replaces the workspace-backed memory and automatic reflection choices in [ADR 0001](0001-coordinator-worker-harness.md) for the hosted runtime.
 
 ## Decision
 
@@ -14,6 +14,6 @@ Hindsight owns the extraction, indexing, retention, and recall of reusable memor
 
 ## Deployed evidence and limits
 
-The experiment exercises owner-only private recall, exclusion of another Member's bank, existing published memory, deletion, and continuation when one bank returns a malformed result. A synthetic Turn combined private recall, attachments, and recovery after a paused approval. The experiment uses an isolated Hindsight database and verified a scratch restore. See the [hosted execution contract](../domain/003-execution.md#memory-and-files), [deployment configuration](../deploy-nuances.md#agent-execution-and-memory), and [bank client](../../apps/server/src/harness/memory.ts).
+The hosted installation exercises owner-only private recall, exclusion of another Member's bank, existing published memory, deletion, and continuation when one bank returns a malformed result. A synthetic Turn combined private recall, attachments, and recovery after a paused approval. The hosted installation uses an isolated Hindsight database and verified a scratch restore. See the [hosted execution contract](../domain/003-execution.md#memory-and-files), [deployment configuration](../deploy-nuances.md#agent-execution-and-memory), and [bank client](../../apps/server/src/harness/memory.ts).
 
 The private and published scopes cover the Guild product. A cross-client memory contract and bulk import of historical workspace memory require separate decisions about scope, consent, and retention.

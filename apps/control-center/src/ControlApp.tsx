@@ -221,6 +221,8 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
   ];
   const activeGroup = groups.find(({ items }) => items.some(({ active }) => active));
   const activePage = activeGroup?.items.find(({ active }) => active)?.label;
+  const agentDetail = route.settingsSection === "guild-agents" ? route.settingsDetail : null;
+  const agentView = agentDetail === "new" ? "Provision Agent" : agentDetail?.endsWith("/overview") ? "Overview" : agentDetail ? "Tools" : null;
   const accountLabel = member?.display_name ?? profile.display_name ?? profile.email;
 
   const sidebar = (
@@ -297,9 +299,15 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         <div className="flex min-w-0 flex-1 flex-col">
           {activeGroup && (
             <nav aria-label="Breadcrumb" className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-4 text-xs sm:px-6 lg:px-8">
-              <span className="truncate text-muted-foreground">{activeGroup.label}</span>
-              <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-              <span className="truncate font-medium">{activePage}</span>
+              {activeGroup.label !== activePage && <>
+                <span className="truncate text-muted-foreground">{activeGroup.label}</span>
+                <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+              </>}
+              {agentView ? <>
+                <a {...nav({ tab: "settings", settingsSection: "guild-agents" })} className="text-muted-foreground hover:text-foreground">Agents</a>
+                <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+                <span className="truncate font-medium">{agentView}</span>
+              </> : <span className="truncate font-medium">{activePage}</span>}
             </nav>
           )}
           <main className="control-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">

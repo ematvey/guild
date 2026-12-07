@@ -1,12 +1,12 @@
 ---
-status: superseded for the experiment by ADR-0003 and ADR-0008
+status: superseded for the hosted installation by ADR-0003 and ADR-0008
 ---
 
 # Persistent coordination within the Agent runtime
 
 This record describes the earlier Guild-owned coordinator and worker design.
-The experiment uses the runtime and memory decisions indexed in the
-[experiment ADRs](README.md). The supersession applies to the experiment,
+The hosted installation uses the runtime and memory decisions indexed in the
+[architecture decisions](README.md). The supersession applies to the hosted installation,
 whose initial snapshot is under review for Develop.
 
 This design specifies the accepted Agent harness variant and identifies implementation details that need concrete choices. The existing [domain model](../domain/001-domain.md) describes the running system; implementation changes update it alongside the code.

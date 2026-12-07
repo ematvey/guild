@@ -56,12 +56,6 @@
   }
 }
 
-@media (width < 64rem) {
-  .control-agent-table :is(th, td):is(:nth-child(2), :nth-child(3)) {
-    display: none;
-  }
-}
-
 html[data-surface="control"] {
   --background: #f7f9fc;
   --card: #ffffff;

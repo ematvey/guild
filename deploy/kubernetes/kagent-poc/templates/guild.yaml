@@ -36,7 +36,7 @@ spec:
       {{- end }}
       containers:
         - name: guild
-          image: {{ required "Set the Guild experiment image" .Values.image | quote }}
+          image: {{ required "Set the Guild server image" .Values.image | quote }}
           imagePullPolicy: IfNotPresent
           envFrom:
             - secretRef:

@@ -1,5 +1,5 @@
 apiVersion: v2
 name: guild-kagent-poc
-description: Guild backed by kagent in an isolated experiment
+description: Guild backed by kagent
 type: application
 version: 0.1.0

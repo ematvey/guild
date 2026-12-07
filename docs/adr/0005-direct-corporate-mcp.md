@@ -20,7 +20,7 @@ Agent Gateway supports MCP tool authorization and upstream token exchange. These
 
 ## Deployed pilot and cutover
 
-The experiment uses one gateway Service with separate Guild Actor and Kubernetes workload paths into one Workspace connector. The workload discovers one Gmail search tool and uses a gateway-assigned Workspace identity. The Actor path exposes a broader catalog and consults Guild for live reach and exact-call approval. Scripted kagent turns verified approved Gmail, Calendar and Drive reads, including path-scoped generic reads, and a Drive file round trip. Ordinary Guild Agents still use the Guild org MCP broker. [Deployed gateway configuration contract](../deploy-nuances.md#mcp-gateway) · [Guild connector and authorization routes](../../apps/server/src/platform/http/org-mcp-tools.ts)
+The hosted installation uses one gateway Service with separate Guild Actor and Kubernetes workload paths into one Workspace connector. The workload discovers one Gmail search tool and uses a gateway-assigned Workspace identity. The Actor path exposes a broader catalog and consults Guild for live reach and exact-call approval. Scripted kagent turns verified approved Gmail, Calendar and Drive reads, including path-scoped generic reads, and a Drive file round trip. Ordinary Guild Agents still use the Guild org MCP broker. [Deployed gateway configuration contract](../deploy-nuances.md#mcp-gateway) · [Guild connector and authorization routes](../../apps/server/src/platform/http/org-mcp-tools.ts)
 
 The isolated Codex CLI 0.174.0 fixture completed native OAuth login from Agent Gateway protected resource metadata using a pre-registered client and S256 PKCE. Codex discovered the catalog, ran a synthetic read, and received an approval link from a write call. The Member approved the exact call through the OAuth page, and Codex retried with the reference in MCP request metadata. The connector dispatched once and rejected replay at the gateway. This exercised the actual client without a model call. The authorization server used loopback HTTP because the CLI fixture could not establish trust in its disposable certificate. Public HTTPS onboarding remains open. [OpenAI MCP authentication](https://developers.openai.com/plugins/build/auth)
 
@@ -50,7 +50,7 @@ tools. Grafana's upstream authorization headers come from a Kubernetes
 Secret referenced by the backend. Slack's upstream account belongs to its
 connector deployment. Restricted service clients completed live reads without
 Guild, and kagent discovered both catalogs through the shared gateway.
-The organization routes also accept a scoped token from the experiment's
+The organization routes also accept a scoped token from the hosted installation's
 Keycloak realm. A direct verifier exercised discovery for Firecrawl, Grafana
 and Slack and completed Grafana and Slack reads. All three routes rejected
 tokens with the wrong audience. A kagent ADK Turn completed a
@@ -85,7 +85,7 @@ token retrieval disabled.
 
 ## Acceptance criteria
 
-- The experimental installation has one Agent Gateway deployment. Its private admin interface serves the configuration for the model and MCP routes used by kagent and direct clients.
+- The isolated installation has one Agent Gateway deployment. Its private admin interface serves the configuration for the model and MCP routes used by kagent and direct clients.
 - With Guild stopped, a separately authenticated client can discover and invoke its permitted shared tools. A write requiring approval uses the same shared service as a request surfaced in Guild.
 - A personal tool works for its connected Member through the shared infrastructure. Requests missing delegation or carrying another Member's identity fail. Provider consent, refresh and revocation work without Guild storing or forwarding upstream credentials.
 - Once each binding is verified, remove the Guild catalog, secret, and broker paths associated with that binding. Preserve existing account grants where the provider permits migration and direct affected Members to reauthorize when it requires fresh consent.
@@ -94,6 +94,6 @@ The organization read routes for Grafana, Slack and Firecrawl use explicit Membe
 
 Native kagent tool bindings must preserve the grant profile of the Guild Agent they replace. A shared kagent Agent can carry a static catalog only when all mapped Guild Agents have compatible grants. Where profiles differ, admit new Sessions to a kagent Agent selected for the applicable grants and retain the binding of existing pinned Sessions until their cutover is verified.
 
-## Experiment cutover
+## Hosted deployment
 
-The experimental Guild server does not publish or broker an organization or personal integration catalog. Agent Gateway serves the external MCP endpoints. kagent AgentTemplates bind their tools. Existing personal connections are outside the migration, and Members reconnect in the shared personal broker. Guild retains Thread, machine, hosted file and approval UI responsibilities.
+The isolated Guild server does not publish or broker an organization or personal integration catalog. Agent Gateway serves the external MCP endpoints. kagent AgentTemplates bind their tools. Existing personal connections are outside the migration, and Members reconnect in the shared personal broker. Guild retains Thread, machine, hosted file and approval UI responsibilities.

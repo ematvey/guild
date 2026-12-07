@@ -1,14 +1,14 @@
 # Architecture decisions
 
-This index covers the Guild experiment and the accepted target for shared model and MCP infrastructure. **Accepted** records a design decision. The evidence
+This index covers the Guild hosted architecture and the accepted target for shared model and MCP infrastructure. **Accepted** records a design decision. The evidence
 column summarizes what the isolated deployment exercised. Corporate OAuth,
 cross-client approvals and normal Agent cutover remain implementation gates.
 The Develop snapshot is tracked as draft PR #116.
 
-| ADR | Decision | Experimental evidence and remaining work |
+| ADR | Decision | Deployment evidence and remaining work |
 | --- | --- | --- |
-| [0001](0001-coordinator-worker-harness.md) | Guild-owned persistent coordinator and workers | Historical design. [0003](0003-kagent-hosted-runtime.md) supersedes hosted execution and scheduling, and [0008](0008-scoped-hindsight-memory.md) supersedes hosted memory in the experiment. |
-| [0002](0002-isolated-experiment-and-deployment-configuration.md) | Develop clone isolation, deployment-owned OIDC, and reduced Control Center | Separate cluster and storage, real sign-in, public Work and Control Center bundles. |
+| [0001](0001-coordinator-worker-harness.md) | Guild-owned persistent coordinator and workers | Historical design. [0003](0003-kagent-hosted-runtime.md) supersedes hosted execution and scheduling, and [0008](0008-scoped-hindsight-memory.md) supersedes hosted memory in the hosted installation. |
+| [0002](0002-isolated-deployment-configuration.md) | Develop clone isolation, deployment-owned OIDC, and reduced Control Center | Separate cluster and storage, real sign-in, public Work and Control Center bundles. |
 | [0003](0003-kagent-hosted-runtime.md) | kagent Sessions, Tasks and schedules on Substrate Actors | Mapped Agent execution, delayed admission, reconnect, stop and linked Routines exercised. Former coordinator parity and live schedule projection remain open. |
 | [0004](0004-thread-history-and-a2a-projection.md) | Guild Thread and Activity projection, A2A and WebSockets, and independent title generation | Cloned history, tool actions, title synchronization and scripted summaries exercised. Live provider summaries remain open. |
 | [0005](0005-direct-corporate-mcp.md) | One shared Agent Gateway for models and MCP, with shared catalog, policies, and personal credential lifecycle outside Guild | One shared Workspace connector serves separate Actor and workload routes. Corporate catalog and client parity, the wider connector set, and broker cutover remain open. |

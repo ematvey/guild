@@ -477,7 +477,7 @@ Traps that cost days: sandbox vs production endpoint (`BadDeviceToken` from a
 debug token), `apns-push-type` missing or wrong, `410` never handled so stale
 tokens pile up, and carrying state in a push that the app cannot re-fetch.
 
-### 8.7 The cheaper experiment
+### 8.7 The lower-cost validation
 
 iOS 16.4+ supports Web Push for web apps added to the Home Screen. It runs
 through APNs, so it needs the same device registry and APNs credentials, and

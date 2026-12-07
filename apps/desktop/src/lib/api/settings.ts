@@ -264,6 +264,8 @@ export function provisionAssistant(name: string, harness: string, modelConfig?: 
 
 type AssistantDetails = RegisteredAssistant & {
     templateName: string | null;
+    guildToolServers: string[];
+    guildTools: string[];
     modelConfig: { name?: string } | null;
     systemPrompt: string | null;
     turnTemplate: { memberHeader: string; delegatedAuthorization: boolean; parts: string } | null;
@@ -279,7 +281,7 @@ export function inspectAssistant(uid: string) {
 }
 
 export function getAssistantToolCatalog() {
-  return request<{ servers: { name: string; source: string; tools: { name: string; description?: string }[] | null }[] }>(
+  return request<{ servers: { name: string; source: string; tools: { name: string; description?: string; requireApproval?: boolean }[] | null }[] }>(
     "GET", `${ASSISTANT_REGISTRY}/tool-catalog`,
   );
 }

@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { IdentityCtx } from "../route-contexts.js";
 import type { ObjectStore } from "../s3.js";
 import { ApiError } from "../errors.js";
-import { AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, agentDisplayNames, configureManagedToolBinding, managedToolCatalog, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
+import { AGENT_AVAILABILITY, AGENT_DISPLAY_NAMES, GUILD_TOOLS_CATALOG, agentDisplayNames, configureManagedToolBinding, managedToolCatalog, inspectKagentAgent, kagentRegistry, reconcileGuildPrompt, MANAGED_AGENT_SETTINGS, managedAgentHarnesses, managedAgentModelConfigs, managedAgentRevision, managedAgentSettings, reconcileGuildAgent, waitForManagedAgentRevision } from "../../harness/kagent.js";
 import { notifyOrgIdentity } from "../store/orgs.js";
 import { sortedJson } from "../domain/json.js";
 import { parseUuidParam, requireJsonBody, requireUser, requireAdminUser, queryParam, bodyBytes } from "./error.js";
@@ -105,7 +105,7 @@ export function registerOrgRoutes(app: FastifyInstance, identity: IdentityCtx, o
     if (!managed) throw ApiError.notFound("Managed Assistant is disabled");
     const uid = parseUuidParam(req, "uid");
     const { server, tools } = requireJsonBody(req);
-    if (typeof server !== "string" || !/^[a-z0-9][a-z0-9.-]*$/.test(server) ||
+    if (typeof server !== "string" || (server !== GUILD_TOOLS_CATALOG && !/^[a-z0-9][a-z0-9.-]*$/.test(server)) ||
       !Array.isArray(tools) || tools.length > 512 || tools.some((name) => typeof name !== "string" || !name || name.length > 256)) {
       throw ApiError.badRequest("Supply an MCP server and a list of tool names");
     }

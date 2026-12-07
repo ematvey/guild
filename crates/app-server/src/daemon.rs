@@ -739,7 +739,7 @@ fn peek_available(raw: isize) -> std::io::Result<u32> {
     Ok(avail)
 }
 
-/// Test/experiment seam: peek the inbound queue via a raw handle.
+/// Test seam: peek the inbound queue via a raw handle.
 #[cfg(windows)]
 pub fn peek_available_pub(raw: isize) -> u32 {
     peek_available(raw).unwrap_or(u32::MAX)

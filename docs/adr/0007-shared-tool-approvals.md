@@ -15,7 +15,7 @@ A shared approval service owns tool approval requests, human decisions, expiry, 
 
 A paused call must produce a client-visible approval reference from which the same invocation can be retried with its receipt. The exact MCP error or result format and how client-specific resume flows carry receipts remain implementation choices. kagent HITL can present and resume the shared decision while the gateway remains its enforcement point.
 
-## Current experiment
+## Hosted installation
 
 Guild applies static shell rules and the approval judge at the kagent
 approval pause. Static forbids take precedence. An undecided call in
@@ -24,7 +24,7 @@ decision requested when the model declines or provides no usable verdict.
 The Thread journal holds these decisions. Guild records the actual tool
 result after resume and omits the ADK confirmation placeholder.
 
-The separate Guild Approvals app uses the experiment's Keycloak realm. Its
+The separate Guild Approvals app uses the hosted installation's Keycloak realm. Its
 inbox, exact-call decisions, argument matching and single-use processor
 claims have been verified using synthetic requests. The shared Gateway
 routes and normal Guild/kagent tool traffic use their existing approval
@@ -32,7 +32,7 @@ paths. A shared live route backed by the new app remains a cutover gate.
 
 ## Pilot verification
 
-The experiment uses the Guild Thread approval journal and a database uniqueness gate. Its authorization callback checks the active Actor's live reach, exact kagent Task, namespaced tool and canonical arguments, and consumes the Guild approval once before the gateway executes. Tests covered argument and tool mismatch and concurrent claiming. A live scripted Workspace read used one receipt per call after Guild recorded approval. This Guild-specific callback claims receipts from the Thread journal. [Guild approval claim](../../apps/server/src/platform/store/thread.ts) · [Gateway authorization callback](../../apps/server/src/platform/http/org-mcp-tools.ts) · [Pilot execution contract](../domain/003-execution.md#tools-and-approval)
+The hosted installation uses the Guild Thread approval journal and a database uniqueness gate. Its authorization callback checks the active Actor's live reach, exact kagent Task, namespaced tool and canonical arguments, and consumes the Guild approval once before the gateway executes. Tests covered argument and tool mismatch and concurrent claiming. A live scripted Workspace read used one receipt per call after Guild recorded approval. This Guild-specific callback claims receipts from the Thread journal. [Guild approval claim](../../apps/server/src/platform/store/thread.ts) · [Gateway authorization callback](../../apps/server/src/platform/http/org-mcp-tools.ts) · [Pilot execution contract](../domain/003-execution.md#tools-and-approval)
 
 In an isolated OAuth fixture, Agent Gateway's HTTP external authorization returned an approval link to both gateway-authenticated test clients and stopped the call before connector dispatch. The TypeScript MCP SDK 1.32.2 exposed the link in a transport error with a 2025-11-25 MCP upstream. The single-target OpenAPI fixture instead advertised 2026-07-28 during initialization, which this SDK rejected. Treat the HTTP denial as evidence of enforcement and link delivery only. A protocol-level approval response and successful retry still need verification in the target clients. [MCP elicitation and protocol compatibility](https://ts.sdk.modelcontextprotocol.io/v2/servers/elicitation)
 

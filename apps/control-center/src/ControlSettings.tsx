@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, Plug, Plus } from "lucide-react";
-import { DataTable } from "@guild/ui/components/data-table";
-import type { ColumnDef } from "@tanstack/react-table";
+import { Bot, ChevronRight, Plus, Search } from "lucide-react";
+import { Badge } from "@guild/ui/components/badge";
+import { Input } from "@guild/ui/components/input";
+import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { PageHeader } from "../../desktop/src/components/page-header";
 import { Button } from "@guild/ui/components/button";
-import { getAssistantRegistry, getManagedAssistant, inspectAssistant, provisionAssistant, saveManagedAssistant, setAssistantAvailability, setAssistantDisplayName } from "../../desktop/src/lib/api/settings";
-import { AssistantTools } from "./AssistantTools";
+import { getAssistantRegistry, getManagedAssistant, type RegisteredAssistant, inspectAssistant, provisionAssistant, saveManagedAssistant, setAssistantAvailability, setAssistantDisplayName } from "../../desktop/src/lib/api/settings";
+import { AssistantTabs, AssistantTools } from "./AssistantTools";
 import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
 import TeamsSection from "./settings/TeamsSection";
@@ -83,7 +84,7 @@ function ManagedAssistantSettings() {
   return (
     <section>
       <PageHeader title="Shared Guild prompt" description="Applies to all Guild-managed Agents and to Agents you provision later." />
-      <div className="max-w-5xl">
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(13rem,17rem)]">
         <section aria-label="Guild system prompt" className="console-panel">
           <h2 className="console-panel-heading">System prompt</h2>
           <div className="space-y-3 p-4 sm:p-5">
@@ -121,7 +122,7 @@ function ManagedAssistantSettings() {
                 <fieldset disabled={saving} className="space-y-4">
                   <label className="grid gap-1 text-sm">
                     <span className="sr-only">System prompt</span>
-                    <textarea className="min-h-80 w-full resize-y rounded-md border border-input bg-background px-3 py-2 leading-relaxed" value={settings.prompt}
+                    <textarea className="min-h-96 w-full resize-y rounded-md border border-input bg-background px-4 py-3 font-mono text-sm leading-relaxed outline-none focus-visible:ring-1 focus-visible:ring-ring/40" value={settings.prompt}
                       maxLength={32768} required
                       onChange={(event) => setSettings({ ...settings, prompt: event.currentTarget.value })} />
                   </label>
@@ -133,6 +134,13 @@ function ManagedAssistantSettings() {
             )}
           </div>
         </section>
+        <aside className="console-panel">
+          <h2 className="console-panel-heading">Prompt scope</h2>
+          <div className="space-y-3 px-4 py-4 text-sm sm:px-5">
+            <Badge variant="secondary">Guild-managed Agents</Badge>
+            <p className="text-muted-foreground">Open an Agent’s Overview to inspect the compiled system prompt and the per-turn context Guild adds.</p>
+          </div>
+        </aside>
       </div>
     </section>
   );
@@ -145,7 +153,8 @@ function AssistantRegistry({ detail, onDetailChange }: {
   const [registry, setRegistry] = useState<Awaited<ReturnType<typeof getAssistantRegistry>>>();
   const [name, setName] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [provisionOpen, setProvisionOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const provisionOpen = detail === "new";
   const [harness, setHarness] = useState("");
   const [modelConfig, setModelConfig] = useState("");
   const [pending, setPending] = useState(false);
@@ -165,96 +174,96 @@ function AssistantRegistry({ detail, onDetailChange }: {
     void work().catch((cause: unknown) => setError(String(cause))).finally(() => setPending(false));
   };
 
-  const section = "guild-agents";
   const title = "Agents";
-  const agents = registry?.agents;
-  const columns: ColumnDef<NonNullable<typeof agents>[number]>[] = [
-    {
-      id: "agent",
-      accessorFn: (agent) => agent.displayName ?? agent.target,
-      header: "Agent",
-      cell: ({ row: { original: agent } }) => (
-        <div>
-          <a href={`/control/settings/${section}/${agent.uid}`} onClick={(event) => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            onDetailChange(agent.uid);
-          }} className="block font-medium text-primary [overflow-wrap:anywhere] hover:underline">{agent.displayName ?? agent.target}</a>
-          {agent.displayName && <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">{agent.target}</p>}
-          <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere] lg:hidden">
-            {agent.harness} · {agent.ready ? "Ready" : "Not ready"}
-          </p>
-        </div>
-      ),
-    },
-    { accessorKey: "harness", header: "Harness", cell: ({ row }) => <span className="break-all">{row.original.harness}</span> },
-    {
-      accessorKey: "ready",
-      header: "Status",
-      cell: ({ row }) => <span className="whitespace-nowrap">{row.original.ready ? "Ready" : "Not ready"}</span>,
-    },
-    {
-      id: "availability",
-      header: "Availability",
-      enableSorting: false,
-      cell: ({ row: { original: agent } }) => (
-        <select aria-label={`Availability of ${agent.target}`} className="w-28 max-w-full rounded-md border border-input bg-background px-1.5 py-1 text-sm sm:w-auto sm:px-2.5"
-          disabled={pending} value={agent.override === null ? "default" : String(agent.override)}
-          onChange={(event) => {
-            const choice = event.currentTarget.value;
-            run(async () => {
-              const updated = await setAssistantAvailability(agent.uid, choice === "default" ? null : choice === "true");
-              setRegistry((current) => current && ({
-                ...current,
-                agents: current.agents.map((entry) => entry.uid === updated.uid ? updated : entry),
-              }));
-            });
-          }}>
-          <option value="default">Default · {agent.guildProvisioned || agent.displayName ? "on" : "off"}</option>
-          <option value="true">Available</option>
-          <option value="false">Hidden</option>
-        </select>
-      ),
-    },
-  ];
+  const agents = registry?.agents ?? [];
+  const query = search.trim().toLowerCase();
+  const matches = agents.filter((agent) =>
+    `${agent.displayName ?? ""} ${agent.target} ${agent.harness}`.toLowerCase().includes(query));
 
-  if (detail) {
+  const selectAvailability = (uid: string, choice: string) => run(async () => {
+    const updated = await setAssistantAvailability(uid, choice === "default" ? null : choice === "true");
+    setRegistry((current) => current && ({
+      ...current,
+      agents: current.agents.map((entry) => entry.uid === uid ? updated : entry),
+    }));
+  });
+  const directory = (selected?: string) => <div className="console-panel self-start">
+    <div className="relative m-3">
+      <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+      <Input type="search" aria-label="Search Agents" placeholder="Search Agents…" className="pl-9"
+        value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
+    </div>
+    {[{ managed: true, title: "Guild-managed Agents" }, { managed: false, title: "External Agents" }].map((group) => {
+      const rows = matches.filter((agent) => agent.guildProvisioned === group.managed);
+      return <section key={group.title} aria-label={group.title} className="border-t border-border p-2">
+        <h2 className="px-2 py-1 text-xs font-semibold text-muted-foreground">{group.title}</h2>
+        {rows.length ? <ul>
+          {rows.map((agent) => <li key={agent.uid}>
+            <a href={`/control/settings/guild-agents/${agent.uid}`} onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              onDetailChange(agent.uid);
+            }} aria-current={selected === agent.uid ? "page" : undefined}
+              className="group flex min-w-0 items-center gap-2.5 rounded-md p-2 outline-none hover:bg-muted/50 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50 aria-[current=page]:bg-accent">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"><Bot className="size-4" /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium" title={agent.target}>{agent.displayName ?? agent.target}</span>
+                <span className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+                  <span className={`size-1.5 shrink-0 rounded-full ${agent.ready ? "bg-emerald-500" : "bg-amber-500"}`} />
+                  <span className="truncate">{agent.ready ? "Ready" : "Not ready"} · {agent.harness}</span>
+                </span>
+              </span>
+              <ChevronRight className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground" />
+            </a>
+          </li>)}
+        </ul> : <p className="px-2 py-3 text-xs text-muted-foreground">{query ? "No matching Agents." : "No Agents in this group."}</p>}
+      </section>;
+    })}
+  </div>;
+
+  if (detail && !provisionOpen) {
     const [uid, page, server] = detail.split("/");
-    const toolRoute = page === "tools" ? { server: server ?? null } : null;
-    return <AssistantDetails key={uid} uid={uid!} listTitle={title}
+    const toolRoute = page === "overview" ? null : { server: server ?? null };
+    return <div className="grid min-w-0 items-start gap-4 2xl:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)]">
+      {error && <p role="alert" className="text-sm text-destructive 2xl:col-span-2">{error}</p>}
+      <aside className="hidden 2xl:block" aria-label="Agent directory">{registry && directory(uid)}</aside>
+      <AssistantDetails key={uid} uid={uid!}
+      availability={registry?.agents.find((agent) => agent.uid === uid)} pendingAvailability={pending}
+      onAvailability={(value) => selectAvailability(uid!, value)}
       toolRoute={toolRoute} onOpenTools={(server) => onDetailChange(server ? `${uid}/tools/${server}` : `${uid}/tools`)}
-      onClose={() => onDetailChange(toolRoute ? uid! : null)}
+      onOpenOverview={() => onDetailChange(`${uid}/overview`)}
+      onClose={() => onDetailChange(toolRoute ? null : uid!)}
       onRename={(displayName) => setRegistry((current) => current && ({
         ...current, agents: current.agents.map((agent) => agent.uid === uid ? { ...agent, displayName, available: agent.override ?? (agent.guildProvisioned || !!displayName) } : agent),
-      }))} />;
+      }))} />
+    </div>;
   }
 
   return (
     <section>
       <PageHeader
         title={title}
-        actions={registry ? <Button type="button" size="sm"
-          aria-expanded={provisionOpen} aria-controls="guild-provision-agent"
-          onClick={() => setProvisionOpen((open) => !open)}>
-          {provisionOpen ? <ChevronDown /> : <Plus />} Provision Agent
-        </Button> : undefined}
+        description={!provisionOpen ? "Manage Guild Agents and choose which Agents appear in Work." : undefined}
+        back={provisionOpen ? { label: "Agents", onClick: () => onDetailChange(null) } : undefined}
+        actions={registry && !provisionOpen ? <Button type="button" size="sm"
+          onClick={() => onDetailChange("new")}><Plus /> Provision Agent</Button> : undefined}
       />
       {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
-      {registry && (
-        <form id="guild-provision-agent" hidden={!provisionOpen} className="mb-4 space-y-3 rounded-md border border-border bg-card p-4 sm:p-5" onSubmit={(event) => {
+      {registry && provisionOpen && (
+        <form className="console-panel max-w-3xl space-y-4 p-4 sm:p-5" onSubmit={(event) => {
           event.preventDefault();
           run(async () => {
             const created = await provisionAssistant(name, harness, modelConfig || undefined, displayName);
             const next = await getAssistantRegistry();
             setRegistry(next);
             const agent = next.agents.find(({ target }) => target === created.target);
-            if (agent) onDetailChange(agent.uid);
+            onDetailChange(agent?.uid ?? null);
             setName("");
             setDisplayName("");
-            setProvisionOpen(false);
           });
         }}>
-          <h3 className="text-sm font-semibold">New Guild Agent</h3>
+          <div><h2 className="text-base font-semibold">New Guild Agent</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Choose an installed harness and model configuration.</p></div>
           <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2" disabled={pending}>
             <label className="grid gap-1 text-sm">
               Guild name
@@ -287,28 +296,25 @@ function AssistantRegistry({ detail, onDetailChange }: {
           </fieldset>
         </form>
       )}
-      <div className="space-y-6">
-        {[{ managed: true, title: "Guild-managed Agents" }, { managed: false, title: "External Agents" }].map((group) => (
-          <section key={group.title} className="space-y-2" aria-label={group.title}>
-            <h2 className="text-base font-semibold">{group.title}</h2>
-            <DataTable
-              columns={columns}
-              data={agents?.filter((agent) => agent.guildProvisioned === group.managed) ?? (error ? [] : null)}
-              search={(agent) => `${agent.displayName ?? ""} ${agent.target} ${agent.harness}`}
-              searchPlaceholder={group.managed ? "Search Guild-managed Agents" : "Search external Agents"}
-              empty={<p className="p-5 text-sm text-muted-foreground">No Agents match your search.</p>}
-              className="control-agent-table"
-            />
-          </section>
-        ))}
-      </div>
+      {!registry && !error && <SkeletonRows rows={4} />}
+      {registry && !provisionOpen && (
+        <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(17rem,23rem)_minmax(0,1fr)]">
+          {directory()}
+          <div className="console-panel hidden min-h-72 flex-col items-center justify-center px-6 py-10 text-center lg:flex">
+            <Bot className="mb-3 size-7 text-muted-foreground" />
+            <h2 className="font-semibold">Select an Agent</h2>
+            <p className="mt-1 max-w-xs text-sm text-muted-foreground">View its tools, runtime configuration and availability in Work.</p>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
 
-function AssistantDetails({ uid, listTitle, toolRoute, onOpenTools, onClose, onRename }: {
-  toolRoute: { server: string | null } | null; onOpenTools: (server?: string) => void;
-  uid: string; listTitle: string; onClose: () => void; onRename: (name: string | null) => void;
+function AssistantDetails({ uid, toolRoute, onOpenTools, onOpenOverview, availability, pendingAvailability, onAvailability, onClose, onRename }: {
+  availability?: RegisteredAssistant; pendingAvailability: boolean; onAvailability: (value: string) => void;
+  toolRoute: { server: string | null } | null; onOpenTools: (server?: string) => void; onOpenOverview: () => void;
+  uid: string; onClose: () => void; onRename: (name: string | null) => void;
 }) {
   const [agent, setAgent] = useState<Awaited<ReturnType<typeof inspectAssistant>>>();
   const [error, setError] = useState("");
@@ -327,16 +333,17 @@ function AssistantDetails({ uid, listTitle, toolRoute, onOpenTools, onClose, onR
     return () => { mounted = false; };
   }, [uid]);
   if (toolRoute && agent) {
-    return <AssistantTools agent={agent} server={toolRoute.server} onOpenServer={onOpenTools} onBack={onClose} onSaved={setAgent} />;
+    return <AssistantTools agent={agent} server={toolRoute.server} onOpenServer={onOpenTools} onBack={onClose} onOverview={onOpenOverview} onSaved={setAgent} />;
   }
 
   return (
-    <section>
+    <section className="min-w-0">
       <PageHeader
         title={agent?.displayName ?? agent?.target ?? "Agent details"}
         description={agent && (agent.guildProvisioned ? "Guild-provisioned Agent" : "External Agent")}
-        back={{ label: listTitle, onClick: onClose }}
+        back={{ label: "Tools", onClick: onClose }}
       />
+      <AssistantTabs view="overview" onChange={() => onOpenTools()} />
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {!agent && !error && <p role="status" className="text-sm text-muted-foreground">Loading Agent…</p>}
       {agent && <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
@@ -363,11 +370,20 @@ function AssistantDetails({ uid, listTitle, toolRoute, onOpenTools, onClose, onR
                 {renaming ? "Saving…" : "Save name"}
               </Button>
           </form>
+          {availability && <label className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3 text-sm sm:px-5">
+            <span>Work availability</span>
+            <select aria-label="Work availability" className="rounded-md border border-input bg-background px-2 py-1 text-sm"
+              disabled={pendingAvailability} value={availability.override === null ? "default" : String(availability.override)}
+              onChange={(event) => onAvailability(event.currentTarget.value)}>
+              <option value="default">Default · {availability.guildProvisioned || availability.displayName ? "on" : "off"}</option>
+              <option value="true">Available</option>
+              <option value="false">Hidden</option>
+            </select>
+          </label>}
           <dl className="console-facts">
             {([
               ["kagent slug", agent.target], ["Harness", agent.harness], ["Agent template", agent.templateName ?? "Inline"],
-              ["Model configuration", agent.modelConfig?.name ?? "Harness default"], ["Ready revision", agent.revision ?? "Pending"],
-              ["Desired revision", agent.desiredRevision ?? "Pending"], ["Resource UID", agent.uid],
+              ["Model configuration", agent.modelConfig?.name ?? "Harness default"],
             ]).map(([label, value]) => (
               <div key={label} className="min-w-0">
                 <dt className="text-muted-foreground">{label}</dt>
@@ -377,33 +393,23 @@ function AssistantDetails({ uid, listTitle, toolRoute, onOpenTools, onClose, onR
           </dl>
         </div>
         <section className="console-panel self-start">
-          <div className="console-panel-heading flex flex-wrap items-center justify-between gap-2">
-            <h2>Tools</h2>
-            <Button size="sm" variant="outline" onClick={() => onOpenTools()}>
-              {agent.guildProvisioned ? "Manage tools" : "View tools"} <ChevronRight />
-            </Button>
-          </div>
-          {agent.tools.length ? (
-            <ul className="divide-y divide-border">
-              {agent.tools.map((binding, index) => (
-                <li key={index} className="flex min-w-0 items-center gap-3 px-4 py-3 sm:px-5">
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"><Plug className="size-4" /></span>
-                  <div className="min-w-0">
-                    <p className="break-words text-sm font-medium">{binding.mcp?.server?.name ?? binding.subAgent?.name ?? "Tool binding"}</p>
-                    {binding.mcp && <p className="text-xs text-muted-foreground">
-                      {binding.mcp.tools?.length ? `${binding.mcp.tools.length} selected` : "All available tools"}
-                      {binding.mcp.requireApproval ? " · Approval required" : ""}
-                    </p>}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="px-4 py-4 text-sm text-muted-foreground sm:px-5">No tools attached.</p>}
-          <div className="space-y-2 border-t border-border px-4 py-3 text-sm sm:px-5">
-            {agent.egressPolicies.length > 0 && <p className="break-words text-muted-foreground">Egress policies · {agent.egressPolicies.join(", ")}</p>}
-            {agent.conditions.length > 0 && <details>
-              <summary className="cursor-pointer font-medium">kagent conditions</summary>
-              <ul className="mt-2 space-y-1 text-muted-foreground">
+          <h2 className="console-panel-heading">Runtime</h2>
+          <div className="space-y-4 p-4 sm:p-5">
+            <Badge variant="secondary">{agent.ready ? "Ready" : "Not ready"}</Badge>
+            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              {[
+                ["Active revision", agent.revision ?? "Pending"],
+                ["Desired revision", agent.desiredRevision ?? "Pending"],
+                ["Egress policies", agent.egressPolicies.join(", ") || "None"],
+                ["Resource UID", agent.uid],
+              ].map(([label, value]) => <div key={label} className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd className="mt-1 break-words">{value}</dd>
+              </div>)}
+            </dl>
+            {agent.conditions.length > 0 && <details className="border-t border-border pt-3">
+              <summary className="cursor-pointer text-sm font-medium">kagent conditions</summary>
+              <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
                 {agent.conditions.map((condition) => <li key={condition.type}>{condition.type} · {condition.reason}{condition.message ? ` · ${condition.message}` : ""}</li>)}
               </ul>
             </details>}

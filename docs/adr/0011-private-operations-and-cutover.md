@@ -4,7 +4,7 @@ status: accepted
 
 # Keep operator access private and gate the cutover
 
-The isolated experiment uses a Develop data and configuration clone, separate backing services, and a public Guild origin protected by the configured identity provider. Keep kagent administration on a tailnet-only endpoint. Allow the dashboard workload to reach its controller on the controller API port. The controller, object store, signer and private MCP listeners use internal access rules.
+The isolated deployment uses a Develop data and configuration clone, separate backing services, and a public Guild origin protected by the configured identity provider. Keep kagent administration on a tailnet-only endpoint. Allow the dashboard workload to reach its controller on the controller API port. The controller, object store, signer and private MCP listeners use internal access rules.
 
 Keep fixture Agents, mock tools, credentials, and deployment addresses in installation-owned configuration. The product repository holds generic deployment artifacts. Save the gateway topology, workload bindings, upstream image references and patches, and restoration procedures as part of the operating configuration. Protect snapshots and secrets at rest. When a ServiceAccount is recreated, re-render gateway policy with its current UID and issuer keys before allowing it to call tools.
 
@@ -15,7 +15,7 @@ Keep fixture Agents, mock tools, credentials, and deployment addresses in instal
 - Prove cross-client catalog and principal parity, a delegated read, and an approved test write on the same shared MCP service before switching the normal Guild Agent bindings. Verify denied requests, stale grants and revisions, changed arguments, receipt replay, attribution and client-facing approval behavior. Keep the current broker available until those gates pass.
 - Treat a tool dispatch with an uncertain outcome as a reconciliation case. The rollback must preserve receipts, prevent repeat dispatch, and leave linked Tasks observable. An image or config rollback must also preserve each data store and credential boundary.
 
-## Experimental evidence and gaps
+## Deployment evidence and gaps
 
 The isolated release passed public HTTPS and OIDC login, a browser check for the reduced administration surface, and a private kagent dashboard test covering the actual Agents, Models, MCP servers, Namespaces and Sessions APIs. The dashboard needed a network-policy rule for the UI pods to reach the controller. Verified scratch restores covered all three PostgreSQL stores and existing integration configuration, encrypted credentials, grants and bundle fingerprints. The encrypted connector topology snapshot covers the shared listener and its identity resources. A scratch signer reconstructed on the installation host signed the same challenge and denied unauthorized identities and scopes. A different-host restore, a cross-client test write and normal broker cutover remain open.
 
@@ -23,7 +23,7 @@ The isolated release passed public HTTPS and OIDC login, a browser check for the
 
 ## Shared gateway deployment
 
-Operate one Agent Gateway deployment in the experiment with a private admin
+Operate one Agent Gateway deployment in the hosted installation with a private admin
 interface. Bind the model and MCP callers to the appropriate listeners or
 routes. Preserve route-level identity checks and network isolation when
 consolidating. Verify model routing, shared and personal tool access, and
@@ -47,7 +47,7 @@ deployment trust boundaries.
 [Agent Gateway's kagent integration guide](https://agentgateway.dev/docs/kubernetes/latest/integrations/agent-runtimes/kagent/) ·
 [kagent's Agent Gateway model setup](https://www.kagent.dev/docs/kagent/latest/setup/model-providers/byo-agentgateway/)
 
-The experiment serves models, direct corporate MCP, connector traffic and
+The hosted installation serves models, direct corporate MCP, connector traffic and
 Actor-facing proxies from one active Agent Gateway data plane. The private
 dashboard reports the Kubernetes-managed gateway. Existing service names route
 to that data plane. Corporate Actor delegation, native approval and Workspace
@@ -67,6 +67,6 @@ The tailnet MCP endpoint forwards only the corporate MCP route, explicit organiz
 
 The Keycloak roster for Guild sign-in must allow the Guild client’s requested `offline_access` scope before the issuer changes. Verify that the admission scope, the connector grants, and the login permissions correspond to the intended Members. A verified roster and a working test account do not establish that an existing administrator can complete a real sign-in.
 
-The experiment runs one shared Agent Gateway data plane. Retire inactive stand-alone gateway workloads after verifying that they have no running replicas. Compatibility Services that route to the shared data plane remain available while installations update their endpoint configuration.
+The hosted installation runs one shared Agent Gateway data plane. Retire inactive stand-alone gateway workloads after verifying that they have no running replicas. Compatibility Services that route to the shared data plane remain available while installations update their endpoint configuration.
 
-The experiment can start with a fresh database and one explicitly seeded operator in Keycloak. The experimental issuer configuration is local to that installation. Develop and production use Google. Existing experimental Member and personal connection records are outside the reset.
+The hosted installation can start with a fresh database and one explicitly seeded operator in Keycloak. The installation issuer configuration is local to that installation. Develop and production use Google. Existing Member and personal connection records are outside the reset.

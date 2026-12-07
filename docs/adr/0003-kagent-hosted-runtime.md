@@ -16,6 +16,6 @@ Use kagent for hosted Agent execution and Agent Substrate for Actor placement an
 
 ## Pilot evidence and open work
 
-The default Guild Assistant and mapped Agents execute through kagent. The experiment verifies delayed admission, live cancellation, restart reattachment, and linked native Routine creation, updates, trigger, and terminal delivery. Changes `604f9d3e`, `b599a85f`, `8db6dae2`, `1ed41ccb`, and `76bb7a08` record the recovery, cancellation, and scheduler boundaries. Recovery behavior depends on kagent's supported Task and checkpoint lifecycle. Full product equivalence for former coordinator features and in-progress scheduled execution visibility remains open.
+The default Guild Assistant and mapped Agents execute through kagent. The hosted installation verifies delayed admission, live cancellation, restart reattachment, and linked native Routine creation, updates, trigger, and terminal delivery. Changes `604f9d3e`, `b599a85f`, `8db6dae2`, `1ed41ccb`, and `76bb7a08` record the recovery, cancellation, and scheduler boundaries. Recovery behavior depends on kagent's supported Task and checkpoint lifecycle. Full product equivalence for former coordinator features and in-progress scheduled execution visibility remains open.
 
-This decision governs hosted execution in the experiment and supersedes the persistent Guild coordinator execution and scheduling design in [ADR 0001](0001-coordinator-worker-harness.md) for that scope. See [execution](../domain/003-execution.md).
+This decision governs hosted execution in the hosted installation and supersedes the persistent Guild coordinator execution and scheduling design in [ADR 0001](0001-coordinator-worker-harness.md) for that scope. See [execution](../domain/003-execution.md).

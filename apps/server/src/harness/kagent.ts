@@ -418,7 +418,7 @@ export async function inspectKagentAgent(config: Config, uid: string, names: Rec
     systemPromptFrom?: object;
     promptTemplate?: object;
     tools?: {
-      mcp?: { server?: { name?: string }; tools?: string[]; requireApproval?: boolean };
+      mcp?: { server?: { name?: string; kind?: string; namespace?: string }; tools?: string[]; requireApproval?: boolean };
       subAgent?: { name?: string };
     }[];
   };
@@ -428,8 +428,13 @@ export async function inspectKagentAgent(config: Config, uid: string, names: Rec
     if (found.ok) template = (await found.json() as { spec: Template }).spec;
     else await found.body?.cancel();
   }
+  const guildToolServers = agent.guildProvisioned ? [...new Set(guildMachineBindings(managed).map(({ server }) => server))] : [];
+  const guildTools = guildMachineBindings(managed).flatMap(({ server, names }) => names.filter((name) =>
+    template?.tools?.some(({ mcp }) => mcp?.server?.name === server && mcp.server.kind === "RemoteMCPServer"
+      && !mcp.server.namespace && (!mcp.tools?.length || mcp.tools.includes(name)))));
   return {
     ...agent, templateName: ref ?? null,
+    guildToolServers, guildTools,
     modelConfig: template?.modelConfig ?? null,
     systemPrompt: agent.guildProvisioned && !template?.systemPromptFrom && !template?.promptTemplate
       ? template?.systemPrompt ?? null : null,
@@ -474,8 +479,23 @@ export async function inspectKagentAgent(config: Config, uid: string, names: Rec
   };
 }
 
-const MACHINE_READ_TOOLS = ["project_status", "project_read_text"];
-const MACHINE_WRITE_TOOLS = ["project_write_text", "project_execute"];
+export const GUILD_TOOLS_CATALOG = "guild:tools";
+const MACHINE_READ_TOOLS = [
+  { name: "project_status", description: "Check whether the bound Project is available on the paired machine." },
+  { name: "project_read_text", description: "Read text files within the bound Project." },
+];
+const MACHINE_WRITE_TOOLS = [
+  { name: "project_write_text", description: "Write text files within the bound Project." },
+  { name: "project_execute", description: "Run a command in the bound Project on the paired machine." },
+];
+
+function guildMachineBindings(managed: NonNullable<KagentConfig["managedAgent"]>) {
+  const read = managed.machineTools ?? "guild-machine-tools";
+  return [
+    { server: read, names: MACHINE_READ_TOOLS.map(({ name }) => name), requireApproval: false },
+    { server: managed.machineWriteTools ?? read, names: MACHINE_WRITE_TOOLS.map(({ name }) => name), requireApproval: true },
+  ];
+}
 
 export async function managedToolCatalog(managed: NonNullable<KagentConfig["managedAgent"]>, gatewayToken?: string) {
   const [namespace] = managed.target.split("/") as [string];
@@ -489,14 +509,9 @@ export async function managedToolCatalog(managed: NonNullable<KagentConfig["mana
     metadata: { name: string };
     status?: { discoveredTools?: { name: string; description?: string }[] };
   }[] };
-  return Promise.all(items.map(async ({ metadata: { name }, status }) => {
+  const machineServers = new Set(guildMachineBindings(managed).map(({ server }) => server));
+  const servers = await Promise.all(items.filter(({ metadata }) => !machineServers.has(metadata.name)).map(async ({ metadata: { name }, status }) => {
     const source = name === managed.organizationMcpServer ? "Agent Gateway" : "kagent";
-    const machineRead = managed.machineTools ?? "guild-machine-tools";
-    const machineWrite = managed.machineWriteTools ?? machineRead;
-    if (name === machineRead || name === machineWrite) {
-      const names = [...(name === machineRead ? MACHINE_READ_TOOLS : []), ...(name === machineWrite ? MACHINE_WRITE_TOOLS : [])];
-      return { name, source, tools: names.map((name) => ({ name, description: "" })) };
-    }
     if (source === "Agent Gateway" && gatewayToken && managed.organizationMcpUrl) {
       try {
         const peer = await mcpConnect(managed.organizationMcpUrl, { authorization: `Bearer ${gatewayToken}` }, AbortSignal.timeout(10_000), "error");
@@ -508,6 +523,14 @@ export async function managedToolCatalog(managed: NonNullable<KagentConfig["mana
     }
     return { name, source, tools: status?.discoveredTools ?? null };
   }));
+  return [{
+    name: GUILD_TOOLS_CATALOG,
+    source: "Guild",
+    tools: [
+      ...MACHINE_READ_TOOLS.map((tool) => ({ ...tool, requireApproval: false })),
+      ...MACHINE_WRITE_TOOLS.map((tool) => ({ ...tool, requireApproval: true })),
+    ],
+  }, ...servers];
 }
 
 export async function configureManagedToolBinding(
@@ -516,7 +539,10 @@ export async function configureManagedToolBinding(
   const [namespace, name] = target.split("/") as [string, string];
   const request = await kubernetesKagent(namespace);
   const path = `/agenttemplates/${name}`;
-  const machineWrite = managed.machineWriteTools ?? managed.machineTools ?? "guild-machine-tools";
+  const machine = guildMachineBindings(managed);
+  if (server !== GUILD_TOOLS_CATALOG && machine.some((binding) => binding.server === server)) {
+    throw ApiError.badRequest("Manage these bindings through Guild tools");
+  }
   const current = await request(path, "GET");
   if (!current.ok) {
     await current.body?.cancel();
@@ -530,18 +556,30 @@ export async function configureManagedToolBinding(
   };
   if (metadata.annotations?.[GUILD_AGENT_OWNER] !== target) throw ApiError.forbidden("Guild does not own this AgentTemplate");
   const currentTools = spec.tools ?? [];
-  const matches = currentTools.filter((binding) => binding.mcp?.server?.name === server
-    && binding.mcp.server.kind === "RemoteMCPServer" && !binding.mcp.server.namespace);
-  if (matches.length > 1) throw ApiError.badRequest("This MCP server has multiple bindings. Edit them in kagent.");
+  const grouped = server === GUILD_TOOLS_CATALOG;
+  const matches = currentTools.filter(({ mcp }) => mcp?.server?.kind === "RemoteMCPServer"
+    && !mcp.server.namespace && (grouped ? machine.some((binding) => binding.server === mcp.server?.name) : mcp.server.name === server));
+  if (!grouped && matches.length > 1) throw ApiError.badRequest("This MCP server has multiple bindings. Edit them in kagent.");
+  if (grouped && matches.some(({ mcp }) => mcp?.tools?.some((tool) =>
+    !machine.some((binding) => binding.server === mcp.server?.name && binding.names.includes(tool))))) {
+    throw ApiError.badRequest("This Agent has additional machine bindings. Manage them in kagent.");
+  }
   const updatedTools = currentTools.filter((binding) => !matches.includes(binding));
-  const existing = matches[0]?.mcp;
-  if (tools.length > 0) updatedTools.push({ mcp: {
-    ...existing,
-    server: { kind: "RemoteMCPServer", name: server },
-    tools,
-    ...(server === machineWrite && tools.some((tool) => MACHINE_WRITE_TOOLS.includes(tool))
-      ? { requireApproval: true } : {}),
-  } });
+  if (grouped) {
+    for (const binding of machine) {
+      const selected = tools.filter((tool) => binding.names.includes(tool));
+      if (!selected.length) continue;
+      const approvalAlreadyRequired = matches.some(({ mcp }) => mcp?.server?.name === binding.server
+        && mcp.requireApproval && (!mcp.tools?.length || selected.some((tool) => mcp.tools?.includes(tool))));
+      updatedTools.push({ mcp: {
+        server: { kind: "RemoteMCPServer", name: binding.server },
+        tools: selected,
+        requireApproval: binding.requireApproval || approvalAlreadyRequired,
+      } });
+    }
+  } else if (tools.length > 0) {
+    updatedTools.push({ mcp: { ...matches[0]?.mcp, server: { kind: "RemoteMCPServer", name: server }, tools } });
+  }
   const updated = await request(path, "PATCH", [
     { op: "test", path: "/metadata/resourceVersion", value: metadata.resourceVersion },
     { op: "add", path: "/spec/tools", value: updatedTools },
@@ -634,8 +672,8 @@ export async function reconcileGuildAgent(managed: NonNullable<KagentConfig["man
     systemPrompt: guildSystemPrompt(systemPrompt),
     modelConfig: { name: managed.modelConfig },
     tools: [
-      { mcp: { server: machine, tools: MACHINE_READ_TOOLS } },
-      { mcp: { server: { ...machine, name: managed.machineWriteTools ?? machine.name }, tools: MACHINE_WRITE_TOOLS, requireApproval: true } },
+      { mcp: { server: machine, tools: MACHINE_READ_TOOLS.map(({ name }) => name) } },
+      { mcp: { server: { ...machine, name: managed.machineWriteTools ?? machine.name }, tools: MACHINE_WRITE_TOOLS.map(({ name }) => name), requireApproval: true } },
       ...(managed.organizationMcpServer ? [{
         mcp: { server: { kind: "RemoteMCPServer", name: managed.organizationMcpServer } },
       }] : []),
