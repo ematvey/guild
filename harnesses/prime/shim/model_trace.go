@@ -51,11 +51,19 @@ func (tool modelToolCall) part() map[string]any {
 	return map[string]any{"type": "tool_call", "id": tool.ID, "name": tool.Function.Name, "arguments": tool.Function.Arguments}
 }
 
-func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy, limit int) {
+func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy, limit int, turn *modelTurn) {
 	ctx, span := otel.Tracer("guild.prime").Start(r.Context(), "chat",
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("gen_ai.operation.name", "chat")))
-	defer span.End()
+	held := false
+	defer func() {
+		if !held {
+			span.End()
+		}
+	}()
+	if turn != nil {
+		turn.finishModel("", limit)
+	}
 	r = r.WithContext(ctx)
 	if limit <= 0 || !span.IsRecording() {
 		proxy.ServeHTTP(w, r)
@@ -74,6 +82,7 @@ func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.Re
 	r.Header.Set("Accept-Encoding", "identity")
 	observed := *proxy
 	var encoding string
+	succeeded := false
 	var capture cappedModelCapture
 	capture.limit = max(limit, 256<<10)
 	observed.ModifyResponse = func(response *http.Response) error {
@@ -83,6 +92,7 @@ func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.Re
 		}
 		if response.StatusCode == http.StatusOK {
 			encoding = response.Header.Get("Content-Encoding")
+			succeeded = true
 			response.Body = &prefixedBody{Reader: io.TeeReader(response.Body, &capture), Closer: response.Body}
 		}
 		return nil
@@ -92,7 +102,11 @@ func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.Re
 	if strings.EqualFold(encoding, "gzip") {
 		data = decodeChatCapture(data, capture.limit)
 	}
-	traceChatOutput(span, data, limit)
+	hasOutput := traceChatOutput(span, data, limit)
+	if turn != nil && succeeded && !hasOutput {
+		turn.awaitModelOutput(span, limit)
+		held = true
+	}
 }
 
 func decodeChatCapture(data []byte, limit int) []byte {
@@ -191,7 +205,7 @@ func (b *cappedModelCapture) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func traceChatOutput(span trace.Span, data []byte, limit int) {
+func traceChatOutput(span trace.Span, data []byte, limit int) bool {
 	var text strings.Builder
 	tools := map[int]modelToolCall{}
 	consume := func(payload []byte) {
@@ -269,4 +283,5 @@ func traceChatOutput(span trace.Span, data []byte, limit int) {
 		setTraceJSON(span, "gen_ai.output.messages", messages, limit)
 		setTraceJSON(span, "langfuse.observation.output", messages, limit)
 	}
+	return len(parts) > 0
 }

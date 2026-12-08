@@ -86,7 +86,11 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 		setTurnTrace(span, "input", "user", input, p.captureBytes)
 		p.beginLifecycle(ctx, ec, input)
 		if p.modelProxy != nil {
-			defer p.modelProxy.turn.Store(nil)
+			defer func() {
+				if turn := p.modelProxy.turn.Swap(nil); turn != nil {
+					turn.closeModel()
+				}
+			}()
 		}
 		client, err := p.dial(ctx)
 		if err != nil {
@@ -116,6 +120,11 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 				case *a2a.TaskStatusUpdateEvent:
 					if value.Status.State == a2a.TaskStateCompleted {
 						setTurnTrace(span, "output", "assistant", answer, p.captureBytes)
+						if p.modelProxy != nil {
+							if turn := p.modelProxy.turn.Load(); turn != nil {
+								turn.finishModel(answer, p.captureBytes)
+							}
+						}
 					}
 					if p.lifecycle != nil && p.lifecycle.SuccessfulTurn != nil && input != "" && value.Status.State == a2a.TaskStateCompleted && answer != "" && !retained {
 						retained = true

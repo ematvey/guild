@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,8 +22,55 @@ import (
 const maxModelBody = 32 << 20
 
 type modelTurn struct {
-	span   trace.SpanContext
-	quoted string
+	span         trace.SpanContext
+	quoted       string
+	mu           sync.Mutex
+	lastModel    trace.Span
+	finalAnswer  string
+	closed       bool
+	modelEndedAt time.Time
+}
+
+func (turn *modelTurn) finishModel(answer string, limit int) {
+	turn.mu.Lock()
+	defer turn.mu.Unlock()
+	if answer != "" {
+		turn.finalAnswer = answer
+	}
+	turn.flushModel(answer, limit)
+}
+
+func (turn *modelTurn) closeModel() {
+	turn.mu.Lock()
+	defer turn.mu.Unlock()
+	turn.closed = true
+	turn.flushModel("", 0)
+}
+
+func (turn *modelTurn) flushModel(answer string, limit int) {
+	if turn.lastModel == nil {
+		return
+	}
+	span := turn.lastModel
+	if answer != "" {
+		setTurnTrace(span, "output", "assistant", answer, limit)
+		setTraceJSON(span, "langfuse.observation.output", []traceMessage{
+			{"assistant", []map[string]any{{"type": "text", "content": answer}}},
+		}, limit)
+	}
+	span.End(trace.WithTimestamp(turn.modelEndedAt))
+	turn.lastModel = nil
+}
+
+func (turn *modelTurn) awaitModelOutput(span trace.Span, limit int) {
+	turn.mu.Lock()
+	defer turn.mu.Unlock()
+	turn.flushModel("", 0)
+	turn.lastModel = span
+	turn.modelEndedAt = time.Now()
+	if turn.closed || turn.finalAnswer != "" {
+		turn.flushModel(turn.finalAnswer, limit)
+	}
 }
 
 type modelContextProxy struct {
@@ -55,7 +103,7 @@ func startModelContextProxy(upstream, api string, captureBytes int) (*modelConte
 			}
 		}
 		if api == "openai-completions" && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
-			traceChatRequest(w, r, bridge, captureBytes)
+			traceChatRequest(w, r, bridge, captureBytes, local.turn.Load())
 			return
 		}
 		bridge.ServeHTTP(w, r)

@@ -73,7 +73,7 @@ func TestPrimeChatTraceHandlesCompressedResponse(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"fixture"}`))
 	request.Header.Set("Accept-Encoding", "gzip, br")
 	response := httptest.NewRecorder()
-	traceChatRequest(response, request, httputil.NewSingleHostReverseProxy(target), 8192)
+	traceChatRequest(response, request, httputil.NewSingleHostReverseProxy(target), 8192, nil)
 	if response.Header().Get("Content-Encoding") != "gzip" || !bytes.Contains(decodeChatCapture(response.Body.Bytes(), 8192), []byte("compressed fixture reply")) {
 		t.Fatal("proxy did not preserve compressed upstream bytes")
 	}
@@ -85,4 +85,25 @@ func TestPrimeChatTraceHandlesCompressedResponse(t *testing.T) {
 		}
 	}
 	t.Fatal("missing decoded reply in the model span")
+}
+
+func TestPrimeFinalReplyFillsMissingModelOutput(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	t.Cleanup(func() { _ = provider.Shutdown(t.Context()) })
+	_, span := provider.Tracer("prime-test").Start(t.Context(), "chat")
+	turn := &modelTurn{}
+	turn.awaitModelOutput(span, 8192)
+	turn.finishModel("final Prime reply", 8192)
+	turn.finishModel("duplicate", 8192)
+	rows := exporter.GetSpans()
+	if len(rows) != 1 {
+		t.Fatalf("got %d spans", len(rows))
+	}
+	for _, attr := range rows[0].Attributes {
+		if string(attr.Key) == "langfuse.observation.output" && strings.Contains(attr.Value.AsString(), "final Prime reply") {
+			return
+		}
+	}
+	t.Fatal("final reply was not captured")
 }
