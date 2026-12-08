@@ -117,6 +117,65 @@ export async function deleteRoutineRow(pool: PlatformPool | PoolClient, agentId:
   return res.rowCount !== 0;
 }
 
+export interface UnlinkedRoutineSchedule {
+  id: string;
+  agent_id: string;
+  personal: boolean;
+  org_id: string;
+  user_id: string;
+  name: string;
+  schedule: string;
+  timezone: string;
+  prompt: string;
+  enabled: boolean;
+}
+
+export async function unlinkedRecurringRoutines(
+  pool: PlatformPool, orgId: string, userId: string, routineId?: string,
+): Promise<UnlinkedRoutineSchedule[]> {
+  const { rows } = await pool.query<UnlinkedRoutineSchedule>(
+    `SELECT r.id, a.id AS agent_id, a.is_personal AS personal, a.org_id,
+            COALESCE(r.created_by_user_id, a.owner_user_id) AS user_id,
+            r.name, r.schedule, r.timezone, r.prompt, r.enabled
+       FROM agent_routines r
+       JOIN agents a ON a.id = r.agent_id
+       WHERE r.kagent_schedule_id IS NULL
+         AND r.kagent_schedule_deleted_at IS NULL
+         AND r.kind = 'cron'
+         AND r.schedule IS NOT NULL
+         AND a.org_id = $1
+         AND a.status = 'active'
+         AND COALESCE(r.created_by_user_id, a.owner_user_id) = $2
+         AND ($3::uuid IS NULL OR r.id = $3)
+       ORDER BY r.created_at ASC, r.id ASC`,
+    [orgId, userId, routineId ?? null],
+  );
+  return rows;
+}
+
+export async function linkRoutineSchedule(
+  pool: PlatformPool,
+  routineId: string,
+  agentId: string,
+  scheduleId: string,
+  paused: boolean,
+  nextRunAt: Date | null,
+): Promise<AgentRoutine | null> {
+  const { rows } = await pool.query<Record<string, unknown>>(
+    `WITH r AS (
+       UPDATE agent_routines
+          SET kagent_schedule_id = $3::uuid,
+              kagent_schedule_paused = $4::boolean,
+              kagent_next_execution_at = $5::timestamptz,
+              updated_at = now()
+        WHERE id = $1 AND agent_id = $2 AND kagent_schedule_id IS NULL
+        RETURNING *
+     ) SELECT ${ROUTINE_COLUMNS} FROM r`,
+    [routineId, agentId, scheduleId, paused, nextRunAt],
+  );
+  return rows[0] ? toRoutine(rows[0]) : null;
+}
+
 export interface LinkedRoutineSchedule {
   id: string;
   schedule_id: string;

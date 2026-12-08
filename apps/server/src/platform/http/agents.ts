@@ -304,7 +304,7 @@ export function registerAgentRoutes(
   auth: IdentityCtx,
   infra: InfraContext,
   chats: ChatsCtx,
-  schedules: Pick<KagentSchedules, "createRoutine" | "updateRoutine" | "triggerRoutine" | "deleteRoutine">,
+  schedules: Pick<KagentSchedules, "createRoutine" | "updateRoutine" | "triggerRoutine" | "migrateRoutine" | "deleteRoutine">,
 ): void {
   const store = chats.runtime.agents;
   const integrationAccess = new IntegrationAccessStore(infra.pool);
@@ -756,6 +756,15 @@ export function registerAgentRoutes(
     }
     const run = await schedules.triggerRoutine(user.org_id, user.id, agentId, routine.id, routineRequestKey(req));
     return sendJson(reply, { run, chat_id: null });
+  });
+
+  app.post("/api/v1/agents/:id/routines/:rid/migrate", async (req, reply) => {
+    const user = await requireUser(auth, req);
+    const agentId = parseUuidParam(req, "id");
+    const { agent } = await requireRoutineAccess(req, user, agentId, "manage");
+    requireActiveAgent(agent);
+    const routine = await schedules.migrateRoutine(user.org_id, user.id, agentId, parseUuidParam(req, "rid"));
+    return sendJson(reply, { routine });
   });
 
   app.get("/api/v1/agents/:id/routines/:rid/delivery-chat", async (req, reply) => {

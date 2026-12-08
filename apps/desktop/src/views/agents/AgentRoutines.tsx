@@ -6,7 +6,7 @@ import { PageHeader } from "../../components/page-header";
 import { Button } from "@guild/ui/components/button";
 import { nextRunLabel } from "../../lib/relative-time";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
-import { getScheduledTaskDeliveryChat, listRoutineRuns, runRoutine, updateRoutine, type AgentRoutine, type AgentRun } from "./agents-api";
+import { getScheduledTaskDeliveryChat, listRoutineRuns, migrateRoutine, runRoutine, updateRoutine, type AgentRoutine, type AgentRun } from "./agents-api";
 import { upsertRun, useAgentRoutines, useAgentRunUpdates } from "./agents-store";
 import type { AgentsRoute } from "./agents-route";
 import { ErrorState, LoadingRows, RunStatusBadge, ToneBadge } from "./agent-ui";
@@ -169,6 +169,7 @@ function RoutineDetail({
   const [runs, setRuns] = useState<AgentRun[] | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const [migrating, setMigrating] = useState(false);
   const [openingDelivery, setOpeningDelivery] = useState(false);
   const [deliveryMessage, setDeliveryMessage] = useState<string | null>(null);
 
@@ -201,6 +202,18 @@ function RoutineDetail({
       setActionError(err instanceof Error ? err.message : "Could not run the scheduled task.");
     } finally {
       setRunning(false);
+    }
+  };
+
+  const migrateNow = async () => {
+    setMigrating(true);
+    setActionError(null);
+    try {
+      await migrateRoutine(agentId, routineId);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not migrate the scheduled task to kagent.");
+    } finally {
+      setMigrating(false);
     }
   };
 
@@ -298,6 +311,14 @@ function RoutineDetail({
               <Button variant="outline" onClick={() => void runNow()} disabled={running}>
                 {running ? <Loader2 className="animate-spin" /> : <Play />}
                 Run now
+              </Button>
+            </div>
+          )}
+          {canManage && !routine.schedule_managed_by && routine.kind === "cron" && (
+            <div className="flex items-center gap-1">
+              <Button variant="outline" onClick={() => void migrateNow()} disabled={migrating}>
+                {migrating && <Loader2 className="animate-spin" />}
+                Migrate to kagent
               </Button>
             </div>
           )}

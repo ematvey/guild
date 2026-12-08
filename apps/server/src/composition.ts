@@ -274,6 +274,12 @@ export class PlatformContext implements PlatformStores {
     return vapidKeys(this.kv);
   }
 
+  onOidcLogin(user: { org_id: string; id: string }): void {
+    void this.kagentSchedules.migrateUserRoutines(user.org_id, user.id).catch((err: unknown) => {
+      this.log.warn({ err, userId: user.id }, "kagent Routine auto-migration failed");
+    });
+  }
+
   private assistantRegistryTimer?: ReturnType<typeof setInterval>;
 
   private async assistantOptions(orgId: string) {

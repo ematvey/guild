@@ -3,7 +3,8 @@ import { Client, credentials, Metadata, status } from "@grpc/grpc-js";
 import type { Logger } from "pino";
 import protobuf from "protobufjs";
 import {
-  insertRoutine, linkedRoutineSchedules, projectRoutineSchedule, type LinkedRoutineSchedule,
+  insertRoutine, linkedRoutineSchedules, linkRoutineSchedule, projectRoutineSchedule,
+  unlinkedRecurringRoutines, type LinkedRoutineSchedule,
 } from "../agents/store/routines.js";
 import { getRoutine, routineFields, updateRoutine, type CreateRoutineInput, type UpdateRoutineInput } from "../agents/routines.js";
 import { ApiError } from "../platform/errors.js";
@@ -310,6 +311,60 @@ export class KagentSchedules {
       throw new ApiError(502, "schedule_unavailable", "Could not verify the kagent execution");
     }
     return this.deps.agents.runs.projectTriggeredRun(link, execution.id, created);
+  }
+
+  async migrateRoutine(orgId: string, userId: string, agentId: string, routineId: string) {
+    const existing = await getRoutine(this.pool, agentId, routineId);
+    if (existing.schedule_managed_by === "kagent") return existing;
+    if (existing.kind !== "cron" || !existing.schedule) {
+      throw ApiError.badRequest("Only recurring cron Routines can be migrated to kagent");
+    }
+    const [row] = await unlinkedRecurringRoutines(this.pool, orgId, userId, routineId);
+    if (!row || row.agent_id !== agentId) {
+      throw ApiError.forbidden("Only the routine creator can migrate this schedule to kagent");
+    }
+    const target = this.config.agents.get(row.agent_id) ?? (row.personal ? this.config.personalAgent : undefined);
+    if (!target) throw ApiError.conflict("agent_not_configured", "This Agent has no kagent mapping");
+    const [namespace, name] = target.split("/");
+    const { token, principal: owner } = await this.admissionFor(orgId, userId);
+    const requestId = createHash("sha256").update(JSON.stringify(["migrate-routine", row.id])).digest("hex");
+    const response = await this.request<ScheduleResponse>("CreateScheduledRun", token, {
+      requestId,
+      agent: { namespace, name },
+      config: {
+        name: row.name,
+        prompt: row.prompt,
+        schedule: row.schedule,
+        timeZone: row.timezone,
+        paused: !row.enabled,
+      },
+    }).catch((error: unknown) => this.scheduleActionError(error));
+    const upstream = response?.scheduledRun;
+    if (!upstream?.config || !isUuid(upstream.id) || upstream.creator !== owner ||
+      upstream.deletedAt || upstream.agent?.namespace !== namespace || upstream.agent?.name !== name) {
+      throw new ApiError(502, "schedule_unavailable", "Could not confirm schedule migration with kagent");
+    }
+    const paused = upstream.config.paused;
+    const nextRunAt = paused ? null : date(upstream.nextExecutionTime);
+    const linked = await linkRoutineSchedule(this.pool, row.id, row.agent_id, upstream.id, paused, nextRunAt);
+    return linked ?? getRoutine(this.pool, agentId, routineId);
+  }
+
+  async migrateUserRoutines(orgId: string, userId: string): Promise<number> {
+    if (!this.deps.oidc) return 0;
+    const candidates = await unlinkedRecurringRoutines(this.pool, orgId, userId);
+    let migrated = 0;
+    for (const row of candidates) {
+      const target = this.config.agents.get(row.agent_id) ?? (row.personal ? this.config.personalAgent : undefined);
+      if (!target) continue;
+      try {
+        await this.migrateRoutine(orgId, userId, row.agent_id, row.id);
+        migrated++;
+      } catch (err: unknown) {
+        this.log.warn({ err, routineId: row.id, userId }, "kagent Routine auto-migration skipped");
+      }
+    }
+    return migrated;
   }
 
   async deleteRoutine(orgId: string, userId: string, agentId: string, routineId: string): Promise<boolean> {

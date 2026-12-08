@@ -92,6 +92,8 @@ export interface IdentityCtx {
   readonly idpRecheck: IdpRecheck;
   /** The server's VAPID pair, minted on first use. */
   pushKeys(): Promise<VapidKeys>;
+  /** Optional post-OIDC-login hook (e.g. migrating legacy routines to kagent). */
+  onOidcLogin?(user: UserRow): void;
 }
 
 /** The chats lane: chat/thread stores, the turn-command journal, the agent

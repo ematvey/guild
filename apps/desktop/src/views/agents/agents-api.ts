@@ -213,6 +213,13 @@ export function runRoutine(id: string, routineId: string): Promise<{ run: AgentR
   );
 }
 
+export function migrateRoutine(id: string, routineId: string): Promise<{ routine: AgentRoutine }> {
+  return request(
+    "POST",
+    `${agentBase(id)}/routines/${encodeURIComponent(routineId)}/migrate`,
+  );
+}
+
 export function getScheduledTaskDeliveryChat(agentId: string, taskId: string): Promise<{ chat_id: string | null }> {
   return request("GET", `${agentBase(agentId)}/routines/${encodeURIComponent(taskId)}/delivery-chat`);
 }
