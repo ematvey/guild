@@ -59,7 +59,7 @@ are verified.
 
 Before replacing a kagent admission principal, reconcile live Guild Thread Session references against kagent’s persisted creator and the verified identity mapping. Preserve access to referenced Sessions and retain unrelated kagent Sessions with their own owners. The cutover does not rewrite identities based on identifier shape alone.
 
-The Keycloak admission scope maps an administrator-managed Session owner claim for previously mapped Members. The gateway accepts that claim only on a verified token for the kagent admission audience. kagent uses it to preserve the existing Session owner, while connector authorization uses the independently verified issuer and subject. The scope and owner claim confer no integration grants.
+All kagent sessions use the canonical verified principal `human|<issuer>|<sub>` stamped by Agent Gateway from the verified OIDC ID token. No custom owner-claim mapping is required; cutover aligns Guild's `users.oidc_issuer`/`oidc_subject` with the installation's Keycloak realm.
 
 A federated sign-in bootstrap requires the upstream identity provider to accept the exact broker callback. Verify that the broker receives the callback and links the upstream identity to the verified existing Member before changing the Guild issuer. Keep the issuer cutover independent of the gateway’s connector configuration.
 

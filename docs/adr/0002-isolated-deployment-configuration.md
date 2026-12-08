@@ -42,4 +42,4 @@ verified.
 
 The hosted installation is running separately with real OIDC sign-in, cloned data, and verified public bundles. Deployments verified independent effective endpoints and storage, private dashboard API access, and scratch restores of the Guild, Hindsight, and kagent databases. Changes `4b4bf495`, `794a8911`, and `f0c1c624` carry the deployment-owned OIDC and Control Center decisions. A successful restore on another host and a production promotion are separate gates.
 
-See [deployment configuration](../deploy-nuances.md), [clients](../clients.md), and the [hosted deployment chart](../../deploy/kubernetes/kagent-poc/).
+See [deployment configuration](../deploy-nuances.md), [clients](../clients.md), and the [hosted deployment chart](../../deploy/kubernetes/guild/).

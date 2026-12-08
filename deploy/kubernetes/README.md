@@ -1,6 +1,6 @@
 # Guild on Kubernetes
 
-The chart in `kagent-poc` deploys Guild and its network policies. It can provision ClickHouse and S3-compatible object storage. Provision PostgreSQL, kagent with its durable database and Substrate workers, Hindsight, and agentgateway in the installation before deploying Guild. Use separate databases and buckets for each installation.
+The chart in `guild` deploys Guild and its network policies. It can provision ClickHouse and S3-compatible object storage. Provision PostgreSQL, kagent with its durable database and Substrate workers, Hindsight, and agentgateway in the installation before deploying Guild. Use separate databases and buckets for each installation.
 
 ## Configuration
 
@@ -23,7 +23,7 @@ For HTTPS behind a proxy, set `publicOrigin` to the external origin. OIDC provid
 ## Apply and verify
 
 ```bash
-helm upgrade --install guild deploy/kubernetes/kagent-poc \
+helm upgrade --install guild deploy/kubernetes/guild \
   --kube-context "$context" --namespace "$namespace" --create-namespace \
   -f "$values" --wait --timeout 10m
 kubectl --context "$context" -n "$namespace" rollout status deploy/guild

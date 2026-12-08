@@ -80,4 +80,12 @@ export class KvStore {
       [key, value],
     );
   }
+
+  /** Deletes matching `(key, value)` pairs; skips entries whose value is null. */
+  async deleteMatching(entries: readonly [string, string | null][]): Promise<void> {
+    const pairs = entries.filter((entry): entry is [string, string] => entry[1] !== null);
+    if (pairs.length === 0) return;
+    const tuples = pairs.map((_, idx) => `($${idx * 2 + 1}, $${idx * 2 + 2})`).join(", ");
+    await this.pool.query(`DELETE FROM server_kv WHERE (key, value) IN (${tuples})`, pairs.flat());
+  }
 }

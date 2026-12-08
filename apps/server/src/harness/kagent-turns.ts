@@ -14,7 +14,7 @@ import { memberMessageEntry, memberMessageOf } from "../chats/member-message.js"
 import { withTransaction, type PlatformPool } from "../platform/db.js";
 import { HOSTED_FILE_HEADERS, hostedFileUrl } from "../platform/store/attachments.js";
 import type { IdpRecheck } from "../platform/idp-recheck.js";
-import { insertEvent } from "../platform/store/thread.js";
+import { hasEvent, insertEvent } from "../platform/store/thread.js";
 import { approvalDecisionEvent, approvalRequestEvent, assistantMessageEvent, threadEventText, toolResultEvent, turnErrorEvent, userMessageEvent } from "../platform/domain/thread-events.js";
 import { modalityOf } from "../platform/domain/mime.js";
 import { sortedJson } from "../platform/domain/json.js";
@@ -490,11 +490,8 @@ export class KagentTurns {
     const requestId = kagentEventId(`approval:${id}`);
     await withTransaction(this.pool, async (db) => {
       await this.stores.turnCommands.lockHostedCommand(command.chat_id, command.id, db);
-      const active = await db.query(`SELECT 1 FROM turn_commands WHERE id=$1 AND invocation_id=$2 AND status='running'
-        AND COALESCE(payload->>'kagent_stop_requested','false') <> 'true'`, [command.id, command.invocation_id]);
-      if (active.rowCount !== 1) return;
-      const existing = await db.query("SELECT 1 FROM thread_events WHERE id=$1", [requestId]);
-      if (existing.rowCount) return;
+      if (!(await this.stores.turnCommands.isHostedRunning(command.id, command.invocation_id, db))) return;
+      if (await hasEvent(db, requestId)) return;
       await insertEvent(db, command.chat_id, requestId, request);
       if (approved !== undefined) {
         const reason = shell?.kind === "deny" ? shell.reason : judge?.reason;

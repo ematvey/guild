@@ -62,6 +62,12 @@ function pageOf(rows: readonly MessageEventDb[], limit: number): { rows: Message
   return { rows: rows.slice(0, limit).map((row) => ({ ...row, seq: Number(row.seq) })), more };
 }
 
+/** Checks whether one thread event id has already been journaled. */
+export async function hasEvent(client: PoolClient, eventId: string): Promise<boolean> {
+  const existing = await client.query("SELECT 1 FROM thread_events WHERE id = $1", [eventId]);
+  return Boolean(existing.rowCount);
+}
+
 /** Inserts one event row (an id conflict returns the existing row) and
  *  notifies `guild_thread_committed` inside the caller's transaction. */
 export async function insertEvent(

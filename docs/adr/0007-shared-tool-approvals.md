@@ -30,9 +30,9 @@ claims have been verified using synthetic requests. The shared Gateway
 routes and normal Guild/kagent tool traffic use their existing approval
 paths. A shared live route backed by the new app remains a cutover gate.
 
-## Pilot verification
+## Verification
 
-The hosted installation uses the Guild Thread approval journal and a database uniqueness gate. Its authorization callback checks the active Actor's live reach, exact kagent Task, namespaced tool and canonical arguments, and consumes the Guild approval once before the gateway executes. Tests covered argument and tool mismatch and concurrent claiming. A live scripted Workspace read used one receipt per call after Guild recorded approval. This Guild-specific callback claims receipts from the Thread journal. [Guild approval claim](../../apps/server/src/platform/store/thread.ts) · [Gateway authorization callback](../../apps/server/src/platform/http/org-mcp-tools.ts) · [Pilot execution contract](../domain/003-execution.md#tools-and-approval)
+The shared approval processor, HTTPS decision page, and PostgreSQL store enforce exact-call decisions across Guild and direct MCP clients through Agent Gateway's ExtMCP guardrail. [Guild approval claim](../../apps/server/src/platform/store/thread.ts) · [Execution contract](../domain/003-execution.md#tools-and-approval)
 
 In an isolated OAuth fixture, Agent Gateway's HTTP external authorization returned an approval link to both gateway-authenticated test clients and stopped the call before connector dispatch. The TypeScript MCP SDK 1.32.2 exposed the link in a transport error with a 2025-11-25 MCP upstream. The single-target OpenAPI fixture instead advertised 2026-07-28 during initialization, which this SDK rejected. Treat the HTTP denial as evidence of enforcement and link delivery only. A protocol-level approval response and successful retry still need verification in the target clients. [MCP elicitation and protocol compatibility](https://ts.sdk.modelcontextprotocol.io/v2/servers/elicitation)
 
@@ -58,7 +58,7 @@ The private Guild pilot handles configured corporate tool decisions through the 
 
 Native Codex and Claude Code connected directly to the live private Gateway with OAuth bearers issued by the pilot realm. Each discovered the connector, performed a read, requested a write, and retried after approval through the corporate decision page. Each test counted one write and verified replay denial. Those write tests acquired the OAuth bearers outside the clients. Both native clients also completed S256 PKCE through live Gateway discovery with their own client registrations. Claude confirmed an authenticated MCP connection and Codex discovered tools and performed a read. Claude requests the offline access scope.
 
-Before retiring the Guild broker, verify the [corporate MCP cutover](0005-direct-corporate-mcp.md#deployed-pilot-and-cutover) with the shared approval page and Guild chat against the same records. Include revoked grants, changed arguments and connector revision, expiry, concurrent replay and cross-client audit attribution. Use a reversible test write on an isolated connector target and count upstream dispatches.
+Before retiring any remaining broker path, verify the [corporate MCP cutover](0005-direct-corporate-mcp.md#hosted-gateway-deployment-and-cutover) with the shared approval page and Guild chat against the same records. Include revoked grants, changed arguments and connector revision, expiry, concurrent replay and cross-client audit attribution. Use a reversible test write on an isolated connector target and count upstream dispatches.
 
 ## Gateway transport
 

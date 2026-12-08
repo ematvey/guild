@@ -337,10 +337,11 @@ export class PlatformContext implements PlatformStores {
         await migrateKagentRegistryMetadata(managed, availability, names);
       }
       if (settings !== null || availability !== null || names !== null) {
-        await this.pool.query(
-          "DELETE FROM server_kv WHERE (key, value) IN (($1, $2), ($3, $4), ($5, $6))",
-          [managedSettingsKey, settings, AGENT_AVAILABILITY, availability, AGENT_DISPLAY_NAMES, names],
-        );
+        await this.kv.deleteMatching([
+          [managedSettingsKey, settings],
+          [AGENT_AVAILABILITY, availability],
+          [AGENT_DISPLAY_NAMES, names],
+        ]);
       }
     }
     await this.chats.reconcileAllGenerating();

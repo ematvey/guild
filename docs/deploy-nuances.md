@@ -267,7 +267,7 @@ Notes:
 
 ## 4. Cluster specifics
 
-- The chart at `deploy/kubernetes/kagent-poc` installs Guild and its network policies and can provision ClickHouse and object storage. The [Helm guide](../deploy/kubernetes/README.md) describes its dependencies.
+- The chart at `deploy/kubernetes/guild` installs Guild and its network policies and can provision ClickHouse and object storage. The [Helm guide](../deploy/kubernetes/README.md) describes its dependencies.
 - kagent runs hosted Tasks and Sessions on Substrate. Hindsight stores scoped memory.
 - Registry bundles and attachments live in the installation's S3 bucket.
 

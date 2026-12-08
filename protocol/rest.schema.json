@@ -17,37 +17,9 @@
     "ThreadEventCompaction": { "$ref": "#/$defs/ThreadEventCompaction" },
     "ThreadEventApprovalRequest": { "$ref": "#/$defs/ThreadEventApprovalRequest" },
     "ThreadEventApprovalDecision": { "$ref": "#/$defs/ThreadEventApprovalDecision" },
-    "ThreadQuestion": {
-      "type": "object",
-      "required": ["question", "choices", "multiple"],
-      "additionalProperties": false,
-      "properties": {
-        "question": { "type": "string" },
-        "choices": { "type": "array", "items": { "type": "string" } },
-        "multiple": { "type": "boolean" }
-      }
-    },
-    "ThreadEventQuestionRequest": {
-      "type": "object",
-      "required": ["type", "request_id", "questions"],
-      "additionalProperties": false,
-      "properties": {
-        "type": { "const": "question_request" },
-        "request_id": { "type": "string", "format": "uuid" },
-        "questions": { "type": "array", "items": { "$ref": "#/$defs/ThreadQuestion" } },
-        "asked_by": { "type": "string" }
-      }
-    },
-    "ThreadEventQuestionAnswer": {
-      "type": "object",
-      "required": ["type", "request_id", "answers"],
-      "additionalProperties": false,
-      "properties": {
-        "type": { "const": "question_answer" },
-        "request_id": { "type": "string", "format": "uuid" },
-        "answers": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } }
-      }
-    },
+    "ThreadQuestion": { "$ref": "#/$defs/ThreadQuestion" },
+    "ThreadEventQuestionRequest": { "$ref": "#/$defs/ThreadEventQuestionRequest" },
+    "ThreadEventQuestionAnswer": { "$ref": "#/$defs/ThreadEventQuestionAnswer" },
     "ThreadEventTurnError": { "$ref": "#/$defs/ThreadEventTurnError" },
     "ThreadEventChildSpawned": { "$ref": "#/$defs/ThreadEventChildSpawned" },
     "ThreadEventChildResult": { "$ref": "#/$defs/ThreadEventChildResult" },
@@ -305,6 +277,37 @@
           "type": "boolean",
           "description": "Omitted when false. Present and true when nobody was waiting for the decision."
         }
+      }
+    },
+    "ThreadQuestion": {
+      "type": "object",
+      "required": ["question", "choices", "multiple"],
+      "additionalProperties": false,
+      "properties": {
+        "question": { "type": "string" },
+        "choices": { "type": "array", "items": { "type": "string" } },
+        "multiple": { "type": "boolean" }
+      }
+    },
+    "ThreadEventQuestionRequest": {
+      "type": "object",
+      "required": ["type", "request_id", "questions"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "question_request" },
+        "request_id": { "type": "string", "format": "uuid" },
+        "questions": { "type": "array", "items": { "$ref": "#/$defs/ThreadQuestion" } },
+        "asked_by": { "type": "string" }
+      }
+    },
+    "ThreadEventQuestionAnswer": {
+      "type": "object",
+      "required": ["type", "request_id", "answers"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "question_answer" },
+        "request_id": { "type": "string", "format": "uuid" },
+        "answers": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } }
       }
     },
     "ThreadEventTurnError": {

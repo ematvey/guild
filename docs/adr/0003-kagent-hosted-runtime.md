@@ -14,8 +14,8 @@ Use kagent for hosted Agent execution and Agent Substrate for Actor placement an
 - Create, edit, pause, trigger, and delete linked Routine schedules through kagent. Project terminal occurrences once by upstream execution ID. Guild owns delivery to a Routine feed or new Thread, access, and Activity. Preserve historical unlinked Routines as readable records.
 - Keep each member or workload's identity explicit at the boundaries. A Substrate Actor credential identifies execution. Guild derives Member authority for its product, while gateway policy governs direct connector execution.
 
-## Pilot evidence and open work
+## Verification and current scope
 
-The default Guild Assistant and mapped Agents execute through kagent. The hosted installation verifies delayed admission, live cancellation, restart reattachment, and linked native Routine creation, updates, trigger, and terminal delivery. Changes `604f9d3e`, `b599a85f`, `8db6dae2`, `1ed41ccb`, and `76bb7a08` record the recovery, cancellation, and scheduler boundaries. Recovery behavior depends on kagent's supported Task and checkpoint lifecycle. Full product equivalence for former coordinator features and in-progress scheduled execution visibility remains open.
+The default Guild Assistant and mapped Agents execute through kagent. Hosted deployments run delayed admission, live cancellation, restart reattachment, and linked native Routine creation, updates, trigger, and terminal delivery through kagent. Existing cron Routines migrate in place on OIDC login or explicit request while retaining run history and delivery settings. Recovery behavior depends on kagent's supported Task and checkpoint lifecycle.
 
-This decision governs hosted execution in the hosted installation and supersedes the persistent Guild coordinator execution and scheduling design in [ADR 0001](0001-coordinator-worker-harness.md) for that scope. See [execution](../domain/003-execution.md).
+This decision governs hosted execution and supersedes the persistent Guild coordinator execution and scheduling design in [ADR 0001](0001-coordinator-worker-harness.md) for hosted deployments. See [execution](../domain/003-execution.md).

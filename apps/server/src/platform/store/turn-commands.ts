@@ -234,6 +234,15 @@ export class TurnCommandStore {
     await db.query("SELECT id FROM turn_commands WHERE id = $1 AND chat_id = $2 FOR UPDATE", [commandId, chatId]);
   }
 
+  async isHostedRunning(commandId: string, invocationId: string, db: PoolClient): Promise<boolean> {
+    const active = await db.query(
+      `SELECT 1 FROM turn_commands WHERE id = $1 AND invocation_id = $2 AND status = 'running'
+       AND COALESCE(payload->>'kagent_stop_requested', 'false') <> 'true'`,
+      [commandId, invocationId],
+    );
+    return active.rowCount === 1;
+  }
+
   async finish(id: string, invocation: string, failed: boolean): Promise<void> {
     await this.pool.query(
       "UPDATE turn_commands SET status = $3, finished_at = coalesce(finished_at, now()) WHERE id = $1 AND invocation_id = $2 AND finished_at IS NULL",

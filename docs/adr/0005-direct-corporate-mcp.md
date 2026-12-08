@@ -18,9 +18,9 @@ kagent Actors, Claude, Codex, and other MCP clients connect directly to MCP endp
 
 Agent Gateway supports MCP tool authorization and upstream token exchange. These capabilities inform the design. Integration and client compatibility require separate verification. [Gateway authorization](https://agentgateway.dev/docs/kubernetes/latest/documentation/security/authorization/) · [Gateway MCP token exchange](https://agentgateway.dev/docs/kubernetes/latest/documentation/security/backend-authn/token-exchange/mcp/)
 
-## Deployed pilot and cutover
+## Hosted gateway deployment and cutover
 
-The hosted installation uses one gateway Service with separate Guild Actor and Kubernetes workload paths into one Workspace connector. The workload discovers one Gmail search tool and uses a gateway-assigned Workspace identity. The Actor path exposes a broader catalog and consults Guild for live reach and exact-call approval. Scripted kagent turns verified approved Gmail, Calendar and Drive reads, including path-scoped generic reads, and a Drive file round trip. Ordinary Guild Agents still use the Guild org MCP broker. [Deployed gateway configuration contract](../deploy-nuances.md#mcp-gateway) · [Guild connector and authorization routes](../../apps/server/src/platform/http/org-mcp-tools.ts)
+The hosted installation uses one shared Agent Gateway Service with separate Actor, direct OAuth client, and Kubernetes workload listeners/routes into shared organization and Workspace connectors. Actor requests resolve their active Session and canonical `human|<issuer>|<sub>` principal via the standalone `actor-identity-resolver` service backed by kagent, with no Guild dependency in the MCP or admission path. [Deployed gateway configuration contract](../deploy-nuances.md#mcp-gateway)
 
 The isolated Codex CLI 0.174.0 fixture completed native OAuth login from Agent Gateway protected resource metadata using a pre-registered client and S256 PKCE. Codex discovered the catalog, ran a synthetic read, and received an approval link from a write call. The Member approved the exact call through the OAuth page, and Codex retried with the reference in MCP request metadata. The connector dispatched once and rejected replay at the gateway. This exercised the actual client without a model call. The authorization server used loopback HTTP because the CLI fixture could not establish trust in its disposable certificate. Public HTTPS onboarding remains open. [OpenAI MCP authentication](https://developers.openai.com/plugins/build/auth)
 
@@ -59,7 +59,7 @@ Turns with a missing bearer or a token for another audience omitted the
 protected tool. The verifier used a scripted model. Member grants and
 production Agent bindings remain cutover requirements.
 
-## Personal OAuth pilot
+## Personal OAuth broker
 
 The isolated personal OAuth pilot evaluates ContextForge for upstream consent
 and per-Member grant storage. Its authenticated API exposes authorization,
