@@ -41,16 +41,25 @@ import (
 
 // primeExecutor forwards each kagent turn to prime-agent and rewrites the
 // returned task identity to the one kagent allocated.
+type primePendingTurn struct {
+	input  string
+	answer string
+	span   trace.SpanContext
+}
+
 type primeExecutor struct {
 	url          string
 	token        string
 	turn         sync.Mutex
 	tasks        *taskstore.Store
 	lifecycle    *mcp.LifecycleActions
+	pendingTurns sync.Map
 	modelProxy   *modelContextProxy
 	logger       *slog.Logger
 	captureBytes int
 }
+
+var _ a2asrv.AgentExecutionCleaner = (*primeExecutor)(nil)
 
 func (p *primeExecutor) dial(ctx context.Context) (*a2aclient.Client, error) {
 	return a2aclient.NewFromEndpoints(ctx, []*a2a.AgentInterface{{
@@ -76,12 +85,17 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 		if !yield(a2a.NewSubmittedTask(ec, ec.Message), nil) {
 			return
 		}
-		ctx, span := otel.Tracer("guild.prime").Start(ctx, "invoke_agent prime",
+		ctx, span := otel.Tracer("kagent.prime").Start(ctx, "invoke_agent prime",
 			trace.WithAttributes(attribute.String("gen_ai.operation.name", "invoke_agent")))
 		defer span.End()
 		var input string
 		if (p.lifecycle != nil || p.captureBytes > 0) && ec.Message.Role == a2a.MessageRoleUser {
 			input = lifecycleText(ec.Message.Parts)
+		}
+		var pending *primePendingTurn
+		if p.lifecycle != nil && p.lifecycle.SuccessfulTurn != nil && input != "" {
+			pending = &primePendingTurn{input: input, span: trace.SpanContextFromContext(ctx)}
+			p.pendingTurns.Store(ec.TaskID, pending)
 		}
 		setTurnTrace(span, "input", "user", input, p.captureBytes)
 		p.beginLifecycle(ctx, ec, input)
@@ -105,7 +119,6 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 			"authorization": {"Bearer " + p.token},
 		})
 		var answer string
-		var retained bool
 		for event, err := range client.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: &message}) {
 			if err != nil {
 				yield(nil, fmt.Errorf("prime-agent stream: %w", err))
@@ -125,14 +138,8 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 								turn.finishModel(answer, p.captureBytes)
 							}
 						}
-					}
-					if p.lifecycle != nil && p.lifecycle.SuccessfulTurn != nil && input != "" && value.Status.State == a2a.TaskStateCompleted && answer != "" && !retained {
-						retained = true
-						_, err := p.lifecycle.SuccessfulTurn.Call(ctx, map[string]any{
-							"turn_id": string(ec.TaskID), "member_text": input, "agent_text": answer,
-						})
-						if err != nil {
-							p.logger.WarnContext(ctx, "Guild successful-turn lifecycle action failed")
+						if pending != nil {
+							pending.answer = answer
 						}
 					}
 				}
@@ -150,6 +157,34 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 
 func (p *primeExecutor) Cancel(context.Context, *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
 	return func(func(a2a.Event, error) bool) {}
+}
+
+// Cleanup runs after the task store commits the terminal task state and before
+// task settlement allows Actor suspension.
+func (p *primeExecutor) Cleanup(ctx context.Context, ec *a2asrv.ExecutorContext, result a2a.SendMessageResult, cause error) {
+	if ec == nil {
+		return
+	}
+	raw, ok := p.pendingTurns.LoadAndDelete(ec.TaskID)
+	if !ok || p.lifecycle == nil || p.lifecycle.SuccessfulTurn == nil || cause != nil {
+		return
+	}
+	turn, _ := raw.(*primePendingTurn)
+	task, ok := result.(*a2a.Task)
+	if !ok || task == nil || task.Status.State != a2a.TaskStateCompleted || turn == nil || turn.input == "" || turn.answer == "" {
+		return
+	}
+	callCtx := context.WithoutCancel(ctx)
+	if turn.span.IsValid() {
+		callCtx = trace.ContextWithSpanContext(callCtx, turn.span)
+	}
+	if _, err := p.lifecycle.SuccessfulTurn.Call(callCtx, map[string]any{
+		"turn_id":     string(ec.TaskID),
+		"input_text":  turn.input,
+		"output_text": turn.answer,
+	}); err != nil && p.logger != nil {
+		p.logger.WarnContext(callCtx, "successful-turn lifecycle action failed")
+	}
 }
 
 // rewrite replaces prime-agent's task identity with the one kagent owns.
@@ -211,9 +246,9 @@ func main() {
 		}
 	}()
 
-	lifecycle, err := mcp.ParseLifecycleActions(context.Background(), os.Getenv("GUILD_LIFECYCLE_MCP"))
+	lifecycle, err := mcp.ParseLifecycleActions(context.Background(), os.Getenv("KAGENT_LIFECYCLE_MCP"))
 	if err != nil {
-		logger.Warn("invalid Guild lifecycle MCP configuration", "error", err)
+		logger.Warn("invalid lifecycle MCP configuration", "error", err)
 	}
 	var modelProxy *modelContextProxy
 	if runtimeTelemetry.CaptureContent || (lifecycle != nil && lifecycle.FirstPrompt != nil) {
@@ -294,7 +329,7 @@ func startPrime(args []string, extraEnv map[string]string) error {
 	cmd := exec.Command("/usr/local/bin/prime-agent", args...)
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if name != "PRIME_A2A_TOKEN" && name != "KAGENT_BOOTSTRAP_JSON" && name != "GUILD_LIFECYCLE_MCP" {
+		if name != "PRIME_A2A_TOKEN" && name != "KAGENT_BOOTSTRAP_JSON" && name != "KAGENT_LIFECYCLE_MCP" {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}

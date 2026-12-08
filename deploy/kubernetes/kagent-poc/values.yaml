@@ -9,6 +9,16 @@ telemetry:
   collector: ""
   captureContent: false
 kagentNamespace: kagent
+# Optional shared Gateway admission URL (e.g. http://gateway.agentgateway-system.svc.cluster.local:4007).
+# When unset, defaults to kagent-controller in kagentNamespace.
+kagentUrl: ""
+# Set false when kagent admission runs through the shared Agent Gateway instead of direct controller access.
+kagentControllerDirectIngress: true
+# Optional shared Agent Gateway endpoint for kagent admission and Actor identity resolution.
+admissionGateway:
+  name: ""
+  namespace: agentgateway-system
+  port: 4007
 substrateNamespace: ate-system
 data:
   enabled: true
@@ -28,6 +38,7 @@ managedAgent:
   # existing kagent RemoteMCPServer when its settings are managed separately.
   organizationMcpUrl: ""
   organizationMcpServer: ""
+  organizationMcpAudiences: []
   # Installation-specific NetworkPolicy egress to the Kubernetes API.
   apiEgress: []
   # Attach Guild's internal routes to this existing Agent Gateway listener.

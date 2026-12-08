@@ -638,17 +638,21 @@ function AssistantRegistry({
                   <DropdownMenuItem onSelect={() => onDetailChange(`${agent.uid}/hooks`)}>
                     <Webhook className="size-4" /> Lifecycle hooks
                   </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem disabled={pending} onSelect={() => selectAvailability(agent.uid, "true")}>
-                    <Eye className="size-4" /> Show in Work
-                  </DropdownMenuItem>
-                  <DropdownMenuItem disabled={pending} onSelect={() => selectAvailability(agent.uid, "false")}>
-                    <EyeOff className="size-4" /> Hide from Work
-                  </DropdownMenuItem>
-                  {agent.override !== null && (
-                    <DropdownMenuItem disabled={pending} onSelect={() => selectAvailability(agent.uid, "default")}>
-                      Reset to default ({defaultVisible ? "visible" : "hidden"})
-                    </DropdownMenuItem>
+                  {agent.guildProvisioned && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem disabled={pending} onSelect={() => selectAvailability(agent.uid, "true")}>
+                        <Eye className="size-4" /> Show in Work
+                      </DropdownMenuItem>
+                      <DropdownMenuItem disabled={pending} onSelect={() => selectAvailability(agent.uid, "false")}>
+                        <EyeOff className="size-4" /> Hide from Work
+                      </DropdownMenuItem>
+                      {agent.override !== null && (
+                        <DropdownMenuItem disabled={pending} onSelect={() => selectAvailability(agent.uid, "default")}>
+                          Reset to default ({defaultVisible ? "visible" : "hidden"})
+                        </DropdownMenuItem>
+                      )}
+                    </>
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -1112,55 +1116,64 @@ function AssistantDetails({
             <section className="console-panel">
               <h2 className="console-panel-heading">Configuration</h2>
 
-              <form
-                className="p-4 sm:p-5"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  setRenaming(true);
-                  setError("");
-                  void setAssistantDisplayName(uid, displayName.trim() || null)
-                    .then((updated) => {
-                      const nextName = updated.displayName;
-                      setDisplayName(nextName ?? "");
-                      setAgent((current) => (current ? { ...current, displayName: nextName } : current));
-                      onRename(nextName);
-                      onAgentLabel(nextName ?? agent.target);
-                      toast.success("Display name saved", { description: nextName ?? agent.target });
-                    })
-                    .catch((cause: unknown) => {
-                      const message = cause instanceof Error ? cause.message : String(cause);
-                      setError(message);
-                      toast.error("Could not save display name", { description: message });
-                    })
-                    .finally(() => setRenaming(false));
-                }}
-              >
-                <Field
-                  label="Display name"
-                  hint="Shown to members in Work and Control Center. Leave blank to fall back to the kagent slug."
+              {agent.guildProvisioned ? (
+                <form
+                  className="p-4 sm:p-5"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    setRenaming(true);
+                    setError("");
+                    void setAssistantDisplayName(uid, displayName.trim() || null)
+                      .then((updated) => {
+                        const nextName = updated.displayName;
+                        setDisplayName(nextName ?? "");
+                        setAgent((current) => (current ? { ...current, displayName: nextName } : current));
+                        onRename(nextName);
+                        onAgentLabel(nextName ?? agent.target);
+                        toast.success("Display name saved", { description: nextName ?? agent.target });
+                      })
+                      .catch((cause: unknown) => {
+                        const message = cause instanceof Error ? cause.message : String(cause);
+                        setError(message);
+                        toast.error("Could not save display name", { description: message });
+                      })
+                      .finally(() => setRenaming(false));
+                  }}
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      className="min-w-0 flex-1"
-                      maxLength={80}
-                      placeholder={agent.target}
-                      value={displayName}
-                      disabled={renaming}
-                      onChange={(event) => setDisplayName(event.currentTarget.value)}
-                    />
-                    <Button
-                      type="submit"
-                      size="sm"
-                      className="h-9 px-3.5"
-                      disabled={renaming || displayName.trim() === (agent.displayName ?? "")}
-                    >
-                      {renaming ? "Saving…" : "Save"}
-                    </Button>
-                  </div>
-                </Field>
-              </form>
+                  <Field
+                    label="Display name"
+                    hint="Shown to members in Work and Control Center. Leave blank to fall back to the kagent slug."
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        className="min-w-0 flex-1"
+                        maxLength={80}
+                        placeholder={agent.target}
+                        value={displayName}
+                        disabled={renaming}
+                        onChange={(event) => setDisplayName(event.currentTarget.value)}
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        className="h-9 px-3.5"
+                        disabled={renaming || displayName.trim() === (agent.displayName ?? "")}
+                      >
+                        {renaming ? "Saving…" : "Save"}
+                      </Button>
+                    </div>
+                  </Field>
+                </form>
+              ) : (
+                <div className="space-y-1 p-4 sm:p-5">
+                  <p className="text-sm font-medium">External registry Agent</p>
+                  <p className="text-xs text-muted-foreground">
+                    Display metadata, visibility, tools, and hooks for external Agents are managed in kagent.
+                  </p>
+                </div>
+              )}
 
-              {availability && (
+              {availability && agent.guildProvisioned && (
                 <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border p-4 sm:p-5">
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium">Work availability</p>
@@ -1178,7 +1191,7 @@ function AssistantDetails({
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="default">
-                        Default ({availability.guildProvisioned || availability.displayName ? "Visible" : "Hidden"})
+                        Default (Visible)
                       </SelectItem>
                       <SelectItem value="true">Visible in Work</SelectItem>
                       <SelectItem value="false">Hidden from Work</SelectItem>
@@ -1398,7 +1411,7 @@ function AssistantDetails({
                 )}
                 {promptTab === "identity" && (
                   <p className="text-xs text-muted-foreground">
-                    Guild sends caller identity to kagent using HTTP request headers on each request.
+                    Guild authenticates requests at the shared Agent Gateway with the member&apos;s signed OIDC ID token.
                   </p>
                 )}
                 {activePromptContent !== null ? (
@@ -1477,7 +1490,7 @@ function AgentHookSettings({
       <div className="console-panel-heading">
         <h2>Lifecycle hooks</h2>
         <p className="mt-0.5 text-xs font-normal text-muted-foreground">
-          Choose which session lifecycle events invoke Guild hooks for this agent.
+          Choose which session lifecycle events invoke lifecycle hooks for this agent.
         </p>
       </div>
       <fieldset disabled={saving} className="divide-y divide-border">

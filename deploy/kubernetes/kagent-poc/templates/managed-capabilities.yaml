@@ -105,6 +105,13 @@ spec:
   protocol: STREAMABLE_HTTP
   terminateOnClose: true
   timeout: 30s
+  {{- if .Values.managedAgent.organizationMcpAudiences }}
+  actorJwt:
+    audiences:
+      {{- toYaml .Values.managedAgent.organizationMcpAudiences | nindent 6 }}
+    expirationSeconds: 900
+  {{- else }}
   tokenPassthrough: true
+  {{- end }}
   url: {{ .Values.managedAgent.organizationMcpUrl | quote }}
 {{- end }}

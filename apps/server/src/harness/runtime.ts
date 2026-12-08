@@ -25,7 +25,7 @@ interface RuntimeDeps {
   agents: AgentStore;
   hub: LiveHub;
   objects: ObjectStore;
-  idpRecheck: Pick<IdpRecheck, "exchangeMcpToken">;
+  idpRecheck: Pick<IdpRecheck, "admissionIdToken">;
 }
 
 export class GuildRuntime {
@@ -42,7 +42,7 @@ export class GuildRuntime {
       maxChildrenPerNode: config.agentMaxChildrenPerNode,
     });
     this.turns = new KagentTurns(
-      config.kagent, pool, stores, agents, log, config.hindsight, config.oidc, deps.idpRecheck,
+      config.kagent, pool, stores, agents, log, config.oidc, deps.idpRecheck,
       deps.objects, config.allowShellTools ? execPolicy(config.execPolicyRulesPath ?? undefined) : null,
     );
     this.skillsRuntime = new SkillRuntime({

@@ -4,11 +4,12 @@ metadata:
   name: prime-default
   namespace: kagent
   annotations:
-    guild.dev/hooks: v1
+    lifecycle.agent.dev/hooks: v1
+    lifecycle.agent.dev/egress-policy: hindsight-mcp
 spec:
   byo: {}
   workload:
-    image: registry.example.com/guild/prime-harness@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: registry.example.com/platform/prime-harness@sha256:0000000000000000000000000000000000000000000000000000000000000000
     command: ["/usr/local/bin/entrypoint.sh"]
   substrate:
     workerPoolRef:

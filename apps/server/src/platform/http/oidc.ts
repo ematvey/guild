@@ -352,6 +352,8 @@ export function registerOidcRoutes(app: FastifyInstance, ctx: IdentityCtx): void
         discovery.token_endpoint,
         encryptSecret(ctx.masterKey(), tokenResp.refresh_token),
         oidcProviderKey(row),
+        encryptSecret(ctx.masterKey(), tokenResp.id_token!),
+        new Date((claims.exp as number) * 1000),
       );
     }
     const [, token] = await ctx.identity.createSession(user.id);

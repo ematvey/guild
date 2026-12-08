@@ -54,7 +54,7 @@ func (tool modelToolCall) part() map[string]any {
 }
 
 func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy, limit int, turn *modelTurn) {
-	ctx, span := otel.Tracer("guild.prime").Start(r.Context(), "chat",
+	ctx, span := otel.Tracer("kagent.prime").Start(r.Context(), "chat",
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("gen_ai.operation.name", "chat")))
 	held := turn != nil && limit > 0 && span.IsRecording()

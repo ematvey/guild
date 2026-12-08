@@ -8,7 +8,8 @@ import {
 import { getRoutine, routineFields, updateRoutine, type CreateRoutineInput, type UpdateRoutineInput } from "../agents/routines.js";
 import { ApiError } from "../platform/errors.js";
 import type { AgentStore } from "../agents/store.js";
-import type { KagentConfig } from "../config.js";
+import type { Config, KagentConfig } from "../config.js";
+import type { IdpRecheck } from "../platform/idp-recheck.js";
 import type { ChatsCtx, IdentityCtx } from "../platform/route-contexts.js";
 import { isUuid } from "../platform/time.js";
 import { answerText, Kagent, taskUsage } from "./kagent.js";
@@ -119,7 +120,11 @@ export class KagentSchedules {
     private readonly pool: PlatformPool,
     private readonly log: Logger,
     private readonly deps: Pick<ChatsCtx, "chats" | "threads"> & Pick<IdentityCtx, "identity">
-      & { agents: Pick<AgentStore, "requireAccess" | "runs"> },
+      & {
+        agents: Pick<AgentStore, "requireAccess" | "runs">;
+        oidc: Config["oidc"];
+        idpRecheck: Pick<IdpRecheck, "admissionIdToken">;
+      },
   ) {
     const url = new URL(config.url);
     this.client = new Client(url.host, url.protocol === "https:" ? credentials.createSsl() : credentials.createInsecure());
@@ -151,10 +156,21 @@ export class KagentSchedules {
     }
   }
 
-  private request<T>(method: "CreateScheduledRun" | "GetScheduledRun" | "UpdateScheduledRun" | "ListScheduledRunExecutions" | "DeleteScheduledRun" | "TriggerScheduledRun", owner: string, payload: object): Promise<T | null> {
+  private async admissionFor(orgId: string, userId: string): Promise<{ token: string; principal: string }> {
+    if (!this.deps.oidc) {
+      throw ApiError.unauthorized("OIDC authentication is required for hosted schedules");
+    }
+    const member = await this.deps.identity.getUser(userId);
+    if (member.org_id !== orgId) {
+      throw ApiError.unauthorized("Session identity mismatch");
+    }
+    return this.deps.idpRecheck.admissionIdToken(member);
+  }
+
+  private request<T>(method: "CreateScheduledRun" | "GetScheduledRun" | "UpdateScheduledRun" | "ListScheduledRunExecutions" | "DeleteScheduledRun" | "TriggerScheduledRun", token: string, payload: object): Promise<T | null> {
     // Allow the channel to connect within the existing RPC deadline.
     const md = new Metadata({ waitForReady: true });
-    md.set("x-user-id", owner);
+    md.set("authorization", `Bearer ${token}`);
     const requestType = schema.lookupType(method + "Request");
     const responseType = schema.lookupType(method + "Response");
     return new Promise((resolve, reject) => {
@@ -174,18 +190,19 @@ export class KagentSchedules {
     const target = this.config.agents.get(agent.id) ?? (agent.is_personal ? this.config.personalAgent : undefined);
     if (!target) throw ApiError.conflict("agent_not_configured", "This Agent has no kagent mapping");
     const [namespace, name] = target.split("/");
-    const owner = `${orgId}:${input.created_by_user_id}`;
+    const { token, principal: owner } = await this.admissionFor(orgId, input.created_by_user_id);
     const fields = routineFields(input);
     const requestId = key
       ? createHash("sha256").update(JSON.stringify([agent.id, key])).digest("hex")
       : randomUUID();
-    const response = await this.request<ScheduleResponse>("CreateScheduledRun", owner, {
+    const response = await this.request<ScheduleResponse>("CreateScheduledRun", token, {
       requestId,
       agent: { namespace, name },
       config: { name: fields.name, prompt: fields.prompt, schedule: fields.schedule,
         timeZone: fields.timezone, paused: !fields.enabled },
     }).catch((error: unknown) => {
       const code = (error as { code?: unknown })?.code;
+      if (code === status.UNAUTHENTICATED) throw ApiError.unauthorized("Session authentication expired; please sign in again");
       if (code === status.INVALID_ARGUMENT) throw ApiError.badRequest("kagent rejected the schedule");
       if (code === status.ALREADY_EXISTS || code === status.FAILED_PRECONDITION) {
         throw ApiError.conflict("schedule_conflict", "kagent could not accept this schedule request");
@@ -230,10 +247,11 @@ export class KagentSchedules {
     if (delivery != null && delivery !== "thread" && delivery !== "new_chat") {
       throw ApiError.badRequest("delivery must be thread or new_chat");
     }
-    const owner = `${orgId}:${userId}`;
+    const { token, principal: owner } = await this.admissionFor(orgId, userId);
     const respond = async (method: "GetScheduledRun" | "UpdateScheduledRun", payload: object) => {
-      const response = await this.request<ScheduleResponse>(method, owner, payload).catch((error: unknown) => {
+      const response = await this.request<ScheduleResponse>(method, token, payload).catch((error: unknown) => {
         const code = (error as { code?: unknown })?.code;
+        if (code === status.UNAUTHENTICATED) throw ApiError.unauthorized("Session authentication expired; please sign in again");
         if (code === status.INVALID_ARGUMENT) throw ApiError.badRequest("kagent rejected the schedule");
         if (code === status.ABORTED || code === status.FAILED_PRECONDITION) {
           throw ApiError.conflict("schedule_conflict", "The kagent schedule changed. Retry with the latest settings");
@@ -280,9 +298,9 @@ export class KagentSchedules {
   async triggerRoutine(orgId: string, userId: string, agentId: string, routineId: string, key?: string) {
     const link = await this.ownedSchedule(orgId, userId, agentId, routineId);
     if (!link) throw ApiError.notFound("no such kagent schedule");
-    const owner = `${orgId}:${userId}`;
+    const { token, principal: owner } = await this.admissionFor(orgId, userId);
     const requestId = key ? createHash("sha256").update(JSON.stringify([link.schedule_id, key])).digest("hex") : randomUUID();
-    const response = await this.request<{ execution?: Execution }>("TriggerScheduledRun", owner, {
+    const response = await this.request<{ execution?: Execution }>("TriggerScheduledRun", token, {
       scheduledRunId: link.schedule_id, requestId,
     }).catch((error: unknown) => this.scheduleActionError(error));
     const execution = response?.execution;
@@ -297,8 +315,8 @@ export class KagentSchedules {
   async deleteRoutine(orgId: string, userId: string, agentId: string, routineId: string): Promise<boolean> {
     const link = await this.ownedSchedule(orgId, userId, agentId, routineId);
     if (!link) return false;
-    const owner = `${orgId}:${userId}`;
-    const response = await this.request<ScheduleResponse>("DeleteScheduledRun", owner, {
+    const { token, principal: owner } = await this.admissionFor(orgId, userId);
+    const response = await this.request<ScheduleResponse>("DeleteScheduledRun", token, {
       scheduledRunId: link.schedule_id,
     }).catch((error: unknown) => this.scheduleActionError(error));
     const schedule = response?.scheduledRun;
@@ -313,6 +331,7 @@ export class KagentSchedules {
 
   private scheduleActionError(error: unknown): never {
     const code = (error as { code?: unknown })?.code;
+    if (code === status.UNAUTHENTICATED) throw ApiError.unauthorized("Session authentication expired; please sign in again");
     if (code === status.PERMISSION_DENIED) throw ApiError.forbidden("kagent denied schedule access");
     if (code === status.FAILED_PRECONDITION || code === status.ALREADY_EXISTS) {
       throw ApiError.conflict("schedule_conflict", "kagent rejected the schedule action");
@@ -322,8 +341,8 @@ export class KagentSchedules {
   }
 
   private async refreshOne(link: LinkedRoutineSchedule): Promise<void> {
-    const owner = `${link.org_id}:${link.user_id}`;
-    const response = await this.request<ScheduleResponse>("GetScheduledRun", owner, { scheduledRunId: link.schedule_id });
+    const { token, principal: owner } = await this.admissionFor(link.org_id, link.user_id);
+    const response = await this.request<ScheduleResponse>("GetScheduledRun", token, { scheduledRunId: link.schedule_id });
     if (response === null) {
       await projectRoutineSchedule(this.pool, link, true, null);
       return;
@@ -336,17 +355,17 @@ export class KagentSchedules {
     await projectRoutineSchedule(this.pool, link, paused, paused ? null : date(schedule.nextExecutionTime), schedule.config, date(schedule.deletedAt));
     const expected = this.config.agents.get(link.agent_id) ?? (link.personal ? this.config.personalAgent : undefined);
     if (schedule.agent && `${schedule.agent.namespace}/${schedule.agent.name}` === expected) {
-      await this.projectExecutions(link, owner, schedule.agent);
+      await this.projectExecutions(link, token, owner, schedule.agent);
     }
   }
 
-  private async projectExecutions(link: LinkedRoutineSchedule, owner: string, agent: { namespace: string; name: string }): Promise<void> {
+  private async projectExecutions(link: LinkedRoutineSchedule, token: string, owner: string, agent: { namespace: string; name: string }): Promise<void> {
     let pageToken = "";
     const seen = new Set<string>();
     do {
       if (seen.has(pageToken)) throw new Error("kagent repeated an execution page");
       seen.add(pageToken);
-      const page = await this.request<ExecutionPage>("ListScheduledRunExecutions", owner, {
+      const page = await this.request<ExecutionPage>("ListScheduledRunExecutions", token, {
         scheduledRunId: link.schedule_id, page: { limit: 50, pageToken },
       });
       if (!page) return;
@@ -356,7 +375,7 @@ export class KagentSchedules {
       const known = await this.deps.agents.runs.projectedScheduledRunIds(terminal.map(({ id }) => id));
       for (const execution of terminal.reverse()) {
         if (known.has(execution.id)) continue;
-        await this.projectExecution(link, owner, agent, execution).catch((err: unknown) => {
+        await this.projectExecution(link, token, agent, execution).catch((err: unknown) => {
           this.log.warn({ err, routineId: link.id, executionId: execution.id }, "kagent execution projection interrupted");
         });
       }
@@ -365,7 +384,7 @@ export class KagentSchedules {
   }
 
   private async projectExecution(
-    link: LinkedRoutineSchedule, owner: string, agent: { namespace: string; name: string }, execution: Execution,
+    link: LinkedRoutineSchedule, token: string, agent: { namespace: string; name: string }, execution: Execution,
   ): Promise<void> {
     const created = date(execution.createdAt);
     const completed = date(execution.completedAt);
@@ -379,7 +398,7 @@ export class KagentSchedules {
     let usage: ReturnType<typeof taskUsage>;
     if (succeeded) {
       if (!isUuid(execution.taskId) || !isUuid(execution.sessionId)) return;
-      const client = new Kagent(this.config.url, agent.namespace, agent.name, owner);
+      const client = new Kagent(this.config.url, agent.namespace, agent.name, () => Promise.resolve(token));
       const task = await client.task(execution.taskId, AbortSignal.timeout(8_000));
       if (task.contextId !== execution.sessionId || task.id !== execution.taskId || task.status.state !== "TASK_STATE_COMPLETED") {
         throw new Error("kagent execution Task did not match");

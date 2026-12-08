@@ -2,16 +2,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { hostedFilesOriginFor, type Config, type KagentConfig } from "../config.js";
 import type { ThreadQuestion } from "@guild/wire/rest";
-import { RECALL_MEMORY_DESCRIPTION, RECALL_MEMORY_TOOL } from "./memory.js";
 import { mcpConnect } from "../integrations/mcp.js";
 import { ApiError } from "../platform/errors.js";
 import { createSseDecoder } from "../platform/provider/sse.js";
-
-export const KAGENT_MEMBER_HEADER = "X-User-Id";
-
-export function kagentMemberKey(orgId: string, memberId: string): string {
-  return `${orgId}:${memberId}`;
-}
 
 const USAGE_EXTENSION = "https://kagent.dev/extensions/usage/v1";
 export const HITL_EXTENSION = "https://kagent.dev/extensions/hitl/v1";
@@ -146,16 +139,22 @@ function unwrap<T>(raw: unknown): T {
   return raw.result as T;
 }
 
-/** One authorized Guild Member's calls to one kagent Agent. The caller
- * resolves both identities before creating this client. */
+/** One authorized caller's A2A requests to one kagent Agent through the
+ *  shared Gateway admission boundary. */
 export class Kagent {
   private readonly url: URL;
 
-  constructor(base: string, namespace: string, agent: string, private readonly member: string) {
+  constructor(
+    base: string,
+    namespace: string,
+    agent: string,
+    private readonly authorization?: () => Promise<string | undefined>,
+  ) {
     this.url = new URL(`/agents/${encodeURIComponent(namespace)}/${encodeURIComponent(agent)}`, base);
   }
 
-  private async request(method: Method, params: object, signal: AbortSignal, stream = false, traceparent?: string, bearer?: string): Promise<Response> {
+  private async request(method: Method, params: object, signal: AbortSignal, stream = false, traceparent?: string): Promise<Response> {
+    const bearer = await this.authorization?.();
     const response = await fetch(this.url, {
       method: "POST",
       redirect: "error",
@@ -164,7 +163,6 @@ export class Kagent {
         Accept: stream ? "text/event-stream" : "application/json",
         "A2A-Version": "1.0",
         "A2A-Extensions": `${HITL_EXTENSION}, ${USAGE_EXTENSION}`,
-        [KAGENT_MEMBER_HEADER]: this.member,
         ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
         ...(traceparent ? { traceparent } : {}),
       },
@@ -178,8 +176,8 @@ export class Kagent {
     return response;
   }
 
-  private async *stream(method: "SendStreamingMessage" | "SubscribeToTask", params: object, signal: AbortSignal, traceparent?: string, bearer?: string) {
-    const response = await this.request(method, params, signal, true, traceparent, bearer);
+  private async *stream(method: "SendStreamingMessage" | "SubscribeToTask", params: object, signal: AbortSignal, traceparent?: string) {
+    const response = await this.request(method, params, signal, true, traceparent);
     if (!response.headers.get("content-type")?.startsWith("text/event-stream") || !response.body) {
       unwrap(await response.json());
       throw new Error("kagent did not return an event stream");
@@ -199,8 +197,8 @@ export class Kagent {
     }
   }
 
-  send(message: A2aMessage, signal: AbortSignal, traceparent?: string, bearer?: string): AsyncIterable<A2aUpdate> {
-    return this.stream("SendStreamingMessage", { message }, signal, traceparent, bearer);
+  send(message: A2aMessage, signal: AbortSignal, traceparent?: string): AsyncIterable<A2aUpdate> {
+    return this.stream("SendStreamingMessage", { message }, signal, traceparent);
   }
 
   subscribe(id: string, signal: AbortSignal, traceparent?: string): AsyncIterable<A2aUpdate> {
@@ -443,12 +441,13 @@ function registryAgent(managed: NonNullable<KagentConfig["managedAgent"]>, { met
   const guildProvisioned = (metadata.name === primary || metadata.name.startsWith(primary + "-"))
     && metadata.annotations?.[GUILD_AGENT_OWNER] === target;
   const displayName = metadata.annotations?.[GUILD_AGENT_DISPLAY_NAME]
+    ?? metadata.annotations?.["kagent.dev/display-name"]
     ?? (guildProvisioned && metadata.name === primary ? "Guild Assistant" : null);
   const value = metadata.labels?.[GUILD_AGENT_AVAILABILITY];
   const override = value === "true" ? true : value === "false" ? false : null;
   return {
     target, uid: metadata.uid, harness: spec.harnessRef?.name ?? "Inline", guildProvisioned, displayName, override,
-    available: override ?? (guildProvisioned || displayName !== null),
+    available: override ?? true,
     ready: status?.observedGeneration === metadata.generation
       && status?.conditions?.some(({ type, status: state }) => type === "Ready" && state === "True") === true,
   };
@@ -473,6 +472,9 @@ export async function configureKagentRegistryAgent(
 ) {
   const agent = (await kagentRegistry(managed)).find((entry) => entry.uid === uid);
   if (!agent) return null;
+  if (!agent.guildProvisioned) {
+    throw ApiError.forbidden("Only Guild-provisioned Agents can be changed here");
+  }
   return patchRegistryMetadata(managed, agent, settings, false);
 }
 
@@ -493,6 +495,9 @@ async function patchRegistryMetadata(
   }
   const resource = await current.json() as RegistryAgentResource;
   if (resource.metadata.uid !== uid) return null;
+  if (resource.metadata.annotations?.[GUILD_AGENT_OWNER] !== target) {
+    throw ApiError.forbidden("Only Guild-provisioned Agents can be changed here");
+  }
   const { displayName, available } = settings;
   const fields = [
     { field: "annotations", key: GUILD_AGENT_DISPLAY_NAME, value: displayName },
@@ -526,7 +531,7 @@ export async function migrateKagentRegistryMetadata(
 ) {
   const availability: Record<string, boolean> = JSON.parse(savedAvailability ?? "{}");
   const names: Record<string, string> = JSON.parse(savedNames ?? "{}");
-  for (const agent of await kagentRegistry(managed)) {
+  for (const agent of (await kagentRegistry(managed)).filter((entry) => entry.guildProvisioned)) {
     const displayName = names[agent.uid];
     const available = availability[agent.uid];
     if (displayName === undefined && available === undefined) continue;
@@ -534,7 +539,9 @@ export async function migrateKagentRegistryMetadata(
   }
 }
 
-const GUILD_HOOKS_ANNOTATION = "guild.dev/hooks";
+const LIFECYCLE_HOOKS_CAPABILITY = "lifecycle.agent.dev/hooks";
+const LIFECYCLE_EGRESS_POLICY = "lifecycle.agent.dev/egress-policy";
+const LIFECYCLE_EVENTS_ANNOTATION = "lifecycle.agent.dev/events";
 
 function agentHooks(raw?: string) {
   let parsed: { firstPrompt?: unknown; successfulTurn?: unknown } | undefined;
@@ -549,8 +556,8 @@ async function harnessHooks(request: Awaited<ReturnType<typeof kubernetesKagent>
     return null;
   }
   const { metadata } = await found.json() as { metadata: { annotations?: Record<string, string> } };
-  if (metadata.annotations?.[GUILD_HOOKS_ANNOTATION] !== "v1") return null;
-  return { egressPolicy: metadata.annotations["guild.dev/hook-egress-policy"] };
+  if (metadata.annotations?.[LIFECYCLE_HOOKS_CAPABILITY] !== "v1") return null;
+  return { egressPolicy: metadata.annotations[LIFECYCLE_EGRESS_POLICY] };
 
 }
 
@@ -572,7 +579,7 @@ export async function configureAgentHooks(target: string, uid: string, hooks: Re
   }
   const configuration = await harnessHooks(request, spec.harnessRef.name);
   if (!configuration) {
-    throw ApiError.badRequest("This Harness does not support Guild hooks");
+    throw ApiError.badRequest("This Harness does not support lifecycle hooks");
   }
   const { egressPolicy } = configuration;
   const policies = spec.egressPolicyRefs ?? [];
@@ -580,7 +587,7 @@ export async function configureAgentHooks(target: string, uid: string, hooks: Re
     && !policies.some(({ name }) => name === egressPolicy);
   const updated = await request(path, "PATCH", [
     { op: "test", path: "/metadata/resourceVersion", value: metadata.resourceVersion },
-    { op: "add", path: "/metadata/annotations/guild.dev~1hooks", value: JSON.stringify(hooks) },
+    { op: "add", path: "/metadata/annotations/lifecycle.agent.dev~1events", value: JSON.stringify(hooks) },
     ...(attachPolicy ? [{ op: "add", path: "/spec/egressPolicyRefs", value: [...policies, { name: egressPolicy }] }] : []),
   ]);
   await updated.body?.cancel();
@@ -630,13 +637,13 @@ export async function inspectKagentAgent(config: Config, uid: string) {
     ...agent, templateName: ref ?? null,
     guildToolServers, guildTools,
     hooks: agent.guildProvisioned && await harnessHooks(request, agent.harness)
-      ? agentHooks(resource.metadata.annotations?.[GUILD_HOOKS_ANNOTATION]) : null,
+      ? agentHooks(resource.metadata.annotations?.[LIFECYCLE_EVENTS_ANNOTATION]) : null,
     modelConfig: template?.modelConfig ?? null,
     systemPrompt: agent.guildProvisioned && !template?.systemPromptFrom && !template?.promptTemplate
       ? template?.systemPrompt ?? null : null,
     turnTemplate: agent.guildProvisioned ? {
-      memberHeader: `${KAGENT_MEMBER_HEADER}: ${kagentMemberKey("{{organizationId}}", "{{memberId}}")}`,
-      delegatedAuthorization: !!config.oidc?.mcpExchange && !config.oidc.mcpExchange.gatewayKey,
+      memberHeader: "Authorization: Bearer {{memberOidcIdToken}}",
+      delegatedAuthorization: false,
       parts: [
         GUILD_WORKSPACE_CONTEXT,
         "{{guildWorkspaceJson}}",
@@ -646,14 +653,6 @@ export async function inspectKagentAgent(config: Config, uid: string) {
         "{{priorMessagesJson}}",
         "{{/if}}",
         "",
-        ...(config.hindsight ? [
-          "{{#if firstMemberMessageWithRecalledMemory}}",
-          THREAD_MEMORY_GUIDANCE,
-          "{{recalledMemoryJson}}",
-          "",
-          THREAD_MEMBER_MESSAGE_LABEL,
-          "{{/if}}",
-        ] : []),
         "{{memberMessage}}",
         ...(hostedFilesOriginFor(config.kagent, agent.target) ? [
           "",
@@ -679,7 +678,6 @@ export async function inspectKagentAgent(config: Config, uid: string) {
 
 export const GUILD_TOOLS_CATALOG = "guild:tools";
 const MACHINE_READ_TOOLS = [
-  { name: RECALL_MEMORY_TOOL, description: RECALL_MEMORY_DESCRIPTION },
   { name: "project_status", description: "Check whether the bound Project is available on the paired machine." },
   { name: "project_read_text", description: "Read text files within the bound Project." },
 ];
@@ -860,8 +858,14 @@ async function createGuildAgent(
 ): Promise<void> {
   const [namespace, name] = managed.target.split("/") as [string, string];
   const request = await kubernetesKagent(namespace);
-  async function create(kind: "Agent" | "AgentTemplate", collection: string, spec: Record<string, unknown>): Promise<void> {
-    const annotations = { [GUILD_AGENT_OWNER]: managed.target };
+  const hooks = await harnessHooks(request, managed.harness);
+  async function create(
+    kind: "Agent" | "AgentTemplate",
+    collection: string,
+    spec: Record<string, unknown>,
+    extraAnnotations: Record<string, string> = {},
+  ): Promise<void> {
+    const annotations: Record<string, string> = { [GUILD_AGENT_OWNER]: managed.target, ...extraAnnotations };
     if (kind === "Agent" && displayName) Object.assign(annotations, { [GUILD_AGENT_DISPLAY_NAME]: displayName });
     const created = await request(`/${collection}`, "POST", {
       apiVersion: "api.kagent.dev/v1alpha3", kind,
@@ -893,9 +897,13 @@ async function createGuildAgent(
       }] : []),
     ],
   });
+  const egressPolicyRefs = [{ name: managed.filesPolicy ?? "guild-hosted-files" }];
+  if (hooks?.egressPolicy && !egressPolicyRefs.some(({ name: policy }) => policy === hooks.egressPolicy)) {
+    egressPolicyRefs.push({ name: hooks.egressPolicy });
+  }
   await create("Agent", "agents", {
     template: { ref: { name } },
     harnessRef: { name: managed.harness },
-    egressPolicyRefs: [{ name: managed.filesPolicy ?? "guild-hosted-files" }],
-  });
+    egressPolicyRefs,
+  }, hooks ? { [LIFECYCLE_EVENTS_ANNOTATION]: JSON.stringify({ firstPrompt: true, successfulTurn: true }) } : {});
 }

@@ -1,5 +1,5 @@
 diff --git a/go/adk/cmd/main.go b/go/adk/cmd/main.go
-index 8da1fd4..1b5fcb7 100644
+index 8da1fd4..ee26bd5 100644
 --- a/go/adk/cmd/main.go
 +++ b/go/adk/cmd/main.go
 @@ -17,6 +17,7 @@ import (
@@ -14,7 +14,7 @@ index 8da1fd4..1b5fcb7 100644
  		logger.Info("memory service enabled", "app_name", appName)
  	}
  
-+	lifecycle, err := mcp.ParseLifecycleActions(ctx, os.Getenv("GUILD_LIFECYCLE_MCP"))
++	lifecycle, err := mcp.ParseLifecycleActions(ctx, os.Getenv("KAGENT_LIFECYCLE_MCP"))
 +	if err != nil {
 +		logger.Error("lifecycle MCP actions disabled", "error", err)
 +	}
@@ -31,10 +31,18 @@ index 8da1fd4..1b5fcb7 100644
  	if err != nil {
  		return fmt.Errorf("create A2A executor: %w", err)
 diff --git a/go/adk/pkg/a2a/executor.go b/go/adk/pkg/a2a/executor.go
-index 03b4c84..3acd043 100644
+index 03b4c84..1a1a43f 100644
 --- a/go/adk/pkg/a2a/executor.go
 +++ b/go/adk/pkg/a2a/executor.go
-@@ -44,6 +44,7 @@ type KAgentExecutorConfig struct {
+@@ -8,6 +8,7 @@ import (
+ 	"log/slog"
+ 	"slices"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	a2atype "github.com/a2aproject/a2a-go/v2/a2a"
+@@ -44,6 +45,7 @@ type KAgentExecutorConfig struct {
  	Output         *configv1.ADKOutputConfig
  	Flush          func(context.Context) error
  	AgentName      string
@@ -42,20 +50,33 @@ index 03b4c84..3acd043 100644
  }
  
  // KAgentExecutor keeps kagent's request/session glue around the upstream ADK
-@@ -57,6 +58,7 @@ type KAgentExecutor struct {
+@@ -57,6 +59,8 @@ type KAgentExecutor struct {
  	flush                   func(context.Context) error
  	runningUsage            runningUsage
  	agentName               string
 +	lifecycleMCP            *mcp.LifecycleActions
++	lifecycleTurns          sync.Map
  }
  
  type structuredOutput struct {
-@@ -94,6 +96,13 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
+@@ -64,7 +68,10 @@ type structuredOutput struct {
+ 	sha256 string
+ }
+ 
+-var _ a2asrv.AgentExecutor = (*KAgentExecutor)(nil)
++var (
++	_ a2asrv.AgentExecutor         = (*KAgentExecutor)(nil)
++	_ a2asrv.AgentExecutionCleaner = (*KAgentExecutor)(nil)
++)
+ 
+ // NewKAgentExecutor creates a KAgentExecutor from config. It returns an error if
+ // the configured output schema cannot be prepared for runtime validation.
+@@ -94,6 +101,13 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
  	} else {
  		runnerConfig.PluginConfig.Plugins = append([]*plugin.Plugin{usagePlugin}, runnerConfig.PluginConfig.Plugins...)
  	}
 +	if cfg.LifecycleMCP != nil {
-+		hookPlugin, err := newGuildHookPlugin(rootName)
++		hookPlugin, err := newLifecycleHookPlugin(rootName)
 +		if err != nil {
 +			return nil, err
 +		}
@@ -64,7 +85,7 @@ index 03b4c84..3acd043 100644
  	builtin := adka2a.NewExecutor(adka2a.ExecutorConfig{
  		RunnerConfig:       runnerConfig,
  		RunConfig:          runConfig,
-@@ -107,6 +116,9 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
+@@ -107,6 +121,9 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
  					position = time.Now()
  				}
  				apia2a.SetTimelinePosition(processed.Artifact, position)
@@ -74,7 +95,7 @@ index 03b4c84..3acd043 100644
  			}
  			return transformStructuredOutput(output, rootName, event, processed)
  		},
-@@ -128,6 +140,7 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
+@@ -128,6 +145,7 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
  		structuredOutputEnabled: output != nil,
  		flush:                   cfg.Flush,
  		agentName:               cfg.AgentName,
@@ -82,28 +103,35 @@ index 03b4c84..3acd043 100644
  	}, nil
  }
  
-@@ -305,6 +318,7 @@ func (e *KAgentExecutor) Execute(ctx context.Context, reqCtx *a2asrv.ExecutorCon
+@@ -305,6 +323,7 @@ func (e *KAgentExecutor) Execute(ctx context.Context, reqCtx *a2asrv.ExecutorCon
  			return
  		}
  
-+		ctx = e.beginGuildHookTurn(ctx, reqCtx, userID, resumed)
++		ctx = e.beginLifecycleTurn(ctx, reqCtx, userID, resumed)
  		hitlActivated := HitlActivated(ctx)
  		if hitlActivated && IsHITLResponse(reqCtx.Message) {
  			// a2a-go appends the inbound decision before invoking the executor. The
-@@ -354,6 +368,7 @@ func (e *KAgentExecutor) Execute(ctx context.Context, reqCtx *a2asrv.ExecutorCon
- 			// represent HITL, validation failures, or another runtime status.
- 			stampStatusMessageTimeline(event)
- 			canonicalizeADKEvent(event)
-+			e.finishGuildHookTurn(ctx, event, err)
- 			if endsTurn(event, err) {
- 				e.flushTurnSpans(ctx)
- 			}
-diff --git a/go/adk/pkg/a2a/guild_hooks.go b/go/adk/pkg/a2a/guild_hooks.go
+@@ -485,11 +504,13 @@ func (e *KAgentExecutor) Cancel(ctx context.Context, reqCtx *a2asrv.ExecutorCont
+ 	}
+ }
+ 
+-// Cleanup preserves the upstream executor's subagent cleanup behavior.
++// Cleanup preserves the upstream executor's subagent cleanup behavior and
++// invokes post-commit lifecycle hooks once the completed task is persisted.
+ func (e *KAgentExecutor) Cleanup(ctx context.Context, reqCtx *a2asrv.ExecutorContext, result a2atype.SendMessageResult, cause error) {
+ 	if cleaner, ok := e.builtin.(a2asrv.AgentExecutionCleaner); ok {
+ 		cleaner.Cleanup(ctx, reqCtx, result, cause)
+ 	}
++	e.finishLifecycleTurn(ctx, reqCtx, result, cause)
+ }
+ 
+ // extractSessionName extracts session name from the first text part of a message.
+diff --git a/go/adk/pkg/a2a/lifecycle_hooks.go b/go/adk/pkg/a2a/lifecycle_hooks.go
 new file mode 100644
-index 0000000..fa80b8c
+index 0000000..f255988
 --- /dev/null
-+++ b/go/adk/pkg/a2a/guild_hooks.go
-@@ -0,0 +1,178 @@
++++ b/go/adk/pkg/a2a/lifecycle_hooks.go
+@@ -0,0 +1,208 @@
 +package a2a
 +
 +import (
@@ -114,6 +142,7 @@ index 0000000..fa80b8c
 +
 +	a2atype "github.com/a2aproject/a2a-go/v2/a2a"
 +	"github.com/a2aproject/a2a-go/v2/a2asrv"
++	"go.opentelemetry.io/otel/trace"
 +	adkagent "google.golang.org/adk/v2/agent"
 +	adkmodel "google.golang.org/adk/v2/model"
 +	"google.golang.org/adk/v2/plugin"
@@ -121,14 +150,15 @@ index 0000000..fa80b8c
 +	"google.golang.org/genai"
 +)
 +
-+type guildHookTurn struct {
++type lifecycleHookTurn struct {
 +	id     string
 +	input  string
 +	memory []string
 +	answer string
++	span   trace.SpanContext
 +}
 +
-+type guildHookTurnKey struct{}
++type lifecycleHookTurnKey struct{}
 +
 +func recalledFacts(value any) []string {
 +	result, ok := value.(map[string]any)
@@ -162,7 +192,7 @@ index 0000000..fa80b8c
 +	return text
 +}
 +
-+func guildHookMemberText(req *a2asrv.ExecutorContext, resumed bool) string {
++func lifecycleUserText(req *a2asrv.ExecutorContext, resumed bool) string {
 +	source := req.Message
 +	if resumed && req.StoredTask != nil {
 +		for _, message := range req.StoredTask.History {
@@ -189,15 +219,20 @@ index 0000000..fa80b8c
 +	return boundedHookText(strings.TrimSpace(strings.Join(texts, "\n")))
 +}
 +
-+func (e *KAgentExecutor) beginGuildHookTurn(ctx context.Context, req *a2asrv.ExecutorContext, userID string, resumed bool) context.Context {
++func (e *KAgentExecutor) beginLifecycleTurn(ctx context.Context, req *a2asrv.ExecutorContext, userID string, resumed bool) context.Context {
 +	if e.lifecycleMCP == nil {
 +		return ctx
 +	}
-+	input := guildHookMemberText(req, resumed)
++	input := lifecycleUserText(req, resumed)
 +	if input == "" {
 +		return ctx
 +	}
-+	turn := &guildHookTurn{id: string(req.TaskID), input: input}
++	turn := &lifecycleHookTurn{
++		id:    string(req.TaskID),
++		input: input,
++		span:  trace.SpanContextFromContext(ctx),
++	}
++	e.lifecycleTurns.Store(req.TaskID, turn)
 +	if !resumed && e.lifecycleMCP.FirstPrompt != nil && e.sessionService != nil {
 +		session, err := e.sessionService.Get(ctx, &adksession.GetRequest{AppName: e.appName, UserID: userID, SessionID: req.ContextID})
 +		first := err == nil && session != nil && session.Session != nil
@@ -212,20 +247,20 @@ index 0000000..fa80b8c
 +		if first {
 +			result, err := e.lifecycleMCP.FirstPrompt.Call(ctx, map[string]any{"query": input})
 +			if err != nil {
-+				e.logger.WarnContext(ctx, "Guild first-prompt lifecycle action failed")
++				e.logger.WarnContext(ctx, "first-prompt lifecycle action failed")
 +			} else {
 +				turn.memory = recalledFacts(result.StructuredContent)
 +			}
 +		}
 +	}
-+	return context.WithValue(ctx, guildHookTurnKey{}, turn)
++	return context.WithValue(ctx, lifecycleHookTurnKey{}, turn)
 +}
 +
-+func newGuildHookPlugin(rootName string) (*plugin.Plugin, error) {
++func newLifecycleHookPlugin(rootName string) (*plugin.Plugin, error) {
 +	return plugin.New(plugin.Config{
-+		Name: "guild_turn_hooks",
++		Name: "kagent_lifecycle_hooks",
 +		BeforeModelCallback: func(ctx adkagent.Context, req *adkmodel.LLMRequest) (*adkmodel.LLMResponse, error) {
-+			turn, _ := ctx.Value(guildHookTurnKey{}).(*guildHookTurn)
++			turn, _ := ctx.Value(lifecycleHookTurnKey{}).(*lifecycleHookTurn)
 +			if turn == nil || len(turn.memory) == 0 {
 +				return nil, nil
 +			}
@@ -249,7 +284,7 @@ index 0000000..fa80b8c
 +			return nil, nil
 +		},
 +		OnEventCallback: func(ctx adkagent.InvocationContext, event *adksession.Event) (*adksession.Event, error) {
-+			turn, _ := ctx.Value(guildHookTurnKey{}).(*guildHookTurn)
++			turn, _ := ctx.Value(lifecycleHookTurnKey{}).(*lifecycleHookTurn)
 +			if turn == nil || event.Content == nil || event.Author != rootName || event.Partial || !event.IsFinalResponse() {
 +				return nil, nil
 +			}
@@ -267,36 +302,62 @@ index 0000000..fa80b8c
 +	})
 +}
 +
-+func (e *KAgentExecutor) finishGuildHookTurn(ctx context.Context, event a2atype.Event, executionError error) {
-+	if e.lifecycleMCP == nil || e.lifecycleMCP.SuccessfulTurn == nil || executionError != nil {
-+		return
++func completedLifecyclePayload(turn *lifecycleHookTurn, result a2atype.SendMessageResult, cause error) map[string]any {
++	if cause != nil || turn == nil || turn.input == "" || turn.answer == "" {
++		return nil
 +	}
-+	status, ok := event.(*a2atype.TaskStatusUpdateEvent)
-+	turn, _ := ctx.Value(guildHookTurnKey{}).(*guildHookTurn)
-+	if !ok || status.Status.State != a2atype.TaskStateCompleted || turn == nil || turn.answer == "" {
-+		return
++	task, ok := result.(*a2atype.Task)
++	if !ok || task == nil || task.Status.State != a2atype.TaskStateCompleted {
++		return nil
 +	}
-+	if _, err := e.lifecycleMCP.SuccessfulTurn.Call(ctx, map[string]any{
-+		"turn_id": turn.id, "member_text": turn.input, "agent_text": turn.answer,
-+	}); err != nil {
-+		e.logger.WarnContext(ctx, "Guild successful-turn lifecycle action failed")
++	return map[string]any{
++		"turn_id":     turn.id,
++		"input_text":  turn.input,
++		"output_text": turn.answer,
 +	}
 +}
-diff --git a/go/adk/pkg/a2a/guild_hooks_test.go b/go/adk/pkg/a2a/guild_hooks_test.go
++
++// finishLifecycleTurn runs from Cleanup after the task store commits the
++// terminal task state and before task settlement allows Actor suspension.
++func (e *KAgentExecutor) finishLifecycleTurn(ctx context.Context, req *a2asrv.ExecutorContext, result a2atype.SendMessageResult, cause error) {
++	if req == nil {
++		return
++	}
++	raw, ok := e.lifecycleTurns.LoadAndDelete(req.TaskID)
++	if !ok || e.lifecycleMCP == nil || e.lifecycleMCP.SuccessfulTurn == nil {
++		return
++	}
++	turn, _ := raw.(*lifecycleHookTurn)
++	payload := completedLifecyclePayload(turn, result, cause)
++	if payload == nil {
++		return
++	}
++	callCtx := context.WithoutCancel(ctx)
++	if turn.span.IsValid() {
++		callCtx = trace.ContextWithSpanContext(callCtx, turn.span)
++	}
++	if _, err := e.lifecycleMCP.SuccessfulTurn.Call(callCtx, payload); err != nil && e.logger != nil {
++		e.logger.WarnContext(callCtx, "successful-turn lifecycle action failed")
++	}
++}
+diff --git a/go/adk/pkg/a2a/lifecycle_hooks_test.go b/go/adk/pkg/a2a/lifecycle_hooks_test.go
 new file mode 100644
-index 0000000..65ff4aa
+index 0000000..f4bd028
 --- /dev/null
-+++ b/go/adk/pkg/a2a/guild_hooks_test.go
-@@ -0,0 +1,29 @@
++++ b/go/adk/pkg/a2a/lifecycle_hooks_test.go
+@@ -0,0 +1,57 @@
 +package a2a
 +
 +import (
++	"errors"
++	"log/slog"
 +	"strings"
 +	"testing"
 +	"unicode/utf8"
 +
 +	a2atype "github.com/a2aproject/a2a-go/v2/a2a"
 +	"github.com/a2aproject/a2a-go/v2/a2asrv"
++	"github.com/kagent-dev/kagent/go/adk/pkg/mcp"
 +)
 +
 +func TestRecalledFactsAcceptsOnlyBoundedMCPItems(t *testing.T) {
@@ -306,20 +367,45 @@ index 0000000..65ff4aa
 +	}
 +}
 +
-+func TestGuildHooksUseOnlyOriginalMemberTextOnResume(t *testing.T) {
++func TestLifecycleHooksUseOnlyOriginalUserTextOnResume(t *testing.T) {
 +	original := &a2atype.Message{Role: a2atype.MessageRoleUser, Parts: []*a2atype.Part{a2atype.NewTextPart("Original question"), a2atype.NewRawPart([]byte("image"))}}
 +	decision := &a2atype.Message{Role: a2atype.MessageRoleUser, Parts: []*a2atype.Part{a2atype.NewTextPart("Approval decision")}}
 +	req := &a2asrv.ExecutorContext{Message: decision, StoredTask: &a2atype.Task{History: []*a2atype.Message{original, decision}}}
-+	if got := guildHookMemberText(req, true); got != "Original question" {
++	if got := lifecycleUserText(req, true); got != "Original question" {
 +		t.Fatalf("resume input = %q", got)
 +	}
 +	if got := boundedHookText(strings.Repeat("界", 2000)); len(got) > 4000 || !utf8.ValidString(got) {
 +		t.Fatal("invalid bounded UTF-8")
 +	}
 +}
++
++func TestLifecycleCleanupRetainsOnlyCompletedTask(t *testing.T) {
++	turn := &lifecycleHookTurn{id: "task-1", input: "hello", answer: "world"}
++	completed := &a2atype.Task{ID: "task-1", Status: a2atype.TaskStatus{State: a2atype.TaskStateCompleted}}
++	failed := &a2atype.Task{ID: "task-1", Status: a2atype.TaskStatus{State: a2atype.TaskStateFailed}}
++
++	payload := completedLifecyclePayload(turn, completed, nil)
++	if payload["turn_id"] != "task-1" || payload["input_text"] != "hello" || payload["output_text"] != "world" {
++		t.Fatalf("unexpected completed payload: %#v", payload)
++	}
++	if got := completedLifecyclePayload(turn, failed, nil); got != nil {
++		t.Fatalf("expected nil payload for failed task, got %#v", got)
++	}
++	if got := completedLifecyclePayload(turn, completed, errors.New("boom")); got != nil {
++		t.Fatalf("expected nil payload for errored task, got %#v", got)
++	}
++
++	exec := &KAgentExecutor{logger: slog.New(slog.DiscardHandler), lifecycleMCP: &mcp.LifecycleActions{}}
++	req := &a2asrv.ExecutorContext{TaskID: "task-1"}
++	exec.lifecycleTurns.Store(req.TaskID, turn)
++	exec.finishLifecycleTurn(t.Context(), req, failed, nil)
++	if _, loaded := exec.lifecycleTurns.Load(req.TaskID); loaded {
++		t.Fatal("failed task was not removed from pending lifecycle turns")
++	}
++}
 diff --git a/go/adk/pkg/mcp/lifecycle.go b/go/adk/pkg/mcp/lifecycle.go
 new file mode 100644
-index 0000000..cacd5dc
+index 0000000..9aa75ef
 --- /dev/null
 +++ b/go/adk/pkg/mcp/lifecycle.go
 @@ -0,0 +1,129 @@
@@ -436,7 +522,7 @@ index 0000000..cacd5dc
 +	ctx, end := startCallScope(ctx)
 +	defer end()
 +
-+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "guild-adk-lifecycle", Version: "1"}, nil)
++	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "kagent-adk-lifecycle", Version: "1"}, nil)
 +	session, err := client.Connect(ctx, c.transport, nil)
 +	if err != nil {
 +		span.SetStatus(codes.Error, "MCP session unavailable")
@@ -558,7 +644,7 @@ index 0000000..cfc6948
 +	}
 +}
 diff --git a/go/adk/pkg/models/openai_adk.go b/go/adk/pkg/models/openai_adk.go
-index ed26210..19fbcf0 100644
+index ed26210..01dc134 100644
 --- a/go/adk/pkg/models/openai_adk.go
 +++ b/go/adk/pkg/models/openai_adk.go
 @@ -8,6 +8,7 @@ import (
@@ -619,7 +705,7 @@ index ed26210..19fbcf0 100644
 +
 +func recordProviderReasoning(span trace.Span, text string) {
 +	if text != "" {
-+		span.SetAttributes(attribute.String("guild.provider.reasoning", text))
++		span.SetAttributes(attribute.String("kagent.provider.reasoning", text))
 +	}
 +}
 +

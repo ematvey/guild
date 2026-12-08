@@ -82,7 +82,7 @@ func (p *primeExecutor) beginLifecycle(ctx context.Context, ec *a2asrv.ExecutorC
 	if input != "" && p.lifecycle != nil && p.lifecycle.FirstPrompt != nil && p.firstPrompt(ctx, ec) {
 		result, err := p.lifecycle.FirstPrompt.Call(ctx, map[string]any{"query": input})
 		if err != nil {
-			p.logger.WarnContext(ctx, "Guild first-prompt lifecycle action failed")
+			p.logger.WarnContext(ctx, "first-prompt lifecycle action failed")
 		} else {
 			current.quoted = quotedFacts(result.StructuredContent)
 		}

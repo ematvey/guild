@@ -74,7 +74,7 @@ spec:
             {{- end }}
             {{- end }}
             - name: GUILD_KAGENT_URL
-              value: http://kagent-controller.{{ .Values.kagentNamespace }}.svc.cluster.local:8083
+              value: {{ .Values.kagentUrl | default (printf "http://kagent-controller.%s.svc.cluster.local:8083" .Values.kagentNamespace) | quote }}
             {{- with .Values.hostedFilesOrigin }}
             - name: GUILD_HOSTED_FILES_ORIGIN
               value: {{ . | quote }}
@@ -120,6 +120,18 @@ spec:
       ports:
         - {port: 53, protocol: UDP}
         - {port: 53, protocol: TCP}
+    {{- if .Values.admissionGateway.name }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.admissionGateway.namespace | quote }}
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: {{ .Values.admissionGateway.name | quote }}
+      ports:
+        - port: {{ .Values.admissionGateway.port }}
+          protocol: TCP
+    {{- else }}
     - to:
         - namespaceSelector:
             matchLabels:
@@ -130,6 +142,7 @@ spec:
               app.kubernetes.io/component: controller
       ports:
         - {port: 8083, protocol: TCP}
+    {{- end }}
     - to:
         - podSelector:
             matchExpressions:
@@ -152,7 +165,7 @@ spec:
     {{- with .Values.oidcEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
-    {{- if and .Values.managedAgent.enabled .Values.managedAgent.organizationMcpUrl .Values.managedAgent.gateway.name }}
+    {{- if and .Values.managedAgent.enabled .Values.managedAgent.gateway.name }}
     - to:
         - namespaceSelector:
             matchLabels:

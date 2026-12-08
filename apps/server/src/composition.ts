@@ -181,7 +181,12 @@ export class PlatformContext implements PlatformStores {
       trace: this.trace,
     });
     this.kagentSchedules = new KagentSchedules(config.kagent, this.pool, log, {
-      chats: this.chats, threads: this.threads, identity: this.identity, agents: this.agents,
+      chats: this.chats,
+      threads: this.threads,
+      identity: this.identity,
+      agents: this.agents,
+      oidc: config.oidc,
+      idpRecheck: this.idpRecheck,
     });
     this.runtime = new GuildRuntime({
       config,

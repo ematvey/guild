@@ -14,8 +14,11 @@ resources. Startup leaves existing resources in place.
 Control Center lists Agents in the configured kagent namespace and identifies
 Guild provisioning from the owned resource marker. The installation
 administrator can provision another Agent using an installed Harness.
-Guild-provisioned Agents and Agents with a display name are available by
-default. An availability label on the Agent overrides the default.
+Guild edits only Guild-provisioned Agents and AgentTemplates; a Kubernetes
+`ValidatingAdmissionPolicy` enforces that write boundary on Guild's
+ServiceAccount. External Agents are read-only in Control Center and remain
+available when ready unless an operator sets an availability label on the
+resource.
 
 ## Admitting a Turn
 
@@ -27,7 +30,7 @@ A Thread opening its first kagent Session can pass a bounded excerpt of its prev
 
 ## Observing a Task
 
-Guild sends an admitted message once. It uses the authenticated Org and Member as the upstream principal. With direct OIDC delegation configured, Guild exchanges that Member's login for a short-lived, audience-bound bearer on admission and approval resume. kagent can forward the bearer to the Agent's configured MCP server. Guild leaves the bearer out of Thread history and trace payloads. kagent assigns a Task and Session, and Guild records their identifiers with the Turn command. Guild copies generated and manually edited Thread titles to the linked kagent Session name.
+Guild sends an admitted message once through the shared Agent Gateway using the Member's fresh signed OIDC ID token (`Authorization: Bearer`). When a cached ID token is missing or nearing expiry, Guild refreshes it through the OIDC refresh token and requires reauthentication if the grant is refused. The Gateway verifies the ID token, strips it before forwarding so admission credentials never enter the sandbox or MCP traffic, and binds the kagent Session to the canonical issuer-qualified principal (`human|<issuer>|<sub>`). Guild leaves admission tokens out of Thread history and trace payloads. kagent assigns a Task and Session, and Guild records their identifiers with the Turn command. Guild copies generated and manually edited Thread titles to the linked kagent Session name through the same Gateway admission route.
 
 Guild observes the Task and projects generation state, approval and question requests, terminal output and usage into the Thread and Run. A2A admission, recovery, approval and cancellation requests carry the same Run trace context. The member WebSocket carries live changes and snapshots. Guild assembles live A2A text by artifact ID and uses the Task snapshot to reconcile revisions and reconnects. Text associated with tool rounds is projected as commentary alongside the tool activity. The final answer uses the text artifacts after the last tool round. A2A artifacts can carry an explicit public reasoning summary. Guild projects that summary separately from answer text through the existing live thinking buffer and durable reasoning block. The terminal projection settles the Run once. When trace payload capture is enabled, Guild exports the committed Member message and final answer on the Run span. The kagent runtime exports model and tool payloads on their own spans. The hosted Thread sends the durable Guild input queue in the member-socket ThreadState frame and has no Guild compaction Task. Reported token counts come from kagent's Task usage. Hosted transcript events leave the model label empty when kagent supplies no provider model identity. Historical records preserve stored model labels and usage.
 
@@ -41,7 +44,7 @@ Withdrawal can cancel a waiting command before it is admitted.
 
 ## Tools and approval
 
-The kagent AgentTemplate declares the hosted tool servers and tool bindings. Control Center administrators can select tools on Guild-owned AgentTemplates using the kagent MCP server catalog and the configured Agent Gateway MCP endpoint. Guild applies the selection to the AgentTemplate. Control Center presents paired-machine capabilities under Guild tools and keeps their read and approval-gated bindings distinct in the AgentTemplate. Gateway authorization and tool approval still apply when the Agent calls a tool. Substrate runs the Agent's Actor. agentgateway routes external MCP and model traffic. Guild supplies connectors for approved Org and personal MCP tools and tools for a Member's paired Machine.
+The kagent AgentTemplate declares the hosted tool servers and tool bindings. Control Center administrators can select tools on Guild-owned AgentTemplates using the kagent MCP server catalog and the configured Agent Gateway MCP endpoint. Guild applies the selection to the AgentTemplate. Control Center presents paired-machine capabilities under Guild tools and keeps their read and approval-gated bindings distinct in the AgentTemplate. Gateway authorization and tool approval still apply when the Agent calls a tool. Substrate runs the Agent's Actor. agentgateway routes external MCP and model traffic, resolving Actor identity through the shared Actor-to-principal resolver for shared organization and workspace tools. Guild serves only Guild-specific extensions: paired-machine tools and hosted Thread files, verified via kagent's Actor identity service and Guild's active Thread binding.
 
 A native kagent approval pauses the Task. Guild projects the approval state to the Thread and delivers the decision to that Task. The paused call's placeholder is omitted from tool results so that the result of the resumed call appears against the original call. The connector checks the current Member, Agent and resource access. Where an exact-call approval is required, the connector consumes one receipt before dispatch. Unknown outcomes can leave external side effects, so Guild does not retry a dispatched tool invocation. Configured corporate tools use the shared approval service. Guild sends the verified Member, linked Actor Session and original tool call ID to that service, records the decision there, journals the accepted decision in the Thread, and resumes the existing Task. The Gateway claims the matching exact-call approval before dispatch. The Run trace records approval outcomes from the Thread journal. The shared gateway can request a dispatch decision from Guild. Guild verifies the Actor and checks current access before claiming the receipt for the exact namespaced tool and arguments. A successful decision supplies the authenticated Member identity to the gateway.
 
@@ -82,11 +85,15 @@ For a linked Routine, a manual trigger returns a queued Run keyed by the native 
 
 ## Memory and files
 
-A hosted Agent can opt into lifecycle hooks through a compatible Harness. The
-first-prompt hook can recall relevant memory through the Hindsight MCP endpoint
-on agentgateway. The successful-turn hook submits bounded excerpts of the
-Member message and final answer for retention. The MCP service derives the
-bank from the verified Actor’s Agent and Session owner. Hindsight owns memory
-extraction, indexing, storage and recall.
+A hosted Agent can opt into lifecycle hooks through a compatible Harness
+declaring `lifecycle.agent.dev/hooks: v1` and `KAGENT_LIFECYCLE_MCP`. The
+first-prompt hook recalls relevant memory through the Hindsight lifecycle MCP
+endpoint on agentgateway. The successful-turn hook runs in `Cleanup` after the
+kagent task store commits the completed task state and submits bounded excerpts
+of the user input and final output for retention. The shared Actor-to-principal
+resolver verifies the Actor, its canonical Session owner, and task completion
+in kagent's database, and Hindsight scopes the bank by canonical principal.
+Direct Hindsight MCP access uses its own policy and does not require lifecycle
+hooks. Hindsight owns memory extraction, indexing, storage and recall.
 
 A paired Project's working files stay on its Machine. Attachments are stored as Guild objects and accessed under their Thread's authorization. An embedded binary resource in a successful Organization MCP tool result is staged as a Thread attachment, and the kagent Actor fetches it from a direct gateway URL. The Actor sends the file response’s `Authorization: actor` placeholder. Stock Substrate egress replaces it with the Actor JWT, and Guild checks the active Thread before serving the file. An Actor can upload output to the same gateway using its Turn upload URL. Guild reads a prefix of each document and caps the total text appended to an arriving message and sends PNG, JPEG, WebP and GIF attachments as kagent file parts, up to 8 MiB of image bytes per Turn.

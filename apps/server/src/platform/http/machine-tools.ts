@@ -4,8 +4,7 @@ import { evaluateExecute, execPolicy } from "../../execpolicy/matcher.js";
 import type { AgentStore } from "../../agents/store.js";
 import type { ChatsCtx, IdentityCtx } from "../route-contexts.js";
 import { sortedJson } from "../domain/json.js";
-import { RECALL_MEMORY_DESCRIPTION, RECALL_MEMORY_TOOL, recallAgentMemory } from "../../harness/memory.js";
-import { activeActorMember, mcpText, registerActorMcp } from "./actor-mcp.js";
+import { registerActorMcp } from "./actor-mcp.js";
 
 const AUDIENCE = "guild-machine-tools";
 export function registerMachineTools(
@@ -69,20 +68,6 @@ export function registerMachineTools(
         return { error: "The paired machine returned an invalid result." };
       }
     };
-    server.registerTool(RECALL_MEMORY_TOOL, {
-      description: RECALL_MEMORY_DESCRIPTION,
-      inputSchema: { query: z.string().trim().min(1).max(4000) },
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-    }, async ({ query }, { signal }) => {
-      const memory = ctx.config.hindsight;
-      if (!memory) return mcpText("Memory is unavailable.", true);
-      const current = await activeActorMember(ctx, actor);
-      if (!current) return mcpText("No active Guild Thread for this Actor.", true);
-      const { scope, member } = current;
-      return mcpText(await recallAgentMemory(memory,
-        { orgId: scope.org_id, agentId: scope.agent_id, memberId: member.id }, query, signal));
-    });
-
     const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
     server.registerTool("project_status", {
       description: "Check whether the Project folder bound to this Thread is available on the paired machine.",

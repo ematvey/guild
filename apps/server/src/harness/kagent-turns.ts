@@ -23,8 +23,7 @@ import type { createStores } from "../platform/stores.js";
 import { evaluateExecute, type ExecPolicy } from "../execpolicy/matcher.js";
 import { judgeToolApproval } from "./approvals.js";
 import { generateThreadTitle } from "./title.js";
-import { AgentMemory, recallAgentMemory } from "./memory.js";
-import { GUILD_WORKSPACE_CONTEXT, THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, THREAD_MEMORY_GUIDANCE, THREAD_MEMBER_MESSAGE_LABEL, kagentMemberKey, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
+import { GUILD_WORKSPACE_CONTEXT, THREAD_FILES_GUIDANCE, THREAD_HISTORY_GUIDANCE, kagentRegistry, answerText, artifactReasoningSummary, askUserRequest, hitlPayload, HITL_EXTENSION, Kagent, taskUsage, validQuestionAnswers, type A2aMessage, type A2aPart, type A2aTask, type A2aUpdate } from "./kagent.js";
 import type { SubmitTurnInput } from "./turn-backend.js";
 
 const sessionNameRequest = protobuf.parse(`
@@ -87,8 +86,6 @@ export class KagentTurns {
   private readonly projectingApprovals = new Map<string, Promise<void>>();
   private readonly resuming = new Set<string>();
   private readonly live = new Map<string, LiveBuffers & { commandId: string; artifacts: Map<string, LiveBuffers & { toolActivity: boolean }> }>();
-  private memoryRequested = false;
-  private memoryWorker: Promise<void> | undefined;
   private readonly settling = new Set<string>();
   private readonly sessionClient: Client;
   private readonly naming = new Set<string>();
@@ -103,9 +100,8 @@ export class KagentTurns {
     private readonly stores: Pick<ReturnType<typeof createStores>, "chats" | "threads" | "conversations" | "turnCommands" | "identity" | "orgs" | "attachments" | "oidc" | "orgKv">,
     private readonly agents: Pick<AgentStore, "requireAccess" | "runs">,
     private readonly log: Logger,
-    private readonly memoryConfig: Config["hindsight"],
     private readonly oidc: Config["oidc"],
-    private readonly idpRecheck: Pick<IdpRecheck, "exchangeMcpToken">,
+    private readonly idpRecheck: Pick<IdpRecheck, "admissionIdToken">,
     private readonly objects: ObjectStore,
     private readonly execPolicy: ExecPolicy | null = null,
   ) {
@@ -117,11 +113,21 @@ export class KagentTurns {
     this.observe(this.writeSessionTitle(chatId));
   }
 
+  private async admissionToken(orgId: string, userId: string): Promise<string | undefined> {
+    if (!this.oidc) return undefined;
+    const member = await this.stores.identity.getUser(userId);
+    if (member.org_id !== orgId) {
+      throw ApiError.unauthorized("Session identity mismatch");
+    }
+    return (await this.idpRecheck.admissionIdToken(member)).token;
+  }
+
   private writeSessionTitle(chatId: string): Promise<void> {
     return this.stores.conversations.withSessionTitle(chatId, async (thread) => {
       if (this.shutdown.signal.aborted) return;
+      const bearer = await this.admissionToken(thread.org_id, thread.user_id);
       const metadata = new Metadata({ waitForReady: true });
-      metadata.set("x-user-id", `${thread.org_id}:${thread.user_id}`);
+      if (bearer) metadata.set("authorization", `Bearer ${bearer}`);
       await new Promise<void>((resolve, reject) => {
         this.sessionClient.makeUnaryRequest(
           "/kagent.api.v1.SessionService/UpdateSessionName",
@@ -146,14 +152,12 @@ export class KagentTurns {
 
   private client(command: KagentCommand, agent: string): Kagent {
     const [namespace, name] = agent.includes("/") ? agent.split("/") : ["kagent", agent];
-    return new Kagent(this.config.url, namespace!, name!, kagentMemberKey(command.org_id, command.user_id));
-  }
-
-  private async delegatedBearer(command: KagentCommand): Promise<string | undefined> {
-    const exchange = this.oidc?.mcpExchange;
-    if (!exchange || exchange.gatewayKey) return;
-    const member = await this.stores.identity.getUser(command.user_id);
-    if (member.org_id === command.org_id) return this.idpRecheck.exchangeMcpToken(member);
+    return new Kagent(
+      this.config.url,
+      namespace!,
+      name!,
+      () => this.admissionToken(command.org_id, command.user_id),
+    );
   }
 
   private observe(work: Promise<void>): void {
@@ -170,8 +174,10 @@ export class KagentTurns {
     if (!owner || owner.org_id !== orgId) throw ApiError.notFound("no such thread");
     const ref = await agentThreadForChat(this.pool, chatId);
     if (!ref || ref.org_id !== orgId || ref.user_id !== owner.user_id) throw ApiError.notFound("no such Agent Thread");
-    const { agent } = await this.agents.requireAccess(await this.stores.identity.getUser(owner.user_id), ref.agent_id, "use");
+    const member = await this.stores.identity.getUser(owner.user_id);
+    const { agent } = await this.agents.requireAccess(member, ref.agent_id, "use");
     if (agent.status !== "active") throw ApiError.conflict("agent_inactive", "This Agent is inactive");
+    if (this.oidc) await this.idpRecheck.admissionIdToken(member);
     let target = this.config.agents.get(agent.id) ?? (agent.is_personal ? this.config.personalAgent : undefined);
     if (!target) throw ApiError.conflict("agent_not_configured", "This Agent has no kagent mapping");
     const session = await this.stores.conversations.sessionOf(chatId, orgId, owner.user_id);
@@ -227,7 +233,7 @@ export class KagentTurns {
       await this.send(command, {
         requestId: command.id, content, images,
         entry: memberMessageEntry({ message_id: command.id, text: content, attachments: chips }),
-      }, agent.id, command.kagent_target, session.sessionId);
+      }, command.kagent_target, session.sessionId);
     } catch (err) {
       if (this.shutdown.signal.aborted) return;
       this.log.warn({ err, chatId, commandId: command.id }, "Queued Turn interrupted");
@@ -274,11 +280,10 @@ export class KagentTurns {
     return `${THREAD_HISTORY_GUIDANCE}\n${JSON.stringify(messages)}`;
   }
 
-  private async send(command: KagentCommand, input: SubmitTurnInput, agentId: string, agent: string, sessionId: string | null): Promise<void> {
+  private async send(command: KagentCommand, input: SubmitTurnInput, agent: string, sessionId: string | null): Promise<void> {
     const chat = command.chat_id;
     const client = this.client(command, agent);
     const message = memberMessageOf(input.entry);
-    const query = command.member_text ?? message?.text ?? input.content;
     const history = sessionId ? undefined : this.quotePriorMessages(command).catch((err: unknown) => {
       this.log.warn({ err, chat }, "prior Thread messages unavailable");
       return null;
@@ -299,13 +304,7 @@ export class KagentTurns {
           })
       : undefined;
     const [quote, workspaceContext] = await Promise.all([history, workspace]);
-    const context = !sessionId && quote === undefined && this.memoryConfig && query.trim()
-      ? await recallAgentMemory(this.memoryConfig, { orgId: command.org_id, agentId, memberId: command.user_id },
-        query, this.shutdown.signal, (err) => this.log.warn({ err, chat }, "memory recall unavailable"))
-      : undefined;
-    const text = context && (context.private.length || context.published.length)
-      ? `${THREAD_MEMORY_GUIDANCE}\n${JSON.stringify(context)}\n\n${THREAD_MEMBER_MESSAGE_LABEL}\n${input.content}`
-      : input.content;
+    const text = input.content;
     const filesOrigin = hostedFilesOriginFor(this.config, agent);
     const files = filesOrigin && message?.attachments.length ? {
       headers: HOSTED_FILE_HEADERS,
@@ -321,7 +320,6 @@ export class KagentTurns {
       await this.stores.threads.appendEvent(chat, userMessageEvent(message?.text ?? input.content, message?.attachments), command.id);
       this.observe(this.nameThread(command));
       const traceparent = await this.agents.runs.hostedTraceparent(command.id);
-      const bearer = await this.delegatedBearer(command);
       for await (const event of client.send({
         messageId: command.id,
         role: "ROLE_USER",
@@ -335,7 +333,7 @@ export class KagentTurns {
           ...input.images.map(({ data, mimeType, filename }) => ({ raw: data, mediaType: mimeType, filename })),
         ],
         ...(sessionId ? { contextId: sessionId } : {}),
-      }, this.shutdown.signal, traceparent, bearer)) {
+      }, this.shutdown.signal, traceparent)) {
         if (event.task) task = event.task;
         const status = event.statusUpdate;
         if (status && terminal.has(status.status.state)) updateUsage = taskUsage(status.metadata) ?? updateUsage;
@@ -655,8 +653,7 @@ export class KagentTurns {
     let task: A2aTask | undefined;
     let usage: ReturnType<typeof taskUsage>;
     try {
-      const bearer = await this.delegatedBearer(command);
-      for await (const update of client.send(message, this.shutdown.signal, traceparent, bearer)) {
+      for await (const update of client.send(message, this.shutdown.signal, traceparent)) {
         if (update.task) task = update.task;
         const status = update.statusUpdate;
         if (status && terminal.has(status.status.state)) usage = taskUsage(status.metadata) ?? usage;
@@ -854,48 +851,6 @@ export class KagentTurns {
     });
   }
 
-  private flushMemory(): void {
-    if (!this.memoryConfig || this.shutdown.signal.aborted) return;
-    this.memoryRequested = true;
-    if (this.memoryWorker) return;
-    this.memoryWorker = this.retainCompletedTurns().finally(() => {
-      this.memoryWorker = undefined;
-      if (this.memoryRequested) this.flushMemory();
-    });
-    this.observe(this.memoryWorker);
-  }
-
-  private async retainCompletedTurns(): Promise<void> {
-    const config = this.memoryConfig!;
-    const signal = this.shutdown.signal;
-    while (!signal.aborted) {
-      this.memoryRequested = false;
-      try {
-        const item = await this.stores.turnCommands.pendingMemory();
-        if (!item) return;
-        const session = await this.stores.conversations.sessionOf(item.chat_id, item.org_id, item.user_id);
-        if (session) {
-          const { agent } = await this.agents.requireAccess(await this.stores.identity.getUser(item.user_id), item.agent_id, "use")
-            .catch((err: unknown) => {
-              if (err instanceof ApiError && [403, 404].includes(err.status)) return { agent: null };
-              throw err;
-            });
-          if (agent?.status === "active") {
-            const bank = new AgentMemory(config.url, {
-              kind: "private", orgId: item.org_id, agentId: item.agent_id, memberId: item.user_id,
-            }, config.apiKey);
-            await bank.retain(item.id, item.content, signal);
-          }
-        }
-        await this.stores.turnCommands.finishMemory(item.id);
-      } catch (err) {
-        if (signal.aborted) return;
-        this.log.warn({ err }, "Background memory retention delayed");
-        await delay(10_000, undefined, { signal }).catch(() => {});
-      }
-    }
-  }
-
   private async projectOutcome(
     command: KagentCommand, task: A2aTask | null, reportedUsage: ReturnType<typeof taskUsage>,
   ): Promise<void> {
@@ -905,12 +860,6 @@ export class KagentTurns {
     if (task) await this.projectActivity(command, taskActivity(task), task.artifacts);
     const text = answerTail(task?.artifacts ?? [], (artifact) => hasToolActivity(artifact.parts))
       .map((artifact) => answerText(artifact.parts)).join("");
-    const memberText = command.member_text?.trim();
-    const memoryContent = !failed && this.memoryConfig && memberText && text.trim()
-      ? JSON.stringify({ member: memberText.slice(0, 4_000), answer: text.slice(0, 4_000) })
-      : null;
-    const ref = memoryContent ? await agentThreadForChat(this.pool, chat) : null;
-    const remember = ref && !ref.internal && ref.org_id === command.org_id && ref.user_id === command.user_id;
     const summary = task?.artifacts?.map(artifactReasoningSummary).filter(Boolean).join("\n\n").slice(0, 4_000);
     const usage = { tokens_in: reportedUsage?.tokensIn ?? 0, tokens_out: reportedUsage?.tokensOut ?? 0, cost_usd: 0 };
     const detail = answerText(task?.status.message?.parts ?? [])
@@ -935,9 +884,6 @@ export class KagentTurns {
       );
       if (result.event.type === "assistant_message") {
         await this.stores.attachments.publishHostedFiles(chat, command.id, id, result.event.attachments?.map(file => file.id) ?? [], db);
-        if (remember && memoryContent) {
-          await this.stores.turnCommands.stageMemory(db, command, ref.agent_id, memoryContent);
-        }
       }
     });
     await this.projectRun(command, {
@@ -959,14 +905,12 @@ export class KagentTurns {
     } else {
       await this.stores.turnCommands.finish(command.id, command.invocation_id, failed);
     }
-    if (remember) this.flushMemory();
     await this.stores.chats.reconcileGenerating(command.org_id, chat);
     this.observe(this.drain(chat));
     await this.ended?.(chat, failed);
   }
 
   async recover(): Promise<void> {
-    this.flushMemory();
     this.observe(this.reconcileSessionTitles());
     const active = await this.stores.turnCommands.activeKagent();
     for (const command of active) {
