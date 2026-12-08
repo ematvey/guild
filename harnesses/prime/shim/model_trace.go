@@ -22,14 +22,16 @@ type traceMessage struct {
 	Parts []map[string]any `json:"parts"`
 }
 
-func setTraceJSON(span trace.Span, key string, value any, limit int) {
+func setTraceJSON(span trace.Span, key string, value any, limit int) bool {
 	if limit <= 0 {
-		return
+		return false
 	}
 	payload, err := json.Marshal(value)
 	if err == nil && len(payload) <= limit {
 		span.SetAttributes(attribute.String(key, string(payload)))
+		return true
 	}
+	return false
 }
 
 func setTurnTrace(span trace.Span, direction, role, text string, limit int) {
@@ -55,14 +57,11 @@ func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.Re
 	ctx, span := otel.Tracer("guild.prime").Start(r.Context(), "chat",
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("gen_ai.operation.name", "chat")))
-	held := false
-	defer func() {
-		if !held {
-			span.End()
-		}
-	}()
-	if turn != nil {
-		turn.finishModel("", limit)
+	held := turn != nil && limit > 0 && span.IsRecording()
+	if held {
+		turn.awaitModelOutput(span, limit)
+	} else {
+		defer span.End()
 	}
 	r = r.WithContext(ctx)
 	if limit <= 0 || !span.IsRecording() {
@@ -103,9 +102,8 @@ func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.Re
 		data = decodeChatCapture(data, capture.limit)
 	}
 	hasOutput := traceChatOutput(span, data, limit)
-	if turn != nil && succeeded && !hasOutput {
-		turn.awaitModelOutput(span, limit)
-		held = true
+	if held && (!succeeded || hasOutput) {
+		turn.finishModel("", limit)
 	}
 }
 
@@ -281,7 +279,7 @@ func traceChatOutput(span trace.Span, data []byte, limit int) bool {
 	if len(parts) > 0 {
 		messages := []traceMessage{{"assistant", parts}}
 		setTraceJSON(span, "gen_ai.output.messages", messages, limit)
-		setTraceJSON(span, "langfuse.observation.output", messages, limit)
+		return setTraceJSON(span, "langfuse.observation.output", messages, limit)
 	}
-	return len(parts) > 0
+	return false
 }

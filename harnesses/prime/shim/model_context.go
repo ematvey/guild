@@ -22,13 +22,12 @@ import (
 const maxModelBody = 32 << 20
 
 type modelTurn struct {
-	span         trace.SpanContext
-	quoted       string
-	mu           sync.Mutex
-	lastModel    trace.Span
-	finalAnswer  string
-	closed       bool
-	modelEndedAt time.Time
+	span        trace.SpanContext
+	quoted      string
+	mu          sync.Mutex
+	lastModel   trace.Span
+	finalAnswer string
+	closed      bool
 }
 
 func (turn *modelTurn) finishModel(answer string, limit int) {
@@ -58,7 +57,7 @@ func (turn *modelTurn) flushModel(answer string, limit int) {
 			{"assistant", []map[string]any{{"type": "text", "content": answer}}},
 		}, limit)
 	}
-	span.End(trace.WithTimestamp(turn.modelEndedAt))
+	span.End()
 	turn.lastModel = nil
 }
 
@@ -67,7 +66,6 @@ func (turn *modelTurn) awaitModelOutput(span trace.Span, limit int) {
 	defer turn.mu.Unlock()
 	turn.flushModel("", 0)
 	turn.lastModel = span
-	turn.modelEndedAt = time.Now()
 	if turn.closed || turn.finalAnswer != "" {
 		turn.flushModel(turn.finalAnswer, limit)
 	}
@@ -96,14 +94,15 @@ func startModelContextProxy(upstream, api string, captureBytes int) (*modelConte
 		},
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if turn := local.turn.Load(); turn != nil {
+		turn := local.turn.Load()
+		if turn != nil {
 			r = r.WithContext(trace.ContextWithSpanContext(r.Context(), turn.span))
 			if turn.quoted != "" && r.Method == http.MethodPost && strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 				rewriteModelRequest(r, api, turn.quoted)
 			}
 		}
 		if api == "openai-completions" && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
-			traceChatRequest(w, r, bridge, captureBytes, local.turn.Load())
+			traceChatRequest(w, r, bridge, captureBytes, turn)
 			return
 		}
 		bridge.ServeHTTP(w, r)
