@@ -30,7 +30,7 @@ type modelContextProxy struct {
 	turn    atomic.Pointer[modelTurn]
 }
 
-func startModelContextProxy(upstream, api string) (*modelContextProxy, error) {
+func startModelContextProxy(upstream, api string, captureBytes int) (*modelContextProxy, error) {
 	target, err := url.Parse(upstream)
 	if err != nil || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.ForceQuery ||
 		target.Fragment != "" || (target.Scheme != "http" && target.Scheme != "https") {
@@ -53,6 +53,10 @@ func startModelContextProxy(upstream, api string) (*modelContextProxy, error) {
 			if turn.quoted != "" && r.Method == http.MethodPost && strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 				rewriteModelRequest(r, api, turn.quoted)
 			}
+		}
+		if api == "openai-completions" && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			traceChatRequest(w, r, bridge, captureBytes)
+			return
 		}
 		bridge.ServeHTTP(w, r)
 	})
