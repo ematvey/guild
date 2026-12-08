@@ -89,27 +89,9 @@ describe("turn flow", () => {
     }
   });
 
-  it("recalls memory only on the first message and retains the completed turn privately", async () => {
+  it("admits turns without direct Hindsight calls or memory injection", async () => {
     const fixture = await setupGatewayStack({
-      GUILD_HINDSIGHT_URL: "https://memory.example.test",
       GUILD_HOSTED_FILES_ORIGIN: "https://files.example.test",
-    });
-    const fetchImpl = globalThis.fetch;
-    const retained = Promise.withResolvers<{ path: string; body: unknown }>();
-    const release = Promise.withResolvers<void>();
-    let recalls = 0;
-    const fake = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = new URL(String(input));
-      if (url.hostname !== "memory.example.test") return fetchImpl(input, init);
-      if (url.pathname.endsWith("/memories")) {
-        retained.resolve({ path: decodeURIComponent(url.pathname), body: JSON.parse(String(init?.body)) });
-        await release.promise;
-        return Response.json({ success: true }, { status: 202 });
-      }
-      recalls++;
-      return decodeURIComponent(url.pathname).startsWith("/v1/default/banks/private:")
-        ? Response.json({ results: null })
-        : Response.json({ results: [null, { text: 42 }, { text: "Shared fixture note" }] });
     });
     try {
       const headers = { authorization: `Bearer ${fixture.memberToken}` };
@@ -130,51 +112,12 @@ describe("turn flow", () => {
       });
       const [sent] = fixture.mock.requests;
       const envelope = JSON.stringify(sent?.body.params);
-      expect(envelope).toContain("Shared fixture note");
       expect(envelope).toContain("Continue with the task");
+      expect(envelope).not.toContain("Memory retrieved for this Thread");
       expect(envelope).not.toContain("Thread files");
-      expect(recalls).toBe(2);
       expect(fixture.mock.requests).toHaveLength(1);
-      const { path, body } = await retained.promise;
-      const { user_message_id: commandId } = turn.json();
-      const { rows: [command] } = await fixture.env.db.query(
-        "SELECT status, payload ? 'pending_memory' AS pending FROM turn_commands WHERE id=$1", [commandId],
-      );
-      expect(command).toEqual({ status: "completed", pending: true });
-      expect(path).toMatch(new RegExp(`/banks/private:${fixture.orgId}:[^:]+:${fixture.memberId}/memories$`));
-      const agentId = path.split(":")[2];
-      const manualSave = await fixture.env.app.inject({
-        method: "PUT", url: `/api/v1/agents/${agentId}/private-memory/${commandId}`,
-        headers, payload: { content: "manual note" },
-      });
-      expect(manualSave.statusCode).toBe(404);
-      expect(body).toEqual({
-        items: [{ document_id: commandId, content: JSON.stringify({ member: "Continue with the task", answer: "Completed" }) }],
-        async: true,
-      });
-      release.resolve();
-      await waitFor(async () => {
-        const { rows: [row] } = await fixture.env.db.query(
-          "SELECT payload ? 'pending_memory' AS pending FROM turn_commands WHERE id=$1", [commandId],
-        );
-        return row?.pending === false;
-      });
-      fixture.mock.setResponses([kagentAnswer("Follow-up")]);
-      const followUp = await fixture.env.app.inject({
-        method: "POST", url: `/api/v1/threads/${id}/turns`, headers,
-        payload: { model: "assistant", messages: [{ role: "user", content: "Follow-up question" }] },
-      });
-      expect(followUp.statusCode).toBe(200);
-      await waitFor(async () => fixture.mock.requests.length === 2);
-      const laterEnvelope = JSON.stringify(fixture.mock.requests[1]?.body.params);
-      expect(laterEnvelope).toContain("Follow-up question");
-      expect(laterEnvelope).not.toContain("Shared fixture note");
-      expect(laterEnvelope).not.toContain("Earlier messages");
-      expect(recalls).toBe(2);
     } finally {
-      release.resolve();
       await fixture.close();
-      fake.mockRestore();
     }
   });
 

@@ -41,7 +41,6 @@ export interface Config {
   mcpGateway?: string;
   remoteImages: RemoteImagesPolicy;
   kagent: KagentConfig;
-  hindsight?: { url: string; apiKey?: string };
   /** Version baked into this server image, including temporary develop stamps. */
   serverVersion: string;
   serverCommit?: string;
@@ -322,10 +321,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       : undefined,
     remoteImages,
     kagent: parseKagentConfig(env),
-    hindsight: env.GUILD_HINDSIGHT_URL ? {
-      url: parseUrl(env.GUILD_HINDSIGHT_URL, "GUILD_HINDSIGHT_URL"),
-      apiKey: env.GUILD_HINDSIGHT_API_KEY || undefined,
-    } : undefined,
     serverVersion: GUILD_TS_SERVER_VERSION,
     serverCommit: serverManifest.guildBuildCommit,
     faroUrl,

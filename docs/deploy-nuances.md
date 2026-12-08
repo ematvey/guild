@@ -42,22 +42,22 @@ gitignored `test.env` at the repository root.
 
 ## Agent execution and memory
 
-Set `GUILD_KAGENT_URL` to the private kagent controller URL.
-`GUILD_KAGENT_PERSONAL_AGENT` names the default kagent Agent for personal
-Threads in `namespace/name` form. `GUILD_KAGENT_AGENTS` is a JSON object
-mapping Guild Agent UUIDs to kagent Agent names in the same form.
-Guild checks the Member's Agent grants and pins the target when kagent
-creates the Session. A different mapping applies to new Threads.
+Set `GUILD_KAGENT_URL` to the shared Agent Gateway kagent admission URL.
+Guild authenticates A2A, Session, and ScheduledRun requests with the Member's
+fresh signed OIDC ID token. `GUILD_KAGENT_PERSONAL_AGENT` names the default
+kagent Agent for personal Threads in `namespace/name` form.
+`GUILD_KAGENT_AGENTS` is a JSON object mapping Guild Agent UUIDs to kagent
+Agent names in the same form. Guild checks the Member's Agent grants and pins
+the target when kagent creates the Session. A different mapping applies to new
+Threads.
 
 Set kagent Helm’s `config.sessions.idleTtl` to `0s` for installations
 that retain live Sessions with their Guild Threads. kagent owns the durable
 Session and its checkpoint storage. Guild reads and projects the Task state.
 
-Set `GUILD_HINDSIGHT_URL` for background private retention and recall.
-Supply `GUILD_HINDSIGHT_API_KEY` from a Secret when the service requires
-a credential. Guild retries a pending save after a restart using the same
-document ID. Hindsight extracts and indexes the retained text asynchronously.
-Guild reads existing published memory in addition to private memory.
+Hosted memory recall and retention run through the shared Hindsight MCP
+service behind Agent Gateway using harness lifecycle hooks (`KAGENT_LIFECYCLE_MCP`)
+and canonical principal banks. Guild does not call Hindsight directly.
 
 Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` to name new Threads
 through an OpenAI-compatible chat-completions endpoint and a gateway model
@@ -67,11 +67,10 @@ nonblank message and ask the Member when a tool decision needs a judge.
 
 ## MCP gateway
 
-For direct kagent delegation, set `GUILD_CORPORATE_MCP_AUDIENCE` with the
-deployment's OIDC settings and leave `GUILD_CORPORATE_MCP_GATEWAY_KEY` unset.
-Guild attaches the validated, short-lived bearer to A2A Turn admission and
-approval resume. The Agent's `RemoteMCPServer` binding selects bearer
-passthrough for a gateway route that validates the issuer and audience.
+Set `GUILD_CORPORATE_MCP_AUDIENCE` (and optional `GUILD_CORPORATE_MCP_SCOPE`)
+with the deployment's OIDC settings so Control Center can discover tools on
+organization MCP endpoints during Agent configuration. Actor tool calls
+authenticate through Substrate Actor JWTs resolved at Agent Gateway.
 
 For corporate Actor MCP exchange, set `GUILD_CORPORATE_MCP_AUDIENCE` and
 `GUILD_CORPORATE_MCP_GATEWAY_KEY` with the deployment's OIDC settings. Use a

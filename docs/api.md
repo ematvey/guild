@@ -36,13 +36,9 @@ selects the model. Clients may omit `model`. For retries, send the same
 
 ## Agent memory
 
-Guild sends completed hosted Turns to the Member's private Hindsight bank
-in the background. The Member message ID is the document identity. Recall
-uses the private bank and any existing published Agent memory after checking
-Agent access.
-
-- `DELETE /api/v1/agents/:id/private-memory/:documentId` removes a private memory document.
-- `DELETE /api/v1/agents/:id/memory/:documentId` lets an Agent manager remove a published document from a shared Agent.
+Hosted memory recall and post-commit retention run through the shared Hindsight
+MCP endpoints behind Agent Gateway (`hindsight-mcp` for Actors and the direct
+MCP endpoint for principals), keyed by the canonical issuer-qualified principal.
 
 ## Agent routines
 

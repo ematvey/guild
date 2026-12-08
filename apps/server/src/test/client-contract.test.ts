@@ -29,9 +29,6 @@ describe("application API contracts", () => {
         scope.post("/api/v1/agents", ok);
         scope.get("/api/v1/agents", ok);
         scope.patch("/api/v1/agents/:id/routines/:rid", ok);
-
-        scope.delete("/api/v1/agents/:id/private-memory/:documentId", ok);
-        scope.delete("/api/v1/agents/:id/memory/:documentId", ok);
         scope.get("/api/v1/skills", ok);
         scope.post("/api/v1/skills", ok);
       });
@@ -43,10 +40,6 @@ describe("application API contracts", () => {
       expect(await guildStatus("HEAD", "auth/me")).toBe(200);
       expect(await guildStatus("POST", "chats/chat/turns")).toBe(200);
       expect(await guildStatus("PATCH", "agents/agent/routines/task")).toBe(200);
-      expect(await guildStatus("PUT", "agents/agent/private-memory/note")).toBe(404);
-      expect(await guildStatus("DELETE", "agents/agent/private-memory/note")).toBe(200);
-      expect(await guildStatus("DELETE", "agents/agent/memory/note")).toBe(404);
-      expect(await status("DELETE", "work/agents/agent/private-memory/note")).toBe(200);
       expect(await guildStatus("GET", "api-keys")).toBe(200);
       expect(await guildStatus("GET", "mcp/servers")).toBe(200);
       expect(await guildStatus("POST", "mcp/oauth/start")).toBe(200);

@@ -1,4 +1,3 @@
-import { AgentMemory } from "../../harness/memory.js";
 import { coordinationSnapshot } from "../../agents/store/coordination.js";
 import { runStepsWire } from "../../agents/store/runs.js";
 import { ensureCoordinationThread, coordinationSettings } from "../../agents/coordination.js";
@@ -309,29 +308,6 @@ export function registerAgentRoutes(
 ): void {
   const store = chats.runtime.agents;
   const integrationAccess = new IntegrationAccessStore(infra.pool);
-
-  const resolveMemory = async (req: FastifyRequest, kind: "private" | "published") => {
-    const user = await requireUser(auth, req);
-    const { agent } = await store.requireAccess(user, parseUuidParam(req, "id"), kind === "published" ? "manage" : "use");
-    refuseDeletingAgent(agent);
-    if (kind === "published" && agent.is_personal) throw ApiError.badRequest("Publication requires a shared Agent");
-    const config = infra.config.hindsight;
-    if (!config) throw ApiError.conflict("memory_unavailable", "Hindsight is not configured");
-    return {
-      bank: new AgentMemory(config.url, kind === "published"
-        ? { kind, orgId: user.org_id, agentId: agent.id }
-        : { kind, orgId: user.org_id, agentId: agent.id, memberId: user.id }, config.apiKey),
-      documentId: parseUuidParam(req, "documentId"),
-    };
-  };
-  for (const kind of ["private", "published"] as const) {
-    const route = `/api/v1/agents/:id/${kind === "published" ? "memory" : "private-memory"}/:documentId`;
-    app.delete(route, async (req, reply) => {
-      const { bank, documentId } = await resolveMemory(req, kind);
-      await bank.forget(documentId);
-      return reply.status(204).send();
-    });
-  }
 
   app.post("/api/v1/chats/:id/surface", async (req, reply) => {
     const user = await requireUser(auth, req);
