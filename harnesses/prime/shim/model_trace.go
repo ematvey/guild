@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -68,7 +69,11 @@ func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.Re
 	if err == nil && len(data) <= readLimit {
 		traceChatInput(span, data, limit)
 	}
+	// Prime's HTTP client advertises gzip. Ask for an uncompressed stream
+	// when observing it so the same bytes can be forwarded and parsed.
+	r.Header.Set("Accept-Encoding", "identity")
 	observed := *proxy
+	var encoding string
 	var capture cappedModelCapture
 	capture.limit = max(limit, 256<<10)
 	observed.ModifyResponse = func(response *http.Response) error {
@@ -77,12 +82,29 @@ func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.Re
 			span.SetStatus(codes.Error, "model request failed")
 		}
 		if response.StatusCode == http.StatusOK {
+			encoding = response.Header.Get("Content-Encoding")
 			response.Body = &prefixedBody{Reader: io.TeeReader(response.Body, &capture), Closer: response.Body}
 		}
 		return nil
 	}
 	observed.ServeHTTP(w, r)
-	traceChatOutput(span, capture.Bytes(), limit)
+	data = capture.Bytes()
+	if strings.EqualFold(encoding, "gzip") {
+		data = decodeChatCapture(data, capture.limit)
+	}
+	traceChatOutput(span, data, limit)
+}
+
+func decodeChatCapture(data []byte, limit int) []byte {
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	defer reader.Close()
+	// A capped capture may end mid-stream. Keep complete SSE frames from
+	// its decoded prefix, including when the footer was outside the cap.
+	decoded, _ := io.ReadAll(io.LimitReader(reader, int64(limit)))
+	return decoded
 }
 
 func traceChatInput(span trace.Span, data []byte, limit int) {

@@ -1,6 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"go.opentelemetry.io/otel"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -39,4 +47,42 @@ data: [DONE]
 	if attributes["gen_ai.usage.input_tokens"] != "11" || attributes["gen_ai.usage.output_tokens"] != "7" {
 		t.Fatal("missing reported token usage")
 	}
+}
+
+func TestPrimeChatTraceHandlesCompressedResponse(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() { otel.SetTracerProvider(previous); _ = provider.Shutdown(t.Context()) })
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Accept-Encoding"); got != "identity" {
+			t.Errorf("Accept-Encoding = %q", got)
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Type", "text/event-stream")
+		writer := gzip.NewWriter(w)
+		_, _ = io.WriteString(writer, "data: {\"choices\":[{\"delta\":{\"content\":\"compressed fixture reply\"}}]}\n\ndata: [DONE]\n\n")
+		_ = writer.Close()
+	}))
+	t.Cleanup(upstream.Close)
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"fixture"}`))
+	request.Header.Set("Accept-Encoding", "gzip, br")
+	response := httptest.NewRecorder()
+	traceChatRequest(response, request, httputil.NewSingleHostReverseProxy(target), 8192)
+	if response.Header().Get("Content-Encoding") != "gzip" || !bytes.Contains(decodeChatCapture(response.Body.Bytes(), 8192), []byte("compressed fixture reply")) {
+		t.Fatal("proxy did not preserve compressed upstream bytes")
+	}
+	for _, span := range exporter.GetSpans() {
+		for _, attr := range span.Attributes {
+			if string(attr.Key) == "langfuse.observation.output" && strings.Contains(attr.Value.AsString(), "compressed fixture reply") {
+				return
+			}
+		}
+	}
+	t.Fatal("missing decoded reply in the model span")
 }
