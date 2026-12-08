@@ -9,6 +9,7 @@ export XDG_CONFIG_HOME="$prime_dir/xdg-config"
 export XDG_CACHE_HOME="$prime_dir/xdg-cache"
 export PRIME_AGENT_CODING_AGENT_DIR="$prime_dir/agent"
 export PRIME_AGENT_ALLOW_HTTP=1
+export PRIME_AGENT_TELEMETRY=0
 mkdir -p "$HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" \
   "$PRIME_AGENT_CODING_AGENT_DIR" /data/workspace
 
