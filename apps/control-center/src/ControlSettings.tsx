@@ -552,7 +552,7 @@ function AssistantRegistry({
     if (!agents) return null;
     if (originFilter === "managed") return agents.filter((agent) => agent.guildProvisioned);
     if (originFilter === "external") return agents.filter((agent) => !agent.guildProvisioned);
-    return agents;
+    return [...agents].sort((a, b) => Number(b.guildProvisioned) - Number(a.guildProvisioned));
   }, [agents, originFilter]);
 
   const columns = useMemo<ColumnDef<RegisteredAssistant, unknown>[]>(
