@@ -15,6 +15,13 @@ Keep the runtime transcript and context management with the kagent Session. Keep
 - Display tool actions when the harness emits them. Project explicitly published reasoning summaries separately from answers. A reasoning token count is usage telemetry. Summary availability depends on the configured provider and harness, and raw internal reasoning stays outside the projection.
 - Generate a title with one bounded LLM request through Guild's configured gateway alias, independent of the Agent model. Use the first nonblank message only when the title gateway is absent. A configured call that fails or returns an empty title leaves the Thread eligible for a later attempt. Keep manual titles authoritative and copy Guild's title to the linked kagent Session.
 
+## Manual compaction
+
+- A kagent `Harness` advertises its verified headless compaction syntax through `metadata.annotations["guild.dev/compaction-command"]`. For example, a harness verified to interpret `/compact` can advertise that literal value. No CRD schema change is required.
+- Guild resolves the Harness for the Thread's active Session and checks that the annotation describes a command it recognizes for that harness. The Work UI offers manual compaction and enables its slash-command entry point only when Guild advertises this capability for the Thread. An absent, unknown, or invalid annotation, or an unresolved Harness, leaves manual compaction unavailable.
+- The server revalidates the capability before executing. Guild sends the configured command unchanged to the same Session, without normal prompt enrichment. Confirm compaction using the harness outcome before recording the durable Thread compaction event and projecting it over the Member WebSocket.
+- This decision is pending implementation and end-to-end verification against the first supported harness.
+
 ## Pilot evidence and open work
 
 The deployed pilot verified that captured tool activity renders in a browser. A2A reconnect and snapshot tests cover single terminal settlement and restored generation. Changes `99636ada` and `31e5c233` carry artifact reconciliation and terminal recovery. Scripted summaries reached the Member event path and Langfuse. The live provider probe returned reasoning usage without public summary text, so live summary availability and full trace parity remain open.
