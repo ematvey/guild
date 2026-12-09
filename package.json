@@ -2,11 +2,11 @@
   "name": "guild-frontend",
   "private": true,
   "workspaces": [
-    "apps/*",
+    "client",
+    "controlcenter",
     "packages/ui",
     "packages/wire",
-    "packages/genui",
-    "packages/integration-sdk"
+    "packages/genui"
   ],
   "scripts": {
     "build:control": "npm run build --workspace @guild/control-center",

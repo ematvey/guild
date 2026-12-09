@@ -1,20 +1,20 @@
 {
   "comment": "Coherence floor. `counts` may go down, never up; `report` is the baseline for size deltas, never gated. See README.md.",
-  "updated": "2026-12-04",
+  "updated": "2026-12-09",
   "counts": {
     "seams": 5,
-    "shims": 15,
+    "shims": 0,
     "duplicate_files": 0,
-    "translation_gaps": 14,
+    "translation_gaps": 11,
     "unmodeled_types": 0,
-    "milestone_tags": 4
+    "milestone_tags": 0
   },
   "report": {
-    "files": 480,
-    "loc": 90067,
-    "test_files": 178,
-    "test_loc": 34845,
-    "unmapped_files": 99
+    "files": 245,
+    "loc": 50712,
+    "test_files": 93,
+    "test_loc": 13772,
+    "unmapped_files": 51
   },
   "declared_seams": 5
 }

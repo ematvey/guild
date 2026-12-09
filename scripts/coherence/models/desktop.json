@@ -4,7 +4,7 @@
     {
       "id": "chat-route",
       "definition": "The URL address of a chat surface, parsed and applied without local-only state.",
-      "canonical": "apps/desktop/src/views/thread/route.ts",
+      "canonical": "client/src/views/thread/route.ts",
       "types": [
         "ChatRoute",
         "RoutePatch",
@@ -15,11 +15,11 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/views/thread/route.ts",
+          "where": "client/src/views/thread/route.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/views/thread/hooks/use-thread-route.ts",
+          "where": "client/src/views/thread/hooks/use-thread-route.ts",
           "role": "ui"
         }
       ],
@@ -27,14 +27,14 @@
         {
           "from": "domain",
           "to": "ui",
-          "at": "apps/desktop/src/views/thread/hooks/use-thread-route.ts"
+          "at": "client/src/views/thread/hooks/use-thread-route.ts"
         }
       ]
     },
     {
       "id": "thread-state",
       "definition": "The authoritative snapshot of one chat's events and in-flight buffers.",
-      "canonical": "apps/desktop/src/lib/thread-events.ts",
+      "canonical": "client/src/lib/thread-events.ts",
       "types": [
         "ThreadState",
         "ThreadEventsPage",
@@ -46,15 +46,15 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/thread-events.ts",
+          "where": "client/src/lib/thread-events.ts",
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/lib/thread-reducer.ts",
+          "where": "client/src/lib/thread-reducer.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/views/thread/hooks/use-thread-store.ts",
+          "where": "client/src/views/thread/hooks/use-thread-store.ts",
           "role": "ui"
         }
       ],
@@ -62,19 +62,19 @@
         {
           "from": "wire",
           "to": "domain",
-          "at": "apps/desktop/src/lib/thread-reducer.ts"
+          "at": "client/src/lib/thread-reducer.ts"
         },
         {
           "from": "domain",
           "to": "ui",
-          "at": "apps/desktop/src/views/thread/hooks/use-thread-store.ts"
+          "at": "client/src/views/thread/hooks/use-thread-store.ts"
         }
       ]
     },
     {
       "id": "chat-list",
       "definition": "The sidebar's ordered chats with unread, blocked and working flags.",
-      "canonical": "apps/desktop/src/views/thread/hooks/use-chat-data.ts",
+      "canonical": "client/src/views/thread/hooks/use-chat-data.ts",
       "types": [
         "ChatSummary"
       ],
@@ -83,15 +83,15 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/api/chats.ts",
+          "where": "client/src/lib/api/chats.ts",
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/views/thread/hooks/use-chat-data.ts",
+          "where": "client/src/views/thread/hooks/use-chat-data.ts",
           "role": "ui"
         },
         {
-          "where": "apps/desktop/src/views/sidebar/rows.tsx",
+          "where": "client/src/views/sidebar/rows.tsx",
           "role": "ui"
         }
       ],
@@ -99,29 +99,29 @@
         {
           "from": "wire",
           "to": "ui",
-          "at": "apps/desktop/src/views/thread/hooks/use-chat-data.ts"
+          "at": "client/src/views/thread/hooks/use-chat-data.ts"
         }
       ]
     },
     {
       "id": "session-token",
       "definition": "The bearer token this client sends to the server.",
-      "canonical": "apps/desktop/src/lib/session.ts",
+      "canonical": "client/src/lib/session.ts",
       "types": [],
       "aliases": [
         "bearer-token"
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/session.ts",
+          "where": "client/src/lib/session.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/lib/api/request.ts",
+          "where": "client/src/lib/api/request.ts",
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/App.tsx",
+          "where": "client/src/App.tsx",
           "role": "ui"
         }
       ],
@@ -129,14 +129,14 @@
         {
           "from": "domain",
           "to": "wire",
-          "at": "apps/desktop/src/lib/api/request.ts"
+          "at": "client/src/lib/api/request.ts"
         }
       ]
     },
     {
       "id": "member-socket",
       "definition": "The one client WebSocket that carries all live chat and status state.",
-      "canonical": "apps/desktop/src/lib/socket-client.ts",
+      "canonical": "client/src/lib/socket-client.ts",
       "types": [
         "SocketLike",
         "SocketFactory",
@@ -147,11 +147,11 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/socket-client.ts",
+          "where": "client/src/lib/socket-client.ts",
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/views/thread/hooks/use-member-socket.ts",
+          "where": "client/src/views/thread/hooks/use-member-socket.ts",
           "role": "ui"
         }
       ],
@@ -159,25 +159,25 @@
         {
           "from": "wire",
           "to": "ui",
-          "at": "apps/desktop/src/views/thread/hooks/use-member-socket.ts"
+          "at": "client/src/views/thread/hooks/use-member-socket.ts"
         }
       ]
     },
     {
       "id": "composer",
       "definition": "The message input, its mention completion and its send path.",
-      "canonical": "apps/desktop/src/views/thread/hooks/use-composer.ts",
+      "canonical": "client/src/views/thread/hooks/use-composer.ts",
       "types": [],
       "aliases": [
         "prompt-box"
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/views/thread/hooks/use-composer.ts",
+          "where": "client/src/views/thread/hooks/use-composer.ts",
           "role": "ui"
         },
         {
-          "where": "apps/desktop/src/lib/skill-mention.ts",
+          "where": "client/src/lib/skill-mention.ts",
           "role": "domain"
         }
       ],
@@ -185,25 +185,25 @@
         {
           "from": "domain",
           "to": "ui",
-          "at": "apps/desktop/src/views/thread/hooks/use-composer.ts"
+          "at": "client/src/views/thread/hooks/use-composer.ts"
         }
       ]
     },
     {
       "id": "draft",
       "definition": "The unsent message text kept per chat across navigation.",
-      "canonical": "apps/desktop/src/lib/drafts.ts",
+      "canonical": "client/src/lib/drafts.ts",
       "types": [],
       "aliases": [
         "unsent"
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/drafts.ts",
+          "where": "client/src/lib/drafts.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/views/thread/hooks/use-composer.ts",
+          "where": "client/src/views/thread/hooks/use-composer.ts",
           "role": "ui"
         }
       ],
@@ -211,21 +211,21 @@
         {
           "from": "domain",
           "to": "ui",
-          "at": "apps/desktop/src/views/thread/hooks/use-composer.ts"
+          "at": "client/src/views/thread/hooks/use-composer.ts"
         }
       ]
     },
     {
       "id": "file-bridge",
       "definition": "The allowlisted filesystem operations the webview calls on the local engine.",
-      "canonical": "apps/desktop/src/lib/fs-bridge.ts",
+      "canonical": "client/src/lib/fs-bridge.ts",
       "types": [],
       "aliases": [
         "fs"
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/fs-bridge.ts",
+          "where": "client/src/lib/fs-bridge.ts",
           "role": "wire"
         },
         {
@@ -237,28 +237,28 @@
         {
           "from": "domain",
           "to": "wire",
-          "at": "apps/desktop/src/lib/fs-bridge.ts"
+          "at": "client/src/lib/fs-bridge.ts"
         }
       ]
     },
     {
       "id": "window-title",
       "definition": "The app window's title: the workspace name followed by the app name.",
-      "canonical": "apps/desktop/src/lib/window-title.ts",
+      "canonical": "client/src/lib/window-title.ts",
       "aliases": [
         "document-title"
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/window-title.ts",
+          "where": "client/src/lib/window-title.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/lib/socket-client.ts",
+          "where": "client/src/lib/socket-client.ts",
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/views/thread/hooks/use-member-socket.ts",
+          "where": "client/src/views/thread/hooks/use-member-socket.ts",
           "role": "ui"
         }
       ],
@@ -266,19 +266,19 @@
         {
           "from": "wire",
           "to": "domain",
-          "at": "apps/desktop/src/lib/socket-client.ts"
+          "at": "client/src/lib/socket-client.ts"
         },
         {
           "from": "domain",
           "to": "ui",
-          "at": "apps/desktop/src/views/thread/hooks/use-member-socket.ts"
+          "at": "client/src/views/thread/hooks/use-member-socket.ts"
         }
       ]
     },
     {
       "id": "workspace-identity",
       "definition": "The workspace's pushed identity: its name and logo, the telemetry switch, the deployment's remote-image policy, and the web bundle the server serves.",
-      "canonical": "apps/desktop/src/lib/workspace-store.ts",
+      "canonical": "client/src/lib/workspace-store.ts",
       "types": [
         "WorkspaceIdentity"
       ],
@@ -287,11 +287,11 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/workspace-store.ts",
+          "where": "client/src/lib/workspace-store.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/lib/socket-client.ts",
+          "where": "client/src/lib/socket-client.ts",
           "role": "wire"
         }
       ],
@@ -299,62 +299,58 @@
         {
           "from": "wire",
           "to": "domain",
-          "at": "apps/desktop/src/lib/socket-client.ts"
+          "at": "client/src/lib/socket-client.ts"
         }
       ]
     }
   ],
   "no_concept": [
     {
-      "where": "apps/desktop/src/main.tsx",
+      "where": "client/src/main.tsx",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/App.tsx",
+      "where": "client/src/App.tsx",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/index.css",
+      "where": "client/src/index.css",
       "reason": "style"
     },
     {
-      "where": "apps/desktop/src/theme.tsx",
+      "where": "client/src/theme.tsx",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/lib/telemetry.ts",
+      "where": "client/src/lib/telemetry.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/lib/open-external.ts",
+      "where": "client/src/lib/open-external.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/lib/sidebar-width.ts",
+      "where": "client/src/lib/preview.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/lib/preview.ts",
+      "where": "client/src/views/thread/preview/use-preview-width.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/views/thread/preview/use-preview-width.ts",
+      "where": "client/src/views/agents/test-fixtures.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/views/agents/test-fixtures.ts",
+      "where": "client/src/lib/store.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/lib/store.ts",
+      "where": "client/src/lib/session-reset.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/lib/session-reset.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/desktop/src/lib/timeout.ts",
+      "where": "client/src/lib/timeout.ts",
       "reason": "infrastructure"
     }
   ],

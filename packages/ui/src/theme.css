@@ -225,7 +225,7 @@ b {
 }
 
 /* Floating scrollbars: native bars are hidden and take no space; the
-   scroll tracker (apps/desktop scroll-activity.ts) renders a
+   scroll tracker (client scroll-activity.ts) renders a
    .floating-scrollbar-thumb over each scrolling container's right edge
    while it is being scrolled. */
 * {

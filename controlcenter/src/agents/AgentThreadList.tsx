@@ -1,0 +1,94 @@
+// Thread list for an agent: most
+// recent activity. A thread opens at its canonical chat address. The list is
+// live: the member socket pushes it whenever one of the threads changes.
+
+import { useState } from "react";
+import { Loader2, MessageSquare } from "lucide-react";
+import { Button } from "@guild/ui/components/button";
+import { Skeleton } from "@guild/ui/components/skeleton";
+import { relativeTime } from "../../../client/src/lib/relative-time";
+import type { Agent, AgentThread } from "../../../client/src/views/agents/agents-api";
+import { ErrorState, Mono, ToneBadge } from "../../../client/src/views/agents/agent-ui";
+import { useAgentThreads } from "../../../client/src/views/agents/agents-store";
+
+/** Thread list: most recent activity first. */
+export function sortAgentThreads(threads: AgentThread[]): AgentThread[] {
+  return [...threads].sort((a, b) => Date.parse(b.last_activity_at) - Date.parse(a.last_activity_at));
+}
+
+export function ThreadList({
+  agent,
+  onNewThread,
+  onOpenThread,
+}: {
+  agent: Agent;
+  onNewThread: () => Promise<AgentThread | null>;
+  onOpenThread: (thread: AgentThread) => void;
+}) {
+  const { rows: threads, error: loadError, retry } = useAgentThreads(agent.id);
+  const [creating, setCreating] = useState(false);
+
+  const create = async () => {
+    setCreating(true);
+    try {
+      await onNewThread();
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const sorted = threads === null ? null : sortAgentThreads(threads);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <p className="text-sm text-muted-foreground">
+          Threads are separate conversations with this agent.
+        </p>
+        <div className="flex-1" />
+        <Button size="sm" onClick={() => void create()} disabled={creating || agent.status === "deleting"}>
+          {creating ? <Loader2 className="animate-spin" /> : <MessageSquare />}
+          New thread
+        </Button>
+      </div>
+      {loadError !== null && <ErrorState title="Could not load threads" message={loadError} onRetry={retry} />}
+      {sorted === null && loadError === null && (
+        <div className="space-y-2">
+          {[0, 1, 2].map((i) => (
+            <Skeleton key={i} className="h-14 w-full rounded-lg" />
+          ))}
+        </div>
+      )}
+      {sorted !== null && sorted.length === 0 && (
+        <div className="rounded-xl border border-dashed border-border px-4 py-10 text-center">
+          <p className="text-sm font-medium">No threads yet</p>
+          <p className="mt-1 text-sm text-muted-foreground">A thread appears after its first message.</p>
+        </div>
+      )}
+      {sorted !== null && sorted.length > 0 && (
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
+          {sorted.map((thread) => (
+            <button
+              key={thread.id}
+              type="button"
+              onClick={() => onOpenThread(thread)}
+              className="flex w-full items-center gap-3 border-b border-border px-3 py-2.5 text-left outline-none transition-colors last:border-b-0 hover:bg-accent/50"
+            >
+              <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2">
+                  <span className="truncate text-sm font-medium">{thread.title}</span>
+                  {thread.type === "routine" && <ToneBadge tone="neutral">Scheduled task</ToneBadge>}
+                </span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  Last activity {relativeTime(thread.last_activity_at)}
+                </span>
+              </span>
+              <Mono>{thread.chat_id.slice(0, 8)}</Mono>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,12 +1,12 @@
 {
   "shared_canonical": [
-    "apps/server/src/agents/types.ts"
+    "packages/wire/src/rest.ts"
   ],
   "concepts": [
     {
       "id": "agent-thread",
       "definition": "One node of an agent's conversation tree; it holds the transcript in its own chat journal row and names its parent node. Its type (user, subagent, routine) is separate from the chat's archived and deleted flags.",
-      "canonical": "apps/server/src/agents/types.ts",
+      "canonical": "packages/wire/src/rest.ts",
       "types": [
         "AgentThread",
         "AgentThreadType",
@@ -20,282 +20,8 @@
       ],
       "representations": [
         {
-          "where": "apps/server/src/agents/types.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/agents/tree.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/domain/thread-type.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/agents/thread-binding.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/agents/store/threads.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/agents/store/subtree.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/agents/store/bindings.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/agents/store/tree.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/store/conversation-history.ts",
-          "role": "db"
-        },
-        {
           "where": "packages/wire/src/rest.ts",
           "role": "wire"
-        }
-      ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "wire",
-          "at": "apps/server/src/agents/tree.ts"
-        },
-        {
-          "from": "db",
-          "to": "domain",
-          "at": "apps/server/src/agents/store/threads.ts"
-        },
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/hub/agent-state.ts"
-        }
-      ]
-    },
-    {
-      "id": "agent-notice",
-      "definition": "One row of an agent's per-user inbox: a message, a routine failure or a routine disable notice, with a read marker.",
-      "canonical": "apps/server/src/agents/types.ts",
-      "types": [
-        "AgentNotice"
-      ],
-      "aliases": [
-        "agent_notice",
-        "inbox-notice"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/agents/types.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/agents/store/notices.ts",
-          "role": "db"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "domain",
-          "at": "apps/server/src/agents/store/notices.ts"
-        }
-      ]
-    },
-    {
-      "id": "connect-ticket",
-      "definition": "A single-use, short-lived string that a client mints before a socket connect and spends on that connect.",
-      "canonical": "apps/server/src/hub/tickets.ts",
-      "types": [
-        "TicketStore",
-        "TicketIdentity"
-      ],
-      "aliases": [
-        "ticket"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/hub/tickets.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
-    },
-    {
-      "id": "hub",
-      "definition": "The in-process registry of live member sockets and machine slots, plus the per-socket outbound queue and the pending machine requests.",
-      "canonical": "apps/server/src/hub/index.ts",
-      "types": [
-        "Hub",
-        "Member",
-        "MachineRequestFn",
-        "MachineRequestError",
-        "LiveMember",
-        "MachineRegistration"
-      ],
-      "aliases": [
-        "socket-registry"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/hub/index.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/hub/live.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/hub/sink.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
-    },
-    {
-      "id": "member-feed",
-      "definition": "The server-side forwarder that turns one shared Postgres NOTIFY stream into frames on the member sockets of a chat's owner.",
-      "canonical": "apps/server/src/hub/feed.ts",
-      "types": [
-        "FeedForwarder",
-        "ChatIdentity",
-        "UserBindings",
-        "WorkspacePart"
-      ],
-      "aliases": [
-        "feed-forwarder"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/hub/feed.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/hub/sent-frames.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
-    },
-    {
-      "id": "agent-state-push",
-      "definition": "The member-socket push of agent and skill state: the agent list, one run, one agent's routines, one user's threads with an agent and the skill catalog, each a whole-value frame scoped to the members allowed to read it.",
-      "canonical": "apps/server/src/hub/agent-state.ts",
-      "types": [
-        "AgentStateFeed"
-      ],
-      "aliases": [
-        "agent-frames"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/hub/agent-state.ts",
-          "role": "wire"
-        }
-      ],
-      "translations": []
-    },
-    {
-      "id": "workspace-snapshot",
-      "definition": "One user's sidebar state — active chats, archived chats, projects, and the machine registry — built as wire rows for the workspace push on the member socket.",
-      "canonical": "apps/server/src/hub/workspace.ts",
-      "aliases": [
-        "sidebar-snapshot",
-        "workspace-push"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/hub/workspace.ts",
-          "role": "wire"
-        }
-      ],
-      "translations": []
-    },
-    {
-      "id": "turn-text",
-      "definition": "The user message text a turn derives from its attachments: chip metadata plus the inlined document text or a media note.",
-      "canonical": "apps/server/src/chats/turn-text.ts",
-      "types": [
-        "MediaRef",
-        "MediaMap"
-      ],
-      "aliases": [
-        "arrival-turn-text"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/chats/turn-text.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": []
-    },
-    {
-      "id": "thread-chunk",
-      "definition": "One searchable slice of a finished turn: a seq range of a thread plus its text and full-text index row.",
-      "canonical": "apps/server/src/agents/search.ts",
-      "types": [
-        "AgentChunkInput",
-        "AgentChunkMessage",
-        "AgentSearchHit"
-      ],
-      "aliases": [
-        "search-chunk"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/agents/search.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/agents/store/chunks.ts",
-          "role": "db"
-        }
-      ],
-      "translations": []
-    },
-    {
-      "id": "mime",
-      "definition": "The content type and modality of a file or tool result, decided once from its extension or declared type.",
-      "canonical": "apps/server/src/platform/domain/mime.ts",
-      "types": [],
-      "aliases": [],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/domain/mime.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/chats/turn-text.ts",
-          "role": "ui"
-        }
-      ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "ui",
-          "at": "apps/server/src/chats/turn-text.ts"
-        }
-      ]
-    },
-    {
-      "id": "storable-text",
-      "definition": "Text that crosses a durable boundary: U+0000 is replaced so the value can be stored and read again.",
-      "canonical": "apps/server/src/platform/domain/text.ts",
-      "types": [],
-      "aliases": [
-        "record-text",
-        "sanitized-text"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/domain/text.ts",
-          "role": "domain"
         }
       ],
       "translations": []
@@ -303,7 +29,7 @@
     {
       "id": "context-usage",
       "definition": "One chat's context usage: the tokens of its last completed model request since the last compaction and the model that request ran on. The member socket pushes it as the context_usage frame; the composer's context meter draws it over the selected model's context window.",
-      "canonical": "apps/server/src/chats/context-usage.ts",
+      "canonical": "client/src/lib/context-usage-store.ts",
       "types": [
         "ContextUsageReads",
         "HistoricalEntry",
@@ -315,120 +41,14 @@
       ],
       "representations": [
         {
-          "where": "apps/server/src/chats/context-usage.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/desktop/src/lib/context-usage-store.ts",
+          "where": "client/src/lib/context-usage-store.ts",
           "role": "ui"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "ui",
-          "at": "apps/desktop/src/lib/socket-client.ts"
-        }
-      ]
+      "translations": []
     }
   ],
-  "attaches": [
-    {
-      "where": "apps/server/src/agents/types.ts",
-      "concept": "agent",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/agents/types.ts",
-      "concept": "agent-run",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/agents/types.ts",
-      "concept": "routine",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/chats/turn-text.ts",
-      "concept": "attachment",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/agents/tree.ts",
-      "concept": "ws-frame",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/chats/thread-state.ts",
-      "concept": "ws-frame",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/chats/thread-state.ts",
-      "concept": "thread-state",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/chats/ws-sync.ts",
-      "concept": "thread-state",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/chats/ws-sync.ts",
-      "concept": "member-socket",
-      "role": "event"
-    },
-    {
-      "where": "apps/server/src/hub/index.ts",
-      "concept": "member-socket",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/hub/live.ts",
-      "concept": "machine",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/hub/index.ts",
-      "concept": "machine",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/hub/feed.ts",
-      "concept": "machine",
-      "role": "event"
-    },
-    {
-      "where": "apps/server/src/hub/feed.ts",
-      "concept": "chat",
-      "role": "event"
-    },
-    {
-      "where": "apps/server/src/hub/workspace.ts",
-      "concept": "chat",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/hub/workspace.ts",
-      "concept": "project",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/hub/workspace.ts",
-      "concept": "machine",
-      "role": "wire"
-    },
-    {
-      "where": "apps/server/src/agents/store/run-finish.ts",
-      "concept": "agent-run",
-      "role": "db"
-    },
-    {
-      "where": "apps/server/src/agents/store/events.ts",
-      "concept": "thread-event",
-      "role": "db"
-    }
-  ],
+  "attaches": [],
   "no_concept": [],
   "types_no_concept": []
 }

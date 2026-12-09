@@ -42,8 +42,15 @@ ALL_CHECKS="cargo-test server-test desktop-test clippy fmt biome windows protoco
 
 # 2 means SKIP: the check could not run on this host, which is not a failure.
 check_cargo_test() { cargo nextest run --workspace; }
-check_server_test() { npm test --workspace apps/server; }
-check_desktop_test() { cd apps/desktop && npm test; }
+check_server_test() {
+  if [ -f server/go.mod ]; then
+    (cd server && go test ./...)
+  else
+    echo "SKIP: server/go.mod not present"
+    return 2
+  fi
+}
+check_desktop_test() { cd client && npm test; }
 check_clippy() { cargo clippy --workspace --all-targets -- -D warnings; }
 check_fmt() { cargo fmt --all -- --check; }
 # Format and lint for the TypeScript and JavaScript trees (biome.json).
@@ -58,7 +65,7 @@ check_identifiers() { python3 scripts/check-identifiers.py; }
 # sees the TypeScript trees.
 check_typecheck() {
   rc=0
-  for project in apps/server apps/desktop packages/wire packages/ui packages/genui; do
+  for project in client controlcenter packages/wire packages/ui packages/genui; do
     echo "== tsc $project"
     npx tsc -p "$project/tsconfig.json" --noEmit || rc=1
   done

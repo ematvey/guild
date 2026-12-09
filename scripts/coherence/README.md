@@ -32,8 +32,8 @@ python3 scripts/coherence/check.py coverage # files with no concept, per area
 
 `check` is the gate. `update` is the only way to move the floor.
 
-Scanned roots are `apps/`, `crates/` and `packages/`; scanned suffixes are
-`.rs`, `.ts` and `.tsx`. `target/`,
+Scanned roots are `client/`, `controlcenter/`, `server/`, `crates/` and
+`packages/`; scanned suffixes are `.rs`, `.ts`, `.tsx` and `.go`. `target/`,
 `node_modules/` and `dist/` are skipped.
 
 ## Counters
@@ -95,11 +95,11 @@ two areas.
       "aliases": ["thread_event"],
       "representations": [
         { "where": "crates/protocol/src/api.rs", "role": "wire" },
-        { "where": "apps/server/src/platform/domain/thread-events.ts", "role": "db" },
-        { "where": "apps/desktop/src/lib/thread-events.ts", "role": "ui" }
+        { "where": "server/internal/store/thread_events.go", "role": "db" },
+        { "where": "client/src/lib/thread-events.ts", "role": "ui" }
       ],
       "translations": [
-        { "from": "db", "to": "wire", "at": "apps/server/src/platform/domain/thread-events.ts" }
+        { "from": "db", "to": "wire", "at": "server/internal/store/thread_events.go" }
       ]
     }
   ]

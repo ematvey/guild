@@ -4,7 +4,7 @@
     {
       "id": "org",
       "definition": "The tenant that owns every record, key and member.",
-      "canonical": "apps/server/src/platform/store/orgs.ts",
+      "canonical": "crates/protocol/src/ws.rs",
       "types": [
         "OrgSettings"
       ],
@@ -13,43 +13,16 @@
       ],
       "representations": [
         {
-          "where": "apps/server/src/platform/store/orgs.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/org.ts",
-          "role": "wire"
-        },
-        {
           "where": "crates/protocol/src/ws.rs",
-          "role": "wire"
-        },
-        {
-          "where": "apps/server/src/hub/protocol.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/hub/workspace.ts",
           "role": "wire"
         }
       ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/org.ts"
-        },
-        {
-          "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/hub/protocol.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "user",
       "definition": "One person in an org, with an identity type and a password or IdP subject. An OIDC user also carries an IdP link: the refresh token the login stored, which activity revalidation replays.",
-      "canonical": "apps/server/src/platform/store/identity.ts",
+      "canonical": "crates/protocol/src/api.rs",
       "types": [
         "UserRow",
         "UserListRow",
@@ -64,95 +37,29 @@
       ],
       "representations": [
         {
-          "where": "apps/server/src/platform/store/identity.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/auth.ts",
-          "role": "wire"
-        },
-        {
           "where": "crates/protocol/src/api.rs",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/store/oidc.ts",
-          "role": "db"
         }
       ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/auth.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "team",
       "definition": "A group of org members used for grants and usage attribution.",
-      "canonical": "apps/server/src/platform/store/teams.ts",
+      "canonical": "controlcenter/src/settings/TeamsSection.tsx",
       "types": [
         "TeamRow"
       ],
       "aliases": [
         "group"
       ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/store/teams.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/teams.ts",
-          "role": "wire"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/teams.ts"
-        }
-      ]
-    },
-    {
-      "id": "turn-command",
-      "definition": "A durable Guild record for a submitted Turn and its admission, kagent Task correlation, withdrawal, and terminal status.",
-      "canonical": "apps/server/src/platform/store/turn-commands.ts",
-      "types": [
-        "TurnCommand",
-        "KagentCommand"
-      ],
-      "aliases": [
-        "queued-command"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/store/turn-commands.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/chats/bridge.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/harness/kagent-turns.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "domain",
-          "at": "apps/server/src/harness/kagent-turns.ts"
-        }
-      ]
+      "representations": [],
+      "translations": []
     },
     {
       "id": "registry-item",
       "definition": "A skill or integration entry in the org catalog, with its versions.",
-      "canonical": "apps/server/src/platform/store/registry.ts",
+      "canonical": "controlcenter/src/settings/RegistrySection.tsx",
       "types": [
         "RegistryItemRow",
         "VersionRow",
@@ -161,141 +68,34 @@
       "aliases": [
         "registry-entry"
       ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/store/registry.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/registry.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/http/releases.ts",
-          "role": "ui"
-        },
-        {
-          "where": "apps/server/src/platform/registry-publish.ts",
-          "role": "domain"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/registry.ts"
-        },
-        {
-          "from": "domain",
-          "to": "db",
-          "at": "apps/server/src/platform/registry-publish.ts"
-        }
-      ]
-    },
-    {
-      "id": "integration",
-      "definition": "A third-party service the org connects: one instance of a catalog kind, with its own slug, label, encrypted secrets and tools.",
-      "canonical": "apps/server/src/platform/store/integrations.ts",
-      "types": [
-        "IntegrationRow",
-        "IntegrationInstance",
-        "SecretRow"
-      ],
-      "aliases": [
-        "connector"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/store/integrations.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/integration-tools.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/server/src/integrations/admin.ts",
-          "role": "db"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/integration-tools.ts"
-        }
-      ]
+      "representations": [],
+      "translations": []
     },
     {
       "id": "agent-run",
       "definition": "One execution of an agent turn, with its status and terminal text.",
-      "canonical": "apps/server/src/agents/store/runs.ts",
+      "canonical": "packages/wire/src/rest.ts",
       "types": [],
       "aliases": [
         "agent-execution"
       ],
       "representations": [
         {
-          "where": "apps/server/src/agents/store/runs.ts",
-          "role": "db"
-        },
-        {
           "where": "packages/wire/src/rest.ts",
           "role": "wire"
         }
       ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/agents/store/runs.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "routine",
       "definition": "A saved Agent prompt with a kagent schedule and a Guild delivery setting.",
-      "canonical": "apps/server/src/agents/routines.ts",
+      "canonical": "client/src/views/agents/AgentRoutines.tsx",
       "types": [],
       "aliases": [
         "trigger"
       ],
-      "representations": [
-        {
-          "where": "apps/server/src/agents/routines.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/agents/store/runs.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/agents/store/routines.ts",
-          "role": "db"
-        }
-      ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "db",
-          "at": "apps/server/src/agents/store/runs.ts"
-        }
-      ]
-    },
-    {
-      "id": "executor",
-      "definition": "The bound Machine where a paired Machine tool call runs.",
-      "canonical": "apps/server/src/machines/dispatch.ts",
-      "types": [],
-      "aliases": [
-        "executor-kind"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/machines/dispatch.ts",
-          "role": "domain"
-        }
-      ],
+      "representations": [],
       "translations": []
     },
     {
@@ -315,7 +115,7 @@
     {
       "id": "attachment",
       "definition": "A Member or Agent file bound to a Thread, with bytes in object storage.",
-      "canonical": "apps/server/src/platform/store/attachments.ts",
+      "canonical": "client/src/lib/api/chats.ts",
       "types": [
         "AttachmentRow"
       ],
@@ -324,120 +124,40 @@
       ],
       "representations": [
         {
-          "where": "apps/server/src/platform/store/attachments.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/attachments.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/desktop/src/lib/api/chats.ts",
+          "where": "client/src/lib/api/chats.ts",
           "role": "ui"
-        },
-        {
-          "where": "apps/server/src/harness/kagent-turns.ts",
-          "role": "wire"
         }
       ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/attachments.ts"
-        }
-      ]
-    },
-    {
-      "id": "tool-artifact",
-      "definition": "A saved large tool output, addressed by id and filename.",
-      "canonical": "apps/server/src/platform/store/tool-artifacts.ts",
-      "types": [
-        "ToolArtifactRow"
-      ],
-      "aliases": [
-        "saved-tool-output"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/store/tool-artifacts.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/tool-artifacts.ts",
-          "role": "wire"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/tool-artifacts.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "usage-event",
       "definition": "One row in ClickHouse recording a model request's tokens and cost.",
-      "canonical": "apps/server/src/platform/usage.ts",
+      "canonical": "controlcenter/src/settings/UsageSection.tsx",
       "types": [],
       "aliases": [
         "spend"
       ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/usage.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/usage.ts",
-          "role": "wire"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/usage.ts"
-        }
-      ]
+      "representations": [],
+      "translations": []
     },
     {
       "id": "org-event",
       "definition": "One audit-log entry published to the org and fanned out over LISTEN/NOTIFY.",
-      "canonical": "apps/server/src/platform/store/events.ts",
+      "canonical": "controlcenter/src/skills/ActivityFeed.tsx",
       "types": [
         "EventRow"
       ],
       "aliases": [
         "audit-event"
       ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/store/events.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/notify.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/http/events.ts",
-          "role": "wire"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/events.ts"
-        }
-      ]
+      "representations": [],
+      "translations": []
     },
     {
       "id": "release",
       "definition": "The signed desktop version of the running server build, with platform artifacts hosted on GitHub.",
-      "canonical": "apps/server/src/platform/http/releases.ts",
+      "canonical": "client/src/lib/api/releases.ts",
       "types": [
         "UpdateChannel",
         "UpdateStatus",
@@ -448,11 +168,7 @@
       ],
       "representations": [
         {
-          "where": "apps/server/src/platform/http/releases.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/desktop/src/lib/api/releases.ts",
+          "where": "client/src/lib/api/releases.ts",
           "role": "ui"
         },
         {
@@ -472,11 +188,11 @@
           "role": "executor"
         },
         {
-          "where": "apps/desktop/src-tauri/src/updates.rs",
+          "where": "client/src-tauri/src/updates.rs",
           "role": "executor"
         },
         {
-          "where": "apps/desktop/src/views/settings/sections/AboutSection.tsx",
+          "where": "client/src/views/settings/sections/AboutSection.tsx",
           "role": "ui"
         }
       ],
@@ -487,50 +203,16 @@
           "at": "scripts/release.mjs"
         },
         {
-          "from": "domain",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/releases.ts"
-        },
-        {
           "from": "executor",
           "to": "ui",
-          "at": "apps/desktop/src/lib/api/releases.ts"
-        }
-      ]
-    },
-    {
-      "id": "api-key",
-      "definition": "An org-scoped bearer key for the OpenAI-compatible gateway.",
-      "canonical": "apps/server/src/platform/store/api-keys.ts",
-      "types": [
-        "ApiKeyRow",
-        "NewApiKey"
-      ],
-      "aliases": [
-        "gateway-key"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/platform/store/api-keys.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/api-keys.ts",
-          "role": "wire"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/api-keys.ts"
+          "at": "client/src/lib/api/releases.ts"
         }
       ]
     },
     {
       "id": "gateway-route",
       "definition": "Display metadata for a model name referenced by existing Guild Threads.",
-      "canonical": "apps/server/src/platform/store/gateway.ts",
+      "canonical": "crates/protocol/src/ws.rs",
       "types": [
         "ModelOption"
       ],
@@ -539,34 +221,20 @@
       ],
       "representations": [
         {
-          "where": "apps/server/src/platform/store/gateway.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/gateway.ts",
-          "role": "wire"
-        },
-        {
           "where": "crates/protocol/src/ws.rs",
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/lib/models-store.ts",
+          "where": "client/src/lib/models-store.ts",
           "role": "ui"
         }
       ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/gateway.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "pairing-token",
       "definition": "A short-lived secret that pairs one desktop with the server.",
-      "canonical": "apps/server/src/platform/store/pairing.ts",
+      "canonical": "crates/protocol/src/api.rs",
       "types": [
         "PairingTokenRow",
         "NewPairingToken",
@@ -581,58 +249,33 @@
       ],
       "representations": [
         {
-          "where": "apps/server/src/platform/store/pairing.ts",
-          "role": "db"
-        },
-        {
           "where": "crates/protocol/src/api.rs",
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/lib/api/folders.ts",
+          "where": "client/src/lib/api/folders.ts",
           "role": "ui"
         }
       ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/auth.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "oidc-config",
       "definition": "The deployment's configured identity provider and client.",
-      "canonical": "apps/server/src/config.ts",
+      "canonical": "client/src/lib/oidc-login.ts",
       "types": [
         "OidcProviderConfig"
       ],
       "aliases": [
         "sso"
       ],
-      "representations": [
-        {
-          "where": "apps/server/src/config.ts",
-          "role": "config"
-        },
-        {
-          "where": "apps/server/src/platform/http/oidc.ts",
-          "role": "wire"
-        }
-      ],
-      "translations": [
-        {
-          "from": "config",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/oidc.ts"
-        }
-      ]
+      "representations": [],
+      "translations": []
     },
     {
       "id": "user-mcp-server",
       "definition": "A user-configured MCP server whose tools join the turn.",
-      "canonical": "apps/server/src/platform/store/user-mcp.ts",
+      "canonical": "client/src/views/settings/sections/McpSection.tsx",
       "types": [
         "UserMcpRow",
         "UserMcpHeaderPreview",
@@ -642,144 +285,18 @@
       "aliases": [],
       "representations": [
         {
-          "where": "apps/server/src/platform/store/user-mcp.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/src/platform/http/user-mcp.ts",
-          "role": "wire"
-        },
-        {
-          "where": "apps/server/src/integrations/mcp-url.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/integrations/mcp-oauth.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/desktop/src/views/settings/sections/McpSection.tsx",
+          "where": "client/src/views/settings/sections/McpSection.tsx",
           "role": "ui"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "ui",
-          "at": "apps/desktop/src/views/settings/sections/McpSection.tsx"
-        },
-        {
-          "from": "db",
-          "to": "wire",
-          "at": "apps/server/src/platform/http/user-mcp.ts"
-        }
-      ]
+      "translations": []
     }
   ],
-  "no_concept": [
-    {
-      "where": "apps/server/src/app.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/index.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/config.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/db.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/clickhouse.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/crypto.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/time.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/s3.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/errors.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/trace.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/migrations.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/composition.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/route-contexts.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/integrations/loader.ts",
-      "reason": "types-only"
-    },
-    {
-      "where": "apps/server/src/platform/http/cors.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/http/web.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/http/ws.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/http/error.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/http/sse-writer.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/http/login-throttle.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/http/faro.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/domain/json.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/domain/mcp.ts",
-      "reason": "types-only"
-    },
-    {
-      "where": "apps/server/src/execpolicy/matcher.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/execpolicy/rule-parser.ts",
-      "reason": "infrastructure"
-    }
-  ],
+  "no_concept": [],
   "shared_canonical": [
-    "apps/server/src/platform/store/identity.ts"
+    "crates/protocol/src/api.rs",
+    "crates/protocol/src/ws.rs",
+    "packages/wire/src/rest.ts"
   ],
   "attaches": []
 }

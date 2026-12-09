@@ -11,12 +11,10 @@
       "!**/node_modules",
       "!**/dist",
       "!**/target",
-      "!apps/desktop/src-tauri/gen",
+      "!client/src-tauri/gen",
       "!**/*.schema.json",
       "!protocol/fixtures",
-      "!**/*.md",
-      "!apps/server/src/test/fixtures",
-      "!apps/server/src/test/platform/fixtures"
+      "!**/*.md"
     ]
   },
   "formatter": {

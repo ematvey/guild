@@ -22,10 +22,6 @@
           "role": "wire"
         },
         {
-          "where": "apps/server/src/hub/protocol.ts",
-          "role": "domain"
-        },
-        {
           "where": "packages/wire/src/types.ts",
           "role": "wire"
         },
@@ -34,25 +30,15 @@
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/lib/socket-client.ts",
+          "where": "client/src/lib/socket-client.ts",
           "role": "ui"
         }
       ],
       "translations": [
         {
           "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/hub/protocol.ts"
-        },
-        {
-          "from": "domain",
-          "to": "wire",
-          "at": "apps/server/src/hub/protocol.ts"
-        },
-        {
-          "from": "wire",
           "to": "ui",
-          "at": "apps/desktop/src/lib/socket-client.ts"
+          "at": "client/src/lib/socket-client.ts"
         }
       ]
     },
@@ -115,7 +101,7 @@
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/lib/machine-rpc.ts",
+          "where": "client/src/lib/machine-rpc.ts",
           "role": "ui"
         },
         {
@@ -171,10 +157,6 @@
         {
           "where": "crates/guild-core/src/tools/mod.rs",
           "role": "domain"
-        },
-        {
-          "where": "apps/server/src/machines/dispatch.ts",
-          "role": "db"
         }
       ],
       "translations": [
@@ -182,11 +164,6 @@
           "from": "domain",
           "to": "wire",
           "at": "crates/guild-core/src/tools/mod.rs"
-        },
-        {
-          "from": "wire",
-          "to": "db",
-          "at": "apps/server/src/machines/dispatch.ts"
         }
       ]
     },
@@ -213,23 +190,9 @@
         {
           "where": "crates/protocol/src/registry.rs",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/bundle.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/registry-manifest.ts",
-          "role": "db"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/platform/bundle.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "message",
@@ -262,21 +225,11 @@
           "role": "wire"
         },
         {
-          "where": "apps/server/src/platform/usage.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/desktop/src/lib/thread-events.ts",
+          "where": "client/src/lib/thread-events.ts",
           "role": "ui"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "db",
-          "at": "apps/server/src/platform/usage.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "model-request",
@@ -351,7 +304,8 @@
     }
   ],
   "shared_canonical": [
-    "crates/protocol/src/api.rs"
+    "crates/protocol/src/api.rs",
+    "crates/protocol/src/ws.rs"
   ],
   "attaches": []
 }

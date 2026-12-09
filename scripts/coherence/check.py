@@ -46,7 +46,7 @@ HERE = Path(__file__).resolve().parent
 FLOOR = HERE / "floor.json"
 MODELS = HERE / "models"
 
-SCAN_ROOTS = ("apps", "crates", "packages")
+SCAN_ROOTS = ("client", "controlcenter", "server", "crates", "packages")
 SKIP_DIRS = {
     ".git",
     ".next",
@@ -63,7 +63,7 @@ SKIP_DIRS = {
     "target",
     "vendor",
 }
-SOURCE_EXTS = {".rs", ".ts", ".tsx"}
+SOURCE_EXTS = {".rs", ".ts", ".tsx", ".go"}
 
 # Counters that must not rise. Everything here is a symptom of decoherence.
 FLOOR_COUNTERS = (
@@ -124,7 +124,7 @@ def is_test(path: str) -> bool:
     Rust integration tests under `crates/*/tests/`. Inline `#[cfg(test)]`
     modules stay in their production file."""
     name = path.rsplit("/", 1)[-1]
-    if name.endswith((".test.ts", ".test.tsx")):
+    if name.endswith((".test.ts", ".test.tsx", "_test.go")):
         return True
     if "/src/test/" in path:
         return True
@@ -656,7 +656,7 @@ def coverage(model: dict) -> tuple[dict, list[str]]:
         if carries_no_concept(rel_path):
             continue
         parts = rel_path.split("/")
-        area = "/".join(parts[:2]) if parts[0] == "apps" else "/".join(parts[:2])
+        area = "/".join(parts[:2]) if parts[0] in ("crates", "packages") else parts[0]
         bucket = areas.setdefault(area, {"total": 0, "mapped": 0, "excluded": 0})
         bucket["total"] += 1
         if rel_path in referenced:

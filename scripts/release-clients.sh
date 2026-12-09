@@ -45,7 +45,7 @@ trap 'rm -rf "$STAGE"' EXIT
 sign() { # file -> stdout signature
   local sig="$1.sig"
   # env -u: -f conflicts with TAURI_SIGNING_PRIVATE_KEY inherited from above
-  (cd apps/desktop && env -u TAURI_SIGNING_PRIVATE_KEY npx tauri signer sign \
+  (cd client && env -u TAURI_SIGNING_PRIVATE_KEY npx tauri signer sign \
     -f "$UPDATER_KEY" --password "" --app-version "$VERSION" "$1" >/dev/null)
   cat "$sig"
   rm -f "$sig"
@@ -61,8 +61,8 @@ publish() { # platform src filename signature
 
 # ---- windows-x86_64: official NSIS installer, cross-built via cargo-xwin ----
 echo "==> windows: tauri build (cargo-xwin) + NSIS bundling"
-(cd apps/desktop && npm run build >/dev/null)
-(cd apps/desktop && timeout 3600 npm run tauri build -- \
+(cd client && npm run build >/dev/null)
+(cd client && timeout 3600 npm run tauri build -- \
   --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis >/dev/null)
 WIN_SETUP="target/x86_64-pc-windows-msvc/release/bundle/nsis/Guild_${VERSION}_x64-setup.exe"
 cp "$WIN_SETUP" "$STAGE/"
@@ -77,7 +77,7 @@ cargo build --release -p guild-desktop --features tauri/custom-protocol >/dev/nu
 AD="$STAGE/guild.AppDir"
 mkdir -p "$AD/usr/bin" "$AD/usr/share/icons/hicolor/128x128/apps" "$AD/usr/share/applications"
 cp target/release/guild-desktop "$AD/usr/bin/guild"
-cp apps/desktop/src-tauri/icons/128x128.png "$AD/usr/share/icons/hicolor/128x128/apps/guild.png"
+cp client/src-tauri/icons/128x128.png "$AD/usr/share/icons/hicolor/128x128/apps/guild.png"
 cat > "$AD/usr/share/applications/guild.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -88,7 +88,7 @@ Icon=guild
 Categories=Development;Office;
 EOF
 cp "$AD/usr/share/applications/guild.desktop" "$AD/guild.desktop"
-cp apps/desktop/src-tauri/icons/128x128.png "$AD/guild.png"
+cp client/src-tauri/icons/128x128.png "$AD/guild.png"
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 \
   linuxdeploy --appdir "$AD" --output appimage >/dev/null
 # linuxdeploy emits the AppImage inside the AppDir (absolute --appdir) or in CWD
@@ -112,7 +112,7 @@ make_app() { # binpath out_plist_dir
   local app="$2"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$bindir" "$app/Contents/MacOS/Guild"
-  cp apps/desktop/src-tauri/icons/icon.icns "$app/Contents/Resources/icon.icns"
+  cp client/src-tauri/icons/icon.icns "$app/Contents/Resources/icon.icns"
   cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

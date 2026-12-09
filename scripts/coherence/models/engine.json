@@ -63,10 +63,6 @@
         {
           "where": "crates/app-server/src/machine_meta.rs",
           "role": "db"
-        },
-        {
-          "where": "apps/server/src/machines/dispatch.ts",
-          "role": "wire"
         }
       ],
       "translations": [
@@ -127,10 +123,6 @@
         {
           "where": "crates/app-server/src/machine_link.rs",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/store/tool-artifacts.ts",
-          "role": "wire"
         }
       ],
       "translations": [
@@ -156,19 +148,9 @@
         {
           "where": "crates/app-server/src/skill_sync.rs",
           "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/store/skills.ts",
-          "role": "db"
         }
       ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "domain",
-          "at": "crates/app-server/src/skill_sync.rs"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "workspace",
@@ -198,43 +180,6 @@
           "from": "domain",
           "to": "wire",
           "at": "crates/app-server/src/fs_bridge.rs"
-        }
-      ]
-    },
-    {
-      "id": "exec-policy",
-      "definition": "The static rule set that decides whether a shell command may run, matched before any approval gate.",
-      "canonical": "apps/server/src/execpolicy/matcher.ts",
-      "types": [],
-      "aliases": [
-        "execpolicy",
-        "prefix-rule",
-        "network-rule"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/execpolicy/matcher.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/execpolicy/rule-parser.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/server/assets/exec_policy_base.rules",
-          "role": "report"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "domain",
-          "at": "apps/server/src/execpolicy/rule-parser.ts"
-        },
-        {
-          "from": "domain",
-          "to": "report",
-          "at": "apps/server/assets/exec_policy_base.rules"
         }
       ]
     }
@@ -271,22 +216,6 @@
     {
       "where": "crates/guild-core/src/registry.rs",
       "reason": "barrel"
-    },
-    {
-      "where": "crates/codex-execpolicy/src/lib.rs",
-      "reason": "barrel"
-    },
-    {
-      "where": "crates/codex-execpolicy/src/main.rs",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "crates/codex-utils-absolute-path/src/lib.rs",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "crates/codex-utils-absolute-path/src/absolutize.rs",
-      "reason": "infrastructure"
     },
     {
       "where": "crates/protocol/build.rs",

@@ -20,9 +20,8 @@ import {
 const files = [
   "Cargo.toml",
   "Cargo.lock",
-  "apps/desktop/src-tauri/tauri.conf.json",
-  "apps/desktop/package.json",
-  "apps/server/package.json",
+  "client/src-tauri/tauri.conf.json",
+  "client/package.json",
   "packages/ui/package.json",
   "package-lock.json",
 ];
@@ -462,7 +461,7 @@ const lock=fs.readFileSync('Cargo.lock','utf8').replace(/(name = "(?:protocol|gu
         GITHUB_REF: "refs/heads/master",
       },
     });
-    const updated = JSON.parse(git("--git-dir", remote, "show", "develop:apps/server/package.json"));
+    const updated = JSON.parse(git("--git-dir", remote, "show", "develop:client/package.json"));
     assert.equal(updated.version, "1.2.4");
     const signed = git("--git-dir", remote, "rev-parse", "refs/heads/sync/client-version-1.2.4").trim();
     assert.equal(verifyReleaseCommit(signed, readFileSync(`${key}.pub`, "utf8"), runner), true);

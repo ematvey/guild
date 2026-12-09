@@ -21,11 +21,11 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const STABLE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const PREVIEW = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-dev\.([1-9]\d*)$/;
-const MEMBERS = ["apps/desktop", "apps/server", "packages/ui"];
+const MEMBERS = ["client", "packages/ui"];
 const PRODUCT_FILES = [
   "Cargo.toml",
   "Cargo.lock",
-  "apps/desktop/src-tauri/tauri.conf.json",
+  "client/src-tauri/tauri.conf.json",
   ...MEMBERS.map((m) => `${m}/package.json`),
   "package-lock.json",
 ];
@@ -41,7 +41,7 @@ function assert(ok, message) {
 
 export function versions(read) {
   const cargo = read("Cargo.toml").match(/\[workspace.package\][\s\S]*?^version = "([^"]+)"/m)?.[1];
-  const values = [cargo, JSON.parse(read("apps/desktop/src-tauri/tauri.conf.json")).version];
+  const values = [cargo, JSON.parse(read("client/src-tauri/tauri.conf.json")).version];
   for (const member of MEMBERS) values.push(JSON.parse(read(`${member}/package.json`)).version);
   const lock = JSON.parse(read("package-lock.json"));
   for (const member of MEMBERS) values.push(lock.packages[member].version);

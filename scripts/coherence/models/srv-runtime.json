@@ -2,45 +2,9 @@
   "model_roots": [],
   "concepts": [
     {
-      "id": "conversation-mapping",
-      "definition": "A Guild Thread's link to the kagent Session that runs its conversation.",
-      "canonical": "apps/server/src/platform/store/conversations.ts",
-      "types": [],
-      "aliases": [
-        "chat-conversation",
-        "chat-conversations-table"
-      ],
-      "representations": [
-        {
-          "where": "apps/server/src/harness/runtime.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/store/conversations.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/migrations/0146_kagent_threads.sql",
-          "role": "db"
-        }
-      ],
-      "translations": [
-        {
-          "from": "db",
-          "to": "domain",
-          "at": "apps/server/src/harness/runtime.ts"
-        },
-        {
-          "from": "db",
-          "to": "domain",
-          "at": "apps/server/src/platform/store/conversations.ts"
-        }
-      ]
-    },
-    {
       "id": "inbox",
       "definition": "The pending input fields of the ThreadState wire contract. kagent-backed Threads carry an empty pending list.",
-      "canonical": "apps/server/src/chats/thread-state.ts",
+      "canonical": "packages/wire/src/types.ts",
       "types": [
         "QueuedInput",
         "QueuedInputKind",
@@ -59,7 +23,7 @@
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/lib/thread-reducer.ts",
+          "where": "client/src/lib/thread-reducer.ts",
           "role": "ui"
         }
       ],
@@ -67,52 +31,12 @@
         {
           "from": "wire",
           "to": "ui",
-          "at": "apps/desktop/src/lib/thread-reducer.ts"
+          "at": "client/src/lib/thread-reducer.ts"
         }
       ]
     }
   ],
-  "attaches": [
-    {
-      "where": "apps/server/src/harness/runtime.ts",
-      "concept": "sandbox",
-      "role": "domain"
-    },
-    {
-      "where": "apps/server/src/harness/runtime.ts",
-      "concept": "agent",
-      "role": "domain"
-    }
-  ],
-  "no_concept": [
-    {
-      "where": "apps/server/src/importer/cli.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/test/support/postgres.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/vitest.config.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/hub/keyed-chain.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/domain/access.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/stores.ts",
-      "reason": "infrastructure"
-    },
-    {
-      "where": "apps/server/src/platform/web-bundle.ts",
-      "reason": "infrastructure"
-    }
-  ],
+  "attaches": [],
+  "no_concept": [],
   "types_no_concept": []
 }

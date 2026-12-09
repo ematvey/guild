@@ -4,7 +4,7 @@
     {
       "id": "workspace-session",
       "definition": "One signed-in server the desktop workspace switcher can point at.",
-      "canonical": "apps/desktop/src/lib/api/servers.ts",
+      "canonical": "client/src/lib/api/servers.ts",
       "types": [
         "ServerRow",
         "ServerList"
@@ -14,11 +14,11 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/api/servers.ts",
+          "where": "client/src/lib/api/servers.ts",
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/views/server-menu.tsx",
+          "where": "client/src/views/server-menu.tsx",
           "role": "ui"
         }
       ],
@@ -26,23 +26,23 @@
         {
           "from": "wire",
           "to": "ui",
-          "at": "apps/desktop/src/views/server-menu.tsx"
+          "at": "client/src/views/server-menu.tsx"
         }
       ]
     },
     {
       "id": "skill-version",
       "definition": "A skill version string, parsed once and rendered the same way wherever a skill appears.",
-      "canonical": "apps/desktop/src/views/skills/version.ts",
+      "canonical": "client/src/views/skills/version.ts",
       "types": [],
       "aliases": [],
       "representations": [
         {
-          "where": "apps/desktop/src/views/skills/version.ts",
+          "where": "client/src/views/skills/version.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/views/skills/SkillsPanel.tsx",
+          "where": "client/src/views/skills/SkillsPanel.tsx",
           "role": "ui"
         }
       ],
@@ -50,21 +50,21 @@
         {
           "from": "domain",
           "to": "ui",
-          "at": "apps/desktop/src/views/skills/SkillsPanel.tsx"
+          "at": "client/src/views/skills/SkillsPanel.tsx"
         }
       ]
     },
     {
       "id": "pushed-agent-state",
       "definition": "The client's copy of the agent list and each agent's runs, threads and routines, applied from member-socket frames and seeded over HTTP only for a connection's first paint.",
-      "canonical": "apps/desktop/src/views/agents/agents-store.ts",
+      "canonical": "client/src/views/agents/agents-store.ts",
       "types": [],
       "aliases": [
         "agents-store"
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/views/agents/agents-store.ts",
+          "where": "client/src/views/agents/agents-store.ts",
           "role": "domain"
         }
       ],
@@ -73,7 +73,7 @@
     {
       "id": "pushed-skill-catalog",
       "definition": "The client's copy of the org skill catalog and the member's installs from the skill_catalog frame, plus the skill org events the activity feed prepends.",
-      "canonical": "apps/desktop/src/views/skills/skills-store.ts",
+      "canonical": "client/src/views/skills/skills-store.ts",
       "types": [
         "SkillCatalog"
       ],
@@ -82,7 +82,7 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/views/skills/skills-store.ts",
+          "where": "client/src/views/skills/skills-store.ts",
           "role": "domain"
         }
       ],
@@ -91,16 +91,16 @@
     {
       "id": "settings-wire",
       "definition": "The settings endpoints and their mutations, named in one module so no view holds a path.",
-      "canonical": "apps/desktop/src/lib/api/settings.ts",
+      "canonical": "client/src/lib/api/settings.ts",
       "types": [],
       "aliases": [],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/api/settings.ts",
+          "where": "client/src/lib/api/settings.ts",
           "role": "wire"
         },
         {
-          "where": "apps/control-center/src/settings/RegistrySection.tsx",
+          "where": "controlcenter/src/settings/RegistrySection.tsx",
           "role": "ui"
         }
       ],
@@ -108,27 +108,27 @@
         {
           "from": "wire",
           "to": "ui",
-          "at": "apps/control-center/src/settings/RegistrySection.tsx"
+          "at": "controlcenter/src/settings/RegistrySection.tsx"
         }
       ]
     },
     {
       "id": "folder-browser",
       "definition": "The folder picker: one interaction body, one transport and one path rule per host kind.",
-      "canonical": "apps/desktop/src/views/projects/FolderBrowser.tsx",
+      "canonical": "client/src/views/projects/FolderBrowser.tsx",
       "types": [],
       "aliases": [],
       "representations": [
         {
-          "where": "apps/desktop/src/views/projects/FolderBrowser.tsx",
+          "where": "client/src/views/projects/FolderBrowser.tsx",
           "role": "ui"
         },
         {
-          "where": "apps/desktop/src/views/projects/PathSpecifier.tsx",
+          "where": "client/src/views/projects/PathSpecifier.tsx",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/views/projects/RemotePathSpecifier.tsx",
+          "where": "client/src/views/projects/RemotePathSpecifier.tsx",
           "role": "domain"
         }
       ],
@@ -136,25 +136,25 @@
         {
           "from": "domain",
           "to": "ui",
-          "at": "apps/desktop/src/views/projects/PathSpecifier.tsx"
+          "at": "client/src/views/projects/PathSpecifier.tsx"
         }
       ]
     },
     {
       "id": "usage-query",
       "definition": "The usage panel's filter, carried in the chat route so a reload and the back button restore it.",
-      "canonical": "apps/desktop/src/views/settings/usage-route.ts",
+      "canonical": "client/src/views/settings/usage-route.ts",
       "types": [
         "UsageQuery"
       ],
       "aliases": [],
       "representations": [
         {
-          "where": "apps/desktop/src/views/settings/usage-route.ts",
+          "where": "client/src/views/settings/usage-route.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/views/thread/route.ts",
+          "where": "client/src/views/thread/route.ts",
           "role": "wire"
         }
       ],
@@ -162,7 +162,7 @@
         {
           "from": "domain",
           "to": "wire",
-          "at": "apps/desktop/src/views/thread/route.ts"
+          "at": "client/src/views/thread/route.ts"
         }
       ]
     }
@@ -170,132 +170,132 @@
   "shared_canonical": [],
   "attaches": [
     {
-      "where": "apps/desktop/src-tauri/src/lib.rs",
+      "where": "client/src-tauri/src/lib.rs",
       "concept": "member-socket",
       "role": "domain"
     },
     {
-      "where": "apps/desktop/src-tauri/src/lib.rs",
+      "where": "client/src-tauri/src/lib.rs",
       "concept": "machine",
       "role": "domain"
     },
     {
-      "where": "apps/desktop/src/components/context-ring.tsx",
+      "where": "client/src/components/context-ring.tsx",
       "concept": "usage",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/components/user-badge.tsx",
+      "where": "client/src/components/user-badge.tsx",
       "concept": "user",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/lib/oidc-login.ts",
+      "where": "client/src/lib/oidc-login.ts",
       "concept": "oidc-config",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/lib/skills.ts",
+      "where": "client/src/lib/skills.ts",
       "concept": "skill",
       "role": "domain"
     },
     {
-      "where": "apps/control-center/src/agents/ActivityPage.tsx",
+      "where": "controlcenter/src/agents/ActivityPage.tsx",
       "concept": "agent-run",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/agents/AgentRoutines.tsx",
+      "where": "client/src/views/agents/AgentRoutines.tsx",
       "concept": "routine",
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/agents/AgentsDirectory.tsx",
+      "where": "controlcenter/src/agents/AgentsDirectory.tsx",
       "concept": "agent",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/agents/ChildThreadHeader.tsx",
+      "where": "client/src/views/agents/ChildThreadHeader.tsx",
       "concept": "chat",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/agents/MessagesView.tsx",
+      "where": "client/src/views/agents/MessagesView.tsx",
       "concept": "message",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/device-setup.tsx",
+      "where": "client/src/views/device-setup.tsx",
       "concept": "release",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/device-setup.tsx",
+      "where": "client/src/views/device-setup.tsx",
       "concept": "pairing-token",
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/skills/ActivityFeed.tsx",
+      "where": "controlcenter/src/skills/ActivityFeed.tsx",
       "concept": "org-event",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/skills/LocalSkills.tsx",
+      "where": "client/src/views/skills/LocalSkills.tsx",
       "concept": "skill",
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/skills/SkillEditor.tsx",
+      "where": "controlcenter/src/skills/SkillEditor.tsx",
       "concept": "skill",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/skills/SkillsPanel.tsx",
+      "where": "client/src/views/skills/SkillsPanel.tsx",
       "concept": "skill",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/skills/skills-api.ts",
+      "where": "client/src/views/skills/skills-api.ts",
       "concept": "skill",
       "role": "wire"
     },
     {
-      "where": "apps/desktop/src/views/worked-for-block.tsx",
+      "where": "client/src/views/worked-for-block.tsx",
       "concept": "agent-run",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/lib/browser-send-store.ts",
+      "where": "client/src/lib/browser-send-store.ts",
       "concept": "outgoing-command",
       "role": "db"
     },
     {
-      "where": "apps/desktop/src/views/agents/agents-api.ts",
+      "where": "client/src/views/agents/agents-api.ts",
       "concept": "trace",
       "role": "wire"
     },
     {
-      "where": "apps/control-center/src/agents/ActivityPage.tsx",
+      "where": "controlcenter/src/agents/ActivityPage.tsx",
       "concept": "trace",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/agents/activity-format.ts",
+      "where": "client/src/views/agents/activity-format.ts",
       "concept": "trace",
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/agents/AgentThreadList.tsx",
+      "where": "controlcenter/src/agents/AgentThreadList.tsx",
       "concept": "agent-thread",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/agents/RunningSubagents.tsx",
+      "where": "client/src/views/agents/RunningSubagents.tsx",
       "concept": "agent-thread",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/agents/subagent-blocks.tsx",
+      "where": "client/src/views/agents/subagent-blocks.tsx",
       "concept": "agent-thread",
       "role": "ui"
     }
@@ -303,71 +303,71 @@
   "types_no_concept": [],
   "no_concept": [
     {
-      "where": "apps/desktop/src-tauri/build.rs",
+      "where": "client/src-tauri/build.rs",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src-tauri/src/main.rs",
+      "where": "client/src-tauri/src/main.rs",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/vite.config.ts",
+      "where": "client/vite.config.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/components/desktop-tooltip.tsx",
+      "where": "client/src/components/desktop-tooltip.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/components/hotkey-hint.tsx",
+      "where": "client/src/components/hotkey-hint.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/lib/format.ts",
+      "where": "client/src/lib/format.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/lib/relative-time.ts",
+      "where": "client/src/lib/relative-time.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/scroll-activity.ts",
+      "where": "client/src/scroll-activity.ts",
       "reason": "presentational"
     },
     {
-      "where": "apps/control-center/src/agents/AgentsPanel.tsx",
+      "where": "controlcenter/src/agents/AgentsPanel.tsx",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/views/agents/JsonView.tsx",
+      "where": "client/src/views/agents/JsonView.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/agents/agent-ui.tsx",
+      "where": "client/src/views/agents/agent-ui.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/frame.tsx",
+      "where": "client/src/views/frame.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/js-highlight.tsx",
+      "where": "client/src/views/js-highlight.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/markdown.tsx",
+      "where": "client/src/views/markdown.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/onboarding.tsx",
+      "where": "client/src/views/onboarding.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/payload-pre.tsx",
+      "where": "client/src/views/payload-pre.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/skills/skill-diff.ts",
+      "where": "client/src/views/skills/skill-diff.ts",
       "reason": "infrastructure"
     }
   ]
