@@ -148,7 +148,7 @@ Retire the Guild integration HTTP script API entirely, including its discovery a
 
 Keep Guild product settings in Control Center, including the configured Agent for new Threads and the configured Agent for Routines. kagent and Agent Gateway own runtime configuration such as model routing, provider credentials, and connector policies. Show Agent settings in Guild only when changing them updates the runtime behavior they describe.
 
-Guild telemetry is always on. Remove the admin telemetry toggle. The final placement of workspace name and logo editing remains open. Implementation is pending.
+Guild telemetry is always on. Remove the admin telemetry toggle. Org admins can edit the workspace name and logo in Control Center. Implementation is pending.
 
 ## Release decision
 
