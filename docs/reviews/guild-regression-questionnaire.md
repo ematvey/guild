@@ -10,8 +10,8 @@ Reply inline by ID. Short answers are enough. For any gap, choose **restore in G
 
 ## Member-facing workflows
 
-4. **Q04 · OpenUI (G03).** Should Generated UI work by default for Guild-managed Agents? Should it remain configurable per Agent, depend on the harness, or be supported only for selected templates? Which components and action flows are essential?
-5. **Q05 · Apps (G01–G02).** Must existing dynamic Apps keep working? Must members still create, publish, update and share Apps from chat? Are data writes needed, and should the previous confirmation and grant behavior carry forward? If static Apps alone are acceptable temporarily, what should happen to data-backed Apps and the Create App control?
+4. **Q04 · OpenUI (G03), decided.** Restore built-in OpenUI instructions for Guild-managed Agents with Generated UI enabled.
+5. **Q05 · Apps (G01–G02), decided.** Restore live data and chat-based App publishing under the existing Guild permission and confirmation contract. See the [G01–G03 decision](guild-regression-review.md#g01g03-decision).
 6. **Q06 · Identity and privacy (G04, G06).** Which identities must support hosted chat and Routines: password, service users, OIDC with refresh, or OIDC without refresh? Should remote images retain the old org policy, move to deployment policy with migration, or use a specific default across installations?
 7. **Q07 · Existing Agents and Threads (G05).** The [G05 decision](guild-regression-review.md#g05-decision) covers default Agent selection, Session restoration and history access. What should happen to unmapped legacy Agents and to queued or in-flight commands at cutover? Is a maintenance window with a drained queue acceptable?
 8. **Q08 · Chat controls (G11–G12, G16).** Which are essential: steer the active turn, reorder or withdraw pending sends, manual compaction, or context occupancy? Where a harness lacks one, should Guild hide it, disable it with an explanation, or delegate it?
@@ -33,8 +33,6 @@ Reply inline by ID. Short answers are enough. For any gap, choose **restore in G
 Q01 Upgrade model and installations:
 Q02 Must ship / can follow / retirement:
 Q03 State to preserve and rehearsal data:
-Q04 OpenUI defaults and scope:
-Q05 Apps authoring and live data:
 Q06 Supported identities and image policy:
 Q07 Legacy Agents and pending work:
 Q08 Chat controls and context:

@@ -52,6 +52,16 @@ Guild still has working chat, Apps, Routine and administrative surfaces, but sev
 | G18 | **Medium. Existing connectors and API clients need a migration contract.** Guild removes personal MCP CRUD/OAuth, the member integration script API, plugin catalogs, integration administration and the OpenAI/Anthropic-compatible routes. Moving providers and connectors to Gateway is documented. Existing Guild URLs and saved connections lack a compatibility path here. The CLI model option survives while the hosted model comes from the selected Agent. | [Route registration](../../apps/server/src/platform/http/register.ts#L61), [CLI request](../../crates/app-server/src/cloud.rs#L173) and [Agent binding](../../apps/server/src/harness/kagent-turns.ts#L175). Inventory actual callers, then verify supported old clients or migrate them to validated endpoints and credentials. |
 | G19 | **Medium. Configuration ownership changed before all old surfaces were reconciled.** Legacy Agent fields can still be written while hosted execution uses kagent AgentTemplates. Control Center lost the legacy Agent creation and workspace browsing views and several settings panels. A new managed Agent creation flow exists. Workspace name, logo and telemetry write APIs survive without their old panels. | [Legacy Agent settings](../../apps/server/src/platform/http/agents.ts#L454), [managed creation UI](../../apps/control-center/src/ControlSettings.tsx#L721) and [Org APIs](../../apps/server/src/platform/http/org.ts#L222). For each setting, verify the visible control changes the behavior it describes, or identify its new operator entry point. |
 
+## G01–G03 decision
+
+Restore the pre-experiment Apps and Generated UI behavior. All three fixes are required and pending implementation.
+
+- **G01 · Existing Apps.** Restore live data functions for published Apps. Preserve viewer permissions, write confirmations, remembered grants and grant revocation.
+- **G02 · App authoring.** Restore the Create App flow from chat through publishing and opening. Restore the built-in tools for inspecting, updating and sharing Apps. Verify the published App appears in the live Apps list.
+- **G03 · Generated UI.** Include the OpenUI instructions and component library for Guild-managed Agents with Generated UI enabled. Verify that an enabled Agent emits valid OpenUI and that its interactive actions work in chat.
+
+The implementation can use the new hosted runtime and Gateway. Existing Guild permissions and confirmation behavior remain the contract.
+
 ## G05 decision
 
 An administrator selects the Agent for new Threads in Guild settings. Members have no Agent picker in default mode. Future support for driving different Agents is optional. When an existing Thread needs a new kagent Session, Guild records “Session was restored from transcript” in Thread history and displays it like a compaction event. The Agent reads and searches the full Thread history through Guild-provided tools based on the pre-experiment implementation. These decisions are pending implementation. Legacy queued and in-flight work still needs a cutover decision. See [runtime admission](../adr/0003-kagent-hosted-runtime.md) and [Thread continuity](../adr/0004-thread-history-and-a2a-projection.md).
