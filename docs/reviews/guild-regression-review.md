@@ -106,6 +106,10 @@ Replace Steer with **Stop and send**. Guild requests cancellation of the current
 
 Real context compaction remains required. The standard A2A API has cancellation and message submission but no compaction operation. The stock kagent harness supports automatic compaction through its Harness resource. Manual compaction is available only when Guild recognizes the active Session Harness’s `guild.dev/compaction-command` annotation. Guild sends the registered syntax unchanged and shows a durable Thread compaction event after the harness confirms success. See the [manual compaction contract](../adr/0004-thread-history-and-a2a-projection.md#manual-compaction). See [kagent context management](https://kagent.dev/docs/kagent/latest/agents/context-management/) and [A2A operations](https://a2a-protocol.org/v1.0.1/specification/).
 
+## G12 decision
+
+Each queued message offers **Remove** and **Stop and send**. Ordinary queued messages are processed in submission order. Remove withdraws the selected message while it is still pending. Stop and send follows the [G11 cancellation and submission contract](#g11-decision). The Thread must keep the message visible as a queued item or as a journaled message throughout admission. Implementation is pending.
+
 ## Release decision
 
 The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.
