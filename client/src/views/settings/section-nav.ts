@@ -33,25 +33,6 @@ export const rowDetailCodec: DetailCodec<string | null> = {
   format: (view) => view,
 };
 
-export const REGISTRY_KINDS = ["mcp", "integration"] as const;
-export type RegistryKind = (typeof REGISTRY_KINDS)[number];
-
-export type RegistryDetail = { kind: "list" } | { kind: "item"; itemKind: RegistryKind; slug: string };
-
-/** The registry section's sub-page grammar: "<kind>/<slug>" or the list. */
-export const registryDetailCodec: DetailCodec<RegistryDetail> = {
-  parse(detail) {
-    const [itemKind, slug] = (detail ?? "").split("/");
-    if (detail && (REGISTRY_KINDS as readonly string[]).includes(itemKind) && slug) {
-      return { kind: "item", itemKind: itemKind as RegistryKind, slug };
-    }
-    return { kind: "list" };
-  },
-  format(view) {
-    return view.kind === "list" ? null : `${view.itemKind}/${view.slug}`;
-  },
-};
-
 /** Every settings section the pane renders, with its sub-page grammar: a
  *  codec for a section with addressed sub-pages, null for a single page. */
 const SECTION_DETAILS = {
@@ -67,7 +48,6 @@ const SECTION_DETAILS = {
   users: entityDetailCodec,
   teams: entityDetailCodec,
   mcp: rowDetailCodec,
-  registry: registryDetailCodec,
   about: null,
 } as const;
 
@@ -88,7 +68,6 @@ const ADMIN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set<SettingsSectionId
   "kagent-registry",
   "users",
   "teams",
-  "registry",
 ]);
 
 export function isAdminSection(id: SettingsSectionId): boolean {

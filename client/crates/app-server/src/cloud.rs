@@ -34,16 +34,6 @@ pub struct CloudClient {
 }
 
 impl CloudClient {
-    pub async fn login(
-        _base_url: &str,
-        _email: &str,
-        _password: &str,
-    ) -> Result<(String, UserInfo), CloudError> {
-        Err(CloudError::Request(
-            "password login is retired; sign in via browser SSO or a pairing code".into(),
-        ))
-    }
-
     /// Redeems a one-time pairing code (`g1|<server_url>|<secret>`) for a
     /// normal session. Returns (server_url, token, user).
     pub async fn pair(code: &str) -> Result<(String, String, UserInfo), CloudError> {
@@ -340,7 +330,7 @@ impl CloudClient {
             .ok_or(CloudError::Request("ticket response missing ticket".into()))
     }
 
-    /// Request-level cap for plain JSON calls (login, me, thread reads).
+    /// Request-level cap for plain JSON calls (pair, me, thread reads).
     pub(crate) fn timed(rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         rb.timeout(Duration::from_secs(30))
     }

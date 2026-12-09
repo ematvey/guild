@@ -49,7 +49,6 @@ import { AssistantTabs, AssistantTools, countAttachedTools, type AgentSection } 
 import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
 import TeamsSection from "./settings/TeamsSection";
-import RegistrySection from "./settings/RegistrySection";
 import WorkspaceSection from "./settings/WorkspaceSection";
 import type { ChatRoute } from "../../client/src/views/thread/route";
 import type { PushRoute } from "../../client/src/views/thread/hooks/use-thread-route";
@@ -131,8 +130,6 @@ function SettingsBody({
       return <UsersSection detail={detail} onDetailChange={onDetailChange} />;
     case "teams":
       return <TeamsSection detail={detail} onDetailChange={onDetailChange} />;
-    case "registry":
-      return <RegistrySection detail={detail} onDetailChange={onDetailChange} />;
     default:
       return null;
   }

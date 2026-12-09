@@ -27,10 +27,9 @@
 //                              — the Settings tab; the section (and sub-
 //                                page) always ride in the URL — every
 //                                section pick navigates. <detail> addresses
-//                                a sub-page inside a section: an
-//                                integration slug, a user/team id or "new",
-//                                a model route or "add", a registry
-//                                kind/slug. A bare /settings normalizes to
+//                                a sub-page inside a section: a user/team
+//                                id or "new", an MCP server id, or an agent
+//                                uid. A bare /settings normalizes to
 //                                /settings/account (replaceState).
 //   /skills[/activity|/machine|/<slug>[/edit][/files/<path>] | /new[/files/<path>]][?q=&filter=&sort=]
 //                              — the skills page (top-level; replaces the

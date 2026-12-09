@@ -98,19 +98,9 @@
         {
           "where": "client/src/lib/api/settings.ts",
           "role": "wire"
-        },
-        {
-          "where": "controlcenter/src/settings/RegistrySection.tsx",
-          "role": "ui"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "ui",
-          "at": "controlcenter/src/settings/RegistrySection.tsx"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "folder-browser",

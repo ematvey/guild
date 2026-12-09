@@ -3,7 +3,7 @@
 //! Agent turns run server-side; the engine owns the session, the machine
 //! link (dispatched tools, skills sync), and the local file bridge.
 //!
-//! Methods: `login`, `pair`, `session.*`, `workspace.*`, `machine.identify`,
+//! Methods: `pair`, `session.*`, `workspace.*`, `machine.identify`,
 //! `registry.*`, `fs.*` (the file bridge), `daemon.hello` /
 //! `daemon.shutdown`. The method contract is `protocol/rpc.schema.json`.
 //! Every call is request/response; the only event is `rpc.error` for a
@@ -24,7 +24,6 @@ use uuid::Uuid;
 /// Every method `dispatch` serves; `protocol/rpc.schema.json` declares
 /// each one's params and result.
 pub const METHODS: &[&str] = &[
-    "login",
     "pair",
     "session.info",
     "session.clear",
@@ -283,7 +282,6 @@ async fn dispatch(shared: Shared, req: Request, out_tx: mpsc::UnboundedSender<Va
     let rid = req.id;
     crate::trace!("dispatch: START {} id={:?}", method, rid);
     match req.method.as_str() {
-        "login" => login_task(shared.clone(), req, out_tx).await,
         "pair" => pair_task(shared.clone(), req, out_tx).await,
         "session.info" => {
             let s = shared.session.guard();
@@ -578,29 +576,7 @@ async fn adopt_login_with_identity(
     Ok(())
 }
 
-async fn login_task(shared: Shared, req: Request, out_tx: mpsc::UnboundedSender<Value>) {
-    let result = async {
-        let base_url = param(&req, "base_url")?.to_string();
-        let email = param(&req, "email")?.to_string();
-        let password = param(&req, "password")?.to_string();
-        let (token, user) = CloudClient::login(&base_url, &email, &password).await?;
-        adopt_login_with_identity(
-            &shared,
-            base_url,
-            token,
-            user.email.clone(),
-            optional_param(&req, "machine_id"),
-            store_path(&shared),
-        )
-        .await?;
-        Ok(Response::ok(req.id, json!({"ok": true, "user": user})))
-    }
-    .await;
-    let _ = out_tx.send(response_value(req.id, result));
-}
-
-/// Redeems a one-time pairing code (webapp-issued) for a session — the
-/// desktop counterpart of login when the org ships shared installers.
+/// Redeems a one-time pairing code (webapp-issued) for a session.
 async fn pair_task(shared: Shared, req: Request, out_tx: mpsc::UnboundedSender<Value>) {
     let result = async {
         let code = param(&req, "code")?.to_string();
@@ -1014,7 +990,7 @@ mod machine_link_tests {
             // executed here: their own tests cover them.
             if matches!(
                 *method,
-                "login" | "pair" | "daemon.shutdown" | "registry.publish" | "registry.install"
+                "pair" | "daemon.shutdown" | "registry.publish" | "registry.install"
             ) {
                 continue;
             }

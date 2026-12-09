@@ -73,7 +73,7 @@ describe("rpcCall push routing", () => {
     await expect(late).rejects.toThrow("boom");
 
     submitAcks(30);
-    const early = rpcCall("login", {});
+    const early = rpcCall("session.info", {});
     await flush();
     push({ id: nextId - 1, error: { message: "denied" } });
     await expect(early).rejects.toThrow("denied");

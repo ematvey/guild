@@ -64,11 +64,10 @@
     {
       "id": "registry-item",
       "definition": "A skill or integration entry in the org catalog, with its versions.",
-      "canonical": "controlcenter/src/settings/RegistrySection.tsx",
+      "canonical": "server/internal/skills/store.go",
       "types": [
         "RegistryItemRow",
-        "VersionRow",
-        "SkillSearchRow"
+        "VersionRow"
       ],
       "aliases": [
         "registry-entry"

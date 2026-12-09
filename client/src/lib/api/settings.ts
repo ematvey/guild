@@ -1,4 +1,4 @@
-// Settings wire calls: org identity, users, teams, MCP, registry and usage.
+// Settings wire calls: org identity, users, teams, MCP and usage.
 // Views render; this module owns every endpoint path so a settings view never
 // names one.
 
@@ -14,9 +14,6 @@ export const SETTINGS_PATHS = {
   usageSummary: "/api/v1/usage/summary",
 } as const;
 
-export const registryItemsPath = (kind: string) => `/api/v1/registry/${kind}`;
-export const registryItemPath = (kind: string, slug: string) => `/api/v1/registry/${kind}/${encodeURIComponent(slug)}`;
-export const registryReviewPath = (kind: string, slug: string) => `${registryItemPath(kind, slug)}/review`;
 export const teamMembersPath = (teamId: string) => `/api/v1/admin/teams/${teamId}/members`;
 
 export const usageBreakdownPath = (group: string, from: string, to: string) =>
@@ -159,12 +156,6 @@ export function updateMcpServer(id: string, body: unknown): Promise<void> {
 
 export function deleteMcpServer(id: string): Promise<void> {
   return request<void>("DELETE", `${SETTINGS_PATHS.mcpServers}/${id}`);
-}
-
-// ---- registry ----
-
-export function reviewRegistryItem(kind: string, slug: string, body: unknown): Promise<void> {
-  return request<void>("POST", registryReviewPath(kind, slug), body);
 }
 
 type ManagedAssistant =

@@ -112,7 +112,6 @@ const WEBVIEW_RPC_METHODS: &[&str] = &[
     "session.info",
     "session.clear",
     "pair",
-    "login",
     "machine.identify",
     "workspace.list",
     "workspace.switch",
@@ -905,16 +904,11 @@ mod tests {
 
     #[test]
     fn webview_rpc_allowlist_admits_only_the_app_surface() {
-        for method in [
-            "session.info",
-            "pair",
-            "login",
-            "fs.write_text",
-            "registry.publish",
-        ] {
+        for method in ["session.info", "pair", "fs.write_text", "registry.publish"] {
             assert!(webview_rpc_allowed(method), "{method}");
         }
         for method in [
+            "login",
             "agent.start",
             "agent.policy.set",
             "daemon.shutdown",
@@ -927,7 +921,7 @@ mod tests {
 
     #[test]
     fn envelope_carries_protocol() {
-        let v = envelope(5, "login", &serde_json::json!({"a": 1}));
+        let v = envelope(5, "pair", &serde_json::json!({"a": 1}));
         assert_eq!(v["protocol"], 1);
         assert_eq!(v["id"], 5);
     }

@@ -15,8 +15,6 @@ describe("settings address normalisation", () => {
   it("keeps a known section and drops a sub-page it does not have", () => {
     expect(canonicalSettings("machine", null, "admin")).toEqual({ section: "machine", detail: null });
     expect(canonicalSettings("account", "bogus", "admin")).toEqual({ section: "account", detail: null });
-    expect(canonicalSettings("registry", "bogus", "admin")).toEqual({ section: "registry", detail: null });
-    expect(canonicalSettings("registry", "mcp/github", "admin")).toEqual({ section: "registry", detail: "mcp/github" });
     expect(canonicalSettings("users", "new", "admin")).toEqual({ section: "users", detail: "new" });
     expect(canonicalSettings("mcp", "group/server", "admin")).toEqual({
       section: "mcp",
@@ -41,7 +39,7 @@ describe("settings address normalisation", () => {
   });
 
   it("lands a member on an admin section at the default one; an admin stays", () => {
-    for (const section of ["users", "teams", "registry", "usage"]) {
+    for (const section of ["users", "teams", "usage"]) {
       expect(canonicalSettings(section, "new", "member")).toEqual({ section: "account", detail: null });
       expect(canonicalSettings(section, null, "admin").section).toBe(section);
     }
@@ -220,7 +218,7 @@ describe("work and Control Center addresses", () => {
     expect(routePath(parseChatRoute("/control/agents/a1/settings"))).toBe("/control/agents/a1/settings");
     expect(isControlRoute(parseChatRoute("/control"))).toBe(false);
     expect(isControlRoute(parseChatRoute("/control/"))).toBe(false);
-    for (const name of ["gateway", "models", "sso", "security", "assistant", "telemetry", "general"]) {
+    for (const name of ["gateway", "models", "sso", "security", "assistant", "telemetry", "general", "registry"]) {
       const route = parseChatRoute(`/settings/${name}`);
       const patch = canonicalRoute(route, { role: "admin", hasEngine: false, pathname: `/settings/${name}` });
       expect(routePath(applyRoutePatch(route, patch ?? {}))).toBe("/settings/account");

@@ -226,11 +226,6 @@
       "role": "ui"
     },
     {
-      "where": "controlcenter/src/settings/RegistrySection.tsx",
-      "concept": "registry-item",
-      "role": "ui"
-    },
-    {
       "where": "controlcenter/src/settings/TeamsSection.tsx",
       "concept": "team",
       "role": "ui"

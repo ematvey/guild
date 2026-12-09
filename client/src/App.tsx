@@ -20,17 +20,7 @@ import { TITLE_BAR_INSET, titleBarDrag, CUSTOM_TITLE_BAR } from "./lib/titlebar"
 import { WindowsTitleBar } from "./components/windows-title-bar";
 import { ThemedToaster } from "@guild/ui/components/toaster";
 
-const BAKED_URL: string = (import.meta as any).env?.VITE_DEFAULT_SERVER_URL ?? "https://guild.example.com";
-
-function defaultServerUrl(): string {
-  try {
-    return localStorage.getItem(SERVER_URL_KEY) ?? BAKED_URL;
-  } catch {
-    return BAKED_URL;
-  }
-}
-
-/// Tauri (desktop) mode: engine login, then the full agent view.
+/// Tauri (desktop) mode: engine pairing, then the full agent view.
 /// Bottom-right toast shown when a signed update has been downloaded and is
 /// waiting; applying happens on the user's restart (VSCode/Zed-style).
 function UpdateToast() {
@@ -76,33 +66,23 @@ function DesktopApp() {
   const [role, setRole] = useState<string>("member");
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const [mode, setMode] = useState<"pair" | "manual">("pair");
   const [code, setCode] = useState("");
-  const [url, setUrl] = useState(defaultServerUrl());
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // undefined = auth still resolving (splash screen), null = known logged
-  // out, string = logged in. The pair/sign-in card must never flash while
+  // out, string = logged in. The pairing card must never flash while
   // the restore is still in flight.
   const [user, setUser] = useState<string | null | undefined>(undefined);
   const [appVersion, setAppVersion] = useState<string | null>(null);
-  // Multi-workspace: showing the pair/sign-in card over the running app to
+  // Multi-workspace: showing the pairing card over the running app to
   // add a second server. The card's success path reloads (the new workspace
   // is active; the restore path re-points everything).
   const [addWorkspace, setAddWorkspace] = useState(false);
 
-  /** Opens the pair/sign-in card. A base_url (from a dead-token workspace
-   * row) prefills the manual form so re-auth hits that same server, which
-   * the daemon's login adopts-or-replaces — no duplicate row. */
-  const openAddWorkspace = (baseUrl?: string) => {
-    if (baseUrl) {
-      setMode("manual");
-      setUrl(baseUrl);
-      setEmail("");
-      setPassword("");
-    }
+  /** Opens the pairing card to connect another workspace or re-authenticate
+   * one whose token expired. */
+  const openAddWorkspace = (_baseUrl?: string) => {
+    setCode("");
     setError(null);
     setAddWorkspace(true);
   };
@@ -142,9 +122,9 @@ function DesktopApp() {
 
   const afterAuth = async (fallbackEmail: string) => {
     // session.info is the source of truth for the connected server URL and
-    // token (works for both pairing and manual login).
+    // token.
     const info = await rpcCall("session.info", {}, 20_000);
-    const baseUrl = info.result?.base_url ?? url;
+    const baseUrl = info.result?.base_url;
     // Machine identity: the daemon's executor link (machine WS + tool
     // execution) keys on the webview's stable per-install id — report it
     // after every auth so the link connects. Desktop only (browsers have
@@ -167,7 +147,7 @@ function DesktopApp() {
     // or missing credential and land a fresh admin login on the member
     // fallback.
     try {
-      localStorage.setItem(SERVER_URL_KEY, baseUrl);
+      if (baseUrl) localStorage.setItem(SERVER_URL_KEY, baseUrl);
       // Unified shell: the webview talks to the same server over HTTP, so the
       // engine's session token becomes the webview's chat token.
       if (info.result?.token) setToken(info.result.token);
@@ -208,30 +188,6 @@ function DesktopApp() {
         return;
       }
       await afterAuth(res.result?.user?.email ?? "");
-    } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const login = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await timeoutAfter(
-        invoke("start_engine"),
-        30_000,
-        "could not attach to the local Guild service. Quit every Guild process (Task Manager, incl. background ones) and reopen the app.",
-      );
-      const res = await rpcCall("login", { base_url: url, email, password, machine_id: machineId() }, 45_000);
-      if (res.error) throw new Error(res.error.message ?? "login failed");
-      if (addWorkspace) {
-        setBusy(false);
-        window.location.reload();
-        return;
-      }
-      await afterAuth(res.result?.user?.email ?? email);
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     } finally {
@@ -288,70 +244,27 @@ function DesktopApp() {
           <CardTitle className="text-xl">{addWorkspace ? "Add workspace" : "Guild"}</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
-          {mode === "pair" ? (
-            <>
-              <Input
-                placeholder="Paste pairing code (g1|…|…)"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && code.trim() && pair()}
-                autoFocus
-              />
-              {pairTarget && (
-                <p className={`text-xs ${pairTarget.insecure ? "text-destructive" : "text-muted-foreground"}`}>
-                  Pairs with <span className="font-medium">{pairTarget.host}</span>
-                  {pairTarget.insecure &&
-                    " over unencrypted http — refused unless GUILD_ALLOW_INSECURE_PAIRING=1. Only pair with a server you trust."}
-                </p>
-              )}
-              {error && <p className="text-base text-destructive">{error}</p>}
-              <Button onClick={pair} disabled={busy || !code.trim()}>
-                {busy ? "Pairing…" : "Pair"}
-              </Button>
-              <p className="text-center text-xs text-muted-foreground">
-                Generate a code in the web app (Settings → Connect desktop app)
-              </p>
-              <button
-                className="text-xs text-muted-foreground outline-none hover:text-foreground"
-                onClick={() => {
-                  setMode("manual");
-                  setError(null);
-                }}
-              >
-                or sign in with server, email and password
-              </button>
-            </>
-          ) : (
-            <>
-              <Input placeholder="Server URL" value={url} onChange={(e) => setUrl(e.target.value)} />
-              <Input
-                placeholder="Email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && login()}
-              />
-              <Input
-                placeholder="Password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && login()}
-              />
-              {error && <p className="text-base text-destructive">{error}</p>}
-              <Button onClick={login} disabled={busy}>
-                {busy ? "Signing in…" : "Sign in"}
-              </Button>
-              <button
-                className="text-xs text-muted-foreground outline-none hover:text-foreground"
-                onClick={() => {
-                  setMode("pair");
-                  setError(null);
-                }}
-              >
-                use a pairing code instead
-              </button>
-            </>
+          <Input
+            placeholder="Paste pairing code (g1|…|…)"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && code.trim() && pair()}
+            autoFocus
+          />
+          {pairTarget && (
+            <p className={`text-xs ${pairTarget.insecure ? "text-destructive" : "text-muted-foreground"}`}>
+              Pairs with <span className="font-medium">{pairTarget.host}</span>
+              {pairTarget.insecure &&
+                " over unencrypted http — refused unless GUILD_ALLOW_INSECURE_PAIRING=1. Only pair with a server you trust."}
+            </p>
           )}
+          {error && <p className="text-base text-destructive">{error}</p>}
+          <Button onClick={pair} disabled={busy || !code.trim()}>
+            {busy ? "Pairing…" : "Pair"}
+          </Button>
+          <p className="text-center text-xs text-muted-foreground">
+            Generate a code in the web app (Settings → Connect desktop app)
+          </p>
           {appVersion && <p className="text-center text-xs text-muted-foreground/70">Guild v{appVersion}</p>}
           {addWorkspace && (
             <button
