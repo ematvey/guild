@@ -1492,3 +1492,163 @@ func TestMachineDisconnectScopedToConnection(t *testing.T) {
 		}
 	})
 }
+
+func TestMachineToolsMCPCommandScopedRoutineSession(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	machineID := "machine-alice-routine"
+	projectID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+	cmdID := crypto.UUIDv7()
+	personalSessionID := crypto.UUIDv7()
+	routineSessionID := crypto.UUIDv7()
+	taskID := "task-routine-project-1"
+	folder := "/home/user/workspace/demo"
+
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`, aliceID, orgID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, 'WORKSTATION-A')`, machineID, orgID, aliceID); err != nil {
+		t.Fatalf("insert machine: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'demo', $4, $5)`, projectID, orgID, aliceID, folder, machineID); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	// Thread is bound to personal-assistant + personalSessionID, NOT routine-runner.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, project_id, machine_id, kagent_agent, kagent_session_id)
+		 VALUES ($1, $2, $3, 'Project Thread', $4, $5, 'kagent/personal-assistant', $6)`,
+		chatID, orgID, aliceID, projectID, machineID, personalSessionID,
+	); err != nil {
+		t.Fatalf("insert chat: %v", err)
+	}
+
+	validPayload, _ := json.Marshal(map[string]any{
+		"kagent_target":       "kagent/routine-runner",
+		"force_kagent_target": true,
+		"kagent_session_id":   routineSessionID,
+		"machine_binding": map[string]string{
+			"project_id":  projectID,
+			"machine_id":  machineID,
+			"folder_path": folder,
+		},
+	})
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, kagent_task_id)
+		 VALUES ($1, $2, $3, $4, '{}'::jsonb, $5::jsonb, 'running', $6, $7)`,
+		cmdID, orgID, aliceID, chatID, string(validPayload), "kagent:"+taskID, taskID,
+	); err != nil {
+		t.Fatalf("insert turn_command: %v", err)
+	}
+
+	transport := &fakeMachineTransport{
+		online: map[string]bool{machineID: true},
+		files: map[string][]byte{
+			"notes.txt": []byte("routine project note"),
+		},
+	}
+	disp := machines.NewDispatcher(transport, 5*time.Second)
+	transport.disp = disp
+
+	actorResolver := &staticActorResolver{actor: &machines.ActorIdentity{
+		SessionID:      routineSessionID,
+		AgentNamespace: "kagent",
+		AgentName:      "routine-runner",
+	}}
+	mcpHandler := machines.NewMCPHandler(machines.MCPConfig{
+		Pool:       pool,
+		Resolver:   actorResolver,
+		Dispatcher: disp,
+	})
+	mux := http.NewServeMux()
+	mcpHandler.RegisterRoutes(mux)
+
+	// 1. Running command-scoped Routine session resolves Project binding cleanly for project_status and project_read.
+	text, isErr := callMCPTool(t, mux, "/api/v1/internal/machine-tools", "project_status", map[string]any{})
+	if isErr || !strings.Contains(text, "Project folder available") {
+		t.Fatalf("project_status for running command-scoped Routine session = (%q, err=%v), want available", text, isErr)
+	}
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools", "project_read", map[string]any{"path": "notes.txt"})
+	if isErr || text != "routine project note" {
+		t.Fatalf("project_read for running command-scoped Routine session = (%q, err=%v), want 'routine project note'", text, isErr)
+	}
+
+	// 2. Wrong Agent identity claiming the Routine's command-scoped Session fails closed.
+	actorResolver.actor = &machines.ActorIdentity{
+		SessionID:      routineSessionID,
+		AgentNamespace: "kagent",
+		AgentName:      "personal-assistant",
+	}
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools", "project_status", map[string]any{})
+	if !isErr || !strings.Contains(text, "No active paired-Machine Project") {
+		t.Fatalf("expected wrong agent to fail closed, got (%q, err=%v)", text, isErr)
+	}
+	actorResolver.actor = &machines.ActorIdentity{
+		SessionID:      routineSessionID,
+		AgentNamespace: "kagent",
+		AgentName:      "routine-runner",
+	}
+
+	// 3. Immutable machine_binding check is preserved on write tools for command-scoped sessions.
+	writeArgs := map[string]any{"path": "out.txt", "content": "hello"}
+	recordExactApproval(t, ctx, pool, chatID, projectID, machineID, folder, taskID, "project_write", writeArgs)
+
+	tamperedPayload, _ := json.Marshal(map[string]any{
+		"kagent_target":       "kagent/routine-runner",
+		"force_kagent_target": true,
+		"kagent_session_id":   routineSessionID,
+		"machine_binding": map[string]string{
+			"project_id":  projectID,
+			"machine_id":  machineID,
+			"folder_path": "/home/user/workspace/other",
+		},
+	})
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET payload = $2::jsonb WHERE id = $1`, cmdID, string(tamperedPayload)); err != nil {
+		t.Fatalf("tamper machine_binding: %v", err)
+	}
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_write", writeArgs)
+	if !isErr || !strings.Contains(text, "approval_required") {
+		t.Fatalf("expected tampered machine_binding to fail closed on project_write, got (%q, err=%v)", text, isErr)
+	}
+
+	// Restore valid immutable machine_binding -> approved project_write succeeds.
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET payload = $2::jsonb WHERE id = $1`, cmdID, string(validPayload)); err != nil {
+		t.Fatalf("restore machine_binding: %v", err)
+	}
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_write", writeArgs)
+	if isErr {
+		t.Fatalf("expected approved project_write with valid machine_binding to succeed, got %q", text)
+	}
+
+	// 4. Without force_kagent_target = true, command-scoped fallback does NOT match.
+	unforcedPayload, _ := json.Marshal(map[string]any{
+		"kagent_target":       "kagent/routine-runner",
+		"force_kagent_target": false,
+		"kagent_session_id":   routineSessionID,
+	})
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET payload = $2::jsonb WHERE id = $1`, cmdID, string(unforcedPayload)); err != nil {
+		t.Fatalf("clear force_kagent_target: %v", err)
+	}
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools", "project_status", map[string]any{})
+	if !isErr || !strings.Contains(text, "No active paired-Machine Project") {
+		t.Fatalf("expected force_kagent_target=false to fail closed, got (%q, err=%v)", text, isErr)
+	}
+
+	// 5. Once the command is no longer running (completed), Routine session MUST fail closed!
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET payload = $2::jsonb, status = 'completed', finished_at = now() WHERE id = $1`, cmdID, string(validPayload)); err != nil {
+		t.Fatalf("complete turn_command: %v", err)
+	}
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools", "project_status", map[string]any{})
+	if !isErr || !strings.Contains(text, "No active paired-Machine Project") {
+		t.Fatalf("expected completed command-scoped Routine session to fail closed, got (%q, err=%v)", text, isErr)
+	}
+}

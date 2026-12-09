@@ -56,9 +56,11 @@ type Emitter struct {
 	httpClient       *http.Client
 	logger           *slog.Logger
 
-	queue chan []byte
-	wg    sync.WaitGroup
-	once  sync.Once
+	mu     sync.RWMutex
+	closed bool
+	queue  chan []byte
+	wg     sync.WaitGroup
+	once   sync.Once
 }
 
 // NewEmitter constructs an always-on OTLP trace emitter. When endpoint is empty,
@@ -194,11 +196,15 @@ func (e *Emitter) RecordSpan(in SpanInput) {
 	if err != nil {
 		return
 	}
-	select {
-	case e.queue <- raw:
-	default:
-		e.logger.Warn("OTLP trace export queue full")
+	e.mu.RLock()
+	if !e.closed {
+		select {
+		case e.queue <- raw:
+		default:
+			e.logger.Warn("OTLP trace export queue full")
+		}
 	}
+	e.mu.RUnlock()
 }
 
 // Drain flushes pending spans until completion or ctx deadline.
@@ -207,7 +213,10 @@ func (e *Emitter) Drain(ctx context.Context) {
 		return
 	}
 	e.once.Do(func() {
+		e.mu.Lock()
+		e.closed = true
 		close(e.queue)
+		e.mu.Unlock()
 	})
 	done := make(chan struct{})
 	go func() {

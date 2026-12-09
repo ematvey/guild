@@ -1465,3 +1465,128 @@ func TestAdmitNextKagentSnapshotsMachineBindingAndBlocksSetProject(t *testing.T)
 		t.Fatalf("expected nil MachineBinding on unbound chat, got %+v", unboundAdmitted.MachineBinding)
 	}
 }
+
+func TestUsageEventsTeamAttribution(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+	pool := f.store.Pool()
+
+	teamBetaID := crypto.UUIDv7()
+	teamAlphaID := crypto.UUIDv7()
+	// Insert Team Beta first with a later created_at to verify ordering uses created_at ASC, id ASC.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO teams (id, org_id, name, created_at) VALUES
+		   ($1, $3, 'Team Beta',  '2026-02-01T00:00:00Z'),
+		   ($2, $3, 'Team Alpha', '2026-01-01T00:00:00Z')`,
+		teamBetaID, teamAlphaID, f.orgID,
+	); err != nil {
+		t.Fatalf("insert teams: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO team_members (team_id, user_id) VALUES ($1, $3), ($2, $3)`,
+		teamBetaID, teamAlphaID, f.alice.ID,
+	); err != nil {
+		t.Fatalf("insert team_members: %v", err)
+	}
+
+	aliceChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat alice: %v", err)
+	}
+	bobChat, err := f.store.CreateChat(ctx, f.orgID, f.bob.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat bob: %v", err)
+	}
+	inTok := int64(500)
+	outTok := int64(120)
+
+	// 1. Nil TeamID for a Member in two Teams resolves to the earliest-created Team.
+	if ins, err := f.store.RecordUsageEvent(ctx, threads.UsageEventInput{
+		OrgID:        f.orgID,
+		UserID:       &f.alice.ID,
+		ChatID:       &aliceChat.ID,
+		ExecutionKey: "kagent:team-resolve-default",
+		Model:        "gpt-5",
+		InputTokens:  &inTok,
+		OutputTokens: &outTok,
+		TokenKnown:   true,
+	}); err != nil || !ins {
+		t.Fatalf("RecordUsageEvent alice default: ins=%v err=%v", ins, err)
+	}
+
+	// 2. RecordUsageEventTx resolves the same earliest-created Team atomically inside a tx.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	if ins, err := threads.RecordUsageEventTx(ctx, tx, threads.UsageEventInput{
+		OrgID:        f.orgID,
+		UserID:       &f.alice.ID,
+		ChatID:       &aliceChat.ID,
+		ExecutionKey: "kagent:team-resolve-tx",
+		Model:        "gpt-5",
+		InputTokens:  &inTok,
+		OutputTokens: &outTok,
+		TokenKnown:   true,
+	}); err != nil || !ins {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("RecordUsageEventTx alice default: ins=%v err=%v", ins, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit tx: %v", err)
+	}
+
+	// 3. Explicit TeamID is preserved verbatim.
+	if ins, err := f.store.RecordUsageEvent(ctx, threads.UsageEventInput{
+		OrgID:        f.orgID,
+		UserID:       &f.alice.ID,
+		TeamID:       &teamBetaID,
+		ChatID:       &aliceChat.ID,
+		ExecutionKey: "kagent:team-explicit",
+		Model:        "gpt-5",
+		InputTokens:  &inTok,
+		OutputTokens: &outTok,
+		TokenKnown:   true,
+	}); err != nil || !ins {
+		t.Fatalf("RecordUsageEvent alice explicit: ins=%v err=%v", ins, err)
+	}
+
+	// 4. Member belonging to no Team stores NULL team_id.
+	if ins, err := f.store.RecordUsageEvent(ctx, threads.UsageEventInput{
+		OrgID:        f.orgID,
+		UserID:       &f.bob.ID,
+		ChatID:       &bobChat.ID,
+		ExecutionKey: "kagent:team-none",
+		Model:        "gpt-5",
+		InputTokens:  &inTok,
+		OutputTokens: &outTok,
+		TokenKnown:   true,
+	}); err != nil || !ins {
+		t.Fatalf("RecordUsageEvent bob none: ins=%v err=%v", ins, err)
+	}
+
+	checkTeam := func(execKey string, want *string) {
+		t.Helper()
+		var got *string
+		if err := pool.QueryRow(ctx,
+			`SELECT team_id::text FROM usage_events WHERE execution_key = $1`,
+			execKey,
+		).Scan(&got); err != nil {
+			t.Fatalf("query usage_events[%s]: %v", execKey, err)
+		}
+		if want == nil {
+			if got != nil {
+				t.Fatalf("usage_events[%s] team_id: want nil, got %q", execKey, *got)
+			}
+			return
+		}
+		if got == nil || *got != *want {
+			t.Fatalf("usage_events[%s] team_id: want %q, got %v", execKey, *want, got)
+		}
+	}
+
+	checkTeam("kagent:team-resolve-default", &teamAlphaID)
+	checkTeam("kagent:team-resolve-tx", &teamAlphaID)
+	checkTeam("kagent:team-explicit", &teamBetaID)
+	checkTeam("kagent:team-none", nil)
+}

@@ -22,6 +22,7 @@ const (
 	wsPingPeriod         = 15 * time.Second
 	wsPongWait           = 30 * time.Second
 	wsMaxMessage         = 4 * 1024 * 1024
+	wsMaxMachineMessage  = 8 * 1024 * 1024
 	wsRevalidateInterval = 30 * time.Second
 )
 
@@ -402,7 +403,11 @@ func (h *Handler) readerLoop(
 	authMu *sync.Mutex,
 	machineID string,
 ) {
-	conn.SetReadLimit(wsMaxMessage)
+	if machineID != "" {
+		conn.SetReadLimit(wsMaxMachineMessage)
+	} else {
+		conn.SetReadLimit(wsMaxMessage)
+	}
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))

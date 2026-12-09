@@ -300,12 +300,28 @@ func resolveActorSessionScope(
 		 FROM chats c
 		 JOIN users u ON u.id = c.user_id
 		 WHERE c.kagent_session_id = $1
-		   AND (c.kagent_agent = $2 OR c.kagent_agent IS NULL)
+		   AND (c.kagent_agent = $2 OR c.kagent_agent = $3 OR c.kagent_agent IS NULL)
 		   AND c.deleted_at IS NULL
 		 ORDER BY c.created_at DESC
 		 LIMIT 1`,
-		id.SessionID, kagentAgent,
+		id.SessionID, kagentAgent, id.Name,
 	).Scan(&scope.OrgID, &scope.UserID, &scope.ChatID, &scope.Role, &scope.Email, &scope.Label)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = pool.QueryRow(ctx,
+			`SELECT c.org_id::text, c.user_id::text, c.id::text, u.role, u.email, COALESCE(NULLIF(u.display_name, ''), u.email)
+			 FROM chats c
+			 JOIN users u ON u.id = c.user_id
+			 JOIN turn_commands tc ON tc.chat_id = c.id
+			 WHERE c.deleted_at IS NULL
+			   AND tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+			   AND COALESCE((tc.payload->>'force_kagent_target')::boolean, false)
+			   AND tc.payload->>'kagent_session_id' = $1
+			   AND (tc.payload->>'kagent_target' = $2 OR tc.payload->>'kagent_target' = $3)
+			 ORDER BY tc.position DESC
+			 LIMIT 1`,
+			id.SessionID, kagentAgent, id.Name,
+		).Scan(&scope.OrgID, &scope.UserID, &scope.ChatID, &scope.Role, &scope.Email, &scope.Label)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("resolve actor chat scope: %w", err)
 	}

@@ -398,13 +398,54 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 		  AND tc.user_id = c.user_id
 		  AND tc.status IN ('running', 'submitted')
 		 WHERE c.kagent_session_id = $1
-		   AND c.kagent_agent = $2
+		   AND (c.kagent_agent = $2 OR c.kagent_agent = $3)
 		   AND c.archived_at IS NULL
 		   AND c.deleted_at IS NULL
 		 ORDER BY tc.position DESC NULLS LAST
 		 LIMIT 1`,
-		actor.SessionID, kagentAgent,
+		actor.SessionID, kagentAgent, actor.AgentName,
 	).Scan(&b.OrgID, &b.UserID, &b.ChatID, &b.ProjectID, &b.MachineID, &b.Folder, &b.TaskID, &b.WriteBound)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = h.pool.QueryRow(ctx,
+			`SELECT c.org_id::text, c.user_id::text, c.id::text, p.id::text, p.machine_id, p.folder,
+			        COALESCE(tc.kagent_task_id, ''),
+			        COALESCE(
+			          tc.payload->'machine_binding' = jsonb_build_object(
+			            'project_id', p.id::text,
+			            'machine_id', p.machine_id,
+			            'folder_path', p.folder
+			          )
+			          OR tc.payload->'machine_binding' = jsonb_build_array(
+			            p.id::text, p.machine_id, p.folder
+			          ),
+			          false
+			        ) AS write_bound
+			 FROM chats c
+			 JOIN projects p
+			   ON p.id = c.project_id
+			  AND p.org_id = c.org_id
+			  AND p.user_id = c.user_id
+			  AND p.archived_at IS NULL
+			 JOIN machines m
+			   ON m.machine_id = p.machine_id
+			  AND m.org_id = p.org_id
+			  AND m.user_id = p.user_id
+			 JOIN turn_commands tc
+			   ON tc.chat_id = c.id
+			  AND tc.org_id = c.org_id
+			  AND tc.user_id = c.user_id
+			  AND tc.status = 'running'
+			  AND tc.invocation_id LIKE 'kagent:%'
+			 WHERE c.archived_at IS NULL
+			   AND c.deleted_at IS NULL
+			   AND COALESCE((tc.payload->>'force_kagent_target')::boolean, false)
+			   AND tc.payload->>'kagent_session_id' = $1
+			   AND (tc.payload->>'kagent_target' = $2 OR tc.payload->>'kagent_target' = $3)
+			 ORDER BY tc.position DESC
+			 LIMIT 1`,
+			actor.SessionID, kagentAgent, actor.AgentName,
+		).Scan(&b.OrgID, &b.UserID, &b.ChatID, &b.ProjectID, &b.MachineID, &b.Folder, &b.TaskID, &b.WriteBound)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

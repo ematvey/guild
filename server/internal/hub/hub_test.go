@@ -2005,3 +2005,141 @@ func TestThreadStateCompactionAvailableSerialization(t *testing.T) {
 	feed.PushThreadState(ctx, chat.ID)
 	assertWireCompactionAvailable("PushThreadState (false)", false)
 }
+
+// TestMachineSocketAcceptsMaxProjectReadPayload verifies that paired Machine sockets
+// accept large tool_result frames up to the 8 MiB machine read limit (covering both
+// deduplicated 2 MiB project_read responses and legacy ~5.6 MB payloads) while
+// Member sockets continue enforcing the 4 MiB wsMaxMessage limit.
+func TestMachineSocketAcceptsMaxProjectReadPayload(t *testing.T) {
+	orgID := crypto.UUIDv7()
+	alice := &auth.User{ID: crypto.UUIDv7(), OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	liveHub := hub.NewLiveHub()
+	gotToolResult := make(chan hub.ToolResultPayload, 1)
+	liveHub.OnToolResult = func(p hub.ToolResultPayload) {
+		gotToolResult <- p
+	}
+
+	tickets := hub.NewTicketStore()
+	wsHandler := hub.NewHandler(liveHub, tickets, nil, nil, nil)
+	mux := http.NewServeMux()
+	wsHandler.RegisterRoutes(mux, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), alice)))
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	mintTicket := func() string {
+		t.Helper()
+		resp, err := http.Post(srv.URL+"/api/v1/ws/ticket", "application/json", nil)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("mint ticket failed: err=%v resp=%v", err, resp)
+		}
+		defer resp.Body.Close()
+		var body struct {
+			Ticket string `json:"ticket"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode ticket: %v", err)
+		}
+		return body.Ticket
+	}
+
+	readFrame := func(conn *websocket.Conn) hub.ServerFrame {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read ws frame: %v", err)
+		}
+		var f hub.ServerFrame
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatalf("decode ws frame: %v", err)
+		}
+		return f
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/ws"
+
+	// 1. Machine socket accepts a ~5.6 MB tool_result payload and stays alive.
+	mTicket := mintTicket()
+	mConn, _, err := websocket.DefaultDialer.Dial(
+		wsURL+"?ticket="+mTicket+"&machine_id=WORKSTATION-A&machine_name=WORKSTATION-A&instance_id="+crypto.UUIDv7(),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("dial machine ws: %v", err)
+	}
+	defer mConn.Close()
+	if f := readFrame(mConn); f.Type != "hello" {
+		t.Fatalf("expected machine hello, got %+v", f)
+	}
+
+	chatID := crypto.UUIDv7()
+	callID := "call-large-read-1"
+	const legacyPayloadBytes = 5_600_000
+	largeContent := strings.Repeat("A", legacyPayloadBytes)
+	if err := mConn.WriteJSON(map[string]any{
+		"type":     "tool_result",
+		"chat_id":  chatID,
+		"call_id":  callID,
+		"content":  largeContent,
+		"is_error": false,
+	}); err != nil {
+		t.Fatalf("write large tool_result: %v", err)
+	}
+
+	select {
+	case got := <-gotToolResult:
+		if got.MachineID != "WORKSTATION-A" {
+			t.Fatalf("MachineID = %q, want WORKSTATION-A", got.MachineID)
+		}
+		if got.ChatID != chatID || got.CallID != callID || got.IsError {
+			t.Fatalf("unexpected tool_result metadata: chat=%q call=%q is_error=%v", got.ChatID, got.CallID, got.IsError)
+		}
+		if len(got.Content) != len(largeContent) || got.Content != largeContent {
+			t.Fatalf("tool_result content mismatch: got len %d, want %d", len(got.Content), len(largeContent))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for large tool_result callback")
+	}
+
+	// Verify the Machine socket stayed open and responsive after the large frame.
+	if err := mConn.WriteJSON(map[string]any{"type": "ping"}); err != nil {
+		t.Fatalf("write ping after large tool_result: %v", err)
+	}
+	if f := readFrame(mConn); f.Type != "pong" {
+		t.Fatalf("expected pong on live machine socket, got %+v", f)
+	}
+
+	// 2. Member socket (machineID == "") still enforces the 4 MiB wsMaxMessage limit.
+	uTicket := mintTicket()
+	uConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?ticket="+uTicket, nil)
+	if err != nil {
+		t.Fatalf("dial member ws: %v", err)
+	}
+	defer uConn.Close()
+	if f := readFrame(uConn); f.Type != "hello" {
+		t.Fatalf("expected member hello, got %+v", f)
+	}
+
+	const overMemberLimit = 4*1024*1024 + 64*1024
+	if err := uConn.WriteJSON(map[string]any{
+		"type":    "ping",
+		"content": strings.Repeat("B", overMemberLimit),
+	}); err != nil {
+		t.Fatalf("write oversized member frame: %v", err)
+	}
+
+	_ = uConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _, readErr := uConn.ReadMessage()
+	if readErr == nil {
+		t.Fatal("expected member socket to close on message exceeding 4 MiB limit")
+	}
+	if !websocket.IsCloseError(readErr, websocket.CloseMessageTooBig) {
+		t.Fatalf("expected CloseMessageTooBig (1009) on oversized member message, got: %v", readErr)
+	}
+}

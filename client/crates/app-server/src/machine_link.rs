@@ -741,7 +741,6 @@ async fn execute_paired_project_tool(
                             "mtime_ms": mtime_ms,
                             "encoding": "utf-8",
                             "content": text,
-                            "data_b64": data_b64,
                         }));
                     }
                 }
@@ -751,7 +750,6 @@ async fn execute_paired_project_tool(
                     "mtime_ms": mtime_ms,
                     "encoding": "base64",
                     "content_base64": data_b64,
-                    "data_b64": data_b64,
                 }))
             }
             PROJECT_WRITE_TOOL => {
@@ -2737,6 +2735,95 @@ mod tests {
         }
         shutdown_tx.send(true).ok();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn project_read_max_size_files_omit_duplicate_data_b64() {
+        use base64::Engine as _;
+
+        const TWO_MIB: usize = 2 * 1024 * 1024;
+        let root = temp_scoped_dir("project-read-max-size");
+        let workdir = root.to_str().unwrap();
+
+        // 2 MiB UTF-8 text file
+        let line = b"0123456789abcdef0123456789abcde\n"; // 32 bytes
+        let mut text_bytes = Vec::with_capacity(TWO_MIB);
+        while text_bytes.len() < TWO_MIB {
+            text_bytes.extend_from_slice(line);
+        }
+        text_bytes.truncate(TWO_MIB);
+        std::fs::write(root.join("large.txt"), &text_bytes).unwrap();
+
+        // 2 MiB binary file with NUL and non-UTF-8 bytes
+        let mut bin_bytes = vec![0u8; TWO_MIB];
+        for (i, b) in bin_bytes.iter_mut().enumerate() {
+            *b = (i % 256) as u8;
+        }
+        std::fs::write(root.join("large.bin"), &bin_bytes).unwrap();
+
+        let read_txt = execute_client_tool(
+            PROJECT_READ_TOOL,
+            &serde_json::json!({ "path": "large.txt" }).to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(!read_txt.is_error, "text read failed: {}", read_txt.content);
+        assert!(
+            read_txt.content.len() < 3 * 1024 * 1024,
+            "text payload should stay compact without duplicate data_b64, got {} bytes",
+            read_txt.content.len()
+        );
+        let parsed_txt: serde_json::Value = serde_json::from_str(&read_txt.content).unwrap();
+        assert_eq!(parsed_txt["encoding"], "utf-8");
+        assert_eq!(parsed_txt["size"], TWO_MIB);
+        assert!(
+            parsed_txt.get("data_b64").is_none(),
+            "text project_read must not include duplicate data_b64"
+        );
+        assert!(
+            parsed_txt.get("content_base64").is_none(),
+            "text project_read must not include content_base64"
+        );
+        assert_eq!(
+            parsed_txt["content"].as_str().unwrap().as_bytes(),
+            text_bytes.as_slice()
+        );
+
+        let read_bin = execute_client_tool(
+            PROJECT_READ_TOOL,
+            &serde_json::json!({ "path": "large.bin" }).to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(
+            !read_bin.is_error,
+            "binary read failed: {}",
+            read_bin.content
+        );
+        assert!(
+            read_bin.content.len() < 3 * 1024 * 1024,
+            "binary payload should stay compact without duplicate data_b64, got {} bytes",
+            read_bin.content.len()
+        );
+        let parsed_bin: serde_json::Value = serde_json::from_str(&read_bin.content).unwrap();
+        assert_eq!(parsed_bin["encoding"], "base64");
+        assert_eq!(parsed_bin["size"], TWO_MIB);
+        assert!(
+            parsed_bin.get("data_b64").is_none(),
+            "binary project_read must not include duplicate data_b64"
+        );
+        assert!(
+            parsed_bin.get("content").is_none(),
+            "binary project_read must not include content"
+        );
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(parsed_bin["content_base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(decoded, bin_bytes);
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

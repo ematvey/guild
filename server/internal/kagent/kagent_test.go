@@ -4369,3 +4369,311 @@ func TestUsagePersistenceTurnErrorBranchRetriesAtomically(t *testing.T) {
 			execKey, model, inputTokens, outputTokens, tokenKnown)
 	}
 }
+
+func TestResolveApprovalRetriesOnTransientGetTaskFailure(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	alice := &auth.User{ID: env.userID, OrgID: env.orgID, Email: "alice@example.com", Role: "member"}
+	askMode := "ask"
+	if err := env.store.SetApprovalPolicy(ctx, env.orgID, chat.ID, alice, &askMode); err != nil {
+		t.Fatalf("SetApprovalPolicy: %v", err)
+	}
+
+	const (
+		taskID     = "task-retry-approval-1"
+		rawCallID  = "call-retry-1"
+		fullCallID = "kagent:" + taskID + ":" + rawCallID
+	)
+
+	pauseTask := &kagent.A2ATask{
+		ID:        taskID,
+		ContextID: "sess-retry-approval-1",
+		Status: kagent.A2ATaskStatus{
+			State: "TASK_STATE_INPUT_REQUIRED",
+			Message: &kagent.A2AMessage{
+				MessageID:  "pause-retry-1",
+				Role:       "ROLE_AGENT",
+				Extensions: []string{kagent.ExtHITL},
+				Metadata: map[string]any{
+					kagent.ExtHITL: map[string]any{
+						"type": "tool_approval_request",
+						"tools": []map[string]any{
+							{"id": rawCallID, "name": "github_create_issue", "args": map[string]any{"title": "retry test"}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	var getTaskCalls atomic.Int32
+	var resumeMu sync.Mutex
+	var approvalResponses []map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		switch req.Method {
+		case "GetTask":
+			n := getTaskCalls.Add(1)
+			if n <= 2 {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte("transient upstream error"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": "1", "result": pauseTask})
+
+		case "SendStreamingMessage":
+			var p struct {
+				Message kagent.A2AMessage `json:"message"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			w.Header().Set("Content-Type", "text/event-stream")
+
+			if hitl := kagent.HITLPayload(&p.Message); hitl != nil && hitl["type"] == "tool_approval_response" {
+				resumeMu.Lock()
+				approvalResponses = append(approvalResponses, hitl)
+				resumeMu.Unlock()
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        taskID,
+						ContextID: "sess-retry-approval-1",
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{
+							ArtifactID: "a1",
+							Parts:      []kagent.A2APart{{Text: "Approved after transient outage."}},
+						}},
+					},
+				})
+				return
+			}
+
+			writeSSE(w, kagent.A2AUpdate{Task: pauseTask})
+		}
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()))
+	defer rt.Close()
+
+	msgID := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msgID, Content: "please create issue",
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "approval_request persisted", func() bool {
+		ok, _ := env.store.HasApprovalRequest(ctx, chat.ID, fullCallID)
+		return ok
+	})
+
+	if _, _, err := env.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "approval_decision", map[string]any{
+		"type":     "approval_decision",
+		"call_id":  fullCallID,
+		"approved": true,
+		"expired":  false,
+	}); err != nil {
+		t.Fatalf("append approval_decision: %v", err)
+	}
+
+	// Call ResolveApproval ONCE while GetTask fails on the first 2 attempts.
+	if err := rt.ResolveApproval(ctx, chat.ID, fullCallID); err != nil {
+		t.Fatalf("ResolveApproval: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "turn settles completed after background approval retry", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msgID, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	if got := getTaskCalls.Load(); got < 3 {
+		t.Fatalf("expected at least 3 GetTask calls (2 failures + 1 success), got %d", got)
+	}
+
+	resumeMu.Lock()
+	gotResps := append([]map[string]any(nil), approvalResponses...)
+	resumeMu.Unlock()
+	if len(gotResps) != 1 {
+		t.Fatalf("expected exactly 1 tool_approval_response dispatch, got %d (%+v)", len(gotResps), gotResps)
+	}
+	rawApprovals, _ := gotResps[0]["approvals"].([]any)
+	if len(rawApprovals) != 1 {
+		t.Fatalf("expected 1 approval item in response, got %+v", gotResps[0])
+	}
+	item, _ := rawApprovals[0].(map[string]any)
+	if item["id"] != rawCallID || item["approved"] != true {
+		t.Fatalf("unexpected approval item forwarded to kagent: %+v", item)
+	}
+
+	events, err := env.store.ListEvents(ctx, env.orgID, chat.ID)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	foundAssistant := false
+	for _, ev := range events {
+		var body struct {
+			Type   string `json:"type"`
+			Blocks []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"blocks"`
+		}
+		if json.Unmarshal(ev.Event, &body) == nil && body.Type == "assistant_message" {
+			for _, b := range body.Blocks {
+				if b.Type == "text" && b.Text == "Approved after transient outage." {
+					foundAssistant = true
+				}
+			}
+		}
+	}
+	if !foundAssistant {
+		t.Fatalf("expected final assistant_message with approved response, got %d events", len(events))
+	}
+}
+
+func TestHostedTurnSettlementPopulatesUsageTeamAttribution(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+
+	bobID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'bob@example.com', '', 'member')`,
+		bobID, env.orgID,
+	); err != nil {
+		t.Fatalf("insert bob: %v", err)
+	}
+
+	teamBetaID := crypto.UUIDv7()
+	teamAlphaID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO teams (id, org_id, name, created_at) VALUES
+		   ($1, $3, 'Team Beta',  '2026-02-01T00:00:00Z'),
+		   ($2, $3, 'Team Alpha', '2026-01-01T00:00:00Z')`,
+		teamBetaID, teamAlphaID, env.orgID,
+	); err != nil {
+		t.Fatalf("insert teams: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO team_members (team_id, user_id) VALUES ($1, $3), ($2, $3)`,
+		teamBetaID, teamAlphaID, env.userID,
+	); err != nil {
+		t.Fatalf("insert team_members: %v", err)
+	}
+
+	aliceChat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat alice: %v", err)
+	}
+	bobChat, err := env.store.CreateChat(ctx, env.orgID, bobID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat bob: %v", err)
+	}
+
+	var seq atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "SendStreamingMessage" {
+			return
+		}
+		var p struct {
+			Message kagent.A2AMessage `json:"message"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		n := seq.Add(1)
+		taskID := fmt.Sprintf("task-team-attr-%d", n)
+		if len(p.Message.Parts) > 0 && strings.Contains(p.Message.Parts[0].Text, "alice-turn") {
+			taskID = "task-team-alice"
+		} else if len(p.Message.Parts) > 0 && strings.Contains(p.Message.Parts[0].Text, "bob-turn") {
+			taskID = "task-team-bob"
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        taskID,
+				ContextID: "sess-" + taskID,
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				Artifacts: []kagent.A2AArtifact{{
+					ArtifactID: "a1",
+					Parts:      []kagent.A2APart{{Text: "Done."}},
+				}},
+				Metadata: map[string]any{
+					kagent.ExtUsage: map[string]any{
+						"inputTokens":  320,
+						"outputTokens": 80,
+						"model":        "gpt-5",
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()))
+	defer rt.Close()
+
+	aliceMsg := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, aliceChat.ID, threads.SubmitTurnRequest{
+		MessageID: aliceMsg, Content: "alice-turn",
+	}); err != nil {
+		t.Fatalf("Submit alice: %v", err)
+	}
+	bobMsg := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, bobID, bobChat.ID, threads.SubmitTurnRequest{
+		MessageID: bobMsg, Content: "bob-turn",
+	}); err != nil {
+		t.Fatalf("Submit bob: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "alice turn completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, aliceMsg, aliceChat.ID)
+		return c != nil && c.Status == "completed"
+	})
+	waitUntil(t, 5*time.Second, "bob turn completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, bobMsg, bobChat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	var aliceTeamID *string
+	if err := pool.QueryRow(ctx,
+		`SELECT team_id::text FROM usage_events WHERE execution_key = 'kagent:task-team-alice'`,
+	).Scan(&aliceTeamID); err != nil {
+		t.Fatalf("query alice usage_events: %v", err)
+	}
+	if aliceTeamID == nil || *aliceTeamID != teamAlphaID {
+		t.Fatalf("expected alice usage_events.team_id = %q (Team Alpha), got %v", teamAlphaID, aliceTeamID)
+	}
+
+	var bobTeamID *string
+	if err := pool.QueryRow(ctx,
+		`SELECT team_id::text FROM usage_events WHERE execution_key = 'kagent:task-team-bob'`,
+	).Scan(&bobTeamID); err != nil {
+		t.Fatalf("query bob usage_events: %v", err)
+	}
+	if bobTeamID != nil {
+		t.Fatalf("expected bob usage_events.team_id = NULL, got %q", *bobTeamID)
+	}
+}

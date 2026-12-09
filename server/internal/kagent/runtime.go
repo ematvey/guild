@@ -103,6 +103,9 @@ type Runtime struct {
 	settlingMu sync.Mutex
 	settling   map[string]struct{}
 
+	followingMu sync.Mutex
+	following   map[string]struct{}
+
 	compactMu       sync.RWMutex
 	compactionCache map[string]*threads.CompactionResult
 
@@ -153,6 +156,7 @@ func NewRuntime(
 		liveBuffers:           make(map[string]threads.LiveBuffers),
 		cmdStates:             make(map[string]*commandStreamState),
 		settling:              make(map[string]struct{}),
+		following:             make(map[string]struct{}),
 		compactionCache:       make(map[string]*threads.CompactionResult),
 		admissionAbsentWindow: 30 * time.Second,
 		pollBackoff:           100 * time.Millisecond,
@@ -1703,10 +1707,74 @@ func (r *Runtime) resumeAfterHITL(ctx context.Context, cmd *threads.KagentComman
 		_ = r.settle(cmd, settledTask, u)
 		return
 	}
+	if err != nil {
+		backoff := r.pollBackoff
+		if backoff <= 0 {
+			backoff = 100 * time.Millisecond
+		}
+		r.sleep(backoff)
+		if r.ctx.Err() != nil {
+			return
+		}
+		r.spawnFollowTask(cmd, true, acc.latestUsage)
+		return
+	}
 	r.followTask(cmd, false, acc.latestUsage)
 }
 
+func (r *Runtime) claimFollowing(commandID string) bool {
+	if commandID == "" {
+		return true
+	}
+	r.followingMu.Lock()
+	defer r.followingMu.Unlock()
+	if _, exists := r.following[commandID]; exists {
+		return false
+	}
+	r.following[commandID] = struct{}{}
+	return true
+}
+
+func (r *Runtime) releaseFollowing(commandID string) {
+	if commandID == "" {
+		return
+	}
+	r.followingMu.Lock()
+	delete(r.following, commandID)
+	r.followingMu.Unlock()
+}
+
+func (r *Runtime) spawnFollowTask(cmd *threads.KagentCommand, recoverDecision bool, usage TaskUsage) {
+	if cmd == nil || !r.claimFollowing(cmd.ID) {
+		return
+	}
+	cp := *cmd
+	if cmd.KagentTaskID != nil {
+		tid := *cmd.KagentTaskID
+		cp.KagentTaskID = &tid
+	}
+	r.spawn(func() {
+		r.followTaskOwned(&cp, recoverDecision, usage)
+	})
+}
+
 func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, usage TaskUsage) {
+	if cmd == nil || !r.claimFollowing(cmd.ID) {
+		return
+	}
+	r.followTaskOwned(cmd, recoverDecision, usage)
+}
+
+func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bool, usage TaskUsage) {
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			r.releaseFollowing(cmd.ID)
+		}
+	}
+	defer release()
+
 	if cmd.KagentTaskID == nil || *cmd.KagentTaskID == "" {
 		_ = r.settle(cmd, nil, usage)
 		return
@@ -1759,13 +1827,13 @@ func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, u
 		}
 		if IsInputRequiredState(task.Status.State) {
 			r.projectToolActivity(r.ctx, cmd, taskActivity(task))
+			release()
 			resumed := r.handlePause(r.ctx, cmd, task)
 			if !resumed && recoverDecision && !cmd.Payload.Unattended {
-				// If an approval decision or question answer was already persisted before restart,
-				// replay it immediately so paused Tasks resume automatically instead of staying wedged.
-				if calls := ParseHITLApprovalCalls(task); len(calls) > 0 {
-					_ = r.ResolveApproval(r.ctx, cmd.ChatID, fmt.Sprintf("kagent:%s:%s", task.ID, calls[0].ID))
-				} else if q := ParseHITLAskUser(task); q != nil {
+				// If a question answer was already persisted, replay it immediately so paused
+				// Tasks resume automatically instead of staying wedged. Persisted approval
+				// decisions are collected and replayed directly by handlePause.
+				if q := ParseHITLAskUser(task); q != nil {
 					reqID := threads.KagentEventID("question:" + task.ID + ":" + q.ID)
 					answers, qerr := r.store.QuestionAnswer(r.ctx, cmd.ChatID, reqID)
 					if qerr != nil {
@@ -2377,7 +2445,11 @@ func (r *Runtime) RecordApproval(_ context.Context, _, _ string, _ bool) error {
 // ResolveApproval resumes a paused HITL Task once all pending calls have decisions recorded.
 func (r *Runtime) ResolveApproval(ctx context.Context, chatID, callID string) error {
 	active, err := r.store.ActiveKagentCommands(ctx, chatID)
-	if err != nil || len(active) == 0 {
+	if err != nil {
+		r.logger.Warn("resolve approval active command lookup failed", "chat_id", chatID, "call_id", callID, "err", err)
+		return err
+	}
+	if len(active) == 0 {
 		return nil
 	}
 	cmd := active[0]
@@ -2386,7 +2458,17 @@ func (r *Runtime) ResolveApproval(ctx context.Context, chatID, callID string) er
 	}
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
 	task, err := r.client.GetTask(ctx, cmd.KagentTarget, *cmd.KagentTaskID, bearer, r.traceparentFor(cmd.ID))
-	if err != nil || !IsInputRequiredState(task.Status.State) {
+	if err != nil || task == nil {
+		r.logger.Warn("resolve approval GetTask failed; scheduling background recovery",
+			"chat_id", chatID, "command_id", cmd.ID, "call_id", callID, "err", err)
+		r.spawnFollowTask(&cmd, true, TaskUsage{})
+		return nil
+	}
+	if IsTerminalState(task.Status.State) {
+		r.spawnFollowTask(&cmd, true, ParseTaskUsage(task.Metadata))
+		return nil
+	}
+	if !IsInputRequiredState(task.Status.State) {
 		return nil
 	}
 	calls := ParseHITLApprovalCalls(task)
@@ -2397,7 +2479,13 @@ func (r *Runtime) ResolveApproval(ctx context.Context, chatID, callID string) er
 	for _, c := range calls {
 		fullID := fmt.Sprintf("kagent:%s:%s", task.ID, c.ID)
 		dec, err := r.store.LatestApprovalDecision(ctx, chatID, fullID)
-		if err != nil || dec == nil {
+		if err != nil {
+			r.logger.Warn("resolve approval decision lookup failed; scheduling background recovery",
+				"chat_id", chatID, "command_id", cmd.ID, "call_id", fullID, "err", err)
+			r.spawnFollowTask(&cmd, true, TaskUsage{})
+			return nil
+		}
+		if dec == nil {
 			return nil // wait until all calls have decisions
 		}
 		item := map[string]any{"id": c.ID, "approved": dec.Approved}

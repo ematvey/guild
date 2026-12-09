@@ -1734,13 +1734,34 @@ func recordUsageEvent(ctx context.Context, q db.Querier, in UsageEventInput) (bo
 	if strings.TrimSpace(in.ExecutionKey) == "" {
 		return false, ErrBadRequest("execution_key is required")
 	}
+	var teamID *string
+	if in.TeamID != nil && strings.TrimSpace(*in.TeamID) != "" {
+		trimmed := strings.TrimSpace(*in.TeamID)
+		teamID = &trimmed
+	} else if in.UserID != nil && strings.TrimSpace(*in.UserID) != "" && strings.TrimSpace(in.OrgID) != "" {
+		var resolvedTeamID string
+		err := q.QueryRow(ctx,
+			`SELECT t.id::text
+			 FROM teams t
+			 JOIN team_members m ON m.team_id = t.id
+			 WHERE m.user_id = $1::uuid AND t.org_id = $2::uuid
+			 ORDER BY t.created_at ASC, t.id ASC
+			 LIMIT 1`,
+			strings.TrimSpace(*in.UserID), strings.TrimSpace(in.OrgID),
+		).Scan(&resolvedTeamID)
+		if err == nil {
+			teamID = &resolvedTeamID
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+	}
 	tag, err := q.Exec(ctx,
 		`INSERT INTO usage_events
 		   (id, org_id, user_id, team_id, chat_id, run_id, execution_key, model,
 		    input_tokens, output_tokens, reasoning_tokens, cached_tokens, token_known)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		 ON CONFLICT (execution_key) DO NOTHING`,
-		crypto.UUIDv7(), in.OrgID, in.UserID, in.TeamID, in.ChatID, in.RunID,
+		crypto.UUIDv7(), in.OrgID, in.UserID, teamID, in.ChatID, in.RunID,
 		in.ExecutionKey, in.Model,
 		in.InputTokens, in.OutputTokens, in.ReasoningTokens, in.CachedTokens, in.TokenKnown,
 	)
