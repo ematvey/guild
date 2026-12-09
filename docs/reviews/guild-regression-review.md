@@ -124,7 +124,7 @@ Support audio attachments. A2A can carry audio as raw bytes or a URL with an aud
 
 ## G15 decision
 
-Project tools should mirror the local Agent tool workflows on the paired Machine. Provide `project_read`, `project_write`, `project_tree`, and `project_exec` as working names for remote read, write, tree, and command execution. Project read uses the same behavior as local sandbox read, including file types and exact bytes, with file transfer or staging when needed. Project write mirrors local write, including binary transfer when applicable. Project tree handles directory discovery. Project exec runs commands using the bound Project. Keep the existing Machine access, Project scoping, and approval rules.
+Project tools should mirror the local Agent tool workflows on the paired Machine. Provide `project_read`, `project_write`, `project_edit`, and `project_exec` as working names for remote read, write, targeted edit, and command execution. Project read uses the same behavior as local sandbox read, including file types and exact bytes, with file transfer or staging when needed. Project write mirrors local write, including binary transfer when applicable. Project edit mirrors local targeted file editing. Project exec runs commands using the bound Project and covers directory discovery. Keep the existing Machine access, Project scoping, and approval rules.
 
 Implementation and the oldest supported paired-client version remain open.
 
