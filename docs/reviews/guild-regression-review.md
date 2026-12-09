@@ -142,7 +142,7 @@ Guild persists reported input and output token counts in PostgreSQL. For this re
 
 Keep the Guild LLM proxy available for existing users during this release. Preserve the OpenAI-compatible model listing and chat completions routes and the Anthropic-compatible messages route. A future release may migrate callers to Agent Gateway. Preserve the client-facing contract while respecting the [G17 accounting decision](#g17-decision). Implementation is pending.
 
-Retire the Guild integration HTTP script API entirely, including its discovery and direct execution routes. A Member manages their own personal MCP connections. Once a connection is ready, its permitted tools are available automatically to that Member’s Agent through Agent Gateway. Agents can discover and use those tools. Connection creation, authorization, configuration, and revocation are Member actions. The placement of the connection management UI and the CLI model flag remain open.
+Retire the Guild integration HTTP script API entirely, including its discovery and direct execution routes. A Member manages their own personal MCP connections. Once a connection is ready, its permitted tools are available automatically to that Member’s Agent through one member-filtered personal MCP endpoint on Agent Gateway. Each upstream connection keeps its own credentials and permissions, and tool names identify the source. Agents can discover and use those tools. Connection creation, authorization, configuration, and revocation are Member actions. The placement of the connection management UI and the CLI model flag remain open.
 
 ## Release decision
 
