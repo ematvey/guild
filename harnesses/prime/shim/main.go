@@ -48,15 +48,17 @@ type primePendingTurn struct {
 }
 
 type primeExecutor struct {
-	url          string
-	token        string
-	turn         sync.Mutex
-	tasks        *taskstore.Store
-	lifecycle    *mcp.LifecycleActions
-	pendingTurns sync.Map
-	modelProxy   *modelContextProxy
-	logger       *slog.Logger
-	captureBytes int
+	url               string
+	token             string
+	turn              sync.Mutex
+	tasks             *taskstore.Store
+	lifecycle         *mcp.LifecycleActions
+	pendingTurns      sync.Map
+	modelProxy        *modelContextProxy
+	logger            *slog.Logger
+	captureBytes      int
+	compactionCommand string
+	occupancy         *primeOccupancyTracker
 }
 
 var _ a2asrv.AgentExecutionCleaner = (*primeExecutor)(nil)
@@ -85,6 +87,25 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 		if !yield(a2a.NewSubmittedTask(ec, ec.Message), nil) {
 			return
 		}
+		isCompaction, rejectReason := matchManualCompaction(p.compactionCommand, ec.Message)
+		if isCompaction && rejectReason != "" {
+			res := compactionResult{Compacted: false, Reason: rejectReason}
+			art := a2a.NewArtifactEvent(ec, a2a.NewTextPart("Session context was not compacted: "+rejectReason))
+			art.LastChunk = true
+			if art.Artifact != nil {
+				art.Artifact.SetMeta(ManualCompactionExtensionURI, compactionResultMetadata(res))
+			}
+			if !yield(art, nil) {
+				return
+			}
+			status := a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCompleted, nil)
+			status.Metadata = map[string]any{
+				ManualCompactionExtensionURI: compactionResultMetadata(res),
+			}
+			_ = yield(status, nil)
+			return
+		}
+
 		ctx, span := otel.Tracer("kagent.prime").Start(ctx, "invoke_agent prime",
 			trace.WithAttributes(attribute.String("gen_ai.operation.name", "invoke_agent")))
 		defer span.End()
@@ -93,12 +114,23 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 			input = lifecycleText(ec.Message.Parts)
 		}
 		var pending *primePendingTurn
-		if p.lifecycle != nil && p.lifecycle.SuccessfulTurn != nil && input != "" {
+		if !isCompaction && p.lifecycle != nil && p.lifecycle.SuccessfulTurn != nil && input != "" {
 			pending = &primePendingTurn{input: input, span: trace.SpanContextFromContext(ctx)}
 			p.pendingTurns.Store(ec.TaskID, pending)
 		}
 		setTurnTrace(span, "input", "user", input, p.captureBytes)
-		p.beginLifecycle(ctx, ec, input)
+
+		var turnInstructions string
+		if !isCompaction {
+			turnInstructions, _ = extractTurnInstructions(ec.Message.Metadata)
+		}
+		var priorOccupied int
+		if isCompaction && p.occupancy != nil {
+			if prev, ok := p.occupancy.get(ec.ContextID); ok {
+				priorOccupied = prev.OccupiedTokens
+			}
+		}
+		activeTurn := p.beginLifecycle(ctx, ec, input, turnInstructions, isCompaction)
 		if p.modelProxy != nil {
 			defer func() {
 				if turn := p.modelProxy.turn.Swap(nil); turn != nil {
@@ -108,6 +140,10 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 		}
 		client, err := p.dial(ctx)
 		if err != nil {
+			if isCompaction {
+				p.emitCompactionFailure(ec, err, yield)
+				return
+			}
 			yield(nil, fmt.Errorf("dial prime-agent: %w", err))
 			return
 		}
@@ -119,19 +155,41 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 			"authorization": {"Bearer " + p.token},
 		})
 		var answer string
+		var upstreamMeta map[string]any
 		for event, err := range client.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: &message}) {
 			if err != nil {
+				if isCompaction {
+					p.emitCompactionFailure(ec, err, yield)
+					return
+				}
 				yield(nil, fmt.Errorf("prime-agent stream: %w", err))
 				return
 			}
-			if p.lifecycle != nil || p.captureBytes > 0 {
-				switch value := event.(type) {
-				case *a2a.TaskArtifactUpdateEvent:
-					if value.LastChunk && value.Artifact != nil {
+			switch value := event.(type) {
+			case *a2a.TaskArtifactUpdateEvent:
+				if value.Artifact != nil {
+					if value.LastChunk {
 						answer = lifecycleText(value.Artifact.Parts)
 					}
-				case *a2a.TaskStatusUpdateEvent:
-					if value.Status.State == a2a.TaskStateCompleted {
+					if value.Artifact.Metadata != nil {
+						if _, ok := value.Artifact.Metadata[ManualCompactionExtensionURI]; ok {
+							upstreamMeta = value.Artifact.Metadata
+						}
+					}
+					if !isCompaction {
+						if occ, ok := p.recordTurnOccupancy(ec.ContextID, activeTurn); ok {
+							value.Artifact.SetMeta(ContextOccupancyExtensionURI, contextOccupancyMetadata(occ))
+						}
+					}
+				}
+			case *a2a.TaskStatusUpdateEvent:
+				if value.Metadata != nil {
+					if _, ok := value.Metadata[ManualCompactionExtensionURI]; ok {
+						upstreamMeta = value.Metadata
+					}
+				}
+				if value.Status.State == a2a.TaskStateCompleted {
+					if p.lifecycle != nil || p.captureBytes > 0 {
 						setTurnTrace(span, "output", "assistant", answer, p.captureBytes)
 						if p.modelProxy != nil {
 							if turn := p.modelProxy.turn.Load(); turn != nil {
@@ -141,6 +199,25 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 						if pending != nil {
 							pending.answer = answer
 						}
+					}
+				}
+				if value.Status.State.Terminal() {
+					if isCompaction {
+						inTok, outTok, _, modelName, _ := activeTurn.latestUsage()
+						res := evaluatePrimeCompaction(value.Status.State, answer, upstreamMeta, priorOccupied, inTok, outTok, nil)
+						if value.Metadata == nil {
+							value.Metadata = map[string]any{}
+						}
+						value.Metadata[ManualCompactionExtensionURI] = compactionResultMetadata(res)
+						if res.Compacted && p.occupancy != nil {
+							occ := p.occupancy.reset(ec.ContextID, res.AfterTokens, modelName)
+							value.Metadata[ContextOccupancyExtensionURI] = contextOccupancyMetadata(occ)
+						}
+					} else if occ, ok := p.recordTurnOccupancy(ec.ContextID, activeTurn); ok {
+						if value.Metadata == nil {
+							value.Metadata = map[string]any{}
+						}
+						value.Metadata[ContextOccupancyExtensionURI] = contextOccupancyMetadata(occ)
 					}
 				}
 			}
@@ -153,6 +230,26 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 			}
 		}
 	}
+}
+
+func (p *primeExecutor) recordTurnOccupancy(sessionID string, turn *modelTurn) (contextOccupancy, bool) {
+	if p.occupancy == nil || turn == nil {
+		return contextOccupancy{}, false
+	}
+	_, _, occupied, modelName, ok := turn.latestUsage()
+	if !ok {
+		return contextOccupancy{}, false
+	}
+	return p.occupancy.record(sessionID, occupied, modelName), true
+}
+
+func (p *primeExecutor) emitCompactionFailure(ec *a2asrv.ExecutorContext, err error, yield func(a2a.Event, error) bool) {
+	res := compactionResult{Compacted: false, Reason: err.Error()}
+	status := a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCompleted, nil)
+	status.Metadata = map[string]any{
+		ManualCompactionExtensionURI: compactionResultMetadata(res),
+	}
+	_ = yield(status, nil)
 }
 
 func (p *primeExecutor) Cancel(context.Context, *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
@@ -251,16 +348,14 @@ func main() {
 		logger.Warn("invalid lifecycle MCP configuration", "error", err)
 	}
 	var modelProxy *modelContextProxy
-	if runtimeTelemetry.CaptureContent || (lifecycle != nil && lifecycle.FirstPrompt != nil) {
-		api, upstream, _ := providerTransport(compiled.GetAgent().GetModel())
-		if supportsModelContext(api) {
-			modelProxy, err = startModelContextProxy(upstream, api, runtimeTelemetry.CaptureLimit())
-			if err != nil {
-				logger.Warn("disable Prime first-prompt context", "error", err)
-			}
-		} else {
-			logger.Warn("Prime first-prompt context is unavailable for the configured model API")
+	api, upstream, _ := providerTransport(compiled.GetAgent().GetModel())
+	if upstream != "" && supportsModelContext(api) {
+		modelProxy, err = startModelContextProxy(upstream, api, runtimeTelemetry.CaptureLimit())
+		if err != nil {
+			logger.Warn("disable Prime model context proxy", "error", err)
 		}
+	} else if runtimeTelemetry.CaptureContent || (lifecycle != nil && lifecycle.FirstPrompt != nil) {
+		logger.Warn("Prime model context proxy is unavailable for the configured model API")
 	}
 	agentDir := cmp.Or(os.Getenv("PRIME_AGENT_CODING_AGENT_DIR"), "/data/prime/agent")
 	primePlan, err := translate(compiled, agentDir, modelProxy)
@@ -299,20 +394,33 @@ func main() {
 		ControllerClient: controller,
 		MaxContentLength: runtime.MaxContentLength,
 		AgentCard: a2a.AgentCard{
-			Name:         cmp.Or(runtime.Name, "prime-agent"),
-			Description:  "prime-agent harness",
-			Version:      "v1",
-			Capabilities: a2a.AgentCapabilities{Streaming: true},
+			Name:        cmp.Or(runtime.Name, "prime-agent"),
+			Description: "prime-agent harness",
+			Version:     "v1",
+			Capabilities: a2a.AgentCapabilities{
+				Streaming:  true,
+				Extensions: primeGuildExtensions(modelProxy != nil),
+			},
 		},
 		Port:      fmt.Sprint(cmp.Or(runtime.GetPort(), 80)),
 		AppName:   name,
 		Logger:    logger,
 		Telemetry: runtimeTelemetry,
 		Flush:     providers.ForceFlush,
+		HandlerOpts: []a2asrv.RequestHandlerOption{
+			a2asrv.WithCallInterceptors(guildExtensionActivationInterceptor()),
+		},
 	}
 	executor := &primeExecutor{
-		url: primeURL, token: token, tasks: taskstore.New(controller, apia2a.RuntimeIdentityPath),
-		lifecycle: lifecycle, modelProxy: modelProxy, logger: logger, captureBytes: runtimeTelemetry.CaptureLimit(),
+		url:               primeURL,
+		token:             token,
+		tasks:             taskstore.New(controller, apia2a.RuntimeIdentityPath),
+		lifecycle:         lifecycle,
+		modelProxy:        modelProxy,
+		logger:            logger,
+		captureBytes:      runtimeTelemetry.CaptureLimit(),
+		compactionCommand: strings.TrimSpace(os.Getenv("GUILD_COMPACTION_COMMAND")),
+		occupancy:         newPrimeOccupancyTracker(configuredContextWindow(), primePlan.model),
 	}
 	application, err := app.New(appConfig, executor)
 	if err != nil {

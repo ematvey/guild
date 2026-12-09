@@ -22,12 +22,43 @@ import (
 const maxModelBody = 32 << 20
 
 type modelTurn struct {
-	span        trace.SpanContext
-	quoted      string
-	mu          sync.Mutex
-	lastModel   trace.Span
-	finalAnswer string
-	closed      bool
+	span             trace.SpanContext
+	turnInstructions string
+	quoted           string
+	mu               sync.Mutex
+	lastModel        trace.Span
+	finalAnswer      string
+	closed           bool
+	lastInputTokens  int
+	lastOutputTokens int
+	lastModelName    string
+	hasUsage         bool
+}
+
+func (turn *modelTurn) recordUsage(inputTokens, outputTokens int, model string) {
+	if turn == nil {
+		return
+	}
+	turn.mu.Lock()
+	defer turn.mu.Unlock()
+	turn.lastInputTokens = max(inputTokens, 0)
+	turn.lastOutputTokens = max(outputTokens, 0)
+	if trimmed := strings.TrimSpace(model); trimmed != "" {
+		turn.lastModelName = trimmed
+	}
+	turn.hasUsage = true
+}
+
+func (turn *modelTurn) latestUsage() (inputTokens, outputTokens, occupiedTokens int, model string, ok bool) {
+	if turn == nil {
+		return 0, 0, 0, "", false
+	}
+	turn.mu.Lock()
+	defer turn.mu.Unlock()
+	if !turn.hasUsage {
+		return 0, 0, 0, "", false
+	}
+	return turn.lastInputTokens, turn.lastOutputTokens, turn.lastInputTokens + turn.lastOutputTokens, turn.lastModelName, true
 }
 
 func (turn *modelTurn) finishModel(answer string, limit int) {
@@ -97,12 +128,20 @@ func startModelContextProxy(upstream, api string, captureBytes int) (*modelConte
 		turn := local.turn.Load()
 		if turn != nil {
 			r = r.WithContext(trace.ContextWithSpanContext(r.Context(), turn.span))
-			if turn.quoted != "" && r.Method == http.MethodPost && strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-				rewriteModelRequest(r, api, turn.quoted)
+			if r.Method == http.MethodPost && strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				rewriteModelRequest(r, api, turn.turnInstructions, turn.quoted)
 			}
 		}
 		if api == "openai-completions" && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
-			traceChatRequest(w, r, bridge, captureBytes, turn)
+			if captureBytes > 0 {
+				traceChatRequest(w, r, bridge, captureBytes, turn)
+			} else {
+				observeModelUsage(w, r, bridge, api, turn)
+			}
+			return
+		}
+		if r.Method == http.MethodPost && supportsModelContext(api) && turn != nil {
+			observeModelUsage(w, r, bridge, api, turn)
 			return
 		}
 		bridge.ServeHTTP(w, r)
@@ -112,7 +151,7 @@ func startModelContextProxy(upstream, api string, captureBytes int) (*modelConte
 	return local, nil
 }
 
-func rewriteModelRequest(r *http.Request, api, quoted string) {
+func rewriteModelRequest(r *http.Request, api, turnInstructions, quoted string) {
 	original := r.Body
 	data, err := io.ReadAll(io.LimitReader(original, maxModelBody+1))
 	if err != nil || len(data) > maxModelBody {
@@ -120,7 +159,7 @@ func rewriteModelRequest(r *http.Request, api, quoted string) {
 		return
 	}
 	original.Close()
-	if rewritten, ok := systemContext(data, api, quoted); ok {
+	if rewritten, ok := applyModelSystemInstructions(data, api, turnInstructions, quoted); ok {
 		data = rewritten
 		r.ContentLength = int64(len(data))
 		r.Header.Del("Content-Length")
@@ -134,6 +173,15 @@ type prefixedBody struct {
 }
 
 func systemContext(data []byte, api, quoted string) ([]byte, bool) {
+	return applyModelSystemInstructions(data, api, "", quoted)
+}
+
+func applyModelSystemInstructions(data []byte, api, turnInstructions, quoted string) ([]byte, bool) {
+	trimmedTurn := strings.TrimSpace(turnInstructions)
+	trimmedQuoted := strings.TrimSpace(quoted)
+	if trimmedTurn == "" && trimmedQuoted == "" && !bytes.Contains(data, []byte(GuildInstructionsPlaceholder)) {
+		return nil, false
+	}
 	request := make(map[string]json.RawMessage)
 	if json.Unmarshal(data, &request) != nil || request == nil {
 		return nil, false
@@ -141,7 +189,7 @@ func systemContext(data []byte, api, quoted string) ([]byte, bool) {
 	var updated bool
 	switch api {
 	case "openai-responses":
-		updated = appendSystemText(request, "instructions", quoted)
+		updated = updateSystemStringField(request, "instructions", trimmedTurn, trimmedQuoted)
 	case "openai-completions":
 		var messages []map[string]json.RawMessage
 		if json.Unmarshal(request["messages"], &messages) != nil {
@@ -149,27 +197,21 @@ func systemContext(data []byte, api, quoted string) ([]byte, bool) {
 		}
 		for _, item := range messages {
 			if string(item["role"]) == `"system"` || string(item["role"]) == `"developer"` {
-				updated = appendSystemText(item, "content", quoted)
+				updated = updateOpenAIMessageContent(item, trimmedTurn, trimmedQuoted)
 				break
 			}
 		}
-		if !updated {
+		if !updated && (trimmedTurn != "" || trimmedQuoted != "") {
 			message := map[string]json.RawMessage{"role": []byte(`"system"`)}
-			appendSystemText(message, "content", quoted)
+			updateSystemStringField(message, "content", trimmedTurn, trimmedQuoted)
 			messages = append([]map[string]json.RawMessage{message}, messages...)
+			updated = true
 		}
-		request["messages"], _ = json.Marshal(messages)
-		updated = true
+		if updated {
+			request["messages"], _ = json.Marshal(messages)
+		}
 	case "anthropic-messages":
-		updated = appendSystemText(request, "system", quoted)
-		if !updated {
-			var blocks []json.RawMessage
-			if json.Unmarshal(request["system"], &blocks) == nil {
-				block, _ := json.Marshal(map[string]string{"type": "text", "text": quoted})
-				request["system"], _ = json.Marshal(append(blocks, block))
-				updated = true
-			}
-		}
+		updated = updateAnthropicSystemField(request, trimmedTurn, trimmedQuoted)
 	}
 	if !updated {
 		return nil, false
@@ -178,15 +220,93 @@ func systemContext(data []byte, api, quoted string) ([]byte, bool) {
 	return output, err == nil
 }
 
-func appendSystemText(doc map[string]json.RawMessage, key, quoted string) bool {
+func updateSystemStringField(doc map[string]json.RawMessage, key, turnInstructions, quoted string) bool {
 	var prior string
 	if raw := doc[key]; len(raw) != 0 && json.Unmarshal(raw, &prior) != nil {
 		return false
 	}
-	if prior != "" {
-		prior += "\n\n"
+	next := applyTurnInstructionsText(prior, turnInstructions)
+	if quoted != "" {
+		if strings.TrimSpace(next) != "" {
+			next = strings.TrimRight(next, "\n") + "\n\n" + quoted
+		} else {
+			next = quoted
+		}
 	}
-	doc[key], _ = json.Marshal(prior + quoted)
+	if next == prior && len(doc[key]) != 0 {
+		return false
+	}
+	doc[key], _ = json.Marshal(next)
+	return true
+}
+
+func updateOpenAIMessageContent(item map[string]json.RawMessage, turnInstructions, quoted string) bool {
+	if updateSystemStringField(item, "content", turnInstructions, quoted) {
+		return true
+	}
+	var parts []map[string]any
+	if json.Unmarshal(item["content"], &parts) != nil {
+		return false
+	}
+	replaced := false
+	changed := false
+	for _, part := range parts {
+		if text, ok := part["text"].(string); ok && strings.Contains(text, GuildInstructionsPlaceholder) {
+			part["text"] = applyTurnInstructionsText(text, turnInstructions)
+			replaced = true
+			changed = true
+		}
+	}
+	if !replaced && turnInstructions != "" {
+		parts = append(parts, map[string]any{"type": "text", "text": turnInstructions})
+		changed = true
+	}
+	if quoted != "" {
+		parts = append(parts, map[string]any{"type": "text", "text": quoted})
+		changed = true
+	}
+	if !changed {
+		return false
+	}
+	item["content"], _ = json.Marshal(parts)
+	return true
+}
+
+func updateAnthropicSystemField(request map[string]json.RawMessage, turnInstructions, quoted string) bool {
+	if updateSystemStringField(request, "system", turnInstructions, quoted) {
+		return true
+	}
+	var blocks []map[string]any
+	if json.Unmarshal(request["system"], &blocks) != nil {
+		return false
+	}
+	replaced := false
+	changed := false
+	out := make([]map[string]any, 0, len(blocks)+2)
+	for _, block := range blocks {
+		if text, ok := block["text"].(string); ok && strings.Contains(text, GuildInstructionsPlaceholder) {
+			next := applyTurnInstructionsText(text, turnInstructions)
+			replaced = true
+			changed = true
+			if next == "" {
+				continue
+			}
+			block["text"] = next
+		}
+		out = append(out, block)
+	}
+	if !replaced && turnInstructions != "" {
+		out = append(out, map[string]any{"type": "text", "text": turnInstructions})
+		changed = true
+	}
+	if quoted != "" {
+		out = append(out, map[string]any{"type": "text", "text": quoted})
+		changed = true
+	}
+	if !changed {
+		return false
+	}
+	request["system"], _ = json.Marshal(out)
 	return true
 }
 

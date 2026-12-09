@@ -1,0 +1,65 @@
+# Multi-stage build for guild-server: builds the Work SPA (client), Control
+# Center SPA (controlcenter), and static Go server binary into a minimal
+# runtime image serving / and /control on port 8080.
+
+# Stage 1: build Work and Control Center SPA bundles.
+FROM node:22-alpine AS webui
+WORKDIR /app
+ENV OPENUI_TELEMETRY_DISABLED=1
+
+COPY package.json package-lock.json ./
+COPY client/package.json ./client/
+COPY controlcenter/package.json ./controlcenter/
+COPY packages/ui/package.json ./packages/ui/
+COPY packages/wire/package.json ./packages/wire/
+COPY packages/genui/package.json ./packages/genui/
+
+RUN npm ci --no-audit --no-fund
+
+COPY packages/ui ./packages/ui
+COPY packages/wire ./packages/wire
+COPY packages/genui ./packages/genui
+COPY client/index.html client/tsconfig.json client/vite.config.ts ./client/
+COPY client/public ./client/public
+COPY client/src ./client/src
+COPY controlcenter/index.html controlcenter/tsconfig.json controlcenter/vite.config.ts ./controlcenter/
+COPY controlcenter/src ./controlcenter/src
+
+RUN npm run build --workspace client && npm run build:control
+
+# Stage 2: compile static Go guild-server binary with embedded SQL migrations.
+FROM golang:1.24-alpine AS gobuild
+WORKDIR /src/server
+
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+
+COPY server/ ./
+
+ARG GUILD_BUILD_VERSION=dev
+ARG GUILD_BUILD_COMMIT=unknown
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath \
+    -ldflags="-s -w -X main.Version=${GUILD_BUILD_VERSION} -X main.Commit=${GUILD_BUILD_COMMIT}" \
+    -o /out/guild-server \
+    ./cmd/guild-server
+
+# Stage 3: minimal non-root runtime image.
+FROM gcr.io/distroless/static-debian12:nonroot
+WORKDIR /app
+
+COPY --from=gobuild /out/guild-server /app/guild-server
+COPY --from=gobuild /src/server/assets /app/assets
+COPY --from=webui /app/client/dist /app/client/dist
+COPY --from=webui /app/controlcenter/dist /app/controlcenter/dist
+
+ENV GUILD_BIND_ADDR=0.0.0.0:8080 \
+    GUILD_WEB_DIST=/app/client/dist \
+    GUILD_CONTROL_DIST=/app/controlcenter/dist \
+    GUILD_EXEC_POLICY_RULES=/app/assets/exec_policy_base.rules
+
+USER nonroot:nonroot
+EXPOSE 8080
+
+ENTRYPOINT ["/app/guild-server"]

@@ -43,7 +43,12 @@ func translate(compiled *configv1.ADKConfig, agentDir string, proxy *modelContex
 	p.provider, p.model, p.thinking = provider, model, thinking
 
 	if instruction := strings.TrimSpace(agent.GetInstruction()); instruction != "" {
-		p.append = append(p.append, instruction)
+		if proxy == nil {
+			instruction = applyTurnInstructionsText(instruction, "")
+		}
+		if instruction != "" {
+			p.append = append(p.append, instruction)
+		}
 	}
 	if out := agent.GetOutput(); len(out.GetJsonSchema()) > 0 {
 		p.append = append(p.append, outputSchemaPrompt(out.GetJsonSchema()))

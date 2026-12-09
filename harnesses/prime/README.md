@@ -27,7 +27,23 @@ ModelConfig that routes through the shared Gateway.
 The shim maps the Agent instructions, model, directory skills, and compatible
 MCP bindings. It skips remote MCP bindings that require approval, declare a
 tool allowlist, or use legacy SSE transport. Prime supports ordinary streamed
-turns.
+turns and implements the Guild A2A extensions
+([wire contracts](../../docs/harnesses.md#guild-a2a-extension-wire-contracts)):
+
+- **Dynamic per-Turn instructions** (`https://guild.dev/extensions/turn-instructions/v1`):
+  substitutes `{{GUILD_INSTRUCTIONS}}` (or appends to the system prompt) in
+  outbound OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages
+  requests for that Turn only, without altering user messages.
+- **Manual compaction** (`https://guild.dev/extensions/manual-compaction/v1`):
+  configure `GUILD_COMPACTION_COMMAND` (for example, `/compact`) and annotate
+  the Harness with `guild.dev/compaction-command`. The shim forwards the exact
+  command unchanged to `prime-agent` without prompt enrichment and emits
+  structured confirmation metadata only when compaction is confirmed.
+- **Context occupancy** (`https://guild.dev/extensions/context-occupancy/v1`):
+  observes the last completed LLM request's input + output tokens across
+  streaming and non-streaming provider responses and reports `session_id`,
+  `occupied_tokens`, `context_limit` (from `GUILD_MODEL_CONTEXT_WINDOW` or
+  explicit `PRIME_CONTEXT_WINDOW`), and `model`.
 
 Set `KAGENT_LIFECYCLE_MCP` on the Harness using the [same event mapping as
 ADK](../adk/README.md#optional-adk-harness-with-lifecycle-hooks). Attach the

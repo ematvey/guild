@@ -65,7 +65,7 @@ func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.Re
 	}
 	r = r.WithContext(ctx)
 	if limit <= 0 || !span.IsRecording() {
-		proxy.ServeHTTP(w, r)
+		observeModelUsage(w, r, proxy, "openai-completions", turn)
 		return
 	}
 
@@ -101,7 +101,7 @@ func traceChatRequest(w http.ResponseWriter, r *http.Request, proxy *httputil.Re
 	if strings.EqualFold(encoding, "gzip") {
 		data = decodeChatCapture(data, capture.limit)
 	}
-	hasOutput := traceChatOutput(span, data, limit)
+	hasOutput := traceChatOutputWithTurn(span, data, limit, turn)
 	if held && (!succeeded || hasOutput) {
 		turn.finishModel("", limit)
 	}
@@ -204,7 +204,12 @@ func (b *cappedModelCapture) Write(p []byte) (int, error) {
 }
 
 func traceChatOutput(span trace.Span, data []byte, limit int) bool {
+	return traceChatOutputWithTurn(span, data, limit, nil)
+}
+
+func traceChatOutputWithTurn(span trace.Span, data []byte, limit int, turn *modelTurn) bool {
 	var text strings.Builder
+	var lastModel string
 	tools := map[int]modelToolCall{}
 	consume := func(payload []byte) {
 		var chunk struct {
@@ -229,10 +234,14 @@ func traceChatOutput(span trace.Span, data []byte, limit int) bool {
 			return
 		}
 		if chunk.Model != "" {
+			lastModel = chunk.Model
 			span.SetAttributes(attribute.String("gen_ai.response.model", chunk.Model))
 		}
 		if chunk.Usage != nil {
 			span.SetAttributes(attribute.Int("gen_ai.usage.input_tokens", chunk.Usage.Input), attribute.Int("gen_ai.usage.output_tokens", chunk.Usage.Output))
+			if turn != nil && (chunk.Usage.Input > 0 || chunk.Usage.Output > 0) {
+				turn.recordUsage(chunk.Usage.Input, chunk.Usage.Output, lastModel)
+			}
 		}
 		for _, choice := range chunk.Choices {
 			if choice.Index != 0 {
