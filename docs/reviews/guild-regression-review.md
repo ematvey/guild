@@ -100,6 +100,12 @@ The Agent can recover or retry permitted actions within a run, subject to runtim
 
 Retire the Guild-managed background workers and coordinator for now. Remove their execution and management paths. Preserve their history during migration and mark it for future cleanup. Verify that retired work cannot start and that migration retains the historical records. Implementation is pending.
 
+## G11 decision
+
+Replace Steer with **Stop and send**. Guild requests cancellation of the current kagent Task, waits for terminal settlement, and sends the selected message once as a new Task in the same Session. Keep ordinary queued follow-ups available. Verify that the selected message survives cancellation and server restart and cannot be submitted twice. Implementation is pending.
+
+Real context compaction remains required. The standard A2A API has cancellation and message submission but no compaction operation. The stock kagent harness supports automatic compaction through its Harness resource. Manual compaction needs verification for the selected harness. A slash command is usable only if its headless runtime recognizes it as a command and exposes a way to confirm compaction. After confirmation Guild should show a durable compaction event in the Thread. See [kagent context management](https://kagent.dev/docs/kagent/latest/agents/context-management/) and [A2A operations](https://a2a-protocol.org/v1.0.1/specification/).
+
 ## Release decision
 
 The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.
