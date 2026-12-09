@@ -62,6 +62,12 @@ Restore the pre-experiment Apps and Generated UI behavior. All three fixes are r
 
 The implementation can use the new hosted runtime and Gateway. Existing Guild permissions and confirmation behavior remain the contract.
 
+## G04 decision
+
+Guild member sign-in uses SSO through the configured OIDC identity provider. Remove password sign-in and rely on the IdP for member authentication. Before completing first sign-in, Guild verifies the required IdP credentials and persists the member's identity link, including the refresh token and a usable ID token. If a required credential is missing, sign-in fails with an actionable explanation. A configured IdP must issue a refresh token on first login and return a usable ID token when Guild refreshes it.
+
+Verify first sign-in, the first hosted Turn and Routine action, and both actions after ID token expiry. Check that a missing required credential produces a sign-in error. Implementation is pending.
+
 ## G05 decision
 
 An administrator selects the Agent for new Threads in Guild settings. Members have no Agent picker in default mode. Future support for driving different Agents is optional. When an existing Thread needs a new kagent Session, Guild records “Session was restored from transcript” in Thread history and displays it like a compaction event. The Agent reads and searches the full Thread history through Guild-provided tools based on the pre-experiment implementation. These decisions are pending implementation. Legacy queued and in-flight work still needs a cutover decision. See [runtime admission](../adr/0003-kagent-hosted-runtime.md) and [Thread continuity](../adr/0004-thread-history-and-a2a-projection.md).
