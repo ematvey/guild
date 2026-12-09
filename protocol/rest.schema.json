@@ -55,7 +55,6 @@
     "ToolClass": { "$ref": "#/$defs/ToolClass" },
     "AgentIntegration": { "$ref": "#/$defs/AgentIntegration" },
     "IntegrationWarning": { "$ref": "#/$defs/IntegrationWarning" },
-    "AttachableIntegration": { "$ref": "#/$defs/AttachableIntegration" },
     "ConversationOwner": { "$ref": "#/$defs/ConversationOwner" },
     "ConversationAgent": { "$ref": "#/$defs/ConversationAgent" },
     "ConversationThread": { "$ref": "#/$defs/ConversationThread" },
@@ -82,8 +81,6 @@
     "AppFunction": { "$ref": "#/$defs/AppFunction" },
     "AppParam": { "$ref": "#/$defs/AppParam" },
     "UserInfo": { "$ref": "#/$defs/UserInfo" },
-    "LoginRequest": { "$ref": "#/$defs/LoginRequest" },
-    "LoginResponse": { "$ref": "#/$defs/LoginResponse" },
     "PairRequest": { "$ref": "#/$defs/PairRequest" },
     "PairResponse": { "$ref": "#/$defs/PairResponse" },
     "CreatePairingTokenRequest": { "$ref": "#/$defs/CreatePairingTokenRequest" },
@@ -992,19 +989,6 @@
         "granted": { "anyOf": [{ "$ref": "#/$defs/ToolClass" }, { "type": "null" }] }
       }
     },
-    "AttachableIntegration": {
-      "description": "An Integration the member may add to an agent they manage, with the highest class they may give.",
-      "type": "object",
-      "required": ["slug", "title", "summary", "enabled", "ceiling"],
-      "additionalProperties": false,
-      "properties": {
-        "slug": { "type": "string" },
-        "title": { "type": "string" },
-        "summary": { "type": "string" },
-        "enabled": { "type": "boolean" },
-        "ceiling": { "$ref": "#/$defs/ToolClass" }
-      }
-    },
     "Agent": {
       "description": "One persistent agent as its viewers see it: the `agent_list` frame row and the body of the agent reads and writes.",
       "type": "object",
@@ -1463,26 +1447,6 @@
         }
       }
     },
-    "LoginRequest": {
-      "description": "`POST /api/v1/auth/login` body.",
-      "type": "object",
-      "required": ["email", "password"],
-      "additionalProperties": false,
-      "properties": {
-        "email": { "type": "string" },
-        "password": { "type": "string" }
-      }
-    },
-    "LoginResponse": {
-      "description": "`POST /api/v1/auth/login` answer.",
-      "type": "object",
-      "required": ["token", "user"],
-      "additionalProperties": false,
-      "properties": {
-        "token": { "type": "string" },
-        "user": { "$ref": "#/$defs/UserInfo" }
-      }
-    },
     "PairRequest": {
       "description": "Desktop pairing: the one-time code redeemed for a session.",
       "type": "object",
@@ -1537,7 +1501,7 @@
       }
     },
     "CreateChatRequest": {
-      "description": "`POST /api/v1/chats` body.",
+      "description": "`POST /api/v1/threads` body.",
       "type": "object",
       "required": [],
       "additionalProperties": false,
@@ -1547,7 +1511,7 @@
       }
     },
     "UpdateChatRequest": {
-      "description": "`PATCH /api/v1/chats/{id}` body. Only present fields change.",
+      "description": "`PATCH /api/v1/threads/{id}` body. Only present fields change.",
       "type": "object",
       "required": [],
       "additionalProperties": false,
@@ -1608,7 +1572,7 @@
       }
     },
     "ChatCompletionRequest": {
-      "description": "`POST /api/v1/gateway/chat` body. The in-app turn submission.",
+      "description": "`POST /api/v1/threads/{id}/turns` body. The in-app turn submission.",
       "type": "object",
       "required": ["chat_id", "model", "messages", "client_tools"],
       "additionalProperties": false,

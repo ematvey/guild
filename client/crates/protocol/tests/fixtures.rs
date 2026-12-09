@@ -204,12 +204,6 @@ fn check_rest_root(root: &str) {
         "CreatePairingTokenRequest" => {
             round_trip_json::<protocol::api::CreatePairingTokenRequest>(&file, frames);
         }
-        "LoginRequest" => {
-            round_trip_json::<protocol::api::LoginRequest>(&file, frames);
-        }
-        "LoginResponse" => {
-            round_trip::<protocol::api::LoginResponse>(&file, frames);
-        }
         "MachineInfo" => {
             round_trip::<protocol::api::MachineInfo>(&file, frames);
         }

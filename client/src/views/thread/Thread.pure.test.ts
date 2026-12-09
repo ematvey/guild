@@ -223,7 +223,7 @@ describe("parseChatRoute / chatRoutePath", () => {
       r.newChat,
       r.agents,
       r.usage,
-      r.integrations,
+      r.apps ?? null,
     );
   };
 
@@ -270,13 +270,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       "/settings",
       "/settings/mcp",
       "/settings/mcp/my-slug",
-      "/integrations",
-      "/integrations/github",
-      "/integrations/github/usage",
-      "/integrations/catalog",
-      "/integrations/catalog/superproxy",
-      "/integrations/connect/mcp",
-      "/integrations/sources",
       "/skills",
       "/skills/activity",
       "/skills/machine",
@@ -394,7 +387,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: null,
       skills: null,
       agents: null,
-      integrations: null,
       tab: "chats",
       settingsSection: null,
       settingsDetail: null,
@@ -411,7 +403,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: { kind: "device" },
       skills: null,
       agents: null,
-      integrations: null,
       newChat: false,
     });
     // /help deep links alias the onboarding guide (the guide IS the help
@@ -430,7 +421,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: { kind: "onboard" },
       skills: null,
       agents: null,
-      integrations: null,
       newChat: false,
     });
     // onboarding: chat-independent top-level surface, prefixes drop
@@ -444,7 +434,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: { kind: "onboard" },
       skills: null,
       agents: null,
-      integrations: null,
       newChat: false,
     });
     expect(parseChatRoute("/project/p1/thread/c1/onboard")).toMatchObject({
@@ -462,7 +451,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: { kind: "install" },
       skills: null,
       agents: null,
-      integrations: null,
       newChat: false,
     });
     expect(parseChatRoute("/project/p1/thread/c1/install")).toMatchObject({
@@ -476,7 +464,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: null,
       skills: null,
       agents: null,
-      integrations: null,
       settingsSection: "mcp",
       settingsDetail: "a/b",
       usage: DEFAULT_USAGE,
@@ -489,7 +476,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: null,
       skills: null,
       agents: null,
-      integrations: null,
       tab: "chats",
       settingsSection: null,
       settingsDetail: null,
@@ -502,7 +488,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: null,
       skills: null,
       agents: null,
-      integrations: null,
       tab: "chats",
       settingsSection: null,
       settingsDetail: null,
@@ -533,7 +518,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: null,
       skills: null,
       agents: null,
-      integrations: null,
       tab: "chats",
       settingsSection: null,
       settingsDetail: null,
@@ -546,7 +530,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: null,
       skills: null,
       agents: null,
-      integrations: null,
       tab: "chats",
       settingsSection: null,
       settingsDetail: null,
@@ -562,7 +545,6 @@ describe("parseChatRoute / chatRoutePath", () => {
       overlay: null,
       skills: null,
       agents: null,
-      integrations: null,
       tab: "chats",
       settingsSection: null,
       settingsDetail: null,
@@ -1319,17 +1301,12 @@ describe("tabPaneLayout (route → sidebar/pane layout)", () => {
     });
   });
 
-  it("the apps and integrations pages carry their own list pane", () => {
-    for (const [routeValue, pane] of [
-      [{ ...route("chats"), apps: { appId: null } }, "appsPage"],
-      [{ ...route("chats"), integrations: { view: "installed", slug: null, tab: null, q: "" } }, "integrationsPage"],
-    ] as const) {
-      expect(tabPaneLayout(routeValue as Parameters<typeof tabPaneLayout>[0], false)).toEqual({
-        aside: false,
-        mainPane: pane,
-        expandsPanel: true,
-      });
-    }
+  it("the apps page carries its own list pane", () => {
+    expect(tabPaneLayout({ ...route("chats"), apps: { appId: null } }, false)).toEqual({
+      aside: false,
+      mainPane: "appsPage",
+      expandsPanel: true,
+    });
   });
 
   it("the other desktop tabs keep the panel sidebar and the chat thread", () => {

@@ -321,25 +321,6 @@
     ]
   },
   {
-    "type": "integration_access",
-    "integrations": [
-      {
-        "slug": "hubspot",
-        "title": "HubSpot",
-        "summary": "CRM contacts, companies and deals.",
-        "enabled": true,
-        "ceiling": "write"
-      },
-      {
-        "slug": "github",
-        "title": "GitHub",
-        "summary": "",
-        "enabled": false,
-        "ceiling": "read"
-      }
-    ]
-  },
-  {
     "type": "agent_run",
     "run": {
       "id": "018f0b7c-0000-7000-8000-000000000061",
@@ -447,11 +428,6 @@
   { "type": "activity_list", "query": { "period": "7d", "query": "", "background": false, "limit": 50 }, "conversations": [], "total": 0 },
   { "type": "activity_list_unavailable", "query": { "period": "7d", "query": "", "background": false, "limit": 50 } },
   { "type": "activity_conversation", "chat_id": "018f0b7c-0000-7000-8000-000000000001", "detail": null },
-  {
-    "type": "agent_coordination",
-    "agent_id": "00000000-0000-4000-8000-000000000001",
-    "snapshot": { "paused": false, "outcomes": [] }
-  },
   {
     "type": "agent_threads",
     "agent_id": "018f0b7c-0000-7000-8000-000000000041",
@@ -617,20 +593,6 @@
       "deleted": false,
       "own": true
     }
-  },
-  {
-    "type": "model_list",
-    "models": [
-      {
-        "id": "claude-sonnet",
-        "alias": "Auto",
-        "context_window": 200000
-      },
-      {
-        "id": "gpt-5",
-        "alias": ""
-      }
-    ]
   },
   {
     "type": "member_profile",

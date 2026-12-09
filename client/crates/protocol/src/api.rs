@@ -4,12 +4,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct LoginRequest {
-    pub email: String,
-    pub password: String,
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct UserInfo {
     pub id: Uuid,
@@ -21,12 +15,6 @@ pub struct UserInfo {
     /// The first-run guide was dismissed. Always serialized.
     #[serde(default)]
     pub onboarded: bool,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct LoginResponse {
-    pub token: String,
-    pub user: UserInfo,
 }
 
 /// Desktop-app enrollment: the webapp shows a one-time pairing code
@@ -116,7 +104,7 @@ pub struct UpdateProjectRequest {
     pub archived: Option<bool>,
 }
 
-/// PATCH /api/v1/chats/{id} — rename and/or archive. Only present fields
+/// PATCH /api/v1/threads/{id} — rename and/or archive. Only present fields
 /// change.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct UpdateChatRequest {
@@ -402,7 +390,7 @@ pub struct ChatCompletionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<Uuid>,
     /// Context attachments for this turn: uploaded beforehand via
-    /// POST /api/v1/chats/{id}/attachments; the server inlines documents'
+    /// POST /api/v1/threads/{id}/attachments; the server inlines documents'
     /// text and passes image/audio parts when the route supports the
     /// modality (spec §4.3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -435,7 +423,7 @@ pub struct ChatCompletionRequest {
     pub send_mode: Option<String>,
 }
 
-/// Frames streamed from the gateway on `POST /api/v1/gateway/chat`.
+/// Frames streamed for a turn submitted to `POST /api/v1/threads/{id}/turns`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
@@ -913,23 +901,5 @@ mod tests {
         let m = Message::user("hi");
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v, serde_json::json!({"role": "user", "content": "hi"}));
-    }
-
-    #[test]
-    fn login_response_roundtrip() {
-        let r = LoginResponse {
-            token: "tok".into(),
-            user: UserInfo {
-                id: Uuid::now_v7(),
-                email: "a@b.c".into(),
-                org_id: Uuid::now_v7(),
-                role: "admin".into(),
-                display_name: Some("Admin".into()),
-                avatar_url: None,
-                onboarded: true,
-            },
-        };
-        let s = serde_json::to_string(&r).unwrap();
-        assert_eq!(serde_json::from_str::<LoginResponse>(&s).unwrap(), r);
     }
 }

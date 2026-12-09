@@ -236,16 +236,6 @@ export interface IntegrationWarning {
   granted: ToolClass | null;
 }
 
-/** An Integration the member may add to an agent they manage, with the
- *  highest class they may give. */
-export interface AttachableIntegration {
-  slug: string;
-  title: string;
-  summary: string;
-  enabled: boolean;
-  ceiling: ToolClass;
-}
-
 /** One durable transcript step in a Run detail. */
 export interface AgentRunStep {
   kind: string;
@@ -412,39 +402,6 @@ export interface AgentRun {
 }
 
 /** One of the caller's threads with an agent, with its chat's flags. */
-export interface CoordinationOutcome {
-  id: string;
-  kind: string;
-  source_name: string | null;
-  source_key: string | null;
-  created_at: string;
-  delivered_at: string | null;
-  reply_queued: boolean;
-  reply_missing: boolean;
-  reply_delivered_at: string | null;
-  reply_failed_at: string | null;
-  decision: string | null;
-  decision_reason: string | null;
-  matched_rule: string | null;
-  accepted_scope: string | null;
-  launched_run_id: string | null;
-  launch_error: string | null;
-  run_status: string | null;
-  work_report_state: string | null;
-  work_report_summary: string | null;
-  work_report_question: string | null;
-  source_chat_id: string | null;
-  worker_chat_id: string | null;
-  owned: boolean;
-  retryable: boolean;
-}
-
-export interface CoordinationSnapshot {
-  unavailable?: boolean;
-  paused: boolean;
-  outcomes: CoordinationOutcome[];
-}
-
 export interface AgentThread {
   id: string;
   agent_id: string;
@@ -866,18 +823,6 @@ export interface UserInfo {
   onboarded: boolean;
 }
 
-/** `POST /api/v1/auth/login` body. */
-export interface LoginRequest {
-  email: string;
-  password: string;
-}
-
-/** `POST /api/v1/auth/login` answer. */
-export interface LoginResponse {
-  token: string;
-  user: UserInfo;
-}
-
 /** Desktop pairing: the one-time code redeemed for a session. */
 export interface PairRequest {
   code: string;
@@ -909,13 +854,13 @@ export interface PairingTokenInfo {
   expires_at: string;
 }
 
-/** `POST /api/v1/chats` body. */
+/** `POST /api/v1/threads` body. */
 export interface CreateChatRequest {
   title?: string;
   project_id?: string;
 }
 
-/** `PATCH /api/v1/chats/{id}` body. Only present fields change. */
+/** `PATCH /api/v1/threads/{id}` body. Only present fields change. */
 export interface UpdateChatRequest {
   pinned?: boolean;
   title?: string;
@@ -949,7 +894,7 @@ export interface MachineInfo {
   connected: boolean;
 }
 
-/** `POST /api/v1/gateway/chat` body: the in-app turn submission. */
+/** `POST /api/v1/threads/{id}/turns` body: the in-app turn submission. */
 export interface ChatCompletionRequest {
   kagent_agent_uid?: string;
   /** Stable identity for the committed user-message echo. */

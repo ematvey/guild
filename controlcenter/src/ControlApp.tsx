@@ -34,7 +34,6 @@ import { resetSessionState } from "../../client/src/lib/session-reset";
 import { startSocket } from "../../client/src/lib/socket-client";
 import { applyMemberProfile, useMemberProfile } from "../../client/src/lib/profile-store";
 import { applyWorkspaceIdentity, useWorkspaceIdentity } from "../../client/src/lib/workspace-store";
-import { applyModelList } from "../../client/src/lib/models-store";
 import { applyAppList } from "../../client/src/views/apps/apps-store";
 import { APPS_HOME } from "../../client/src/views/apps/apps-route";
 import { AGENTS_ACTIVITY, AGENTS_DIRECTORY } from "../../client/src/views/agents/agents-route";
@@ -48,7 +47,6 @@ import {
   applyAgentRoutines,
   applyAgentRun,
   applyAgentThreads,
-  applyIntegrationAccess,
   resetAgentSlices,
 } from "../../client/src/views/agents/agents-store";
 import { SKILLS_CATALOG } from "../../client/src/views/skills/skills-route";
@@ -107,12 +105,10 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         roleRef.current = user.role;
         applyMemberProfile(user);
       },
-      onModelList: applyModelList,
       onAgentList: applyAgentList,
       onAgentThreads: applyAgentThreads,
       onAgentRoutines: applyAgentRoutines,
       onAgentRun: applyAgentRun,
-      onIntegrationAccess: applyIntegrationAccess,
       onActivityList: applyActivityList,
       onActivityListUnavailable: applyActivityListUnavailable,
       onActivityConversation: applyActivityConversation,
@@ -139,7 +135,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
     const canOpenSettings = SECTIONS.some(
       ({ id, admin: restricted }) => id === route.settingsSection && (!restricted || admin),
     );
-    if (!isControlRoute(route) || route.integrations || (route.tab === "settings" && !canOpenSettings)) {
+    if (!isControlRoute(route) || (route.tab === "settings" && !canOpenSettings)) {
       pushRoute(
         admin
           ? { ...CHAT_ROOT, tab: "settings", settingsSection: "users" }

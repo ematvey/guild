@@ -56,7 +56,7 @@ func (g *SocketGate) Push(out SocketOutput) []ServerFrame {
 var surfaceFrames = map[string]map[string]bool{
 	"work": {
 		"hello": true, "pong": true, "auth_required": true, "displaced": true, "error": true,
-		"workspace_identity": true, "member_profile": true, "model_list": true,
+		"workspace_identity": true, "member_profile": true,
 		"agent_list": true, "agent_run": true, "agent_threads": true, "agent_routines": true,
 		"routine_list": true, "skill_catalog": true, "app_list": true, "org_event": true,
 		"thread_list": true, "chat_status": true, "thread_events": true, "sync_begin": true,
@@ -66,9 +66,9 @@ var surfaceFrames = map[string]map[string]bool{
 	},
 	"control": {
 		"hello": true, "pong": true, "auth_required": true, "displaced": true, "error": true,
-		"workspace_identity": true, "member_profile": true, "model_list": true,
-		"agent_list": true, "integration_access": true, "agent_run": true, "agent_threads": true,
-		"agent_routines": true, "routine_list": true, "agent_coordination": true,
+		"workspace_identity": true, "member_profile": true,
+		"agent_list": true, "agent_run": true, "agent_threads": true,
+		"agent_routines": true, "routine_list": true,
 		"activity_run": true, "activity_run_unavailable": true, "activity_conversation": true,
 		"activity_list": true, "activity_list_unavailable": true, "skill_catalog": true,
 		"app_list": true, "org_event": true,

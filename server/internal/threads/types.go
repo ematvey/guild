@@ -264,15 +264,23 @@ type ApprovalDecision struct {
 	Expired  bool    `json:"expired"`
 }
 
+// SubmitTurnMessage is one chat message element carried by client turn submissions.
+type SubmitTurnMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
 // SubmitTurnRequest is the parsed request for POST /api/v1/threads/:id/turns.
 type SubmitTurnRequest struct {
-	MessageID     string   `json:"message_id"`
-	Content       string   `json:"content"`
-	Text          string   `json:"text"`
-	AttachmentIDs []string `json:"attachment_ids"`
-	ProjectID     *string  `json:"project_id"`
-	SendMode      string   `json:"send_mode"`
-	Unattended    bool     `json:"unattended"`
+	MessageID     string              `json:"message_id"`
+	UserMessageID string              `json:"user_message_id"`
+	Content       string              `json:"content"`
+	Text          string              `json:"text"`
+	Messages      []SubmitTurnMessage `json:"messages"`
+	AttachmentIDs []string            `json:"attachment_ids"`
+	ProjectID     *string             `json:"project_id"`
+	SendMode      string              `json:"send_mode"`
+	Unattended    bool                `json:"unattended"`
 }
 
 // CompactionResult reports the outcome of a manual compaction request.

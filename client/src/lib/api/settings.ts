@@ -1,6 +1,6 @@
-// Settings wire calls: org identity, SSO, users, teams, gateway, MCP,
-// integrations, registry and usage. Views render; this module owns every
-// endpoint path so a settings view never names one.
+// Settings wire calls: org identity, users, teams, MCP, registry and usage.
+// Views render; this module owns every endpoint path so a settings view never
+// names one.
 
 import { request, requestResponse } from "./request";
 
@@ -10,7 +10,6 @@ export const SETTINGS_PATHS = {
   orgSettings: "/api/v1/org/settings",
   users: "/api/v1/admin/users",
   teams: "/api/v1/admin/teams",
-  integrations: "/api/v1/admin/integrations",
   mcpServers: "/api/v1/mcp/servers",
   registryMcp: "/api/v1/registry/mcp",
   registryIntegration: "/api/v1/registry/integration",
@@ -21,8 +20,6 @@ export const registryItemsPath = (kind: string) => `/api/v1/registry/${kind}`;
 export const registryItemPath = (kind: string, slug: string) => `/api/v1/registry/${kind}/${encodeURIComponent(slug)}`;
 export const registryReviewPath = (kind: string, slug: string) => `${registryItemPath(kind, slug)}/review`;
 export const teamMembersPath = (teamId: string) => `/api/v1/admin/teams/${teamId}/members`;
-export const integrationSecretsPath = (id: string) => `/api/v1/admin/integrations/${id}/secrets`;
-export const integrationToolsPath = (id: string) => `/api/v1/admin/integrations/${id}/tools`;
 
 export const usageBreakdownPath = (group: string, from: string, to: string) =>
   `/api/v1/usage?group_by=${group}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
@@ -164,75 +161,6 @@ export function updateMcpServer(id: string, body: unknown): Promise<void> {
 
 export function deleteMcpServer(id: string): Promise<void> {
   return request<void>("DELETE", `${SETTINGS_PATHS.mcpServers}/${id}`);
-}
-
-// ---- integrations ----
-
-export function createIntegration<T>(body: unknown): Promise<T> {
-  return request<T>("POST", SETTINGS_PATHS.integrations, body);
-}
-
-export function updateIntegration(id: string, body: unknown): Promise<{ ok: boolean; name: string; label: string }> {
-  return request<{ ok: boolean; name: string; label: string }>("PUT", `${SETTINGS_PATHS.integrations}/${id}`, body);
-}
-
-export function deleteIntegration(id: string): Promise<void> {
-  return request<void>("DELETE", `${SETTINGS_PATHS.integrations}/${id}`);
-}
-
-export function probeOrgMcp<T>(body: unknown): Promise<T> {
-  return request<T>("POST", `${SETTINGS_PATHS.integrations}/mcp/probe`, body);
-}
-
-export function createOrgMcp<T>(body: unknown): Promise<T> {
-  return request<T>("POST", `${SETTINGS_PATHS.integrations}/mcp`, body);
-}
-
-// ---- plugin catalogs, installs, trait bindings ----
-
-export const pluginCatalogsPath = `${SETTINGS_PATHS.integrations}/catalogs`;
-export const traitBindingsPath = `${SETTINGS_PATHS.integrations}/traits`;
-
-export function listPluginCatalogs<T>(refresh: boolean): Promise<T> {
-  return request<T>("GET", `${pluginCatalogsPath}${refresh ? "?refresh=1" : ""}`);
-}
-
-export function addPluginCatalog<T>(body: unknown): Promise<T> {
-  return request<T>("POST", pluginCatalogsPath, body);
-}
-
-export function removePluginCatalog(id: string): Promise<void> {
-  return request<void>("DELETE", `${pluginCatalogsPath}/${encodeURIComponent(id)}`);
-}
-
-export function installCatalogPlugin<T>(catalogId: string, slug: string, version: string | null): Promise<T> {
-  return request<T>("POST", `${pluginCatalogsPath}/${encodeURIComponent(catalogId)}/install`, {
-    slug,
-    ...(version !== null ? { version } : {}),
-  });
-}
-
-export async function uploadPluginBundle<T>(file: File): Promise<T> {
-  const res = await requestResponse("POST", `${SETTINGS_PATHS.integrations}/plugins/upload`, {
-    body: file,
-    headers: { "content-type": "application/gzip" },
-  });
-  return (await res.json()) as T;
-}
-
-export function installPluginUrl<T>(url: string, sha256: string): Promise<T> {
-  return request<T>("POST", `${SETTINGS_PATHS.integrations}/plugins/url`, {
-    url,
-    ...(sha256 !== "" ? { sha256 } : {}),
-  });
-}
-
-export function setTraitBinding(trait: string, provider: string | null): Promise<void> {
-  return request<void>("PUT", `${traitBindingsPath}/${encodeURIComponent(trait)}`, { provider });
-}
-
-export function putIntegrationTool(id: string, toolName: string, body: unknown): Promise<void> {
-  return request<void>("PUT", `${integrationToolsPath(id)}/${encodeURIComponent(toolName)}`, body);
 }
 
 // ---- registry ----

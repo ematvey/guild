@@ -26,11 +26,9 @@ pub enum WsClientMsg {
         activity_chat_id: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity_list: Option<serde_json::Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        coordination_agent_id: Option<Uuid>,
     },
     /// The member socket's duplex read-mark: moves the caller's marker to
-    /// the chat's newest event (the REST POST /chats/:id/read, on the wire
+    /// the chat's newest event (the REST POST /threads/:id/read, on the wire
     /// the turn already rides).
     Read { chat_id: Uuid },
     MachineResponse {
@@ -171,7 +169,7 @@ pub enum WsServerMsg {
         project_machine_label: Option<String>,
         /// True when `events` is only the NEWEST page of the durable log
         /// (the sync payload is capped for long threads): older events load
-        /// on scroll-up via `GET /api/v1/chats/{id}/thread?before_seq=`.
+        /// on scroll-up via `GET /api/v1/threads/{id}/events?before=`.
         /// Absent/false = the payload is the whole log.
         #[serde(default)]
         has_more_events: bool,
@@ -263,12 +261,6 @@ pub enum WsServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server_version: Option<String>,
     },
-    /// The org's enabled chat models. Sent with every workspace push and to
-    /// every member socket of the org when an admin changes a route.
-    /// Daemons tag-peek and ignore it.
-    ModelList {
-        models: Vec<ModelOption>,
-    },
     /// The member's own account. Sent with every workspace push and
     /// whenever its role, name, avatar or onboarding flag changes. Daemons
     /// tag-peek and ignore it.
@@ -280,13 +272,6 @@ pub enum WsServerMsg {
     /// changes. Daemons tag-peek and ignore it.
     AgentList {
         agents: Vec<serde_json::Value>,
-    },
-    /// The Integrations the member may add to an agent they manage, each
-    /// with the highest class they may give. Sent on connect and whenever
-    /// an Integration's audience, grants or enabled flag, or a team
-    /// membership, changes. Daemons tag-peek and ignore it.
-    IntegrationAccess {
-        integrations: Vec<serde_json::Value>,
     },
     /// One non-internal run, created or changed, for the requesting member.
     /// A finished run carries its `call_count` and `tool_count`. Daemons
@@ -325,10 +310,6 @@ pub enum WsServerMsg {
     AgentThreads {
         agent_id: Uuid,
         threads: Vec<serde_json::Value>,
-    },
-    AgentCoordination {
-        agent_id: Uuid,
-        snapshot: serde_json::Value,
     },
     /// One agent's routines with their newest runs. Daemons tag-peek and
     /// ignore it.
@@ -373,18 +354,6 @@ pub enum WsServerMsg {
     },
 }
 
-/// One enabled chat model: the route id and the admin's display name
-/// (empty when the route is unnamed).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ModelOption {
-    pub id: String,
-    pub alias: String,
-    /// The model's context window in tokens; absent from servers that do
-    /// not report it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_window: Option<u64>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,7 +365,6 @@ mod tests {
             run_id: None,
             activity_chat_id: None,
             activity_list: None,
-            coordination_agent_id: None,
         };
         let json = serde_json::to_string(&sync).unwrap();
         assert!(json.contains(r#""type":"sync""#));

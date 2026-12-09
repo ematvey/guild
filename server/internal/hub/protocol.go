@@ -60,7 +60,6 @@ type ServerFrame struct {
 	WebBundle        *string         `json:"web_bundle,omitempty"`
 	AssistantOptions json.RawMessage `json:"assistant_options,omitempty"`
 	Agents           json.RawMessage `json:"agents,omitempty"`
-	Integrations     json.RawMessage `json:"integrations,omitempty"`
 	Run              json.RawMessage `json:"run,omitempty"`
 	Steps            json.RawMessage `json:"steps,omitempty"`
 	Counts           json.RawMessage `json:"counts,omitempty"`
@@ -70,14 +69,12 @@ type ServerFrame struct {
 	Conversations    json.RawMessage `json:"conversations,omitempty"`
 	Total            *int            `json:"total,omitempty"`
 	AgentID          string          `json:"agent_id,omitempty"`
-	Snapshot         json.RawMessage `json:"snapshot,omitempty"`
 	Threads          json.RawMessage `json:"threads,omitempty"`
 	Routines         json.RawMessage `json:"routines,omitempty"`
 	Items            json.RawMessage `json:"items,omitempty"`
 	Installs         json.RawMessage `json:"installs,omitempty"`
 	Apps             json.RawMessage `json:"apps,omitempty"`
 	Tree             json.RawMessage `json:"tree,omitempty"`
-	Models           json.RawMessage `json:"models,omitempty"`
 	User             json.RawMessage `json:"user,omitempty"`
 
 	// Context occupancy (G16)
@@ -231,10 +228,9 @@ type ClientFrame struct {
 	Type                string          `json:"type"`
 	ChatID              *string         `json:"chat_id,omitempty"`
 	RunID               *string         `json:"run_id,omitempty"`
-	ActivityChatID      *string         `json:"activity_chat_id,omitempty"`
-	ActivityList        json.RawMessage `json:"activity_list,omitempty"`
-	CoordinationAgentID *string         `json:"coordination_agent_id,omitempty"`
-	RequestID           string          `json:"request_id,omitempty"`
+	ActivityChatID *string         `json:"activity_chat_id,omitempty"`
+	ActivityList   json.RawMessage `json:"activity_list,omitempty"`
+	RequestID      string          `json:"request_id,omitempty"`
 	OK                  *bool           `json:"ok,omitempty"`
 	Payload             json.RawMessage `json:"payload,omitempty"`
 	Error               string          `json:"error,omitempty"`
@@ -270,10 +266,8 @@ var DeferredUntilSync = map[string]bool{
 	"project_list":              false,
 	"machine_list":              false,
 	"workspace_identity":        false,
-	"model_list":                false,
 	"member_profile":            false,
 	"agent_list":                false,
-	"integration_access":        false,
 	"agent_run":                 false,
 	"activity_run":              false,
 	"activity_run_unavailable":  false,
@@ -281,7 +275,6 @@ var DeferredUntilSync = map[string]bool{
 	"activity_list":             false,
 	"activity_list_unavailable": false,
 	"agent_threads":             false,
-	"agent_coordination":        false,
 	"agent_routines":            false,
 	"routine_list":              false,
 	"skill_catalog":             false,
@@ -315,9 +308,6 @@ func ParseClientFrame(data []byte) (*ClientFrame, error) {
 		}
 		if f.ActivityChatID != nil && !crypto.IsUUID(*f.ActivityChatID) {
 			return nil, fmt.Errorf("invalid sync activity_chat_id")
-		}
-		if f.CoordinationAgentID != nil && !crypto.IsUUID(*f.CoordinationAgentID) {
-			return nil, fmt.Errorf("invalid sync coordination_agent_id")
 		}
 		return &f, nil
 	case "read":

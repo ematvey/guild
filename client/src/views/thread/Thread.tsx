@@ -165,7 +165,7 @@ function ThreadView(props: ThreadProps) {
   );
   useEffect(() => {
     if (route.chatId === null) return;
-    void request("POST", `/api/v1/chats/${route.chatId}/surface`, {}).catch(() => {});
+    void request("POST", `/api/v1/threads/${route.chatId}/surface`, {}).catch(() => {});
   }, [route.chatId]);
   const chatId = route.chatId;
   const overlay = route.overlay;
@@ -611,7 +611,6 @@ function ThreadView(props: ThreadProps) {
         tab: tab === "settings" ? tab : "chats",
         skills: tab === "skills" ? SKILLS_CATALOG : null,
         agents: null,
-        integrations: null,
         apps: tab === "apps" ? APPS_HOME : null,
       },
       isMobile,
@@ -620,11 +619,11 @@ function ThreadView(props: ThreadProps) {
     // to see it, so the pick re-expands the sidebar.
     if (target.expandsPanel) sidebarState.setCollapsed(false);
     if (tab === "apps") {
-      pushRoute({ ...SURFACE_BASE, skills: null, agents: null, integrations: null, apps: APPS_HOME });
+      pushRoute({ ...SURFACE_BASE, skills: null, agents: null, apps: APPS_HOME });
       return;
     }
     if (tab === "skills") {
-      pushRoute({ ...SURFACE_BASE, skills: SKILLS_CATALOG, agents: null, integrations: null });
+      pushRoute({ ...SURFACE_BASE, skills: SKILLS_CATALOG, agents: null });
       return;
     }
     pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: route.settingsSection ?? "account" });

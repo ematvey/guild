@@ -1,7 +1,7 @@
 import { isControlRoute, withoutControlPrefix } from "../route";
 import { describe, expect, it } from "vitest";
 import { applyRoutePatch, canonicalRoute, canonicalSurfacePath, parseChatRoute, SURFACE_BASE } from "../route";
-import { INTEGRATIONS_HOME } from "../../integrations/integrations-route";
+import { APPS_HOME } from "../../apps/apps-route";
 import { canonicalSettings } from "../../settings/section-nav";
 import { commitRoute, routePath } from "./use-thread-route";
 
@@ -120,17 +120,14 @@ describe("canonicalRoute", () => {
     expect(fix("/agents/a1/activity", "member")).toBe("/control/agents/a1");
   });
 
-  it("keeps the settings address while a surface opened from it owns the URL", () => {
-    // The rail opens Integrations from the Settings tab: the patch leaves
-    // `tab` on settings while /integrations is the address. Settings
-    // normalisation must not rewrite that route back to /settings/<section>.
+  it("keeps the surface address while a surface opened from settings owns the URL", () => {
     const route = applyRoutePatch(parseChatRoute("/settings/account", ""), {
       ...SURFACE_BASE,
       skills: null,
       agents: null,
-      integrations: INTEGRATIONS_HOME,
+      apps: APPS_HOME,
     });
-    expect(canonicalRoute(route, { role: "admin", hasEngine: true, pathname: "/integrations" })).toBeNull();
+    expect(canonicalRoute(route, { role: "admin", hasEngine: true, pathname: "/apps" })).toBeNull();
   });
 
   it("lands settings on a section the role may open", () => {

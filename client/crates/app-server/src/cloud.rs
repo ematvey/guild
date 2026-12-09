@@ -131,7 +131,7 @@ impl CloudClient {
     }
 
     pub async fn create_chat(&self, title: Option<&str>) -> Result<Uuid, CloudError> {
-        let url = format!("{}/api/v1/chats", self.base_url.trim_end_matches('/'));
+        let url = format!("{}/api/v1/threads", self.base_url.trim_end_matches('/'));
         let resp = Self::timed(http()?.post(&url))
             .bearer_auth(&self.token)
             .json(&CreateChatRequest {
@@ -177,7 +177,7 @@ impl CloudClient {
         .await
     }
 
-    /// Submits one turn (`POST /api/v1/gateway/chat`) and streams the
+    /// Submits one turn (`POST /api/v1/threads/{id}/turns`) and streams the
     /// generation's live frames from the member socket, subscribed before
     /// the submit so no frame is missed.
     async fn stream_completion(
@@ -210,7 +210,7 @@ impl CloudClient {
         .map_err(|_| CloudError::Request("socket bootstrap deadline".into()))??;
         let chat_id = req.chat_id;
         let command = Self::timed(http()?.post(format!(
-            "{}/api/v1/gateway/chat",
+            "{}/api/v1/threads/{chat_id}/turns",
             self.base_url.trim_end_matches('/')
         )))
         .bearer_auth(&self.token)
@@ -285,12 +285,12 @@ impl CloudClient {
         Ok(bytes.to_vec())
     }
 
-    /// The chat's thread event log (GET /api/v1/chats/{id}/thread): the
+    /// The chat's thread event log (GET /api/v1/threads/{id}): the
     /// source the artifact path→id index rebuilds from. Unparseable rows
     /// are skipped, never fatal.
     pub async fn thread_events(&self, chat_id: Uuid) -> Result<Vec<ThreadEvent>, CloudError> {
         let url = format!(
-            "{}/api/v1/chats/{chat_id}/thread",
+            "{}/api/v1/threads/{chat_id}",
             self.base_url.trim_end_matches('/')
         );
         let resp = Self::timed(http()?.get(&url))
@@ -595,9 +595,7 @@ mod artifact_endpoints_tests {
         });
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
-            .and(wiremock::matchers::path(format!(
-                "/api/v1/chats/{CHAT}/thread"
-            )))
+            .and(wiremock::matchers::path(format!("/api/v1/threads/{CHAT}")))
             .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
             .mount(&server)
             .await;

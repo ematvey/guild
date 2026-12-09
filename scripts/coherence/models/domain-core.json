@@ -34,8 +34,6 @@
         "UserRow",
         "UserListRow",
         "UserInfo",
-        "LoginRequest",
-        "LoginResponse",
         "OidcIdentityRow"
       ],
       "aliases": [
@@ -351,28 +349,6 @@
           "at": "client/src/lib/api/releases.ts"
         }
       ]
-    },
-    {
-      "id": "gateway-route",
-      "definition": "Display metadata for a model name referenced by existing Guild Threads.",
-      "canonical": "client/crates/protocol/src/ws.rs",
-      "types": [
-        "ModelOption"
-      ],
-      "aliases": [
-        "model-route"
-      ],
-      "representations": [
-        {
-          "where": "client/crates/protocol/src/ws.rs",
-          "role": "wire"
-        },
-        {
-          "where": "client/src/lib/models-store.ts",
-          "role": "ui"
-        }
-      ],
-      "translations": []
     },
     {
       "id": "pairing-token",

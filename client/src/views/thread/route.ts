@@ -40,11 +40,6 @@
 //   /apps[/<id>]               — the Apps page (top-level like skills): the
 //                                member's Apps and the open one. See
 //                                apps-route.ts.
-//   /integrations[/...]        — the integrations page (admin; top-level
-//                                like skills): installed integrations, the
-//                                catalog and its landing pages. See
-//                                integrations-route.ts; old
-//                                /settings/integrations links land here.
 // Back/forward, reloads and deep links all resolve through parseChatRoute.
 import {
   AGENTS_ACTIVITY,
@@ -54,12 +49,6 @@ import {
   type AgentsRoute,
 } from "../agents/agents-route";
 import { clampSkillsRoute, parseSkillsRoute, skillsRoutePath, type SkillsRoute } from "../skills/skills-route";
-import {
-  fromSettingsDetail,
-  integrationsRoutePath,
-  parseIntegrationsRoute,
-  type IntegrationsRoute,
-} from "../integrations/integrations-route";
 import { canonicalSettings, isControlSection } from "../settings/section-nav";
 import { appsRoutePath, parseAppsRoute, type AppsRoute } from "../apps/apps-route";
 import { DEFAULT_USAGE, parseUsageQuery, usageQueryString, type UsageQuery } from "../settings/usage-route";
@@ -91,8 +80,6 @@ export interface ChatRoute {
   skills: SkillsRoute | null;
   /** The agents surface route, or null when the URL is not an agents one. */
   agents: AgentsRoute | null;
-  /** The integrations page route, or null when the URL is not one. */
-  integrations: IntegrationsRoute | null;
   /** The Apps page route; absent or null when the URL is not one. */
   apps?: AppsRoute | null;
   /** Which rail panel tab the URL names: /chats or /settings. */
@@ -145,7 +132,6 @@ export function isControlRoute(route: ChatRoute): boolean {
   const agent = route.agents;
   return (
     (agent !== null && !(agent.view === "agent" && agent.personalRoutines)) ||
-    route.integrations !== null ||
     route.skills?.management === true ||
     route.apps?.management === true ||
     (route.tab === "settings" && isControlSection(route.settingsSection))
@@ -176,7 +162,6 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: null,
       skills: null,
       agents: null,
-      integrations: null,
       tab: "chats",
       newChat: false,
       settingsSection: null,
@@ -195,7 +180,6 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: null,
       skills: null,
       agents: AGENTS_ACTIVITY,
-      integrations: null,
       tab: "chats",
       newChat: false,
       settingsSection: null,
@@ -212,7 +196,6 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: null,
       skills: null,
       agents: null,
-      integrations: null,
       tab: "chats",
       newChat: false,
       settingsSection: null,
@@ -231,7 +214,6 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: null,
       skills: null,
       agents,
-      integrations: null,
       tab: "chats",
       newChat: false,
       settingsSection: null,
@@ -264,7 +246,6 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: { kind: "device" },
       skills: null,
       agents: null,
-      integrations: null,
       settingsSection: null,
       settingsDetail: null,
       usage,
@@ -278,7 +259,6 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: { kind: "onboard" },
       skills: null,
       agents: null,
-      integrations: null,
       settingsSection: null,
       settingsDetail: null,
       usage,
@@ -292,29 +272,11 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: { kind: "install" },
       skills: null,
       agents: null,
-      integrations: null,
       settingsSection: null,
       settingsDetail: null,
       usage,
       newChat: false,
     };
-  // Integrations moved out of Settings into their own page: old deep links
-  // land on the matching integrations address.
-  if (parts[0] === "settings" && parts[1] === "integrations") {
-    return {
-      chatId: null,
-      projectId: null,
-      overlay: null,
-      skills: null,
-      agents: null,
-      integrations: fromSettingsDetail(parts.length > 2 ? parts.slice(2).join("/") : null),
-      tab: "chats",
-      newChat: false,
-      settingsSection: null,
-      settingsDetail: null,
-      usage,
-    };
-  }
   if (parts[0] === "apps") {
     const apps = parseAppsRoute(parts.slice(1));
     return {
@@ -323,23 +285,7 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: null,
       skills: null,
       agents: null,
-      integrations: null,
       apps: control ? { ...apps, management: true } : apps,
-      tab: "chats",
-      newChat: false,
-      settingsSection: null,
-      settingsDetail: null,
-      usage,
-    };
-  }
-  if (parts[0] === "integrations") {
-    return {
-      chatId: null,
-      projectId: null,
-      overlay: null,
-      skills: null,
-      agents: null,
-      integrations: parseIntegrationsRoute(parts.slice(1), search),
       tab: "chats",
       newChat: false,
       settingsSection: null,
@@ -365,7 +311,6 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: setup ? { kind: "device" } : null,
       skills: null,
       agents: null,
-      integrations: null,
       settingsSection: section,
       settingsDetail: detail,
       usage,
@@ -383,7 +328,6 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: null,
       skills: management ? { ...skills, management: true } : skills,
       agents: null,
-      integrations: null,
       tab: "chats",
       settingsSection: null,
       settingsDetail: null,
@@ -399,7 +343,6 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
     overlay: null,
     skills: null,
     agents: null,
-    integrations: null,
     settingsSection: null,
     settingsDetail: null,
     usage,
@@ -460,7 +403,6 @@ export interface RoutePatch {
   overlay?: ChatOverlay;
   skills?: SkillsRoute | null;
   agents?: AgentsRoute | null;
-  integrations?: IntegrationsRoute | null;
   apps?: AppsRoute | null;
   tab?: ChatRoute["tab"];
   newChat?: boolean;
@@ -483,7 +425,6 @@ export const SURFACE_BASE = {
 export const CHAT_ROOT = {
   ...SURFACE_BASE,
   skills: null,
-  integrations: null,
   apps: null,
   newChat: false,
 } as const satisfies RoutePatch;
@@ -499,13 +440,12 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   // (overlay: null) keeps it: the dialog was rendered over the skills page.
   // A surface the patch opens replaces the others it does not name.
   const opensApps = next.apps !== undefined && next.apps !== null;
-  const opensIntegrations = (next.integrations !== undefined && next.integrations !== null) || opensApps;
   const opensOther =
     (next.skills !== undefined && next.skills !== null) || (next.agents !== undefined && next.agents !== null);
   const sk =
     "skills" in next
       ? (next.skills as SkillsRoute | null)
-      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensIntegrations
+      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensApps
         ? null
         : route.skills;
   // The agents surface is chat-independent too: naming an agents route
@@ -513,31 +453,20 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const ag =
     "agents" in next
       ? (next.agents as AgentsRoute | null)
-      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensIntegrations
+      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensApps
         ? null
         : route.agents;
-  // The integrations page is chat-independent like skills and agents.
-  const ig =
-    "integrations" in next
-      ? (next.integrations as IntegrationsRoute | null)
-      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensOther || "tab" in next
-        ? null
-        : route.integrations;
   // The Apps page is chat-independent like the others.
   const ap =
     "apps" in next
       ? (next.apps as AppsRoute | null)
-      : "chatId" in next ||
-          (next.overlay !== undefined && next.overlay !== null) ||
-          opensOther ||
-          (next.integrations !== undefined && next.integrations !== null) ||
-          "tab" in next
+      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensOther || "tab" in next
         ? null
         : (route.apps ?? null);
   // A surface owns the whole address, so the tab is the chat root's — the
   // parse of a surface URL agrees. Keeping the tab the surface was opened
   // from would leave route state that the URL does not spell.
-  const onSurface = sk !== null || ag !== null || ig !== null || ap !== null;
+  const onSurface = sk !== null || ag !== null || ap !== null;
   const tab = onSurface ? "chats" : (next.tab ?? (projectId ? "chats" : route.tab));
   // The scratch composer is chatless: it drops with any open thread,
   // overlay, skills page or agents page, and never rides on Settings.
@@ -547,7 +476,6 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     ov === null &&
     sk === null &&
     ag === null &&
-    ig === null &&
     ap === null &&
     tab !== "settings";
   // The Settings tab owns its section in the URL: a navigation naming a
@@ -558,7 +486,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const settingsSection =
     "settingsSection" in next
       ? (next.settingsSection as string | null)
-      : tab === "settings" && sk === null && ag === null && ig === null && ap === null
+      : tab === "settings" && sk === null && ag === null && ap === null
         ? route.settingsSection
         : null;
   const settingsDetail =
@@ -566,7 +494,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
       ? (next.settingsDetail as string | null)
       : "settingsSection" in next
         ? null
-        : tab === "settings" && sk === null && ag === null && ig === null && ap === null
+        : tab === "settings" && sk === null && ag === null && ap === null
           ? route.settingsDetail
           : null;
   // The preview pane belongs to a thread: naming another chat closes it, and
@@ -594,7 +522,6 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     overlay: ov,
     skills: sk,
     agents: ag,
-    integrations: ig,
     ...(ap === null ? {} : { apps: ap }),
     tab,
     newChat,
@@ -618,8 +545,7 @@ const pathSegments = (pathname: string): string[] | null => {
  *  read past, or an old alias. Null when the address already is the
  *  canonical one, or the route is neither surface. */
 export const canonicalSurfacePath = (route: ChatRoute, pathname: string): string | null => {
-  if (route.agents === null && route.skills === null && route.integrations === null && (route.apps ?? null) === null)
-    return null;
+  if (route.agents === null && route.skills === null && (route.apps ?? null) === null) return null;
   const canonical = chatRoutePath(
     null,
     null,
@@ -631,7 +557,6 @@ export const canonicalSurfacePath = (route: ChatRoute, pathname: string): string
     false,
     route.agents,
     DEFAULT_USAGE,
-    route.integrations,
     route.apps ?? null,
   ).split("?")[0];
   const want = pathSegments(canonical);
@@ -651,12 +576,10 @@ export const chatRoutePath = (
   newChat = false,
   agents: AgentsRoute | null = null,
   usage: UsageQuery = DEFAULT_USAGE,
-  integrations: IntegrationsRoute | null = null,
   apps: AppsRoute | null = null,
 ): string => {
   // The agents surface is chat-independent: its route owns the whole URL.
   if (agents !== null) return agentsRoutePath(agents);
-  if (integrations !== null) return integrationsRoutePath(integrations);
   if (apps !== null) return appsRoutePath(apps);
   // Skills is chat-independent — top-level URL that replaces the chat view.
   if (skills !== null) return skillsRoutePath(skills);
@@ -731,14 +654,12 @@ export function canonicalRoute(route: ChatRoute, ctx: RouteContext): RoutePatch 
       return { agents: { view: "agent", agentId: a.agentId, tab: "overview" } };
     }
   }
-  if (route.integrations !== null && ctx.role !== "admin") return { ...CHAT_ROOT, tab: "chats" };
   if (route.apps?.management && ctx.role !== "admin") return { apps: { appId: route.apps.appId } };
   if (
     route.tab === "settings" &&
     route.overlay === null &&
     route.skills === null &&
     a === null &&
-    route.integrations === null &&
     (route.apps ?? null) === null
   ) {
     const shown = canonicalSettings(route.settingsSection, route.settingsDetail, ctx.role);

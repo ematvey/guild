@@ -28,7 +28,6 @@ export function AppsSurface({
               ...SURFACE_BASE,
               skills: null,
               agents: null,
-              integrations: null,
               apps: route.management ? { ...next, management: true } : next,
             },
             options,

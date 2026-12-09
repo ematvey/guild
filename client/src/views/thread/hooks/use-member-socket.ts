@@ -5,7 +5,6 @@ import { useEffect, useRef, type RefObject } from "react";
 import { toast } from "sonner";
 import { startSocket } from "../../../lib/socket-client";
 import { applyMachineList, applyMachineStatus } from "../../../lib/machines-store";
-import { applyModelList } from "../../../lib/models-store";
 import { applyMemberProfile } from "../../../lib/profile-store";
 import { applyContextUsage } from "../../../lib/context-usage-store";
 import { applyWorkspaceIdentity } from "../../../lib/workspace-store";
@@ -220,7 +219,6 @@ export function useMemberSocket(deps: MemberSocketDeps) {
         applyWindowTitle(identity.name);
       },
       onMachineList: applyMachineList,
-      onModelList: applyModelList,
       onMemberProfile: applyMemberProfile,
       onAgentList: applyAgentList,
       onAgentRun: applyAgentRun,

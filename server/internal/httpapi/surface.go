@@ -33,10 +33,10 @@ func SurfaceFromContext(ctx context.Context) Surface {
 var (
 	reSharedIdentity = regexp.MustCompile(`^/(?:auth/(?:logout|refresh|me|oidc/(?:status|login|callback))|ws/ticket|ws-ticket)$`)
 	reSharedCommon   = regexp.MustCompile(`^/(?:orgs/[^/]+/logo$|org/logo$|org$|access(?:/|$)|apps(?:/|$)|health$|updates/latest\.json$)`)
-	reWorkOnly       = regexp.MustCompile(`^/(?:threads|chats|gateway/chat|attachments|tool_artifacts|tool-artifacts|api-keys|projects|machines|sidebar|assistant|inbox|releases|push|me|preview_link|preview-links|mcp|routines|ws)(?:/|$)`)
+	reWorkOnly       = regexp.MustCompile(`^/(?:threads|attachments|tool_artifacts|tool-artifacts|api-keys|projects|machines|sidebar|assistant|inbox|releases|push|me|preview_link|preview-links|mcp|routines|ws)(?:/|$)`)
 	reWorkAuth       = regexp.MustCompile(`^/auth/(?:pair|pairing-tokens)(?:/|$)`)
 	reControlOnly    = regexp.MustCompile(`^/(?:admin|activity|usage|api-keys|mcp|registry|events|org|runs|agents|skills|ws)(?:/|$)`)
-	reControlRead    = regexp.MustCompile(`^/(?:threads|chats|attachments|tool_artifacts|tool-artifacts|preview_link|preview-links)(?:/|$)`)
+	reControlRead    = regexp.MustCompile(`^/(?:threads|attachments|tool_artifacts|tool-artifacts|preview_link|preview-links)(?:/|$)`)
 	reSkillsPath     = regexp.MustCompile(`^/skills(?:/|$)`)
 	reWorkSkillDeny  = regexp.MustCompile(`^/skills/(?:activity|teams)$`)
 	reWorkSkillWrite = regexp.MustCompile(`/(?:install|pin)$`)

@@ -1,7 +1,7 @@
-// Agent state shared by every view: the agent list, the Integrations the
-// member may attach, and per agent its runs, the member's threads and its
-// routines. Every slice is live through member-socket frames (`agent_list`,
-// `integration_access`, `agent_run`, `agent_threads`, `agent_routines`). A per-agent slice is seeded over HTTP only for the first
+// Agent state shared by every view: the agent list and per agent its runs,
+// the member's threads and its routines. Every slice is live through
+// member-socket frames (`agent_list`, `agent_run`, `agent_threads`,
+// `agent_routines`). A per-agent slice is seeded over HTTP only for the first
 // paint of a connection: the server pushes it when it changes, not on
 // connect, so a reconnect drops the per-agent slices and the views on screen
 // seed them again. A frame that lands before its seed wins over the seed: a
@@ -10,7 +10,7 @@
 
 import { useEffect } from "react";
 import type { Agent, AgentRoutine, AgentRun, AgentThread } from "./agents-api";
-import type { ActivityListQuery, AttachableIntegration } from "@guild/wire/rest";
+import type { ActivityListQuery } from "@guild/wire/rest";
 import type { ServerFrame } from "@guild/wire/types";
 import { listAgentRuns, listAgentThreads, listRoutines } from "./agents-api";
 import { registerSessionReset } from "../../lib/session-reset";
@@ -21,8 +21,6 @@ type Slice = "runs" | "threads" | "routines";
 interface AgentState {
   /** Every agent the member may see; null until the first push. */
   agents: Agent[] | null;
-  /** The Integrations the member may attach; null until the first push. */
-  attachable: AttachableIntegration[] | null;
   /** Per agent, newest first. */
   runs: Record<string, AgentRun[]>;
   threads: Record<string, AgentThread[]>;
@@ -36,7 +34,6 @@ interface AgentState {
 
 const EMPTY: AgentState = {
   agents: null,
-  attachable: null,
   runs: {},
   threads: {},
   routines: {},
@@ -142,11 +139,6 @@ export function applyAgentList(agents: Agent[]): void {
   }));
 }
 
-/** Replaces the attachable Integrations (the `integration_access` frame). */
-export function applyIntegrationAccess(attachable: AttachableIntegration[]): void {
-  agentStore.update((state) => ({ ...state, attachable }));
-}
-
 /** Applies one run (the `agent_run` frame): its agent's loaded run list moves,
  *  and every view that keeps its own run rows hears it. A run for an agent
  *  whose seed is still in flight waits for that seed. */
@@ -249,12 +241,6 @@ export function useAgentRunUpdates(listener: (run: AgentRun) => void): void {
 /** Every agent the member may see; null until the first push. */
 export function useAgentList(): Agent[] | null {
   return agentStore.use((state) => state.agents);
-}
-
-/** The Integrations the member may add to an agent; null until the first
- *  push. */
-export function useAttachableIntegrations(): AttachableIntegration[] | null {
-  return agentStore.use((state) => state.attachable);
 }
 
 /** The native member socket's generation, for views that seed live slices. */

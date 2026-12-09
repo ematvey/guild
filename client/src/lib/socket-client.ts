@@ -7,7 +7,6 @@ import type {
   ActivityListQuery,
   App,
   AgentRoutine,
-  AttachableIntegration,
   AgentRun,
   AgentThread,
   ChatTree,
@@ -25,7 +24,6 @@ import type { StreamEvent, ThreadEventRow, ThreadState } from "./thread-events";
 import type { ChatSubagentNode, ChatSummary } from "./api/chats";
 import type { Project } from "./api/projects";
 import type { MachineInfo } from "./api/machines";
-import type { ModelOption } from "@guild/wire/types";
 import type { WorkspaceIdentity } from "./workspace-store";
 import type { ContextUsage } from "./context-usage-store";
 
@@ -73,8 +71,6 @@ export interface SocketHandlers {
   onOrgEvent?: (event: EventRow) => void;
   /** Every agent the member may see. */
   onAgentList?: (agents: Agent[]) => void;
-  /** The Integrations the member may add to an agent. */
-  onIntegrationAccess?: (integrations: AttachableIntegration[]) => void;
   /** One run, created or changed. */
   onAgentRun?: (run: AgentRun) => void;
   onActivityList?: (message: Extract<ServerFrame, { type: "activity_list" }>) => void;
@@ -94,9 +90,6 @@ export interface SocketHandlers {
   /** The workspace's identity (name, logo, telemetry switch, served web
    *  bundle), sent with every workspace push and on every change. */
   onWorkspaceIdentity?: (identity: WorkspaceIdentity) => void;
-  /** The org's enabled models, sent with every workspace push and on every
-   *  route change. */
-  onModelList?: (models: ModelOption[]) => void;
   /** The member's own account, sent with every workspace push and on every
    *  change to its role, name, avatar or onboarding flag. */
   onMemberProfile?: (user: UserInfo) => void;
@@ -146,7 +139,6 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
     case "tool_dispatch":
     case "tool_cancel":
     case "machine_request":
-    case "agent_coordination":
       return;
     case "thread_state":
       handlers.onThreadState?.(message);
@@ -199,9 +191,6 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
     case "agent_list":
       handlers.onAgentList?.(message.agents);
       return;
-    case "integration_access":
-      handlers.onIntegrationAccess?.(message.integrations);
-      return;
     case "agent_run":
       handlers.onAgentRun?.(message.run);
       return;
@@ -238,9 +227,6 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onWorkspaceIdentity?.(identity);
       return;
     }
-    case "model_list":
-      handlers.onModelList?.(message.models);
-      return;
     case "member_profile":
       handlers.onMemberProfile?.(message.user);
       return;

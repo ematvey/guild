@@ -38,6 +38,78 @@
       "kind": "enum",
       "release": "0.8.0",
       "reason": "stop_and_send replaces steer"
+    },
+    {
+      "target": "client->server rest.LoginRequest",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "password login retired in favor of OIDC SSO and pairing codes"
+    },
+    {
+      "target": "server->client rest.LoginResponse",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "password login retired in favor of OIDC SSO and pairing codes"
+    },
+    {
+      "target": "server->client rest.AttachableIntegration",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "legacy Guild integration catalog and ceiling projection retired"
+    },
+    {
+      "target": "server->client socket.IntegrationAccess",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "legacy integration_access frame retired"
+    },
+    {
+      "target": "server->client socket.ServerFrame.integration_access",
+      "kind": "variant",
+      "release": "0.8.0",
+      "reason": "legacy integration_access frame retired"
+    },
+    {
+      "target": "server->client socket.AgentCoordination",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "agent coordinator retired"
+    },
+    {
+      "target": "server->client socket.CoordinationSnapshot",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "agent coordinator retired"
+    },
+    {
+      "target": "server->client socket.CoordinationOutcome",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "agent coordinator retired"
+    },
+    {
+      "target": "server->client socket.ServerFrame.agent_coordination",
+      "kind": "variant",
+      "release": "0.8.0",
+      "reason": "agent coordinator retired"
+    },
+    {
+      "target": "server->client socket.ModelList",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "kagent AgentTemplates own model selection; context_usage carries context_limit directly"
+    },
+    {
+      "target": "server->client socket.ModelOption",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "kagent AgentTemplates own model selection; context_usage carries context_limit directly"
+    },
+    {
+      "target": "server->client socket.ServerFrame.model_list",
+      "kind": "variant",
+      "release": "0.8.0",
+      "reason": "kagent AgentTemplates own model selection; context_usage carries context_limit directly"
     }
   ]
 }

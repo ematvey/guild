@@ -98,7 +98,7 @@ and issues a session.
 
 ## Attachments
 
-`POST /api/v1/chats/{id}/attachments?filename=…` (raw body) uploads. List and
+`POST /api/v1/threads/{id}/attachments?filename=…` (raw body) uploads. List and
 org-scoped download go through `/api/v1/attachments/{id}`. Bytes live in
 S3-compatible object storage.
 

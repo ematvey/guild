@@ -533,3 +533,84 @@ func TestUsageEventsDeduplication(t *testing.T) {
 		t.Fatalf("expected token_known=false and NULL input_tokens, got known=%v input=%v", known, inputNull)
 	}
 }
+
+type stubTurnRuntime struct {
+	lastReq threads.SubmitTurnRequest
+}
+
+func (s *stubTurnRuntime) Submit(_ context.Context, orgID, userID, chatID string, req threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
+	s.lastReq = req
+	return &threads.TurnCommand{ID: req.MessageID, OrgID: orgID, UserID: userID, ChatID: chatID, Status: "pending"}, nil
+}
+func (s *stubTurnRuntime) Stop(context.Context, string, string, string) error                       { return nil }
+func (s *stubTurnRuntime) StopAndSend(context.Context, string, string, string, string) error        { return nil }
+func (s *stubTurnRuntime) RecordApproval(context.Context, string, string, bool) error               { return nil }
+func (s *stubTurnRuntime) ResolveApproval(context.Context, string, string) error                    { return nil }
+func (s *stubTurnRuntime) AnswerQuestion(context.Context, string, string, [][]string) error         { return nil }
+func (s *stubTurnRuntime) Compact(context.Context, string, string, string) (*threads.CompactionResult, error) {
+	return &threads.CompactionResult{OK: true}, nil
+}
+func (s *stubTurnRuntime) CompactionStatus(context.Context, string, string) (*threads.CompactionResult, error) {
+	return &threads.CompactionResult{OK: true}, nil
+}
+func (s *stubTurnRuntime) CompactionAvailable(context.Context, string) bool { return false }
+func (s *stubTurnRuntime) SyncTitle(string)                                 {}
+func (s *stubTurnRuntime) LiveBuffers(string) threads.LiveBuffers           { return threads.LiveBuffers{} }
+
+func TestCanonicalThreadsRoutesAndTurnAck(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	rt := &stubTurnRuntime{}
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, rt, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	// Canonical POST /api/v1/threads/{id}/turns accepts messages + user_message_id and returns accepted + generation_id.
+	msgID := crypto.UUIDv7()
+	body, _ := json.Marshal(map[string]any{
+		"user_message_id": msgID,
+		"messages":        []map[string]string{{"role": "user", "content": "hello from canonical turns"}},
+	})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/threads/"+chat.ID+"/turns", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/threads/{id}/turns status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var ack map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &ack); err != nil {
+		t.Fatalf("decode ack: %v", err)
+	}
+	if ack["accepted"] != true || ack["generation_id"] != msgID || ack["message_id"] != msgID {
+		t.Fatalf("unexpected turn ack: %v", ack)
+	}
+	if rt.lastReq.Content != "hello from canonical turns" || rt.lastReq.MessageID != msgID {
+		t.Fatalf("unexpected parsed request: %+v", rt.lastReq)
+	}
+
+	// Retired legacy routes return 404.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/chats"},
+		{http.MethodGet, "/api/v1/chats"},
+		{http.MethodGet, "/api/v1/chats/" + chat.ID + "/thread"},
+		{http.MethodPost, "/api/v1/gateway/chat"},
+		{http.MethodPost, "/api/v1/threads/" + chat.ID + "/pending/" + msgID + "/steer"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for retired route %s %s, got %d", tc.method, tc.path, rec.Code)
+		}
+	}
+}

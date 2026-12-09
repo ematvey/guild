@@ -10,13 +10,11 @@
 import type {
   Agent,
   App,
-  AttachableIntegration,
   AgentRoutine,
   AgentRun,
   ConversationSnapshot,
   ActivityListQuery,
   ActivityConversationRow,
-  CoordinationSnapshot,
   AgentRunStep,
   AgentThread,
   Chat,
@@ -189,13 +187,10 @@ export type ServerFrame =
       /** The running server image's product/build version. */
       server_version?: string;
     }
-  | { type: "model_list"; models: ModelOption[] }
   /** The member's own account; sent on connect and whenever its role,
    *  name, avatar or onboarding flag changes. */
   | { type: "member_profile"; user: UserInfo }
   | { type: "agent_list"; agents: Agent[] }
-  /** The Integrations the member may add to an agent they manage. */
-  | { type: "integration_access"; integrations: AttachableIntegration[] }
   | { type: "agent_run"; run: AgentRun }
   | {
       type: "activity_run";
@@ -209,7 +204,6 @@ export type ServerFrame =
   /** The requested Activity list could not be read; the client offers a retry. */
   | { type: "activity_list_unavailable"; query: ActivityListQuery }
   | { type: "activity_conversation"; chat_id: Uuid; detail: ConversationSnapshot | null }
-  | { type: "agent_coordination"; agent_id: Uuid; snapshot: CoordinationSnapshot }
   | { type: "agent_threads"; agent_id: Uuid; threads: AgentThread[] }
   | { type: "agent_routines"; agent_id: Uuid; routines: AgentRoutine[] }
   | { type: "skill_catalog"; items: SkillCatalogItem[]; installs: SkillInstall[] }
@@ -230,16 +224,6 @@ export type ServerFrame =
       usage_model_alias: string | null;
     };
 
-/** One enabled chat model: the route id and the admin's display name
- *  (empty when unnamed). */
-export interface ModelOption {
-  id: string;
-  alias: string;
-  /** The model's context window in tokens; absent from servers that do
-   *  not report it. */
-  context_window?: number;
-}
-
 /** Client → server. */
 export type ClientFrame =
   | { type: "ping" }
@@ -249,7 +233,6 @@ export type ClientFrame =
       run_id?: Uuid;
       activity_chat_id?: Uuid;
       activity_list?: ActivityListQuery;
-      coordination_agent_id?: Uuid;
     }
   | { type: "read"; chat_id: Uuid }
   | {

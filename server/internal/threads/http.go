@@ -53,41 +53,29 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handl
 		return requireUser(fn)
 	}
 
-	// Threads CRUD (+ /api/v1/chats aliases)
+	// Threads CRUD
 	mux.Handle("POST /api/v1/threads", wrap(h.handleCreateThread))
-	mux.Handle("POST /api/v1/chats", wrap(h.handleCreateThread))
 	mux.Handle("GET /api/v1/threads", wrap(h.handleListThreads))
-	mux.Handle("GET /api/v1/chats", wrap(h.handleListThreads))
 	mux.Handle("GET /api/v1/threads/{id}", wrap(h.handleGetThread))
-	mux.Handle("GET /api/v1/chats/{id}/thread", wrap(h.handleGetThread))
 	mux.Handle("GET /api/v1/threads/{id}/events", wrap(h.handleThreadEvents))
-	mux.Handle("GET /api/v1/chats/{id}/events", wrap(h.handleThreadEvents))
 	mux.Handle("GET /api/v1/threads/{id}/context", wrap(h.handleThreadContext))
 	mux.Handle("PATCH /api/v1/threads/{id}", wrap(h.handlePatchThread))
-	mux.Handle("PATCH /api/v1/chats/{id}", wrap(h.handlePatchThread))
 	mux.Handle("DELETE /api/v1/threads/{id}", wrap(h.handleDeleteThread))
-	mux.Handle("DELETE /api/v1/chats/{id}", wrap(h.handleDeleteThread))
 	mux.Handle("POST /api/v1/threads/{id}/archive", wrap(h.handleArchiveThread))
 	mux.Handle("POST /api/v1/threads/{id}/unarchive", wrap(h.handleUnarchiveThread))
 	mux.Handle("POST /api/v1/threads/{id}/project", wrap(h.handleSetProject))
-	mux.Handle("POST /api/v1/chats/{id}/project", wrap(h.handleSetProject))
 	mux.Handle("GET /api/v1/threads/{id}/approval", wrap(h.handleGetApproval))
-	mux.Handle("GET /api/v1/chats/{id}/approval", wrap(h.handleGetApproval))
 	mux.Handle("POST /api/v1/threads/{id}/approval", wrap(h.handleSetApproval))
-	mux.Handle("POST /api/v1/chats/{id}/approval", wrap(h.handleSetApproval))
 	mux.Handle("POST /api/v1/threads/{id}/read", wrap(h.handleMarkRead))
-	mux.Handle("POST /api/v1/chats/{id}/read", wrap(h.handleMarkRead))
 	mux.Handle("POST /api/v1/sidebar/pins/{id}/order", wrap(h.handleReorderPin))
 	mux.Handle("GET /api/v1/threads/{id}/agent", wrap(h.handleGetThreadAgent))
 	mux.Handle("POST /api/v1/threads/{id}/agent", wrap(h.handleSetThreadAgent))
 
 	// Turn submission, stop, queue, approvals, questions, compaction
 	mux.Handle("POST /api/v1/threads/{id}/turns", wrap(h.handleSubmitTurn))
-	mux.Handle("POST /api/v1/gateway/chat", wrap(h.handleGatewayChat))
 	mux.Handle("POST /api/v1/threads/{id}/stop", wrap(h.handleStopTurn))
 	mux.Handle("DELETE /api/v1/threads/{id}/pending/{messageId}", wrap(h.handleRemovePending))
 	mux.Handle("POST /api/v1/threads/{id}/pending/{messageId}/stop-and-send", wrap(h.handleStopAndSend))
-	mux.Handle("POST /api/v1/threads/{id}/pending/{messageId}/steer", wrap(h.handleStopAndSend))
 	mux.Handle("POST /api/v1/threads/{id}/approvals/{approvalId...}", wrap(h.handleResolveApproval))
 	mux.Handle("POST /api/v1/threads/{id}/questions/{requestId}", wrap(h.handleAnswerQuestion))
 	mux.Handle("POST /api/v1/threads/{id}/compact", wrap(h.handleCompact))
@@ -95,9 +83,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handl
 
 	// Attachments & Hosted Files (G14)
 	mux.Handle("POST /api/v1/threads/{id}/attachments", wrap(h.handleUploadAttachment))
-	mux.Handle("POST /api/v1/chats/{id}/attachments", wrap(h.handleUploadAttachment))
 	mux.Handle("GET /api/v1/threads/{id}/attachments", wrap(h.handleListAttachments))
-	mux.Handle("GET /api/v1/chats/{id}/attachments", wrap(h.handleListAttachments))
 	// Download allows either signed ?preview= token or authenticated member
 	mux.HandleFunc("GET /api/v1/attachments/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("preview") != "" {
@@ -112,7 +98,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handl
 
 	// Tool artifacts & preview links
 	mux.Handle("GET /api/v1/threads/{id}/tool_artifacts", wrap(h.handleListToolArtifacts))
-	mux.Handle("GET /api/v1/chats/{id}/tool_artifacts", wrap(h.handleListToolArtifacts))
 	downloadArtifact := func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("preview") != "" {
 			h.handleDownloadToolArtifactPreview(w, r)
@@ -587,27 +572,6 @@ func (h *Handler) handleSubmitTurn(w http.ResponseWriter, r *http.Request) {
 	h.submitTurn(w, r, user, chatID, req)
 }
 
-func (h *Handler) handleGatewayChat(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
-	if user == nil {
-		writeErr(w, ErrUnauthorized("authentication required"))
-		return
-	}
-	var body struct {
-		ChatID string `json:"chat_id"`
-		SubmitTurnRequest
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, ErrBadRequest("invalid json body"))
-		return
-	}
-	if !crypto.IsUUID(body.ChatID) {
-		writeErr(w, ErrBadRequest("invalid chat_id"))
-		return
-	}
-	h.submitTurn(w, r, user, body.ChatID, body.SubmitTurnRequest)
-}
-
 func (h *Handler) submitTurn(w http.ResponseWriter, r *http.Request, user *auth.User, chatID string, req SubmitTurnRequest) {
 	if _, err := h.store.GetOwnChat(r.Context(), user.OrgID, chatID, user); err != nil {
 		writeErr(w, err)
@@ -616,19 +580,29 @@ func (h *Handler) submitTurn(w http.ResponseWriter, r *http.Request, user *auth.
 	if req.Content == "" && req.Text != "" {
 		req.Content = req.Text
 	}
+	if req.Content == "" && len(req.Messages) > 0 {
+		for i := len(req.Messages) - 1; i >= 0; i-- {
+			if req.Messages[i].Role == "user" && strings.TrimSpace(req.Messages[i].Content) != "" {
+				req.Content = req.Messages[i].Content
+				break
+			}
+		}
+		if req.Content == "" {
+			req.Content = req.Messages[len(req.Messages)-1].Content
+		}
+	}
 	if strings.TrimSpace(req.Content) == "" && len(req.AttachmentIDs) == 0 {
 		writeErr(w, ErrBadRequest("message content or attachments required"))
 		return
+	}
+	if req.MessageID == "" && req.UserMessageID != "" {
+		req.MessageID = req.UserMessageID
 	}
 	if req.MessageID == "" {
 		req.MessageID = crypto.UUIDv7()
 	} else if !crypto.IsUUID(req.MessageID) {
 		writeErr(w, ErrBadRequest("invalid message_id"))
 		return
-	}
-	// Map legacy "steer" send_mode to "stop_and_send" (G11).
-	if req.SendMode == "steer" {
-		req.SendMode = "stop_and_send"
 	}
 	if req.SendMode != "" && req.SendMode != "queue" && req.SendMode != "stop_and_send" {
 		writeErr(w, ErrBadRequest("send_mode must be queue or stop_and_send"))
@@ -644,11 +618,13 @@ func (h *Handler) submitTurn(w http.ResponseWriter, r *http.Request, user *auth.
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"message_id": cmd.ID,
-		"chat_id":    cmd.ChatID,
-		"status":     cmd.Status,
-		"queued":     cmd.Status == "pending",
-		"send_mode":  req.SendMode,
+		"accepted":      true,
+		"generation_id": cmd.ID,
+		"message_id":    cmd.ID,
+		"chat_id":       cmd.ChatID,
+		"status":        cmd.Status,
+		"queued":        cmd.Status == "pending",
+		"send_mode":     req.SendMode,
 	})
 }
 

@@ -255,14 +255,13 @@ export function pruneStopping(
  *  the chat thread — so picking one must not touch the persisted sidebar
  *  collapsed state either (leaving restores the sidebar exactly as it was).
  *  Every other route shows a sidebar: the chat panel's own tab, or the list
- *  pane the apps and integrations pages render inside the same column. A
+ *  pane the apps page renders inside the same column. A
  *  tab pick re-expands a collapsed sidebar. Mobile has no aside (the rail
  *  and panels live in the drawer); its main pane is the surface the URL
  *  names, the same page as on desktop. */
-export type TabPane = "chat" | "skillsPage" | "agentsPage" | "integrationsPage" | "appsPage" | "settingsPage";
+export type TabPane = "chat" | "skillsPage" | "agentsPage" | "appsPage" | "settingsPage";
 export function tabPaneLayout(
   route: Pick<ChatRoute, "tab" | "skills" | "agents"> & {
-    integrations?: ChatRoute["integrations"];
     apps?: ChatRoute["apps"];
   },
   isMobile: boolean,
@@ -273,18 +272,15 @@ export function tabPaneLayout(
         ? "skillsPage"
         : route.agents !== null
           ? "agentsPage"
-          : (route.integrations ?? null) !== null
-            ? "integrationsPage"
-            : (route.apps ?? null) !== null
-              ? "appsPage"
-              : route.tab === "settings"
-                ? "settingsPage"
-                : "chat";
+          : (route.apps ?? null) !== null
+            ? "appsPage"
+            : route.tab === "settings"
+              ? "settingsPage"
+              : "chat";
     return { aside: false, mainPane, expandsPanel: false };
   }
   if (route.skills !== null) return { aside: false, mainPane: "skillsPage", expandsPanel: false };
   if (route.agents !== null) return { aside: false, mainPane: "agentsPage", expandsPanel: false };
-  if ((route.integrations ?? null) !== null) return { aside: false, mainPane: "integrationsPage", expandsPanel: true };
   if ((route.apps ?? null) !== null) return { aside: false, mainPane: "appsPage", expandsPanel: true };
   if (route.tab === "settings") return { aside: true, mainPane: "settingsPage", expandsPanel: true };
   return { aside: true, mainPane: "chat", expandsPanel: true };

@@ -36,7 +36,7 @@ async fn spawn_mock_hub(
             axum::routing::post(|| async { axum::http::StatusCode::OK }),
         )
         .route(
-            "/api/v1/gateway/chat",
+            "/api/v1/threads/{id}/turns",
             axum::routing::post(
                 move |axum::extract::Json(body): axum::extract::Json<serde_json::Value>| {
                     let commands_tx = hub.commands_tx.clone();

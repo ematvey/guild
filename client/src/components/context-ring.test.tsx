@@ -5,7 +5,6 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyContextUsage, clearContextUsage } from "../lib/context-usage-store";
-import { applyModelList, clearModelList } from "../lib/models-store";
 import { ContextRing } from "./context-ring";
 
 const label = (container: HTMLElement) =>
@@ -14,7 +13,6 @@ const label = (container: HTMLElement) =>
 describe("ContextRing", () => {
   afterEach(() => {
     clearContextUsage();
-    clearModelList();
     vi.unstubAllGlobals();
   });
 
@@ -47,8 +45,7 @@ describe("ContextRing", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("hides the meter when context_limit is absent or non-positive even if models exist", () => {
-    applyModelList([{ id: "m", alias: "Model", context_window: 10_000 }]);
+  it("hides the meter when context_limit is absent or non-positive", () => {
     applyContextUsage("c1", { tokens: 5_000, usage_model: "m", usage_model_alias: "Model" });
     const { container } = render(<ContextRing chatId="c1" />);
     expect(label(container)).toBe("");

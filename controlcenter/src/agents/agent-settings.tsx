@@ -24,7 +24,6 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { Input } from "@guild/ui/components/input";
 import { Textarea } from "@guild/ui/components/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import {
   archiveAgent,
   deleteAgent,
@@ -35,10 +34,7 @@ import {
   type Agent,
 } from "../../../client/src/views/agents/agents-api";
 import { AccessPanel } from "../../../client/src/views/access/AccessPanel";
-import { Mono, Section } from "../../../client/src/views/agents/agent-ui";
-import { AgentIntegrationsEditor, CLASS_LABEL, IntegrationWarnings } from "./agent-integrations";
-import { useAttachableIntegrations } from "../../../client/src/views/agents/agents-store";
-import type { AgentIntegration } from "@guild/wire/rest";
+import { Section } from "../../../client/src/views/agents/agent-ui";
 
 export function AgentSettings({
   agent,
@@ -63,11 +59,6 @@ export function AgentSettings({
   const assistantEnabled = typeof assistant["enabled"] === "boolean" ? assistant["enabled"] : agent.is_personal;
   const [name, setName] = useState(agent.name);
   const [description, setDescription] = useState(agent.description);
-  const [toolsMode, setToolsMode] = useState<"selected" | "all">(agent.tools_mode ?? "selected");
-  const [integrations, setIntegrations] = useState<AgentIntegration[]>(
-    agent.tools_mode === "all" ? [] : agent.integrations,
-  );
-  const attachable = useAttachableIntegrations();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -80,9 +71,7 @@ export function AgentSettings({
       await updateAgent(agent.id, {
         name: name.trim(),
         description: description.trim(),
-        tools_mode: toolsMode,
         resources: { ...agentResources, assistant },
-        ...(toolsMode === "selected" ? { integrations } : {}),
       });
       setSaved(true);
     } catch (err) {
@@ -162,31 +151,6 @@ export function AgentSettings({
         </div>
       </Section>
 
-      <Section title="Integrations">
-        <label className="mb-3 block max-w-xs space-y-1.5">
-          <span className="text-xs font-medium">Grant source</span>
-          <Select value={toolsMode} onValueChange={(value) => setToolsMode(value === "all" ? "all" : "selected")}>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Organization grants</SelectItem>
-              <SelectItem value="selected">Agent grants</SelectItem>
-            </SelectContent>
-          </Select>
-        </label>
-        {toolsMode === "all" && agent.tools_mode === "all" && <DerivedIntegrations entries={agent.integrations} />}
-        {toolsMode === "selected" && (
-          <AgentIntegrationsEditor
-            value={integrations}
-            onChange={setIntegrations}
-            attachable={attachable}
-            warnings={agent.integration_warnings}
-            isAdmin={viewer.role === "admin"}
-          />
-        )}
-      </Section>
-
       {error !== null && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -221,22 +185,6 @@ export function AgentSettings({
   );
 }
 
-/** An `all`-tools agent's integrations: what the admin's integration
- *  access gives everyone who uses it. Read-only. */
-function DerivedIntegrations({ entries }: { entries: AgentIntegration[] }) {
-  if (entries.length === 0) return <p className="text-xs text-muted-foreground">No integrations yet.</p>;
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {entries.map((entry) => (
-        <span key={entry.slug} className="rounded-md border border-border px-2 py-0.5 text-xs">
-          <span className="font-mono">{entry.slug}</span>{" "}
-          <span className="text-muted-foreground">{CLASS_LABEL[entry.ceiling].toLowerCase()}</span>
-        </span>
-      ))}
-    </div>
-  );
-}
-
 export function ReadOnlyConfig({ agent }: { agent: Agent }) {
   return (
     <Section title="Configuration">
@@ -259,26 +207,6 @@ export function ReadOnlyConfig({ agent }: { agent: Agent }) {
               : agent.team_ids.length > 0
                 ? "Shared with teams"
                 : "Only you"}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">Integrations</dt>
-          <dd className="mt-1 space-y-1">
-            {agent.integrations.length === 0 ? (
-              <span className="text-xs">None</span>
-            ) : (
-              agent.integrations.map((entry) => (
-                <div key={entry.slug}>
-                  <span className="text-xs">
-                    <Mono>{entry.slug}</Mono> {CLASS_LABEL[entry.ceiling].toLowerCase()}
-                  </span>
-                  <IntegrationWarnings
-                    warnings={agent.integration_warnings.filter((w) => w.integration === entry.slug)}
-                    title={entry.slug}
-                  />
-                </div>
-              ))
-            )}
           </dd>
         </div>
       </dl>
