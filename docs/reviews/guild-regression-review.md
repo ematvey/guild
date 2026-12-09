@@ -138,6 +138,12 @@ PostgreSQL is Guild's only database. Remove Guild's ClickHouse dependency across
 
 Guild persists reported input and output token counts in PostgreSQL. For this release, the existing Usage UI reads token aggregates from PostgreSQL through the Guild API. A later release may switch that view to Gateway data or retire it. Count each execution once, including across reconnect and reconciliation. Keep an unavailable measurement distinct from zero. Agent Gateway owns dollar accounting and spend-limit enforcement. Guild's token aggregates are operational usage and do not determine spend or budget decisions. The required budget dimensions and limit feedback remain open. See [Agent Gateway Analytics](https://agentgateway.dev/docs/kubernetes/latest/documentation/llm/cost-controls/dashboard/). Implementation is pending.
 
+## G18 decision
+
+Keep the Guild LLM proxy available for existing users during this release. Preserve the OpenAI-compatible model listing and chat completions routes and the Anthropic-compatible messages route. A future release may migrate callers to Agent Gateway. Preserve the client-facing contract while respecting the [G17 accounting decision](#g17-decision). Implementation is pending.
+
+The separate Guild integration HTTP script API, personal MCP management compatibility, and the CLI model flag remain open.
+
 ## Release decision
 
 The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.
