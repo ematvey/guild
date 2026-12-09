@@ -76,6 +76,12 @@ An administrator selects the Agent for new Threads in Guild settings. Members ha
 
 Use `auto` as the default remote-image policy. Preserve and apply an existing organization's saved choice when that can be done without complicating the architecture. If preserving it would add architectural complexity, document the trade-off and how operators can carry the choice forward before cutover. Implementation is pending.
 
+## G07 decision
+
+Members must be able to manage recurring Routines in Guild, subject to their Routine permissions. Guild provides the controls to create, view, edit, pause, resume, run now and delete recurring Routines. kagent owns schedule execution. Implementation is pending.
+
+Automatic migration without creator sign-in and support for one-time reminders remain open.
+
 ## Release decision
 
 The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.

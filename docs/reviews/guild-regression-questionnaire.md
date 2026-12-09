@@ -19,7 +19,7 @@ Reply inline by ID. Short answers are enough. For any gap, choose **restore in G
 
 ## Unattended work and administration
 
-10. **Q10 · Routine parity (G07–G09).** Must existing cron and one-time reminders continue automatically without creator login? Which controls are required inside Guild? Where should members see in-progress runs, approvals, failure notices, retries and auto-pause?
+10. **Q10 · Routine migration and operations (G07–G09).** [Members manage recurring Routines in Guild](guild-regression-review.md#g07-decision). Must existing recurring Routines continue automatically without creator sign-in? Should Guild keep one-time reminders? Where should members see in-progress runs, approvals, failure notices, retries and auto-pause?
 11. **Q11 · Schedule ownership (G08).** When an Agent is paused, archived, deleted or unmapped, what should happen to its schedules and any run already in progress? Who can transfer ownership when a creator leaves? Can migration run under an operator identity, or must the creator authorize it?
 12. **Q12 · Coordinator and delegation (G10).** Are Assistant inbox delivery, worker Threads, delegation, reflection and shared memory launch requirements, later work, or deliberate retirements? Which component should own any retained workflow?
 13. **Q13 · Cost and quotas (G17).** Must Guild show hosted spend and tokens? Is a Gateway view enough? Which limits must be enforced per org, Team, Member or model, and what should the user see when a limit is reached?
