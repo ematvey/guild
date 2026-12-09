@@ -80,7 +80,7 @@ Use `auto` as the default remote-image policy. Preserve and apply an existing or
 
 Members must be able to manage recurring Routines in Guild, subject to their Routine permissions. Guild provides the controls to create, view, edit, pause, resume, run now and delete recurring Routines. kagent owns schedule execution. Implementation is pending.
 
-Automatic migration without creator sign-in and support for one-time reminders remain open.
+One-time reminders may be retired. They do not require restoration or migration to kagent. Automatic migration of existing recurring Routines without creator sign-in remains open.
 
 ## Release decision
 
