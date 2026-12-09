@@ -129,6 +129,7 @@ type ReadDayPoint struct {
 }
 
 // ReadStats summarizes PostgreSQL skill_read_events analytics for a Skill.
+// Total and UniqueReaders reflect the trailing 30-day window matching SkillDetail.
 type ReadStats struct {
 	Total         int            `json:"total"`
 	UniqueReaders int            `json:"unique_readers"`
@@ -911,8 +912,9 @@ func (s *Store) RecordRead(ctx context.Context, orgID, skillID, userID string) e
 	return err
 }
 
-// ReadStats computes PostgreSQL read analytics (total reads, unique readers, 7d/30d counts,
-// and 14-day daily series) from skill_read_events.
+// ReadStats computes PostgreSQL read analytics from skill_read_events.
+// Total and UniqueReaders reflect the trailing 30-day window matching SkillDetail,
+// alongside Last7Days, Last30Days (equal to Total), and the 14-day daily Series.
 func (s *Store) ReadStats(ctx context.Context, orgID, skillID string) (*ReadStats, error) {
 	stats := &ReadStats{Series: []ReadDayPoint{}}
 	err := s.pool.QueryRow(ctx,
@@ -920,9 +922,10 @@ func (s *Store) ReadStats(ctx context.Context, orgID, skillID string) (*ReadStat
 		   COUNT(*) AS total,
 		   COUNT(DISTINCT user_id) AS unique_readers,
 		   COUNT(*) FILTER (WHERE created_at >= now() - interval '7 days') AS last_7d,
-		   COUNT(*) FILTER (WHERE created_at >= now() - interval '30 days') AS last_30d
+		   COUNT(*) AS last_30d
 		 FROM skill_read_events
-		 WHERE org_id = $1 AND skill_id = $2`,
+		 WHERE org_id = $1 AND skill_id = $2
+		   AND created_at >= now() - interval '30 days'`,
 		orgID, skillID,
 	).Scan(&stats.Total, &stats.UniqueReaders, &stats.Last7Days, &stats.Last30Days)
 	if err != nil {

@@ -62,9 +62,9 @@ func (a *hubMachineAdapter) DisplaceMachine(machineID string) {
 	}
 }
 
-func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string, frame machines.MachineOutboundFrame) error {
+func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string, frame machines.MachineOutboundFrame) (string, error) {
 	if a.liveHub == nil {
-		return machines.ErrMachineOffline
+		return "", machines.ErrMachineOffline
 	}
 	expectedUserID := ""
 	if caller := auth.UserFromContext(ctx); caller != nil {
@@ -72,7 +72,7 @@ func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string,
 	} else if a.machinesStore != nil {
 		if ownerUserID, ownerOrgID, ok, err := a.machinesStore.OwnerOf(ctx, machineID); err == nil && ok {
 			if ownerOrgID != frame.OrgID {
-				return hub.ErrForeignOwner
+				return "", hub.ErrForeignOwner
 			}
 			expectedUserID = ownerUserID
 		}
@@ -83,7 +83,7 @@ func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string,
 		if frame.Args != nil {
 			b, err := json.Marshal(frame.Args)
 			if err != nil {
-				return fmt.Errorf("marshal tool args: %w", err)
+				return "", fmt.Errorf("marshal tool args: %w", err)
 			}
 			argsJSON = string(b)
 		}
@@ -91,13 +91,14 @@ func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string,
 		if !crypto.IsUUID(chatID) {
 			chatID = crypto.UUIDv7()
 		}
-		if _, ok := a.liveHub.SendToolDispatchForUser(machineID, frame.OrgID, expectedUserID, chatID, frame.RequestID, frame.Tool, argsJSON, frame.Workdir); !ok {
-			return machines.ErrMachineOffline
+		connID, ok := a.liveHub.SendToolDispatchForUser(machineID, frame.OrgID, expectedUserID, chatID, frame.RequestID, frame.Tool, argsJSON, frame.Workdir)
+		if !ok {
+			return "", machines.ErrMachineOffline
 		}
-		return nil
+		return connID, nil
 	case "machine_request":
 		if !a.liveHub.MachineOnline(machineID) {
-			return machines.ErrMachineOffline
+			return "", machines.ErrMachineOffline
 		}
 		timeout := time.Duration(frame.TimeoutMs) * time.Millisecond
 		if timeout <= 0 {
@@ -128,9 +129,15 @@ func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string,
 				Value:     raw,
 			})
 		}()
-		return nil
+		return "", nil
 	default:
-		return fmt.Errorf("unsupported machine outbound frame type: %s", frame.Type)
+		return "", fmt.Errorf("unsupported machine outbound frame type: %s", frame.Type)
+	}
+}
+
+func (a *hubMachineAdapter) CancelTool(machineID, orgID, connID, callID string) {
+	if a.liveHub != nil && connID != "" {
+		a.liveHub.SendToolCancel(machineID, orgID, connID, callID)
 	}
 }
 

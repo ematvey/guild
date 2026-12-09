@@ -3,6 +3,7 @@ package kagent_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -3491,5 +3492,267 @@ func TestAuthoritativeLiveReplacementPushesAdvancingThreadState(t *testing.T) {
 	}
 	if trace[5].kind != "done" {
 		t.Fatalf("step 5 mismatch: %+v", trace[5])
+	}
+}
+
+func TestUserMessagePersistedBeforeDispatchTransientRetry(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	var appendAttempts atomic.Int32
+	var sendCalls atomic.Int32
+	var userPersistedBeforeDispatch atomic.Bool
+
+	const promptText = "Please remember this prompt"
+	const replyText = "Persisted prompt acknowledged."
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "SendStreamingMessage" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		sendCalls.Add(1)
+		var p struct {
+			Message kagent.A2AMessage `json:"message"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+
+		var exists bool
+		if qerr := env.store.Pool().QueryRow(
+			r.Context(),
+			`SELECT EXISTS(SELECT 1 FROM thread_events WHERE id = $1::uuid AND chat_id = $2::uuid AND type = 'user_message')`,
+			p.Message.MessageID,
+			chat.ID,
+		).Scan(&exists); qerr == nil && exists {
+			userPersistedBeforeDispatch.Store(true)
+		}
+
+		tid := "task-user-retry-" + p.Message.MessageID[:8]
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        tid,
+				ContextID: "sess-user-retry-1",
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+			},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        tid,
+				ContextID: "sess-user-retry-1",
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: replyText}}}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithPersistRetryBackoff(10*time.Millisecond),
+		kagent.WithUserMessageAppender(func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error) {
+			attempt := appendAttempts.Add(1)
+			if attempt <= 2 {
+				return nil, false, errors.New("simulated transient user_message append failure")
+			}
+			return env.store.AppendEvent(ctx, chatID, eventID, eventType, payload)
+		}),
+	)
+	defer rt.Close()
+
+	msgID := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msgID, Content: promptText,
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "turn completes after user_message retry succeeds", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msgID, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	if got := appendAttempts.Load(); got != 3 {
+		t.Fatalf("expected 3 user_message append attempts, got %d", got)
+	}
+	if got := sendCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 upstream SendStreamingMessage call, got %d", got)
+	}
+	if !userPersistedBeforeDispatch.Load() {
+		t.Fatal("expected user_message event to be persisted in thread_events before SendStreamingMessage was invoked")
+	}
+
+	events, err := env.store.ListEvents(ctx, env.orgID, chat.ID)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	userIdx, assistantIdx := -1, -1
+	for i, ev := range events {
+		var hdr struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(ev.Event, &hdr)
+		raw := string(ev.Event)
+		if hdr.Type == "user_message" && strings.Contains(raw, promptText) {
+			userIdx = i
+		}
+		if hdr.Type == "assistant_message" && strings.Contains(raw, replyText) {
+			assistantIdx = i
+		}
+	}
+	if userIdx < 0 {
+		t.Fatalf("expected user_message in transcript, got %+v", events)
+	}
+	if assistantIdx < 0 {
+		t.Fatalf("expected assistant_message in transcript, got %+v", events)
+	}
+	if userIdx >= assistantIdx {
+		t.Fatalf("expected user_message (idx=%d) before assistant_message (idx=%d)", userIdx, assistantIdx)
+	}
+}
+
+func TestUserMessagePersistFailureAbortsBeforeDispatch(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	var appendAttempts atomic.Int32
+	var failAppends atomic.Bool
+	failAppends.Store(true)
+	var sendCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "SendStreamingMessage" {
+			sendCalls.Add(1)
+			var p struct {
+				Message kagent.A2AMessage `json:"message"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        "task-after-abort-" + p.Message.MessageID[:8],
+					ContextID: "sess-after-abort-1",
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+					Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "follow-up ok"}}}},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithPersistRetryBackoff(10*time.Millisecond),
+		kagent.WithUserMessageAppender(func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error) {
+			appendAttempts.Add(1)
+			if failAppends.Load() {
+				return nil, false, errors.New("simulated persistent user_message append failure")
+			}
+			return env.store.AppendEvent(ctx, chatID, eventID, eventType, payload)
+		}),
+	)
+	defer rt.Close()
+
+	msgID := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msgID, Content: "do not dispatch without persistence",
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "command settles as failed after user_message persist exhaustion", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msgID, chat.ID)
+		return c != nil && c.Status == "failed"
+	})
+
+	if got := appendAttempts.Load(); got != 3 {
+		t.Fatalf("expected 3 bounded user_message append attempts, got %d", got)
+	}
+	if got := sendCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 SendStreamingMessage calls when user_message persistence fails, got %d", got)
+	}
+
+	var generating bool
+	if err := pool.QueryRow(ctx, `SELECT generating FROM chats WHERE id = $1`, chat.ID).Scan(&generating); err != nil {
+		t.Fatalf("query chats.generating: %v", err)
+	}
+	if generating {
+		t.Fatal("expected chats.generating to be false after failed settlement")
+	}
+
+	var runStatus, runErr string
+	if err := pool.QueryRow(ctx, `SELECT status, COALESCE(error_message, '') FROM agent_runs WHERE id = $1`, msgID).Scan(&runStatus, &runErr); err != nil {
+		t.Fatalf("query agent_runs: %v", err)
+	}
+	if runStatus != "failed" || runErr != "failed to persist user message before dispatch" {
+		t.Fatalf("unexpected agent_runs row: status=%q error_message=%q", runStatus, runErr)
+	}
+
+	events, err := env.store.ListEvents(ctx, env.orgID, chat.ID)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	var sawTurnError bool
+	for _, ev := range events {
+		var hdr struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(ev.Event, &hdr)
+		if hdr.Type == "user_message" || hdr.Type == "assistant_message" {
+			t.Fatalf("did not expect %s event when user_message persistence aborted before dispatch: %s", hdr.Type, string(ev.Event))
+		}
+		if hdr.Type == "turn_error" && strings.Contains(string(ev.Event), "failed to persist user message before dispatch") {
+			sawTurnError = true
+		}
+	}
+	if !sawTurnError {
+		t.Fatalf("expected turn_error event explaining persistence failure, got %+v", events)
+	}
+
+	// Verify the Thread is not wedged: once persistence recovers, a subsequent Turn completes cleanly.
+	failAppends.Store(false)
+	msg2 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msg2, Content: "subsequent turn succeeds",
+	}); err != nil {
+		t.Fatalf("Submit follow-up: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "follow-up turn completes cleanly", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msg2, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+	if got := sendCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 SendStreamingMessage call for follow-up turn, got %d", got)
 	}
 }

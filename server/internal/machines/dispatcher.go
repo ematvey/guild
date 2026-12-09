@@ -45,7 +45,8 @@ type MachineInboundResult struct {
 // MachineSocketSender is the injectable hub transport used by Dispatcher.
 type MachineSocketSender interface {
 	IsMachineOnline(machineID string) bool
-	SendToMachine(ctx context.Context, machineID string, frame MachineOutboundFrame) error
+	SendToMachine(ctx context.Context, machineID string, frame MachineOutboundFrame) (connID string, err error)
+	CancelTool(machineID, orgID, connID, callID string)
 }
 
 // ToolDispatchRequest describes one tool dispatch to a paired Machine.
@@ -79,6 +80,7 @@ type Dispatcher struct {
 
 type pendingEntry struct {
 	machineID string
+	connID    string
 	ch        chan MachineInboundResult
 }
 
@@ -242,22 +244,46 @@ func (d *Dispatcher) ReadProjectFile(ctx context.Context, machineID, orgID, work
 }
 
 func (d *Dispatcher) roundTrip(ctx context.Context, machineID string, frame MachineOutboundFrame, timeout time.Duration) (MachineInboundResult, error) {
+	if err := ctx.Err(); err != nil {
+		return MachineInboundResult{}, err
+	}
 	ch := make(chan MachineInboundResult, 1)
 	d.mu.Lock()
 	d.pending[frame.RequestID] = pendingEntry{machineID: machineID, ch: ch}
 	d.mu.Unlock()
-	cleanup := func() {
+	cleanup := func() (pendingEntry, bool) {
 		d.mu.Lock()
-		delete(d.pending, frame.RequestID)
+		entry, wasPending := d.pending[frame.RequestID]
+		if wasPending {
+			delete(d.pending, frame.RequestID)
+		}
 		d.mu.Unlock()
+		return entry, wasPending
 	}
 
-	if err := d.sender.SendToMachine(ctx, machineID, frame); err != nil {
+	connID, err := d.sender.SendToMachine(ctx, machineID, frame)
+	if err != nil {
 		cleanup()
 		if errors.Is(err, ErrMachineOffline) {
 			return MachineInboundResult{}, ErrMachineOffline
 		}
 		return MachineInboundResult{}, fmt.Errorf("send to machine: %w", err)
+	}
+
+	if connID != "" {
+		d.mu.Lock()
+		if entry, ok := d.pending[frame.RequestID]; ok {
+			entry.connID = connID
+			d.pending[frame.RequestID] = entry
+		}
+		d.mu.Unlock()
+	}
+
+	if err := ctx.Err(); err != nil {
+		if entry, wasPending := cleanup(); wasPending && frame.Type == "tool_dispatch" {
+			d.sender.CancelTool(machineID, frame.OrgID, entry.connID, frame.RequestID)
+		}
+		return MachineInboundResult{}, err
 	}
 
 	timer := time.NewTimer(timeout)
@@ -267,10 +293,14 @@ func (d *Dispatcher) roundTrip(ctx context.Context, machineID string, frame Mach
 	case res := <-ch:
 		return res, nil
 	case <-ctx.Done():
-		cleanup()
+		if entry, wasPending := cleanup(); wasPending && frame.Type == "tool_dispatch" {
+			d.sender.CancelTool(machineID, frame.OrgID, entry.connID, frame.RequestID)
+		}
 		return MachineInboundResult{}, ctx.Err()
 	case <-timer.C:
-		cleanup()
+		if entry, wasPending := cleanup(); wasPending && frame.Type == "tool_dispatch" {
+			d.sender.CancelTool(machineID, frame.OrgID, entry.connID, frame.RequestID)
+		}
 		return MachineInboundResult{}, ErrMachineTimeout
 	}
 }

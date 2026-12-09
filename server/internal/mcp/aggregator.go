@@ -17,18 +17,51 @@ import (
 // ToolNamespaceSep separates the connection slug from the upstream tool name.
 const ToolNamespaceSep = "__"
 
-// NamespaceTool builds the unambiguous aggregated tool name "<conn_slug>__<tool_name>".
+// NamespaceTool builds the default aggregated tool name "<conn_slug>__<tool_name>".
 func NamespaceTool(serverSlug, toolName string) string {
 	return serverSlug + ToolNamespaceSep + toolName
 }
 
-// SplitNamespacedTool splits "<conn_slug>__<tool_name>" into its connection slug and upstream tool name.
+// SplitNamespacedTool splits "<conn_slug>__<tool_name>" on the first separator.
+// Connection slugs may themselves contain "__"; Aggregator resolves tools using
+// its per-member route table and enabled connection prefixes rather than this helper.
 func SplitNamespacedTool(namespaced string) (serverSlug, toolName string, ok bool) {
 	idx := strings.Index(namespaced, ToolNamespaceSep)
 	if idx <= 0 || idx+len(ToolNamespaceSep) >= len(namespaced) {
 		return "", "", false
 	}
 	return namespaced[:idx], namespaced[idx+len(ToolNamespaceSep):], true
+}
+
+func serverIDTag(serverID string) string {
+	clean := strings.ToLower(strings.ReplaceAll(serverID, "-", ""))
+	if len(clean) >= 8 {
+		// Use the trailing hex characters so UUIDv7 IDs created in the same
+		// timestamp window still get distinct disambiguation tags.
+		return clean[len(clean)-8:]
+	}
+	return clean
+}
+
+func serverIDTags(serverID string) []string {
+	clean := strings.ToLower(strings.ReplaceAll(serverID, "-", ""))
+	if clean == "" {
+		return nil
+	}
+	if len(clean) <= 8 {
+		return []string{clean}
+	}
+	return []string{clean[len(clean)-8:], clean}
+}
+
+func disambiguateToolName(serverSlug, tag, toolName string) string {
+	return serverSlug + ToolNamespaceSep + tag + ToolNamespaceSep + toolName
+}
+
+type toolRoute struct {
+	serverID     string
+	serverName   string
+	upstreamTool string
 }
 
 // ActorIdentity identifies the authenticated Member on whose behalf an MCP request runs.
@@ -74,6 +107,9 @@ type Aggregator struct {
 	client   *Client
 	policy   URLPolicy
 	resolver ActorResolver
+
+	routesMu sync.RWMutex
+	routes   map[string]map[string]toolRoute
 }
 
 // NewAggregator creates a personal MCP Aggregator.
@@ -89,6 +125,49 @@ func NewAggregator(store *Store, client *Client, policy URLPolicy, resolver Acto
 		client:   client,
 		policy:   policy,
 		resolver: resolver,
+		routes:   make(map[string]map[string]toolRoute),
+	}
+}
+
+func memberRouteKey(actor *ActorIdentity) string {
+	return actor.OrgID + ":" + actor.UserID
+}
+
+func (a *Aggregator) lookupMemberRoute(actor *ActorIdentity, advertisedName string) (toolRoute, bool) {
+	a.routesMu.RLock()
+	defer a.routesMu.RUnlock()
+	m := a.routes[memberRouteKey(actor)]
+	if m == nil {
+		return toolRoute{}, false
+	}
+	r, ok := m[advertisedName]
+	return r, ok
+}
+
+func (a *Aggregator) setMemberRoutes(actor *ActorIdentity, routes map[string]toolRoute) {
+	key := memberRouteKey(actor)
+	a.routesMu.Lock()
+	defer a.routesMu.Unlock()
+	if len(routes) == 0 {
+		delete(a.routes, key)
+		return
+	}
+	if a.routes == nil {
+		a.routes = make(map[string]map[string]toolRoute)
+	}
+	a.routes[key] = routes
+}
+
+func (a *Aggregator) deleteMemberRoute(actor *ActorIdentity, advertisedName string, expected toolRoute) {
+	key := memberRouteKey(actor)
+	a.routesMu.Lock()
+	defer a.routesMu.Unlock()
+	m := a.routes[key]
+	if m == nil {
+		return
+	}
+	if cur, ok := m[advertisedName]; ok && cur == expected {
+		delete(m, advertisedName)
 	}
 }
 
@@ -183,11 +262,12 @@ func (a *Aggregator) listMemberTools(ctx context.Context, actor *ActorIdentity) 
 		return nil, fmt.Errorf("load personal MCP servers: %w", err)
 	}
 	if len(rows) == 0 {
+		a.setMemberRoutes(actor, nil)
 		return []Tool{}, nil
 	}
 
 	type serverTools struct {
-		index int
+		srv   ServerRow
 		tools []Tool
 	}
 	results := make([]serverTools, len(rows))
@@ -208,34 +288,93 @@ func (a *Aggregator) listMemberTools(ctx context.Context, actor *ActorIdentity) 
 			if err != nil {
 				return
 			}
-			namespaced := make([]Tool, 0, len(tools))
-			for _, t := range tools {
-				schema := t.InputSchema
-				if len(schema) == 0 {
-					schema = json.RawMessage(`{"type":"object","properties":{}}`)
-				}
-				desc := t.Description
-				if desc == "" {
-					desc = fmt.Sprintf("Personal MCP tool %s on %s", t.Name, srv.Name)
-				} else {
-					desc = fmt.Sprintf("[%s] %s", srv.Name, desc)
-				}
-				namespaced = append(namespaced, Tool{
-					Name:        NamespaceTool(srv.Name, t.Name),
-					Description: desc,
-					InputSchema: schema,
-					Annotations: t.Annotations,
-				})
-			}
-			results[idx] = serverTools{index: idx, tools: namespaced}
+			results[idx] = serverTools{srv: srv, tools: tools}
 		}(i, row)
 	}
 	wg.Wait()
 
-	out := make([]Tool, 0)
-	for _, r := range results {
-		out = append(out, r.tools...)
+	type advertisedEntry struct {
+		srv      ServerRow
+		upstream Tool
+		name     string
+		disambig bool
 	}
+	entries := make([]advertisedEntry, 0)
+	for _, r := range results {
+		for _, t := range r.tools {
+			entries = append(entries, advertisedEntry{
+				srv:      r.srv,
+				upstream: t,
+				name:     NamespaceTool(r.srv.Name, t.Name),
+			})
+		}
+	}
+
+	// Disambiguate any advertised-name collisions across the Member's enabled connections
+	// using a deterministic per-connection ID tag.
+	for pass := 0; pass < 2; pass++ {
+		counts := make(map[string]int, len(entries))
+		for _, e := range entries {
+			counts[e.name]++
+		}
+		changed := false
+		for i := range entries {
+			if counts[entries[i].name] > 1 && !entries[i].disambig {
+				tag := serverIDTag(entries[i].srv.ID)
+				if tag != "" {
+					entries[i].name = disambiguateToolName(entries[i].srv.Name, tag, entries[i].upstream.Name)
+					entries[i].disambig = true
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	// If two distinct connections share the short ID tag, fall back to the full ID.
+	counts := make(map[string]int, len(entries))
+	for _, e := range entries {
+		counts[e.name]++
+	}
+	for i := range entries {
+		if counts[entries[i].name] > 1 {
+			fullID := strings.ToLower(strings.ReplaceAll(entries[i].srv.ID, "-", ""))
+			if fullID != "" {
+				entries[i].name = disambiguateToolName(entries[i].srv.Name, fullID, entries[i].upstream.Name)
+			}
+		}
+	}
+
+	out := make([]Tool, 0, len(entries))
+	routes := make(map[string]toolRoute, len(entries))
+	for _, e := range entries {
+		if _, dup := routes[e.name]; dup {
+			continue
+		}
+		schema := e.upstream.InputSchema
+		if len(schema) == 0 {
+			schema = json.RawMessage(`{"type":"object","properties":{}}`)
+		}
+		desc := e.upstream.Description
+		if desc == "" {
+			desc = fmt.Sprintf("Personal MCP tool %s on %s", e.upstream.Name, e.srv.Name)
+		} else {
+			desc = fmt.Sprintf("[%s] %s", e.srv.Name, desc)
+		}
+		out = append(out, Tool{
+			Name:        e.name,
+			Description: desc,
+			InputSchema: schema,
+			Annotations: e.upstream.Annotations,
+		})
+		routes[e.name] = toolRoute{
+			serverID:     e.srv.ID,
+			serverName:   e.srv.Name,
+			upstreamTool: e.upstream.Name,
+		}
+	}
+	a.setMemberRoutes(actor, routes)
 	return out, nil
 }
 
@@ -267,19 +406,110 @@ func (a *Aggregator) callMemberTool(
 	namespacedName string,
 	args map[string]any,
 ) (map[string]any, *rpcError) {
-	serverSlug, toolName, ok := SplitNamespacedTool(namespacedName)
+	// Step 1: Resolve through the Member's cached route table when available.
+	if route, ok := a.lookupMemberRoute(actor, namespacedName); ok {
+		// Re-fetch strictly scoped to (actor.OrgID, actor.UserID); revoked or disabled
+		// connections immediately fail closed.
+		srv, err := a.store.Get(ctx, actor.OrgID, actor.UserID, route.serverID)
+		if err != nil {
+			return nil, &rpcError{Code: -32603, Message: "failed to look up personal MCP connection"}
+		}
+		if srv == nil || !srv.Enabled {
+			a.deleteMemberRoute(actor, namespacedName, route)
+			return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("personal MCP connection %q is unavailable or disabled", route.serverName)}
+		}
+		if srv.Name == route.serverName {
+			return a.dispatchToolCall(ctx, srv, route.upstreamTool, args)
+		}
+		// The connection was renamed; discard the stale entry and re-resolve below.
+		a.deleteMemberRoute(actor, namespacedName, route)
+	}
+
+	// Step 2: Cache miss (cold Aggregator or direct tools/call without prior tools/list).
+	rows, err := a.store.ListEnabled(ctx, actor.OrgID, actor.UserID)
+	if err != nil {
+		return nil, &rpcError{Code: -32603, Message: "failed to look up personal MCP connections"}
+	}
+
+	type candidate struct {
+		srv          *ServerRow
+		upstreamTool string
+	}
+
+	// First check disambiguated "<srv.Name>__<idTag>__<tool>" names.
+	disambigMatches := make([]candidate, 0, 1)
+	for i := range rows {
+		srv := &rows[i]
+		for _, tag := range serverIDTags(srv.ID) {
+			prefix := srv.Name + ToolNamespaceSep + tag + ToolNamespaceSep
+			if strings.HasPrefix(namespacedName, prefix) && len(namespacedName) > len(prefix) {
+				disambigMatches = append(disambigMatches, candidate{
+					srv:          srv,
+					upstreamTool: namespacedName[len(prefix):],
+				})
+				break
+			}
+		}
+	}
+	if len(disambigMatches) == 1 {
+		dm := disambigMatches[0]
+		ambiguousWithServerSlug := false
+		for i := range rows {
+			if rows[i].ID != dm.srv.ID && strings.HasPrefix(namespacedName, rows[i].Name+ToolNamespaceSep) && len(rows[i].Name) > len(dm.srv.Name) {
+				ambiguousWithServerSlug = true
+				break
+			}
+		}
+		if !ambiguousWithServerSlug {
+			return a.dispatchToolCall(ctx, dm.srv, dm.upstreamTool, args)
+		}
+	}
+
+	// Next check plain "<srv.Name>__<tool>" prefixes across all enabled connections.
+	matches := make([]candidate, 0, 2)
+	for i := range rows {
+		srv := &rows[i]
+		prefix := srv.Name + ToolNamespaceSep
+		if strings.HasPrefix(namespacedName, prefix) && len(namespacedName) > len(prefix) {
+			matches = append(matches, candidate{
+				srv:          srv,
+				upstreamTool: namespacedName[len(prefix):],
+			})
+		}
+	}
+	if len(matches) == 0 && len(disambigMatches) == 0 {
+		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown personal MCP tool %q", namespacedName)}
+	}
+	if len(matches) == 1 && len(disambigMatches) == 0 {
+		return a.dispatchToolCall(ctx, matches[0].srv, matches[0].upstreamTool, args)
+	}
+
+	// Multiple enabled connections match as prefixes (e.g. both "team" and "team__github").
+	// Populate the exact route table from live upstream tool lists and re-lookup.
+	if _, err := a.listMemberTools(ctx, actor); err != nil {
+		return nil, &rpcError{Code: -32603, Message: "failed to resolve personal MCP tools"}
+	}
+	route, ok := a.lookupMemberRoute(actor, namespacedName)
 	if !ok {
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown personal MCP tool %q", namespacedName)}
 	}
-	// Re-fetch strictly scoped to (actor.OrgID, actor.UserID); revoked or disabled
-	// connections immediately fail closed.
-	srv, err := a.store.GetByName(ctx, actor.OrgID, actor.UserID, serverSlug)
+	srv, err := a.store.Get(ctx, actor.OrgID, actor.UserID, route.serverID)
 	if err != nil {
 		return nil, &rpcError{Code: -32603, Message: "failed to look up personal MCP connection"}
 	}
-	if srv == nil || !srv.Enabled {
-		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("personal MCP connection %q is unavailable or disabled", serverSlug)}
+	if srv == nil || !srv.Enabled || srv.Name != route.serverName {
+		a.deleteMemberRoute(actor, namespacedName, route)
+		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("personal MCP connection %q is unavailable or disabled", route.serverName)}
 	}
+	return a.dispatchToolCall(ctx, srv, route.upstreamTool, args)
+}
+
+func (a *Aggregator) dispatchToolCall(
+	ctx context.Context,
+	srv *ServerRow,
+	toolName string,
+	args map[string]any,
+) (map[string]any, *rpcError) {
 	if _, err := ValidateURL(ctx, srv.URL, a.policy); err != nil {
 		return nil, &rpcError{Code: -32602, Message: err.Error()}
 	}

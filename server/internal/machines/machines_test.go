@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -78,14 +79,44 @@ func TestExecPolicyBaseRules(t *testing.T) {
 	}
 }
 
+type recordedCancel struct {
+	machineID string
+	orgID     string
+	connID    string
+	callID    string
+}
+
 type fakeMachineTransport struct {
 	mu              sync.Mutex
 	online          map[string]bool
+	connIDs         map[string]string
 	files           map[string][]byte // path -> raw bytes
 	execOut         string
 	disp            *machines.Dispatcher
 	displaced       []string
 	dispatchedTools []string
+	holdTools       bool
+	dispatchedCh    chan machines.MachineOutboundFrame
+	cancellations   []recordedCancel
+}
+
+func (f *fakeMachineTransport) CancelTool(machineID, orgID, connID, callID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancellations = append(f.cancellations, recordedCancel{
+		machineID: machineID,
+		orgID:     orgID,
+		connID:    connID,
+		callID:    callID,
+	})
+}
+
+func (f *fakeMachineTransport) snapshotCancellations() []recordedCancel {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]recordedCancel, len(f.cancellations))
+	copy(out, f.cancellations)
+	return out
 }
 
 func (f *fakeMachineTransport) lastDispatchedTool() string {
@@ -110,13 +141,29 @@ func (f *fakeMachineTransport) DisplaceMachine(machineID string) {
 	f.online[machineID] = false
 }
 
-func (f *fakeMachineTransport) SendToMachine(_ context.Context, machineID string, frame machines.MachineOutboundFrame) error {
+func (f *fakeMachineTransport) SendToMachine(_ context.Context, machineID string, frame machines.MachineOutboundFrame) (string, error) {
 	f.mu.Lock()
 	if !f.online[machineID] {
 		f.mu.Unlock()
-		return machines.ErrMachineOffline
+		return "", machines.ErrMachineOffline
 	}
+	connID := f.connIDs[machineID]
+	if connID == "" {
+		connID = "conn-" + machineID
+	}
+	hold := f.holdTools
+	dispatchedCh := f.dispatchedCh
 	f.mu.Unlock()
+
+	if dispatchedCh != nil {
+		select {
+		case dispatchedCh <- frame:
+		default:
+		}
+	}
+	if hold {
+		return connID, nil
+	}
 
 	go func() {
 		f.mu.Lock()
@@ -274,7 +321,7 @@ func (f *fakeMachineTransport) SendToMachine(_ context.Context, machineID string
 			})
 		}
 	}()
-	return nil
+	return connID, nil
 }
 
 type staticActorResolver struct {
@@ -979,4 +1026,141 @@ func TestApprovalClaimImmutableTargetBinding(t *testing.T) {
 	if ok, err := store.Claim(ctx, baseClaim); err != nil || ok {
 		t.Fatalf("expected replay claim to fail, got ok=%v err=%v", ok, err)
 	}
+}
+
+func TestMachineToolCancelDispatcher(t *testing.T) {
+	orgID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+	machineID := "WORKSTATION-A"
+
+	t.Run("context cancel sends correlated CancelTool before returning", func(t *testing.T) {
+		transport := &fakeMachineTransport{
+			online:       map[string]bool{machineID: true},
+			connIDs:      map[string]string{machineID: "conn-cancel-1"},
+			holdTools:    true,
+			dispatchedCh: make(chan machines.MachineOutboundFrame, 1),
+		}
+		disp := machines.NewDispatcher(transport, 5*time.Second)
+		transport.disp = disp
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := disp.Dispatch(ctx, machines.ToolDispatchRequest{
+				MachineID: machineID,
+				OrgID:     orgID,
+				ChatID:    chatID,
+				Tool:      "execute",
+				Args:      map[string]any{"command": "sleep 60"},
+				Workdir:   "/home/user/demo",
+				Timeout:   5 * time.Second,
+			})
+			errCh <- err
+		}()
+
+		var dispatched machines.MachineOutboundFrame
+		select {
+		case dispatched = <-transport.dispatchedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for tool_dispatch")
+		}
+
+		cancel()
+
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled, got %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for Dispatch to return after cancel")
+		}
+
+		cancels := transport.snapshotCancellations()
+		if len(cancels) != 1 {
+			t.Fatalf("expected exactly 1 CancelTool call, got %d (%+v)", len(cancels), cancels)
+		}
+		want := recordedCancel{
+			machineID: machineID,
+			orgID:     orgID,
+			connID:    "conn-cancel-1",
+			callID:    dispatched.RequestID,
+		}
+		if cancels[0] != want {
+			t.Fatalf("CancelTool = %+v, want %+v", cancels[0], want)
+		}
+	})
+
+	t.Run("dispatch timeout sends correlated CancelTool before returning", func(t *testing.T) {
+		transport := &fakeMachineTransport{
+			online:       map[string]bool{machineID: true},
+			connIDs:      map[string]string{machineID: "conn-timeout-2"},
+			holdTools:    true,
+			dispatchedCh: make(chan machines.MachineOutboundFrame, 1),
+		}
+		disp := machines.NewDispatcher(transport, 5*time.Second)
+		transport.disp = disp
+
+		_, err := disp.Dispatch(context.Background(), machines.ToolDispatchRequest{
+			MachineID: machineID,
+			OrgID:     orgID,
+			ChatID:    chatID,
+			Tool:      "execute",
+			Args:      map[string]any{"command": "sleep 60"},
+			Workdir:   "/home/user/demo",
+			Timeout:   40 * time.Millisecond,
+		})
+		if !errors.Is(err, machines.ErrMachineTimeout) {
+			t.Fatalf("expected ErrMachineTimeout, got %v", err)
+		}
+
+		var dispatched machines.MachineOutboundFrame
+		select {
+		case dispatched = <-transport.dispatchedCh:
+		default:
+			t.Fatal("expected dispatched frame to be recorded")
+		}
+
+		cancels := transport.snapshotCancellations()
+		if len(cancels) != 1 {
+			t.Fatalf("expected exactly 1 CancelTool call, got %d (%+v)", len(cancels), cancels)
+		}
+		want := recordedCancel{
+			machineID: machineID,
+			orgID:     orgID,
+			connID:    "conn-timeout-2",
+			callID:    dispatched.RequestID,
+		}
+		if cancels[0] != want {
+			t.Fatalf("CancelTool = %+v, want %+v", cancels[0], want)
+		}
+	})
+
+	t.Run("normal completion does not send CancelTool", func(t *testing.T) {
+		transport := &fakeMachineTransport{
+			online:  map[string]bool{machineID: true},
+			connIDs: map[string]string{machineID: "conn-ok-3"},
+		}
+		disp := machines.NewDispatcher(transport, 5*time.Second)
+		transport.disp = disp
+
+		out, err := disp.Dispatch(context.Background(), machines.ToolDispatchRequest{
+			MachineID: machineID,
+			OrgID:     orgID,
+			ChatID:    chatID,
+			Tool:      "execute",
+			Args:      map[string]any{"command": "git status"},
+			Workdir:   "/home/user/demo",
+			Timeout:   5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("unexpected Dispatch error: %v", err)
+		}
+		if out == nil || out.IsError || !strings.Contains(out.Content, "git status") {
+			t.Fatalf("unexpected outcome: %+v", out)
+		}
+		if cancels := transport.snapshotCancellations(); len(cancels) != 0 {
+			t.Fatalf("expected 0 CancelTool calls on normal completion, got %+v", cancels)
+		}
+	})
 }

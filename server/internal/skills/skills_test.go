@@ -262,12 +262,20 @@ func TestSkillsCRUDRegistryBundleAnalyticsAndTurnDiscovery(t *testing.T) {
 	if err := svc.RecordRead(ctx, fx.orgID, ctrl.ID, fx.bob.ID); err != nil {
 		t.Fatalf("record read 2: %v", err)
 	}
-	// Insert a 10-day-old read (counts in 30d + total, NOT 7d) and a 45-day-old read (counts in total only).
+	// Insert a 10-day-old read (in 14d series + 30d/total, outside 7d), a 20-day-old read
+	// (in 30d/total, outside 14d series and 7d), and a 45-day-old read by a distinct user
+	// (excluded from total, unique_readers, last_30d, last_7d, and series).
 	if _, err := pool.Exec(ctx,
 		"INSERT INTO skill_read_events (id, org_id, skill_id, user_id, created_at) VALUES ($1, $2, $3, $4, now() - interval '10 days')",
 		crypto.UUIDv7(), fx.orgID, ctrl.ID, fx.alice.ID,
 	); err != nil {
 		t.Fatalf("insert 10d read: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		"INSERT INTO skill_read_events (id, org_id, skill_id, user_id, created_at) VALUES ($1, $2, $3, $4, now() - interval '20 days')",
+		crypto.UUIDv7(), fx.orgID, ctrl.ID, fx.bob.ID,
+	); err != nil {
+		t.Fatalf("insert 20d read: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
 		"INSERT INTO skill_read_events (id, org_id, skill_id, user_id, created_at) VALUES ($1, $2, $3, $4, now() - interval '45 days')",
@@ -276,18 +284,46 @@ func TestSkillsCRUDRegistryBundleAnalyticsAndTurnDiscovery(t *testing.T) {
 		t.Fatalf("insert 45d read: %v", err)
 	}
 
-	stats, err := svc.ReadStats(ctx, fx.orgID, ctrl.ID)
-	if err != nil {
-		t.Fatalf("ReadStats: %v", err)
-	}
-	if stats.Total != 4 || stats.UniqueReaders != 3 || stats.Last7Days != 2 || stats.Last30Days != 3 {
-		t.Fatalf("unexpected ReadStats: %+v", stats)
-	}
-	if len(stats.Series) < 2 {
-		t.Fatalf("expected >=2 daily buckets in series, got %+v", stats.Series)
+	assertReadStats := func(label string, got *skills.ReadStats) {
+		t.Helper()
+		if got == nil {
+			t.Fatalf("%s: expected non-nil ReadStats", label)
+		}
+		if got.Total != 4 || got.Last30Days != got.Total || got.UniqueReaders != 2 || got.Last7Days != 2 {
+			t.Fatalf("%s: unexpected ReadStats: %+v (want total=4 last_30d=4 unique_readers=2 last_7d=2)", label, got)
+		}
+		if len(got.Series) < 2 {
+			t.Fatalf("%s: expected >=2 daily buckets in 14-day series, got %+v", label, got.Series)
+		}
+		cutoff14d := time.Now().UTC().AddDate(0, 0, -15).Format("2006-01-02")
+		seriesReads := 0
+		for _, pt := range got.Series {
+			if _, err := time.Parse("2006-01-02", pt.Day); err != nil {
+				t.Fatalf("%s: invalid series day %q: %v", label, pt.Day, err)
+			}
+			if pt.Day < cutoff14d {
+				t.Fatalf("%s: series day %q outside 14-day window (cutoff %q)", label, pt.Day, cutoff14d)
+			}
+			seriesReads += pt.Reads
+		}
+		if seriesReads != 3 {
+			t.Fatalf("%s: expected 3 reads inside 14-day series (excluding 20d and 45d reads), got %d (%+v)", label, seriesReads, got.Series)
+		}
 	}
 
-	// Verify GET /api/v1/skills/deploy-checklist includes PG read_stats.
+	storeStats, err := store.ReadStats(ctx, fx.orgID, ctrl.ID)
+	if err != nil {
+		t.Fatalf("store.ReadStats: %v", err)
+	}
+	assertReadStats("store.ReadStats", storeStats)
+
+	stats, err := svc.ReadStats(ctx, fx.orgID, ctrl.ID)
+	if err != nil {
+		t.Fatalf("svc.ReadStats: %v", err)
+	}
+	assertReadStats("svc.ReadStats", stats)
+
+	// Verify GET /api/v1/skills/deploy-checklist includes bounded PG read_stats.
 	st, raw = doJSON(http.MethodGet, "/api/v1/skills/deploy-checklist", "alice", nil)
 	if st != http.StatusOK {
 		t.Fatalf("GET skill detail: %d %s", st, string(raw))
@@ -296,9 +332,7 @@ func TestSkillsCRUDRegistryBundleAnalyticsAndTurnDiscovery(t *testing.T) {
 	if err := json.Unmarshal(raw, &detail); err != nil {
 		t.Fatalf("unmarshal detail: %v", err)
 	}
-	if detail.ReadStats == nil || detail.ReadStats.Total != 4 || detail.ReadStats.UniqueReaders != 3 {
-		t.Fatalf("detail missing expected PG read_stats: %+v", detail.ReadStats)
-	}
+	assertReadStats("GET /api/v1/skills/deploy-checklist", detail.ReadStats)
 
 	// 8. Registry publish + admin review gate.
 	regBundle, err := skills.PackBundle(map[string][]byte{

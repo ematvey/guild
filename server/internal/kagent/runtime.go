@@ -66,6 +66,9 @@ type OrgSettingsReader interface {
 	GetIdentity(ctx context.Context, orgID string) (*org.Identity, error)
 }
 
+// UserMessageAppender persists a user_message event for a Turn command.
+type UserMessageAppender func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error)
+
 // Runtime orchestrates hosted kagent Turns, queue drain, stop-and-send, compaction,
 // context occupancy, usage persistence, and startup recovery.
 type Runtime struct {
@@ -104,6 +107,7 @@ type Runtime struct {
 	admissionAbsentWindow time.Duration
 	pollBackoff           time.Duration
 	persistRetryBackoff   time.Duration
+	userMessageAppender   UserMessageAppender
 }
 
 // RuntimeOption configures optional collaborators on Runtime.
@@ -118,6 +122,9 @@ func WithAdmissionToken(fn AdmissionTokenProvider) RuntimeOption { return func(r
 func WithTelemetryEmitter(e *telemetry.Emitter) RuntimeOption    { return func(r *Runtime) { r.emitter = e } }
 func WithLogger(l *slog.Logger) RuntimeOption                    { return func(r *Runtime) { r.logger = l } }
 func WithPersistRetryBackoff(d time.Duration) RuntimeOption      { return func(r *Runtime) { r.persistRetryBackoff = d } }
+func WithUserMessageAppender(fn UserMessageAppender) RuntimeOption {
+	return func(r *Runtime) { r.userMessageAppender = fn }
+}
 
 // NewRuntime creates a hosted kagent Turn orchestrator.
 func NewRuntime(
@@ -438,14 +445,20 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	allAttachments, _ := r.store.ListAttachments(ctx, cmd.OrgID, cmd.ChatID)
 	chips, inlineText, mediaParts := r.buildTurnAttachments(ctx, cmd.OrgID, cmd.Payload.AttachmentIDs, allAttachments)
 
-	// Persist user_message event idempotently under command.ID.
+	// Persist user_message event idempotently under command.ID before dispatching upstream.
 	userPayload := map[string]any{
 		"type":        "user_message",
 		"content":     cmd.MemberText,
 		"attachments": chips,
 	}
-	if _, _, err := r.store.AppendEvent(ctx, cmd.ChatID, cmd.ID, "user_message", userPayload); err != nil {
-		r.logger.Warn("append user_message failed", "chat_id", cmd.ChatID, "err", err)
+	if err := r.persistUserMessage(ctx, cmd, userPayload); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		r.logger.Error("persist user_message failed; aborting upstream dispatch",
+			"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+		_ = r.settleFailed(cmd, "failed to persist user message before dispatch")
+		return
 	}
 
 	// Fire asynchronous Thread title generation on first message.
@@ -2054,11 +2067,59 @@ func (r *Runtime) persistTerminalSettlement(
 	})
 }
 
+func (r *Runtime) persistUserMessage(ctx context.Context, cmd *threads.KagentCommand, userPayload map[string]any) error {
+	appender := r.userMessageAppender
+	if appender == nil {
+		appender = r.store.AppendEvent
+	}
+	const maxPersistAttempts = 3
+	retryBackoff := r.persistRetryBackoff
+	if retryBackoff <= 0 {
+		retryBackoff = 50 * time.Millisecond
+	}
+	var lastErr error
+	for attempt := 0; attempt < maxPersistAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if attempt > 0 {
+			t := time.NewTimer(retryBackoff)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return ctx.Err()
+			case <-r.ctx.Done():
+				t.Stop()
+				return r.ctx.Err()
+			case <-t.C:
+			}
+			retryBackoff *= 2
+		}
+		if _, _, lastErr = appender(ctx, cmd.ChatID, cmd.ID, "user_message", userPayload); lastErr == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.logger.Warn("persist user_message attempt failed",
+			"chat_id", cmd.ChatID, "command_id", cmd.ID, "attempt", attempt+1, "err", lastErr)
+	}
+	return lastErr
+}
+
+func (r *Runtime) settleFailed(cmd *threads.KagentCommand, reason string) error {
+	return r.settleWithFailure(cmd, nil, TaskUsage{}, reason)
+}
+
 // settle ensures single terminal settlement per Run, binds staged hosted files to
 // the completing assistant_message event (even on file-less turns!), projects the
 // terminal agent_runs row atomically, records PG usage_events once per execution,
 // and drains the next queued command.
 func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUsage) error {
+	return r.settleWithFailure(cmd, task, usage, "")
+}
+
+func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, usage TaskUsage, failureReason string) error {
 	r.settlingMu.Lock()
 	if _, active := r.settling[cmd.ID]; active {
 		r.settlingMu.Unlock()
@@ -2083,7 +2144,10 @@ func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUs
 		terminalStatus = "failed"
 		runStatus = "failed"
 		failed = true
-		errMsg = "upstream task did not settle"
+		errMsg = failureReason
+		if errMsg == "" {
+			errMsg = "upstream task did not settle"
+		}
 	} else {
 		switch task.Status.State {
 		case "TASK_STATE_CANCELED", "canceled":

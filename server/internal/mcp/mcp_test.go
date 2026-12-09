@@ -553,3 +553,257 @@ func TestPersonalMCPOAuthFlowAndTokenRefresh(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func startCustomUpstreamMCP(t *testing.T, serverTag string, toolNames []string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		writeReply := func(result any) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  result,
+			})
+		}
+		switch req.Method {
+		case "initialize":
+			writeReply(map[string]any{
+				"protocolVersion": mcp.ProtocolVersion,
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]string{"name": serverTag, "version": "1.0.0"},
+			})
+		case "tools/list":
+			tools := make([]map[string]any, 0, len(toolNames))
+			for _, name := range toolNames {
+				tools = append(tools, map[string]any{
+					"name":        name,
+					"description": fmt.Sprintf("%s on %s", name, serverTag),
+					"inputSchema": map[string]any{
+						"type":       "object",
+						"properties": map[string]any{"q": map[string]any{"type": "string"}},
+					},
+				})
+			}
+			writeReply(map[string]any{"tools": tools})
+		case "tools/call":
+			var p struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			writeReply(map[string]any{
+				"content": []map[string]string{{
+					"type": "text",
+					"text": fmt.Sprintf("upstream=%s tool=%s q=%v", serverTag, p.Name, p.Arguments["q"]),
+				}},
+				"isError": false,
+			})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestPersonalMCPDoubleUnderscoreSlugsAndCollisions(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	_, alice, _ := seedMCPUsers(t, pool)
+	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	client := mcp.NewClient(policy)
+	store := mcp.NewStore(pool, masterKey)
+
+	actorResolver := mcp.ActorResolverFunc(func(_ *http.Request) (*mcp.ActorIdentity, error) {
+		return &mcp.ActorIdentity{OrgID: alice.OrgID, UserID: alice.ID, Role: alice.Role}, nil
+	})
+	newAggEndpoint := func() string {
+		agg := mcp.NewAggregator(store, client, policy, actorResolver)
+		mux := http.NewServeMux()
+		agg.RegisterRoutes(mux)
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+		return srv.URL + "/api/v1/internal/personal-mcp"
+	}
+
+	// Case 1: Single connection with "__" in slug ("team__github", tool "search").
+	teamGithubSrv := startCustomUpstreamMCP(t, "team-github-upstream", []string{"search"})
+	teamGithubRow, err := store.Create(ctx, alice.OrgID, alice.ID, "team__github", teamGithubSrv.URL, nil, true, nil)
+	if err != nil {
+		t.Fatalf("create team__github: %v", err)
+	}
+
+	warmURL := newAggEndpoint()
+	_, tools, err := client.ListTools(ctx, warmURL, nil)
+	if err != nil {
+		t.Fatalf("case 1 warm tools/list: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "team__github__search" {
+		t.Fatalf("case 1 expected advertised tool [team__github__search], got %+v", tools)
+	}
+	res, err := client.CallTool(ctx, warmURL, nil, "team__github__search", map[string]any{"q": "warm-1"})
+	if err != nil || res.IsError || res.Content != "upstream=team-github-upstream tool=search q=warm-1" {
+		t.Fatalf("case 1 warm tools/call mismatch: res=%+v err=%v", res, err)
+	}
+
+	// Cold aggregator (fresh instance without prior tools/list).
+	coldURL1 := newAggEndpoint()
+	res, err = client.CallTool(ctx, coldURL1, nil, "team__github__search", map[string]any{"q": "cold-1"})
+	if err != nil || res.IsError || res.Content != "upstream=team-github-upstream tool=search q=cold-1" {
+		t.Fatalf("case 1 cold tools/call mismatch: res=%+v err=%v", res, err)
+	}
+
+	// Case 2: Both "team" (tool "ping") AND "team__github" (tool "search") enabled.
+	teamPingSrv := startCustomUpstreamMCP(t, "team-ping-upstream", []string{"ping"})
+	teamRow, err := store.Create(ctx, alice.OrgID, alice.ID, "team", teamPingSrv.URL, nil, true, nil)
+	if err != nil {
+		t.Fatalf("create team: %v", err)
+	}
+
+	warmURL2 := newAggEndpoint()
+	_, tools, err = client.ListTools(ctx, warmURL2, nil)
+	if err != nil {
+		t.Fatalf("case 2 warm tools/list: %v", err)
+	}
+	gotNames := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		gotNames[tool.Name] = true
+	}
+	if !gotNames["team__ping"] || !gotNames["team__github__search"] || len(gotNames) != 2 {
+		t.Fatalf("case 2 expected team__ping and team__github__search, got %v", gotNames)
+	}
+	res, err = client.CallTool(ctx, warmURL2, nil, "team__github__search", map[string]any{"q": "warm-2"})
+	if err != nil || res.IsError || res.Content != "upstream=team-github-upstream tool=search q=warm-2" {
+		t.Fatalf("case 2 warm team__github__search routed wrong: res=%+v err=%v", res, err)
+	}
+	res, err = client.CallTool(ctx, warmURL2, nil, "team__ping", map[string]any{"q": "warm-ping"})
+	if err != nil || res.IsError || res.Content != "upstream=team-ping-upstream tool=ping q=warm-ping" {
+		t.Fatalf("case 2 warm team__ping routed wrong: res=%+v err=%v", res, err)
+	}
+
+	// Cold aggregator with both "team" and "team__github" enabled: must route to team__github, NOT team!
+	coldURL2 := newAggEndpoint()
+	res, err = client.CallTool(ctx, coldURL2, nil, "team__github__search", map[string]any{"q": "cold-2"})
+	if err != nil || res.IsError || res.Content != "upstream=team-github-upstream tool=search q=cold-2" {
+		t.Fatalf("case 2 cold team__github__search routed wrong: res=%+v err=%v", res, err)
+	}
+	coldURL2b := newAggEndpoint()
+	res, err = client.CallTool(ctx, coldURL2b, nil, "team__ping", map[string]any{"q": "cold-ping"})
+	if err != nil || res.IsError || res.Content != "upstream=team-ping-upstream tool=ping q=cold-ping" {
+		t.Fatalf("case 2 cold team__ping routed wrong: res=%+v err=%v", res, err)
+	}
+
+	// Case 4a: Disabling team__github after tools/list on warmURL2 must fail closed
+	// immediately and MUST NOT fall through to "team".
+	disabled := false
+	if _, err := store.Update(ctx, alice.OrgID, alice.ID, teamGithubRow.ID, mcp.UpdatePatch{Enabled: &disabled}); err != nil {
+		t.Fatalf("disable team__github: %v", err)
+	}
+	if _, err := client.CallTool(ctx, warmURL2, nil, "team__github__search", map[string]any{"q": "after-disable"}); err == nil {
+		t.Fatal("expected team__github__search to fail closed after disabling team__github")
+	}
+
+	// Re-enable team__github and verify deletion also fails closed after tools/list.
+	enabled := true
+	if _, err := store.Update(ctx, alice.OrgID, alice.ID, teamGithubRow.ID, mcp.UpdatePatch{Enabled: &enabled}); err != nil {
+		t.Fatalf("re-enable team__github: %v", err)
+	}
+	if _, _, err := client.ListTools(ctx, warmURL2, nil); err != nil {
+		t.Fatalf("re-list tools: %v", err)
+	}
+	if gone, err := store.Delete(ctx, alice.OrgID, alice.ID, teamGithubRow.ID); err != nil || !gone {
+		t.Fatalf("delete team__github: gone=%v err=%v", gone, err)
+	}
+	if _, err := client.CallTool(ctx, warmURL2, nil, "team__github__search", map[string]any{"q": "after-delete"}); err == nil {
+		t.Fatal("expected team__github__search to fail closed after deleting team__github")
+	}
+
+	// Case 3: Colliding tool names — "team" (tool "github__search") AND "team__github" (tool "search").
+	// Both produce the same naive concatenation "team__github__search".
+	teamCollidingSrv := startCustomUpstreamMCP(t, "team-colliding-upstream", []string{"github__search"})
+	if _, err := store.Update(ctx, alice.OrgID, alice.ID, teamRow.ID, mcp.UpdatePatch{URL: &teamCollidingSrv.URL}); err != nil {
+		t.Fatalf("update team url: %v", err)
+	}
+	teamGithubRow2, err := store.Create(ctx, alice.OrgID, alice.ID, "team__github", teamGithubSrv.URL, nil, true, nil)
+	if err != nil {
+		t.Fatalf("re-create team__github: %v", err)
+	}
+
+	warmURL3 := newAggEndpoint()
+	_, collidingTools, err := client.ListTools(ctx, warmURL3, nil)
+	if err != nil {
+		t.Fatalf("case 3 warm tools/list: %v", err)
+	}
+	if len(collidingTools) != 2 {
+		t.Fatalf("case 3 expected 2 distinct tools, got %d: %+v", len(collidingTools), collidingTools)
+	}
+	if collidingTools[0].Name == collidingTools[1].Name {
+		t.Fatalf("case 3 advertised duplicate tool name %q", collidingTools[0].Name)
+	}
+
+	var teamAdvName, teamGithubAdvName string
+	for _, tool := range collidingTools {
+		if strings.HasPrefix(tool.Name, "team__github__") {
+			teamGithubAdvName = tool.Name
+		} else if strings.HasPrefix(tool.Name, "team__") {
+			teamAdvName = tool.Name
+		}
+	}
+	if teamAdvName == "" || teamGithubAdvName == "" {
+		t.Fatalf("case 3 expected disambiguated names for both team and team__github, got %+v", collidingTools)
+	}
+
+	// Warm dispatch for both colliding tools.
+	res, err = client.CallTool(ctx, warmURL3, nil, teamAdvName, map[string]any{"q": "warm-team"})
+	if err != nil || res.IsError || res.Content != "upstream=team-colliding-upstream tool=github__search q=warm-team" {
+		t.Fatalf("case 3 warm call %q mismatch: res=%+v err=%v", teamAdvName, res, err)
+	}
+	res, err = client.CallTool(ctx, warmURL3, nil, teamGithubAdvName, map[string]any{"q": "warm-gh"})
+	if err != nil || res.IsError || res.Content != "upstream=team-github-upstream tool=search q=warm-gh" {
+		t.Fatalf("case 3 warm call %q mismatch: res=%+v err=%v", teamGithubAdvName, res, err)
+	}
+	// Ambiguous raw "team__github__search" must fail closed.
+	if _, err := client.CallTool(ctx, warmURL3, nil, "team__github__search", map[string]any{"q": "ambig-warm"}); err == nil {
+		t.Fatal("case 3 warm expected ambiguous team__github__search to fail closed")
+	}
+
+	// Cold dispatch for both colliding tools (fresh Aggregator instances without prior tools/list).
+	coldURL3a := newAggEndpoint()
+	res, err = client.CallTool(ctx, coldURL3a, nil, teamAdvName, map[string]any{"q": "cold-team"})
+	if err != nil || res.IsError || res.Content != "upstream=team-colliding-upstream tool=github__search q=cold-team" {
+		t.Fatalf("case 3 cold call %q mismatch: res=%+v err=%v", teamAdvName, res, err)
+	}
+	coldURL3b := newAggEndpoint()
+	res, err = client.CallTool(ctx, coldURL3b, nil, teamGithubAdvName, map[string]any{"q": "cold-gh"})
+	if err != nil || res.IsError || res.Content != "upstream=team-github-upstream tool=search q=cold-gh" {
+		t.Fatalf("case 3 cold call %q mismatch: res=%+v err=%v", teamGithubAdvName, res, err)
+	}
+	coldURL3c := newAggEndpoint()
+	if _, err := client.CallTool(ctx, coldURL3c, nil, "team__github__search", map[string]any{"q": "ambig-cold"}); err == nil {
+		t.Fatal("case 3 cold expected ambiguous team__github__search to fail closed")
+	}
+
+	// Disabling team__github after warm colliding list also fails closed for its disambiguated name.
+	if _, err := store.Update(ctx, alice.OrgID, alice.ID, teamGithubRow2.ID, mcp.UpdatePatch{Enabled: &disabled}); err != nil {
+		t.Fatalf("disable team__github2: %v", err)
+	}
+	if _, err := client.CallTool(ctx, warmURL3, nil, teamGithubAdvName, map[string]any{"q": "disabled"}); err == nil {
+		t.Fatalf("case 3 expected disabled %q to fail closed", teamGithubAdvName)
+	}
+}
