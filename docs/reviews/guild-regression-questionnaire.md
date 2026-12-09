@@ -22,7 +22,7 @@ Reply inline by ID. Short answers are enough. For any gap, choose **restore in G
 10. **Q10 · Routine migration and operations (G07–G09), decided.** [Members manage recurring Routines in Guild](guild-regression-review.md#g07-decision). Guild stores schedules and dispatches due occurrences to kagent as Tasks. Cutover for any already-linked native schedules needs to prevent duplicate execution. One-time reminders may be retired. [Routine runs deny approval requests automatically, remain visible to their owner in the existing UI, post failure notices, and auto-pause after three consecutive failed scheduled runs](guild-regression-review.md#g09-decision).
 11. **Q11 · Routine ownership (G08), decided.** [Routines belong to Members and deliver to Threads](guild-regression-review.md#g08-decision). Guild settings select the kagent Agent that executes them. A missing target is a configuration error.
 12. **Q12 · Coordinator and delegation (G10), decided.** [Retire Guild-managed background workers and the coordinator, preserve their history during migration, and mark it for future cleanup](guild-regression-review.md#g10-decision).
-13. **Q13 · Cost and quotas (G17).** [Agent Gateway owns usage accounting and spend enforcement](guild-regression-review.md#g17-decision). Is its Analytics view sufficient or does Guild need to display Gateway-derived usage? Which limits must be enforced per org, Team, Member or model, and what should the user see when a limit is reached?
+13. **Q13 · Cost and quotas (G17).** [Guild drops ClickHouse and aggregates token counts in PostgreSQL. Agent Gateway owns spend accounting and enforcement](guild-regression-review.md#g17-decision). Which limits must be enforced per org, Team, Member or model, and what should the user see when a limit is reached?
 14. **Q14 · Connectors and client compatibility (G18).** Which legacy consumers still exist for personal MCP/OAuth, integration scripts, compatible model endpoints or CLI model selection? For each, do you prefer a Guild compatibility layer, a supported migration or an announced cutoff?
 15. **Q15 · Operator configuration (G19).** Where should operators manage Agent models and tools, workspace identity and branding, telemetry and settings still exposed by legacy APIs? Which settings must be editable by org admins without deployment access?
 16. **Q16 · Acceptance and rollback.** Who signs off and what evidence is required? After scheduled or external actions have executed under kagent, what is the expected rollback behavior for schedules, pending work, history and any side effects?
@@ -35,7 +35,7 @@ Q02 Must ship / can follow / retirement:
 Q03 State to preserve and rehearsal data:
 Q07 Legacy Agents and pending work:
 Q09 Skills, files, Projects and client floor:
-Q13 Usage and quotas:
+Q13 Budget dimensions and limit feedback:
 Q14 Connectors and client compatibility:
 Q15 Configuration ownership:
 Q16 Acceptance and rollback:

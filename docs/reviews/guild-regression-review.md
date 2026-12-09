@@ -134,7 +134,9 @@ Render the context meter only after the Agent sends a valid occupancy report for
 
 ## G17 decision
 
-Agent Gateway owns hosted LLM usage accounting and spend-limit enforcement. Guild can display Gateway-derived data if a Guild view is required. Verify model pricing, attribution, and the configured budget behavior on the actual Gateway edition and deployment. The choice between the Gateway UI and a Guild view, and the required budget dimensions, remain open. See [Agent Gateway Analytics](https://agentgateway.dev/docs/kubernetes/latest/documentation/llm/cost-controls/dashboard/).
+PostgreSQL is Guild's only database. Remove Guild's ClickHouse dependency across runtime, reporting, configuration, and deployment. The removal covers usage reports, persisted trace and Activity paths, Skill-read analytics, and Guild's bundled ClickHouse integration. Each affected feature needs an explicit replacement or retirement before removal. Independently operated data connectors belong to Agent Gateway.
+
+Guild persists reported input and output token counts in PostgreSQL and aggregates them for its Usage view. Count each execution once, including across reconnect and reconciliation. Keep an unavailable measurement distinct from zero. Agent Gateway owns dollar accounting and spend-limit enforcement. Guild's token aggregates are operational usage and do not determine spend or budget decisions. The required budget dimensions and limit feedback remain open. See [Agent Gateway Analytics](https://agentgateway.dev/docs/kubernetes/latest/documentation/llm/cost-controls/dashboard/). Implementation is pending.
 
 ## Release decision
 
