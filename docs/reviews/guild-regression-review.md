@@ -116,6 +116,12 @@ Use a placeholder in the AgentTemplate system prompt for instructions composed d
 
 Implementation is pending. Skill install-on-use, publishing, and legacy Agent workspace browsing remain open.
 
+## G14 decision
+
+Automatically make current attachments available to the hosted Agent and keep earlier Thread attachments available for retrieval. Automatically deliver files the Agent produces for the Member to the Thread, including when the current message has no attachments. Preserve Thread access checks for file reads and delivery.
+
+Support audio attachments. A2A can carry audio as raw bytes or a URL with an audio MIME type. Verify that the selected harness and model consume it before claiming native audio understanding. A harness without native audio input still needs ordinary file access to the attachment. See [A2A Part](https://a2a-protocol.org/v1.0.1/specification/). Implementation and end-to-end verification are pending.
+
 ## Release decision
 
 The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.
