@@ -56,6 +56,26 @@ var (
 		{Name: "project_exec", Description: "Run a command in the bound Project on the paired machine.", RequireApproval: boolPtr(true)},
 	}
 
+	guildToolsStandardNames = []string{
+		"thread_history",
+		"thread_search",
+		"app_list",
+		"app_get",
+		"app_publish",
+		"app_update",
+		"app_share",
+		"skill_search",
+		"skill_read",
+		"skill_publish",
+		"list_routines",
+		"create_routine",
+		"update_routine",
+		"delete_routine",
+	}
+	guildToolsApprovalNames = []string{
+		"app_call_function",
+	}
+
 	reAgentSlug      = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 	reK8sLocalName   = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 	reControlChars   = regexp.MustCompile(`[\x00-\x1f\x7f]`)
@@ -1059,11 +1079,21 @@ func (s *RegistryService) ProvisionAssistant(ctx context.Context, orgID, name, h
 		},
 	}
 	if managed.GuildTools != "" {
-		tools = append(tools, K8sToolBinding{
-			MCP: &K8sMCPToolBinding{
-				Server: &K8sMCPServerRef{Kind: "RemoteMCPServer", Name: managed.GuildTools},
+		tools = append(tools,
+			K8sToolBinding{
+				MCP: &K8sMCPToolBinding{
+					Server: &K8sMCPServerRef{Kind: "RemoteMCPServer", Name: managed.GuildTools},
+					Tools:  append([]string(nil), guildToolsStandardNames...),
+				},
 			},
-		})
+			K8sToolBinding{
+				MCP: &K8sMCPToolBinding{
+					Server:          &K8sMCPServerRef{Kind: "RemoteMCPServer", Name: managed.GuildTools},
+					Tools:           append([]string(nil), guildToolsApprovalNames...),
+					RequireApproval: true,
+				},
+			},
+		)
 	}
 	if managed.PersonalMCP != "" {
 		tools = append(tools, K8sToolBinding{
@@ -1626,7 +1656,11 @@ func (s *RegistryService) ToolCatalog(ctx context.Context) (*ToolCatalogResponse
 		if item.Status != nil && item.Status.DiscoveredTools != nil {
 			discovered = make([]CatalogTool, 0, len(item.Status.DiscoveredTools))
 			for _, t := range item.Status.DiscoveredTools {
-				discovered = append(discovered, CatalogTool{Name: t.Name, Description: t.Description})
+				ct := CatalogTool{Name: t.Name, Description: t.Description}
+				if managed.GuildTools != "" && name == managed.GuildTools && containsString(guildToolsApprovalNames, t.Name) {
+					ct.RequireApproval = boolPtr(true)
+				}
+				discovered = append(discovered, ct)
 			}
 		}
 		servers = append(servers, ToolCatalogServer{
@@ -1716,6 +1750,7 @@ func (s *RegistryService) ConfigureTools(ctx context.Context, orgID, uid, server
 	}
 
 	grouped := server == GuildToolsCatalogServer
+	isGuildToolsServer := managed.GuildTools != "" && server == managed.GuildTools
 	isMachineServer := func(srvName string) bool {
 		for _, b := range machine {
 			if b.server == srvName {
@@ -1738,7 +1773,7 @@ func (s *RegistryService) ConfigureTools(ctx context.Context, orgID, uid, server
 		}
 	}
 
-	if !grouped && len(matches) > 1 {
+	if !grouped && !isGuildToolsServer && len(matches) > 1 {
 		return nil, regBadRequest("This MCP server has multiple bindings. Edit them in kagent.")
 	}
 	if grouped {
@@ -1791,6 +1826,34 @@ func (s *RegistryService) ConfigureTools(ctx context.Context, orgID, uid, server
 					Server:          &K8sMCPServerRef{Kind: "RemoteMCPServer", Name: b.server},
 					Tools:           selected,
 					RequireApproval: approvalRequired,
+				},
+			})
+		}
+	} else if isGuildToolsServer && len(deduped) > 0 {
+		standardTools := make([]string, 0, len(deduped))
+		approvalTools := make([]string, 0, len(guildToolsApprovalNames))
+		for _, t := range deduped {
+			if containsString(guildToolsApprovalNames, t) {
+				approvalTools = append(approvalTools, t)
+			} else {
+				standardTools = append(standardTools, t)
+			}
+		}
+		if len(standardTools) > 0 {
+			updatedTools = append(updatedTools, K8sToolBinding{
+				MCP: &K8sMCPToolBinding{
+					Server:          &K8sMCPServerRef{Kind: "RemoteMCPServer", Name: server},
+					Tools:           standardTools,
+					RequireApproval: false,
+				},
+			})
+		}
+		if len(approvalTools) > 0 {
+			updatedTools = append(updatedTools, K8sToolBinding{
+				MCP: &K8sMCPToolBinding{
+					Server:          &K8sMCPServerRef{Kind: "RemoteMCPServer", Name: server},
+					Tools:           approvalTools,
+					RequireApproval: true,
 				},
 			})
 		}

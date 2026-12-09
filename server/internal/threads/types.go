@@ -321,8 +321,10 @@ type SubmitTurnRequest struct {
 	AttachmentIDs []string            `json:"attachment_ids"`
 	ProjectID     *string             `json:"project_id"`
 	SendMode      string              `json:"send_mode"`
-	Unattended    bool                `json:"unattended"`
-	KagentAgent   string              `json:"kagent_agent,omitempty"`
+	// Unattended and KagentAgent are trusted server-internal execution controls
+	// (populated by the Routine scheduler) and are never decoded from public JSON.
+	Unattended  bool   `json:"-"`
+	KagentAgent string `json:"-"`
 }
 
 // CompactionResult reports the outcome of a manual compaction request.

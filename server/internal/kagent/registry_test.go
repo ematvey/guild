@@ -1233,3 +1233,131 @@ func TestAdvertisedMachineToolBindingsAndCatalog(t *testing.T) {
 		}
 	}
 }
+
+func TestGuildToolsAppCallFunctionRequiresApprovalBinding(t *testing.T) {
+	h := setupRegistryHarness(t, true)
+	admin := &testCaller{orgID: h.orgID, isAdmin: true}
+
+	// Register guild-tools in mock K8s with discovered tools for catalog + ConfigureTools testing.
+	h.k8s.mcpServers["guild-tools"] = &kagent.K8sRemoteMCPServerCRD{
+		Metadata: kagent.K8sObjectMeta{Name: "guild-tools"},
+		Status: &struct {
+			DiscoveredTools []kagent.K8sDiscoveredTool `json:"discoveredTools,omitempty"`
+		}{
+			DiscoveredTools: []kagent.K8sDiscoveredTool{
+				{Name: "thread_history", Description: "Read thread history"},
+				{Name: "app_list", Description: "List visible apps"},
+				{Name: "app_call_function", Description: "Call a named app data function"},
+				{Name: "skill_search", Description: "Search org skills"},
+			},
+		},
+	}
+
+	// 1. Provisioned AgentTemplate splits guild-tools into standard (RequireApproval=false)
+	// and app_call_function (RequireApproval=true).
+	code, raw := h.doJSON(admin, http.MethodPost, "/api/v1/org/assistant-registry", map[string]any{
+		"name":    "app-runner",
+		"harness": "adk-overlay",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("POST assistant-registry: %d %s", code, raw)
+	}
+	tmpl := h.k8s.templates["guild-managed-app-runner"]
+	if tmpl == nil {
+		t.Fatal("expected provisioned AgentTemplate guild-managed-app-runner")
+	}
+
+	var stdBinding, approvalBinding *kagent.K8sMCPToolBinding
+	for _, tb := range tmpl.Spec.Tools {
+		if tb.MCP == nil || tb.MCP.Server == nil || tb.MCP.Server.Name != "guild-tools" {
+			continue
+		}
+		if tb.MCP.RequireApproval {
+			approvalBinding = tb.MCP
+		} else {
+			stdBinding = tb.MCP
+		}
+	}
+	if stdBinding == nil {
+		t.Fatalf("expected non-approval guild-tools binding, got %+v", tmpl.Spec.Tools)
+	}
+	if approvalBinding == nil {
+		t.Fatalf("expected approval-required guild-tools binding for app_call_function, got %+v", tmpl.Spec.Tools)
+	}
+	if strings.Join(approvalBinding.Tools, ",") != "app_call_function" {
+		t.Fatalf("expected approval guild-tools binding=[app_call_function], got %+v", approvalBinding.Tools)
+	}
+	for _, toolName := range stdBinding.Tools {
+		if toolName == "app_call_function" {
+			t.Fatalf("app_call_function must not appear in non-approval guild-tools binding: %+v", stdBinding.Tools)
+		}
+	}
+	wantStd := []string{
+		"thread_history", "thread_search",
+		"app_list", "app_get", "app_publish", "app_update", "app_share",
+		"skill_search", "skill_read", "skill_publish",
+		"list_routines", "create_routine", "update_routine", "delete_routine",
+	}
+	if strings.Join(stdBinding.Tools, ",") != strings.Join(wantStd, ",") {
+		t.Fatalf("unexpected standard guild-tools binding: got %v want %v", stdBinding.Tools, wantStd)
+	}
+
+	// 2. ToolCatalog marks app_call_function with RequireApproval=true.
+	code, raw = h.doJSON(admin, http.MethodGet, "/api/v1/org/assistant-registry/tool-catalog", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET tool-catalog: %d %s", code, raw)
+	}
+	var catalog kagent.ToolCatalogResponse
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		t.Fatalf("decode tool-catalog: %v", err)
+	}
+	var sawAppCallInCatalog bool
+	for _, srv := range catalog.Servers {
+		if srv.Name != "guild-tools" {
+			continue
+		}
+		for _, tool := range srv.Tools {
+			if tool.Name == "app_call_function" {
+				sawAppCallInCatalog = true
+				if tool.RequireApproval == nil || !*tool.RequireApproval {
+					t.Fatalf("expected app_call_function catalog entry RequireApproval=true, got %+v", tool)
+				}
+			}
+		}
+	}
+	if !sawAppCallInCatalog {
+		t.Fatalf("expected guild-tools/app_call_function in tool catalog, got %+v", catalog.Servers)
+	}
+
+	// 3. ConfigureTools on guild-tools preserves RequireApproval=true for app_call_function
+	// and RequireApproval=false for standard Guild tools.
+	agentUID := h.k8s.agents["guild-managed-app-runner"].Metadata.UID
+	code, raw = h.doJSON(admin, http.MethodPut, "/api/v1/org/assistant-registry/"+agentUID+"/tools", map[string]any{
+		"server": "guild-tools",
+		"tools":  []string{"app_list", "app_call_function", "skill_search"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PUT tools guild-tools: %d %s", code, raw)
+	}
+	var updated kagent.AssistantDetails
+	if err := json.Unmarshal(raw, &updated); err != nil {
+		t.Fatalf("decode updated details: %v", err)
+	}
+	var gotStd, gotApp *kagent.DetailMCPBinding
+	for _, tb := range updated.Tools {
+		if tb.MCP == nil || tb.MCP.Server == nil || tb.MCP.Server.Name != "guild-tools" {
+			continue
+		}
+		if tb.MCP.RequireApproval {
+			gotApp = tb.MCP
+		} else {
+			gotStd = tb.MCP
+		}
+	}
+	if gotStd == nil || strings.Join(gotStd.Tools, ",") != "app_list,skill_search" {
+		t.Fatalf("expected standard guild-tools=[app_list,skill_search], got %+v", gotStd)
+	}
+	if gotApp == nil || !gotApp.RequireApproval || strings.Join(gotApp.Tools, ",") != "app_call_function" {
+		t.Fatalf("expected approval guild-tools=[app_call_function], got %+v", gotApp)
+	}
+}

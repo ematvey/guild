@@ -72,6 +72,15 @@ type UserMessageAppender func(ctx context.Context, chatID, eventID, eventType st
 // UsageRecorderTx persists an execution's usage_events row inside a settlement transaction.
 type UsageRecorderTx func(ctx context.Context, tx pgx.Tx, in threads.UsageEventInput) (bool, error)
 
+// AppFunctionApprovalInfo describes the approval classification of an app_call_function invocation.
+type AppFunctionApprovalInfo struct {
+	ReadOnlyAutoAllow bool
+	AlwaysAsk         bool
+}
+
+// AppApprovalClassifier resolves the approval classification for an app_call_function tool call.
+type AppApprovalClassifier func(ctx context.Context, orgID, userID, appID, fnName string) (AppFunctionApprovalInfo, error)
+
 // Runtime orchestrates hosted kagent Turns, queue drain, stop-and-send, compaction,
 // context occupancy, usage persistence, and startup recovery.
 type Runtime struct {
@@ -87,6 +96,7 @@ type Runtime struct {
 	admissionTok  AdmissionTokenProvider
 	execPolicy    *machines.ExecPolicy
 	approvalJudge ApprovalJudgeFunc
+	appClassifier AppApprovalClassifier
 	emitter       *telemetry.Emitter
 	logger        *slog.Logger
 
@@ -137,6 +147,11 @@ func WithUserMessageAppender(fn UserMessageAppender) RuntimeOption {
 }
 func WithUsageRecorderTx(fn UsageRecorderTx) RuntimeOption {
 	return func(r *Runtime) { r.usageRecorderTx = fn }
+}
+
+// WithAppApprovalClassifier configures the classifier used on app_call_function HITL pauses.
+func WithAppApprovalClassifier(fn AppApprovalClassifier) RuntimeOption {
+	return func(r *Runtime) { r.appClassifier = fn }
 }
 
 // NewRuntime creates a hosted kagent Turn orchestrator.
@@ -1417,6 +1432,30 @@ func (r *Runtime) resolveMachineApprovalBinding(ctx context.Context, cmd *thread
 	return &b, nil
 }
 
+func (r *Runtime) classifyAppCall(ctx context.Context, cmd *threads.KagentCommand, call HITLApprovalCall) (AppFunctionApprovalInfo, bool) {
+	if r.appClassifier == nil || call.Name != "app_call_function" {
+		return AppFunctionApprovalInfo{}, false
+	}
+	argsMap, ok := call.Args.(map[string]any)
+	if !ok || argsMap == nil {
+		return AppFunctionApprovalInfo{}, false
+	}
+	appID, _ := argsMap["app_id"].(string)
+	fnName, _ := argsMap["function"].(string)
+	appID = strings.TrimSpace(appID)
+	fnName = strings.TrimSpace(fnName)
+	if appID == "" || fnName == "" {
+		return AppFunctionApprovalInfo{}, false
+	}
+	info, err := r.appClassifier(ctx, cmd.OrgID, cmd.UserID, appID, fnName)
+	if err != nil {
+		r.logger.Warn("app_call_function approval classification failed; failing closed",
+			"chat_id", cmd.ChatID, "command_id", cmd.ID, "app_id", appID, "function", fnName, "err", err)
+		return AppFunctionApprovalInfo{}, false
+	}
+	return info, true
+}
+
 func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, task *A2ATask) bool {
 	calls := ParseHITLApprovalCalls(task)
 	question := ParseHITLAskUser(task)
@@ -1426,11 +1465,18 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 	}
 
 	// Unattended Routine execution hook (G09): immediately auto-deny any HITL pause
-	// and NEVER create a Member approval wait!
+	// requiring Member confirmation and NEVER create a Member approval wait.
 	if cmd.Payload.Unattended {
 		if len(calls) > 0 {
 			approvals := make([]map[string]any, 0, len(calls))
 			for _, c := range calls {
+				if info, ok := r.classifyAppCall(ctx, cmd, c); ok && info.ReadOnlyAutoAllow && !info.AlwaysAsk {
+					approvals = append(approvals, map[string]any{
+						"id":       c.ID,
+						"approved": true,
+					})
+					continue
+				}
 				approvals = append(approvals, map[string]any{
 					"id":               c.ID,
 					"approved":         false,
@@ -1566,6 +1612,14 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 		var approved *bool
 		var reason string
 		var execDenied bool
+		var humanOnly bool
+		var readOnlyAutoAllow bool
+		if call.Name == "app_call_function" && r.appClassifier != nil {
+			if info, ok := r.classifyAppCall(ctx, cmd, call); ok {
+				readOnlyAutoAllow = info.ReadOnlyAutoAllow
+				humanOnly = info.AlwaysAsk
+			}
+		}
 		if (call.Name == "project_exec" || call.Name == "project_execute") && r.execPolicy != nil {
 			if argsMap, ok := call.Args.(map[string]any); ok {
 				if cmdStr, ok := argsMap["command"].(string); ok {
@@ -1596,12 +1650,15 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 				approved = &v
 				reason = "Denied by approval policy"
 			case "full_access", "allow":
-				if approved == nil {
+				if approved == nil && !humanOnly {
 					v := true
 					approved = &v
 				}
 			case "approve_for_me":
-				if approved == nil && !alreadyRequested {
+				if approved == nil && readOnlyAutoAllow && !humanOnly {
+					v := true
+					approved = &v
+				} else if approved == nil && !humanOnly && !alreadyRequested {
 					policyPrompt := r.approvalPolicyPrompt(ctx, cmd.OrgID)
 					var jErr error
 					if r.approvalJudge != nil {
@@ -1621,7 +1678,11 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 					}
 				}
 			case "ask":
-				// Leave approved as-is (nil unless statically allowed by ExecPolicy).
+				if approved == nil && readOnlyAutoAllow && !humanOnly {
+					v := true
+					approved = &v
+				}
+				// Otherwise leave approved as-is (nil unless statically allowed by ExecPolicy).
 			}
 		}
 
@@ -1971,7 +2032,100 @@ func totalRunTokens(u TaskUsage) int64 {
 	return total
 }
 
+func (r *Runtime) ensureHostedAgentByTargetTx(ctx context.Context, tx pgx.Tx, orgID, userID, target string) (string, error) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "default"
+	}
+	hostedAgentID := threads.KagentEventID("hosted-agent:" + orgID + ":" + target)
+	var existing string
+	qerr := tx.QueryRow(ctx,
+		`SELECT id::text FROM agents
+		 WHERE org_id = $1::uuid AND id = $2::uuid`,
+		orgID, hostedAgentID,
+	).Scan(&existing)
+	if qerr == nil {
+		return existing, nil
+	}
+	if !errors.Is(qerr, pgx.ErrNoRows) {
+		return "", qerr
+	}
+	_, agentName := splitTarget(target)
+	if agentName == "" {
+		agentName = "Guild Assistant"
+	}
+	if _, ierr := tx.Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal, status)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '', 'org', false, 'active')
+		 ON CONFLICT (id) DO NOTHING`,
+		hostedAgentID, orgID, userID, agentName,
+	); ierr != nil {
+		return "", ierr
+	}
+	return hostedAgentID, nil
+}
+
 func (r *Runtime) ensureHostedRunIdentityTx(ctx context.Context, tx pgx.Tx, cmd *threads.KagentCommand) (agentID, threadID string, err error) {
+	if cmd.Payload.ForceKagentTarget && strings.TrimSpace(cmd.KagentTarget) != "" {
+		runAgentID, err := r.ensureHostedAgentByTargetTx(ctx, tx, cmd.OrgID, cmd.UserID, cmd.KagentTarget)
+		if err != nil {
+			return "", "", err
+		}
+		err = tx.QueryRow(ctx,
+			`SELECT t.id::text
+			 FROM agent_threads t
+			 JOIN agents a ON a.id = t.agent_id
+			 WHERE t.chat_id = $1::uuid AND a.org_id = $2::uuid`,
+			cmd.ChatID, cmd.OrgID,
+		).Scan(&threadID)
+		if err == nil {
+			return runAgentID, threadID, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", "", err
+		}
+
+		// Preserve any existing chats.kagent_agent binding on the delivery Thread when
+		// provisioning its agent_threads row for the first time.
+		threadAgentID := runAgentID
+		var boundChatTarget string
+		if qerr := tx.QueryRow(ctx,
+			`SELECT COALESCE(kagent_agent, '') FROM chats WHERE id = $1::uuid AND org_id = $2::uuid`,
+			cmd.ChatID, cmd.OrgID,
+		).Scan(&boundChatTarget); qerr == nil {
+			boundChatTarget = strings.TrimSpace(boundChatTarget)
+			if boundChatTarget != "" && boundChatTarget != strings.TrimSpace(cmd.KagentTarget) {
+				threadAgentID, err = r.ensureHostedAgentByTargetTx(ctx, tx, cmd.OrgID, cmd.UserID, boundChatTarget)
+				if err != nil {
+					return "", "", err
+				}
+			}
+		} else if !errors.Is(qerr, pgx.ErrNoRows) {
+			return "", "", qerr
+		}
+
+		candidateThreadID := threads.KagentEventID("agent-thread:" + cmd.ChatID)
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type)
+			 VALUES (
+			   $1::uuid, $2::uuid, $3::uuid, $4::uuid,
+			   COALESCE((SELECT title FROM chats WHERE id = $3::uuid), ''),
+			   'user'
+			 )
+			 ON CONFLICT (chat_id) DO NOTHING`,
+			candidateThreadID, threadAgentID, cmd.ChatID, cmd.UserID,
+		); err != nil {
+			return "", "", err
+		}
+		if err := tx.QueryRow(ctx,
+			`SELECT id::text FROM agent_threads WHERE chat_id = $1::uuid`,
+			cmd.ChatID,
+		).Scan(&threadID); err != nil {
+			return "", "", err
+		}
+		return runAgentID, threadID, nil
+	}
+
 	err = tx.QueryRow(ctx,
 		`SELECT t.agent_id::text, t.id::text
 		 FROM agent_threads t
@@ -2000,35 +2154,9 @@ func (r *Runtime) ensureHostedRunIdentityTx(ctx context.Context, tx pgx.Tx, cmd 
 	}
 
 	if agentID == "" {
-		target := strings.TrimSpace(cmd.KagentTarget)
-		if target == "" {
-			target = "default"
-		}
-		hostedAgentID := threads.KagentEventID("hosted-agent:" + cmd.OrgID + ":" + target)
-		var existing string
-		qerr := tx.QueryRow(ctx,
-			`SELECT id::text FROM agents
-			 WHERE org_id = $1::uuid AND id = $2::uuid`,
-			cmd.OrgID, hostedAgentID,
-		).Scan(&existing)
-		if qerr == nil {
-			agentID = existing
-		} else if errors.Is(qerr, pgx.ErrNoRows) {
-			_, agentName := splitTarget(target)
-			if agentName == "" {
-				agentName = "Guild Assistant"
-			}
-			if _, ierr := tx.Exec(ctx,
-				`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal, status)
-				 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '', 'org', false, 'active')
-				 ON CONFLICT (id) DO NOTHING`,
-				hostedAgentID, cmd.OrgID, cmd.UserID, agentName,
-			); ierr != nil {
-				return "", "", ierr
-			}
-			agentID = hostedAgentID
-		} else {
-			return "", "", qerr
+		agentID, err = r.ensureHostedAgentByTargetTx(ctx, tx, cmd.OrgID, cmd.UserID, cmd.KagentTarget)
+		if err != nil {
+			return "", "", err
 		}
 	}
 

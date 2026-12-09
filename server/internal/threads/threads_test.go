@@ -536,6 +536,7 @@ func TestUsageEventsDeduplication(t *testing.T) {
 
 type stubTurnRuntime struct {
 	mu          sync.Mutex
+	submitCalls int
 	lastReq     threads.SubmitTurnRequest
 	stoppedIDs  []string
 	compactFn   func(ctx context.Context, orgID, userID, chatID string) (*threads.CompactionResult, error)
@@ -544,6 +545,7 @@ type stubTurnRuntime struct {
 
 func (s *stubTurnRuntime) Submit(_ context.Context, orgID, userID, chatID string, req threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
 	s.mu.Lock()
+	s.submitCalls++
 	s.lastReq = req
 	s.mu.Unlock()
 	return &threads.TurnCommand{ID: req.MessageID, OrgID: orgID, UserID: userID, ChatID: chatID, Status: "pending"}, nil
@@ -1727,4 +1729,92 @@ func TestChatRowBlockedProjection(t *testing.T) {
 		t.Fatalf("FinishCommand: %v", err)
 	}
 	assertBlocked("finished turn with unanswered question_request", false)
+}
+
+func TestSubmitTurnRejectsAgentOverrideAndStripsUnattended(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	rt := &stubTurnRuntime{}
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, rt, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	// 1. Direct JSON decoding into SubmitTurnRequest ignores server-internal fields.
+	var decoded threads.SubmitTurnRequest
+	if err := json.Unmarshal([]byte(`{"content":"hello","kagent_agent":"kagent/other-agent","unattended":true}`), &decoded); err != nil {
+		t.Fatalf("json.Unmarshal SubmitTurnRequest: %v", err)
+	}
+	if decoded.KagentAgent != "" || decoded.Unattended {
+		t.Fatalf("expected KagentAgent and Unattended ignored by JSON decode, got %+v", decoded)
+	}
+
+	// 2. Public POST /api/v1/threads/{id}/turns with kagent_agent is rejected with 409 thread_agent_locked.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"kagent_agent", `{"content":"hello","kagent_agent":"kagent/other-agent"}`},
+		{"force_kagent_target", `{"content":"hello","force_kagent_target":true}`},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/threads/"+chat.ID+"/turns", bytes.NewBufferString(tc.body)))
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s: expected 409 Conflict, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		var errResp struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+			t.Fatalf("%s: decode error response: %v", tc.name, err)
+		}
+		if errResp.Error.Code != "thread_agent_locked" {
+			t.Fatalf("%s: expected error code thread_agent_locked, got %q (body=%s)", tc.name, errResp.Error.Code, rec.Body.String())
+		}
+		if rt.submitCalls != 0 {
+			t.Fatalf("%s: expected TurnRuntime.Submit not called, got %d calls", tc.name, rt.submitCalls)
+		}
+	}
+
+	// 3. Public POST /api/v1/threads/{id}/turns with unattended=true strips Unattended and KagentAgent.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/threads/"+chat.ID+"/turns", bytes.NewBufferString(`{"content":"hello","unattended":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unattended body: expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rt.submitCalls != 1 {
+		t.Fatalf("expected 1 Submit call, got %d", rt.submitCalls)
+	}
+	if rt.lastReq.Unattended || rt.lastReq.KagentAgent != "" || rt.lastReq.Content != "hello" {
+		t.Fatalf("expected stripped Unattended/KagentAgent and content='hello', got %+v", rt.lastReq)
+	}
+
+	// 4. Normal public POST /api/v1/threads/{id}/turns succeeds as before.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/threads/"+chat.ID+"/turns", bytes.NewBufferString(`{"content":"hello"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("normal turn: expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var ack map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &ack); err != nil {
+		t.Fatalf("decode ack: %v", err)
+	}
+	if ack["accepted"] != true {
+		t.Fatalf("expected accepted=true, got %v", ack)
+	}
+	if rt.submitCalls != 2 || rt.lastReq.Unattended || rt.lastReq.KagentAgent != "" || rt.lastReq.Content != "hello" {
+		t.Fatalf("unexpected normal submit state: calls=%d req=%+v", rt.submitCalls, rt.lastReq)
+	}
 }

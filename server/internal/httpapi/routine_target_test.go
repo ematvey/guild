@@ -22,6 +22,7 @@ import (
 	"guild.dev/server/internal/org"
 	"guild.dev/server/internal/s3"
 	"guild.dev/server/internal/testutil"
+	"guild.dev/server/internal/threads"
 )
 
 func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDeliveryThread(t *testing.T) {
@@ -153,6 +154,7 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 		t.Fatalf("GET /auth/me failed: %d %v", st, me)
 	}
 	orgID := me["org_id"].(string)
+	userID := me["id"].(string)
 
 	// Configure a separate organization Routine Agent in Control Center org_kv.
 	if _, err := pool.Exec(ctx,
@@ -176,6 +178,25 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 		personalChatID, personalAgent, personalSession,
 	); err != nil {
 		t.Fatalf("bind personal chat session: %v", err)
+	}
+	personalAgentID := threads.KagentEventID("hosted-agent:" + orgID + ":" + personalAgent)
+	routineAgentID := threads.KagentEventID("hosted-agent:" + orgID + ":" + routineAgent)
+	personalThreadID := threads.KagentEventID("agent-thread:" + personalChatID)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal, status)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'personal-assistant', '', 'org', false, 'active')
+		 ON CONFLICT (id) DO NOTHING`,
+		personalAgentID, orgID, userID,
+	); err != nil {
+		t.Fatalf("seed personal hosted agent: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'Alice Personal Thread', 'user')
+		 ON CONFLICT (chat_id) DO NOTHING`,
+		personalThreadID, personalAgentID, personalChatID, userID,
+	); err != nil {
+		t.Fatalf("seed personal agent_thread: %v", err)
 	}
 
 	// Create a Routine delivering into that existing personal Thread.
@@ -268,6 +289,64 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	if boundAgent != personalAgent || boundSession != personalSession {
 		t.Fatalf("expected personal thread binding (%q, %q) preserved, got (%q, %q)",
 			personalAgent, personalSession, boundAgent, boundSession)
+	}
+
+	// Verify agent_runs attributes the Routine Run to routineAgent (not personalAgent),
+	// preserves agent_runs.thread_id pointing to the delivery Thread, preserves
+	// agent_threads.agent_id on personalAgent, and Agent-filtered /api/v1/runs queries agree.
+	var run1AgentID, run1ThreadID string
+	if err := pool.QueryRow(ctx,
+		`SELECT agent_id::text, thread_id::text FROM agent_runs WHERE id = $1::uuid`,
+		occID1,
+	).Scan(&run1AgentID, &run1ThreadID); err != nil {
+		t.Fatalf("query agent_runs for %s: %v", occID1, err)
+	}
+	if run1AgentID != routineAgentID {
+		t.Fatalf("expected agent_runs.agent_id=%q for routine run, got %q (personal=%q)", routineAgentID, run1AgentID, personalAgentID)
+	}
+	if run1ThreadID != personalThreadID {
+		t.Fatalf("expected agent_runs.thread_id=%q pointing to delivery thread, got %q", personalThreadID, run1ThreadID)
+	}
+	var deliveryThreadAgentID string
+	if err := pool.QueryRow(ctx,
+		`SELECT agent_id::text FROM agent_threads WHERE chat_id = $1::uuid`,
+		personalChatID,
+	).Scan(&deliveryThreadAgentID); err != nil {
+		t.Fatalf("query agent_threads for delivery chat: %v", err)
+	}
+	if deliveryThreadAgentID != personalAgentID {
+		t.Fatalf("expected delivery agent_threads.agent_id=%q preserved, got %q", personalAgentID, deliveryThreadAgentID)
+	}
+
+	st, routineRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/runs?agent="+routineAgentID, token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /runs?agent=routineAgent failed: %d %v", st, routineRunsResp)
+	}
+	routineRuns, _ := routineRunsResp["runs"].([]any)
+	foundRoutineRun := false
+	for _, item := range routineRuns {
+		m, _ := item.(map[string]any)
+		if m["id"] == occID1 {
+			foundRoutineRun = true
+			if m["agent_id"] != routineAgentID || m["thread_id"] != personalThreadID {
+				t.Fatalf("unexpected routine run projection: %+v", m)
+			}
+		}
+	}
+	if !foundRoutineRun {
+		t.Fatalf("expected routine run %s in GET /api/v1/runs?agent=%s, got %v", occID1, routineAgentID, routineRunsResp)
+	}
+
+	st, personalRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/runs?agent="+personalAgentID, token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /runs?agent=personalAgent failed: %d %v", st, personalRunsResp)
+	}
+	personalRuns, _ := personalRunsResp["runs"].([]any)
+	for _, item := range personalRuns {
+		m, _ := item.(map[string]any)
+		if m["id"] == occID1 {
+			t.Fatalf("routine run %s must NOT be attributed to personal agent %s", occID1, personalAgentID)
+		}
 	}
 
 	// 2. Archive the delivery Thread and trigger RunNow again -> Routine must create & persist

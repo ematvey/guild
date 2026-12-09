@@ -445,6 +445,27 @@ func NewApp(
 		kagent.WithInstructionAssembler(assembler),
 		kagent.WithStreamSink(liveHub),
 		kagent.WithExecPolicy(execPol),
+		kagent.WithAppApprovalClassifier(func(ctx context.Context, orgID, userID, appID, fnName string) (kagent.AppFunctionApprovalInfo, error) {
+			role := "member"
+			email := ""
+			if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+				role = u.Role
+				email = u.Email
+			}
+			pol, err := appsSvc.InspectActorFunctionApproval(ctx, apps.Viewer{
+				OrgID:  orgID,
+				UserID: userID,
+				Role:   role,
+				Email:  email,
+			}, appID, fnName)
+			if err != nil {
+				return kagent.AppFunctionApprovalInfo{}, err
+			}
+			return kagent.AppFunctionApprovalInfo{
+				ReadOnlyAutoAllow: pol.ReadOnlyAutoAllow,
+				AlwaysAsk:         pol.AlwaysAsk,
+			}, nil
+		}),
 		kagent.WithTelemetryEmitter(opt.telemetry),
 		kagent.WithTurnEndedHook(func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
 			pushNotifier.TurnEnded(ctx, push.TurnEndedEvent{

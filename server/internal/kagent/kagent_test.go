@@ -2104,6 +2104,7 @@ func TestTelemetryEmitterAndW3CTraceparentPropagation(t *testing.T) {
 		return c != nil && c.Status == "failed"
 	})
 
+	rt.Close()
 	emitter.Drain(ctx)
 
 	w3cRe := regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-01$`)
@@ -3782,6 +3783,25 @@ func TestForcedKagentTargetPreservesExistingThreadBindingAndSession(t *testing.T
 	); err != nil {
 		t.Fatalf("bind personal session: %v", err)
 	}
+	personalAgentID := threads.KagentEventID("hosted-agent:" + env.orgID + ":" + personalAgent)
+	routineAgentID := threads.KagentEventID("hosted-agent:" + env.orgID + ":" + routineAgent)
+	deliveryThreadID := threads.KagentEventID("agent-thread:" + chat.ID)
+	if _, err := env.store.Pool().Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal, status)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'personal-assistant', '', 'org', false, 'active')
+		 ON CONFLICT (id) DO NOTHING`,
+		personalAgentID, env.orgID, env.userID,
+	); err != nil {
+		t.Fatalf("seed personal hosted agent: %v", err)
+	}
+	if _, err := env.store.Pool().Exec(ctx,
+		`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'Personal Thread', 'user')
+		 ON CONFLICT (chat_id) DO NOTHING`,
+		deliveryThreadID, personalAgentID, chat.ID, env.userID,
+	); err != nil {
+		t.Fatalf("seed personal agent_thread: %v", err)
+	}
 
 	type capturedCall struct {
 		Target    string
@@ -3895,6 +3915,32 @@ func TestForcedKagentTargetPreservesExistingThreadBindingAndSession(t *testing.T
 		t.Fatalf("expected kagent_task_id linked on turn_command, got %+v err=%v", cmdRow, err)
 	}
 
+	// Verify agent_runs attributes the Routine Run to routine-runner while keeping the delivery
+	// Thread's agent_threads binding on personal-assistant.
+	var routineRunAgentID, routineRunThreadID string
+	if err := env.store.Pool().QueryRow(ctx,
+		`SELECT agent_id::text, thread_id::text FROM agent_runs WHERE id = $1::uuid`,
+		routineMsgID,
+	).Scan(&routineRunAgentID, &routineRunThreadID); err != nil {
+		t.Fatalf("query routine agent_runs row: %v", err)
+	}
+	if routineRunAgentID != routineAgentID {
+		t.Fatalf("expected routine agent_runs.agent_id=%q, got %q (personal=%q)", routineAgentID, routineRunAgentID, personalAgentID)
+	}
+	if routineRunThreadID != deliveryThreadID {
+		t.Fatalf("expected routine agent_runs.thread_id=%q, got %q", deliveryThreadID, routineRunThreadID)
+	}
+	var threadBoundAgentID string
+	if err := env.store.Pool().QueryRow(ctx,
+		`SELECT agent_id::text FROM agent_threads WHERE chat_id = $1::uuid`,
+		chat.ID,
+	).Scan(&threadBoundAgentID); err != nil {
+		t.Fatalf("query delivery agent_threads row: %v", err)
+	}
+	if threadBoundAgentID != personalAgentID {
+		t.Fatalf("expected delivery agent_threads.agent_id to remain %q, got %q", personalAgentID, threadBoundAgentID)
+	}
+
 	// Verify the Routine transcript was persisted into the Thread without any spurious session-restored event.
 	events, err := env.store.ListEvents(ctx, env.orgID, chat.ID)
 	if err != nil {
@@ -3936,6 +3982,19 @@ func TestForcedKagentTargetPreservesExistingThreadBindingAndSession(t *testing.T
 	if c1.Target != personalAgent || c1.ContextID != personalSession {
 		t.Fatalf("expected interactive turn to target %q with %q, got target=%q context_id=%q",
 			personalAgent, personalSession, c1.Target, c1.ContextID)
+	}
+	var interactiveRunAgentID, interactiveRunThreadID string
+	if err := env.store.Pool().QueryRow(ctx,
+		`SELECT agent_id::text, thread_id::text FROM agent_runs WHERE id = $1::uuid`,
+		interactiveMsgID,
+	).Scan(&interactiveRunAgentID, &interactiveRunThreadID); err != nil {
+		t.Fatalf("query interactive agent_runs row: %v", err)
+	}
+	if interactiveRunAgentID != personalAgentID {
+		t.Fatalf("expected interactive agent_runs.agent_id=%q, got %q", personalAgentID, interactiveRunAgentID)
+	}
+	if interactiveRunThreadID != deliveryThreadID {
+		t.Fatalf("expected interactive agent_runs.thread_id=%q, got %q", deliveryThreadID, interactiveRunThreadID)
 	}
 }
 

@@ -553,6 +553,21 @@ func (h *Handler) handleSetThreadAgent(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, ErrConflict("thread_agent_locked", "Thread target Agent is configured in Control Center"))
 }
 
+// publicSubmitTurnBody is the public JSON body accepted by POST /api/v1/threads/{id}/turns.
+// Trusted execution overrides (KagentAgent, Unattended) are never copied from public requests.
+type publicSubmitTurnBody struct {
+	MessageID         string              `json:"message_id"`
+	UserMessageID     string              `json:"user_message_id"`
+	Content           string              `json:"content"`
+	Text              string              `json:"text"`
+	Messages          []SubmitTurnMessage `json:"messages"`
+	AttachmentIDs     []string            `json:"attachment_ids"`
+	ProjectID         *string             `json:"project_id"`
+	SendMode          string              `json:"send_mode"`
+	KagentAgent       *string             `json:"kagent_agent"`
+	ForceKagentTarget *bool               `json:"force_kagent_target"`
+}
+
 func (h *Handler) handleSubmitTurn(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -564,10 +579,25 @@ func (h *Handler) handleSubmitTurn(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid thread id"))
 		return
 	}
-	var req SubmitTurnRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var body publicSubmitTurnBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, ErrBadRequest("invalid json body"))
 		return
+	}
+	if (body.KagentAgent != nil && strings.TrimSpace(*body.KagentAgent) != "") ||
+		(body.ForceKagentTarget != nil && *body.ForceKagentTarget) {
+		writeErr(w, ErrConflict("thread_agent_locked", "Thread Agent target is managed by the workspace and cannot be overridden per Turn"))
+		return
+	}
+	req := SubmitTurnRequest{
+		MessageID:     body.MessageID,
+		UserMessageID: body.UserMessageID,
+		Content:       body.Content,
+		Text:          body.Text,
+		Messages:      body.Messages,
+		AttachmentIDs: body.AttachmentIDs,
+		ProjectID:     body.ProjectID,
+		SendMode:      body.SendMode,
 	}
 	h.submitTurn(w, r, user, chatID, req)
 }
@@ -612,6 +642,8 @@ func (h *Handler) submitTurn(w http.ResponseWriter, r *http.Request, user *auth.
 		writeErr(w, ErrInternal("turn runtime is not configured"))
 		return
 	}
+	req.KagentAgent = ""
+	req.Unattended = false
 	cmd, err := h.runtime.Submit(r.Context(), user.OrgID, user.ID, chatID, req)
 	if err != nil {
 		writeErr(w, err)

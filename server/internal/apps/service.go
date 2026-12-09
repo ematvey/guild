@@ -614,6 +614,60 @@ type resolvedFunctionCall struct {
 	needsApproval bool
 }
 
+// AppFunctionApprovalPolicy describes whether an Actor-initiated App function call
+// can auto-proceed (read-only) or requires explicit Member confirmation (always-ask).
+type AppFunctionApprovalPolicy struct {
+	ReadOnlyAutoAllow bool // true iff effective class is ClassRead && !AlwaysAsk
+	AlwaysAsk         bool // true iff AlwaysAsk (must wait for a Member even under full_access/approve_for_me)
+}
+
+// InspectActorFunctionApproval resolves viewer visibility, function definition, and
+// underlying tool reach/metadata without binding parameters, returning the approval
+// policy for an Actor-initiated app_call_function pause.
+func (s *Service) InspectActorFunctionApproval(
+	ctx context.Context,
+	viewer Viewer,
+	appID string,
+	fnName string,
+) (AppFunctionApprovalPolicy, error) {
+	if !crypto.IsUUID(appID) {
+		return AppFunctionApprovalPolicy{}, errBadRequest("invalid app id")
+	}
+	row, err := s.store.GetVisible(ctx, viewer.OrgID, appID, viewer.UserID, viewer.IsAdmin())
+	if err != nil {
+		return AppFunctionApprovalPolicy{}, err
+	}
+	var fn *AppFunction
+	for i := range row.Functions {
+		if row.Functions[i].Name == fnName {
+			fn = &row.Functions[i]
+			break
+		}
+	}
+	if fn == nil {
+		return AppFunctionApprovalPolicy{}, errNotFound("no such function")
+	}
+	if s.invoker == nil {
+		return AppFunctionApprovalPolicy{}, errForbidden("gateway tool runtime is not configured")
+	}
+	meta, err := s.invoker.CheckReach(ctx, viewer, fn.Integration, fn.Tool)
+	if err != nil {
+		return AppFunctionApprovalPolicy{}, errForbidden(err.Error())
+	}
+	if meta == nil || !meta.Available {
+		reason := fmt.Sprintf("tool %s/%s is not reachable for this member", fn.Integration, fn.Tool)
+		if meta != nil && meta.Reason != "" {
+			reason = meta.Reason
+		}
+		return AppFunctionApprovalPolicy{}, errForbidden(reason)
+	}
+	effClass := AppFunctionClass(*fn, meta.Class, meta.RawName)
+	return AppFunctionApprovalPolicy{
+		ReadOnlyAutoAllow: effClass == ClassRead && !meta.AlwaysAsk,
+		AlwaysAsk:         meta.AlwaysAsk,
+	}, nil
+}
+
 func (s *Service) resolveFunctionCall(
 	ctx context.Context,
 	viewer Viewer,
