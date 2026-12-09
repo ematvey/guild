@@ -86,6 +86,34 @@ type Occurrence struct {
 	SettledAt      *string `json:"settled_at"`
 }
 
+// RoutineRun is a navigable AgentRun-shaped history record joining routine_occurrences
+// with its linked agent_runs row so Control Center and Work views can inspect runs directly.
+type RoutineRun struct {
+	ID              string  `json:"id"`
+	AgentID         *string `json:"agent_id"`
+	UserID          *string `json:"user_id"`
+	ThreadID        *string `json:"thread_id"`
+	ChatID          *string `json:"chat_id"`
+	RoutineID       *string `json:"routine_id"`
+	ParentRunID     *string `json:"parent_run_id"`
+	DelegateAgentID *string `json:"delegate_agent_id"`
+	Depth           int     `json:"depth"`
+	Trigger         string  `json:"trigger"`
+	Status          string  `json:"status"`
+	Summary         *string `json:"summary"`
+	ErrorCode       *string `json:"error_code"`
+	ErrorMessage    *string `json:"error_message"`
+	ErrorStep       *string `json:"error_step"`
+	Tokens          int64   `json:"tokens"`
+	StartedAt       *string `json:"started_at"`
+	FinishedAt      *string `json:"finished_at"`
+	CreatedAt       string  `json:"created_at"`
+	AgentName       *string `json:"agent_name"`
+	RoutineName     *string `json:"routine_name"`
+	OccurrenceID    string  `json:"occurrence_id"`
+	ScheduledFor    string  `json:"scheduled_for"`
+}
+
 // CreateInput holds fields for creating a recurring Member-owned Routine.
 type CreateInput struct {
 	Name           string
@@ -639,6 +667,117 @@ func (s *Store) ListOccurrences(ctx context.Context, routineID string, limit int
 		out = append(out, *o)
 	}
 	return out, rows.Err()
+}
+
+const routineRunSelectFrom = `
+	SELECT COALESCE(ar.id, ro.id)::text,
+	       COALESCE(ar.agent_id, r.agent_id)::text,
+	       COALESCE(ar.user_id, r.owner_user_id)::text,
+	       ar.thread_id::text,
+	       COALESCE(at.chat_id, r.delivery_chat_id)::text,
+	       ro.routine_id::text,
+	       ar.parent_run_id::text,
+	       ar.delegate_agent_id::text,
+	       COALESCE(ar.depth, 0),
+	       CASE
+	         WHEN starts_with(ro.occurrence_key, 'manual:') THEN 'manual'
+	         ELSE COALESCE(NULLIF(ar.trigger, 'message'), 'routine')
+	       END,
+	       CASE
+	         WHEN ar.status IN ('succeeded', 'failed', 'cancelled', 'silent', 'skipped') THEN ar.status
+	         WHEN ro.status IN ('succeeded', 'failed', 'skipped') THEN ro.status
+	         WHEN ar.status IN ('queued', 'running') THEN ar.status
+	         WHEN ro.status = 'running' THEN 'running'
+	         WHEN ro.status IN ('pending', 'claimed') THEN 'queued'
+	         ELSE ro.status
+	       END,
+	       ar.summary,
+	       ar.error_code,
+	       COALESCE(ar.error_message, ro.error_text),
+	       ar.error_step,
+	       COALESCE(ar.tokens, 0)::bigint,
+	       COALESCE(ar.started_at, ro.created_at),
+	       COALESCE(ar.finished_at, ro.settled_at),
+	       COALESCE(ar.created_at, ro.created_at),
+	       a.name,
+	       r.name,
+	       ro.id::text,
+	       ro.scheduled_for
+	FROM routine_occurrences ro
+	JOIN agent_routines r ON r.id = ro.routine_id
+	LEFT JOIN agent_runs ar ON ar.id = ro.run_id
+	LEFT JOIN agent_threads at ON at.id = ar.thread_id
+	LEFT JOIN agents a ON a.id = COALESCE(ar.agent_id, r.agent_id)
+`
+
+func scanRoutineRun(row pgx.Row) (*RoutineRun, error) {
+	var rr RoutineRun
+	var startedAt, finishedAt *time.Time
+	var createdAt, scheduledFor time.Time
+	err := row.Scan(
+		&rr.ID, &rr.AgentID, &rr.UserID, &rr.ThreadID, &rr.ChatID,
+		&rr.RoutineID, &rr.ParentRunID, &rr.DelegateAgentID, &rr.Depth,
+		&rr.Trigger, &rr.Status, &rr.Summary, &rr.ErrorCode, &rr.ErrorMessage,
+		&rr.ErrorStep, &rr.Tokens, &startedAt, &finishedAt, &createdAt,
+		&rr.AgentName, &rr.RoutineName, &rr.OccurrenceID, &scheduledFor,
+	)
+	if err != nil {
+		return nil, err
+	}
+	rr.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+	rr.ScheduledFor = scheduledFor.UTC().Format(time.RFC3339Nano)
+	if startedAt != nil {
+		s := startedAt.UTC().Format(time.RFC3339Nano)
+		rr.StartedAt = &s
+	}
+	if finishedAt != nil {
+		s := finishedAt.UTC().Format(time.RFC3339Nano)
+		rr.FinishedAt = &s
+	}
+	return &rr, nil
+}
+
+// ListRuns returns navigable AgentRun-shaped history records for routineID, newest first.
+func (s *Store) ListRuns(ctx context.Context, routineID string, limit int, before *time.Time) ([]RoutineRun, error) {
+	if limit < 1 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx,
+		routineRunSelectFrom+`
+		WHERE ro.routine_id = $1::uuid
+		  AND ($2::timestamptz IS NULL OR ro.scheduled_for < $2::timestamptz)
+		ORDER BY ro.scheduled_for DESC, ro.created_at DESC
+		LIMIT $3`,
+		routineID, before, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]RoutineRun, 0)
+	for rows.Next() {
+		rr, err := scanRoutineRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *rr)
+	}
+	return out, rows.Err()
+}
+
+// GetRunByOccurrence returns the navigable AgentRun-shaped record for one routine occurrence.
+func (s *Store) GetRunByOccurrence(ctx context.Context, occurrenceID string) (*RoutineRun, error) {
+	rr, err := scanRoutineRun(s.pool.QueryRow(ctx,
+		routineRunSelectFrom+`WHERE ro.id = $1::uuid`,
+		occurrenceID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return rr, err
 }
 
 // ResolveRoutineKagentAgent resolves the kagent execution Agent for orgID from Control Center

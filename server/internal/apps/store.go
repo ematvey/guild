@@ -53,17 +53,23 @@ type PublishInput struct {
 	Functions   []AppFunction
 }
 
+// ErrApprovalRequired is matched via errors.Is when an Actor-initiated write, admin,
+// or always-ask App function call lacks a verified Thread approval decision.
+var ErrApprovalRequired = errors.New("approval required")
+
 // APIError is a structured HTTP error for Apps routes and services.
 type APIError struct {
 	Status  int
 	Code    string
 	Message string
 	Details map[string]any
+	Err     error
 }
 
 func (e *APIError) Error() string     { return e.Message }
 func (e *APIError) HTTPStatus() int   { return e.Status }
 func (e *APIError) ErrorCode() string { return e.Code }
+func (e *APIError) Unwrap() error     { return e.Err }
 
 func errBadRequest(msg string) *APIError   { return &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: msg} }
 func errUnauthorized(msg string) *APIError { return &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: msg} }
@@ -71,6 +77,15 @@ func errForbidden(msg string) *APIError    { return &APIError{Status: http.Statu
 func errNotFound(msg string) *APIError     { return &APIError{Status: http.StatusNotFound, Code: "not_found", Message: msg} }
 func errConflict(code, msg string, details map[string]any) *APIError {
 	return &APIError{Status: http.StatusConflict, Code: code, Message: msg, Details: details}
+}
+func errApprovalRequired(msg string, details map[string]any) *APIError {
+	return &APIError{
+		Status:  http.StatusConflict,
+		Code:    "approval_required",
+		Message: msg,
+		Details: details,
+		Err:     ErrApprovalRequired,
+	}
 }
 func errRateLimited(msg string) *APIError {
 	return &APIError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: msg}

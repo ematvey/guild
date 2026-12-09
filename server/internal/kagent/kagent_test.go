@@ -1601,3 +1601,106 @@ func TestHostedTurnPersistsAgentRunsProjectionAndNotifies(t *testing.T) {
 		t.Fatalf("expected run linked to existing agent=%s thread=%s, got %+v", customAgentID, customThreadID, customRun)
 	}
 }
+
+// TestHostedRunIdentityIsolatesDistinctTargets verifies that hosted Run projection
+// never reuses an arbitrary active org Agent or cross-attributes distinct kagent targets
+// onto the same agent_id.
+func TestHostedRunIdentityIsolatesDistinctTargets(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+
+	// Seed an unrelated active org-visible Guild Agent that must NOT be hijacked by hosted targets.
+	unrelatedAgentID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal, status)
+		 VALUES ($1, $2, $3, 'Unrelated Org Agent', 'gpt-5', 'org', false, 'active')`,
+		unrelatedAgentID, env.orgID, env.userID,
+	); err != nil {
+		t.Fatalf("insert unrelated agent: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var p struct {
+			Message kagent.A2AMessage `json:"message"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        "task-" + p.Message.MessageID[:8],
+				ContextID: "sess-" + p.Message.MessageID[:8],
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "ok"}}}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()), kagent.WithOrgSettings(env.orgStore))
+	defer rt.Close()
+
+	runTarget := func(target string) (chatID, cmdID string) {
+		chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat(%s): %v", target, err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE chats SET kagent_agent = $2 WHERE id = $1::uuid`, chat.ID, target); err != nil {
+			t.Fatalf("bind target %s: %v", target, err)
+		}
+		msgID := crypto.UUIDv7()
+		if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: msgID, Content: "hello " + target,
+		}); err != nil {
+			t.Fatalf("Submit(%s): %v", target, err)
+		}
+		waitUntil(t, 5*time.Second, "turn settled for "+target, func() bool {
+			c, _ := env.store.GetTurnCommand(ctx, msgID, chat.ID)
+			return c != nil && c.Status == "completed"
+		})
+		return chat.ID, msgID
+	}
+
+	_, runA1 := runTarget("kagent/target-alpha")
+	_, runB := runTarget("kagent/target-beta")
+	_, runA2 := runTarget("kagent/target-alpha")
+
+	anStore := analytics.NewStore(pool)
+	gotA1, _, err := anStore.GetRun(ctx, env.orgID, env.userID, true, runA1)
+	if err != nil {
+		t.Fatalf("GetRun A1: %v", err)
+	}
+	gotB, _, err := anStore.GetRun(ctx, env.orgID, env.userID, true, runB)
+	if err != nil {
+		t.Fatalf("GetRun B: %v", err)
+	}
+	gotA2, _, err := anStore.GetRun(ctx, env.orgID, env.userID, true, runA2)
+	if err != nil {
+		t.Fatalf("GetRun A2: %v", err)
+	}
+
+	wantAlpha := threads.KagentEventID("hosted-agent:" + env.orgID + ":kagent/target-alpha")
+	wantBeta := threads.KagentEventID("hosted-agent:" + env.orgID + ":kagent/target-beta")
+
+	if gotA1.AgentID != wantAlpha {
+		t.Fatalf("expected target-alpha run agent_id=%s, got %s (unrelated=%s)", wantAlpha, gotA1.AgentID, unrelatedAgentID)
+	}
+	if gotB.AgentID != wantBeta {
+		t.Fatalf("expected target-beta run agent_id=%s, got %s (alpha=%s unrelated=%s)", wantBeta, gotB.AgentID, wantAlpha, unrelatedAgentID)
+	}
+	if gotA1.AgentID == gotB.AgentID {
+		t.Fatalf("distinct targets must never share an agent_id: both got %s", gotA1.AgentID)
+	}
+	if gotA2.AgentID != wantAlpha {
+		t.Fatalf("expected second target-alpha run to reuse %s, got %s", wantAlpha, gotA2.AgentID)
+	}
+}

@@ -546,22 +546,21 @@ func (s *Service) VerifyAndLoadPage(ctx context.Context, appID string, version i
 	return InjectBridge(html), nil
 }
 
-// CallFunction executes one App data function on behalf of viewer:
-//  1. Enforces App visibility (owner / shared viewer / Team grant).
-//  2. Validates and binds parameters against the function's schema.
-//  3. Enforces viewer's OWN reach (sharing an App never lends author's reach).
-//  4. Enforces write/admin/alwaysAsk confirmation and version-scoped remembered grants.
-//  5. Enforces per-member per-App rate budget and 4 MiB response size cap.
-//  6. Dispatches through ToolInvoker and records an org audit event.
-func (s *Service) CallFunction(
+type resolvedFunctionCall struct {
+	row           *AppRow
+	fn            *AppFunction
+	boundArgs     map[string]any
+	effClass      ToolClass
+	needsApproval bool
+}
+
+func (s *Service) resolveFunctionCall(
 	ctx context.Context,
 	viewer Viewer,
 	appID string,
 	fnName string,
 	params map[string]any,
-	confirmed bool,
-	remember bool,
-) (*ToolCallResult, error) {
+) (*resolvedFunctionCall, error) {
 	if !crypto.IsUUID(appID) {
 		return nil, errBadRequest("invalid app id")
 	}
@@ -605,39 +604,27 @@ func (s *Service) CallFunction(
 	}
 
 	effClass := AppFunctionClass(*fn, meta.Class, meta.RawName)
-	needsConfirm := effClass != ClassRead || meta.AlwaysAsk
-	if needsConfirm {
-		if confirmed && remember {
-			if err := s.store.Grant(ctx, row.ID, viewer.UserID, row.Version, fn.Name); err != nil {
-				return nil, errInternal("failed to save function grant")
-			}
-		} else if !confirmed {
-			grants, err := s.store.Grants(ctx, row.ID, viewer.UserID, row.Version)
-			if err != nil {
-				return nil, errInternal("failed to check function grants")
-			}
-			if !grants[fn.Name] {
-				return nil, errConflict(
-					"confirmation_required",
-					fmt.Sprintf("%s uses a tool that can change data and needs your confirmation", fn.Name),
-					map[string]any{
-						"app_id":      row.ID,
-						"app_version": row.Version,
-						"function":    fn.Name,
-						"integration": fn.Integration,
-						"tool":        fn.Tool,
-						"class":       string(effClass),
-					},
-				)
-			}
-		}
-	}
+	return &resolvedFunctionCall{
+		row:           row,
+		fn:            fn,
+		boundArgs:     boundArgs,
+		effClass:      effClass,
+		needsApproval: effClass != ClassRead || meta.AlwaysAsk,
+	}, nil
+}
 
-	if !s.budget.take(viewer.UserID + ":" + row.ID) {
+func (s *Service) executeFunctionCall(
+	ctx context.Context,
+	viewer Viewer,
+	rc *resolvedFunctionCall,
+	via string,
+	extraAudit map[string]any,
+) (*ToolCallResult, error) {
+	if !s.budget.take(viewer.UserID + ":" + rc.row.ID) {
 		return nil, errRateLimited("this app is calling too often; wait a minute")
 	}
 
-	res, err := s.invoker.Invoke(ctx, viewer, fn.Integration, fn.Tool, boundArgs)
+	res, err := s.invoker.Invoke(ctx, viewer, rc.fn.Integration, rc.fn.Tool, rc.boundArgs)
 	if err != nil {
 		res = &ToolCallResult{OK: false, Error: err.Error()}
 	}
@@ -645,19 +632,24 @@ func (s *Service) CallFunction(
 		res = &ToolCallResult{OK: false, Error: "empty tool response"}
 	}
 
-	// Best-effort audit record matching the org event log contract.
-	_ = s.store.RecordAuditEvent(ctx, viewer.OrgID, "integration.tool_called", map[string]any{
-		"via":         "app",
-		"app_id":      row.ID,
-		"app_version": row.Version,
-		"function":    fn.Name,
-		"slug":        fn.Integration,
-		"tool":        fn.Tool,
-		"class":       string(effClass),
+	auditPayload := map[string]any{
+		"via":         via,
+		"app_id":      rc.row.ID,
+		"app_version": rc.row.Version,
+		"function":    rc.fn.Name,
+		"slug":        rc.fn.Integration,
+		"tool":        rc.fn.Tool,
+		"class":       string(rc.effClass),
 		"user_id":     viewer.UserID,
 		"user_email":  viewer.Email,
 		"ok":          res.OK,
-	})
+	}
+	for k, v := range extraAudit {
+		auditPayload[k] = v
+	}
+
+	// Best-effort audit record matching the org event log contract.
+	_ = s.store.RecordAuditEvent(ctx, viewer.OrgID, "integration.tool_called", auditPayload)
 
 	if res.OK && len(res.Content) > MaxAppResultBytes {
 		return &ToolCallResult{
@@ -666,6 +658,90 @@ func (s *Service) CallFunction(
 		}, nil
 	}
 	return res, nil
+}
+
+// CallFunction executes one App data function on behalf of viewer from a browser/iframe page:
+//  1. Enforces App visibility (owner / shared viewer / Team grant).
+//  2. Validates and binds parameters against the function's schema.
+//  3. Enforces viewer's OWN reach (sharing an App never lends author's reach).
+//  4. Enforces write/admin/alwaysAsk confirmation and version-scoped remembered grants.
+//  5. Enforces per-member per-App rate budget and 4 MiB response size cap.
+//  6. Dispatches through ToolInvoker and records an org audit event.
+func (s *Service) CallFunction(
+	ctx context.Context,
+	viewer Viewer,
+	appID string,
+	fnName string,
+	params map[string]any,
+	confirmed bool,
+	remember bool,
+) (*ToolCallResult, error) {
+	rc, err := s.resolveFunctionCall(ctx, viewer, appID, fnName, params)
+	if err != nil {
+		return nil, err
+	}
+	if rc.needsApproval {
+		if confirmed && remember {
+			if err := s.store.Grant(ctx, rc.row.ID, viewer.UserID, rc.row.Version, rc.fn.Name); err != nil {
+				return nil, errInternal("failed to save function grant")
+			}
+		} else if !confirmed {
+			grants, err := s.store.Grants(ctx, rc.row.ID, viewer.UserID, rc.row.Version)
+			if err != nil {
+				return nil, errInternal("failed to check function grants")
+			}
+			if !grants[rc.fn.Name] {
+				return nil, errConflict(
+					"confirmation_required",
+					fmt.Sprintf("%s uses a tool that can change data and needs your confirmation", rc.fn.Name),
+					map[string]any{
+						"app_id":      rc.row.ID,
+						"app_version": rc.row.Version,
+						"function":    rc.fn.Name,
+						"integration": rc.fn.Integration,
+						"tool":        rc.fn.Tool,
+						"class":       string(rc.effClass),
+					},
+				)
+			}
+		}
+	}
+	return s.executeFunctionCall(ctx, viewer, rc, "app", nil)
+}
+
+// ActorCallFunction executes one App data function on behalf of an Actor acting for viewer.
+// Read-class functions proceed directly while enforcing visibility, parameter binding, viewer reach,
+// and rate budget. Write, admin, and always-ask functions never honor browser confirmation flags
+// and never read or write browser app_grants; they require approvalVerified == true from a
+// verified Thread approval decision and otherwise fail closed with ErrApprovalRequired.
+func (s *Service) ActorCallFunction(
+	ctx context.Context,
+	viewer Viewer,
+	appID string,
+	fnName string,
+	params map[string]any,
+	approvalVerified bool,
+) (*ToolCallResult, error) {
+	rc, err := s.resolveFunctionCall(ctx, viewer, appID, fnName, params)
+	if err != nil {
+		return nil, err
+	}
+	if rc.needsApproval && !approvalVerified {
+		return nil, errApprovalRequired(
+			fmt.Sprintf("%s uses a %s tool and requires a verified Thread approval", rc.fn.Name, rc.effClass),
+			map[string]any{
+				"app_id":      rc.row.ID,
+				"app_version": rc.row.Version,
+				"function":    rc.fn.Name,
+				"integration": rc.fn.Integration,
+				"tool":        rc.fn.Tool,
+				"class":       string(rc.effClass),
+			},
+		)
+	}
+	return s.executeFunctionCall(ctx, viewer, rc, "app_actor", map[string]any{
+		"approval_verified": approvalVerified,
+	})
 }
 
 // ClearGrants revokes all remembered function grants viewer gave appID.

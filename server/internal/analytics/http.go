@@ -3,6 +3,7 @@ package analytics
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -32,6 +33,8 @@ type ManagedAgentCreator interface {
 type Handler struct {
 	store          *Store
 	managedCreator ManagedAgentCreator
+	chatCreator    AgentThreadChatCreator
+	turnSubmitter  AgentTurnSubmitter
 	requireUser    func(http.Handler) http.Handler
 	caller         CallerLookup
 }
@@ -51,6 +54,14 @@ func NewHandler(
 	}
 }
 
+// WithAgentThreads configures the chat creator and hosted Turn submitter backing
+// POST /api/v1/agents/{id}/threads and POST /api/v1/agents/{id}/turns.
+func (h *Handler) WithAgentThreads(chatCreator AgentThreadChatCreator, turnSubmitter AgentTurnSubmitter) *Handler {
+	h.chatCreator = chatCreator
+	h.turnSubmitter = turnSubmitter
+	return h
+}
+
 // RegisterRoutes attaches all usage, activity, runs, agents, and retired coordinator routes.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Usage (PostgreSQL-only, G17)
@@ -68,10 +79,13 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/runs/{id}/children", h.requireUser(http.HandlerFunc(h.handleGetRunChildren)))
 	mux.Handle("GET /api/v1/activity", h.requireUser(http.HandlerFunc(h.handleActivityFeed)))
 
-	// Legacy Agents & Read-Only Coordinator history (G10)
+	// Legacy Agents, Agent Threads & Read-Only Coordinator history (G10)
 	mux.Handle("GET /api/v1/agents", h.requireUser(http.HandlerFunc(h.handleListAgents)))
 	mux.Handle("POST /api/v1/agents", h.requireUser(http.HandlerFunc(h.handleCreateAgent)))
 	mux.Handle("GET /api/v1/agents/{id}", h.requireUser(http.HandlerFunc(h.handleGetAgent)))
+	mux.Handle("GET /api/v1/agents/{id}/threads", h.requireUser(http.HandlerFunc(h.handleListAgentThreads)))
+	mux.Handle("POST /api/v1/agents/{id}/threads", h.requireUser(http.HandlerFunc(h.handleCreateAgentThread)))
+	mux.Handle("POST /api/v1/agents/{id}/turns", h.requireUser(http.HandlerFunc(h.handleSubmitAgentTurn)))
 	mux.Handle("GET /api/v1/agents/{id}/coordination", h.requireUser(http.HandlerFunc(h.handleGetCoordination)))
 	mux.Handle("GET /api/v1/agents/{id}/coordination/outcomes", h.requireUser(http.HandlerFunc(h.handleGetCoordination)))
 
@@ -463,6 +477,161 @@ func (h *Handler) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"agent": agent})
 }
 
+func (h *Handler) handleListAgentThreads(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	agentID := r.PathValue("id")
+	if !crypto.IsUUID(agentID) {
+		writeError(w, errBadRequest("invalid agent id"))
+		return
+	}
+	rows, err := h.store.ListAgentThreads(r.Context(), c.OrgID, c.UserID, c.IsAdmin, agentID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"threads": rows})
+}
+
+func (h *Handler) handleCreateAgentThread(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	agentID := r.PathValue("id")
+	if !crypto.IsUUID(agentID) {
+		writeError(w, errBadRequest("invalid agent id"))
+		return
+	}
+	var body struct {
+		Title string `json:"title"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, errBadRequest("invalid JSON body"))
+			return
+		}
+	}
+	created, err := h.store.CreateAgentThread(r.Context(), c.OrgID, c.UserID, c.IsAdmin, agentID, body.Title, h.chatCreator)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"thread": created})
+}
+
+func (h *Handler) handleSubmitAgentTurn(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	agentID := r.PathValue("id")
+	if !crypto.IsUUID(agentID) {
+		writeError(w, errBadRequest("invalid agent id"))
+		return
+	}
+	if h.turnSubmitter == nil {
+		writeError(w, errInternal("turn runtime is not configured"))
+		return
+	}
+	agent, err := h.store.GetAgent(r.Context(), c.OrgID, c.UserID, c.IsAdmin, agentID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if agent.Status == "deleting" || agent.Status == "deleted" {
+		writeError(w, errConflict("agent_deleting", "agent is being deleted"))
+		return
+	}
+
+	var body struct {
+		ThreadID      string   `json:"thread_id"`
+		ChatID        string   `json:"chat_id"`
+		Message       string   `json:"message"`
+		AttachmentIDs []string `json:"attachment_ids"`
+		UserMessageID string   `json:"user_message_id"`
+		SendMode      string   `json:"send_mode"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeError(w, errBadRequest("invalid JSON body"))
+		return
+	}
+	if strings.TrimSpace(body.Message) == "" && len(body.AttachmentIDs) == 0 {
+		writeError(w, errBadRequest("missing message"))
+		return
+	}
+	threadID := strings.TrimSpace(body.ThreadID)
+	chatID := strings.TrimSpace(body.ChatID)
+	if threadID != "" && !crypto.IsUUID(threadID) {
+		writeError(w, errBadRequest("invalid thread_id"))
+		return
+	}
+	if chatID != "" && !crypto.IsUUID(chatID) {
+		writeError(w, errBadRequest("invalid chat_id"))
+		return
+	}
+	messageID := strings.TrimSpace(body.UserMessageID)
+	if messageID == "" {
+		messageID = crypto.UUIDv7()
+	} else if !crypto.IsUUID(messageID) {
+		writeError(w, errBadRequest("invalid user_message_id"))
+		return
+	}
+	sendMode := strings.TrimSpace(body.SendMode)
+	if sendMode != "" && sendMode != "queue" && sendMode != "stop_and_send" && sendMode != "steer" {
+		writeError(w, errBadRequest("send_mode must be queue or stop_and_send"))
+		return
+	}
+
+	var thread *AgentThreadRow
+	if threadID != "" || chatID != "" {
+		thread, err = h.store.GetOwnedAgentThread(r.Context(), c.OrgID, c.UserID, agentID, threadID, chatID)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	} else {
+		thread, err = h.store.CreateAgentThread(r.Context(), c.OrgID, c.UserID, c.IsAdmin, agentID, "", h.chatCreator)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+
+	receipt, err := h.turnSubmitter.SubmitAgentTurn(r.Context(), AgentTurnRequest{
+		OrgID:         c.OrgID,
+		UserID:        c.UserID,
+		AgentID:       agentID,
+		ThreadID:      thread.ID,
+		ChatID:        thread.ChatID,
+		MessageID:     messageID,
+		Content:       body.Message,
+		AttachmentIDs: body.AttachmentIDs,
+		SendMode:      sendMode,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	_ = h.store.TouchAgentThread(r.Context(), agentID, thread.ID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accepted":      true,
+		"generation_id": receipt.CommandID,
+		"message_id":    receipt.CommandID,
+		"chat_id":       receipt.ChatID,
+		"thread_id":     thread.ID,
+		"agent_id":      agentID,
+		"status":        receipt.Status,
+		"queued":        receipt.Status == "pending",
+		"send_mode":     sendMode,
+	})
+}
+
 func (h *Handler) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.caller(r.Context())
 	if !ok {
@@ -537,13 +706,34 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+type statusCoder interface {
+	error
+	HTTPStatus() int
+	ErrorCode() string
+}
+
 func writeError(w http.ResponseWriter, err error) {
 	var apiErr *APIError
-	if e, ok := err.(*APIError); ok {
-		apiErr = e
-	} else {
-		apiErr = errInternal("internal server error")
+	if errors.As(err, &apiErr) {
+		writeJSON(w, apiErr.Status, map[string]any{
+			"error": map[string]string{
+				"code":    apiErr.Code,
+				"message": apiErr.Message,
+			},
+		})
+		return
 	}
+	var sc statusCoder
+	if errors.As(err, &sc) {
+		writeJSON(w, sc.HTTPStatus(), map[string]any{
+			"error": map[string]string{
+				"code":    sc.ErrorCode(),
+				"message": sc.Error(),
+			},
+		})
+		return
+	}
+	apiErr = errInternal("internal server error")
 	writeJSON(w, apiErr.Status, map[string]any{
 		"error": map[string]string{
 			"code":    apiErr.Code,

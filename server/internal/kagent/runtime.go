@@ -1222,13 +1222,8 @@ func (r *Runtime) ensureHostedRunIdentityTx(ctx context.Context, tx pgx.Tx, cmd 
 		var existing string
 		qerr := tx.QueryRow(ctx,
 			`SELECT id::text FROM agents
-			 WHERE org_id = $1::uuid AND status = 'active'
-			 ORDER BY (id = $2::uuid) DESC,
-			          (is_personal AND owner_user_id = $3::uuid) DESC,
-			          (visibility = 'org') DESC,
-			          created_at ASC
-			 LIMIT 1`,
-			cmd.OrgID, hostedAgentID, cmd.UserID,
+			 WHERE org_id = $1::uuid AND id = $2::uuid`,
+			cmd.OrgID, hostedAgentID,
 		).Scan(&existing)
 		if qerr == nil {
 			agentID = existing

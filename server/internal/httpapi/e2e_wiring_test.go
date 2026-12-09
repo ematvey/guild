@@ -1906,3 +1906,235 @@ func TestHubAndAdapterReviewFixesE2E(t *testing.T) {
 		t.Fatal("expected revoked alice control ws to close immediately")
 	}
 }
+
+// TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads exercises end-to-end:
+// - Routine Turn cancellation and settlement when execution deadline expires (#28)
+// - Navigable AgentRun-shaped history records from /routines/{id}/runs resolving in /runs/{id} (#30)
+// - Agent Thread list/create/turns endpoints across both Work and Control surfaces (#32).
+func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
+	pool, connStr := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	oidcSrv := testutil.NewMockOIDCServer("guild-client", "guild-secret", testutil.MockOIDCProfile{
+		Subject:       "kc-alice-r2",
+		Email:         "alice@example.com",
+		EmailVerified: true,
+		Name:          "Alice Example",
+		Roles:         []string{"guild-admin"},
+		Groups:        []string{"/engineering"},
+	})
+	defer oidcSrv.Close()
+
+	a2a := newMockA2AServer()
+	a2a.holdBlock = make(chan struct{})
+	a2a.holdStarted = make(chan struct{})
+	defer a2a.Close()
+
+	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	defer notifyHub.Close()
+
+	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
+	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
+	cfg.Kagent.URL = a2a.srv.URL
+
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: "0.8.0-e2e", Commit: "0123456"},
+		pool,
+		s3.NewMemoryStore(),
+		masterKey,
+		nil,
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithPushSender(&noopPushSender{}),
+		httpapi.WithRoutinePollInterval(5*time.Second),
+		httpapi.WithRoutineRunTimeout(350*time.Millisecond),
+	)
+	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer app.Close(context.Background())
+
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+	cfg.APIURL = srv.URL
+	cfg.SelfBaseURL = srv.URL
+
+	aliceTok, resp, body := performOIDCLogin(t, srv.URL, "")
+	if resp.StatusCode != http.StatusFound || aliceTok == "" {
+		t.Fatalf("Alice OIDC login failed: status=%d body=%s", resp.StatusCode, body)
+	}
+	_, aliceMe := doJSON(t, http.MethodGet, srv.URL+"/api/v1/auth/me", aliceTok, nil)
+	orgID := aliceMe["org_id"].(string)
+	aliceID := aliceMe["id"].(string)
+
+	// =========================================================================
+	// 1. Deadline expiry cancels the routine Turn upstream & settles before returning (#28, #30).
+	// =========================================================================
+	st, rSlow := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines", aliceTok, map[string]any{
+		"name":     "Slow Routine",
+		"schedule": "0 9 * * *",
+		"timezone": "UTC",
+		"prompt":   "HOLD_FOR_STOP_AND_SEND until cancelled",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create slow routine: %d %v", st, rSlow)
+	}
+	slowRoutineID := rSlow["routine"].(map[string]any)["id"].(string)
+	slowChatID := rSlow["routine"].(map[string]any)["delivery_chat_id"].(string)
+
+	st, timeoutRunResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines/"+slowRoutineID+"/run", aliceTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("run slow routine: %d %v", st, timeoutRunResp)
+	}
+
+	// Upstream CancelTask must have been invoked and the Turn must already be settled!
+	a2a.mu.Lock()
+	canceledCount := len(a2a.canceledTasks)
+	a2a.mu.Unlock()
+	if canceledCount == 0 {
+		t.Fatal("expected upstream CancelTask to be called when routine deadline expired")
+	}
+
+	var cmdStatus string
+	var generating bool
+	var runID string
+	if err := pool.QueryRow(ctx,
+		`SELECT tc.status, c.generating, COALESCE(ro.run_id::text, '')
+		 FROM routine_occurrences ro
+		 JOIN chats c ON c.id = $2::uuid
+		 JOIN turn_commands tc ON tc.chat_id = c.id
+		 WHERE ro.routine_id = $1::uuid
+		 ORDER BY tc.position DESC LIMIT 1`,
+		slowRoutineID, slowChatID,
+	).Scan(&cmdStatus, &generating, &runID); err != nil {
+		t.Fatalf("query settled routine turn: %v", err)
+	}
+	if cmdStatus != "cancelled" || generating {
+		t.Fatalf("expected cancelled settled turn and generating=false, got status=%q generating=%v", cmdStatus, generating)
+	}
+	if !crypto.IsUUID(runID) {
+		t.Fatalf("expected routine_occurrences.run_id populated on timeout/cancellation, got %q", runID)
+	}
+
+	// GET /routines/{id}/runs returns navigable AgentRun record whose id resolves via GET /control/runs/{id}.
+	st, slowRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/routines/"+slowRoutineID+"/runs", aliceTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("list slow routine runs: %d %v", st, slowRunsResp)
+	}
+	slowRuns := slowRunsResp["runs"].([]any)
+	if len(slowRuns) != 1 {
+		t.Fatalf("expected 1 run for slow routine, got %d", len(slowRuns))
+	}
+	sr := slowRuns[0].(map[string]any)
+	if sr["id"] != runID || sr["status"] != "cancelled" || sr["chat_id"] != slowChatID || sr["occurrence_id"] == "" || sr["scheduled_for"] == "" {
+		t.Fatalf("unexpected cancelled routine run record: %+v", sr)
+	}
+	st, runDetail := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/runs/"+runID, aliceTok, nil)
+	if st != http.StatusOK || runDetail["run"].(map[string]any)["id"] != runID {
+		t.Fatalf("expected Control Center /runs/{id} to resolve routine run %s, got %d %v", runID, st, runDetail)
+	}
+
+	// =========================================================================
+	// 2. Fast succeeding routine populates navigable AgentRun record (#30).
+	// =========================================================================
+	st, rFast := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines", aliceTok, map[string]any{
+		"name":     "Fast Digest",
+		"schedule": "0 10 * * *",
+		"timezone": "UTC",
+		"prompt":   "Summarize status quickly",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create fast routine: %d %v", st, rFast)
+	}
+	fastRoutineID := rFast["routine"].(map[string]any)["id"].(string)
+	fastChatID := rFast["routine"].(map[string]any)["delivery_chat_id"].(string)
+
+	st, fastRunResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines/"+fastRoutineID+"/run", aliceTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("run fast routine: %d %v", st, fastRunResp)
+	}
+
+	st, fastRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/routines/"+fastRoutineID+"/runs", aliceTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("list fast routine runs: %d %v", st, fastRunsResp)
+	}
+	fastRuns := fastRunsResp["runs"].([]any)
+	if len(fastRuns) != 1 {
+		t.Fatalf("expected 1 fast routine run, got %d", len(fastRuns))
+	}
+	fr := fastRuns[0].(map[string]any)
+	fastRunID := fr["id"].(string)
+	if fr["status"] != "succeeded" || fr["trigger"] != "manual" || fr["chat_id"] != fastChatID || fr["summary"] != "Hello from kagent!" {
+		t.Fatalf("unexpected fast routine run record: %+v", fr)
+	}
+	st, fastDetail := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/runs/"+fastRunID, aliceTok, nil)
+	if st != http.StatusOK || fastDetail["run"].(map[string]any)["id"] != fastRunID {
+		t.Fatalf("expected Control Center /runs/{id} to resolve fast routine run %s, got %d %v", fastRunID, st, fastDetail)
+	}
+
+	// =========================================================================
+	// 3. Agent Thread routes work on BOTH Work and Control surfaces (#32).
+	// =========================================================================
+	agentID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility)
+		 VALUES ($1, $2, $3, 'Control Helper', 'gpt-5', 'org')`,
+		agentID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert agent: %v", err)
+	}
+
+	for _, prefix := range []string{"/api/v1/control", "/api/v1/work"} {
+		st, createdThr := doJSON(t, http.MethodPost, srv.URL+prefix+"/agents/"+agentID+"/threads", aliceTok, map[string]any{
+			"title": "Thread via " + prefix,
+		})
+		if st != http.StatusOK {
+			t.Fatalf("POST %s/agents/{id}/threads failed: %d %v", prefix, st, createdThr)
+		}
+		thr := createdThr["thread"].(map[string]any)
+		thrID := thr["id"].(string)
+		thrChatID := thr["chat_id"].(string)
+		if thr["agent_id"] != agentID || thr["type"] != "user" {
+			t.Fatalf("unexpected agent thread on %s: %+v", prefix, thr)
+		}
+
+		st, listedThr := doJSON(t, http.MethodGet, srv.URL+prefix+"/agents/"+agentID+"/threads", aliceTok, nil)
+		if st != http.StatusOK {
+			t.Fatalf("GET %s/agents/{id}/threads failed: %d %v", prefix, st, listedThr)
+		}
+		found := false
+		for _, item := range listedThr["threads"].([]any) {
+			if item.(map[string]any)["id"] == thrID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected thread %s in GET %s/agents/{id}/threads", thrID, prefix)
+		}
+
+		st, turnAck := doJSON(t, http.MethodPost, srv.URL+prefix+"/agents/"+agentID+"/turns", aliceTok, map[string]any{
+			"thread_id": thrID,
+			"message":   "Hello via " + prefix,
+		})
+		if st != http.StatusOK || turnAck["accepted"] != true || turnAck["chat_id"] != thrChatID || turnAck["thread_id"] != thrID {
+			t.Fatalf("POST %s/agents/{id}/turns failed: %d %v", prefix, st, turnAck)
+		}
+		msgID := turnAck["message_id"].(string)
+
+		waitForCondition(t, 5*time.Second, "agent turn settled via "+prefix, func() bool {
+			var status, runAgentID string
+			err := pool.QueryRow(ctx,
+				`SELECT status, agent_id::text FROM agent_runs WHERE id = $1::uuid`,
+				msgID,
+			).Scan(&status, &runAgentID)
+			return err == nil && status == "succeeded" && runAgentID == agentID
+		})
+	}
+}

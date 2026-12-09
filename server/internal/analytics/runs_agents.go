@@ -5,11 +5,68 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"guild.dev/server/internal/crypto"
+	"guild.dev/server/internal/db"
 )
+
+func errConflict(code, msg string) *APIError {
+	return &APIError{http.StatusConflict, code, msg}
+}
+
+// AgentThreadRow represents one Thread linked to an Agent, matching protocol/rest.schema.json#/$defs/AgentThread.
+type AgentThreadRow struct {
+	ID             string  `json:"id"`
+	AgentID        string  `json:"agent_id"`
+	UserID         string  `json:"user_id"`
+	ChatID         string  `json:"chat_id"`
+	Title          string  `json:"title"`
+	TitleLocked    bool    `json:"title_locked"`
+	Type           string  `json:"type"`
+	IsDefault      bool    `json:"is_default"`
+	ParentThreadID *string `json:"parent_thread_id"`
+	OriginThreadID *string `json:"origin_thread_id"`
+	Depth          int     `json:"depth"`
+	ClosedAt       *string `json:"closed_at"`
+	CreatedAt      string  `json:"created_at"`
+	LastActivityAt string  `json:"last_activity_at"`
+	Archived       bool    `json:"archived"`
+	Deleted        bool    `json:"deleted"`
+}
+
+// AgentThreadChatCreator provisions the underlying Thread chat row (wired to threads.Store in httpapi).
+type AgentThreadChatCreator interface {
+	CreateAgentChat(ctx context.Context, orgID, userID string, title *string) (chatID string, err error)
+}
+
+// AgentTurnRequest carries validated inputs to submit a hosted Turn on an Agent Thread.
+type AgentTurnRequest struct {
+	OrgID         string
+	UserID        string
+	AgentID       string
+	ThreadID      string
+	ChatID        string
+	MessageID     string
+	Content       string
+	AttachmentIDs []string
+	SendMode      string
+}
+
+// AgentTurnReceipt is returned after durably accepting an Agent Thread Turn.
+type AgentTurnReceipt struct {
+	CommandID string
+	ChatID    string
+	Status    string
+}
+
+// AgentTurnSubmitter submits hosted Turns on an Agent Thread (wired to kagent.Runtime in httpapi).
+type AgentTurnSubmitter interface {
+	SubmitAgentTurn(ctx context.Context, req AgentTurnRequest) (*AgentTurnReceipt, error)
+}
 
 // RunRow represents one historical or active row in agent_runs.
 type RunRow struct {
@@ -448,4 +505,199 @@ func (s *Store) GetCoordinationSnapshot(ctx context.Context, orgID, viewerID str
 		Retired:  true,
 		Outcomes: outcomes,
 	}, nil
+}
+
+const agentThreadSelectColumns = `
+	t.id::text, t.agent_id::text, t.user_id::text, t.chat_id::text,
+	COALESCE(t.title, ''), t.title_locked, t.type,
+	t.parent_thread_id::text, t.origin_thread_id::text, t.depth,
+	t.closed_at, t.created_at, t.last_activity_at,
+	c.archived_at IS NOT NULL AS archived, c.deleted_at IS NOT NULL AS deleted
+`
+
+func scanAgentThread(row pgx.Row) (*AgentThreadRow, error) {
+	var t AgentThreadRow
+	var closedAt *time.Time
+	var createdAt, lastActivity time.Time
+	err := row.Scan(
+		&t.ID, &t.AgentID, &t.UserID, &t.ChatID,
+		&t.Title, &t.TitleLocked, &t.Type,
+		&t.ParentThreadID, &t.OriginThreadID, &t.Depth,
+		&closedAt, &createdAt, &lastActivity,
+		&t.Archived, &t.Deleted,
+	)
+	if err != nil {
+		return nil, err
+	}
+	t.IsDefault = false
+	t.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+	t.LastActivityAt = lastActivity.UTC().Format(time.RFC3339Nano)
+	if closedAt != nil {
+		s := closedAt.UTC().Format(time.RFC3339Nano)
+		t.ClosedAt = &s
+	}
+	return &t, nil
+}
+
+// ListAgentThreads lists active, non-internal Threads linked to agentID visible to the caller
+// (org admins see all members' display threads for the Agent; members see only their own).
+func (s *Store) ListAgentThreads(ctx context.Context, orgID, viewerID string, isAdmin bool, agentID string) ([]AgentThreadRow, error) {
+	if _, err := s.GetAgent(ctx, orgID, viewerID, isAdmin, agentID); err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx,
+		fmt.Sprintf(`SELECT %s
+		 FROM agent_threads t
+		 JOIN chats c ON c.id = t.chat_id
+		 LEFT JOIN agent_threads parent ON parent.id = t.parent_thread_id
+		 WHERE (t.agent_id = $1::uuid OR (parent.agent_id = $1::uuid AND parent.execution_role = 'coordinator'))
+		   AND c.org_id = $2::uuid
+		   AND ($3::bool OR t.user_id = $4::uuid)
+		   AND NOT c.internal
+		   AND (t.type = 'user' OR COALESCE(parent.execution_role = 'coordinator', false))
+		   AND c.archived_at IS NULL
+		   AND c.deleted_at IS NULL
+		 ORDER BY t.last_activity_at DESC, t.id DESC
+		 LIMIT 100`, agentThreadSelectColumns),
+		agentID, orgID, isAdmin, viewerID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AgentThreadRow, 0)
+	for rows.Next() {
+		row, err := scanAgentThread(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *row)
+	}
+	return out, rows.Err()
+}
+
+// CreateAgentThread creates a caller-owned Thread linked in agent_threads to agentID with type='user',
+// emitting guild_agent_threads and guild_workspace notifications.
+func (s *Store) CreateAgentThread(
+	ctx context.Context,
+	orgID, userID string,
+	isAdmin bool,
+	agentID, title string,
+	chatCreator AgentThreadChatCreator,
+) (*AgentThreadRow, error) {
+	agent, err := s.GetAgent(ctx, orgID, userID, isAdmin, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if agent.Status == "deleting" || agent.Status == "deleted" {
+		return nil, errConflict("agent_deleting", "agent is being deleted")
+	}
+
+	cleanTitleStr := strings.TrimSpace(title)
+	var cleanTitlePtr *string
+	if cleanTitleStr != "" {
+		cleanTitlePtr = &cleanTitleStr
+	}
+
+	var chatID string
+	createdExternally := false
+	if chatCreator != nil {
+		cid, err := chatCreator.CreateAgentChat(ctx, orgID, userID, cleanTitlePtr)
+		if err != nil {
+			return nil, err
+		}
+		chatID = cid
+		createdExternally = true
+	}
+
+	threadID := crypto.UUIDv7()
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if chatID == "" {
+			chatID = crypto.UUIDv7()
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1::uuid, $2::uuid, $3::uuid, $4)`,
+				chatID, orgID, userID, cleanTitlePtr,
+			); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO agent_threads (id, agent_id, user_id, chat_id, title, title_locked, type)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, false, 'user')`,
+			threadID, agentID, userID, chatID, cleanTitleStr,
+		); err != nil {
+			return err
+		}
+		atPayload, _ := json.Marshal(map[string]string{
+			"org_id":   orgID,
+			"user_id":  userID,
+			"agent_id": agentID,
+		})
+		if err := db.Notify(ctx, tx, "guild_agent_threads", string(atPayload)); err != nil {
+			return err
+		}
+		wsPayload, _ := json.Marshal(map[string]any{
+			"org_id":  orgID,
+			"user_id": userID,
+			"parts":   []string{"chats"},
+		})
+		return db.Notify(ctx, tx, "guild_workspace", string(wsPayload))
+	})
+	if err != nil {
+		if createdExternally && chatID != "" {
+			_, _ = s.pool.Exec(ctx, `DELETE FROM chats WHERE id = $1::uuid AND org_id = $2::uuid`, chatID, orgID)
+		}
+		return nil, err
+	}
+
+	row, err := scanAgentThread(s.pool.QueryRow(ctx,
+		fmt.Sprintf(`SELECT %s
+		 FROM agent_threads t
+		 JOIN chats c ON c.id = t.chat_id
+		 WHERE t.id = $1::uuid AND c.org_id = $2::uuid`, agentThreadSelectColumns),
+		threadID, orgID,
+	))
+	if err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+// GetOwnedAgentThread loads one non-deleted, non-internal Thread linked to agentID and owned by userID,
+// matched by threadID (when non-empty) or chatID.
+func (s *Store) GetOwnedAgentThread(ctx context.Context, orgID, userID, agentID, threadID, chatID string) (*AgentThreadRow, error) {
+	var row pgx.Row
+	if threadID != "" {
+		row = s.pool.QueryRow(ctx,
+			fmt.Sprintf(`SELECT %s
+			 FROM agent_threads t
+			 JOIN chats c ON c.id = t.chat_id
+			 WHERE t.id = $1::uuid AND t.agent_id = $2::uuid AND t.user_id = $3::uuid
+			   AND c.org_id = $4::uuid AND NOT c.internal AND c.deleted_at IS NULL`, agentThreadSelectColumns),
+			threadID, agentID, userID, orgID,
+		)
+	} else {
+		row = s.pool.QueryRow(ctx,
+			fmt.Sprintf(`SELECT %s
+			 FROM agent_threads t
+			 JOIN chats c ON c.id = t.chat_id
+			 WHERE t.chat_id = $1::uuid AND t.agent_id = $2::uuid AND t.user_id = $3::uuid
+			   AND c.org_id = $4::uuid AND NOT c.internal AND c.deleted_at IS NULL`, agentThreadSelectColumns),
+			chatID, agentID, userID, orgID,
+		)
+	}
+	t, err := scanAgentThread(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("no such thread")
+	}
+	return t, err
+}
+
+// TouchAgentThread updates an Agent Thread's last_activity_at timestamp.
+func (s *Store) TouchAgentThread(ctx context.Context, agentID, threadID string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE agent_threads SET last_activity_at = now() WHERE agent_id = $1::uuid AND id = $2::uuid`,
+		agentID, threadID,
+	)
+	return err
 }

@@ -914,3 +914,139 @@ func TestSchedulerRecoversExpiredPreDispatchClaims(t *testing.T) {
 		t.Fatalf("expected claimed_by updated to healthy worker, got %q", claimedBy)
 	}
 }
+
+func TestRoutineRunsReturnNavigableAgentRunRecords(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	store := routines.NewStore(pool)
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Daily Digest",
+		Schedule: "0 9 * * *",
+		Timezone: "UTC",
+		Prompt:   "Summarize updates",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+
+	// Link an Agent and agent_thread + agent_runs rows to test joined AgentRun records.
+	agentID := crypto.UUIDv7()
+	threadID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility)
+		 VALUES ($1, $2, $3, 'Digest Runner', 'gpt-5', 'org')`,
+		agentID, orgID, userID,
+	); err != nil {
+		t.Fatalf("insert agent: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE agent_routines SET agent_id = $2 WHERE id = $1`,
+		created.ID, agentID,
+	); err != nil {
+		t.Fatalf("link routine agent: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type)
+		 VALUES ($1, $2, $3, $4, 'Daily Digest', 'user')`,
+		threadID, agentID, *created.DeliveryChatID, userID,
+	); err != nil {
+		t.Fatalf("insert agent_thread: %v", err)
+	}
+
+	succeededRunID := crypto.UUIDv7()
+	cancelledRunID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agent_runs (id, agent_id, user_id, thread_id, routine_id, trigger, status, summary, tokens, started_at, finished_at)
+		 VALUES ($1, $2, $3, $4, $5, 'manual', 'succeeded', 'All systems healthy.', 420, now() - interval '2 minutes', now() - interval '1 minute')`,
+		succeededRunID, agentID, userID, threadID, created.ID,
+	); err != nil {
+		t.Fatalf("insert succeeded run: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agent_runs (id, agent_id, user_id, thread_id, routine_id, trigger, status, error_message, tokens, started_at, finished_at)
+		 VALUES ($1, $2, $3, $4, $5, 'routine', 'cancelled', 'deadline exceeded', 55, now() - interval '1 minute', now())`,
+		cancelledRunID, agentID, userID, threadID, created.ID,
+	); err != nil {
+		t.Fatalf("insert cancelled run: %v", err)
+	}
+
+	occ1 := crypto.UUIDv7()
+	occ2 := crypto.UUIDv7()
+	occQueued := crypto.UUIDv7()
+	t1 := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 6, 2, 9, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 6, 3, 9, 0, 0, 0, time.UTC)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO routine_occurrences (id, routine_id, occurrence_key, scheduled_for, status, run_id, settled_at)
+		 VALUES
+		   ($1, $4, 'manual:m1', $5, 'succeeded', $8, now()),
+		   ($2, $4, 'sched:s2', $6, 'failed', $9, now()),
+		   ($3, $4, 'sched:s3', $7, 'claimed', NULL, NULL)`,
+		occ1, occ2, occQueued, created.ID, t1, t2, t3, succeededRunID, cancelledRunID,
+	); err != nil {
+		t.Fatalf("insert occurrences: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	h := routines.NewHandler(
+		store,
+		nil,
+		func(next http.Handler) http.Handler { return next },
+		func(ctx context.Context) (routines.Caller, bool) {
+			c, ok := ctx.Value(callerKey{}).(routines.Caller)
+			return c, ok
+		},
+	)
+	h.RegisterRoutes(mux)
+
+	alice := routines.Caller{OrgID: orgID, UserID: userID}
+	for _, path := range []string{
+		"/api/v1/routines/" + created.ID + "/runs",
+		"/api/v1/agents/" + agentID + "/routines/" + created.ID + "/runs",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req = req.WithContext(context.WithValue(req.Context(), callerKey{}, alice))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Runs []routines.RoutineRun `json:"runs"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if len(resp.Runs) != 3 {
+			t.Fatalf("GET %s: expected 3 runs, got %d", path, len(resp.Runs))
+		}
+		// Ordered newest first: t3 (queued/unlinked), t2 (cancelled), t1 (succeeded).
+		rQueued := resp.Runs[0]
+		if rQueued.ID != occQueued || rQueued.OccurrenceID != occQueued || rQueued.Status != "queued" || rQueued.Trigger != "routine" {
+			t.Fatalf("GET %s: unexpected queued run: %+v", path, rQueued)
+		}
+		if rQueued.ChatID == nil || *rQueued.ChatID != *created.DeliveryChatID || rQueued.ScheduledFor == "" {
+			t.Fatalf("GET %s: expected delivery chat_id and scheduled_for on queued run: %+v", path, rQueued)
+		}
+
+		rCancelled := resp.Runs[1]
+		if rCancelled.ID != cancelledRunID || rCancelled.OccurrenceID != occ2 || rCancelled.Status != "cancelled" || rCancelled.Trigger != "routine" {
+			t.Fatalf("GET %s: unexpected cancelled run: %+v", path, rCancelled)
+		}
+		if rCancelled.ErrorMessage == nil || *rCancelled.ErrorMessage != "deadline exceeded" || rCancelled.Tokens != 55 {
+			t.Fatalf("GET %s: expected error_message & tokens on cancelled run: %+v", path, rCancelled)
+		}
+
+		rOK := resp.Runs[2]
+		if rOK.ID != succeededRunID || rOK.OccurrenceID != occ1 || rOK.Status != "succeeded" || rOK.Trigger != "manual" {
+			t.Fatalf("GET %s: unexpected succeeded run: %+v", path, rOK)
+		}
+		if rOK.AgentID == nil || *rOK.AgentID != agentID || rOK.ChatID == nil || *rOK.ChatID != *created.DeliveryChatID {
+			t.Fatalf("GET %s: expected agent_id and chat_id on succeeded run: %+v", path, rOK)
+		}
+		if rOK.Summary == nil || *rOK.Summary != "All systems healthy." || rOK.Tokens != 420 || rOK.StartedAt == nil || rOK.FinishedAt == nil {
+			t.Fatalf("GET %s: expected summary/tokens/timestamps on succeeded run: %+v", path, rOK)
+		}
+	}
+}

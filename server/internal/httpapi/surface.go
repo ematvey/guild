@@ -37,13 +37,21 @@ var (
 	reWorkAuth       = regexp.MustCompile(`^/auth/(?:pair|pairing-tokens)(?:/|$)`)
 	reControlOnly    = regexp.MustCompile(`^/(?:admin|activity|usage|api-keys|mcp|registry|events|org|runs|agents|skills|ws)(?:/|$)`)
 	reControlRead    = regexp.MustCompile(`^/(?:threads|attachments|tool_artifacts|preview_link)(?:/|$)`)
-	reSkillsPath     = regexp.MustCompile(`^/skills(?:/|$)`)
-	reWorkSkillDeny  = regexp.MustCompile(`^/skills/(?:activity|teams)$`)
-	reWorkSkillWrite = regexp.MustCompile(`/(?:install|pin)$`)
+	reSkillsPath       = regexp.MustCompile(`^/skills(?:/|$)`)
+	reWorkSkillDeny    = regexp.MustCompile(`^/skills/(?:activity|teams)$`)
+	reWorkSkillWrite   = regexp.MustCompile(`/(?:install|pin)$`)
+	reWorkAgentThreads = regexp.MustCompile(`^/agents/[^/]+/threads$`)
+	reWorkAgentTurns   = regexp.MustCompile(`^/agents/[^/]+/turns$`)
 )
 
 func allowWorkRoute(method, suffix string) bool {
 	if reSharedIdentity.MatchString(suffix) || reSharedCommon.MatchString(suffix) || reWorkOnly.MatchString(suffix) || reWorkAuth.MatchString(suffix) {
+		return true
+	}
+	if reWorkAgentThreads.MatchString(suffix) && (method == http.MethodGet || method == http.MethodHead || method == http.MethodPost) {
+		return true
+	}
+	if reWorkAgentTurns.MatchString(suffix) && method == http.MethodPost {
 		return true
 	}
 	if reSkillsPath.MatchString(suffix) {

@@ -266,8 +266,17 @@ func (h *Handler) handleRunNow(w http.ResponseWriter, r *http.Request) {
 	} else if routine, _ := h.store.Get(r.Context(), c.OrgID, c.UserID, id); routine != nil {
 		chatID = routine.DeliveryChatID
 	}
+	var runResp any = occ
+	if occ != nil {
+		if rr, err := h.store.GetRunByOccurrence(r.Context(), occ.ID); err == nil && rr != nil {
+			if chatID != nil && *chatID != "" && (rr.ChatID == nil || *rr.ChatID == "") {
+				rr.ChatID = chatID
+			}
+			runResp = rr
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"run":     occ,
+		"run":     runResp,
 		"chat_id": chatID,
 	})
 }
@@ -292,7 +301,7 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	runs, err := h.store.ListOccurrences(r.Context(), id, limit, before)
+	runs, err := h.store.ListRuns(r.Context(), id, limit, before)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -388,7 +397,7 @@ func (h *Handler) handleListRunsByAgent(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
-	runs, err := h.store.ListOccurrences(r.Context(), rid, limit, before)
+	runs, err := h.store.ListRuns(r.Context(), rid, limit, before)
 	if err != nil {
 		writeError(w, err)
 		return

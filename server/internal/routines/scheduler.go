@@ -458,7 +458,7 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		); err != nil {
 			sCtx, sCancel := settleCtx()
 			defer sCancel()
-			return sc.settleFailure(sCtx, r, occ, "", job.scheduled, fmt.Sprintf("create delivery thread: %v", err))
+			return sc.settleFailure(sCtx, r, occ, "", job.scheduled, TaskResult{}, fmt.Sprintf("create delivery thread: %v", err))
 		}
 		deliveryChatID = cid
 		sc.notifyWorkspaceChats(ctx, r.OrgID, r.OwnerUserID)
@@ -484,13 +484,13 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 	if err != nil {
 		sCtx, sCancel := settleCtx()
 		defer sCancel()
-		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, err.Error())
+		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, err.Error())
 	}
 
 	if sc.runner == nil {
 		sCtx, sCancel := settleCtx()
 		defer sCancel()
-		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, "routine task runner is not configured")
+		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, "routine task runner is not configured")
 	}
 
 	res, runErr := sc.runner.RunRoutineTask(ctx, TaskRequest{
@@ -509,12 +509,12 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 	sCtx, sCancel := settleCtx()
 	defer sCancel()
 	if runErr != nil {
-		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, runErr.Error())
+		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, res, runErr.Error())
 	}
-	return sc.settleSuccess(sCtx, r, occ, deliveryChatID, res)
+	return sc.settleSuccess(sCtx, r, occ, deliveryChatID, job.scheduled, res)
 }
 
-func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string, res TaskResult) *Occurrence {
+func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string, scheduled bool, res TaskResult) *Occurrence {
 	var taskID *string
 	if res.TaskID != "" {
 		taskID = &res.TaskID
@@ -529,7 +529,7 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 			fmt.Sprintf(`UPDATE routine_occurrences SET
 			   status = 'succeeded',
 			   kagent_task_id = COALESCE($2, kagent_task_id),
-			   run_id = COALESCE($3::uuid, run_id),
+			   run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
 			   error_text = NULL,
 			   settled_at = now()
 			 WHERE id = $1::uuid
@@ -540,6 +540,21 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 			return err
 		}
 		settled = o
+		if o.RunID != nil && *o.RunID != "" {
+			trigger := "manual"
+			if scheduled {
+				trigger = "routine"
+			}
+			if _, err := tx.Exec(ctx,
+				`UPDATE agent_runs
+				 SET routine_id = COALESCE(routine_id, $2::uuid),
+				     trigger = $3
+				 WHERE id = $1::uuid`,
+				*o.RunID, r.ID, trigger,
+			); err != nil {
+				return err
+			}
+		}
 		// Any successful run resets consecutive_failures to 0.
 		if _, err := tx.Exec(ctx,
 			`UPDATE agent_routines SET consecutive_failures = 0, updated_at = now()
@@ -563,22 +578,47 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 	return &occ
 }
 
-func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string, scheduled bool, errMsg string) *Occurrence {
+func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string, scheduled bool, res TaskResult, errMsg string) *Occurrence {
+	var taskID *string
+	if res.TaskID != "" {
+		taskID = &res.TaskID
+	}
+	var runID *string
+	if crypto.IsUUID(res.RunID) {
+		runID = &res.RunID
+	}
 	var settled *Occurrence
 	_ = db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
 		o, err := scanOccurrence(tx.QueryRow(ctx,
 			fmt.Sprintf(`UPDATE routine_occurrences SET
 			   status = 'failed',
-			   error_text = $2,
+			   kagent_task_id = COALESCE($2, kagent_task_id),
+			   run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
+			   error_text = $4,
 			   settled_at = now()
 			 WHERE id = $1::uuid
 			 RETURNING %s`, occurrenceSelectColumns),
-			occ.ID, errMsg,
+			occ.ID, taskID, runID, errMsg,
 		))
 		if err != nil {
 			return err
 		}
 		settled = o
+		if o.RunID != nil && *o.RunID != "" {
+			trigger := "manual"
+			if scheduled {
+				trigger = "routine"
+			}
+			if _, err := tx.Exec(ctx,
+				`UPDATE agent_runs
+				 SET routine_id = COALESCE(routine_id, $2::uuid),
+				     trigger = $3
+				 WHERE id = $1::uuid`,
+				*o.RunID, r.ID, trigger,
+			); err != nil {
+				return err
+			}
+		}
 
 		if !scheduled {
 			return notifyRoutinesTx(ctx, tx, r.OrgID, r.OwnerUserID, r.ID, "failed")

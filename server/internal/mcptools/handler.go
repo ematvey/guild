@@ -65,13 +65,20 @@ type HistoryReader interface {
 	SearchHistory(ctx context.Context, orgID, userID, chatID, query string, limit int) ([]HistoryEvent, error)
 }
 
+// AppApprovalVerifier verifies and claims a Thread approval decision authorizing
+// an Actor-initiated write, admin, or always-ask App data-function invocation.
+type AppApprovalVerifier interface {
+	ClaimAppCallApproval(ctx context.Context, orgID, userID, chatID, appID, fnName string, rawArgs map[string]any) error
+}
+
 // Deps bundles the services backing the built-in Guild Actor MCP tools.
 type Deps struct {
-	Resolver ActorResolver
-	History  HistoryReader
-	Apps     *apps.Service
-	Skills   *skills.Service
-	Routines RoutineService
+	Resolver     ActorResolver
+	History      HistoryReader
+	Apps         *apps.Service
+	AppApprovals AppApprovalVerifier
+	Skills       *skills.Service
+	Routines     RoutineService
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -82,6 +89,12 @@ type Handler struct {
 // NewHandler creates a Guild Actor MCP tools Handler.
 func NewHandler(deps Deps) *Handler {
 	return &Handler{deps: deps}
+}
+
+// WithAppApprovals attaches an AppApprovalVerifier for Actor-initiated App writes and returns h.
+func (h *Handler) WithAppApprovals(v AppApprovalVerifier) *Handler {
+	h.deps.AppApprovals = v
+	return h
 }
 
 // WithRoutines attaches a Member-owned RoutineService to the Handler and returns h.
@@ -290,11 +303,9 @@ func (h *Handler) toolDefinitions() []toolDefinition {
 				"type":     "object",
 				"required": []string{"app_id", "function"},
 				"properties": map[string]any{
-					"app_id":    map[string]any{"type": "string", "description": "The App UUID."},
-					"function":  map[string]any{"type": "string", "description": "Name of the declared data function."},
-					"params":    map[string]any{"type": "object", "description": "Parameter values matching the function's schema."},
-					"confirmed": map[string]any{"type": "boolean", "description": "True when the Member explicitly confirmed a write/admin call."},
-					"remember":  map[string]any{"type": "boolean", "description": "True to remember confirmation for this App version."},
+					"app_id":   map[string]any{"type": "string", "description": "The App UUID."},
+					"function": map[string]any{"type": "string", "description": "Name of the declared data function."},
+					"params":   map[string]any{"type": "object", "description": "Parameter values matching the function's schema."},
 				},
 			},
 		},
@@ -596,22 +607,31 @@ func (h *Handler) callAppCallFunction(ctx context.Context, actor *ActorIdentity,
 	if appID == "" || fnName == "" {
 		return toolError("app_id and function are required")
 	}
-	params, _ := args["params"].(map[string]any)
-	confirmed, _ := args["confirmed"].(bool)
-	remember, _ := args["remember"].(bool)
+	var params map[string]any
+	if rawParams, exists := args["params"]; exists && rawParams != nil {
+		m, ok := rawParams.(map[string]any)
+		if !ok {
+			return toolError("params must be an object")
+		}
+		params = m
+	}
 
-	res, err := h.deps.Apps.CallFunction(ctx, appViewer(actor), appID, fnName, params, confirmed, remember)
+	// Never honor model-supplied confirmed/remember flags; Actor calls are gated solely
+	// by viewer visibility, viewer tool reach, and (for non-read calls) a verified Thread approval.
+	viewer := appViewer(actor)
+	res, err := h.deps.Apps.ActorCallFunction(ctx, viewer, appID, fnName, params, false)
+	if err != nil && errors.Is(err, apps.ErrApprovalRequired) {
+		if h.deps.AppApprovals == nil || actor.ChatID == "" {
+			return appApprovalRequiredError(err, "")
+		}
+		if claimErr := h.deps.AppApprovals.ClaimAppCallApproval(ctx, actor.OrgID, actor.UserID, actor.ChatID, appID, fnName, args); claimErr != nil {
+			return appApprovalRequiredError(err, claimErr.Error())
+		}
+		res, err = h.deps.Apps.ActorCallFunction(ctx, viewer, appID, fnName, params, true)
+	}
 	if err != nil {
-		var apiErr *apps.APIError
-		if errors.As(err, &apiErr) && apiErr.Code == "confirmation_required" {
-			payload := map[string]any{
-				"error":   apiErr.Code,
-				"message": apiErr.Message,
-			}
-			for k, v := range apiErr.Details {
-				payload[k] = v
-			}
-			return toolErrorJSON(payload)
+		if errors.Is(err, apps.ErrApprovalRequired) {
+			return appApprovalRequiredError(err, "")
 		}
 		return toolError(err.Error())
 	}
@@ -627,6 +647,29 @@ func (h *Handler) callAppCallFunction(ctx context.Context, actor *ActorIdentity,
 		"content": content,
 		"meta":    res.Meta,
 	})
+}
+
+func appApprovalRequiredError(err error, reason string) map[string]any {
+	payload := map[string]any{
+		"error":   "approval_required",
+		"message": err.Error(),
+	}
+	var apiErr *apps.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.Code != "" {
+			payload["error"] = apiErr.Code
+		}
+		if apiErr.Message != "" {
+			payload["message"] = apiErr.Message
+		}
+		for k, v := range apiErr.Details {
+			payload[k] = v
+		}
+	}
+	if reason != "" {
+		payload["reason"] = reason
+	}
+	return toolErrorJSON(payload)
 }
 
 func (h *Handler) callSkillSearch(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {

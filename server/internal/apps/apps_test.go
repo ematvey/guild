@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -517,5 +518,181 @@ func TestOpenUIPromptDirectives(t *testing.T) {
 		if !strings.Contains(p1, needle) {
 			t.Errorf("OpenUIPrompt missing expected directive %q", needle)
 		}
+	}
+}
+
+func TestActorCallFunctionApprovalIsolation(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	u := seedOrgAndUsers(t, pool)
+
+	gwSrv, writeCalls, mu := startMockGatewayMCP(t)
+	mcpClient := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
+	invoker := &apps.GatewayToolInvoker{
+		EndpointURL: gwSrv.URL,
+		Client:      mcpClient,
+		HeaderProvider: func(_ context.Context, v apps.Viewer) (map[string]string, error) {
+			return map[string]string{"X-Viewer-Email": v.Email}, nil
+		},
+	}
+
+	store := apps.NewStore(pool)
+	accessStore := access.NewStore(pool)
+	svc := apps.NewService(store, accessStore, invoker, "test-apps-actor-jwt-secret")
+
+	aliceViewer := apps.Viewer{OrgID: u.orgID, UserID: u.alice.ID, Email: u.alice.Email, Role: u.alice.Role}
+	bobViewer := apps.Viewer{OrgID: u.orgID, UserID: u.bob.ID, Email: u.bob.Email, Role: u.bob.Role}
+	carolViewer := apps.Viewer{OrgID: u.orgID, UserID: u.carol.ID, Email: u.carol.Email, Role: u.carol.Role}
+
+	appRow, err := svc.Publish(ctx, aliceViewer, apps.PublishInput{
+		Name:        "Actor Guarded Pipeline",
+		Description: "App testing Actor approval isolation",
+		HTML:        "<!doctype html><html><body>Pipeline</body></html>",
+		Functions: []apps.AppFunction{
+			{
+				Name:        "list_deals",
+				Description: "List deals",
+				Integration: "crm",
+				Tool:        "crm_list_deals",
+				Args:        map[string]any{"stage": map[string]any{"$param": "stage"}},
+				Params: map[string]apps.AppParam{
+					"stage": {Type: "string", Enum: []any{"open", "won", "lost"}, Default: "open"},
+				},
+			},
+			{
+				Name:        "move_deal",
+				Description: "Move deal stage",
+				Integration: "crm",
+				Tool:        "crm_update_deal",
+				Args:        map[string]any{"deal_id": map[string]any{"$param": "deal_id"}, "stage": map[string]any{"$param": "stage"}},
+				Params: map[string]apps.AppParam{
+					"deal_id": {Type: "string", Required: true},
+					"stage":   {Type: "string", Enum: []any{"open", "won", "lost"}, Required: true},
+				},
+			},
+			{
+				Name:        "archive_deal",
+				Description: "Admin archive deal",
+				Integration: "crm",
+				Tool:        "crm_update_deal",
+				Class:       apps.ClassAdmin,
+				Args:        map[string]any{"deal_id": map[string]any{"$param": "deal_id"}, "stage": "lost"},
+				Params: map[string]apps.AppParam{
+					"deal_id": {Type: "string", Required: true},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("publish app: %v", err)
+	}
+
+	// Share App with Engineering team so Bob can view it; Carol has no visibility.
+	teamID := u.teamID
+	if _, err := svc.Share(ctx, aliceViewer, appRow.ID, []access.Input{
+		{SubjectKind: access.SubjectTeam, SubjectID: &teamID, Level: access.LevelRead},
+	}); err != nil {
+		t.Fatalf("share app: %v", err)
+	}
+
+	// 1. Carol (no visibility) is denied with 404.
+	if _, err := svc.ActorCallFunction(ctx, carolViewer, appRow.ID, "list_deals", nil, false); err == nil {
+		t.Fatal("expected invisible viewer Carol to be rejected")
+	} else {
+		var apiErr *apps.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+			t.Fatalf("expected 404 for Carol, got %v", err)
+		}
+	}
+
+	// 2. Bob (shared viewer) can call read function without approval, enforcing own reach.
+	readRes, err := svc.ActorCallFunction(ctx, bobViewer, appRow.ID, "list_deals", map[string]any{"stage": "won"}, false)
+	if err != nil || !readRes.OK || !strings.Contains(readRes.Content, `"bob@example.com"`) || !strings.Contains(readRes.Content, `"stage":"won"`) {
+		t.Fatalf("expected Bob Actor read call to succeed, got res=%+v err=%v", readRes, err)
+	}
+
+	// Bob lacks reach to crm_update_deal; even approvalVerified=true must fail with 403.
+	if _, err := svc.ActorCallFunction(ctx, bobViewer, appRow.ID, "move_deal", map[string]any{"deal_id": "d-1", "stage": "won"}, true); err == nil {
+		t.Fatal("expected Bob lacking reach to be denied")
+	} else {
+		var apiErr *apps.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 for Bob lacking reach, got %v", err)
+		}
+	}
+
+	// 3. Alice creates a remembered browser/page grant for move_deal via CallFunction.
+	browserRes, err := svc.CallFunction(ctx, aliceViewer, appRow.ID, "move_deal", map[string]any{"deal_id": "d-1", "stage": "won"}, true, true)
+	if err != nil || !browserRes.OK {
+		t.Fatalf("browser confirmed write failed: res=%+v err=%v", browserRes, err)
+	}
+	var grantCount int
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM app_grants WHERE app_id = $1 AND user_id = $2", appRow.ID, u.alice.ID).Scan(&grantCount); err != nil || grantCount != 1 {
+		t.Fatalf("expected 1 browser app_grants row, got %d (err=%v)", grantCount, err)
+	}
+
+	// 4. Even WITH Alice's remembered browser grant, unapproved Actor write MUST fail closed with ErrApprovalRequired!
+	if _, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, "move_deal", map[string]any{"deal_id": "d-2", "stage": "lost"}, false); err == nil {
+		t.Fatal("expected unapproved Actor write to fail closed despite browser app_grant")
+	} else {
+		if !errors.Is(err, apps.ErrApprovalRequired) {
+			t.Fatalf("expected ErrApprovalRequired, got %v", err)
+		}
+		var apiErr *apps.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != "approval_required" || apiErr.Status != http.StatusConflict {
+			t.Fatalf("expected 409 approval_required APIError, got %+v", apiErr)
+		}
+	}
+
+	// Admin-class function without verified approval also fails closed with ErrApprovalRequired.
+	if _, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, "archive_deal", map[string]any{"deal_id": "d-2"}, false); !errors.Is(err, apps.ErrApprovalRequired) {
+		t.Fatalf("expected ErrApprovalRequired on admin function, got %v", err)
+	}
+
+	mu.Lock()
+	if *writeCalls != 1 {
+		t.Fatalf("expected only the single browser write call to have executed, got %d", *writeCalls)
+	}
+	mu.Unlock()
+
+	// 5. With verified Thread approval (approvalVerified=true), Actor write and admin calls succeed
+	// and NEVER write any app_grants rows.
+	actorWriteRes, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, "move_deal", map[string]any{"deal_id": "d-3", "stage": "won"}, true)
+	if err != nil || !actorWriteRes.OK || !strings.Contains(actorWriteRes.Content, `"deal_id":"d-3"`) {
+		t.Fatalf("expected approved Actor write to succeed, got res=%+v err=%v", actorWriteRes, err)
+	}
+	actorAdminRes, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, "archive_deal", map[string]any{"deal_id": "d-4"}, true)
+	if err != nil || !actorAdminRes.OK || !strings.Contains(actorAdminRes.Content, `"deal_id":"d-4"`) {
+		t.Fatalf("expected approved Actor admin call to succeed, got res=%+v err=%v", actorAdminRes, err)
+	}
+
+	mu.Lock()
+	if *writeCalls != 3 {
+		t.Fatalf("expected 3 total write calls (1 browser + 2 approved actor), got %d", *writeCalls)
+	}
+	mu.Unlock()
+
+	// Still only the original 1 browser grant (archive_deal got 0 grants from ActorCallFunction).
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM app_grants WHERE app_id = $1 AND user_id = $2", appRow.ID, u.alice.ID).Scan(&grantCount); err != nil || grantCount != 1 {
+		t.Fatalf("expected ActorCallFunction to create 0 app_grants rows (total still 1), got %d (err=%v)", grantCount, err)
+	}
+
+	// Verify audit events attribute Actor calls via "app_actor" with approval_verified.
+	var actorAuditCount int
+	if err := pool.QueryRow(ctx,
+		"SELECT COUNT(*) FROM events WHERE org_id = $1 AND kind = 'integration.tool_called' AND payload->>'via' = 'app_actor'",
+		u.orgID,
+	).Scan(&actorAuditCount); err != nil || actorAuditCount != 3 {
+		t.Fatalf("expected 3 app_actor audit events (1 read + 1 write + 1 admin), got %d (err=%v)", actorAuditCount, err)
+	}
+	var verifiedWriteAudits int
+	if err := pool.QueryRow(ctx,
+		"SELECT COUNT(*) FROM events WHERE org_id = $1 AND kind = 'integration.tool_called' AND payload->>'via' = 'app_actor' AND payload->>'approval_verified' = 'true' AND payload->>'user_id' = $2",
+		u.orgID, u.alice.ID,
+	).Scan(&verifiedWriteAudits); err != nil || verifiedWriteAudits != 2 {
+		t.Fatalf("expected 2 verified Actor write/admin audit events for Alice, got %d (err=%v)", verifiedWriteAudits, err)
 	}
 }

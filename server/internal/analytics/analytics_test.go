@@ -1,10 +1,12 @@
 package analytics_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -404,5 +406,236 @@ func TestActivityConversationsFromPGAndRetiredCoordinator(t *testing.T) {
 		if rec.Code != http.StatusGone {
 			t.Errorf("%s %s = %d, want 410 Gone (%s)", ep.method, ep.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+type stubAgentTurnSubmitter struct {
+	mu       sync.Mutex
+	requests []analytics.AgentTurnRequest
+}
+
+func (s *stubAgentTurnSubmitter) SubmitAgentTurn(_ context.Context, req analytics.AgentTurnRequest) (*analytics.AgentTurnReceipt, error) {
+	s.mu.Lock()
+	s.requests = append(s.requests, req)
+	s.mu.Unlock()
+	return &analytics.AgentTurnReceipt{
+		CommandID: req.MessageID,
+		ChatID:    req.ChatID,
+		Status:    "running",
+	}, nil
+}
+
+func TestAgentThreadsListCreateAndTurns(t *testing.T) {
+	pool, connStr := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobAdminID := crypto.UUIDv7()
+	carolID := crypto.UUIDv7()
+	orgAgentID := crypto.UUIDv7()
+	privAgentID := crypto.UUIDv7()
+
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES
+		 ($1, $4, 'alice@example.com', '', 'member'),
+		 ($2, $4, 'bob@example.com', '', 'admin'),
+		 ($3, $4, 'carol@example.com', '', 'member')`,
+		aliceID, bobAdminID, carolID, orgID,
+	); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal) VALUES
+		 ($1, $3, $4, 'Org Assistant', 'gpt-5', 'org', false),
+		 ($2, $3, $4, 'Private Helper', 'gpt-5', 'private', false)`,
+		orgAgentID, privAgentID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert agents: %v", err)
+	}
+
+	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	defer notifyHub.Close()
+	readyCtx, readyCancel := context.WithTimeout(ctx, 5*time.Second)
+	if err := notifyHub.WaitReady(readyCtx); err != nil {
+		t.Fatalf("notify hub ready: %v", err)
+	}
+	readyCancel()
+
+	var notifyMu sync.Mutex
+	var agentThreadNotifies, workspaceNotifies []string
+	notifyHub.Subscribe("guild_agent_threads", func(_, payload string) {
+		notifyMu.Lock()
+		agentThreadNotifies = append(agentThreadNotifies, payload)
+		notifyMu.Unlock()
+	})
+	notifyHub.Subscribe("guild_workspace", func(_, payload string) {
+		notifyMu.Lock()
+		workspaceNotifies = append(workspaceNotifies, payload)
+		notifyMu.Unlock()
+	})
+
+	store := analytics.NewStore(pool)
+	submitter := &stubAgentTurnSubmitter{}
+	mux := http.NewServeMux()
+	h := analytics.NewHandler(
+		store,
+		nil,
+		func(next http.Handler) http.Handler { return next },
+		func(ctx context.Context) (analytics.Caller, bool) {
+			c, ok := ctx.Value(callerKey{}).(analytics.Caller)
+			return c, ok
+		},
+	).WithAgentThreads(nil, submitter)
+	h.RegisterRoutes(mux)
+
+	doJSON := func(c analytics.Caller, method, url string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, url, &buf)
+		req = req.WithContext(context.WithValue(req.Context(), callerKey{}, c))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	alice := analytics.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
+	bobAdmin := analytics.Caller{OrgID: orgID, UserID: bobAdminID, IsAdmin: true}
+	carol := analytics.Caller{OrgID: orgID, UserID: carolID, IsAdmin: false}
+
+	// 1. Alice creates a thread on Org Assistant -> returns AgentThread and emits NOTIFY.
+	rec := doJSON(alice, http.MethodPost, "/api/v1/agents/"+orgAgentID+"/threads", map[string]any{"title": "Sprint Planning"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create agent thread: %d %s", rec.Code, rec.Body.String())
+	}
+	var createResp struct {
+		Thread analytics.AgentThreadRow `json:"thread"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &createResp); err != nil {
+		t.Fatalf("decode create thread: %v", err)
+	}
+	aliceThread := createResp.Thread
+	if aliceThread.ID == "" || aliceThread.ChatID == "" || aliceThread.AgentID != orgAgentID || aliceThread.UserID != aliceID || aliceThread.Title != "Sprint Planning" || aliceThread.Type != "user" || aliceThread.IsDefault {
+		t.Fatalf("unexpected created agent thread: %+v", aliceThread)
+	}
+
+	// Verify both guild_agent_threads and guild_workspace NOTIFY fired.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		notifyMu.Lock()
+		ok := len(agentThreadNotifies) > 0 && len(workspaceNotifies) > 0
+		notifyMu.Unlock()
+		if ok {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	notifyMu.Lock()
+	if len(agentThreadNotifies) == 0 || len(workspaceNotifies) == 0 {
+		notifyMu.Unlock()
+		t.Fatalf("expected guild_agent_threads and guild_workspace notifications")
+	}
+	notifyMu.Unlock()
+
+	// 2. GET /agents/{id}/threads scoping: Alice sees hers, Carol sees none, Admin Bob sees Alice's.
+	rec = doJSON(alice, http.MethodGet, "/api/v1/agents/"+orgAgentID+"/threads", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice list threads: %d %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Threads []analytics.AgentThreadRow `json:"threads"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
+	if len(listResp.Threads) != 1 || listResp.Threads[0].ID != aliceThread.ID {
+		t.Fatalf("expected alice to see her thread, got %+v", listResp.Threads)
+	}
+
+	rec = doJSON(carol, http.MethodGet, "/api/v1/agents/"+orgAgentID+"/threads", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("carol list threads: %d %s", rec.Code, rec.Body.String())
+	}
+	listResp.Threads = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
+	if len(listResp.Threads) != 0 {
+		t.Fatalf("expected carol to see 0 threads, got %+v", listResp.Threads)
+	}
+
+	rec = doJSON(bobAdmin, http.MethodGet, "/api/v1/agents/"+orgAgentID+"/threads", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin list threads: %d %s", rec.Code, rec.Body.String())
+	}
+	listResp.Threads = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
+	if len(listResp.Threads) != 1 || listResp.Threads[0].ID != aliceThread.ID {
+		t.Fatalf("expected admin bob to see alice's thread, got %+v", listResp.Threads)
+	}
+
+	// Carol cannot list or create threads on Alice's private agent -> 404.
+	if rec := doJSON(carol, http.MethodGet, "/api/v1/agents/"+privAgentID+"/threads", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for carol on private agent, got %d", rec.Code)
+	}
+
+	// 3. POST /agents/{id}/turns by thread_id, by chat_id, and with auto-created thread.
+	rec = doJSON(alice, http.MethodPost, "/api/v1/agents/"+orgAgentID+"/turns", map[string]any{
+		"thread_id": aliceThread.ID,
+		"message":   "Draft sprint goals",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submit turn by thread_id: %d %s", rec.Code, rec.Body.String())
+	}
+	var turnResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &turnResp)
+	if turnResp["accepted"] != true || turnResp["thread_id"] != aliceThread.ID || turnResp["chat_id"] != aliceThread.ChatID {
+		t.Fatalf("unexpected turn response: %+v", turnResp)
+	}
+
+	rec = doJSON(alice, http.MethodPost, "/api/v1/agents/"+orgAgentID+"/turns", map[string]any{
+		"chat_id": aliceThread.ChatID,
+		"message": "Add timeline",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submit turn by chat_id: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Foreign user (and even admin) cannot post into Alice's thread -> 404.
+	if rec := doJSON(carol, http.MethodPost, "/api/v1/agents/"+orgAgentID+"/turns", map[string]any{
+		"thread_id": aliceThread.ID,
+		"message":   "hijack attempt",
+	}); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for carol posting to alice's thread, got %d", rec.Code)
+	}
+	if rec := doJSON(bobAdmin, http.MethodPost, "/api/v1/agents/"+orgAgentID+"/turns", map[string]any{
+		"thread_id": aliceThread.ID,
+		"message":   "admin post to foreign thread",
+	}); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for admin posting to foreign thread, got %d", rec.Code)
+	}
+
+	// Carol posting without thread_id auto-creates her own thread linked to orgAgentID.
+	rec = doJSON(carol, http.MethodPost, "/api/v1/agents/"+orgAgentID+"/turns", map[string]any{
+		"message": "Start my own thread",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("carol auto-thread turn: %d %s", rec.Code, rec.Body.String())
+	}
+	turnResp = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &turnResp)
+	if turnResp["accepted"] != true || turnResp["thread_id"] == "" || turnResp["thread_id"] == aliceThread.ID {
+		t.Fatalf("expected fresh carol thread on auto-created turn, got %+v", turnResp)
+	}
+
+	submitter.mu.Lock()
+	gotCount := len(submitter.requests)
+	submitter.mu.Unlock()
+	if gotCount != 3 {
+		t.Fatalf("expected 3 submitted turns, got %d", gotCount)
 	}
 }

@@ -3,10 +3,12 @@ package mcptools_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"guild.dev/server/internal/access"
@@ -55,9 +57,23 @@ func (f *fakeHistoryReader) SearchHistory(_ context.Context, _, _, _, query stri
 	return out, nil
 }
 
-type mockAppToolInvoker struct{}
+type mockAppToolInvoker struct {
+	mu           sync.Mutex
+	writeCalls   int
+	readCalls    int
+	denyReachFor func(v apps.Viewer, integration, tool string) bool
+}
 
-func (m *mockAppToolInvoker) CheckReach(_ context.Context, _ apps.Viewer, integration, tool string) (*apps.ToolMetadata, error) {
+func (m *mockAppToolInvoker) CheckReach(_ context.Context, v apps.Viewer, integration, tool string) (*apps.ToolMetadata, error) {
+	if m.denyReachFor != nil && m.denyReachFor(v, integration, tool) {
+		return &apps.ToolMetadata{
+			Integration: integration,
+			Tool:        tool,
+			RawName:     tool,
+			Available:   false,
+			Reason:      "tool is not reachable for this member",
+		}, nil
+	}
 	cls := apps.ClassRead
 	if strings.Contains(tool, "write") || strings.Contains(tool, "update") {
 		cls = apps.ClassWrite
@@ -72,6 +88,13 @@ func (m *mockAppToolInvoker) CheckReach(_ context.Context, _ apps.Viewer, integr
 }
 
 func (m *mockAppToolInvoker) Invoke(_ context.Context, v apps.Viewer, integration, tool string, args map[string]any) (*apps.ToolCallResult, error) {
+	m.mu.Lock()
+	if strings.Contains(tool, "write") || strings.Contains(tool, "update") {
+		m.writeCalls++
+	} else {
+		m.readCalls++
+	}
+	m.mu.Unlock()
 	b, _ := json.Marshal(map[string]any{
 		"viewer":      v.UserID,
 		"integration": integration,
@@ -79,6 +102,69 @@ func (m *mockAppToolInvoker) Invoke(_ context.Context, v apps.Viewer, integratio
 		"args":        args,
 	})
 	return &apps.ToolCallResult{OK: true, Content: string(b)}, nil
+}
+
+func (m *mockAppToolInvoker) WriteCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.writeCalls
+}
+
+func (m *mockAppToolInvoker) ReadCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.readCalls
+}
+
+type approvalClaimRecord struct {
+	OrgID   string
+	UserID  string
+	ChatID  string
+	AppID   string
+	FnName  string
+	RawArgs map[string]any
+}
+
+type fakeAppApprovalVerifier struct {
+	mu       sync.Mutex
+	allow    bool
+	allowErr error
+	claims   []approvalClaimRecord
+}
+
+func (f *fakeAppApprovalVerifier) SetAllow(allow bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.allow = allow
+	f.allowErr = err
+}
+
+func (f *fakeAppApprovalVerifier) ClaimAppCallApproval(_ context.Context, orgID, userID, chatID, appID, fnName string, rawArgs map[string]any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.claims = append(f.claims, approvalClaimRecord{
+		OrgID:   orgID,
+		UserID:  userID,
+		ChatID:  chatID,
+		AppID:   appID,
+		FnName:  fnName,
+		RawArgs: rawArgs,
+	})
+	if !f.allow {
+		if f.allowErr != nil {
+			return f.allowErr
+		}
+		return errors.New("no verified Thread approval found")
+	}
+	return nil
+}
+
+func (f *fakeAppApprovalVerifier) Claims() []approvalClaimRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]approvalClaimRecord, len(f.claims))
+	copy(out, f.claims)
+	return out
 }
 
 func TestGuildToolsMCPEndpointEndToEnd(t *testing.T) {
@@ -109,7 +195,9 @@ func TestGuildToolsMCPEndpointEndToEnd(t *testing.T) {
 		t.Fatalf("insert chat: %v", err)
 	}
 
-	appsSvc := apps.NewService(apps.NewStore(pool), access.NewStore(pool), &mockAppToolInvoker{}, "mcptools-test-secret")
+	invoker := &mockAppToolInvoker{}
+	appsSvc := apps.NewService(apps.NewStore(pool), access.NewStore(pool), invoker, "mcptools-test-secret")
+	approvalVerifier := &fakeAppApprovalVerifier{}
 	skillsStore := skills.NewStore(pool)
 	skillsSvc := skills.NewService(skillsStore, s3.NewMemoryStore())
 	history := &fakeHistoryReader{
@@ -135,7 +223,7 @@ func TestGuildToolsMCPEndpointEndToEnd(t *testing.T) {
 		History: history,
 		Apps:    appsSvc,
 		Skills:  skillsSvc,
-	})
+	}).WithAppApprovals(approvalVerifier)
 
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
@@ -162,18 +250,36 @@ func TestGuildToolsMCPEndpointEndToEnd(t *testing.T) {
 		"app_list", "app_get", "app_publish", "app_update", "app_share", "app_call_function",
 		"skill_search", "skill_read", "skill_publish",
 	}
-	got := make(map[string]bool)
+	got := make(map[string]mcp.Tool)
 	for _, tl := range tools {
-		got[tl.Name] = true
+		got[tl.Name] = tl
 	}
 	for _, want := range wantTools {
-		if !got[want] {
+		if _, ok := got[want]; !ok {
 			t.Errorf("missing expected tool %q in tools/list", want)
 		}
 	}
 	for _, unexpected := range []string{"list_routines", "create_routine", "update_routine", "delete_routine"} {
-		if got[unexpected] {
+		if _, ok := got[unexpected]; ok {
 			t.Errorf("unexpected routine tool %q when routines service is not configured", unexpected)
+		}
+	}
+	// app_call_function must NOT expose confirmed/remember flags to models.
+	var callFnSchema struct {
+		Properties map[string]any `json:"properties"`
+	}
+	if err := json.Unmarshal(got["app_call_function"].InputSchema, &callFnSchema); err != nil {
+		t.Fatalf("unmarshal app_call_function inputSchema: %v (%s)", err, string(got["app_call_function"].InputSchema))
+	}
+	if _, has := callFnSchema.Properties["confirmed"]; has {
+		t.Error("app_call_function inputSchema must not expose confirmed")
+	}
+	if _, has := callFnSchema.Properties["remember"]; has {
+		t.Error("app_call_function inputSchema must not expose remember")
+	}
+	for _, wantProp := range []string{"app_id", "function", "params"} {
+		if _, has := callFnSchema.Properties[wantProp]; !has {
+			t.Errorf("app_call_function inputSchema missing expected property %q", wantProp)
 		}
 	}
 
@@ -273,7 +379,8 @@ func TestGuildToolsMCPEndpointEndToEnd(t *testing.T) {
 		t.Fatalf("bob app_get failed: res=%+v err=%v", getRes, err)
 	}
 
-	// app_call_function: read succeeds; write returns confirmation_required until confirmed.
+	// app_call_function: read succeeds without approval; write rejects model-supplied confirmed/remember
+	// and requires a verified Thread approval claim.
 	readFnRes, err := client.CallTool(ctx, endpoint, bobHdr, "app_call_function", map[string]any{
 		"app_id":   pubOut.AppID,
 		"function": "fetch_metrics",
@@ -289,21 +396,37 @@ func TestGuildToolsMCPEndpointEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(readFnRes.Content), &readFnEnvelope); err != nil || !readFnEnvelope.OK || !strings.Contains(readFnEnvelope.Content, `"window":"30d"`) {
 		t.Fatalf("unexpected app_call_function read payload: %s", readFnRes.Content)
 	}
-	unconfRes, err := client.CallTool(ctx, endpoint, bobHdr, "app_call_function", map[string]any{
-		"app_id":   pubOut.AppID,
-		"function": "reset_cache",
-	})
-	if err != nil || !unconfRes.IsError || !strings.Contains(unconfRes.Content, "confirmation_required") {
-		t.Fatalf("expected confirmation_required on unconfirmed write, got res=%+v err=%v", unconfRes, err)
+	if len(approvalVerifier.Claims()) != 0 {
+		t.Fatalf("expected read function call not to touch AppApprovalVerifier, got %d claims", len(approvalVerifier.Claims()))
 	}
-	confRes, err := client.CallTool(ctx, endpoint, bobHdr, "app_call_function", map[string]any{
+
+	unconfRes, err := client.CallTool(ctx, endpoint, bobHdr, "app_call_function", map[string]any{
 		"app_id":    pubOut.AppID,
 		"function":  "reset_cache",
 		"confirmed": true,
 		"remember":  true,
 	})
+	if err != nil || !unconfRes.IsError || !strings.Contains(unconfRes.Content, "approval_required") {
+		t.Fatalf("expected approval_required on unapproved write even with confirmed/remember, got res=%+v err=%v", unconfRes, err)
+	}
+	if invoker.WriteCount() != 0 {
+		t.Fatalf("expected 0 write invocations when unapproved, got %d", invoker.WriteCount())
+	}
+
+	approvalVerifier.SetAllow(true, nil)
+	confRes, err := client.CallTool(ctx, endpoint, bobHdr, "app_call_function", map[string]any{
+		"app_id":   pubOut.AppID,
+		"function": "reset_cache",
+	})
 	if err != nil || confRes.IsError || !strings.Contains(confRes.Content, `"ok":true`) {
-		t.Fatalf("expected confirmed write to succeed, got res=%+v err=%v", confRes, err)
+		t.Fatalf("expected verified-approval write to succeed, got res=%+v err=%v", confRes, err)
+	}
+	if invoker.WriteCount() != 1 {
+		t.Fatalf("expected 1 write invocation after verified approval, got %d", invoker.WriteCount())
+	}
+	var grantRows int
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM app_grants WHERE app_id = $1", pubOut.AppID).Scan(&grantRows); err != nil || grantRows != 0 {
+		t.Fatalf("expected 0 app_grants rows from Actor calls, got %d (err=%v)", grantRows, err)
 	}
 
 	// 5. Skills MCP tools: skill_publish -> skill_search -> skill_read (verifying PG skill_read_events!).
@@ -727,5 +850,311 @@ func TestRoutineMCPToolsEndToEnd(t *testing.T) {
 	_ = json.Unmarshal([]byte(afterDelRes.Content), &afterDel)
 	if len(afterDel.Routines) != 1 || afterDel.Routines[0].ID != created2.Routine.ID {
 		t.Fatalf("expected only created2 remaining for Alice, got %+v", afterDel.Routines)
+	}
+}
+
+func TestAppCallFunctionApprovalEnforcement(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	carolID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+
+	if _, err := pool.Exec(ctx, "INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')", orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES
+		 ($1, $4, 'alice@example.com', '', 'Alice', 'member'),
+		 ($2, $4, 'bob@example.com', '', 'Bob', 'member'),
+		 ($3, $4, 'carol@example.com', '', 'Carol', 'member')`,
+		aliceID, bobID, carolID, orgID,
+	); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		"INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, 'Approval Enforcement Thread')",
+		chatID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert chat: %v", err)
+	}
+
+	// Alice has reach to both read and write tools; Bob has reach only to read tools.
+	invoker := &mockAppToolInvoker{
+		denyReachFor: func(v apps.Viewer, _, tool string) bool {
+			return v.UserID == bobID && strings.Contains(tool, "write")
+		},
+	}
+	appsSvc := apps.NewService(apps.NewStore(pool), access.NewStore(pool), invoker, "approval-enforcement-secret")
+
+	aliceViewer := apps.Viewer{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "member"}
+	appRow, err := appsSvc.Publish(ctx, aliceViewer, apps.PublishInput{
+		Name:        "Ops Console",
+		Description: "App for Actor approval enforcement testing",
+		HTML:        "<!doctype html><html><body>Ops</body></html>",
+		Functions: []apps.AppFunction{
+			{
+				Name:        "read_status",
+				Description: "Read service status",
+				Integration: "ops",
+				Tool:        "read_status",
+				Args:        map[string]any{"service": map[string]any{"$param": "service"}},
+				Params: map[string]apps.AppParam{
+					"service": {Type: "string", Default: "api"},
+				},
+			},
+			{
+				Name:        "restart_service",
+				Description: "Restart a service",
+				Integration: "ops",
+				Tool:        "write_restart_service",
+				Args:        map[string]any{"service": map[string]any{"$param": "service"}},
+				Params: map[string]apps.AppParam{
+					"service": {Type: "string", Required: true},
+				},
+			},
+			{
+				Name:        "purge_queue",
+				Description: "Admin purge queue",
+				Integration: "ops",
+				Tool:        "write_purge_queue",
+				Class:       apps.ClassAdmin,
+				Args:        map[string]any{"queue": map[string]any{"$param": "queue"}},
+				Params: map[string]apps.AppParam{
+					"queue": {Type: "string", Required: true},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("publish app: %v", err)
+	}
+	// Share with Bob (read); Carol has no visibility.
+	if _, err := appsSvc.Share(ctx, aliceViewer, appRow.ID, []access.Input{
+		{SubjectKind: access.SubjectUser, SubjectID: &bobID, Level: access.LevelRead},
+	}); err != nil {
+		t.Fatalf("share app with bob: %v", err)
+	}
+
+	actors := map[string]*mcptools.ActorIdentity{
+		"alice-actor":        {OrgID: orgID, UserID: aliceID, ChatID: chatID, Role: "member", Email: "alice@example.com", Label: "Alice"},
+		"alice-nochat-actor": {OrgID: orgID, UserID: aliceID, ChatID: "", Role: "member", Email: "alice@example.com", Label: "Alice"},
+		"bob-actor":          {OrgID: orgID, UserID: bobID, ChatID: chatID, Role: "member", Email: "bob@example.com", Label: "Bob"},
+		"carol-actor":        {OrgID: orgID, UserID: carolID, ChatID: chatID, Role: "member", Email: "carol@example.com", Label: "Carol"},
+	}
+	resolver := mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		a := actors[tok]
+		if a == nil {
+			return nil, errors.New("unauthorized")
+		}
+		return a, nil
+	})
+
+	client := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
+	aliceHdr := map[string]string{"Authorization": "Bearer alice-actor"}
+	aliceNoChatHdr := map[string]string{"Authorization": "Bearer alice-nochat-actor"}
+	bobHdr := map[string]string{"Authorization": "Bearer bob-actor"}
+	carolHdr := map[string]string{"Authorization": "Bearer carol-actor"}
+
+	// Server A: AppApprovals is nil -> must fail closed on write/admin calls even with confirmed/remember.
+	noApprovalsHandler := mcptools.NewHandler(mcptools.Deps{
+		Resolver: resolver,
+		Apps:     appsSvc,
+	})
+	muxA := http.NewServeMux()
+	noApprovalsHandler.RegisterRoutes(muxA)
+	srvA := httptest.NewServer(muxA)
+	t.Cleanup(srvA.Close)
+	endpointA := srvA.URL + "/api/v1/internal/guild-tools"
+
+	resNoVerifier, err := client.CallTool(ctx, endpointA, aliceHdr, "app_call_function", map[string]any{
+		"app_id":    appRow.ID,
+		"function":  "restart_service",
+		"params":    map[string]any{"service": "billing"},
+		"confirmed": true,
+		"remember":  true,
+	})
+	if err != nil || !resNoVerifier.IsError || !strings.Contains(resNoVerifier.Content, "approval_required") {
+		t.Fatalf("expected approval_required when AppApprovals is nil, got res=%+v err=%v", resNoVerifier, err)
+	}
+	if invoker.WriteCount() != 0 {
+		t.Fatalf("expected 0 write executions when AppApprovals is nil, got %d", invoker.WriteCount())
+	}
+	var grantCount int
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM app_grants WHERE app_id = $1", appRow.ID).Scan(&grantCount); err != nil || grantCount != 0 {
+		t.Fatalf("expected 0 app_grants rows after rejected Actor write, got %d (err=%v)", grantCount, err)
+	}
+
+	// Server B: AppApprovals wired via WithAppApprovals.
+	verifier := &fakeAppApprovalVerifier{}
+	handlerB := mcptools.NewHandler(mcptools.Deps{
+		Resolver: resolver,
+		Apps:     appsSvc,
+	}).WithAppApprovals(verifier)
+	muxB := http.NewServeMux()
+	handlerB.RegisterRoutes(muxB)
+	srvB := httptest.NewServer(muxB)
+	t.Cleanup(srvB.Close)
+	endpointB := srvB.URL + "/api/v1/internal/guild-tools"
+
+	// 1. Model passing confirmed=true, remember=true on a write function without Thread approval is REJECTED,
+	// executes nothing, and writes zero app_grants rows.
+	rejRes, err := client.CallTool(ctx, endpointB, aliceHdr, "app_call_function", map[string]any{
+		"app_id":    appRow.ID,
+		"function":  "restart_service",
+		"params":    map[string]any{"service": "billing"},
+		"confirmed": true,
+		"remember":  true,
+	})
+	if err != nil || !rejRes.IsError || !strings.Contains(rejRes.Content, "approval_required") {
+		t.Fatalf("expected approval_required when verifier rejects, got res=%+v err=%v", rejRes, err)
+	}
+	if invoker.WriteCount() != 0 {
+		t.Fatalf("expected 0 write executions after verifier rejection, got %d", invoker.WriteCount())
+	}
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM app_grants WHERE app_id = $1", appRow.ID).Scan(&grantCount); err != nil || grantCount != 0 {
+		t.Fatalf("expected 0 app_grants rows after model sent confirmed+remember, got %d (err=%v)", grantCount, err)
+	}
+
+	// 2. Member creates a remembered browser/page app_grants row for (app_id, aliceID, v1, restart_service).
+	browserRes, err := appsSvc.CallFunction(ctx, aliceViewer, appRow.ID, "restart_service", map[string]any{"service": "billing"}, true, true)
+	if err != nil || !browserRes.OK {
+		t.Fatalf("browser CallFunction setup failed: res=%+v err=%v", browserRes, err)
+	}
+	if invoker.WriteCount() != 1 {
+		t.Fatalf("expected 1 browser write call, got %d", invoker.WriteCount())
+	}
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM app_grants WHERE app_id = $1 AND user_id = $2", appRow.ID, aliceID).Scan(&grantCount); err != nil || grantCount != 1 {
+		t.Fatalf("expected 1 browser app_grants row, got %d (err=%v)", grantCount, err)
+	}
+
+	// Even WITH the remembered browser app_grants row, an unapproved Actor call MUST STILL BE REJECTED!
+	rejWithGrant, err := client.CallTool(ctx, endpointB, aliceHdr, "app_call_function", map[string]any{
+		"app_id":    appRow.ID,
+		"function":  "restart_service",
+		"params":    map[string]any{"service": "billing"},
+		"confirmed": true,
+		"remember":  true,
+	})
+	if err != nil || !rejWithGrant.IsError || !strings.Contains(rejWithGrant.Content, "approval_required") {
+		t.Fatalf("expected approval_required despite existing browser app_grant, got res=%+v err=%v", rejWithGrant, err)
+	}
+	if invoker.WriteCount() != 1 {
+		t.Fatalf("expected no additional write execution despite browser app_grant, got %d", invoker.WriteCount())
+	}
+
+	// 3. Even when verifier would approve, missing actor.ChatID fails closed!
+	verifier.SetAllow(true, nil)
+	claimsBeforeNoChat := len(verifier.Claims())
+	noChatRes, err := client.CallTool(ctx, endpointB, aliceNoChatHdr, "app_call_function", map[string]any{
+		"app_id":   appRow.ID,
+		"function": "restart_service",
+		"params":   map[string]any{"service": "billing"},
+	})
+	if err != nil || !noChatRes.IsError || !strings.Contains(noChatRes.Content, "approval_required") {
+		t.Fatalf("expected approval_required when actor.ChatID is empty, got res=%+v err=%v", noChatRes, err)
+	}
+	if len(verifier.Claims()) != claimsBeforeNoChat {
+		t.Fatalf("expected ClaimAppCallApproval not to be called when ChatID is empty")
+	}
+	if invoker.WriteCount() != 1 {
+		t.Fatalf("expected no write execution when ChatID is empty, got %d", invoker.WriteCount())
+	}
+
+	// 4. When a verified Thread approval claim succeeds via AppApprovalVerifier, Actor write & admin calls succeed
+	// and create ZERO browser app_grants rows (even if model passes remember=true).
+	approvedArgs := map[string]any{
+		"app_id":   appRow.ID,
+		"function": "purge_queue",
+		"params":   map[string]any{"queue": "deadletter"},
+		"remember": true,
+	}
+	okWriteRes, err := client.CallTool(ctx, endpointB, aliceHdr, "app_call_function", approvedArgs)
+	if err != nil || okWriteRes.IsError {
+		t.Fatalf("expected approved Actor write/admin call to succeed, got res=%+v err=%v", okWriteRes, err)
+	}
+	var writeEnvelope struct {
+		OK      bool   `json:"ok"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(okWriteRes.Content), &writeEnvelope); err != nil || !writeEnvelope.OK || !strings.Contains(writeEnvelope.Content, `"queue":"deadletter"`) {
+		t.Fatalf("unexpected approved Actor write/admin payload: %s (err=%v)", okWriteRes.Content, err)
+	}
+	if invoker.WriteCount() != 2 {
+		t.Fatalf("expected 2 total writes (1 browser + 1 approved actor), got %d", invoker.WriteCount())
+	}
+	// Verify exact fields delivered to AppApprovalVerifier.
+	claims := verifier.Claims()
+	lastClaim := claims[len(claims)-1]
+	if lastClaim.OrgID != orgID || lastClaim.UserID != aliceID || lastClaim.ChatID != chatID || lastClaim.AppID != appRow.ID || lastClaim.FnName != "purge_queue" {
+		t.Fatalf("unexpected ClaimAppCallApproval arguments: %+v", lastClaim)
+	}
+	if pMap, ok := lastClaim.RawArgs["params"].(map[string]any); !ok || pMap["queue"] != "deadletter" {
+		t.Fatalf("expected rawArgs to preserve params, got %+v", lastClaim.RawArgs)
+	}
+	// Verify ZERO browser app_grants rows were created for purge_queue (total still only the 1 browser grant for restart_service).
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM app_grants WHERE app_id = $1 AND function = 'purge_queue'", appRow.ID).Scan(&grantCount); err != nil || grantCount != 0 {
+		t.Fatalf("expected 0 app_grants rows for purge_queue after approved Actor call, got %d (err=%v)", grantCount, err)
+	}
+
+	// Verify audit event recorded under via='app_actor' with approval_verified='true'.
+	var actorAuditCount int
+	if err := pool.QueryRow(ctx,
+		"SELECT COUNT(*) FROM events WHERE org_id = $1 AND kind = 'integration.tool_called' AND payload->>'via' = 'app_actor' AND payload->>'function' = 'purge_queue' AND payload->>'approval_verified' = 'true'",
+		orgID,
+	).Scan(&actorAuditCount); err != nil || actorAuditCount != 1 {
+		t.Fatalf("expected 1 verified app_actor audit event for purge_queue, got %d (err=%v)", actorAuditCount, err)
+	}
+
+	// 5. Actor read calls succeed without requiring approval (even when verifier rejects), while enforcing visibility & reach.
+	verifier.SetAllow(false, errors.New("denied"))
+	claimsBeforeRead := len(verifier.Claims())
+	bobReadRes, err := client.CallTool(ctx, endpointB, bobHdr, "app_call_function", map[string]any{
+		"app_id":   appRow.ID,
+		"function": "read_status",
+		"params":   map[string]any{"service": "payments"},
+	})
+	if err != nil || bobReadRes.IsError {
+		t.Fatalf("expected Bob Actor read call to succeed without approval, got res=%+v err=%v", bobReadRes, err)
+	}
+	var bobReadEnvelope struct {
+		OK      bool   `json:"ok"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(bobReadRes.Content), &bobReadEnvelope); err != nil || !bobReadEnvelope.OK || !strings.Contains(bobReadEnvelope.Content, `"service":"payments"`) {
+		t.Fatalf("unexpected Bob Actor read payload: %s (err=%v)", bobReadRes.Content, err)
+	}
+	if len(verifier.Claims()) != claimsBeforeRead {
+		t.Fatalf("expected read function call not to invoke AppApprovalVerifier")
+	}
+
+	// Invisible viewer Carol cannot call read function.
+	carolReadRes, err := client.CallTool(ctx, endpointB, carolHdr, "app_call_function", map[string]any{
+		"app_id":   appRow.ID,
+		"function": "read_status",
+	})
+	if err != nil || !carolReadRes.IsError || !strings.Contains(carolReadRes.Content, "no such app") {
+		t.Fatalf("expected Carol read call to fail visibility check, got res=%+v err=%v", carolReadRes, err)
+	}
+
+	// Bob lacks write reach -> fails reach check BEFORE touching AppApprovalVerifier.
+	claimsBeforeBobWrite := len(verifier.Claims())
+	bobWriteRes, err := client.CallTool(ctx, endpointB, bobHdr, "app_call_function", map[string]any{
+		"app_id":   appRow.ID,
+		"function": "restart_service",
+		"params":   map[string]any{"service": "payments"},
+	})
+	if err != nil || !bobWriteRes.IsError || !strings.Contains(bobWriteRes.Content, "not reachable") {
+		t.Fatalf("expected Bob write call to fail viewer reach check, got res=%+v err=%v", bobWriteRes, err)
+	}
+	if len(verifier.Claims()) != claimsBeforeBobWrite {
+		t.Fatalf("expected Bob write call lacking reach not to invoke AppApprovalVerifier")
 	}
 }

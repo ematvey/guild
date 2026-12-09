@@ -404,6 +404,8 @@ func (a *turnInstructionAssembler) AssembleTurnInstructions(ctx context.Context,
 	return strings.Join(sections, "\n\n"), nil
 }
 
+const routineStopGrace = 15 * time.Second
+
 // routineTaskRunner executes unattended Routine occurrences via kagent.Runtime.
 type routineTaskRunner struct {
 	pool    *pgxpool.Pool
@@ -436,37 +438,200 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 		return routines.TaskResult{}, err
 	}
 
+	resultFor := func(qCtx context.Context) routines.TaskResult {
+		var taskID string
+		if r.pool != nil {
+			_ = r.pool.QueryRow(qCtx,
+				`SELECT COALESCE(kagent_task_id, '') FROM turn_commands WHERE id = $1::uuid`,
+				cmd.ID,
+			).Scan(&taskID)
+		}
+		return routines.TaskResult{
+			TaskID: taskID,
+			RunID:  cmd.ID,
+		}
+	}
+
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
+		if ctx.Err() != nil {
+			break
+		}
 		cur, err := r.threads.GetTurnCommand(ctx, cmd.ID, req.DeliveryChatID)
 		if err != nil {
-			return routines.TaskResult{}, err
+			if ctx.Err() != nil {
+				break
+			}
+			resCtx, resCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			res := resultFor(resCtx)
+			resCancel()
+			return res, err
 		}
 		if cur == nil {
-			return routines.TaskResult{}, errors.New("routine turn command disappeared")
+			return routines.TaskResult{RunID: cmd.ID}, errors.New("routine turn command disappeared")
 		}
 		switch cur.Status {
 		case "completed":
-			var taskID string
-			if r.pool != nil {
-				_ = r.pool.QueryRow(ctx,
-					`SELECT COALESCE(kagent_task_id, '') FROM turn_commands WHERE id = $1::uuid`,
-					cmd.ID,
-				).Scan(&taskID)
-			}
-			return routines.TaskResult{TaskID: taskID}, nil
+			return resultFor(ctx), nil
 		case "failed", "cancelled", "removed":
-			return routines.TaskResult{}, fmt.Errorf("routine turn ended with status %s", cur.Status)
+			return resultFor(ctx), fmt.Errorf("routine turn ended with status %s", cur.Status)
 		}
 
 		select {
 		case <-ctx.Done():
-			return routines.TaskResult{}, ctx.Err()
 		case <-ticker.C:
 		}
 	}
+
+	// Execution context expired or was cancelled: stop the submitted Turn and await
+	// terminal settlement before returning so it never continues running unattended.
+	stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), routineStopGrace)
+	defer stopCancel()
+
+	if cur, err := r.threads.GetTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID); err == nil && cur != nil {
+		switch cur.Status {
+		case "completed":
+			return resultFor(stopCtx), nil
+		case "failed":
+			return resultFor(stopCtx), fmt.Errorf("routine turn ended with status %s", cur.Status)
+		case "cancelled", "removed":
+			return resultFor(stopCtx), fmt.Errorf("routine turn cancelled after %w", ctx.Err())
+		case "pending":
+			_ = r.threads.WithdrawPending(stopCtx, req.DeliveryChatID, cmd.ID)
+		}
+	}
+	if cur, err := r.threads.GetTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID); err == nil && cur != nil && (cur.Status == "running" || cur.Status == "submitted") {
+		_ = r.runtime.Stop(stopCtx, req.OrgID, req.UserID, req.DeliveryChatID)
+	}
+
+	stopTicker := time.NewTicker(40 * time.Millisecond)
+	defer stopTicker.Stop()
+	for {
+		cur, err := r.threads.GetTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID)
+		if err == nil && cur != nil {
+			switch cur.Status {
+			case "completed":
+				return resultFor(stopCtx), nil
+			case "failed":
+				return resultFor(stopCtx), fmt.Errorf("routine turn ended with status %s", cur.Status)
+			case "cancelled", "removed":
+				return resultFor(stopCtx), fmt.Errorf("routine turn cancelled after %w", ctx.Err())
+			case "pending":
+				_ = r.threads.WithdrawPending(stopCtx, req.DeliveryChatID, cmd.ID)
+			case "running", "submitted":
+				_ = r.runtime.Stop(stopCtx, req.OrgID, req.UserID, req.DeliveryChatID)
+			}
+		}
+		select {
+		case <-stopCtx.Done():
+			resCtx, resCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			res := resultFor(resCtx)
+			resCancel()
+			return res, fmt.Errorf("routine turn did not settle after %w", ctx.Err())
+		case <-stopTicker.C:
+		}
+	}
+}
+
+// agentThreadsAdapter bridges threads.Store and kagent.Runtime into analytics Agent Thread routes.
+type agentThreadsAdapter struct {
+	threads *threads.Store
+	runtime *kagent.Runtime
+}
+
+func (a *agentThreadsAdapter) CreateAgentChat(ctx context.Context, orgID, userID string, title *string) (string, error) {
+	if a.threads == nil {
+		return "", errors.New("threads store is not configured")
+	}
+	row, err := a.threads.CreateChat(ctx, orgID, userID, title, nil)
+	if err != nil {
+		return "", err
+	}
+	return row.ID, nil
+}
+
+func (a *agentThreadsAdapter) SubmitAgentTurn(ctx context.Context, req analytics.AgentTurnRequest) (*analytics.AgentTurnReceipt, error) {
+	if a.runtime == nil || a.threads == nil {
+		return nil, errors.New("turn runtime is not configured")
+	}
+	if _, err := a.threads.GetOwnChat(ctx, req.OrgID, req.ChatID, &auth.User{ID: req.UserID, OrgID: req.OrgID}); err != nil {
+		return nil, err
+	}
+	cmd, err := a.runtime.Submit(ctx, req.OrgID, req.UserID, req.ChatID, threads.SubmitTurnRequest{
+		MessageID:     req.MessageID,
+		Content:       req.Content,
+		AttachmentIDs: req.AttachmentIDs,
+		SendMode:      req.SendMode,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &analytics.AgentTurnReceipt{
+		CommandID: cmd.ID,
+		ChatID:    cmd.ChatID,
+		Status:    cmd.Status,
+	}, nil
+}
+
+// appApprovalAdapter verifies and atomically consumes one unused Thread approval
+// decision for an Actor-initiated write/admin App function call (#31).
+type appApprovalAdapter struct {
+	pool *pgxpool.Pool
+}
+
+func (a *appApprovalAdapter) ClaimAppCallApproval(ctx context.Context, orgID, userID, chatID, appID, fnName string, rawArgs map[string]any) error {
+	if a == nil || a.pool == nil || orgID == "" || userID == "" || chatID == "" || appID == "" || fnName == "" {
+		return errors.New("approval required")
+	}
+	canonicalArgs, argsHash, err := machines.ArgsHash(rawArgs)
+	if err != nil {
+		return fmt.Errorf("canonicalize app_call_function args: %w", err)
+	}
+	tag, err := a.pool.Exec(ctx,
+		`INSERT INTO kagent_dispatch_approvals (request_event_id)
+		 SELECT req.id
+		 FROM thread_events req
+		 JOIN thread_events decision
+		   ON decision.chat_id = req.chat_id
+		  AND decision.type = 'approval_decision'
+		  AND decision.payload->>'call_id' = req.payload->>'call_id'
+		  AND decision.seq > req.seq
+		 JOIN chats c ON c.id = req.chat_id
+		 WHERE req.chat_id = $3::uuid
+		   AND c.org_id = $1::uuid
+		   AND c.user_id = $2::uuid
+		   AND c.archived_at IS NULL
+		   AND c.deleted_at IS NULL
+		   AND req.type = 'approval_request'
+		   AND req.payload->>'name' = 'app_call_function'
+		   AND (
+		     ($4::text <> '' AND req.payload->>'arguments' = $4::text)
+		     OR ($5::text <> '' AND req.payload->>'args_hash' = $5::text)
+		   )
+		   AND decision.payload->>'approved' = 'true'
+		   AND EXISTS (
+		     SELECT 1 FROM turn_commands tc
+		     WHERE tc.chat_id = c.id
+		       AND tc.status IN ('running', 'submitted')
+		   )
+		   AND NOT EXISTS (
+		     SELECT 1 FROM kagent_dispatch_approvals kda
+		     WHERE kda.request_event_id = req.id
+		   )
+		 ORDER BY decision.seq DESC
+		 LIMIT 1
+		 ON CONFLICT (request_event_id) DO NOTHING`,
+		orgID, userID, chatID, canonicalArgs, argsHash,
+	)
+	if err != nil {
+		return fmt.Errorf("claim app_call_function approval: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errors.New("no unused approved thread decision for this app_call_function invocation")
+	}
+	return nil
 }
 
 func loadExecPolicy(cfg *config.Config, logger *slog.Logger) *machines.ExecPolicy {

@@ -56,6 +56,7 @@ type appOptions struct {
 	execPolicy           *machines.ExecPolicy
 	telemetry            *telemetry.Emitter
 	pollInterval         time.Duration
+	routineRunTimeout    time.Duration
 	wsRevalidateInterval time.Duration
 }
 
@@ -112,6 +113,11 @@ func WithTelemetryEmitter(e *telemetry.Emitter) AppOption {
 // WithRoutinePollInterval overrides the Routine scheduler poll interval.
 func WithRoutinePollInterval(d time.Duration) AppOption {
 	return func(o *appOptions) { o.pollInterval = d }
+}
+
+// WithRoutineRunTimeout overrides the per-occurrence Routine execution deadline.
+func WithRoutineRunTimeout(d time.Duration) AppOption {
+	return func(o *appOptions) { o.routineRunTimeout = d }
 }
 
 // WithWSRevalidateInterval overrides the WebSocket session revalidation interval.
@@ -539,10 +545,11 @@ func NewApp(
 		}, nil
 	})
 	mcpToolsHandler := mcptools.NewHandler(mcptools.Deps{
-		Resolver: guildToolsResolver,
-		History:  &threadHistoryAdapter{store: threadsStore},
-		Apps:     appsSvc,
-		Skills:   skillsSvc,
+		Resolver:     guildToolsResolver,
+		History:      &threadHistoryAdapter{store: threadsStore},
+		Apps:         appsSvc,
+		Skills:       skillsSvc,
+		AppApprovals: &appApprovalAdapter{pool: pool},
 	})
 
 	// 17. Routines (Member-owned CRUD + durable Scheduler wired to kagent.Runtime with Unattended=true).
@@ -554,6 +561,7 @@ func NewApp(
 		Runner:             &routineTaskRunner{pool: pool, threads: threadsStore, runtime: kagentRuntime},
 		DefaultKagentAgent: cfg.Kagent.PersonalAgent,
 		PollInterval:       opt.pollInterval,
+		RunTimeout:         opt.routineRunTimeout,
 		Logger:             logger,
 	})
 	routinesHandler := routines.NewHandler(
@@ -573,8 +581,9 @@ func NewApp(
 		},
 	)
 
-	// 18. Analytics (PG-only Usage, PG-only Activity Conversations, Runs, read-only legacy Agents & Coordinator).
+	// 18. Analytics (PG-only Usage, PG-only Activity Conversations, Runs, Agent Threads, read-only legacy Agents & Coordinator).
 	analyticsStore := analytics.NewStore(pool)
+	agentThreadsBridge := &agentThreadsAdapter{threads: threadsStore, runtime: kagentRuntime}
 	analyticsHandler := analytics.NewHandler(
 		analyticsStore,
 		nil,
@@ -590,7 +599,7 @@ func NewApp(
 				IsAdmin: u.Role == "admin",
 			}, true
 		},
-	)
+	).WithAgentThreads(agentThreadsBridge, agentThreadsBridge)
 
 	// 19. Desktop Releases (GitHub updater manifest & downloads).
 	releasesSvc := releases.NewService(releases.Config{
