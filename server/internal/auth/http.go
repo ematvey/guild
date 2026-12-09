@@ -418,8 +418,9 @@ func (h *Handler) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		avatarURL = &pic
 	}
 
-	role := ExtractRole(oidcCfg.RolesClaim, oidcCfg.AdminRole, idClaims.Raw, userinfo)
-	groups, hasGroups := ExtractGroups(oidcCfg.GroupsClaim, idClaims.Raw, userinfo)
+	accessClaims := ParseAccessTokenClaims(oidcCfg, tokenBody.AccessToken, idClaims.Subject, time.Now())
+	role := ExtractRole(oidcCfg.RolesClaim, oidcCfg.AdminRole, idClaims.Raw, accessClaims, userinfo)
+	groups, hasGroups := ExtractGroups(oidcCfg.GroupsClaim, idClaims.Raw, accessClaims, userinfo)
 
 	encRefresh, err := crypto.EncryptSecret(h.masterKey, tokenBody.RefreshToken)
 	if err != nil {

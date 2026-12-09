@@ -252,15 +252,17 @@ func (r *IDPRecheck) refresh(ctx context.Context, user *User, claimIntervalSec i
 			return err
 		}
 
-		// Re-sync Keycloak roles and groups from the refreshed ID token (and optional userinfo).
+		// Re-sync Keycloak roles and groups from the refreshed ID token, JWT access token, and optional userinfo.
 		var userinfo map[string]any
+		var accessClaims map[string]any
 		if payload.AccessToken != "" {
+			accessClaims = ParseAccessTokenClaims(provider, payload.AccessToken, parsed.Subject, time.Now())
 			if ui := r.fetchUserinfoBestEffort(ctx, provider.Issuer, payload.AccessToken); ui != nil {
 				userinfo = ui
 			}
 		}
-		role := ExtractRole(provider.RolesClaim, provider.AdminRole, parsed.Raw, userinfo)
-		groups, hasGroups := ExtractGroups(provider.GroupsClaim, parsed.Raw, userinfo)
+		role := ExtractRole(provider.RolesClaim, provider.AdminRole, parsed.Raw, accessClaims, userinfo)
+		groups, hasGroups := ExtractGroups(provider.GroupsClaim, parsed.Raw, accessClaims, userinfo)
 		if err := r.store.SyncRoleAndGroups(ctx, user.OrgID, user.ID, role, groups, hasGroups); err != nil {
 			r.logger.Warn("failed to sync roles/groups on token refresh", "user_id", user.ID, "err", err)
 		} else {

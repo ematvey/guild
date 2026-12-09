@@ -87,3 +87,59 @@ func TestSecretFromPairingCode(t *testing.T) {
 		t.Fatal("expected non-hex secret to fail")
 	}
 }
+
+func TestParseAccessTokenClaims(t *testing.T) {
+	cfg := &config.OIDCConfig{
+		Issuer:   "https://idp.example.com/realms/guild",
+		ClientID: "guild-client",
+	}
+	now := time.Now()
+
+	// Keycloak default roles scope places realm_access.roles in access_token.
+	accessTok, _ := crypto.SignHS256JWT("key", map[string]any{
+		"iss": cfg.Issuer,
+		"sub": "user-123",
+		"azp": "guild-client",
+		"exp": now.Add(time.Hour).Unix(),
+		"realm_access": map[string]any{
+			"roles": []any{"offline_access", "guild-admin"},
+		},
+		"groups": []any{"/platform"},
+	})
+	claims := ParseAccessTokenClaims(cfg, accessTok, "user-123", now)
+	if claims == nil {
+		t.Fatal("expected valid access token claims")
+	}
+	if role := ExtractRole("realm_access.roles", "guild-admin", map[string]any{"sub": "user-123"}, claims, nil); role != "admin" {
+		t.Fatalf("expected admin role from access_token realm_access.roles, got %q", role)
+	}
+	if groups, ok := ExtractGroups("groups", map[string]any{"sub": "user-123"}, claims, nil); !ok || !slices.Equal(groups, []string{"platform"}) {
+		t.Fatalf("expected [platform] from access_token groups, got %v ok=%v", groups, ok)
+	}
+
+	// Opaque token, mismatched sub, mismatched azp, wrong issuer, or expired token -> nil.
+	if got := ParseAccessTokenClaims(cfg, "opaque-access-token", "user-123", now); got != nil {
+		t.Fatalf("expected nil for opaque token, got %v", got)
+	}
+	if got := ParseAccessTokenClaims(cfg, accessTok, "other-user", now); got != nil {
+		t.Fatalf("expected nil for mismatched sub, got %v", got)
+	}
+	wrongAzp, _ := crypto.SignHS256JWT("key", map[string]any{
+		"iss": cfg.Issuer,
+		"sub": "user-123",
+		"azp": "other-client",
+		"exp": now.Add(time.Hour).Unix(),
+	})
+	if got := ParseAccessTokenClaims(cfg, wrongAzp, "user-123", now); got != nil {
+		t.Fatalf("expected nil for mismatched azp, got %v", got)
+	}
+	expired, _ := crypto.SignHS256JWT("key", map[string]any{
+		"iss": cfg.Issuer,
+		"sub": "user-123",
+		"azp": "guild-client",
+		"exp": now.Add(-time.Minute).Unix(),
+	})
+	if got := ParseAccessTokenClaims(cfg, expired, "user-123", now); got != nil {
+		t.Fatalf("expected nil for expired access token, got %v", got)
+	}
+}

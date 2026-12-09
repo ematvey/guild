@@ -96,8 +96,49 @@ func validAudience(aud any, azp any, clientID string) bool {
 	}
 }
 
-// ExtractRole determines the Guild role ("admin" or "member") from ID token and userinfo
-// claims using rolesClaim (dot-separated, e.g. "realm_access.roles") and top-level "roles".
+// ParseAccessTokenClaims best-effort decodes claims from a JWT access_token returned
+// directly by the configured OIDC token endpoint (Keycloak's default `roles` client scope
+// places `realm_access.roles` in access_token rather than id_token/userinfo). Returns nil
+// for opaque access tokens or when issuer, subject, authorized party, or expiry fail checks.
+func ParseAccessTokenClaims(oidcCfg *config.OIDCConfig, token, expectedSub string, minExp time.Time) map[string]any {
+	if oidcCfg == nil || token == "" || len(token) > 32768 || expectedSub == "" {
+		return nil
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return nil
+	}
+	payloadBytes, err := crypto.Base64URLDecode(parts[1])
+	if err != nil {
+		return nil
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return nil
+	}
+	iss, _ := claims["iss"].(string)
+	sub, _ := claims["sub"].(string)
+	expNum, hasExp := claims["exp"].(float64)
+	if strings.TrimRight(iss, "/") != strings.TrimRight(oidcCfg.Issuer, "/") {
+		return nil
+	}
+	if sub != expectedSub {
+		return nil
+	}
+	if azp, hasAzp := claims["azp"]; hasAzp {
+		azpStr, ok := azp.(string)
+		if !ok || azpStr != oidcCfg.ClientID {
+			return nil
+		}
+	}
+	if !hasExp || int64(expNum) <= minExp.Unix() {
+		return nil
+	}
+	return claims
+}
+
+// ExtractRole determines the Guild role ("admin" or "member") from ID token, access token,
+// and userinfo claims using rolesClaim (dot-separated, e.g. "realm_access.roles") and top-level "roles".
 func ExtractRole(rolesClaim, adminRole string, sources ...map[string]any) string {
 	if adminRole == "" {
 		adminRole = config.DefaultOIDCAdminRole
