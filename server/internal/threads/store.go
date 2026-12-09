@@ -118,6 +118,29 @@ func (s *Store) GetChatListRow(ctx context.Context, orgID, viewerUserID, chatID 
 	return s.loadChatRow(ctx, orgID, viewerUserID, chatID, true)
 }
 
+// chatBlockedSQL derives whether a Thread is waiting on the Member for an
+// unresolved approval request or an unanswered question on its active hosted Turn.
+const chatBlockedSQL = `(EXISTS (
+      SELECT 1 FROM thread_events e
+      WHERE e.chat_id = c.id AND e.type = 'approval_request'
+        AND e.created_at > now() - interval '10 minutes'
+        AND NOT EXISTS (
+          SELECT 1 FROM thread_events d
+          WHERE d.chat_id = e.chat_id AND d.type = 'approval_decision'
+            AND d.seq > e.seq AND d.payload->>'call_id' = e.payload->>'call_id')
+    )
+    OR (c.generating AND EXISTS (
+      SELECT 1 FROM turn_commands tc
+      JOIN thread_events turn_input ON turn_input.chat_id = tc.chat_id AND turn_input.id = tc.id
+      JOIN thread_events q ON q.chat_id = tc.chat_id AND q.seq > turn_input.seq AND q.type = 'question_request'
+      WHERE tc.chat_id = c.id AND tc.finished_at IS NULL AND tc.status = 'running'
+        AND tc.invocation_id LIKE 'kagent:%'
+        AND NOT EXISTS (
+          SELECT 1 FROM thread_events a
+          WHERE a.chat_id = q.chat_id AND a.seq > q.seq AND a.type = 'question_answer'
+            AND a.payload->>'request_id' = q.payload->>'request_id')
+    ))) AS blocked`
+
 func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID string, includeDeleted bool) (*ChatRow, error) {
 	deletedClause := "AND c.deleted_at IS NULL"
 	if includeDeleted {
@@ -136,13 +159,14 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		         SELECT 1 FROM thread_events e
 		         WHERE e.chat_id = c.id AND e.type = 'assistant_message'
 		           AND e.seq > COALESCE((SELECT r.last_read_seq FROM chat_reads r WHERE r.chat_id = c.id AND r.user_id = $3), 0)
-		       ) AS unread
+		       ) AS unread,
+		       %s
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
 		LEFT JOIN machines pm ON pm.machine_id = p.machine_id
 		LEFT JOIN agent_threads at ON at.chat_id = c.id
 		WHERE c.id = $1 AND c.org_id = $2 %s
-	`, deletedClause)
+	`, chatBlockedSQL, deletedClause)
 
 	var r ChatRow
 	var createdAt, lastActivity time.Time
@@ -153,7 +177,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
 		&r.Archived, &r.Deleted, &r.Pinned, &r.PinRank,
 		&r.KagentAgent, &r.KagentSessionID, &r.Type,
-		&lastActivity, &unread,
+		&lastActivity, &unread, &r.Blocked,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound("no such thread")
@@ -190,7 +214,8 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		         SELECT 1 FROM thread_events e
 		         WHERE e.chat_id = c.id AND e.type = 'assistant_message'
 		           AND e.seq > COALESCE((SELECT r.last_read_seq FROM chat_reads r WHERE r.chat_id = c.id AND r.user_id = $2), 0)
-		       ) AS unread
+		       ) AS unread,
+		       %s
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
 		LEFT JOIN machines pm ON pm.machine_id = p.machine_id
@@ -200,7 +225,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		  AND %s
 		  AND (at.type IS NULL OR at.type = 'user')
 		ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pin_rank ASC NULLS FIRST, c.pinned_at DESC, last_activity DESC
-	`, archiveFilter), orgID, userID)
+	`, chatBlockedSQL, archiveFilter), orgID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +242,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 			&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
 			&r.Archived, &r.Deleted, &r.Pinned, &r.PinRank,
 			&r.KagentAgent, &r.KagentSessionID, &r.Type,
-			&lastActivity, &unread,
+			&lastActivity, &unread, &r.Blocked,
 		); err != nil {
 			return nil, err
 		}

@@ -410,3 +410,137 @@ func TestSkillsCRUDRegistryBundleAnalyticsAndTurnDiscovery(t *testing.T) {
 		t.Fatalf("expected bob pinned v1 deploy-checklist body, got %+v", tsBob.Matched)
 	}
 }
+
+func TestReadSkillIncludesBoundedSupportingFileContents(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	fx := seedSkillsFixture(t, pool)
+
+	svc := skills.NewService(skills.NewStore(pool), s3.NewMemoryStore())
+	alice := skills.Actor{
+		OrgID:  fx.orgID,
+		UserID: fx.alice.ID,
+		Role:   "member",
+		Label:  "Alice",
+	}
+
+	skillMD := "# Release Runbook\n\nFollow references/runbook.md and run scripts/verify.sh."
+	runbookMD := "# Verification Steps\n\n1. Check health endpoints.\n2. Confirm error budgets.\n"
+	verifySH := "#!/bin/sh\nset -eu\necho verified\n"
+	binaryLogo := string([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, '\r', 0xff})
+	nulASCII := "header\x00payload"
+
+	ver, err := svc.PublishSkill(ctx, alice, "release-runbook", "Release verification steps", skillMD, map[string]string{
+		"references/runbook.md": runbookMD,
+		"scripts/verify.sh":     verifySH,
+		"assets/logo.bin":       binaryLogo,
+		"assets/nul-ascii.bin":  nulASCII,
+	}, nil)
+	if err != nil {
+		t.Fatalf("PublishSkill release-runbook: %v", err)
+	}
+	if ver != "v1" {
+		t.Fatalf("expected v1, got %q", ver)
+	}
+
+	res, err := svc.ReadSkill(ctx, fx.orgID, fx.bob.ID, "release-runbook", "")
+	if err != nil {
+		t.Fatalf("ReadSkill release-runbook: %v", err)
+	}
+	if res.SkillMD != skillMD {
+		t.Fatalf("unexpected SkillMD: got %q want %q", res.SkillMD, skillMD)
+	}
+
+	byPath := make(map[string]skills.SourceFile, len(res.Files))
+	for _, f := range res.Files {
+		byPath[f.Path] = f
+	}
+	if _, has := byPath["manifest.json"]; has {
+		t.Fatal("ReadSkill.Files must exclude manifest.json")
+	}
+	if _, has := byPath["SKILL.md"]; has {
+		t.Fatal("ReadSkill.Files must not duplicate SKILL.md already returned in skill_md")
+	}
+
+	for path, wantBody := range map[string]string{
+		"references/runbook.md": runbookMD,
+		"scripts/verify.sh":     verifySH,
+	} {
+		f, ok := byPath[path]
+		if !ok {
+			t.Fatalf("expected %q in ReadSkill.Files, got %+v", path, res.Files)
+		}
+		if f.Size != len(wantBody) || f.SHA256 != crypto.SHA256Hex([]byte(wantBody)) {
+			t.Fatalf("%s metadata mismatch: got size=%d sha=%q", path, f.Size, f.SHA256)
+		}
+		if f.Content == nil || *f.Content != wantBody {
+			t.Fatalf("%s inline content mismatch: got %v want %q", path, f.Content, wantBody)
+		}
+	}
+
+	for path, rawBin := range map[string]string{
+		"assets/logo.bin":      binaryLogo,
+		"assets/nul-ascii.bin": nulASCII,
+	} {
+		f, ok := byPath[path]
+		if !ok {
+			t.Fatalf("expected binary file %q in ReadSkill.Files, got %+v", path, res.Files)
+		}
+		if f.Size != len(rawBin) || f.SHA256 != crypto.SHA256Hex([]byte(rawBin)) {
+			t.Fatalf("%s metadata mismatch: got size=%d sha=%q", path, f.Size, f.SHA256)
+		}
+		if f.Content != nil {
+			t.Fatalf("expected nil inline content for binary/NUL file %q, got %q", path, *f.Content)
+		}
+	}
+
+	// Verify per-file and total inline byte caps on a large multi-file bundle.
+	chunk200K := strings.Repeat("a", 200*1024)
+	oversized := strings.Repeat("z", skills.SourceFileInlineLimit+1)
+	smallNote := "Small trailing guide\n"
+	if _, err := svc.PublishSkill(ctx, alice, "large-bundle", "Large supporting files", "# Large Bundle", map[string]string{
+		"docs/a-part1.txt":   chunk200K,
+		"docs/b-part2.txt":   chunk200K,
+		"docs/c-part3.txt":   chunk200K,
+		"docs/d-small.txt":   smallNote,
+		"docs/oversized.txt": oversized,
+	}, nil); err != nil {
+		t.Fatalf("PublishSkill large-bundle: %v", err)
+	}
+
+	largeRes, err := svc.ReadSkill(ctx, fx.orgID, fx.bob.ID, "large-bundle", "")
+	if err != nil {
+		t.Fatalf("ReadSkill large-bundle: %v", err)
+	}
+	largeByPath := make(map[string]skills.SourceFile, len(largeRes.Files))
+	for _, f := range largeRes.Files {
+		largeByPath[f.Path] = f
+	}
+	for _, wantInline := range []string{"docs/a-part1.txt", "docs/b-part2.txt", "docs/d-small.txt"} {
+		f, ok := largeByPath[wantInline]
+		if !ok || f.Content == nil {
+			t.Fatalf("expected %q to include inline content within cap, got %+v", wantInline, f)
+		}
+	}
+	if largeByPath["docs/d-small.txt"].Content == nil || *largeByPath["docs/d-small.txt"].Content != smallNote {
+		t.Fatalf("unexpected docs/d-small.txt content: %+v", largeByPath["docs/d-small.txt"])
+	}
+	for path, expectedLen := range map[string]int{
+		"docs/c-part3.txt":   len(chunk200K),
+		"docs/oversized.txt": len(oversized),
+	} {
+		f, ok := largeByPath[path]
+		if !ok {
+			t.Fatalf("expected %q metadata entry in ReadSkill.Files", path)
+		}
+		if f.Size != expectedLen || f.SHA256 == "" {
+			t.Fatalf("%s metadata mismatch: got %+v", path, f)
+		}
+		if f.Content != nil {
+			t.Fatalf("expected %q inline content to be omitted due to cap, got %d bytes", path, len(*f.Content))
+		}
+	}
+}

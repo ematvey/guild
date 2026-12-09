@@ -106,6 +106,9 @@ type Runtime struct {
 	followingMu sync.Mutex
 	following   map[string]struct{}
 
+	resumingMu sync.Mutex
+	resuming   map[string]struct{}
+
 	compactMu       sync.RWMutex
 	compactionCache map[string]*threads.CompactionResult
 
@@ -157,6 +160,7 @@ func NewRuntime(
 		cmdStates:             make(map[string]*commandStreamState),
 		settling:              make(map[string]struct{}),
 		following:             make(map[string]struct{}),
+		resuming:              make(map[string]struct{}),
 		compactionCache:       make(map[string]*threads.CompactionResult),
 		admissionAbsentWindow: 30 * time.Second,
 		pollBackoff:           100 * time.Millisecond,
@@ -1681,7 +1685,10 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 			},
 		},
 	}
-	r.resumeAfterHITL(ctx, cmd, resumeMsg)
+	if r.claimResuming(resumeMsg.MessageID) {
+		defer r.releaseResuming(resumeMsg.MessageID)
+		r.resumeAfterHITL(ctx, cmd, resumeMsg)
+	}
 	return true
 }
 
@@ -1742,6 +1749,43 @@ func (r *Runtime) releaseFollowing(commandID string) {
 	r.followingMu.Lock()
 	delete(r.following, commandID)
 	r.followingMu.Unlock()
+}
+
+func (r *Runtime) claimResuming(messageID string) bool {
+	if messageID == "" {
+		return true
+	}
+	r.resumingMu.Lock()
+	defer r.resumingMu.Unlock()
+	if _, exists := r.resuming[messageID]; exists {
+		return false
+	}
+	r.resuming[messageID] = struct{}{}
+	return true
+}
+
+func (r *Runtime) releaseResuming(messageID string) {
+	if messageID == "" {
+		return
+	}
+	r.resumingMu.Lock()
+	delete(r.resuming, messageID)
+	r.resumingMu.Unlock()
+}
+
+func (r *Runtime) resumePending(cmd *threads.KagentCommand, msg A2AMessage) {
+	if cmd == nil || !r.claimResuming(msg.MessageID) {
+		return
+	}
+	cp := *cmd
+	if cmd.KagentTaskID != nil {
+		tid := *cmd.KagentTaskID
+		cp.KagentTaskID = &tid
+	}
+	r.spawn(func() {
+		defer r.releaseResuming(msg.MessageID)
+		r.resumeAfterHITL(r.ctx, &cp, msg)
+	})
 }
 
 func (r *Runtime) spawnFollowTask(cmd *threads.KagentCommand, recoverDecision bool, usage TaskUsage) {
@@ -1840,7 +1884,7 @@ func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bo
 						r.logger.Warn("lookup persisted question answer failed", "chat_id", cmd.ChatID, "request_id", reqID, "err", qerr)
 					} else if len(answers) == len(q.Questions) {
 						msg := buildQuestionResponseMessage(task, q, reqID, answers)
-						r.resumeAfterHITL(r.ctx, cmd, msg)
+						r.resumePending(cmd, msg)
 					}
 				}
 			}
@@ -2495,7 +2539,7 @@ func (r *Runtime) ResolveApproval(ctx context.Context, chatID, callID string) er
 		approvals = append(approvals, item)
 	}
 	msg := A2AMessage{
-		MessageID:  threads.KagentEventID("approval-response:" + task.ID + ":" + callID),
+		MessageID:  threads.KagentEventID("approval-response:" + task.ID + ":" + calls[0].ID),
 		TaskID:     task.ID,
 		ContextID:  task.ContextID,
 		Role:       "ROLE_USER",
@@ -2508,7 +2552,7 @@ func (r *Runtime) ResolveApproval(ctx context.Context, chatID, callID string) er
 			},
 		},
 	}
-	r.spawn(func() { r.resumeAfterHITL(r.ctx, &cmd, msg) })
+	r.resumePending(&cmd, msg)
 	return nil
 }
 
@@ -2567,11 +2611,30 @@ func (r *Runtime) AnswerQuestion(ctx context.Context, chatID, requestID string, 
 		"request_id": requestID,
 		"answers":    answers,
 	}
-	if _, _, err := r.store.AppendEvent(ctx, chatID, threads.KagentEventID("question-answer:"+requestID), "question_answer", evPayload); err != nil {
+	row, _, err := r.store.AppendEvent(ctx, chatID, threads.KagentEventID("question-answer:"+requestID), "question_answer", evPayload)
+	if err != nil {
 		return err
 	}
-	msg := buildQuestionResponseMessage(task, q, requestID, answers)
-	r.spawn(func() { r.resumeAfterHITL(r.ctx, &cmd, msg) })
+	var persistedAnswers [][]string
+	if row != nil {
+		var parsed struct {
+			Answers [][]string `json:"answers"`
+		}
+		if err := json.Unmarshal(row.Event, &parsed); err != nil {
+			return fmt.Errorf("decode persisted question answer: %w", err)
+		}
+		persistedAnswers = parsed.Answers
+	} else {
+		persistedAnswers, err = r.store.QuestionAnswer(ctx, chatID, requestID)
+		if err != nil {
+			return fmt.Errorf("load persisted question answer: %w", err)
+		}
+	}
+	if len(persistedAnswers) == 0 || len(persistedAnswers) != len(q.Questions) {
+		return fmt.Errorf("persisted question answer is empty or invalid for request %s", requestID)
+	}
+	msg := buildQuestionResponseMessage(task, q, requestID, persistedAnswers)
+	r.resumePending(&cmd, msg)
 	return nil
 }
 

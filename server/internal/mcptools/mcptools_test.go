@@ -434,11 +434,17 @@ func TestGuildToolsMCPEndpointEndToEnd(t *testing.T) {
 		t.Fatalf("expected 0 app_grants rows from Actor calls, got %d (err=%v)", grantRows, err)
 	}
 
-	// 5. Skills MCP tools: skill_publish -> skill_search -> skill_read (verifying PG skill_read_events!).
+	// 5. Skills MCP tools: skill_publish -> skill_search -> skill_read (verifying PG skill_read_events and inline supporting files).
+	refGuide := "# Index Checklist\n\nVerify selectivity and check pg_stat_user_indexes.\n"
+	reportTmpl := "Query: {{query}}\nPlan: {{plan}}\n"
 	spRes, err := client.CallTool(ctx, endpoint, aliceHdr, "skill_publish", map[string]any{
 		"slug":        "sql-tuning",
 		"description": "PostgreSQL query plan analysis guide",
-		"body":        "# SQL Tuning\n\nAlways run EXPLAIN (ANALYZE, BUFFERS) before adding an index.",
+		"body":        "# SQL Tuning\n\nAlways run EXPLAIN (ANALYZE, BUFFERS) before adding an index. See references/checklist.md.",
+		"files": []map[string]any{
+			{"path": "references/checklist.md", "content": refGuide},
+			{"path": "templates/report.tmpl", "content": reportTmpl},
+		},
 	})
 	if err != nil || spRes.IsError || !strings.Contains(spRes.Content, `"version":"v1"`) {
 		t.Fatalf("skill_publish failed: res=%+v err=%v", spRes, err)
@@ -450,6 +456,20 @@ func TestGuildToolsMCPEndpointEndToEnd(t *testing.T) {
 	srRes, err := client.CallTool(ctx, endpoint, bobHdr, "skill_read", map[string]any{"slug": "sql-tuning"})
 	if err != nil || srRes.IsError || !strings.Contains(srRes.Content, "EXPLAIN (ANALYZE, BUFFERS)") {
 		t.Fatalf("skill_read failed: res=%+v err=%v", srRes, err)
+	}
+	var readOut skills.SkillReadResult
+	if err := json.Unmarshal([]byte(srRes.Content), &readOut); err != nil {
+		t.Fatalf("decode skill_read output: %v (%s)", err, srRes.Content)
+	}
+	readFiles := make(map[string]skills.SourceFile, len(readOut.Files))
+	for _, f := range readOut.Files {
+		readFiles[f.Path] = f
+	}
+	if f, ok := readFiles["references/checklist.md"]; !ok || f.Content == nil || *f.Content != refGuide {
+		t.Fatalf("expected MCP skill_read to include inline references/checklist.md, got %+v", readOut.Files)
+	}
+	if f, ok := readFiles["templates/report.tmpl"]; !ok || f.Content == nil || *f.Content != reportTmpl {
+		t.Fatalf("expected MCP skill_read to include inline templates/report.tmpl, got %+v", readOut.Files)
 	}
 
 	// Verify skill_read recorded an analytics row in PostgreSQL skill_read_events!

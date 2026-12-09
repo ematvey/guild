@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -45,6 +47,8 @@ const (
 	DefaultK8sServiceAccountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
 	// DefaultK8sAPIBase is the in-cluster Kubernetes API base URL.
 	DefaultK8sAPIBase = "https://kubernetes.default.svc"
+
+	defaultK8sTokenReloadTTL = 30 * time.Second
 )
 
 // K8sStatusError reports a non-2xx response from the Kubernetes API server.
@@ -218,9 +222,37 @@ var _ K8sRegistryClient = (*HTTPK8sClient)(nil)
 
 // HTTPK8sClient talks to the Kubernetes API for api.kagent.dev/v1alpha3 CRDs.
 type HTTPK8sClient struct {
-	BaseURL    string
-	Token      string
-	HTTPClient *http.Client
+	BaseURL        string
+	Token          string
+	TokenPath      string
+	TokenReloadTTL time.Duration
+	HTTPClient     *http.Client
+
+	tokenMu       sync.RWMutex
+	cachedToken   string
+	cachedModTime time.Time
+	cachedSize    int64
+	cachedAt      time.Time
+}
+
+func readTokenFile(path string) (string, time.Time, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", time.Time{}, 0, err
+	}
+	defer f.Close()
+	fi, statErr := f.Stat()
+	raw, err := io.ReadAll(io.LimitReader(f, 1024*1024))
+	if err != nil {
+		return "", time.Time{}, 0, err
+	}
+	var modTime time.Time
+	var size int64
+	if statErr == nil {
+		modTime = fi.ModTime()
+		size = fi.Size()
+	}
+	return strings.TrimSpace(string(raw)), modTime, size, nil
 }
 
 // NewInClusterK8sClient loads the Kubernetes ServiceAccount token and CA certificate.
@@ -234,14 +266,22 @@ func NewK8sClientFromDir(baseURL, saDir string) (*HTTPK8sClient, error) {
 		baseURL = DefaultK8sAPIBase
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	var token string
+	var (
+		token     string
+		tokenPath string
+		modTime   time.Time
+		size      int64
+		cachedAt  time.Time
+	)
 	if saDir != "" {
-		rawTok, err := os.ReadFile(saDir + "/token")
+		tokenPath = filepath.Join(saDir, "token")
+		var err error
+		token, modTime, size, err = readTokenFile(tokenPath)
 		if err != nil {
 			return nil, fmt.Errorf("read k8s serviceaccount token: %w", err)
 		}
-		token = strings.TrimSpace(string(rawTok))
-		caBytes, err := os.ReadFile(saDir + "/ca.crt")
+		cachedAt = time.Now()
+		caBytes, err := os.ReadFile(filepath.Join(saDir, "ca.crt"))
 		if err != nil {
 			return nil, fmt.Errorf("read k8s serviceaccount ca: %w", err)
 		}
@@ -254,44 +294,108 @@ func NewK8sClientFromDir(baseURL, saDir string) (*HTTPK8sClient, error) {
 		}
 	}
 	return &HTTPK8sClient{
-		BaseURL:    strings.TrimRight(baseURL, "/"),
-		Token:      token,
-		HTTPClient: client,
+		BaseURL:        strings.TrimRight(baseURL, "/"),
+		Token:          token,
+		TokenPath:      tokenPath,
+		TokenReloadTTL: defaultK8sTokenReloadTTL,
+		HTTPClient:     client,
+		cachedToken:    token,
+		cachedModTime:  modTime,
+		cachedSize:     size,
+		cachedAt:       cachedAt,
 	}, nil
 }
 
+func (c *HTTPK8sClient) bearerToken(forceReload bool) string {
+	if c.TokenPath == "" {
+		return c.Token
+	}
+	ttl := c.TokenReloadTTL
+	if ttl <= 0 {
+		ttl = defaultK8sTokenReloadTTL
+	}
+	if !forceReload {
+		c.tokenMu.RLock()
+		cached := c.cachedToken
+		modTime := c.cachedModTime
+		size := c.cachedSize
+		cachedAt := c.cachedAt
+		c.tokenMu.RUnlock()
+		if cached != "" && time.Since(cachedAt) < ttl {
+			if fi, err := os.Stat(c.TokenPath); err == nil && fi.ModTime().Equal(modTime) && fi.Size() == size {
+				return cached
+			}
+		}
+	}
+
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	if !forceReload && c.cachedToken != "" && time.Since(c.cachedAt) < ttl {
+		if fi, err := os.Stat(c.TokenPath); err == nil && fi.ModTime().Equal(c.cachedModTime) && fi.Size() == c.cachedSize {
+			return c.cachedToken
+		}
+	}
+	tok, modTime, size, err := readTokenFile(c.TokenPath)
+	if err == nil && tok != "" {
+		c.cachedToken = tok
+		c.cachedModTime = modTime
+		c.cachedSize = size
+		c.cachedAt = time.Now()
+		return tok
+	}
+	if c.cachedToken != "" {
+		return c.cachedToken
+	}
+	return c.Token
+}
+
 func (c *HTTPK8sClient) do(ctx context.Context, method, path string, body any) ([]byte, int, error) {
-	var rdr io.Reader
+	var rawBody []byte
 	if body != nil {
-		raw, err := json.Marshal(body)
+		var err error
+		rawBody, err = json.Marshal(body)
 		if err != nil {
 			return nil, 0, err
 		}
-		rdr = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, rdr)
-	if err != nil {
-		return nil, 0, err
-	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	if method == http.MethodPatch {
-		req.Header.Set("Content-Type", "application/json-patch+json")
-	} else if body != nil {
-		req.Header.Set("Content-Type", "application/json")
 	}
 	hc := c.HTTPClient
 	if hc == nil {
 		hc = &http.Client{Timeout: 10 * time.Second}
 	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, 0, err
+	execute := func(tok string) ([]byte, int, error) {
+		var rdr io.Reader
+		if rawBody != nil {
+			rdr = bytes.NewReader(rawBody)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, rdr)
+		if err != nil {
+			return nil, 0, err
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if method == http.MethodPatch {
+			req.Header.Set("Content-Type", "application/json-patch+json")
+		} else if rawBody != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer resp.Body.Close()
+		out, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+		return out, resp.StatusCode, err
 	}
-	defer resp.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-	return out, resp.StatusCode, err
+
+	tok := c.bearerToken(false)
+	out, status, err := execute(tok)
+	if err == nil && status == http.StatusUnauthorized && c.TokenPath != "" {
+		if refreshed := c.bearerToken(true); refreshed != "" && refreshed != tok {
+			return execute(refreshed)
+		}
+	}
+	return out, status, err
 }
 
 func kagentCRDPath(namespace, collection, name string) string {

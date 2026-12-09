@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -44,17 +45,21 @@ type SkillSource struct {
 	Files   []SourceFile `json:"files"`
 }
 
+// ReadSkillInlineTotalLimit caps the combined byte size of inline supporting
+// file contents returned by ReadSkill across all files in a bundle.
+const ReadSkillInlineTotalLimit = 512 * 1024
+
 // SkillReadResult is returned by ReadSkill (used by MCP skill_read).
 type SkillReadResult struct {
-	Slug        string     `json:"slug"`
-	Version     string     `json:"version"`
-	Description string     `json:"description"`
-	SkillMD     string     `json:"skill_md"`
-	Files       []FileMeta `json:"files"`
-	OwnerLabel  *string    `json:"owner_label,omitempty"`
-	Publisher   *string    `json:"publisher,omitempty"`
-	PublishedAt *string    `json:"published_at,omitempty"`
-	ForkedFrom  *string    `json:"forked_from,omitempty"`
+	Slug        string       `json:"slug"`
+	Version     string       `json:"version"`
+	Description string       `json:"description"`
+	SkillMD     string       `json:"skill_md"`
+	Files       []SourceFile `json:"files"`
+	OwnerLabel  *string      `json:"owner_label,omitempty"`
+	Publisher   *string      `json:"publisher,omitempty"`
+	PublishedAt *string      `json:"published_at,omitempty"`
+	ForkedFrom  *string      `json:"forked_from,omitempty"`
 }
 
 // SyncSkillEntry is one desired install in GET /api/v1/skills/sync-payload.
@@ -540,7 +545,7 @@ func (s *Service) GetSource(ctx context.Context, orgID, userID, slug, requestedV
 		return nil, errNotFound("no such skill version")
 	}
 
-	inlineContents := s.loadInlineFileContents(ctx, meta.ObjectKey, meta.Files)
+	inlineContents := s.loadInlineFileContents(ctx, meta.ObjectKey, meta.Files, false, 0)
 	outFiles := make([]SourceFile, 0, len(meta.Files))
 	for _, f := range meta.Files {
 		if f.Path == "manifest.json" {
@@ -570,7 +575,8 @@ func (s *Service) GetSource(ctx context.Context, orgID, userID, slug, requestedV
 }
 
 // ReadSkill resolves a Skill version, records the read in PostgreSQL skill_read_events,
-// auto-installs unpinned on first use, and returns SKILL.md plus file metadata.
+// auto-installs unpinned on first use, and returns SKILL.md plus supporting bundle files
+// with bounded inline UTF-8 text contents.
 func (s *Service) ReadSkill(ctx context.Context, orgID, userID, slug, requestedVersion string) (*SkillReadResult, error) {
 	ctrl, err := s.store.ItemControl(ctx, orgID, "skill", slug)
 	if err != nil {
@@ -614,11 +620,23 @@ func (s *Service) ReadSkill(ctx context.Context, orgID, userID, slug, requestedV
 	if meta.SkillMDText != nil {
 		md = *meta.SkillMDText
 	}
-	files := make([]FileMeta, 0, len(meta.Files))
+	inlineContents := s.loadInlineFileContents(ctx, meta.ObjectKey, meta.Files, true, ReadSkillInlineTotalLimit)
+	files := make([]SourceFile, 0, len(meta.Files))
 	for _, f := range meta.Files {
-		if f.Path != "manifest.json" {
-			files = append(files, f)
+		if f.Path == "manifest.json" || f.Path == "SKILL.md" {
+			continue
 		}
+		var contentPtr *string
+		if txt, ok := inlineContents[f.Path]; ok {
+			v := txt
+			contentPtr = &v
+		}
+		files = append(files, SourceFile{
+			Path:    f.Path,
+			Size:    f.Size,
+			SHA256:  f.SHA256,
+			Content: contentPtr,
+		})
 	}
 	return &SkillReadResult{
 		Slug:        slug,
@@ -923,7 +941,7 @@ func renderTurnSkillsInstructions(catalog []InstalledSkillSummary, matched []Mat
 	var b strings.Builder
 	b.WriteString("## Skills\n\n")
 	if len(catalog) > 0 {
-		b.WriteString("Installed Skills available for this member (call `skill_read` to load full instructions, `skill_search` to discover org Skills, or `skill_publish` to share a reusable Skill):\n")
+		b.WriteString("Installed Skills available for this member (call `skill_read` to load full instructions and supporting bundle files, `skill_search` to discover org Skills, or `skill_publish` to share a reusable Skill):\n")
 		for _, item := range catalog {
 			if item.Description != "" {
 				fmt.Fprintf(&b, "- `%s` (%s): %s\n", item.Slug, item.Version, item.Description)
@@ -979,10 +997,23 @@ func (s *Service) notifyInstallChange(orgID, userID string) {
 	}
 }
 
-func (s *Service) loadInlineFileContents(ctx context.Context, objectKey string, files []FileMeta) map[string]string {
+func isInlineUTF8Text(data []byte) bool {
+	return bytes.IndexByte(data, 0) < 0 && utf8.Valid(data)
+}
+
+func (s *Service) loadInlineFileContents(
+	ctx context.Context,
+	objectKey string,
+	files []FileMeta,
+	skipSkillMD bool,
+	maxTotalBytes int,
+) map[string]string {
 	wanted := make(map[string]struct{})
 	for _, f := range files {
-		if f.Size <= SourceFileInlineLimit && f.Path != "manifest.json" {
+		if f.Path == "manifest.json" || (skipSkillMD && f.Path == "SKILL.md") {
+			continue
+		}
+		if f.Size <= SourceFileInlineLimit {
 			wanted[f.Path] = struct{}{}
 		}
 	}
@@ -998,6 +1029,7 @@ func (s *Service) loadInlineFileContents(ctx context.Context, objectKey string, 
 	if err != nil {
 		return out
 	}
+	totalBytes := 0
 	for _, entry := range parsed.Entries {
 		if !entry.IsFile {
 			continue
@@ -1005,9 +1037,17 @@ func (s *Service) loadInlineFileContents(ctx context.Context, objectKey string, 
 		if _, need := wanted[entry.Path]; !need {
 			continue
 		}
-		if utf8.Valid(entry.Content) {
-			out[entry.Path] = string(entry.Content)
+		if len(entry.Content) > SourceFileInlineLimit {
+			continue
 		}
+		if !isInlineUTF8Text(entry.Content) {
+			continue
+		}
+		if maxTotalBytes > 0 && totalBytes+len(entry.Content) > maxTotalBytes {
+			continue
+		}
+		totalBytes += len(entry.Content)
+		out[entry.Path] = string(entry.Content)
 	}
 	return out
 }

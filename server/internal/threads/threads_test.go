@@ -1590,3 +1590,141 @@ func TestUsageEventsTeamAttribution(t *testing.T) {
 	checkTeam("kagent:team-explicit", &teamBetaID)
 	checkTeam("kagent:team-none", nil)
 }
+
+func TestChatRowBlockedProjection(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+	pool := f.store.Pool()
+
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	assertBlocked := func(step string, want bool) {
+		t.Helper()
+		row, err := f.store.GetChatListRow(ctx, f.orgID, f.alice.ID, chat.ID)
+		if err != nil {
+			t.Fatalf("%s: GetChatListRow: %v", step, err)
+		}
+		if row.Blocked != want {
+			t.Fatalf("%s: GetChatListRow.Blocked = %v, want %v", step, row.Blocked, want)
+		}
+		rows, err := f.store.ListChats(ctx, f.orgID, f.alice.ID, false)
+		if err != nil {
+			t.Fatalf("%s: ListChats: %v", step, err)
+		}
+		found := false
+		for _, r := range rows {
+			if r.ID == chat.ID {
+				found = true
+				if r.Blocked != want {
+					t.Fatalf("%s: ListChats[%s].Blocked = %v, want %v", step, chat.ID, r.Blocked, want)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("%s: chat %s not found in ListChats", step, chat.ID)
+		}
+	}
+
+	// 1. Fresh chat is not blocked.
+	assertBlocked("fresh chat", false)
+
+	// 2. Pending approval_request blocks the thread.
+	if _, _, err := f.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "approval_request", map[string]any{
+		"type":    "approval_request",
+		"call_id": "kagent:t1:c1",
+		"name":    "project_exec",
+	}); err != nil {
+		t.Fatalf("append approval_request: %v", err)
+	}
+	assertBlocked("pending approval_request", true)
+
+	// 3. Matching approval_decision clears the blocked state.
+	if _, _, err := f.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "approval_decision", map[string]any{
+		"type":     "approval_decision",
+		"call_id":  "kagent:t1:c1",
+		"approved": true,
+	}); err != nil {
+		t.Fatalf("append approval_decision: %v", err)
+	}
+	assertBlocked("settled approval_decision", false)
+
+	// 4. Stale undecided approval_request (>10 minutes old) does not block.
+	staleApprovalID := crypto.UUIDv7()
+	if _, _, err := f.store.AppendEvent(ctx, chat.ID, staleApprovalID, "approval_request", map[string]any{
+		"type":    "approval_request",
+		"call_id": "kagent:t1:stale",
+		"name":    "project_exec",
+	}); err != nil {
+		t.Fatalf("append stale approval_request: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE thread_events SET created_at = now() - interval '15 minutes' WHERE id = $1`,
+		staleApprovalID,
+	); err != nil {
+		t.Fatalf("backdate approval_request: %v", err)
+	}
+	assertBlocked("expired approval_request", false)
+
+	// 5. Active generating kagent Turn with unanswered question_request blocks the thread.
+	turnID := crypto.UUIDv7()
+	if _, err := f.store.AcceptTurnCommand(ctx, turnID, f.orgID, f.alice.ID, chat.ID,
+		threads.SubmitTurnRequest{MessageID: turnID, Content: "please ask before proceeding"},
+		threads.TurnPayload{UserMessage: "please ask before proceeding", KagentTarget: "kagent/guild-assistant"},
+		false,
+	); err != nil {
+		t.Fatalf("AcceptTurnCommand: %v", err)
+	}
+	cmd, err := f.store.AdmitNextKagent(ctx, chat.ID)
+	if err != nil || cmd == nil || cmd.ID != turnID {
+		t.Fatalf("AdmitNextKagent: cmd=%v err=%v", cmd, err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE turn_commands SET invocation_id = 'kagent:inv-1' WHERE id = $1`,
+		turnID,
+	); err != nil {
+		t.Fatalf("set invocation_id: %v", err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, chat.ID, turnID, "user_message", map[string]any{
+		"type":        "user_message",
+		"content":     "please ask before proceeding",
+		"attachments": []any{},
+	}); err != nil {
+		t.Fatalf("append user_message: %v", err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "question_request", map[string]any{
+		"type":       "question_request",
+		"request_id": "q-1",
+		"questions":  []map[string]any{{"question": "Proceed?", "options": []map[string]string{{"label": "Yes"}}}},
+	}); err != nil {
+		t.Fatalf("append question_request: %v", err)
+	}
+	assertBlocked("active turn unanswered question_request", true)
+
+	// 6. Answering the question clears the blocked state.
+	if _, _, err := f.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "question_answer", map[string]any{
+		"type":       "question_answer",
+		"request_id": "q-1",
+		"answers":    [][]string{{"Yes"}},
+	}); err != nil {
+		t.Fatalf("append question_answer: %v", err)
+	}
+	assertBlocked("answered question_request", false)
+
+	// 7. Finishing the active Turn clears blocked even if a subsequent question was unanswered.
+	if _, _, err := f.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "question_request", map[string]any{
+		"type":       "question_request",
+		"request_id": "q-2",
+		"questions":  []map[string]any{{"question": "Confirm?", "options": []map[string]string{{"label": "Yes"}}}},
+	}); err != nil {
+		t.Fatalf("append second question_request: %v", err)
+	}
+	assertBlocked("second unanswered question_request", true)
+
+	if _, err := f.store.FinishCommand(ctx, chat.ID, f.orgID, f.alice.ID, turnID, "kagent:inv-1", "completed"); err != nil {
+		t.Fatalf("FinishCommand: %v", err)
+	}
+	assertBlocked("finished turn with unanswered question_request", false)
+}

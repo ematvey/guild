@@ -324,7 +324,7 @@ func (h *Handler) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "skill_read",
-			Description: "Read a Skill's SKILL.md instructions and file list (records a read event and installs on use).",
+			Description: "Read a Skill's SKILL.md instructions and bounded inline UTF-8 contents of supporting bundle files (records a read event and installs on use).",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"slug"},

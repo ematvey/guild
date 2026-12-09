@@ -3,10 +3,13 @@ package kagent_test
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -4676,4 +4679,398 @@ func TestHostedTurnSettlementPopulatesUsageTeamAttribution(t *testing.T) {
 	if bobTeamID != nil {
 		t.Fatalf("expected bob usage_events.team_id = NULL, got %q", *bobTeamID)
 	}
+}
+
+func TestAnswerQuestionUsesDurablyPersistedAnswerAndDeduplicatesResume(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	const (
+		taskID     = "task-question-race-1"
+		sessionID  = "sess-question-race-1"
+		questionID = "ask-race-1"
+	)
+	reqID := threads.KagentEventID("question:" + taskID + ":" + questionID)
+
+	var (
+		mu               sync.Mutex
+		resumedResponses []kagent.A2AMessage
+		completed        atomic.Bool
+		resumeOnce       sync.Once
+	)
+	resumeStarted := make(chan struct{})
+	releaseResume := make(chan struct{})
+
+	pauseTask := &kagent.A2ATask{
+		ID:        taskID,
+		ContextID: sessionID,
+		Status: kagent.A2ATaskStatus{
+			State: "TASK_STATE_INPUT_REQUIRED",
+			Message: &kagent.A2AMessage{
+				MessageID:  "pause-q-race-1",
+				Role:       "ROLE_AGENT",
+				Extensions: []string{kagent.ExtHITL},
+				Metadata: map[string]any{
+					kagent.ExtHITL: map[string]any{
+						"type": "ask_user_request",
+						"id":   questionID,
+						"questions": []map[string]any{
+							{"question": "Which choice?", "choices": []string{"Choice A", "Choice B"}, "multiple": false},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		switch req.Method {
+		case "GetTask":
+			w.Header().Set("Content-Type", "application/json")
+			if completed.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      1,
+					"result": &kagent.A2ATask{
+						ID:        taskID,
+						ContextID: sessionID,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Choice applied."}}}},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"result":  pauseTask,
+			})
+
+		case "SendStreamingMessage":
+			var p struct {
+				Message kagent.A2AMessage `json:"message"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			w.Header().Set("Content-Type", "text/event-stream")
+
+			hitl := kagent.HITLPayload(&p.Message)
+			if hitl != nil && hitl["type"] == "ask_user_response" {
+				msgCopy := p.Message
+				mu.Lock()
+				resumedResponses = append(resumedResponses, msgCopy)
+				mu.Unlock()
+
+				resumeOnce.Do(func() { close(resumeStarted) })
+				select {
+				case <-releaseResume:
+				case <-r.Context().Done():
+					return
+				}
+
+				completed.Store(true)
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        taskID,
+						ContextID: sessionID,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Choice applied."}}}},
+					},
+				})
+				return
+			}
+
+			writeSSE(w, kagent.A2AUpdate{Task: pauseTask})
+		}
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()))
+	defer rt.Close()
+
+	msgID := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msgID, Content: "ask me a question",
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "question_request persisted", func() bool {
+		events, err := env.store.ListEvents(ctx, env.orgID, chat.ID)
+		if err != nil {
+			return false
+		}
+		for _, ev := range events {
+			if ev.ID == reqID {
+				return true
+			}
+		}
+		return false
+	})
+
+	start := make(chan struct{})
+	errCh := make(chan error, 2)
+	go func() {
+		<-start
+		errCh <- rt.AnswerQuestion(ctx, chat.ID, reqID, [][]string{{"Choice A"}})
+	}()
+	go func() {
+		<-start
+		errCh <- rt.AnswerQuestion(ctx, chat.ID, reqID, [][]string{{"Choice B"}})
+	}()
+	close(start)
+
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent AnswerQuestion %d: %v", i, err)
+		}
+	}
+
+	select {
+	case <-resumeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ask_user_response to reach kagent")
+	}
+
+	// Third sequential AnswerQuestion while resumption is still in-flight must deduplicate cleanly.
+	if err := rt.AnswerQuestion(ctx, chat.ID, reqID, [][]string{{"Choice B"}}); err != nil {
+		t.Fatalf("third AnswerQuestion while in-flight: %v", err)
+	}
+
+	close(releaseResume)
+
+	waitUntil(t, 5*time.Second, "turn settles completed after question answer", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msgID, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	// Verify exactly ONE question_answer row exists in thread_events and capture its authoritative payload.
+	rows, err := env.store.Pool().Query(ctx,
+		`SELECT payload FROM thread_events WHERE chat_id = $1 AND type = 'question_answer'`,
+		chat.ID,
+	)
+	if err != nil {
+		t.Fatalf("query question_answer rows: %v", err)
+	}
+	defer rows.Close()
+
+	var persistedPayloads [][]byte
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("scan question_answer row: %v", err)
+		}
+		persistedPayloads = append(persistedPayloads, raw)
+	}
+	if len(persistedPayloads) != 1 {
+		t.Fatalf("expected exactly 1 question_answer row in thread_events, got %d", len(persistedPayloads))
+	}
+
+	var persisted struct {
+		RequestID string     `json:"request_id"`
+		Answers   [][]string `json:"answers"`
+	}
+	if err := json.Unmarshal(persistedPayloads[0], &persisted); err != nil {
+		t.Fatalf("unmarshal persisted question_answer: %v", err)
+	}
+	if persisted.RequestID != reqID || len(persisted.Answers) != 1 || len(persisted.Answers[0]) != 1 {
+		t.Fatalf("unexpected persisted question_answer payload: %s", string(persistedPayloads[0]))
+	}
+	persistedChoice := persisted.Answers[0][0]
+	if persistedChoice != "Choice A" && persistedChoice != "Choice B" {
+		t.Fatalf("unexpected persisted choice: %q", persistedChoice)
+	}
+
+	mu.Lock()
+	gotResps := append([]kagent.A2AMessage(nil), resumedResponses...)
+	mu.Unlock()
+	if len(gotResps) != 1 {
+		t.Fatalf("expected mock kagent to receive ask_user_response exactly once, got %d", len(gotResps))
+	}
+	wantMsgID := threads.KagentEventID("question-response:" + reqID)
+	if gotResps[0].MessageID != wantMsgID {
+		t.Fatalf("unexpected ask_user_response message_id: got %q want %q", gotResps[0].MessageID, wantMsgID)
+	}
+
+	hitl := kagent.HITLPayload(&gotResps[0])
+	if hitl == nil {
+		t.Fatalf("missing HITL payload in resumed message: %+v", gotResps[0])
+	}
+	rawAnswers, _ := json.Marshal(hitl["answers"])
+	var forwarded []struct {
+		Answer []string `json:"answer"`
+	}
+	if err := json.Unmarshal(rawAnswers, &forwarded); err != nil {
+		t.Fatalf("unmarshal forwarded answers %s: %v", rawAnswers, err)
+	}
+	if len(forwarded) != 1 || len(forwarded[0].Answer) != 1 || forwarded[0].Answer[0] != persistedChoice {
+		t.Fatalf("forwarded answer %+v does not match durably persisted choice %q", forwarded, persistedChoice)
+	}
+}
+
+func TestHTTPK8sClientReloadsRotatedToken(t *testing.T) {
+	ctx := context.Background()
+
+	var (
+		mu            sync.Mutex
+		expectedToken = "token-v1"
+		seenAuth      []string
+	)
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHdr := r.Header.Get("Authorization")
+		mu.Lock()
+		seenAuth = append(seenAuth, authHdr)
+		want := "Bearer " + expectedToken
+		mu.Unlock()
+
+		if authHdr != want {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(kagent.K8sAgentCRD{
+			APIVersion: kagent.KagentAPIVersion,
+			Kind:       "Agent",
+			Metadata:   kagent.K8sObjectMeta{Name: "agent-alpha", Namespace: "guild"},
+		})
+	}))
+	defer srv.Close()
+
+	saDir := t.TempDir()
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(filepath.Join(saDir, "ca.crt"), caPEM, 0o600); err != nil {
+		t.Fatalf("write ca.crt: %v", err)
+	}
+	tokenPath := filepath.Join(saDir, "token")
+	if err := os.WriteFile(tokenPath, []byte("token-v1\n"), 0o600); err != nil {
+		t.Fatalf("write initial token: %v", err)
+	}
+
+	client, err := kagent.NewK8sClientFromDir(srv.URL, saDir)
+	if err != nil {
+		t.Fatalf("NewK8sClientFromDir: %v", err)
+	}
+
+	// 1. Initial call uses token-v1.
+	agent, err := client.GetAgent(ctx, "guild", "agent-alpha")
+	if err != nil || agent == nil || agent.Metadata.Name != "agent-alpha" {
+		t.Fatalf("initial GetAgent failed: agent=%+v err=%v", agent, err)
+	}
+	mu.Lock()
+	if len(seenAuth) != 1 || seenAuth[0] != "Bearer token-v1" {
+		t.Fatalf("expected [Bearer token-v1], got %v", seenAuth)
+	}
+	seenAuth = nil
+	expectedToken = "token-v2"
+	mu.Unlock()
+
+	// 2. Atomic symlink/rename replacement (projected ServiceAccount mount rotation).
+	dataV2 := filepath.Join(saDir, "..data_v2")
+	if err := os.Mkdir(dataV2, 0o700); err != nil {
+		t.Fatalf("mkdir ..data_v2: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dataV2, "token"), []byte("token-v2\n"), 0o600); err != nil {
+		t.Fatalf("write ..data_v2/token: %v", err)
+	}
+	if err := os.Symlink("..data_v2", filepath.Join(saDir, "..data")); err != nil {
+		t.Fatalf("symlink ..data: %v", err)
+	}
+	tmpLink := filepath.Join(saDir, "token.tmp")
+	if err := os.Symlink("..data/token", tmpLink); err != nil {
+		t.Fatalf("symlink token.tmp: %v", err)
+	}
+	if err := os.Rename(tmpLink, tokenPath); err != nil {
+		t.Fatalf("rename token.tmp -> token: %v", err)
+	}
+
+	agent, err = client.GetAgent(ctx, "guild", "agent-alpha")
+	if err != nil || agent == nil || agent.Metadata.Name != "agent-alpha" {
+		t.Fatalf("GetAgent after symlink rotation failed: agent=%+v err=%v", agent, err)
+	}
+	mu.Lock()
+	if len(seenAuth) == 0 || seenAuth[len(seenAuth)-1] != "Bearer token-v2" {
+		t.Fatalf("expected last auth Bearer token-v2 after symlink rotation, got %v", seenAuth)
+	}
+	seenAuth = nil
+	expectedToken = "token-v2-extended"
+	mu.Unlock()
+
+	// 3. Same-second in-place overwrite with different size (preserving mtime) reloads without 401.
+	beforeInfo, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatalf("stat token before in-place overwrite: %v", err)
+	}
+	if err := os.WriteFile(tokenPath, []byte("token-v2-extended\n"), 0o600); err != nil {
+		t.Fatalf("in-place write token: %v", err)
+	}
+	if err := os.Chtimes(tokenPath, beforeInfo.ModTime(), beforeInfo.ModTime()); err != nil {
+		t.Fatalf("chtimes token: %v", err)
+	}
+
+	if _, err := client.GetAgent(ctx, "guild", "agent-alpha"); err != nil {
+		t.Fatalf("GetAgent after same-mtime size-changing overwrite failed: %v", err)
+	}
+	mu.Lock()
+	if len(seenAuth) != 1 || seenAuth[0] != "Bearer token-v2-extended" {
+		t.Fatalf("expected immediate reload without 401 ([Bearer token-v2-extended]), got %v", seenAuth)
+	}
+	seenAuth = nil
+	expectedToken = "token-v2"
+	mu.Unlock()
+
+	// Reset to fixed-length "token-v2" and prime the cache.
+	if err := os.WriteFile(tokenPath, []byte("token-v2"), 0o600); err != nil {
+		t.Fatalf("write token-v2: %v", err)
+	}
+	if _, err := client.GetAgent(ctx, "guild", "agent-alpha"); err != nil {
+		t.Fatalf("GetAgent prime token-v2 failed: %v", err)
+	}
+	v2Info, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatalf("stat token-v2: %v", err)
+	}
+
+	// 4. Overwrite with identical length AND identical mtime so fast-path stat matches;
+	// 401 Unauthorized must trigger bearerToken(true) and retry once with token-v3.
+	mu.Lock()
+	seenAuth = nil
+	expectedToken = "token-v3"
+	mu.Unlock()
+	if err := os.WriteFile(tokenPath, []byte("token-v3"), 0o600); err != nil {
+		t.Fatalf("write token-v3: %v", err)
+	}
+	if err := os.Chtimes(tokenPath, v2Info.ModTime(), v2Info.ModTime()); err != nil {
+		t.Fatalf("chtimes token-v3 to v2 mtime: %v", err)
+	}
+
+	if _, err := client.GetAgent(ctx, "guild", "agent-alpha"); err != nil {
+		t.Fatalf("GetAgent with identical mtime+size rotation failed: %v", err)
+	}
+	mu.Lock()
+	if len(seenAuth) != 2 || seenAuth[0] != "Bearer token-v2" || seenAuth[1] != "Bearer token-v3" {
+		t.Fatalf("expected 401 retry sequence [Bearer token-v2, Bearer token-v3], got %v", seenAuth)
+	}
+	seenAuth = nil
+	mu.Unlock()
+
+	// Subsequent call uses the freshly cached token-v3 directly with no 401.
+	if _, err := client.GetAgent(ctx, "guild", "agent-alpha"); err != nil {
+		t.Fatalf("GetAgent after 401 reload failed: %v", err)
+	}
+	mu.Lock()
+	if len(seenAuth) != 1 || seenAuth[0] != "Bearer token-v3" {
+		t.Fatalf("expected cached [Bearer token-v3], got %v", seenAuth)
+	}
+	mu.Unlock()
 }
