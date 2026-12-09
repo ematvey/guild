@@ -41,7 +41,7 @@ done
 ALL_CHECKS="cargo-test server-test desktop-test clippy fmt biome windows protocol coherence identifiers typecheck release"
 
 # 2 means SKIP: the check could not run on this host, which is not a failure.
-check_cargo_test() { cargo nextest run --workspace; }
+check_cargo_test() { (cd client && cargo nextest run --workspace); }
 check_server_test() {
   if [ -f server/go.mod ]; then
     (cd server && go test ./...)
@@ -51,8 +51,8 @@ check_server_test() {
   fi
 }
 check_desktop_test() { cd client && npm test; }
-check_clippy() { cargo clippy --workspace --all-targets -- -D warnings; }
-check_fmt() { cargo fmt --all -- --check; }
+check_clippy() { (cd client && cargo clippy --workspace --all-targets -- -D warnings); }
+check_fmt() { (cd client && cargo fmt --all -- --check); }
 # Format and lint for the TypeScript and JavaScript trees (biome.json).
 check_biome() { ./node_modules/.bin/biome ci . --colors=off; }
 check_windows() { ./scripts/check-windows.sh; }

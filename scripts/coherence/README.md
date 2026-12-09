@@ -32,7 +32,7 @@ python3 scripts/coherence/check.py coverage # files with no concept, per area
 
 `check` is the gate. `update` is the only way to move the floor.
 
-Scanned roots are `client/`, `controlcenter/`, `server/`, `crates/` and
+Scanned roots are `client/`, `controlcenter/`, `server/`, and
 `packages/`; scanned suffixes are `.rs`, `.ts`, `.tsx` and `.go`. `target/`,
 `node_modules/` and `dist/` are skipped.
 
@@ -56,7 +56,7 @@ with its delta against the last `update` and never fails on them):
 | --- | --- |
 | `files` | Production source files — tests excluded. |
 | `loc` | Non-blank lines in production sources. |
-| `test_files` | Test sources: `*.test.ts(x)`, anything under `src/test/`, and `crates/*/tests/`. Inline Rust `#[cfg(test)]` modules count as production. |
+| `test_files` | Test sources: `*.test.ts(x)`, anything under `src/test/`, and `client/crates/*/tests/`. Inline Rust `#[cfg(test)]` modules count as production. |
 | `test_loc` | Non-blank lines in test sources. |
 | `unmapped_files` | Source files that no concept names and no `no_concept` entry excuses. |
 
@@ -85,16 +85,16 @@ two areas.
 
 ```json
 {
-  "model_roots": ["crates/protocol/src"],
+  "model_roots": ["client/crates/protocol/src"],
   "concepts": [
     {
       "id": "thread-event",
       "definition": "One row of a thread's append-only history log.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": ["ThreadEvent", "Block"],
       "aliases": ["thread_event"],
       "representations": [
-        { "where": "crates/protocol/src/api.rs", "role": "wire" },
+        { "where": "client/crates/protocol/src/api.rs", "role": "wire" },
         { "where": "server/internal/store/thread_events.go", "role": "db" },
         { "where": "client/src/lib/thread-events.ts", "role": "ui" }
       ],
@@ -108,7 +108,7 @@ two areas.
 
 Two escape hatches keep the model honest without forcing a false split:
 
-- `"shared_canonical": ["crates/protocol/src/api.rs"]` — a file that
+- `"shared_canonical": ["client/crates/protocol/src/api.rs"]` — a file that
   legitimately defines several wire concepts. A boundary mismatch, declared.
   Listing it is the finding, not the fix.
 - `"types_no_concept": [{ "type": "CloudClient", "reason": "infrastructure" }]`

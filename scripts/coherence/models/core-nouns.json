@@ -24,7 +24,7 @@
           "role": "domain"
         },
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         }
       ],
@@ -179,7 +179,7 @@
           "role": "ui"
         },
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         }
       ],
@@ -194,7 +194,7 @@
     {
       "id": "engine-session",
       "definition": "The cloud login token the local engine holds on the user's behalf.",
-      "canonical": "crates/app-server/src/session_store.rs",
+      "canonical": "client/crates/app-server/src/session_store.rs",
       "types": [
         "EngineState",
         "StoredSession",
@@ -206,11 +206,11 @@
       ],
       "representations": [
         {
-          "where": "crates/app-server/src/session_store.rs",
+          "where": "client/crates/app-server/src/session_store.rs",
           "role": "domain"
         },
         {
-          "where": "crates/app-server/src/auth_state.rs",
+          "where": "client/crates/app-server/src/auth_state.rs",
           "role": "db"
         },
         {
@@ -223,7 +223,7 @@
     {
       "id": "thread-event",
       "definition": "One row of a thread's append-only history log, rendered by clients and read for unread state.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "ThreadEvent",
         "Block",
@@ -239,7 +239,7 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         },
         {
@@ -258,7 +258,7 @@
     {
       "id": "chat",
       "definition": "One conversation the user sees in the sidebar, addressed as a thread.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "Chat",
         "ChatRoutine",
@@ -273,7 +273,7 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         },
         {
@@ -298,6 +298,6 @@
   "shared_canonical": [
     "client/src/lib/api/approvals.ts",
     "client/src/views/agents/agents-api.ts",
-    "crates/protocol/src/api.rs"
+    "client/crates/protocol/src/api.rs"
   ]
 }

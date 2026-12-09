@@ -19,7 +19,7 @@
           "role": "wire"
         },
         {
-          "where": "crates/protocol/src/ws.rs",
+          "where": "client/crates/protocol/src/ws.rs",
           "role": "wire"
         },
         {

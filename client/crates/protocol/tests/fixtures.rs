@@ -11,7 +11,7 @@ use serde::Serialize;
 
 fn fixture(name: &str) -> Vec<serde_json::Value> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../protocol/fixtures")
+        .join("../../../protocol/fixtures")
         .join(name);
     let raw =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
@@ -240,7 +240,7 @@ fn check_rest_root(root: &str) {
 
 #[test]
 fn rest_fixtures_match_the_schema() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol/fixtures");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../protocol/fixtures");
     let mut roots = Vec::new();
     for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
         let path = entry.expect("read fixture dir entry").path();
@@ -279,7 +279,7 @@ fn check_rpc_root(root: &str) {
 
 #[test]
 fn rpc_fixtures_match_the_schema() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol/fixtures");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../protocol/fixtures");
     let mut roots = Vec::new();
     for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
         let path = entry.expect("read fixture dir entry").path();

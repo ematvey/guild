@@ -1,9 +1,10 @@
 # AGENTS.md — Guild
 
 Self-hosted org-level Codex/Cowork replacement: a Go cloud server (`server/`)
-backed by PostgreSQL and S3-compatible object storage, a Rust local engine with
-shared protocol/core crates (`crates/`), a Work web and Tauri desktop client
-(`client/`), and a Control Center web application (`controlcenter/`).
+backed by PostgreSQL and S3-compatible object storage, a Work web and Tauri
+desktop client with its Rust local engine and shared protocol/core crates
+(`client/`, `client/Cargo.toml`, `client/crates/`), and a Control Center web
+application (`controlcenter/`).
 
 Layout and build/test commands live in `README.md`; API examples live in
 `docs/api.md`. Those files are the source of truth for them; this file carries
@@ -33,7 +34,7 @@ only what the repo cannot tell you.
   grandchild's event is pushed to every ancestor chat that displays it.
   New display state gets a frame variant in `protocol/socket.schema.json`
   (the contract) with a fixture in `protocol/fixtures/socket.ServerFrame.json`,
-  the matching variant in `crates/protocol/src/ws.rs`, `packages/wire/src/types.ts`,
+  the matching variant in `client/crates/protocol/src/ws.rs`, `packages/wire/src/types.ts`,
   and `server/internal/hub/`, its tag in `SERVER_TAG_NAMES`
   (`packages/wire/src/parse.ts`), a PostgreSQL `NOTIFY` channel, a feed handler,
   and its place in the sync gate's deferred-frame classification in
@@ -133,13 +134,13 @@ only what the repo cannot tell you.
 ## Traps
 
 - **Wire types are hand-written**: `packages/wire` on the TypeScript side,
-  `crates/protocol/src` on the Rust side, and Go types in `server/internal/hub/`,
+  `client/crates/protocol/src` on the Rust side, and Go types in `server/internal/hub/`,
   all from `protocol/*.schema.json`. Nothing generates TypeScript or Go from Rust.
   A shipped shape leaves only through its `protocol/deprecations.json` cooldown
   (see `docs/clients.md` §4).
 - **Default cargo members exclude the Tauri app** (`client/src-tauri`): its
-  dependency tree dominates compile time. `cargo test/build` skip it —
-  target it explicitly with `-p guild-desktop`.
+  dependency tree dominates compile time. `(cd client && cargo test)` skips it —
+  target it explicitly with `(cd client && cargo test -p guild-desktop)`.
 - **PostgreSQL is Guild's only database.** Usage token aggregates, Activity
   conversation totals, Skill `read_stats`, Routines, and Thread history all live
   in PostgreSQL.

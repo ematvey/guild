@@ -4,7 +4,7 @@
     {
       "id": "org",
       "definition": "The tenant that owns every record, key and member.",
-      "canonical": "crates/protocol/src/ws.rs",
+      "canonical": "client/crates/protocol/src/ws.rs",
       "types": [
         "OrgSettings"
       ],
@@ -13,7 +13,7 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/ws.rs",
+          "where": "client/crates/protocol/src/ws.rs",
           "role": "wire"
         }
       ],
@@ -22,7 +22,7 @@
     {
       "id": "user",
       "definition": "One person in an org, with an identity type and a password or IdP subject. An OIDC user also carries an IdP link: the refresh token the login stored, which activity revalidation replays.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "UserRow",
         "UserListRow",
@@ -37,7 +37,7 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         }
       ],
@@ -212,7 +212,7 @@
     {
       "id": "gateway-route",
       "definition": "Display metadata for a model name referenced by existing Guild Threads.",
-      "canonical": "crates/protocol/src/ws.rs",
+      "canonical": "client/crates/protocol/src/ws.rs",
       "types": [
         "ModelOption"
       ],
@@ -221,7 +221,7 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/ws.rs",
+          "where": "client/crates/protocol/src/ws.rs",
           "role": "wire"
         },
         {
@@ -234,7 +234,7 @@
     {
       "id": "pairing-token",
       "definition": "A short-lived secret that pairs one desktop with the server.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "PairingTokenRow",
         "NewPairingToken",
@@ -249,7 +249,7 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         },
         {
@@ -294,8 +294,8 @@
   ],
   "no_concept": [],
   "shared_canonical": [
-    "crates/protocol/src/api.rs",
-    "crates/protocol/src/ws.rs",
+    "client/crates/protocol/src/api.rs",
+    "client/crates/protocol/src/ws.rs",
     "packages/wire/src/rest.ts"
   ],
   "attaches": []

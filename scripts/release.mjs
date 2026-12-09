@@ -23,8 +23,8 @@ const STABLE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const PREVIEW = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-dev\.([1-9]\d*)$/;
 const MEMBERS = ["client", "packages/ui"];
 const PRODUCT_FILES = [
-  "Cargo.toml",
-  "Cargo.lock",
+  "client/Cargo.toml",
+  "client/Cargo.lock",
   "client/src-tauri/tauri.conf.json",
   ...MEMBERS.map((m) => `${m}/package.json`),
   "package-lock.json",
@@ -40,12 +40,12 @@ function assert(ok, message) {
 }
 
 export function versions(read) {
-  const cargo = read("Cargo.toml").match(/\[workspace.package\][\s\S]*?^version = "([^"]+)"/m)?.[1];
+  const cargo = read("client/Cargo.toml").match(/\[workspace.package\][\s\S]*?^version = "([^"]+)"/m)?.[1];
   const values = [cargo, JSON.parse(read("client/src-tauri/tauri.conf.json")).version];
   for (const member of MEMBERS) values.push(JSON.parse(read(`${member}/package.json`)).version);
   const lock = JSON.parse(read("package-lock.json"));
   for (const member of MEMBERS) values.push(lock.packages[member].version);
-  const packages = read("Cargo.lock").split("[[package]]").slice(1);
+  const packages = read("client/Cargo.lock").split("[[package]]").slice(1);
   for (const name of ["guild-app-server", "guild-core", "guild-desktop", "protocol"]) {
     values.push(packages.find((p) => p.includes(`name = "${name}"\n`))?.match(/^version = "([^"]+)"/m)?.[1]);
   }
@@ -412,7 +412,7 @@ function preview(build) {
   const output = path.resolve(process.env.OUTPUT_DIR ?? path.join(tmpdir(), "guild-releases", version));
   try {
     run("git", ["worktree", "add", "--detach", checkout, source], { stdio: "inherit" });
-    for (const name of ["target"])
+    for (const name of ["client/target"])
       if (existsSync(path.join(ROOT, name)))
         symlinkSync(realpathSync(path.join(ROOT, name)), path.join(checkout, name), "dir");
     run("npm", ["ci"], { cwd: checkout, stdio: "inherit" });

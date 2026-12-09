@@ -64,7 +64,7 @@ echo "==> windows: tauri build (cargo-xwin) + NSIS bundling"
 (cd client && npm run build >/dev/null)
 (cd client && timeout 3600 npm run tauri build -- \
   --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis >/dev/null)
-WIN_SETUP="target/x86_64-pc-windows-msvc/release/bundle/nsis/Guild_${VERSION}_x64-setup.exe"
+WIN_SETUP="client/target/x86_64-pc-windows-msvc/release/bundle/nsis/Guild_${VERSION}_x64-setup.exe"
 cp "$WIN_SETUP" "$STAGE/"
 WIN_SIG=$(sign "$STAGE/Guild_${VERSION}_x64-setup.exe")
 publish windows-x86_64 "$STAGE/Guild_${VERSION}_x64-setup.exe" "Guild_${VERSION}_x64-setup.exe" "$WIN_SIG"
@@ -73,10 +73,10 @@ publish windows-x86_64 "$STAGE/Guild_${VERSION}_x64-setup.exe" "Guild_${VERSION}
 echo "==> linux: AppImage via linuxdeploy"
 # native build: the GUI links the host webkit2gtk, so zig cross-linking with
 # a glibc floor does not apply; linuxdeploy bundles the libs instead
-cargo build --release -p guild-desktop --features tauri/custom-protocol >/dev/null
+(cd client && cargo build --release -p guild-desktop --features tauri/custom-protocol >/dev/null)
 AD="$STAGE/guild.AppDir"
 mkdir -p "$AD/usr/bin" "$AD/usr/share/icons/hicolor/128x128/apps" "$AD/usr/share/applications"
-cp target/release/guild-desktop "$AD/usr/bin/guild"
+cp client/target/release/guild-desktop "$AD/usr/bin/guild"
 cp client/src-tauri/icons/128x128.png "$AD/usr/share/icons/hicolor/128x128/apps/guild.png"
 cat > "$AD/usr/share/applications/guild.desktop" <<'EOF'
 [Desktop Entry]
@@ -136,15 +136,16 @@ EOF
 
 build_dmg() { # arch
   local arch="$1"
-  local bin="target/$arch-apple-darwin/release/guild-desktop"
+  local bin="client/target/$arch-apple-darwin/release/guild-desktop"
   # rustc passes one `-framework X` per crate that links the framework, and
   # the zig Mach-O linker writes one LC_LOAD_DYLIB per flag. dyld on macOS 26
   # refuses to start a process whose load commands name the same dylib twice,
   # so the linker wrapper drops the repeated flags.
   local zig_target="${arch}-macos-none"
   local linker_var="CARGO_TARGET_$(echo "$arch" | tr 'a-z-' 'A-Z_')_APPLE_DARWIN_LINKER"
-  env "$linker_var=$PWD/scripts/zig-link-dedup.sh" GUILD_ZIG_TARGET="$zig_target" \
-    cargo zigbuild --release -p guild-desktop --features tauri/custom-protocol --target "$arch-apple-darwin" >/dev/null
+  local linker="$PWD/scripts/zig-link-dedup.sh"
+  (cd client && env "$linker_var=$linker" GUILD_ZIG_TARGET="$zig_target" \
+    cargo zigbuild --release -p guild-desktop --features tauri/custom-protocol --target "$arch-apple-darwin" >/dev/null)
   local APP="$STAGE/Guild.app"
   rm -rf "$APP"
   make_app "$bin" "$APP"

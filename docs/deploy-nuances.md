@@ -355,7 +355,7 @@ when touching releases, tests, or the daemon itself.
 
 ## 10. Version sync — one product version everywhere (mandatory)
 
-The product carries a single version (the one in `Cargo.toml`'s
+The product carries a single version (the one in `client/Cargo.toml`'s
 `[workspace.package]`). It must match across all synchronized manifests; the
 health endpoint, the updater manifest checks, and the release scripts compare
 against it so drift reads as a mismatched client or a stale server.
@@ -364,7 +364,7 @@ The complete list of synchronized version files (`scripts/bump-version.sh`):
 
 | File | What it versions |
 | --- | --- |
-| `Cargo.toml` (`[workspace.package] version`) | Every Rust workspace crate: `protocol`, `guild-core`, `app-server`, and `guild-desktop` (`version.workspace = true`) |
+| `client/Cargo.toml` (`[workspace.package] version`) | Every Rust workspace crate: `protocol`, `guild-core`, `app-server`, and `guild-desktop` (`version.workspace = true`) |
 | `client/src-tauri/tauri.conf.json` | Desktop updater bundle version |
 | `client/package.json` | Work SPA build; release manifests use it |
 | `packages/ui/package.json` | Shared UI kit |

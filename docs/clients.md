@@ -100,7 +100,7 @@ set whenever the `custom-protocol` feature is off, and the window then tries
 to load the vite dev server (`http://localhost:1420`) showing "Connection
 refused". Always build release binaries with:
 
-    cargo build --release -p guild-desktop --features tauri/custom-protocol
+    (cd client && cargo build --release -p guild-desktop --features tauri/custom-protocol)
 
 (`tauri build` sets it automatically; the release script does this for the
 AppImage and macOS DMG builds — cross-verified by launching the shipped
@@ -187,7 +187,7 @@ in GitHub's encrypted environment secret, not in the checkout.
 
 Only the master release workflow changes committed product versions. Other
 branches keep a stable version and may synchronize a released version from
-`master`. The version policy checks the workspace Cargo version and lock entries,
+`master`. The version policy checks the workspace Cargo version and lock entries (`client/Cargo.toml`, `client/Cargo.lock`),
 Tauri config, npm package versions and workspace lock entries. It rejects committed
 preview stamps and version drift, including changes hidden in lockfiles.
 

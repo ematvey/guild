@@ -4,20 +4,20 @@ This directory contains the Guild wire contracts for clients and Machines.
 
 ## What is here
 
-The schemas are the contract. The Rust types (`crates/protocol/src`) and the
+The schemas are the contract. The Rust types (`client/crates/protocol/src`) and the
 TypeScript types (`packages/wire/src`) are hand-written from them, and both
 sides are tested against the fixtures here.
 
 - `socket.schema.json` — the member and machine socket: every frame, its
-  fields, and its presence rules. Rust: `crates/protocol/src/ws.rs`.
+  fields, and its presence rules. Rust: `client/crates/protocol/src/ws.rs`.
 - `rest.schema.json` — the data-transfer types that cross the TS/Rust
   boundary over HTTP: the sidebar rows, the account and pairing shapes, the
   machine registry, the turn submission, the thread events and the registry
-  manifests. Rust: `crates/protocol/src/api.rs` and
-  `crates/protocol/src/registry.rs`.
+  manifests. Rust: `client/crates/protocol/src/api.rs` and
+  `client/crates/protocol/src/registry.rs`.
 - `rpc.schema.json` — the line-delimited JSON-RPC 2.0 envelope between the
   desktop UI and the engine, and over the local CLI socket. Rust:
-  `crates/protocol/src/rpc.rs`.
+  `client/crates/protocol/src/rpc.rs`.
 - `fixtures/<schema>.<Root>.json` — one example per variant of `$defs.<Root>`
   in `<schema>.schema.json`. Each file is a JSON array.
 - `check.mjs` — validates every fixture against its schema, requires a
@@ -31,7 +31,7 @@ root. The index exists so a schema viewer, which draws the root, can list
 every type. The check fails when the index and `$defs` disagree.
 
 The fixtures are the executable form of the schema. The Rust suite
-(`crates/protocol/tests/fixtures.rs`) deserializes every one of them and
+(`client/crates/protocol/tests/fixtures.rs`) deserializes every one of them and
 re-serializes it back to the same JSON; the TypeScript suite parses them. A
 field renamed on one side fails that side's test.
 
@@ -144,7 +144,7 @@ The types are hand-written on each side, from these schemas:
 
 - `packages/wire` — TypeScript, shared by the server and the desktop:
   `rest.ts`, `types.ts` (socket), `rpc.ts`.
-- `crates/protocol/src/ws.rs`, `api.rs`, `registry.rs` — Rust.
+- `client/crates/protocol/src/ws.rs`, `api.rs`, `registry.rs` — Rust.
 
 Nothing generates TypeScript from Rust.
 

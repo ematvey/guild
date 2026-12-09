@@ -18,8 +18,8 @@ import {
 } from "./release.mjs";
 
 const files = [
-  "Cargo.toml",
-  "Cargo.lock",
+  "client/Cargo.toml",
+  "client/Cargo.lock",
   "client/src-tauri/tauri.conf.json",
   "client/package.json",
   "packages/ui/package.json",
@@ -44,7 +44,7 @@ test("branch policy rejects bumps, preview stamps and inconsistent version files
   assert.throws(() => checkPolicy(policy), /only the master release/);
   assert.throws(() => checkPolicy({ ...policy, after: snapshot("1.2.4-dev.42") }), /never be committed/);
   assert.throws(
-    () => checkPolicy({ ...policy, after: (f) => (f === "Cargo.toml" ? after(f) : before(f)) }),
+    () => checkPolicy({ ...policy, after: (f) => (f === "client/Cargo.toml" ? after(f) : before(f)) }),
     /out of sync/,
   );
   checkPolicy({ ...policy, after: before });
@@ -93,17 +93,18 @@ test("master version commits require the release key's signature and change only
     command("git", ["init", "-q"]);
     command("git", ["config", "user.name", "alice"]);
     command("git", ["config", "user.email", "alice@example.test"]);
-    writeFileSync(path.join(directory, "Cargo.toml"), "baseline");
-    command("git", ["add", "Cargo.toml"]);
+    mkdirSync(path.join(directory, "client"), { recursive: true });
+    writeFileSync(path.join(directory, "client/Cargo.toml"), "baseline");
+    command("git", ["add", "client/Cargo.toml"]);
     command("git", ["-c", "commit.gpgsign=false", "commit", "-qm", "baseline"]);
     command("ssh-keygen", ["-t", "ed25519", "-N", "", "-C", "release-test", "-f", "key"]);
     const publicKey = readFileSync(path.join(directory, "key.pub"), "utf8");
-    writeFileSync(path.join(directory, "Cargo.toml"), "new version");
-    command("git", ["add", "Cargo.toml"]);
+    writeFileSync(path.join(directory, "client/Cargo.toml"), "new version");
+    command("git", ["add", "client/Cargo.toml"]);
     command("git", ["-c", "commit.gpgsign=false", "commit", "-qm", "unsigned version"]);
     assert.equal(verifyReleaseCommit("HEAD", publicKey, directory), false);
-    writeFileSync(path.join(directory, "Cargo.toml"), "signed version");
-    command("git", ["add", "Cargo.toml"]);
+    writeFileSync(path.join(directory, "client/Cargo.toml"), "signed version");
+    command("git", ["add", "client/Cargo.toml"]);
     const signedCommit = [
       "-c",
       "gpg.format=ssh",

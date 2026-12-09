@@ -37,9 +37,8 @@ Run `scripts/check.sh` for the full quality gate (requires `cargo-nextest` and G
 Repository layout:
 
 - `server/` — Go server (`guild-server`), PostgreSQL migrations, and static exec-policy rules
-- `client/` — Work web SPA and Tauri desktop client (`client/src-tauri`)
+- `client/` — Work web SPA, Tauri desktop client (`client/src-tauri`), and Rust workspace (`client/Cargo.toml`, `client/crates/`: `guild-core`, `app-server`, `protocol`)
 - `controlcenter/` — Control Center web SPA (served at `/control`)
-- `crates/` — Rust local engine (`guild-core`, `app-server`, `protocol`)
 - `packages/` — Shared TypeScript libraries (`ui`, `wire`, `genui`)
 - `harnesses/` — kagent Harness overlays and shims
 - `protocol/` — JSON Schema wire contracts and fixtures

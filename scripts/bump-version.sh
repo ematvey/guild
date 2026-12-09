@@ -31,7 +31,7 @@ else
 fi
 
 FILES=(
-  Cargo.toml                            # [workspace.package] version — every crate, the Tauri app included (version.workspace)
+  client/Cargo.toml                     # [workspace.package] version — every crate, the Tauri app included (version.workspace)
   client/src-tauri/tauri.conf.json
   client/package.json
   packages/ui/package.json
@@ -67,12 +67,12 @@ done
 # `cargo update -w` touches only workspace members in the lock, external
 # deps stay pinned. The Tauri app is a workspace member: one lock.
 if command -v cargo >/dev/null; then
-  cargo update -w --quiet
+  (cd client && cargo update -w --quiet)
   echo "lockfile refreshed"
 else
-  echo "cargo not found — run 'cargo update -w' before committing" >&2
+  echo "cargo not found — run '(cd client && cargo update -w)' before committing" >&2
 fi
 
 echo
 echo "All product versions set to $V. Verify with:"
-echo "  git grep -n '$V' -- Cargo.toml 'client/package.json' 'packages/*/package.json' 'client/src-tauri/tauri.conf.json'"
+echo "  git grep -n '$V' -- client/Cargo.toml 'client/package.json' 'packages/*/package.json' 'client/src-tauri/tauri.conf.json'"

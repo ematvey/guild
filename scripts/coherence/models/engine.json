@@ -1,13 +1,13 @@
 {
   "model_roots": [
-    "crates/guild-core/src",
-    "crates/app-server/src"
+    "client/crates/guild-core/src",
+    "client/crates/app-server/src"
   ],
   "concepts": [
     {
       "id": "daemon",
       "definition": "The engine's local socket host: the desktop app in-process, or a headless `daemon`, serving CLI verbs on one shared engine session.",
-      "canonical": "crates/app-server/src/daemon.rs",
+      "canonical": "client/crates/app-server/src/daemon.rs",
       "types": [
         "Pair"
       ],
@@ -17,15 +17,15 @@
       ],
       "representations": [
         {
-          "where": "crates/app-server/src/daemon.rs",
+          "where": "client/crates/app-server/src/daemon.rs",
           "role": "domain"
         },
         {
-          "where": "crates/app-server/src/daemon_client.rs",
+          "where": "client/crates/app-server/src/daemon_client.rs",
           "role": "wire"
         },
         {
-          "where": "crates/app-server/src/daemon_install.rs",
+          "where": "client/crates/app-server/src/daemon_install.rs",
           "role": "db"
         }
       ],
@@ -33,14 +33,14 @@
         {
           "from": "domain",
           "to": "wire",
-          "at": "crates/app-server/src/jsonrpc_loop.rs"
+          "at": "client/crates/app-server/src/jsonrpc_loop.rs"
         }
       ]
     },
     {
       "id": "machine-link",
       "definition": "The daemon's single WebSocket to the cloud, over which tool calls are dispatched.",
-      "canonical": "crates/app-server/src/machine_link.rs",
+      "canonical": "client/crates/app-server/src/machine_link.rs",
       "types": [
         "LinkRegistry",
         "MachineLinkConfig",
@@ -53,15 +53,15 @@
       ],
       "representations": [
         {
-          "where": "crates/app-server/src/machine_link.rs",
+          "where": "client/crates/app-server/src/machine_link.rs",
           "role": "domain"
         },
         {
-          "where": "crates/app-server/src/machine_frames.rs",
+          "where": "client/crates/app-server/src/machine_frames.rs",
           "role": "wire"
         },
         {
-          "where": "crates/app-server/src/machine_meta.rs",
+          "where": "client/crates/app-server/src/machine_meta.rs",
           "role": "db"
         }
       ],
@@ -69,14 +69,14 @@
         {
           "from": "domain",
           "to": "wire",
-          "at": "crates/app-server/src/machine_frames.rs"
+          "at": "client/crates/app-server/src/machine_frames.rs"
         }
       ]
     },
     {
       "id": "tool",
       "definition": "One executable capability the engine offers the model, with its policy and outcome.",
-      "canonical": "crates/guild-core/src/tools/mod.rs",
+      "canonical": "client/crates/guild-core/src/tools/mod.rs",
       "types": [
         "ToolRegistry",
         "ToolOutcome",
@@ -91,15 +91,15 @@
       ],
       "representations": [
         {
-          "where": "crates/guild-core/src/tools/mod.rs",
+          "where": "client/crates/guild-core/src/tools/mod.rs",
           "role": "domain"
         },
         {
-          "where": "crates/guild-core/src/tools/fs.rs",
+          "where": "client/crates/guild-core/src/tools/fs.rs",
           "role": "db"
         },
         {
-          "where": "crates/guild-core/src/tools/shell.rs",
+          "where": "client/crates/guild-core/src/tools/shell.rs",
           "role": "db"
         }
       ],
@@ -107,21 +107,21 @@
         {
           "from": "domain",
           "to": "db",
-          "at": "crates/guild-core/src/tools/mod.rs"
+          "at": "client/crates/guild-core/src/tools/mod.rs"
         }
       ]
     },
     {
       "id": "artifact",
       "definition": "Bytes a tool result does not carry inline, stored in object storage and addressed by id.",
-      "canonical": "crates/app-server/src/cloud.rs",
+      "canonical": "client/crates/app-server/src/cloud.rs",
       "representations": [
         {
-          "where": "crates/app-server/src/cloud.rs",
+          "where": "client/crates/app-server/src/cloud.rs",
           "role": "domain"
         },
         {
-          "where": "crates/app-server/src/machine_link.rs",
+          "where": "client/crates/app-server/src/machine_link.rs",
           "role": "wire"
         }
       ],
@@ -129,14 +129,14 @@
         {
           "from": "wire",
           "to": "domain",
-          "at": "crates/app-server/src/machine_link.rs"
+          "at": "client/crates/app-server/src/machine_link.rs"
         }
       ]
     },
     {
       "id": "skill-sync",
       "definition": "The machine-side convergence of the user's skill folder to the server's install list.",
-      "canonical": "crates/app-server/src/skill_sync.rs",
+      "canonical": "client/crates/app-server/src/skill_sync.rs",
       "types": [
         "SkillEntry",
         "SkillProvenance"
@@ -146,7 +146,7 @@
       ],
       "representations": [
         {
-          "where": "crates/app-server/src/skill_sync.rs",
+          "where": "client/crates/app-server/src/skill_sync.rs",
           "role": "domain"
         }
       ],
@@ -155,7 +155,7 @@
     {
       "id": "workspace",
       "definition": "The root folder a local agent may read and write, with its allowlist.",
-      "canonical": "crates/guild-core/src/tools/workspace.rs",
+      "canonical": "client/crates/guild-core/src/tools/workspace.rs",
       "types": [
         "WorkspaceKind",
         "WorkspaceInfo",
@@ -167,11 +167,11 @@
       ],
       "representations": [
         {
-          "where": "crates/guild-core/src/tools/workspace.rs",
+          "where": "client/crates/guild-core/src/tools/workspace.rs",
           "role": "domain"
         },
         {
-          "where": "crates/app-server/src/fs_bridge.rs",
+          "where": "client/crates/app-server/src/fs_bridge.rs",
           "role": "wire"
         }
       ],
@@ -179,54 +179,54 @@
         {
           "from": "domain",
           "to": "wire",
-          "at": "crates/app-server/src/fs_bridge.rs"
+          "at": "client/crates/app-server/src/fs_bridge.rs"
         }
       ]
     }
   ],
   "no_concept": [
     {
-      "where": "crates/app-server/src/main.rs",
+      "where": "client/crates/app-server/src/main.rs",
       "reason": "infrastructure"
     },
     {
-      "where": "crates/app-server/src/lib.rs",
+      "where": "client/crates/app-server/src/lib.rs",
       "reason": "barrel"
     },
     {
-      "where": "crates/app-server/src/cli.rs",
+      "where": "client/crates/app-server/src/cli.rs",
       "reason": "infrastructure"
     },
     {
-      "where": "crates/app-server/src/trace.rs",
+      "where": "client/crates/app-server/src/trace.rs",
       "reason": "infrastructure"
     },
     {
-      "where": "crates/app-server/src/cloud.rs",
+      "where": "client/crates/app-server/src/cloud.rs",
       "reason": "infrastructure"
     },
     {
-      "where": "crates/app-server/src/remote_context.rs",
+      "where": "client/crates/app-server/src/remote_context.rs",
       "reason": "infrastructure"
     },
     {
-      "where": "crates/guild-core/src/lib.rs",
+      "where": "client/crates/guild-core/src/lib.rs",
       "reason": "barrel"
     },
     {
-      "where": "crates/guild-core/src/registry.rs",
+      "where": "client/crates/guild-core/src/registry.rs",
       "reason": "barrel"
     },
     {
-      "where": "crates/protocol/build.rs",
+      "where": "client/crates/protocol/build.rs",
       "reason": "infrastructure"
     },
     {
-      "where": "crates/app-server/tests/common/mod.rs",
+      "where": "client/crates/app-server/tests/common/mod.rs",
       "reason": "infrastructure"
     },
     {
-      "where": "crates/guild-core/src/sync.rs",
+      "where": "client/crates/guild-core/src/sync.rs",
       "reason": "infrastructure"
     }
   ],
@@ -262,52 +262,52 @@
   ],
   "attaches": [
     {
-      "where": "crates/app-server/tests/auth_state.rs",
+      "where": "client/crates/app-server/tests/auth_state.rs",
       "concept": "engine-session",
       "role": "db"
     },
     {
-      "where": "crates/app-server/tests/daemon.rs",
+      "where": "client/crates/app-server/tests/daemon.rs",
       "concept": "daemon",
       "role": "wire"
     },
     {
-      "where": "crates/app-server/tests/engine_stdio.rs",
+      "where": "client/crates/app-server/tests/engine_stdio.rs",
       "concept": "daemon",
       "role": "wire"
     },
     {
-      "where": "crates/app-server/tests/machine_link_dispatch.rs",
+      "where": "client/crates/app-server/tests/machine_link_dispatch.rs",
       "concept": "machine-link",
       "role": "wire"
     },
     {
-      "where": "crates/app-server/tests/machine_link_idle.rs",
+      "where": "client/crates/app-server/tests/machine_link_idle.rs",
       "concept": "machine-link",
       "role": "wire"
     },
     {
-      "where": "crates/app-server/tests/machine_link_reconnect.rs",
+      "where": "client/crates/app-server/tests/machine_link_reconnect.rs",
       "concept": "machine-link",
       "role": "wire"
     },
     {
-      "where": "crates/app-server/tests/registry_client.rs",
+      "where": "client/crates/app-server/tests/registry_client.rs",
       "concept": "registry-bundle",
       "role": "domain"
     },
     {
-      "where": "crates/app-server/tests/ws_cloud.rs",
+      "where": "client/crates/app-server/tests/ws_cloud.rs",
       "concept": "ws-frame",
       "role": "wire"
     },
     {
-      "where": "crates/guild-core/tests/tools.rs",
+      "where": "client/crates/guild-core/tests/tools.rs",
       "concept": "tool",
       "role": "domain"
     },
     {
-      "where": "crates/app-server/src/registry_client.rs",
+      "where": "client/crates/app-server/src/registry_client.rs",
       "concept": "skill-sync",
       "role": "db"
     }

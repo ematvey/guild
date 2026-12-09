@@ -229,7 +229,7 @@
           "role": "wire"
         },
         {
-          "where": "crates/app-server/src/fs_bridge.rs",
+          "where": "client/crates/app-server/src/fs_bridge.rs",
           "role": "domain"
         }
       ],

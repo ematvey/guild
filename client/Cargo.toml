@@ -10,7 +10,7 @@ default-members = [
 ]
 members = [
     "crates/protocol",
-    "client/src-tauri",
+    "src-tauri",
     "crates/guild-core",
     "crates/app-server",
 ]

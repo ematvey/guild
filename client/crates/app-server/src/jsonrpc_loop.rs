@@ -1050,7 +1050,7 @@ mod connection_tests {
     #[test]
     fn methods_match_the_rpc_contract() {
         let schema: Value =
-            serde_json::from_str(include_str!("../../../protocol/rpc.schema.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../protocol/rpc.schema.json")).unwrap();
         let mut from_schema: Vec<&str> = schema["methods"]
             .as_object()
             .expect("rpc.schema.json has a methods table")

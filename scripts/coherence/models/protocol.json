@@ -1,12 +1,12 @@
 {
   "model_roots": [
-    "crates/protocol/src"
+    "client/crates/protocol/src"
   ],
   "concepts": [
     {
       "id": "ws-frame",
       "definition": "One message on the member or machine WebSocket, tagged by type.",
-      "canonical": "crates/protocol/src/ws.rs",
+      "canonical": "client/crates/protocol/src/ws.rs",
       "types": [
         "WsClientMsg",
         "WsServerMsg",
@@ -18,7 +18,7 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/ws.rs",
+          "where": "client/crates/protocol/src/ws.rs",
           "role": "wire"
         },
         {
@@ -70,7 +70,7 @@
           "role": "wire"
         },
         {
-          "where": "crates/protocol/tests/fixtures.rs",
+          "where": "client/crates/protocol/tests/fixtures.rs",
           "role": "wire"
         }
       ],
@@ -79,7 +79,7 @@
     {
       "id": "rpc-envelope",
       "definition": "A JSON-RPC request, response or event on the engine's stdio and local daemon socket.",
-      "canonical": "crates/protocol/src/rpc.rs",
+      "canonical": "client/crates/protocol/src/rpc.rs",
       "types": [
         "Request",
         "Response",
@@ -93,11 +93,11 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/rpc.rs",
+          "where": "client/crates/protocol/src/rpc.rs",
           "role": "wire"
         },
         {
-          "where": "crates/app-server/src/jsonrpc_loop.rs",
+          "where": "client/crates/app-server/src/jsonrpc_loop.rs",
           "role": "domain"
         },
         {
@@ -129,7 +129,7 @@
         {
           "from": "wire",
           "to": "domain",
-          "at": "crates/app-server/src/jsonrpc_loop.rs"
+          "at": "client/crates/app-server/src/jsonrpc_loop.rs"
         },
         {
           "from": "wire",
@@ -141,7 +141,7 @@
     {
       "id": "tool-call",
       "definition": "One model-requested tool invocation and its result.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "ToolCall",
         "ToolSpec",
@@ -151,11 +151,11 @@
       "aliases": [],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         },
         {
-          "where": "crates/guild-core/src/tools/mod.rs",
+          "where": "client/crates/guild-core/src/tools/mod.rs",
           "role": "domain"
         }
       ],
@@ -163,14 +163,14 @@
         {
           "from": "domain",
           "to": "wire",
-          "at": "crates/guild-core/src/tools/mod.rs"
+          "at": "client/crates/guild-core/src/tools/mod.rs"
         }
       ]
     },
     {
       "id": "registry-bundle",
       "definition": "A signed archive of skills or integrations published to the org registry.",
-      "canonical": "crates/protocol/src/registry.rs",
+      "canonical": "client/crates/protocol/src/registry.rs",
       "types": [
         "BundleManifest",
         "ManifestError",
@@ -188,7 +188,7 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/registry.rs",
+          "where": "client/crates/protocol/src/registry.rs",
           "role": "wire"
         }
       ],
@@ -197,7 +197,7 @@
     {
       "id": "message",
       "definition": "One chat message in the legacy completions shape, with role and content.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "Message",
         "MessageAudio"
@@ -205,7 +205,7 @@
       "aliases": [],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         }
       ],
@@ -214,14 +214,14 @@
     {
       "id": "usage",
       "definition": "Token counts and cost for one model request.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "UsagePayload"
       ],
       "aliases": [],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         },
         {
@@ -234,7 +234,7 @@
     {
       "id": "model-request",
       "definition": "One request to a model through the org gateway, and its streamed answer.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "ChatCompletionRequest",
         "StreamEvent"
@@ -244,7 +244,7 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         }
       ],
@@ -274,7 +274,7 @@
           "role": "wire"
         },
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         },
         {
@@ -290,7 +290,7 @@
           "role": "wire"
         },
         {
-          "where": "crates/protocol/tests/fixtures.rs",
+          "where": "client/crates/protocol/tests/fixtures.rs",
           "role": "wire"
         }
       ],
@@ -299,13 +299,13 @@
   ],
   "no_concept": [
     {
-      "where": "crates/protocol/src/lib.rs",
+      "where": "client/crates/protocol/src/lib.rs",
       "reason": "barrel"
     }
   ],
   "shared_canonical": [
-    "crates/protocol/src/api.rs",
-    "crates/protocol/src/ws.rs"
+    "client/crates/protocol/src/api.rs",
+    "client/crates/protocol/src/ws.rs"
   ],
   "attaches": []
 }

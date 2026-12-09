@@ -46,7 +46,7 @@ HERE = Path(__file__).resolve().parent
 FLOOR = HERE / "floor.json"
 MODELS = HERE / "models"
 
-SCAN_ROOTS = ("client", "controlcenter", "server", "crates", "packages")
+SCAN_ROOTS = ("client", "controlcenter", "server", "packages")
 SKIP_DIRS = {
     ".git",
     ".next",
@@ -121,7 +121,7 @@ def rel(p: Path) -> str:
 
 def is_test(path: str) -> bool:
     """Test sources: `*.test.ts(x)`, anything under a `src/test/` tree, and
-    Rust integration tests under `crates/*/tests/`. Inline `#[cfg(test)]`
+    Rust integration tests under `client/crates/*/tests/`. Inline `#[cfg(test)]`
     modules stay in their production file."""
     name = path.rsplit("/", 1)[-1]
     if name.endswith((".test.ts", ".test.tsx", "_test.go")):
@@ -129,7 +129,7 @@ def is_test(path: str) -> bool:
     if "/src/test/" in path:
         return True
     parts = path.split("/")
-    return len(parts) > 3 and parts[0] == "crates" and parts[2] == "tests"
+    return len(parts) > 4 and parts[0] == "client" and parts[1] == "crates" and parts[3] == "tests"
 
 
 def iter_sources():
@@ -656,7 +656,13 @@ def coverage(model: dict) -> tuple[dict, list[str]]:
         if carries_no_concept(rel_path):
             continue
         parts = rel_path.split("/")
-        area = "/".join(parts[:2]) if parts[0] in ("crates", "packages") else parts[0]
+        area = (
+            "/".join(parts[:3])
+            if len(parts) > 2 and parts[0] == "client" and parts[1] == "crates"
+            else "/".join(parts[:2])
+            if parts[0] == "packages"
+            else parts[0]
+        )
         bucket = areas.setdefault(area, {"total": 0, "mapped": 0, "excluded": 0})
         bucket["total"] += 1
         if rel_path in referenced:
