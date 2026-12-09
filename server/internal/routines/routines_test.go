@@ -1211,3 +1211,446 @@ func TestSchedulerReplacesArchivedAndDeletedDeliveryThreads(t *testing.T) {
 		t.Fatalf("expected active replacement chat %s in DB after delete: active=%v err=%v", deletedReplacementID, isActive, err)
 	}
 }
+
+func TestRoutineSchedulerRecoversAndReconcilesRunningOccurrences(t *testing.T) {
+	t.Run("crash before dispatch with expired or null lease reclaims and executes", func(t *testing.T) {
+		pool, _, orgID, userID := setupRoutineEnv(t)
+		ctx := context.Background()
+
+		baseTime := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+		store := routines.NewStore(pool)
+		store.SetClock(func() time.Time { return baseTime })
+
+		created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+			Name:     "Pre-Dispatch Running Crash",
+			Schedule: "0 * * * *",
+			Timezone: "UTC",
+			Prompt:   "Run check",
+		})
+		if err != nil {
+			t.Fatalf("create routine: %v", err)
+		}
+		// Advance next_run_at past recoveryTime so only reconciliation touches these rows.
+		if _, err := pool.Exec(ctx,
+			`UPDATE agent_routines SET next_run_at = $2 WHERE id = $1::uuid`,
+			created.ID, baseTime.Add(2*time.Hour),
+		); err != nil {
+			t.Fatalf("advance next_run_at: %v", err)
+		}
+
+		dueTime := baseTime.Add(1 * time.Hour)
+		expiredOccID := crypto.UUIDv7()
+		nullLeaseOccID := crypto.UUIDv7()
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO routine_occurrences
+			   (id, routine_id, occurrence_key, scheduled_for, status, claimed_by, lease_until)
+			 VALUES
+			   ($1, $3, 'sched:expired-running', $4, 'running', 'dead-worker', $5),
+			   ($2, $3, 'sched:null-lease-running', $4, 'running', 'dead-worker', NULL)`,
+			expiredOccID, nullLeaseOccID, created.ID, dueTime, dueTime.Add(2*time.Minute),
+		); err != nil {
+			t.Fatalf("insert stranded running occurrences: %v", err)
+		}
+
+		recoveryTime := dueTime.Add(5 * time.Minute)
+		runner := &recordingRunner{}
+		sc := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:               pool,
+			Store:              store,
+			Runner:             runner,
+			DefaultKagentAgent: "kagent/guild-assistant",
+			WorkerID:           "worker-recover",
+			LeaseDuration:      2 * time.Minute,
+			Now:                func() time.Time { return recoveryTime },
+		})
+
+		n, err := sc.Tick(ctx, recoveryTime)
+		if err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		sc.Wait()
+
+		if n != 2 || runner.count() != 2 {
+			t.Fatalf("expected 2 reclaimed executions, got n=%d runner=%d", n, runner.count())
+		}
+		for _, occID := range []string{expiredOccID, nullLeaseOccID} {
+			var status, claimedBy string
+			var leaseUntil *time.Time
+			if err := pool.QueryRow(ctx,
+				`SELECT status, claimed_by, lease_until FROM routine_occurrences WHERE id = $1::uuid`,
+				occID,
+			).Scan(&status, &claimedBy, &leaseUntil); err != nil {
+				t.Fatalf("query %s: %v", occID, err)
+			}
+			if status != "succeeded" || claimedBy != "worker-recover" || leaseUntil != nil {
+				t.Fatalf("occ %s: want status=succeeded claimed_by=worker-recover lease_until=nil, got status=%q claimed_by=%q lease_until=%v",
+					occID, status, claimedBy, leaseUntil)
+			}
+		}
+	})
+
+	t.Run("crash after dispatch with completed turn settles succeeded without re-dispatch", func(t *testing.T) {
+		pool, _, orgID, userID := setupRoutineEnv(t)
+		ctx := context.Background()
+
+		baseTime := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+		store := routines.NewStore(pool)
+		store.SetClock(func() time.Time { return baseTime })
+
+		created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+			Name:     "Post-Dispatch Completed",
+			Schedule: "0 * * * *",
+			Timezone: "UTC",
+			Prompt:   "Summarize",
+		})
+		if err != nil {
+			t.Fatalf("create routine: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`UPDATE agent_routines SET next_run_at = $2 WHERE id = $1::uuid`,
+			created.ID, baseTime.Add(2*time.Hour),
+		); err != nil {
+			t.Fatalf("advance next_run_at: %v", err)
+		}
+
+		dueTime := baseTime.Add(1 * time.Hour)
+		occID := crypto.UUIDv7()
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO routine_occurrences
+			   (id, routine_id, occurrence_key, scheduled_for, status, claimed_by, lease_until)
+			 VALUES ($1, $2, 'sched:post-completed', $3, 'running', 'dead-worker', $4)`,
+			occID, created.ID, dueTime, dueTime.Add(1*time.Minute),
+		); err != nil {
+			t.Fatalf("insert running occurrence: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO turn_commands
+			   (id, org_id, user_id, chat_id, request, payload, status, kagent_task_id, finished_at)
+			 VALUES ($1, $2, $3, $4, '{}'::jsonb, '{}'::jsonb, 'completed', 'task-recovered', now())`,
+			occID, orgID, userID, *created.DeliveryChatID,
+		); err != nil {
+			t.Fatalf("insert completed turn_command: %v", err)
+		}
+
+		recoveryTime := dueTime.Add(5 * time.Minute)
+		runner := &recordingRunner{}
+		sc := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:               pool,
+			Store:              store,
+			Runner:             runner,
+			DefaultKagentAgent: "kagent/guild-assistant",
+			WorkerID:           "worker-reconcile",
+			LeaseDuration:      2 * time.Minute,
+			Now:                func() time.Time { return recoveryTime },
+		})
+
+		n, err := sc.Tick(ctx, recoveryTime)
+		if err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		sc.Wait()
+
+		if n != 0 || runner.count() != 0 {
+			t.Fatalf("expected 0 duplicate dispatches, got n=%d runner=%d", n, runner.count())
+		}
+		var status string
+		var taskID *string
+		var leaseUntil, settledAt *time.Time
+		if err := pool.QueryRow(ctx,
+			`SELECT status, kagent_task_id, lease_until, settled_at FROM routine_occurrences WHERE id = $1::uuid`,
+			occID,
+		).Scan(&status, &taskID, &leaseUntil, &settledAt); err != nil {
+			t.Fatalf("query occurrence: %v", err)
+		}
+		if status != "succeeded" || taskID == nil || *taskID != "task-recovered" || leaseUntil != nil || settledAt == nil {
+			t.Fatalf("unexpected reconciled state: status=%q task_id=%v lease=%v settled=%v", status, taskID, leaseUntil, settledAt)
+		}
+	})
+
+	t.Run("crash after dispatch with failed turn settles failed without re-dispatch", func(t *testing.T) {
+		pool, _, orgID, userID := setupRoutineEnv(t)
+		ctx := context.Background()
+
+		baseTime := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+		store := routines.NewStore(pool)
+		store.SetClock(func() time.Time { return baseTime })
+
+		created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+			Name:     "Post-Dispatch Failed",
+			Schedule: "0 * * * *",
+			Timezone: "UTC",
+			Prompt:   "Run check",
+		})
+		if err != nil {
+			t.Fatalf("create routine: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`UPDATE agent_routines SET next_run_at = $2 WHERE id = $1::uuid`,
+			created.ID, baseTime.Add(2*time.Hour),
+		); err != nil {
+			t.Fatalf("advance next_run_at: %v", err)
+		}
+
+		dueTime := baseTime.Add(1 * time.Hour)
+		occID := crypto.UUIDv7()
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO routine_occurrences
+			   (id, routine_id, occurrence_key, scheduled_for, status, claimed_by, lease_until)
+			 VALUES ($1, $2, 'sched:post-failed', $3, 'running', 'dead-worker', $4)`,
+			occID, created.ID, dueTime, dueTime.Add(1*time.Minute),
+		); err != nil {
+			t.Fatalf("insert running occurrence: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO turn_commands
+			   (id, org_id, user_id, chat_id, request, payload, status, kagent_task_id, finished_at)
+			 VALUES ($1, $2, $3, $4, '{}'::jsonb, '{}'::jsonb, 'failed', 'task-failed-1', now())`,
+			occID, orgID, userID, *created.DeliveryChatID,
+		); err != nil {
+			t.Fatalf("insert failed turn_command: %v", err)
+		}
+
+		recoveryTime := dueTime.Add(5 * time.Minute)
+		runner := &recordingRunner{}
+		sc := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:               pool,
+			Store:              store,
+			Runner:             runner,
+			DefaultKagentAgent: "kagent/guild-assistant",
+			WorkerID:           "worker-reconcile",
+			LeaseDuration:      2 * time.Minute,
+			Now:                func() time.Time { return recoveryTime },
+		})
+
+		n, err := sc.Tick(ctx, recoveryTime)
+		if err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		sc.Wait()
+
+		if n != 0 || runner.count() != 0 {
+			t.Fatalf("expected 0 duplicate dispatches, got n=%d runner=%d", n, runner.count())
+		}
+		var status string
+		var errText, taskID *string
+		var leaseUntil *time.Time
+		if err := pool.QueryRow(ctx,
+			`SELECT status, kagent_task_id, error_text, lease_until FROM routine_occurrences WHERE id = $1::uuid`,
+			occID,
+		).Scan(&status, &taskID, &errText, &leaseUntil); err != nil {
+			t.Fatalf("query occurrence: %v", err)
+		}
+		if status != "failed" || taskID == nil || *taskID != "task-failed-1" || errText == nil || !strings.Contains(*errText, "failed") || leaseUntil != nil {
+			t.Fatalf("unexpected failed reconciled state: status=%q task=%v err=%v lease=%v", status, taskID, errText, leaseUntil)
+		}
+		updatedRoutine, err := store.GetByID(ctx, created.ID)
+		if err != nil || updatedRoutine.ConsecutiveFailures != 1 {
+			t.Fatalf("expected consecutive_failures=1 after reconciled scheduled failure, got %+v err=%v", updatedRoutine, err)
+		}
+	})
+
+	t.Run("crash after dispatch with active running turn waits and settles once completed", func(t *testing.T) {
+		pool, _, orgID, userID := setupRoutineEnv(t)
+		ctx := context.Background()
+
+		baseTime := time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
+		store := routines.NewStore(pool)
+		store.SetClock(func() time.Time { return baseTime })
+
+		created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+			Name:     "Post-Dispatch Still Running",
+			Schedule: "0 * * * *",
+			Timezone: "UTC",
+			Prompt:   "Long check",
+		})
+		if err != nil {
+			t.Fatalf("create routine: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`UPDATE agent_routines SET next_run_at = $2 WHERE id = $1::uuid`,
+			created.ID, baseTime.Add(2*time.Hour),
+		); err != nil {
+			t.Fatalf("advance next_run_at: %v", err)
+		}
+
+		dueTime := baseTime.Add(1 * time.Hour)
+		occID := crypto.UUIDv7()
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO routine_occurrences
+			   (id, routine_id, occurrence_key, scheduled_for, status, claimed_by, lease_until)
+			 VALUES ($1, $2, 'sched:post-running', $3, 'running', 'dead-worker', $4)`,
+			occID, created.ID, dueTime, dueTime.Add(1*time.Minute),
+		); err != nil {
+			t.Fatalf("insert running occurrence: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO turn_commands
+			   (id, org_id, user_id, chat_id, request, payload, status, kagent_task_id)
+			 VALUES ($1, $2, $3, $4, '{}'::jsonb, '{}'::jsonb, 'running', 'task-active-1')`,
+			occID, orgID, userID, *created.DeliveryChatID,
+		); err != nil {
+			t.Fatalf("insert running turn_command: %v", err)
+		}
+
+		tick1 := dueTime.Add(5 * time.Minute)
+		runner := &recordingRunner{}
+		sc := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:               pool,
+			Store:              store,
+			Runner:             runner,
+			DefaultKagentAgent: "kagent/guild-assistant",
+			WorkerID:           "worker-reconcile",
+			LeaseDuration:      2 * time.Minute,
+			Now:                func() time.Time { return tick1 },
+		})
+
+		// First tick: turn_commands is still running -> must NOT re-dispatch, keep running, refresh lease & task_id.
+		n, err := sc.Tick(ctx, tick1)
+		if err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+		sc.Wait()
+		if n != 0 || runner.count() != 0 {
+			t.Fatalf("expected 0 dispatches while turn is still running, got n=%d runner=%d", n, runner.count())
+		}
+		var status string
+		var taskID *string
+		var leaseUntil *time.Time
+		if err := pool.QueryRow(ctx,
+			`SELECT status, kagent_task_id, lease_until FROM routine_occurrences WHERE id = $1::uuid`,
+			occID,
+		).Scan(&status, &taskID, &leaseUntil); err != nil {
+			t.Fatalf("query occurrence after tick 1: %v", err)
+		}
+		if status != "running" || taskID == nil || *taskID != "task-active-1" || leaseUntil == nil || !leaseUntil.After(tick1) {
+			t.Fatalf("expected running occurrence with refreshed lease and task_id, got status=%q task=%v lease=%v", status, taskID, leaseUntil)
+		}
+
+		// Runtime finishes the Turn -> subsequent tick settles occurrence succeeded without re-dispatching.
+		if _, err := pool.Exec(ctx,
+			`UPDATE turn_commands SET status = 'completed', finished_at = now() WHERE id = $1::uuid`,
+			occID,
+		); err != nil {
+			t.Fatalf("complete turn_command: %v", err)
+		}
+		tick2 := tick1.Add(3 * time.Minute)
+		n, err = sc.Tick(ctx, tick2)
+		if err != nil {
+			t.Fatalf("Tick 2: %v", err)
+		}
+		sc.Wait()
+		if n != 0 || runner.count() != 0 {
+			t.Fatalf("expected 0 duplicate dispatches on tick 2, got n=%d runner=%d", n, runner.count())
+		}
+		if err := pool.QueryRow(ctx,
+			`SELECT status, kagent_task_id, lease_until FROM routine_occurrences WHERE id = $1::uuid`,
+			occID,
+		).Scan(&status, &taskID, &leaseUntil); err != nil {
+			t.Fatalf("query occurrence after tick 2: %v", err)
+		}
+		if status != "succeeded" || taskID == nil || *taskID != "task-active-1" || leaseUntil != nil {
+			t.Fatalf("expected succeeded after turn completed, got status=%q task=%v lease=%v", status, taskID, leaseUntil)
+		}
+	})
+
+	t.Run("live lease heartbeat prevents slow active job from being stolen", func(t *testing.T) {
+		pool, _, orgID, userID := setupRoutineEnv(t)
+		ctx := context.Background()
+
+		now := time.Now().UTC()
+		store := routines.NewStore(pool)
+		store.SetClock(func() time.Time { return now.Add(-2 * time.Hour) })
+
+		created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+			Name:     "Slow Heartbeat Job",
+			Schedule: "0 * * * *",
+			Timezone: "UTC",
+			Prompt:   "Take longer than lease duration",
+		})
+		if err != nil {
+			t.Fatalf("create routine: %v", err)
+		}
+		// Ensure only one scheduled fire is due now and next_run_at jumps well into the future.
+		if _, err := pool.Exec(ctx,
+			`UPDATE agent_routines SET next_run_at = $2 WHERE id = $1::uuid`,
+			created.ID, now.Add(-1*time.Minute),
+		); err != nil {
+			t.Fatalf("set next_run_at: %v", err)
+		}
+
+		started := make(chan string, 2)
+		release := make(chan struct{})
+		var calls atomic.Int32
+		slowRunner := funcRunner{fn: func(runCtx context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
+			calls.Add(1)
+			started <- req.OccurrenceID
+			select {
+			case <-release:
+				return routines.TaskResult{TaskID: "task-slow-hb"}, nil
+			case <-runCtx.Done():
+				return routines.TaskResult{}, runCtx.Err()
+			}
+		}}
+
+		worker1 := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:               pool,
+			Store:              store,
+			Runner:             slowRunner,
+			DefaultKagentAgent: "kagent/guild-assistant",
+			WorkerID:           "worker-live-1",
+			LeaseDuration:      120 * time.Millisecond,
+			RunTimeout:         5 * time.Second,
+		})
+		worker2 := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:               pool,
+			Store:              store,
+			Runner:             slowRunner,
+			DefaultKagentAgent: "kagent/guild-assistant",
+			WorkerID:           "worker-rival-2",
+			LeaseDuration:      120 * time.Millisecond,
+			RunTimeout:         5 * time.Second,
+		})
+
+		n1, err := worker1.Tick(ctx, time.Now().UTC())
+		if err != nil || n1 != 1 {
+			t.Fatalf("worker1 tick: n=%d err=%v", n1, err)
+		}
+		var occID string
+		select {
+		case occID = <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("worker1 did not start slow job")
+		}
+
+		// Wait > 2.5x LeaseDuration while worker1 is running; rival worker ticks repeatedly and MUST NOT steal!
+		for i := 0; i < 4; i++ {
+			time.Sleep(90 * time.Millisecond)
+			n2, err := worker2.Tick(ctx, time.Now().UTC())
+			if err != nil {
+				t.Fatalf("worker2 tick %d: %v", i, err)
+			}
+			if n2 != 0 {
+				t.Fatalf("rival worker stole active heartbeated job on tick %d (n=%d)", i, n2)
+			}
+		}
+
+		close(release)
+		worker1.Wait()
+		worker2.Wait()
+
+		if calls.Load() != 1 {
+			t.Fatalf("expected exactly 1 execution across slow heartbeated run, got %d", calls.Load())
+		}
+		var status, claimedBy string
+		var leaseUntil *time.Time
+		if err := pool.QueryRow(ctx,
+			`SELECT status, claimed_by, lease_until FROM routine_occurrences WHERE id = $1::uuid`,
+			occID,
+		).Scan(&status, &claimedBy, &leaseUntil); err != nil {
+			t.Fatalf("query heartbeated occurrence: %v", err)
+		}
+		if status != "succeeded" || claimedBy != "worker-live-1" || leaseUntil != nil {
+			t.Fatalf("unexpected final occurrence state: status=%q claimed_by=%q lease_until=%v", status, claimedBy, leaseUntil)
+		}
+	})
+}

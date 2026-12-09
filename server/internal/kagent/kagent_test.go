@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"guild.dev/server/internal/analytics"
 	"guild.dev/server/internal/auth"
 	"guild.dev/server/internal/config"
@@ -3932,5 +3933,439 @@ func TestForcedKagentTargetPreservesExistingThreadBindingAndSession(t *testing.T
 	if c1.Target != personalAgent || c1.ContextID != personalSession {
 		t.Fatalf("expected interactive turn to target %q with %q, got target=%q context_id=%q",
 			personalAgent, personalSession, c1.Target, c1.ContextID)
+	}
+}
+
+func TestUsagePersistenceTransientFailureRetriesAtomically(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	const replyText = "Usage retry succeeded."
+	msgID := crypto.UUIDv7()
+	taskID := "task-usage-retry-" + msgID[:8]
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "SendStreamingMessage" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        taskID,
+				ContextID: "sess-usage-retry-1",
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+			},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        taskID,
+				ContextID: "sess-usage-retry-1",
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				Artifacts: []kagent.A2AArtifact{{
+					ArtifactID: "a1",
+					Parts:      []kagent.A2APart{{Text: replyText}},
+				}},
+				Metadata: map[string]any{
+					kagent.ExtUsage: map[string]any{
+						"inputTokens":  1234,
+						"outputTokens": 567,
+						"model":        "gpt-5",
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	var usageAttempts atomic.Int32
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithPersistRetryBackoff(10*time.Millisecond),
+		kagent.WithUsageRecorderTx(func(ctx context.Context, tx pgx.Tx, in threads.UsageEventInput) (bool, error) {
+			if usageAttempts.Add(1) == 1 {
+				return false, errors.New("simulated transient usage_events failure")
+			}
+			return threads.RecordUsageEventTx(ctx, tx, in)
+		}),
+	)
+	defer rt.Close()
+
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msgID, Content: "record usage on retry",
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "turn completes after transient usage retry", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msgID, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	if got := usageAttempts.Load(); got != 2 {
+		t.Fatalf("expected 2 usage persistence attempts, got %d", got)
+	}
+
+	var usageCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM usage_events WHERE org_id = $1`, env.orgID).Scan(&usageCount); err != nil {
+		t.Fatalf("count usage_events: %v", err)
+	}
+	if usageCount != 1 {
+		t.Fatalf("expected 1 usage_events row, got %d", usageCount)
+	}
+
+	var execKey, model string
+	var inputTokens, outputTokens int
+	var tokenKnown bool
+	if err := pool.QueryRow(ctx,
+		`SELECT execution_key, COALESCE(model, ''), COALESCE(input_tokens, 0), COALESCE(output_tokens, 0), token_known
+		 FROM usage_events WHERE org_id = $1`,
+		env.orgID,
+	).Scan(&execKey, &model, &inputTokens, &outputTokens, &tokenKnown); err != nil {
+		t.Fatalf("query usage_events row: %v", err)
+	}
+	wantKey := "kagent:" + taskID
+	if execKey != wantKey || model != "gpt-5" || inputTokens != 1234 || outputTokens != 567 || !tokenKnown {
+		t.Fatalf("unexpected usage_events row: key=%q model=%q in=%d out=%d known=%v",
+			execKey, model, inputTokens, outputTokens, tokenKnown)
+	}
+
+	var assistantCount int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'assistant_message'`,
+		chat.ID,
+	).Scan(&assistantCount); err != nil {
+		t.Fatalf("count assistant_message events: %v", err)
+	}
+	if assistantCount != 1 {
+		t.Fatalf("expected exactly 1 assistant_message event, got %d", assistantCount)
+	}
+
+	var runCount int
+	var runStatus string
+	var runTokens int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*), MAX(status), COALESCE(MAX(tokens), 0) FROM agent_runs WHERE id = $1::uuid`,
+		msgID,
+	).Scan(&runCount, &runStatus, &runTokens); err != nil {
+		t.Fatalf("query agent_runs: %v", err)
+	}
+	if runCount != 1 || runStatus != "succeeded" || runTokens != 1801 {
+		t.Fatalf("unexpected agent_runs state: count=%d status=%q tokens=%d", runCount, runStatus, runTokens)
+	}
+}
+
+func TestUsagePersistenceFailureBlocksCompletionUntilRecovered(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	const replyText = "Usage must commit before completion."
+	msgID := crypto.UUIDv7()
+	taskID := "task-usage-fail-" + msgID[:8]
+
+	completedTask := &kagent.A2ATask{
+		ID:        taskID,
+		ContextID: "sess-usage-fail-1",
+		Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+		Artifacts: []kagent.A2AArtifact{{
+			ArtifactID: "a1",
+			Parts:      []kagent.A2APart{{Text: replyText}},
+		}},
+		Metadata: map[string]any{
+			kagent.ExtUsage: map[string]any{
+				"inputTokens":  2100,
+				"outputTokens": 350,
+				"model":        "gpt-5",
+			},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		switch req.Method {
+		case "SendStreamingMessage":
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        taskID,
+					ContextID: "sess-usage-fail-1",
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+				},
+			})
+			writeSSE(w, kagent.A2AUpdate{Task: completedTask})
+		case "GetTask":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result":  completedTask,
+			})
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	var usageAttempts atomic.Int32
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithPersistRetryBackoff(10*time.Millisecond),
+		kagent.WithUsageRecorderTx(func(ctx context.Context, tx pgx.Tx, in threads.UsageEventInput) (bool, error) {
+			usageAttempts.Add(1)
+			return false, errors.New("simulated persistent usage_events failure")
+		}),
+	)
+
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msgID, Content: "do not complete without usage",
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "3 usage persistence attempts exhausted", func() bool {
+		return usageAttempts.Load() >= 3
+	})
+	time.Sleep(80 * time.Millisecond)
+
+	if got := usageAttempts.Load(); got != 3 {
+		t.Fatalf("expected exactly 3 bounded usage persistence attempts, got %d", got)
+	}
+
+	cmd, err := env.store.GetTurnCommand(ctx, msgID, chat.ID)
+	if err != nil || cmd == nil || cmd.Status != "running" {
+		t.Fatalf("turn_commands must remain running when usage persistence fails, got %+v err=%v", cmd, err)
+	}
+	var generating bool
+	if err := pool.QueryRow(ctx, `SELECT generating FROM chats WHERE id = $1`, chat.ID).Scan(&generating); err != nil {
+		t.Fatalf("query chats.generating: %v", err)
+	}
+	if !generating {
+		t.Fatal("expected chats.generating to remain true while command is running")
+	}
+
+	var usageCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM usage_events WHERE org_id = $1`, env.orgID).Scan(&usageCount); err != nil {
+		t.Fatalf("count usage_events: %v", err)
+	}
+	if usageCount != 0 {
+		t.Fatalf("expected 0 usage_events rows after persistent failure, got %d", usageCount)
+	}
+
+	var assistantCount int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'assistant_message'`,
+		chat.ID,
+	).Scan(&assistantCount); err != nil {
+		t.Fatalf("count assistant_message events: %v", err)
+	}
+	if assistantCount != 0 {
+		t.Fatalf("expected assistant_message to be rolled back atomically, got %d rows", assistantCount)
+	}
+
+	var runStatus string
+	if err := pool.QueryRow(ctx, `SELECT status FROM agent_runs WHERE id = $1::uuid`, msgID).Scan(&runStatus); err != nil {
+		t.Fatalf("query agent_runs.status: %v", err)
+	}
+	if runStatus != "running" {
+		t.Fatalf("expected agent_runs.status to remain 'running' after rolled-back settlement, got %q", runStatus)
+	}
+	rt.Close()
+
+	// DB recovers -> restart Recover settles usage_events, assistant_message, and turn_commands atomically.
+	rt2 := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithPersistRetryBackoff(10*time.Millisecond),
+	)
+	defer rt2.Close()
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "command completes after recovery", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msgID, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	var execKey, model string
+	var inputTokens, outputTokens int
+	var tokenKnown bool
+	if err := pool.QueryRow(ctx,
+		`SELECT execution_key, COALESCE(model, ''), COALESCE(input_tokens, 0), COALESCE(output_tokens, 0), token_known
+		 FROM usage_events WHERE org_id = $1`,
+		env.orgID,
+	).Scan(&execKey, &model, &inputTokens, &outputTokens, &tokenKnown); err != nil {
+		t.Fatalf("query recovered usage_events row: %v", err)
+	}
+	wantKey := "kagent:" + taskID
+	if execKey != wantKey || model != "gpt-5" || inputTokens != 2100 || outputTokens != 350 || !tokenKnown {
+		t.Fatalf("unexpected recovered usage_events row: key=%q model=%q in=%d out=%d known=%v",
+			execKey, model, inputTokens, outputTokens, tokenKnown)
+	}
+
+	events, err := env.store.ListEvents(ctx, env.orgID, chat.ID)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	assistantMatches := 0
+	for _, ev := range events {
+		if strings.Contains(string(ev.Event), replyText) {
+			assistantMatches++
+		}
+	}
+	if assistantMatches != 1 {
+		t.Fatalf("expected 1 recovered assistant_message with %q, got %d (events=%+v)", replyText, assistantMatches, events)
+	}
+
+	var recoveredRunTokens int
+	if err := pool.QueryRow(ctx,
+		`SELECT status, COALESCE(tokens, 0) FROM agent_runs WHERE id = $1::uuid`,
+		msgID,
+	).Scan(&runStatus, &recoveredRunTokens); err != nil {
+		t.Fatalf("query recovered agent_runs: %v", err)
+	}
+	if runStatus != "succeeded" || recoveredRunTokens != 2450 {
+		t.Fatalf("unexpected recovered agent_runs: status=%q tokens=%d", runStatus, recoveredRunTokens)
+	}
+}
+
+func TestUsagePersistenceTurnErrorBranchRetriesAtomically(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	msgID := crypto.UUIDv7()
+	taskID := "task-usage-err-" + msgID[:8]
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "SendStreamingMessage" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        taskID,
+				ContextID: "sess-usage-err-1",
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+			},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        taskID,
+				ContextID: "sess-usage-err-1",
+				Status: kagent.A2ATaskStatus{
+					State: "TASK_STATE_FAILED",
+				},
+				Metadata: map[string]any{
+					kagent.ExtUsage: map[string]any{
+						"inputTokens":  410,
+						"outputTokens": 25,
+						"model":        "gpt-5",
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	var usageAttempts atomic.Int32
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithPersistRetryBackoff(10*time.Millisecond),
+		kagent.WithUsageRecorderTx(func(ctx context.Context, tx pgx.Tx, in threads.UsageEventInput) (bool, error) {
+			if usageAttempts.Add(1) == 1 {
+				return false, errors.New("simulated transient turn_error usage failure")
+			}
+			return threads.RecordUsageEventTx(ctx, tx, in)
+		}),
+	)
+	defer rt.Close()
+
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msgID, Content: "trigger failed task",
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "failed turn settles after transient usage retry", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msgID, chat.ID)
+		return c != nil && c.Status == "failed"
+	})
+
+	if got := usageAttempts.Load(); got != 2 {
+		t.Fatalf("expected 2 usage persistence attempts, got %d", got)
+	}
+
+	var turnErrCount int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'turn_error'`,
+		chat.ID,
+	).Scan(&turnErrCount); err != nil {
+		t.Fatalf("count turn_error events: %v", err)
+	}
+	if turnErrCount != 1 {
+		t.Fatalf("expected 1 turn_error event, got %d", turnErrCount)
+	}
+
+	var execKey, model string
+	var inputTokens, outputTokens int
+	var tokenKnown bool
+	if err := pool.QueryRow(ctx,
+		`SELECT execution_key, COALESCE(model, ''), COALESCE(input_tokens, 0), COALESCE(output_tokens, 0), token_known
+		 FROM usage_events WHERE org_id = $1`,
+		env.orgID,
+	).Scan(&execKey, &model, &inputTokens, &outputTokens, &tokenKnown); err != nil {
+		t.Fatalf("query usage_events row: %v", err)
+	}
+	if execKey != "kagent:"+taskID || model != "gpt-5" || inputTokens != 410 || outputTokens != 25 || !tokenKnown {
+		t.Fatalf("unexpected usage_events row on turn_error branch: key=%q model=%q in=%d out=%d known=%v",
+			execKey, model, inputTokens, outputTokens, tokenKnown)
 	}
 }

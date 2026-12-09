@@ -200,6 +200,7 @@ func (a *hubMachineRegistryAdapter) UpsertConnected(ctx context.Context, orgID, 
 // hubSessionValidatorAdapter adapts auth.Store into hub.SessionValidator.
 type hubSessionValidatorAdapter struct {
 	authStore *auth.Store
+	recheck   *auth.IDPRecheck
 }
 
 func (a *hubSessionValidatorAdapter) ValidateSession(ctx context.Context, sessionHash string) (*auth.User, time.Time, error) {
@@ -228,6 +229,10 @@ func (a *hubSessionValidatorAdapter) ValidateSession(ctx context.Context, sessio
 		return nil, time.Time{}, err
 	}
 	u.SessionGeneration = &sessGen
+	if a.recheck != nil {
+		userCopy := u
+		a.recheck.NoteActivity(&userCopy)
+	}
 	return &u, expiresAt.UTC(), nil
 }
 
@@ -442,8 +447,13 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 		)
 	}
 
+	messageID := req.OccurrenceID
+	if !crypto.IsUUID(messageID) {
+		messageID = crypto.UUIDv7()
+	}
+
 	cmd, err := r.runtime.Submit(ctx, req.OrgID, req.UserID, req.DeliveryChatID, threads.SubmitTurnRequest{
-		MessageID:   crypto.UUIDv7(),
+		MessageID:   messageID,
 		Content:     req.Prompt,
 		Unattended:  true,
 		KagentAgent: req.KagentAgent,

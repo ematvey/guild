@@ -644,7 +644,7 @@ func NewApp(
 	feed := hub.NewFeedForwarder(liveHub, threadsStore, opt.notifyHub, providers, logger)
 	hubOpts := []hub.HandlerOption{
 		hub.WithMachineRegistry(&hubMachineRegistryAdapter{store: machinesStore, liveHub: liveHub}),
-		hub.WithSessionValidator(&hubSessionValidatorAdapter{authStore: authStore}),
+		hub.WithSessionValidator(&hubSessionValidatorAdapter{authStore: authStore, recheck: recheck}),
 	}
 	if opt.wsRevalidateInterval > 0 {
 		hubOpts = append(hubOpts, hub.WithRevalidateInterval(opt.wsRevalidateInterval))

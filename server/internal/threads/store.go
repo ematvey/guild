@@ -1720,10 +1720,21 @@ func (s *Store) QuestionAnswer(ctx context.Context, chatID, requestID string) ([
 // RecordUsageEvent persists one execution's usage row into PostgreSQL usage_events
 // deduplicated by execution_key (G17). Returns true if a new row was inserted.
 func (s *Store) RecordUsageEvent(ctx context.Context, in UsageEventInput) (bool, error) {
+	return recordUsageEvent(ctx, s.pool, in)
+}
+
+// RecordUsageEventTx persists one execution's usage row into PostgreSQL usage_events
+// within an existing transaction, deduplicated by execution_key (G17). Returns true
+// if a new row was inserted.
+func RecordUsageEventTx(ctx context.Context, tx pgx.Tx, in UsageEventInput) (bool, error) {
+	return recordUsageEvent(ctx, tx, in)
+}
+
+func recordUsageEvent(ctx context.Context, q db.Querier, in UsageEventInput) (bool, error) {
 	if strings.TrimSpace(in.ExecutionKey) == "" {
 		return false, ErrBadRequest("execution_key is required")
 	}
-	tag, err := s.pool.Exec(ctx,
+	tag, err := q.Exec(ctx,
 		`INSERT INTO usage_events
 		   (id, org_id, user_id, team_id, chat_id, run_id, execution_key, model,
 		    input_tokens, output_tokens, reasoning_tokens, cached_tokens, token_known)

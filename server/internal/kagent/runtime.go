@@ -69,6 +69,9 @@ type OrgSettingsReader interface {
 // UserMessageAppender persists a user_message event for a Turn command.
 type UserMessageAppender func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error)
 
+// UsageRecorderTx persists an execution's usage_events row inside a settlement transaction.
+type UsageRecorderTx func(ctx context.Context, tx pgx.Tx, in threads.UsageEventInput) (bool, error)
+
 // Runtime orchestrates hosted kagent Turns, queue drain, stop-and-send, compaction,
 // context occupancy, usage persistence, and startup recovery.
 type Runtime struct {
@@ -108,6 +111,7 @@ type Runtime struct {
 	pollBackoff           time.Duration
 	persistRetryBackoff   time.Duration
 	userMessageAppender   UserMessageAppender
+	usageRecorderTx       UsageRecorderTx
 }
 
 // RuntimeOption configures optional collaborators on Runtime.
@@ -124,6 +128,9 @@ func WithLogger(l *slog.Logger) RuntimeOption                    { return func(r
 func WithPersistRetryBackoff(d time.Duration) RuntimeOption      { return func(r *Runtime) { r.persistRetryBackoff = d } }
 func WithUserMessageAppender(fn UserMessageAppender) RuntimeOption {
 	return func(r *Runtime) { r.userMessageAppender = fn }
+}
+func WithUsageRecorderTx(fn UsageRecorderTx) RuntimeOption {
+	return func(r *Runtime) { r.usageRecorderTx = fn }
 }
 
 // NewRuntime creates a hosted kagent Turn orchestrator.
@@ -150,6 +157,7 @@ func NewRuntime(
 		admissionAbsentWindow: 30 * time.Second,
 		pollBackoff:           100 * time.Millisecond,
 		persistRetryBackoff:   50 * time.Millisecond,
+		usageRecorderTx:       threads.RecordUsageEventTx,
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -2019,10 +2027,16 @@ func (r *Runtime) persistTerminalSettlement(
 	reasoningParts []string,
 	finalText string,
 	usage TaskUsage,
+	usageIn threads.UsageEventInput,
 	failed, interrupted bool,
 	errMsg string,
 	outcome hostedRunOutcome,
 ) error {
+	recordUsage := r.usageRecorderTx
+	if recordUsage == nil {
+		recordUsage = threads.RecordUsageEventTx
+	}
+
 	stagedFiles, err := r.store.HostedFilesForCommand(ctx, cmd.ChatID, cmd.ID)
 	if err != nil {
 		return fmt.Errorf("load hosted files for command: %w", err)
@@ -2088,7 +2102,13 @@ func (r *Runtime) persistTerminalSettlement(
 			if err := threads.PublishHostedFilesTx(ctx, tx, cmd.ChatID, cmd.ID, resultEventID, outputIDs); err != nil {
 				return err
 			}
-			return r.projectHostedRunTx(ctx, tx, cmd, &outcome)
+			if err := r.projectHostedRunTx(ctx, tx, cmd, &outcome); err != nil {
+				return err
+			}
+			if _, err := recordUsage(ctx, tx, usageIn); err != nil {
+				return fmt.Errorf("record usage event: %w", err)
+			}
+			return nil
 		})
 	}
 
@@ -2103,7 +2123,13 @@ func (r *Runtime) persistTerminalSettlement(
 		if _, _, err := threads.AppendEventTx(ctx, tx, cmd.ChatID, resultEventID, "turn_error", errEv); err != nil {
 			return err
 		}
-		return r.projectHostedRunTx(ctx, tx, cmd, &outcome)
+		if err := r.projectHostedRunTx(ctx, tx, cmd, &outcome); err != nil {
+			return err
+		}
+		if _, err := recordUsage(ctx, tx, usageIn); err != nil {
+			return fmt.Errorf("record usage event: %w", err)
+		}
+		return nil
 	})
 }
 
@@ -2228,7 +2254,7 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 
 	resultEventID := threads.KagentEventID("result:" + cmd.ID)
 
-	// Persist terminal transcript, hosted output files, and agent_runs projection
+	// Persist terminal transcript, hosted output files, agent_runs projection, and usage event
 	// BEFORE marking turn_commands terminal so observers seeing status != 'running' always see
 	// the complete transcript, bound files, run outcome, and usage event.
 	cur, err := r.store.GetTurnCommand(ctx, cmd.ID, cmd.ChatID)
@@ -2258,6 +2284,31 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 		outcome.ErrorMessage = &msgCopy
 	}
 
+	execKey := "kagent-cmd:" + cmd.ID
+	if task != nil && task.ID != "" {
+		execKey = "kagent:" + task.ID
+	}
+	chatID := cmd.ChatID
+	userID := cmd.UserID
+	var runIDPtr *string
+	if crypto.IsUUID(cmd.ID) {
+		rid := cmd.ID
+		runIDPtr = &rid
+	}
+	usageIn := threads.UsageEventInput{
+		OrgID:           cmd.OrgID,
+		UserID:          &userID,
+		ChatID:          &chatID,
+		RunID:           runIDPtr,
+		ExecutionKey:    execKey,
+		Model:           usage.Model,
+		InputTokens:     usage.InputTokens,
+		OutputTokens:    usage.OutputTokens,
+		ReasoningTokens: usage.ReasoningTokens,
+		CachedTokens:    usage.CachedTokens,
+		TokenKnown:      usage.Known,
+	}
+
 	const maxPersistAttempts = 3
 	retryBackoff := r.persistRetryBackoff
 	if retryBackoff <= 0 {
@@ -2274,46 +2325,20 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 			retryBackoff *= 2
 		}
 		persistErr = r.persistTerminalSettlement(
-			ctx, cmd, resultEventID, turn, reasoningParts, finalText, usage, failed, interrupted, errMsg, outcome,
+			ctx, cmd, resultEventID, turn, reasoningParts, finalText, usage, usageIn, failed, interrupted, errMsg, outcome,
 		)
 		if persistErr == nil {
 			break
 		}
-		r.logger.Warn("persist terminal transcript attempt failed",
+		r.logger.Warn("persist terminal settlement attempt failed",
 			"chat_id", cmd.ChatID, "command_id", cmd.ID, "attempt", attempt+1, "err", persistErr)
 	}
 	if persistErr != nil {
 		// Keep turn_commands running and live buffers intact so recovery can safely repair it.
-		r.logger.Error("persist terminal transcript failed; leaving command running for recovery",
+		r.logger.Error("persist terminal settlement failed; leaving command running for recovery",
 			"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", persistErr)
 		return persistErr
 	}
-
-	// Record once-per-execution usage into PostgreSQL usage_events (G17).
-	execKey := "kagent-cmd:" + cmd.ID
-	if task != nil && task.ID != "" {
-		execKey = "kagent:" + task.ID
-	}
-	chatID := cmd.ChatID
-	userID := cmd.UserID
-	var runIDPtr *string
-	if crypto.IsUUID(cmd.ID) {
-		rid := cmd.ID
-		runIDPtr = &rid
-	}
-	_, _ = r.store.RecordUsageEvent(ctx, threads.UsageEventInput{
-		OrgID:           cmd.OrgID,
-		UserID:          &userID,
-		ChatID:          &chatID,
-		RunID:           runIDPtr,
-		ExecutionKey:    execKey,
-		Model:           usage.Model,
-		InputTokens:     usage.InputTokens,
-		OutputTokens:    usage.OutputTokens,
-		ReasoningTokens: usage.ReasoningTokens,
-		CachedTokens:    usage.CachedTokens,
-		TokenKnown:      usage.Known,
-	})
 
 	transitioned, err := r.store.FinishCommand(ctx, cmd.ChatID, cmd.OrgID, cmd.UserID, cmd.ID, cmd.InvocationID, terminalStatus)
 	if err != nil {

@@ -205,6 +205,20 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	if chatID1, _ := runResp1["chat_id"].(string); chatID1 != personalChatID {
 		t.Fatalf("expected first RunNow chat_id=%q, got %v", personalChatID, runResp1["chat_id"])
 	}
+	occID1, _ := run1["occurrence_id"].(string)
+	if !crypto.IsUUID(occID1) {
+		t.Fatalf("expected UUID occurrence_id on first RunNow, got %v", run1["occurrence_id"])
+	}
+	var cmd1Status, cmd1ChatID, cmd1TaskID string
+	if err := pool.QueryRow(ctx,
+		`SELECT status, chat_id::text, COALESCE(kagent_task_id, '') FROM turn_commands WHERE id = $1::uuid`,
+		occID1,
+	).Scan(&cmd1Status, &cmd1ChatID, &cmd1TaskID); err != nil {
+		t.Fatalf("expected durable turn_commands row with id == occurrence_id (%s): %v", occID1, err)
+	}
+	if cmd1Status != "completed" || cmd1ChatID != personalChatID || cmd1TaskID == "" {
+		t.Fatalf("unexpected linked turn_commands row for occ %s: status=%q chat=%q task=%q", occID1, cmd1Status, cmd1ChatID, cmd1TaskID)
+	}
 
 	a2aMu.Lock()
 	if len(a2aReqs) != 1 {
@@ -272,6 +286,20 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	replacementChatID, _ := runResp2["chat_id"].(string)
 	if replacementChatID == "" || replacementChatID == personalChatID {
 		t.Fatalf("expected fresh replacement chat_id, got %q (old=%q, resp=%v)", replacementChatID, personalChatID, runResp2)
+	}
+	occID2, _ := run2["occurrence_id"].(string)
+	if !crypto.IsUUID(occID2) {
+		t.Fatalf("expected UUID occurrence_id on second RunNow, got %v", run2["occurrence_id"])
+	}
+	var cmd2Status, cmd2ChatID string
+	if err := pool.QueryRow(ctx,
+		`SELECT status, chat_id::text FROM turn_commands WHERE id = $1::uuid`,
+		occID2,
+	).Scan(&cmd2Status, &cmd2ChatID); err != nil {
+		t.Fatalf("expected durable turn_commands row with id == occurrence_id (%s): %v", occID2, err)
+	}
+	if cmd2Status != "completed" || cmd2ChatID != replacementChatID {
+		t.Fatalf("unexpected linked turn_commands row for occ %s: status=%q chat=%q", occID2, cmd2Status, cmd2ChatID)
 	}
 
 	// Verify agent_routines persisted the replacement delivery_chat_id.
