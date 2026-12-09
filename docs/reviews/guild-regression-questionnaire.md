@@ -19,7 +19,7 @@ Reply inline by ID. Short answers are enough. For any gap, choose **restore in G
 
 ## Unattended work and administration
 
-10. **Q10 · Routine migration and operations (G07–G09).** [Members manage recurring Routines in Guild](guild-regression-review.md#g07-decision). One-time reminders may be retired. Existing recurring Routines can wait for creator SSO sign-in before migration. [Routine approval requests are automatically denied](guild-regression-review.md#g09-decision). Where should members see in-progress runs and failure notices? Should Guild support retries or automatic pause after repeated failures?
+10. **Q10 · Routine migration and operations (G07–G09), decided.** [Members manage recurring Routines in Guild](guild-regression-review.md#g07-decision). Existing recurring Routines can wait for creator SSO sign-in before migration. One-time reminders may be retired. [Routine runs deny approval requests automatically, remain visible to their owner in the existing UI, post failure notices, and auto-pause after three consecutive failed scheduled runs](guild-regression-review.md#g09-decision).
 11. **Q11 · Routine ownership (G08), decided.** [Routines belong to Members and deliver to Threads](guild-regression-review.md#g08-decision). Guild settings select the kagent Agent that executes them. A missing target is a configuration error.
 12. **Q12 · Coordinator and delegation (G10).** Are Assistant inbox delivery, worker Threads, delegation, reflection and shared memory launch requirements, later work, or deliberate retirements? Which component should own any retained workflow?
 13. **Q13 · Cost and quotas (G17).** Must Guild show hosted spend and tokens? Is a Gateway view enough? Which limits must be enforced per org, Team, Member or model, and what should the user see when a limit is reached?
@@ -36,7 +36,6 @@ Q03 State to preserve and rehearsal data:
 Q07 Legacy Agents and pending work:
 Q08 Chat controls and context:
 Q09 Skills, files, Projects and client floor:
-Q10 Routines and operations:
 Q12 Coordinator and delegation:
 Q13 Usage and quotas:
 Q14 Connectors and client compatibility:

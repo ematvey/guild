@@ -92,7 +92,9 @@ The refactor is pending. Verify that Members can manage Routines independently o
 
 Routine runs are unattended. An action that policy permits can proceed. An action the judge denies or the runtime would send to a Member for approval is automatically denied. Return the denial to the runtime as the action outcome. A Routine never waits for a Member decision or creates a Member approval request. Implementation is pending.
 
-Run visibility, failure notices, retries, and automatic pause after repeated failures remain open.
+Members can access their own Routine runs through the existing Guild surfaces. Keep the current run UI for this scope. Post a failure notice in the delivery Thread when a run ends unsuccessfully. Automatically pause the Routine after three consecutive failed scheduled runs, expose the paused status to the Member, and let the Member resume it.
+
+The Agent can recover or retry permitted actions within a run, subject to runtime policy. Count the final outcome of each scheduled run toward auto-pause. A successful run resets the consecutive-failure count. A separate policy to rerun an entire failed occurrence is outside this decision.
 
 ## Release decision
 
