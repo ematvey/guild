@@ -152,6 +152,8 @@ Guild telemetry is always on. Remove the admin telemetry toggle. Org admins can 
 
 ## Release decision
 
-The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.
+Support both fresh installations and in-place upgrades. The operator chooses a low-activity window for an in-place cutover. A drained queue is not a cutover prerequisite. Rehearse the upgrade with representative existing state, including schedules, identity eligibility, and saved remote-image policy.
+
+Ship the transition as a minor release. The target from the 0.7 line is `0.8.0`, using the normal master release workflow and a stable release PR titled `Release 0.8.0`.
 
 See [the decision questionnaire](guild-regression-questionnaire.md) for the decisions needed to turn these findings into a release scope.
