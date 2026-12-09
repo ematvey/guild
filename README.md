@@ -39,7 +39,7 @@ Repository layout:
 - `server/` — Go server (`guild-server`), PostgreSQL migrations, and static exec-policy rules
 - `client/` — Work web SPA, Tauri desktop client (`client/src-tauri`), and Rust workspace (`client/Cargo.toml`, `client/crates/`: `guild-core`, `app-server`, `protocol`)
 - `controlcenter/` — Control Center web SPA (served at `/control`)
-- `packages/` — Shared TypeScript libraries (`ui`, `wire`, `genui`)
+- `packages/` — Shared TypeScript libraries (`ui`, `wire`)
 - `harnesses/` — kagent Harness overlays and shims
 - `protocol/` — JSON Schema wire contracts and fixtures
 

@@ -1,5 +1,12 @@
 {
   "model_roots": [],
+  "shared_canonical": [
+    "client/crates/protocol/src/api.rs",
+    "client/crates/protocol/src/ws.rs",
+    "client/src/lib/api/approvals.ts",
+    "client/src/views/agents/agents-api.ts",
+    "packages/wire/src/rest.ts"
+  ],
   "concepts": [
     {
       "id": "org",
@@ -21,7 +28,7 @@
     },
     {
       "id": "user",
-      "definition": "One person in an org, with an identity type and a password or IdP subject. An OIDC user also carries an IdP link: the refresh token the login stored, which activity revalidation replays.",
+      "definition": "One person in an org, with an identity type and IdP subject. An OIDC user also carries an IdP link: the refresh token the login stored, which activity revalidation replays.",
       "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "UserRow",
@@ -88,6 +95,84 @@
       "translations": []
     },
     {
+      "id": "agent-thread",
+      "definition": "One node of an agent's conversation tree; it holds the transcript in its own chat journal row and names its parent node. Its type (user, subagent, routine) is separate from the chat's archived and deleted flags.",
+      "canonical": "packages/wire/src/rest.ts",
+      "types": [
+        "AgentThread",
+        "AgentThreadType",
+        "AgentThreadRef",
+        "SubagentNode",
+        "ListedThread",
+        "ThreadPage"
+      ],
+      "aliases": [
+        "agent_thread"
+      ],
+      "representations": [
+        {
+          "where": "packages/wire/src/rest.ts",
+          "role": "wire"
+        }
+      ],
+      "translations": []
+    },
+    {
+      "id": "context-usage",
+      "definition": "One chat's context usage: the tokens of its last completed model request since the last compaction and the model that request ran on. The member socket pushes it as the context_usage frame; the composer's context meter draws it over the selected model's context window.",
+      "canonical": "client/src/lib/context-usage-store.ts",
+      "types": [
+        "ContextUsageReads",
+        "HistoricalEntry",
+        "HistoricalMessage",
+        "ContextUsage"
+      ],
+      "aliases": [
+        "context-meter"
+      ],
+      "representations": [
+        {
+          "where": "client/src/lib/context-usage-store.ts",
+          "role": "ui"
+        }
+      ],
+      "translations": []
+    },
+    {
+      "id": "inbox",
+      "definition": "The pending input fields of the ThreadState wire contract. kagent-backed Threads carry an empty pending list.",
+      "canonical": "packages/wire/src/types.ts",
+      "types": [
+        "QueuedInput",
+        "QueuedInputKind",
+        "QueuedInputMode"
+      ],
+      "aliases": [
+        "queued-input"
+      ],
+      "representations": [
+        {
+          "where": "packages/wire/src/types.ts",
+          "role": "wire"
+        },
+        {
+          "where": "client/crates/protocol/src/ws.rs",
+          "role": "wire"
+        },
+        {
+          "where": "client/src/lib/thread-reducer.ts",
+          "role": "ui"
+        }
+      ],
+      "translations": [
+        {
+          "from": "wire",
+          "to": "ui",
+          "at": "client/src/lib/thread-reducer.ts"
+        }
+      ]
+    },
+    {
       "id": "routine",
       "definition": "A saved Agent prompt with a kagent schedule and a Guild delivery setting.",
       "canonical": "client/src/views/agents/AgentRoutines.tsx",
@@ -144,7 +229,7 @@
     {
       "id": "org-event",
       "definition": "One audit-log entry published to the org and fanned out over LISTEN/NOTIFY.",
-      "canonical": "controlcenter/src/skills/ActivityFeed.tsx",
+      "canonical": "client/src/views/skills/ActivityFeed.tsx",
       "types": [
         "EventRow"
       ],
@@ -152,6 +237,64 @@
         "audit-event"
       ],
       "representations": [],
+      "translations": []
+    },
+    {
+      "id": "trace",
+      "definition": "A Run span exported by Guild over OTLP and correlated with runtime and connector observations.",
+      "canonical": "client/src/views/agents/agents-api.ts",
+      "types": [
+        "TraceStore",
+        "TraceRecordInput"
+      ],
+      "aliases": [
+        "agent-trace",
+        "activity-trace"
+      ],
+      "representations": [],
+      "translations": []
+    },
+    {
+      "id": "admin-prompt",
+      "definition": "An admin-configured org prompt (assistant persona or auto-approval policy) that overrides a built-in default.",
+      "canonical": "client/src/lib/api/approvals.ts",
+      "types": [],
+      "aliases": [
+        "assistant-prompt",
+        "approval-policy-prompt"
+      ],
+      "representations": [],
+      "translations": []
+    },
+    {
+      "id": "push-subscription",
+      "definition": "One browser or device registered to receive a Web Push notification when a run ends while no socket is watching: its endpoint, its keys, and the server identity that signs the push.",
+      "canonical": "client/src/lib/push.ts",
+      "types": [
+        "PushSubscriptionRow",
+        "PushSubscriptionInput",
+        "PushPayload",
+        "PushSender",
+        "VapidKeys"
+      ],
+      "aliases": [
+        "push-device",
+        "notification-device"
+      ],
+      "representations": [
+        {
+          "where": "client/src/lib/push.ts",
+          "role": "ui"
+        },
+        {
+          "where": "client/src/views/settings/sections/NotificationsSection.tsx",
+          "role": "ui"
+        },
+        {
+          "where": "client/public/sw.js",
+          "role": "ui"
+        }
+      ],
       "translations": []
     },
     {
@@ -293,10 +436,6 @@
     }
   ],
   "no_concept": [],
-  "shared_canonical": [
-    "client/crates/protocol/src/api.rs",
-    "client/crates/protocol/src/ws.rs",
-    "packages/wire/src/rest.ts"
-  ],
-  "attaches": []
+  "attaches": [],
+  "types_no_concept": []
 }

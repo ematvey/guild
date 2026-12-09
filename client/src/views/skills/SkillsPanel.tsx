@@ -19,8 +19,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { SkillDetail, editAccess, editAccessLabel } from "./SkillDetail";
 import { compareVersions } from "./version";
 import { count } from "../../lib/format";
-import { SkillEditor } from "../../../../controlcenter/src/skills/SkillEditor";
-import { ActivityFeed } from "../../../../controlcenter/src/skills/ActivityFeed";
+import { SkillEditor } from "./SkillEditor";
+import { ActivityFeed } from "./ActivityFeed";
 import LocalSkills from "./LocalSkills";
 import { skillsPageState, withCatalogQuery, withSkillFile, type SkillsRoute } from "./skills-route";
 import type { SkillInstall, SkillItem, SkillMe } from "./skills-api";

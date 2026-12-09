@@ -1,9 +1,9 @@
 // Signed-in servers and sign-in (desktop only — the browser is
 // single-server), plus the account-level reads the shell needs.
 
-import { clientApiPath, HAS_ENGINE, clearToken, getToken, setToken } from "../session";
+import { HAS_ENGINE, clearToken, getToken } from "../session";
 import { rpcCall } from "../machine-rpc";
-import { ApiError, apiErrorFrom, request, requestResponse } from "./request";
+import { ApiError, request, requestResponse } from "./request";
 
 // ---- Signed-in servers (desktop only — the browser is single-server) ----
 
@@ -43,36 +43,6 @@ export async function serverSwitch(baseUrl: string): Promise<void> {
 export async function serverSignOut(baseUrl?: string): Promise<void> {
   const res = await rpcCall("session.clear", baseUrl ? { base_url: baseUrl } : {}, 30_000);
   if (res.error) throw new Error(res.error.message ?? "sign-out failed");
-}
-
-export async function apiLogin(
-  url: string,
-  email: string,
-  password: string,
-): Promise<{
-  email: string;
-  role: string;
-  display_name?: string;
-  avatar_url?: string;
-  onboarded?: boolean;
-}> {
-  // Sign-in precedes the session: it names its server explicitly and
-  // carries no bearer, so it is the one call that bypasses `request`.
-  const res = await fetch(`${url.replace(/\/$/, "")}${clientApiPath("/api/v1/auth/login")}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email, password }),
-  });
-  if (!res.ok) throw await apiErrorFrom(res);
-  const v = await res.json().catch(() => ({}));
-  setToken(v.token);
-  return {
-    email: v.user?.email ?? email,
-    role: v.user?.role ?? "member",
-    display_name: v.user?.display_name,
-    avatar_url: v.user?.avatar_url,
-    onboarded: v.user?.onboarded ?? true,
-  };
 }
 
 export async function apiLogout(): Promise<void> {
@@ -125,6 +95,3 @@ export async function apiOnboarded(): Promise<void> {
     /* best effort — the wizard just re-shows on next login */
   }
 }
-
-/** A model route as chats see it: the id travels on the wire, the alias is
- *  the display name (empty when the admin has not named the route). */

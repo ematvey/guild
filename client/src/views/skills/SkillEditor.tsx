@@ -27,17 +27,11 @@ import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonForm, SkeletonText } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
-import { MD_CLASS, mdComponents } from "../../../client/src/views/markdown";
-import { diffLines, type DiffLine } from "../../../client/src/views/skills/skill-diff";
-import { FileTree } from "../../../client/src/views/skills/FileTree";
-import { buildFileTree, filePathError, isMarkdownPath } from "../../../client/src/views/skills/skill-files";
-import {
-  myTeams,
-  skillsDetail,
-  skillsSave,
-  skillsSource,
-  type EditorTeam,
-} from "../../../client/src/views/skills/skills-api";
+import { MD_CLASS, mdComponents } from "../markdown";
+import { diffLines, type DiffLine } from "./skill-diff";
+import { FileTree } from "./FileTree";
+import { buildFileTree, filePathError, isMarkdownPath } from "./skill-files";
+import { myTeams, skillsDetail, skillsSave, skillsSource, type EditorTeam } from "./skills-api";
 
 /** Create publishes a fresh v1; edit publishes the next version of a
  *  fixed slug. */

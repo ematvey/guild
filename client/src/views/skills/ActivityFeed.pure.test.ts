@@ -13,7 +13,7 @@ import {
   activityRows,
   activityText,
   activityTime,
-} from "../../../../controlcenter/src/skills/ActivityFeed";
+} from "./ActivityFeed";
 import type { SkillActivityEvent } from "./skills-api";
 
 const published: SkillActivityEvent = {

@@ -22,21 +22,17 @@ pub fn flag(args: &[String], name: &str) -> anyhow::Result<String> {
 }
 
 pub fn cmd_login(args: &[String]) -> anyhow::Result<()> {
+    let code = flag(args, "--token")
+        .or_else(|_| flag(args, "--code"))
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "password login is retired; sign in via browser SSO and pass --code <pairing-code> (or --token <pairing-code>)"
+            )
+        })?;
     let mut client = DaemonClient::attach()?;
-    let res = match flag(args, "--token").or_else(|_| flag(args, "--code")) {
-        // Pairing code (web-issued `g1|<url>|<secret>`): the code carries the
-        // server URL itself, so --url is not needed.
-        Ok(code) => client.call("pair", json!({"code": code}))?,
-        Err(_) => {
-            let url = flag(args, "--url")?;
-            let email = flag(args, "--email")?;
-            let password = flag(args, "--password")?;
-            client.call(
-                "login",
-                json!({"base_url": url, "email": email, "password": password}),
-            )?
-        }
-    };
+    // Pairing code (web-issued `g1|<url>|<secret>`): the code carries the
+    // server URL itself, so --url is not needed.
+    let res = client.call("pair", json!({"code": code}))?;
     // the daemon validates, stores the session and keeps it in memory
     println!(
         "logged in as {}",
@@ -243,6 +239,21 @@ mod chat_tests {
         assert!(err.to_string().contains("--model"), "{err}");
         let err = cmd_chat(&["--model=gpt-5".into(), "hello".into()]).unwrap_err();
         assert!(err.to_string().contains("--model"), "{err}");
+    }
+
+    #[test]
+    fn login_rejects_password_flow_without_pairing_code() {
+        let err = cmd_login(&[
+            "--url".into(),
+            "https://guild.example.com".into(),
+            "--email".into(),
+            "alice@example.com".into(),
+            "--password".into(),
+            "secret".into(),
+        ])
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("SSO") && msg.contains("--code"), "{msg}");
     }
 }
 

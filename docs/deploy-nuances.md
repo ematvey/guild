@@ -208,7 +208,7 @@ Use the [version-stamped server build and Helm rollout](#1-build-and-deploy-the-
 for frontend and backend changes.
 
 - Changing anything under `client/`, `controlcenter/`, or
-  `packages/{ui,wire,genui}` invalidates the `webui` stage.
+  `packages/{ui,wire}` invalidates the `webui` stage.
 - Changing anything under `server/` invalidates the `gobuild` stage only.
 - For long builds run them detached (see §7).
 
@@ -226,7 +226,7 @@ Compare the served asset hash with the bundle in the new image.
 
 | Stage | Base | Does |
 | --- | --- | --- |
-| `webui` | `node:22-alpine` | `npm ci` + `npm run build --workspace client && npm run build:control` (uses `packages/{ui,wire,genui}`, `client/`, `controlcenter/`) |
+| `webui` | `node:22-alpine` | `npm ci` + `npm run build --workspace client && npm run build:control` (uses `packages/{ui,wire}`, `client/`, `controlcenter/`) |
 | `gobuild` | `golang:1.24-alpine` | `go mod download` + static `CGO_ENABLED=0` Go build of `./cmd/guild-server` with embedded SQL migrations and `-X main.Version`/`-X main.Commit` ldflags |
 | runtime | `gcr.io/distroless/static-debian12:nonroot` | `/app/guild-server`, `/app/assets/exec_policy_base.rules`, `/app/client/dist`, `/app/controlcenter/dist` running as `nonroot:nonroot` on port `8080` |
 

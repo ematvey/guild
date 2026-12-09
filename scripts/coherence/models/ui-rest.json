@@ -235,7 +235,7 @@
       "role": "ui"
     },
     {
-      "where": "controlcenter/src/skills/ActivityFeed.tsx",
+      "where": "client/src/views/skills/ActivityFeed.tsx",
       "concept": "org-event",
       "role": "ui"
     },
@@ -245,7 +245,7 @@
       "role": "ui"
     },
     {
-      "where": "controlcenter/src/skills/SkillEditor.tsx",
+      "where": "client/src/views/skills/SkillEditor.tsx",
       "concept": "skill",
       "role": "ui"
     },

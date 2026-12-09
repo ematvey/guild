@@ -7,7 +7,7 @@ import type { SkillActivityEvent } from "./skills-api";
 const api = vi.hoisted(() => ({ skillsActivity: vi.fn() }));
 vi.mock("./skills-api", async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }));
 
-import { ActivityFeed } from "../../../../controlcenter/src/skills/ActivityFeed";
+import { ActivityFeed } from "./ActivityFeed";
 
 const published: SkillActivityEvent = {
   kind: "registry.published",

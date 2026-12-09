@@ -12,7 +12,7 @@ import {
   slugError,
   type EditorForm,
   type ReviewBase,
-} from "../../../../controlcenter/src/skills/SkillEditor";
+} from "./SkillEditor";
 import { filePathError } from "./skill-files";
 
 const base: EditorForm = {

@@ -65,7 +65,7 @@ check_identifiers() { python3 scripts/check-identifiers.py; }
 # sees the TypeScript trees.
 check_typecheck() {
   rc=0
-  for project in client controlcenter packages/wire packages/ui packages/genui; do
+  for project in client controlcenter packages/wire packages/ui; do
     echo "== tsc $project"
     npx tsc -p "$project/tsconfig.json" --noEmit || rc=1
   done

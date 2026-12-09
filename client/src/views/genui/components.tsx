@@ -1,5 +1,5 @@
 // The React side of the Generated UI library: one renderer per component
-// of @guild/genui, drawn with the app's own kit and theme tokens. Children
+// of `./spec`, drawn with the app's own kit and theme tokens. Children
 // arrive as parsed element nodes and render through `renderNode`.
 
 import { useContext, useEffect, useMemo, useState } from "react";
@@ -32,7 +32,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { genuiLibrary, type GenuiComponentName, type GenuiProps } from "@guild/genui";
+import { genuiLibrary, type GenuiComponentName, type GenuiProps } from "./spec";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { Textarea } from "@guild/ui/components/textarea";

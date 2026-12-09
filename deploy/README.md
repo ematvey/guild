@@ -1,43 +1,58 @@
 # Deploy — Guild server
 
-Server-side installation: the TS server (`apps/server`, Dockerfile.server-ts)
-on Kubernetes, with host Postgres, ClickHouse and S3-compatible storage.
+Server-side installation: the Go server (`server/`, `Dockerfile.server`) on
+Kubernetes, backed by PostgreSQL and S3-compatible object storage, with
+Keycloak OIDC SSO, kagent + Substrate hosted execution, and Agent Gateway
+model and MCP routing.
 
 The chart and the install procedure live in
 [`kubernetes/README.md`](kubernetes/README.md). This page is the short
-version: image, rollout, bootstrap, client publication.
+version: image, rollout, first-run SSO setup, client publication, and smoke
+tests.
 
 ## Build and roll
 
 Follow the [server build and Helm rollout procedure](../docs/deploy-nuances.md#1-build-and-deploy-the-server).
-The server image includes the web frontend.
+`Dockerfile.server` embeds the Work SPA (`client/dist` at `/`) and Control
+Center SPA (`controlcenter/dist` at `/control`) in the server image.
 
 ## Publish desktop clients
 
 Use the [deployment release pairing procedure](../docs/clients.md#pairing-a-deployment-with-a-desktop-release)
 to publish the exact matching desktop release on the installation.
 
-## First-run bootstrap
+## First-run SSO setup
+
+Sign-in is SSO-only through Keycloak OIDC. Configure the Keycloak issuer,
+client credentials, admin role (`guild-admin` by default), and group claim
+(`groups` → Teams) in the deployment Secret and Helm values as described in
+[`kubernetes/README.md`](kubernetes/README.md).
+
+1. Open `https://guild.example.com` and sign in with a Keycloak account
+   carrying the configured admin role (`guild-admin`). The first sign-in
+   initializes the organization (`GUILD_ORG_NAME`) and grants Control Center
+   access at `https://guild.example.com/control`.
+2. Configure upstream LLM model routes, provider credentials, quotas, and
+   organization MCP routes in Agent Gateway, and Agent / `ModelConfig`
+   resources in kagent.
+3. In Control Center, verify the organization's default Thread target Agent
+   and Routine target Agent.
+
+## Headless client smoke test
+
+After signing in via Keycloak SSO in the browser, generate a pairing code in
+**Settings → Connect desktop app** (`g1|https://guild.example.com|<secret>`),
+then pair and run a turn from the Rust CLI workspace (`client/Cargo.toml`)
+against a running desktop app or `guild-app-server daemon`:
 
 ```bash
-curl -s -X POST https://guild.example.com/api/v1/auth/bootstrap \
-  -H 'content-type: application/json' \
-  -d '{"email":"admin@example.org","password":"<password>"}'
+cargo run --manifest-path client/Cargo.toml -p guild-app-server -- \
+  login --code 'g1|https://guild.example.com|<secret>'
+cargo run --manifest-path client/Cargo.toml -p guild-app-server -- \
+  chat "hello"
 ```
 
-Then log in (`POST /api/v1/auth/login`) and configure provider keys and
-model routes with the admin API:
-
-```bash
-TOKEN=...  # from login
-curl -s -X POST https://guild.example.com/api/v1/admin/gateway/keys \
-  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"provider":"openai","base_url":"https://api.openai.com","key":"sk-..."}'
-
-curl -s -X PUT https://guild.example.com/api/v1/admin/gateway/routes \
-  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"model":"gpt-4o-mini","provider":"openai","enabled":true,"price_in":0.15,"price_out":0.6}'
-```
+The configured kagent Agent selects the model.
 
 ## Registry smoke test
 
@@ -45,20 +60,14 @@ curl -s -X PUT https://guild.example.com/api/v1/admin/gateway/routes \
 mkdir -p /tmp/demo-skill/deploy-check
 printf -- '---\nname: deploy-check\ndescription: verify deploys\n---\nSteps.' > /tmp/demo-skill/deploy-check/SKILL.md
 
-cargo run -p guild-app-server -- publish --kind skill   --dir /tmp/demo-skill/deploy-check --version 1.0.0
-# approve in the web UI/admin API, then:
-cargo run -p guild-app-server -- install --slug deploy-check --project /tmp/demo-project
+cargo run --manifest-path client/Cargo.toml -p guild-app-server -- \
+  publish --kind skill --dir /tmp/demo-skill/deploy-check --version 1.0.0
+# approve in Control Center, then:
+cargo run --manifest-path client/Cargo.toml -p guild-app-server -- \
+  install --slug deploy-check --project /tmp/demo-project
 ```
 
-Routines — runs on a schedule — are documented in `docs/api.md`.
-
-## Headless client smoke test
-
-```bash
-cargo run -p guild-app-server -- login --url https://guild.example.com \
-  --email admin@example.org --password '<password>'
-cargo run -p guild-app-server -- chat --model gpt-4o-mini "hello"
-```
+Routines — recurring cron schedules — are documented in [`docs/api.md`](../docs/api.md).
 
 ## Teardown
 

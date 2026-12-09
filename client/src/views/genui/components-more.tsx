@@ -19,7 +19,7 @@ import {
   YAxis,
   ZAxis,
 } from "recharts";
-import type { GenuiComponentName, GenuiProps } from "@guild/genui";
+import type { GenuiComponentName, GenuiProps } from "./spec";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@guild/ui/components/dialog";

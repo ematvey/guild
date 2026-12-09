@@ -1064,16 +1064,16 @@ mod connection_tests {
         assert_eq!(dispatched, from_schema);
     }
 
-    /// A login whose server reply is withheld does not block the
-    /// connection's out-of-band requests: hello answers while the login is
+    /// A pairing call whose server reply is withheld does not block the
+    /// connection's out-of-band requests: hello answers while the pair is
     /// still in flight.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_slow_login_does_not_block_hello() {
+    async fn a_slow_pair_does_not_block_hello() {
         use std::io::{BufRead as _, Write as _};
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/api/v1/auth/login"))
+            .and(wiremock::matchers::path("/api/v1/auth/pair"))
             .respond_with(
                 wiremock::ResponseTemplate::new(401).set_delay(std::time::Duration::from_secs(3)),
             )
@@ -1088,16 +1088,8 @@ mod connection_tests {
         let line = |id: u64, method: &str, params: Value| {
             serde_json::to_string(&Request::new(id, method, params)).unwrap()
         };
-        writeln!(
-            writer,
-            "{}",
-            line(
-                1,
-                "login",
-                json!({"base_url": server.uri(), "email": "a@b", "password": "x"})
-            )
-        )
-        .unwrap();
+        let code = format!("g1|{}|deadbeef", server.uri());
+        writeln!(writer, "{}", line(1, "pair", json!({"code": code}))).unwrap();
         writeln!(writer, "{}", line(2, "daemon.hello", json!({}))).unwrap();
         let started = std::time::Instant::now();
         let seen = tokio::task::spawn_blocking(move || {
@@ -1120,11 +1112,11 @@ mod connection_tests {
         .unwrap();
         let position = |pred: &dyn Fn(&Value) -> bool| seen.iter().position(|(v, _)| pred(v));
         let hello = position(&|v| v["id"] == 2).expect("hello answered");
-        let login = position(&|v| v["id"] == 1).expect("login answered");
-        assert!(hello < login, "{seen:?}");
+        let pair = position(&|v| v["id"] == 1).expect("pair answered");
+        assert!(hello < pair, "{seen:?}");
         assert!(
             seen[hello].1 < std::time::Duration::from_secs(2),
-            "hello waited for the login: {seen:?}"
+            "hello waited for the pair: {seen:?}"
         );
     }
 

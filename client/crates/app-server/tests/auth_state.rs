@@ -12,35 +12,37 @@ use guild_app_server::machine_link::{LinkRegistry, MachineLinkConfig};
 use guild_app_server::session_store::{self, StoredSession, WorkspaceStore};
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Login + pair endpoints: both return a fresh token + user.
+/// Pair endpoint: returns a fresh numbered token + user on each redemption.
 async fn fake_cloud() -> wiremock::MockServer {
     let server = wiremock::MockServer::start().await;
     let user = json!({
         "id": uuid::Uuid::now_v7(),
-        "email": "a@b.c",
+        "email": "alice@example.com",
         "org_id": uuid::Uuid::now_v7(),
         "role": "member",
         "display_name": null,
         "avatar_url": null,
     });
-    let login_body = json!({ "token": "login-token", "user": user.clone() });
-    let pair_body = json!({ "token": "pair-token", "user": user });
-    wiremock::Mock::given(wiremock::matchers::method("POST"))
-        .and(wiremock::matchers::path("/api/v1/auth/login"))
-        .respond_with(move |_: &wiremock::Request| {
-            wiremock::ResponseTemplate::new(200).set_body_json(login_body.clone())
-        })
-        .mount(&server)
-        .await;
+    let seq = AtomicUsize::new(0);
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .and(wiremock::matchers::path("/api/v1/auth/pair"))
         .respond_with(move |_: &wiremock::Request| {
-            wiremock::ResponseTemplate::new(200).set_body_json(pair_body.clone())
+            let n = seq.fetch_add(1, Ordering::Relaxed) + 1;
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({ "token": format!("pair-token-{n}"), "user": user.clone() }))
         })
         .mount(&server)
         .await;
     server
+}
+
+async fn pair_at(base_url: &str) -> (String, protocol::api::UserInfo) {
+    let code = format!("g1|{base_url}|deadbeef");
+    let (pair_base, token, user) = CloudClient::pair(&code).await.unwrap();
+    assert_eq!(pair_base, base_url);
+    (token, user)
 }
 
 /// GET /api/v1/auth/me: `status` for any bearer.
@@ -95,7 +97,7 @@ async fn login_identify_signout_relogin_pair() {
     let mut state = AuthState::default();
 
     // --- 1. login: persist the session, publish (None — no machine yet) ---
-    let (token, user) = CloudClient::login(&base_url, "a@b.c", "pw").await.unwrap();
+    let (token, user) = pair_at(&base_url).await;
     state
         .transition(
             AuthChange::Login {
@@ -109,14 +111,14 @@ async fn login_identify_signout_relogin_pair() {
         .unwrap();
     assert!(link_rx.has_changed().unwrap(), "login publishes");
     assert!(link_rx.borrow_and_update().is_none(), "no machine id yet");
-    assert_eq!(state.email(), Some("a@b.c"));
+    assert_eq!(state.email(), Some("alice@example.com"));
     let ws = workspace_store(&store);
     assert_eq!(ws.active.as_deref(), Some(base_url.as_str()));
     assert_eq!(ws.workspaces.len(), 1);
-    assert_eq!(ws.workspaces[0].token, "login-token");
-    assert_eq!(ws.workspaces[0].email.as_deref(), Some("a@b.c"));
+    assert_eq!(ws.workspaces[0].token, "pair-token-1");
+    assert_eq!(ws.workspaces[0].email.as_deref(), Some("alice@example.com"));
     // token.json mirrors the active session.
-    assert_eq!(mirrored(&store).unwrap().token, "login-token");
+    assert_eq!(mirrored(&store).unwrap().token, "pair-token-1");
     assert!(
         ws.workspaces[0].machine_id.is_none(),
         "fresh login has no machine id"
@@ -136,7 +138,7 @@ async fn login_identify_signout_relogin_pair() {
     let cfg: MachineLinkConfig = link_rx.borrow_and_update().clone().expect("link config");
     assert_eq!(cfg.machine_id, "machine-1");
     assert_eq!(cfg.base_url, base_url);
-    assert_eq!(cfg.token, "login-token");
+    assert_eq!(cfg.token, "pair-token-1");
     assert!(!cfg.client_id.is_empty(), "client id generated on identify");
     assert_eq!(
         workspace_store(&store).workspaces[0].machine_id.as_deref(),
@@ -167,7 +169,7 @@ async fn login_identify_signout_relogin_pair() {
     );
 
     // --- 4. re-login: the same transition works from the empty state ---
-    let (token, user) = CloudClient::login(&base_url, "a@b.c", "pw").await.unwrap();
+    let (token, user) = pair_at(&base_url).await;
     state
         .transition(
             AuthChange::Login {
@@ -185,13 +187,13 @@ async fn login_identify_signout_relogin_pair() {
         link_rx.borrow_and_update().is_none(),
         "parked until identify"
     );
-    assert_eq!(mirrored(&store).unwrap().token, "login-token");
+    assert_eq!(mirrored(&store).unwrap().token, "pair-token-2");
     assert!(
         workspace_store(&store).workspaces[0].machine_id.is_none(),
         "sign-out also forgot the machine"
     );
 
-    // --- 5. pair: a redeemed session overwrites the login ---
+    // --- 5. pair: a redeemed session overwrites the prior session ---
     let code = format!("g1|{base_url}|deadbeef");
     let (pair_base, token, user) = CloudClient::pair(&code).await.unwrap();
     assert_eq!(pair_base, base_url);
@@ -212,10 +214,10 @@ async fn login_identify_signout_relogin_pair() {
     assert!(link_rx.borrow_and_update().is_none());
     assert_eq!(
         mirrored(&store).unwrap().token,
-        "pair-token",
+        "pair-token-3",
         "pair persisted over the login"
     );
-    assert_eq!(state.cloud().unwrap().token, "pair-token");
+    assert_eq!(state.cloud().unwrap().token, "pair-token-3");
 
     std::fs::remove_file(&store).unwrap();
     let _ = std::fs::remove_file(session_store::workspaces_path(&store));
@@ -254,15 +256,13 @@ async fn anonymous_identify_parks_the_link_and_skips_the_store() {
 
     // login adopts the parked identity — and persists it in the same step.
     let server = fake_cloud().await;
-    let (token, _user) = CloudClient::login(&server.uri(), "a@b.c", "pw")
-        .await
-        .unwrap();
+    let (token, _user) = pair_at(&server.uri()).await;
     state
         .transition(
             AuthChange::Login {
                 base_url: server.uri(),
                 token,
-                email: "a@b.c".into(),
+                email: "alice@example.com".into(),
             },
             Some(&store),
             &links,
@@ -297,9 +297,7 @@ async fn two_workspaces_stay_independent() {
     let mut state = AuthState::default();
 
     // Login A, identify (A's link comes up).
-    let (token, user) = CloudClient::login(a.uri().as_str(), "a@b.c", "pw")
-        .await
-        .unwrap();
+    let (token, user) = pair_at(a.uri().as_str()).await;
     state
         .transition(
             AuthChange::Login {
@@ -325,9 +323,7 @@ async fn two_workspaces_stay_independent() {
 
     // Login B: adopt-or-replace + activate. A's link keeps its config;
     // B's link comes up (machine identity is per-install).
-    let (token, user) = CloudClient::login(b.uri().as_str(), "a@b.c", "pw")
-        .await
-        .unwrap();
+    let (token, user) = pair_at(b.uri().as_str()).await;
     state
         .transition(
             AuthChange::Login {
@@ -380,9 +376,7 @@ async fn two_workspaces_stay_independent() {
     assert_eq!(ws.workspaces.len(), 1);
 
     // Re-adding A via login adopts-or-replaces cleanly.
-    let (token, user) = CloudClient::login(a.uri().as_str(), "a@b.c", "pw")
-        .await
-        .unwrap();
+    let (token, user) = pair_at(a.uri().as_str()).await;
     state
         .transition(
             AuthChange::Login {
@@ -417,9 +411,7 @@ async fn switch_rejects_unknown_and_tokenless_entries() {
     let store = tmp_store("switch-bad");
     let links = LinkRegistry::new();
     let mut state = AuthState::default();
-    let (token, user) = CloudClient::login(server.uri().as_str(), "a@b.c", "pw")
-        .await
-        .unwrap();
+    let (token, user) = pair_at(server.uri().as_str()).await;
     state
         .transition(
             AuthChange::Login {
@@ -564,9 +556,7 @@ async fn login_refreshes_org_identity_into_the_store() {
     let store = tmp_store("org-identity");
     let links = LinkRegistry::new();
     let mut state = AuthState::default();
-    let (token, user) = CloudClient::login(&server.uri(), "a@b.c", "pw")
-        .await
-        .unwrap();
+    let (token, user) = pair_at(&server.uri()).await;
     state
         .transition(
             AuthChange::Login {

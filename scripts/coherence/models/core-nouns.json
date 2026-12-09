@@ -104,7 +104,7 @@
           "role": "ui"
         },
         {
-          "where": "controlcenter/src/skills/SkillEditor.tsx",
+          "where": "client/src/views/skills/SkillEditor.tsx",
           "role": "ui"
         }
       ],

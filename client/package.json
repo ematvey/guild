@@ -12,9 +12,9 @@
   },
   "dependencies": {
     "@grafana/faro-web-sdk": "^2.12.1",
-    "@guild/genui": "file:../packages/genui",
     "@guild/ui": "file:../packages/ui",
     "@guild/wire": "file:../packages/wire",
+    "@openuidev/lang-core": "1.1.0",
     "@openuidev/react-lang": "1.1.0",
     "@tanstack/react-table": "^8.21.3",
     "@tauri-apps/api": "^2.11.1",
@@ -24,7 +24,8 @@
     "react-dom": "^19.2.3",
     "react-markdown": "^10.1.0",
     "remark-breaks": "^4.0.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "zod": "^4.1.12"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.2.1",

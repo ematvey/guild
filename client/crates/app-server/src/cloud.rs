@@ -4,8 +4,8 @@
 use futures::SinkExt;
 use futures::Stream;
 use protocol::api::{
-    Chat, ChatCompletionRequest, CreateChatRequest, LoginRequest, LoginResponse, Message,
-    PairRequest, PairResponse, StreamEvent, ThreadEvent, UserInfo,
+    Chat, ChatCompletionRequest, CreateChatRequest, Message, PairRequest, PairResponse,
+    StreamEvent, ThreadEvent, UserInfo,
 };
 use protocol::ws::WsServerMsg;
 use std::time::Duration;
@@ -35,32 +35,13 @@ pub struct CloudClient {
 
 impl CloudClient {
     pub async fn login(
-        base_url: &str,
-        email: &str,
-        password: &str,
+        _base_url: &str,
+        _email: &str,
+        _password: &str,
     ) -> Result<(String, UserInfo), CloudError> {
-        let url = format!("{}/api/v1/auth/login", base_url.trim_end_matches('/'));
-        let resp = Self::timed(http()?.post(&url))
-            .json(&LoginRequest {
-                email: email.into(),
-                password: password.into(),
-            })
-            .send()
-            .await?;
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(CloudError::Unauthorized);
-        }
-        if !resp.status().is_success() {
-            return Err(CloudError::Request(format!(
-                "login failed: {}",
-                resp.status()
-            )));
-        }
-        let login: LoginResponse = resp
-            .json()
-            .await
-            .map_err(|e| CloudError::Request(e.to_string()))?;
-        Ok((login.token, login.user))
+        Err(CloudError::Request(
+            "password login is retired; sign in via browser SSO or a pairing code".into(),
+        ))
     }
 
     /// Redeems a one-time pairing code (`g1|<server_url>|<secret>`) for a

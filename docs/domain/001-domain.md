@@ -69,7 +69,7 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Admin | A Member granted the `admin` role by Keycloak | `role = 'admin'` |
 | Team | A group of Members synced from Keycloak `groups` | `teams` + `team_members` |
 | Agent | A registered kagent Agent and its Guild metadata | `agents` |
-| Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `agents.generative_ui`, `packages/genui` |
+| Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `agents.generative_ui` |
 | Memory bank | A scoped store for remembered context | Hindsight bank |
 | Thread | A conversation of a Member | `chats` + `agent_threads` |
 | Thread event | One row of a Thread's append-only log | `thread_events` |

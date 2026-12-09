@@ -76,7 +76,7 @@ A Member's installed Skills converge to `~/.agents/skills` on every paired Machi
 
 When Generated UI is enabled, Guild automatically injects OpenUI fence grammar and component guidance into per-Turn system instructions via `https://guild.dev/extensions/turn-instructions/v1` (`{{GUILD_INSTRUCTIONS}}`).
 
-Replies remain Markdown. Fenced blocks tagged `openui` stream and render in place using the `packages/genui` component library (layout, content, charts/tables, and interactive forms). Programs can use local `$variables` with `@Set`/`@Reset`, `@ToAssistant(message)` (sends a Member message into the Thread queue), and `@OpenUrl(url)` (`http`, `https`, or `mailto` only). Blocks never execute tools directly.
+Replies remain Markdown. Fenced blocks tagged `openui` stream and render in place using the client's OpenUI component library (layout, content, charts/tables, and interactive forms). Programs can use local `$variables` with `@Set`/`@Reset`, `@ToAssistant(message)` (sends a Member message into the Thread queue), and `@OpenUrl(url)` (`http`, `https`, or `mailto` only). Blocks never execute tools directly.
 
 Images in Generated UI and Markdown render from Guild attachments (`attachment:<id>`), inline `data:image` URLs, or remote `http(s)` URLs governed by the **remote-image policy** (`GUILD_REMOTE_IMAGES`, default `auto`, with per-Org override via Control Center `PUT /api/v1/org/remote-images`): `auto` loads immediately, `click` shows a placeholder with the full URL until clicked, and `never` displays the description and full URL only.
 

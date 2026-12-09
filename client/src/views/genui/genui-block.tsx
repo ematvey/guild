@@ -8,7 +8,7 @@
 import { Component, useCallback, useContext, useState, type ReactNode } from "react";
 import { Renderer, type ParseResult } from "@openuidev/react-lang";
 import { openExternal } from "../../lib/open-external";
-import { GENUI_FENCES } from "@guild/genui";
+import { GENUI_FENCES } from "./spec";
 import { genuiReactLibrary } from "./components";
 import {
   GenuiAnswerContext,

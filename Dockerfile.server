@@ -12,13 +12,11 @@ COPY client/package.json ./client/
 COPY controlcenter/package.json ./controlcenter/
 COPY packages/ui/package.json ./packages/ui/
 COPY packages/wire/package.json ./packages/wire/
-COPY packages/genui/package.json ./packages/genui/
 
 RUN npm ci --no-audit --no-fund
 
 COPY packages/ui ./packages/ui
 COPY packages/wire ./packages/wire
-COPY packages/genui ./packages/genui
 COPY client/index.html client/tsconfig.json client/vite.config.ts ./client/
 COPY client/public ./client/public
 COPY client/src ./client/src

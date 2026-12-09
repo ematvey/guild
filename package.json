@@ -5,18 +5,12 @@
     "client",
     "controlcenter",
     "packages/ui",
-    "packages/wire",
-    "packages/genui"
+    "packages/wire"
   ],
   "scripts": {
     "build:control": "npm run build --workspace @guild/control-center",
     "coherence": "python3 scripts/coherence/check.py check",
     "coherence:report": "python3 scripts/coherence/check.py report"
-  },
-  "overrides": {
-    "@earendil-works/chord": {
-      "ws": "^8.22.0"
-    }
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.4",

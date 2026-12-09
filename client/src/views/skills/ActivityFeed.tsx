@@ -4,15 +4,11 @@
 // refetches on mount and whenever the pill changes.
 
 import { useEffect, useState } from "react";
-import { useSkillActivityEvents } from "../../../client/src/views/skills/skills-store";
+import { useSkillActivityEvents } from "./skills-store";
 import { Download, EyeOff, GitFork, Pin, RefreshCw, Upload, type LucideIcon } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
-import {
-  skillsActivity,
-  type SkillActivityEvent,
-  type SkillActivityFilter,
-} from "../../../client/src/views/skills/skills-api";
+import { skillsActivity, type SkillActivityEvent, type SkillActivityFilter } from "./skills-api";
 
 /** Which row shape an event kind renders as; null for kinds the feed
  *  does not show. */

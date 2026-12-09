@@ -2,7 +2,7 @@
 // reply may carry an `openui` block, the OpenUI Lang syntax, and the
 // component signatures generated from the library.
 
-import { GENUI_COMPONENTS, genuiLibrary, type GenuiComponentName } from "./library.js";
+import { GENUI_COMPONENTS, genuiLibrary, type GenuiComponentName } from "./library";
 
 /** The fence language of a Generated UI block. `openui-lang` is accepted
  *  too, since that is the name the upstream prompt examples use. */
