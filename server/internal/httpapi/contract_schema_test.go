@@ -709,4 +709,124 @@ func TestProtocolSchemaContracts(t *testing.T) {
 			"activity_list", "activity_conversation", "activity_run",
 		}, false)
 	})
+
+	t.Run("ControlCenterAdminOnlyAccess", func(t *testing.T) {
+		oidcSrv.SetProfile(testutil.MockOIDCProfile{
+			Subject:       "kc-contract-member",
+			Email:         "bob@example.com",
+			EmailVerified: true,
+			Name:          "Bob Member",
+			Roles:         []string{},
+			Groups:        []string{"/engineering"},
+		})
+		memberToken, _, _ := performOIDCLogin(t, srv.URL, fx.OrgID)
+
+		doStatus := func(method, path, bearer string, hdrs map[string]string) int {
+			t.Helper()
+			req, err := http.NewRequest(method, srv.URL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bearer != "" {
+				req.Header.Set("Authorization", "Bearer "+bearer)
+			}
+			for k, v := range hdrs {
+				req.Header.Set(k, v)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s: %v", method, path, err)
+			}
+			defer resp.Body.Close()
+			return resp.StatusCode
+		}
+
+		// Non-admin member is blocked (403) from Control Center API routes and WS tickets.
+		for _, tc := range []struct {
+			method string
+			path   string
+			hdrs   map[string]string
+		}{
+			{http.MethodGet, "/api/v1/control/agents", nil},
+			{http.MethodGet, "/api/v1/control/skills", nil},
+			{http.MethodGet, "/api/v1/control/apps", nil},
+			{http.MethodGet, "/api/v1/control/org", nil},
+			{http.MethodGet, "/api/v1/control/usage", nil},
+			{http.MethodPost, "/api/v1/control/ws/ticket", nil},
+			{http.MethodPost, "/api/v1/ws/ticket", map[string]string{"X-Guild-Client-Surface": "control"}},
+			{http.MethodPost, "/api/v1/ws/ticket?surface=control", nil},
+		} {
+			if st := doStatus(tc.method, tc.path, memberToken, tc.hdrs); st != http.StatusForbidden {
+				t.Errorf("non-admin %s %s = %d, want 403", tc.method, tc.path, st)
+			}
+		}
+
+		// Non-admin member cannot upgrade a Control Center WS even with a generic/work ticket.
+		mintReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/ws/ticket", nil)
+		mintReq.Header.Set("Authorization", "Bearer "+memberToken)
+		mintResp, err := http.DefaultClient.Do(mintReq)
+		if err != nil || mintResp.StatusCode != http.StatusOK {
+			t.Fatalf("mint member work ticket failed: err=%v status=%v", err, mintResp)
+		}
+		var t1 struct{ Ticket string `json:"ticket"` }
+		_ = json.NewDecoder(mintResp.Body).Decode(&t1)
+		mintResp.Body.Close()
+		wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+		if conn, resp, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+t1.Ticket+"&surface=control", nil); err == nil {
+			conn.Close()
+			t.Fatalf("expected non-admin /api/v1/ws?surface=control upgrade to fail")
+		} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Errorf("non-admin /api/v1/ws?surface=control status = %v, want 403", resp)
+		}
+
+		mintReq2, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/ws/ticket", nil)
+		mintReq2.Header.Set("Authorization", "Bearer "+memberToken)
+		mintResp2, _ := http.DefaultClient.Do(mintReq2)
+		var t2 struct{ Ticket string `json:"ticket"` }
+		_ = json.NewDecoder(mintResp2.Body).Decode(&t2)
+		mintResp2.Body.Close()
+		if conn, resp, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/control/ws?ticket="+t2.Ticket, nil); err == nil {
+			conn.Close()
+			t.Fatalf("expected non-admin /api/v1/control/ws upgrade to fail")
+		} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Errorf("non-admin /api/v1/control/ws status = %v, want 403", resp)
+		}
+
+		// Non-admin member can still check /api/v1/control/auth/me (so Control Center renders access denied)
+		// and use normal Work routes.
+		for _, tc := range []struct {
+			method string
+			path   string
+		}{
+			{http.MethodGet, "/api/v1/control/auth/me"},
+			{http.MethodGet, "/api/v1/control/health"},
+			{http.MethodGet, "/api/v1/work/threads"},
+			{http.MethodGet, "/api/v1/work/skills"},
+			{http.MethodGet, "/api/v1/work/apps"},
+			{http.MethodPost, "/api/v1/work/ws/ticket"},
+		} {
+			if st := doStatus(tc.method, tc.path, memberToken, nil); st != http.StatusOK {
+				t.Errorf("non-admin %s %s = %d, want 200", tc.method, tc.path, st)
+			}
+		}
+
+		// Admin continues to access Control Center API and WS normally.
+		if st := doStatus(http.MethodGet, "/api/v1/control/agents", token, nil); st != http.StatusOK {
+			t.Errorf("admin GET /api/v1/control/agents = %d, want 200", st)
+		}
+		adminTicketReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/control/ws/ticket", nil)
+		adminTicketReq.Header.Set("Authorization", "Bearer "+token)
+		adminTicketResp, err := http.DefaultClient.Do(adminTicketReq)
+		if err != nil || adminTicketResp.StatusCode != http.StatusOK {
+			t.Fatalf("admin POST /api/v1/control/ws/ticket failed: err=%v resp=%v", err, adminTicketResp)
+		}
+		var at struct{ Ticket string `json:"ticket"` }
+		_ = json.NewDecoder(adminTicketResp.Body).Decode(&at)
+		adminTicketResp.Body.Close()
+		conn, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/control/ws?ticket="+at.Ticket, nil)
+		if err != nil {
+			t.Fatalf("admin /api/v1/control/ws dial failed: %v", err)
+		}
+		conn.Close()
+	})
 }

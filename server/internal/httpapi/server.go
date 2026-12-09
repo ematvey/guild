@@ -666,6 +666,9 @@ func NewApp(
 	hubOpts := []hub.HandlerOption{
 		hub.WithMachineRegistry(&hubMachineRegistryAdapter{store: machinesStore, liveHub: liveHub}),
 		hub.WithSessionValidator(&hubSessionValidatorAdapter{authStore: authStore, recheck: recheck}),
+		hub.WithControlSurfaceCheck(func(r *http.Request) bool {
+			return SurfaceFromContext(r.Context()) == SurfaceControl
+		}),
 	}
 	if opt.wsRevalidateInterval > 0 {
 		hubOpts = append(hubOpts, hub.WithRevalidateInterval(opt.wsRevalidateInterval))
@@ -736,7 +739,7 @@ func NewApp(
 	chain := recoveryMiddleware(logger,
 		corsMiddleware(
 			bodyLimitMiddleware(
-				surfaceMiddleware(root),
+				surfaceMiddleware(root, authHandler.RequireAdmin),
 			),
 		),
 	)

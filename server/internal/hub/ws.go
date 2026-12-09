@@ -53,6 +53,13 @@ func WithRevalidateInterval(d time.Duration) HandlerOption {
 	}
 }
 
+// WithControlSurfaceCheck identifies HTTP requests routed through the Control Center surface.
+func WithControlSurfaceCheck(fn func(*http.Request) bool) HandlerOption {
+	return func(h *Handler) {
+		h.isControl = fn
+	}
+}
+
 // Handler serves POST /api/v1/ws/ticket and GET /api/v1/ws upgrades.
 type Handler struct {
 	hub                *LiveHub
@@ -61,6 +68,7 @@ type Handler struct {
 	store              *threads.Store
 	machines           MachineRegistry
 	sessions           SessionValidator
+	isControl          func(*http.Request) bool
 	revalidateInterval time.Duration
 	logger             *slog.Logger
 	upgrader           websocket.Upgrader
@@ -118,10 +126,16 @@ func (h *Handler) handleMintTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	surface := ""
-	if hdr := strings.TrimSpace(r.Header.Get("X-Guild-Client-Surface")); strings.EqualFold(hdr, "guild") || strings.EqualFold(hdr, "work") {
+	if h.isControl != nil && h.isControl(r) {
+		surface = "control"
+	} else if hdr := strings.TrimSpace(r.Header.Get("X-Guild-Client-Surface")); strings.EqualFold(hdr, "guild") || strings.EqualFold(hdr, "work") {
 		surface = "work"
 	} else if strings.EqualFold(hdr, "control") {
 		surface = "control"
+	} else if qSurf := strings.TrimSpace(r.URL.Query().Get("surface")); strings.EqualFold(qSurf, "control") {
+		surface = "control"
+	} else if strings.EqualFold(qSurf, "work") || strings.EqualFold(qSurf, "guild") {
+		surface = "work"
 	}
 	var sessionHash string
 	if hdr := r.Header.Get("Authorization"); strings.HasPrefix(hdr, "Bearer ") {
@@ -138,6 +152,10 @@ func (h *Handler) handleMintTicket(w http.ResponseWriter, r *http.Request) {
 				expiresAt = exp
 			}
 		}
+	}
+	if surface == "control" && user.Role != "admin" {
+		writeWSErr(w, http.StatusForbidden, "forbidden", "admin access required for Control Center")
+		return
 	}
 	ticket := h.tickets.Mint(TicketIdentity{
 		User:        user,
@@ -183,6 +201,22 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 			identity.ExpiresAt = exp
 		}
 	}
+
+	surface := identity.Surface
+	if h.isControl != nil && h.isControl(r) {
+		surface = "control"
+	} else if qSurf := strings.TrimSpace(q.Get("surface")); surface == "" && qSurf != "" {
+		if strings.EqualFold(qSurf, "control") {
+			surface = "control"
+		} else if strings.EqualFold(qSurf, "work") || strings.EqualFold(qSurf, "guild") {
+			surface = "work"
+		}
+	}
+	if surface == "control" && identity.User.Role != "admin" {
+		writeWSErr(w, http.StatusForbidden, "forbidden", "admin access required for Control Center")
+		return
+	}
+	identity.Surface = surface
 
 	machineID := strings.TrimSpace(q.Get("machine_id"))
 	instanceID := strings.TrimSpace(q.Get("instance_id"))
@@ -344,6 +378,10 @@ func (h *Handler) revalidateSession(
 	member.SetUser(liveUser)
 	if h.feed != nil && prevUser != nil && prevUser.Role != liveUser.Role {
 		h.feed.HandleRoleChange(ctx, member, prevUser, liveUser)
+	}
+	if member.Surface == "control" && liveUser.Role != "admin" {
+		member.Sink.SignalShutdown()
+		return liveUser, true
 	}
 	return liveUser, true
 }

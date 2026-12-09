@@ -31,8 +31,9 @@ func SurfaceFromContext(ctx context.Context) Surface {
 }
 
 var (
-	reSharedIdentity = regexp.MustCompile(`^/(?:auth/(?:logout|refresh|me|oidc/(?:status|login|callback))|ws/ticket)$`)
-	reSharedCommon   = regexp.MustCompile(`^/(?:orgs/[^/]+/logo$|org/logo$|org$|access(?:/|$)|apps(?:/|$)|health$|updates/latest\.json$)`)
+	reSharedIdentity     = regexp.MustCompile(`^/(?:auth/(?:logout|refresh|me|oidc/(?:status|login|callback))|ws/ticket)$`)
+	reControlAdminBypass = regexp.MustCompile(`^/(?:auth/(?:logout|refresh|me|oidc/(?:status|login|callback))|health|ws|org/logo|orgs/[^/]+/logo)$`)
+	reSharedCommon       = regexp.MustCompile(`^/(?:orgs/[^/]+/logo$|org/logo$|org$|access(?:/|$)|apps(?:/|$)|health$|updates/latest\.json$)`)
 	reWorkOnly       = regexp.MustCompile(`^/(?:threads|attachments|tool_artifacts|api-keys|projects|machines|sidebar|releases|push|me|preview_link|mcp|routines|ws)(?:/|$)`)
 	reWorkAuth       = regexp.MustCompile(`^/auth/(?:pair|pairing-tokens)(?:/|$)`)
 	reControlOnly    = regexp.MustCompile(`^/(?:admin|activity|usage|api-keys|mcp|registry|events|org|runs|agents|skills|ws)(?:/|$)`)
@@ -78,8 +79,13 @@ func allowControlRoute(method, suffix string) bool {
 }
 
 // surfaceMiddleware rewrites /api/v1/work/* and /api/v1/control/* to /api/v1/* after
-// enforcing each surface's route allowlist, and enforces x-guild-client-surface: guild.
-func surfaceMiddleware(next http.Handler) http.Handler {
+// enforcing each surface's route allowlist, enforces admin-only access for Control Center,
+// and enforces x-guild-client-surface: guild.
+func surfaceMiddleware(next http.Handler, requireAdmin func(http.Handler) http.Handler) http.Handler {
+	adminNext := next
+	if requireAdmin != nil {
+		adminNext = requireAdmin(next)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 
@@ -103,7 +109,11 @@ func surfaceMiddleware(next http.Handler) http.Handler {
 			}
 			r2 := r.Clone(context.WithValue(r.Context(), surfaceKey{}, SurfaceControl))
 			r2.URL.Path = "/api/v1" + suffix
-			next.ServeHTTP(w, r2)
+			if reControlAdminBypass.MatchString(suffix) {
+				next.ServeHTTP(w, r2)
+				return
+			}
+			adminNext.ServeHTTP(w, r2)
 			return
 		}
 

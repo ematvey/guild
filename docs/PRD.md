@@ -21,7 +21,7 @@ Product surfaces:
   the webview is a pure interface that owns context assembly.
 - **Web UI** — served by the org server; a browser tab is a full chat client
   with the same work navigation as the desktop app.
-- **Control Center** — role-scoped web app for workspace and agent setup,
+- **Control Center** — admin-only web app for workspace and agent setup,
   integration configuration, usage, and administrative activity. It is built
   independently and served at `/control`. The desktop ships the Work frontend.
 - **Headless CLI / engine callers** — scripts and tools that drive the local
@@ -316,8 +316,11 @@ A browser tab is a full chat client.
 - A web chat with no project runs tools in the server sandbox.
 
 **PRD-26 — Admin surfaces.**
-Members with access open the web Control Center at `/control` for configuration
-they can manage; admins manage workspace-wide settings there.
+Only Guild admins (members holding the configured Keycloak OIDC admin role,
+default `guild-admin`) may open the web Control Center at `/control`. Non-admin
+members are denied access (`403 Forbidden` on Control Center API and WebSocket
+routes, and an access-denied screen in the Control Center SPA) and stay in the
+Work client, which hides Control Center navigation from non-admins.
 
 - Workspace settings (name, logo, remote-image policy), Thread and Routine
   target kagent Agents, Guild-managed AgentTemplates, registry review, Skills,

@@ -1788,33 +1788,18 @@ func TestHubAndAdapterReviewFixesE2E(t *testing.T) {
 		return hasActList && hasActConv && hasActRun
 	})
 
-	// Bob (non-admin) syncing Alice's Activity conversation & run must receive detail:null & activity_run_unavailable!
-	bobCtrlWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+mintTicket(bobTok, "control"), nil)
+	// Bob (non-admin) is denied access to Control Center WS tickets (403 Forbidden).
+	bobCtrlReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/ws/ticket", nil)
+	bobCtrlReq.Header.Set("Authorization", "Bearer "+bobTok)
+	bobCtrlReq.Header.Set("X-Guild-Client-Surface", "control")
+	bobCtrlResp, err := http.DefaultClient.Do(bobCtrlReq)
 	if err != nil {
-		t.Fatalf("dial bob control ws: %v", err)
+		t.Fatalf("bob control ws ticket request: %v", err)
 	}
-	defer bobCtrlWS.Close()
-	bobCtrlRec := startReader(bobCtrlWS)
-
-	_ = bobCtrlWS.WriteJSON(map[string]any{
-		"type":             "sync",
-		"chat_id":          nil,
-		"activity_chat_id": aliceChatID,
-		"run_id":           runID,
-	})
-	waitForCondition(t, 3*time.Second, "bob denied foreign activity conversation & run", func() bool {
-		hasNullConv := hasFrame(bobCtrlRec, func(f map[string]any) bool {
-			if f["type"] != "activity_conversation" || f["chat_id"] != aliceChatID {
-				return false
-			}
-			_, hasDetail := f["detail"]
-			return hasDetail && f["detail"] == nil
-		})
-		hasRunUnavail := hasFrame(bobCtrlRec, func(f map[string]any) bool {
-			return f["type"] == "activity_run_unavailable" && f["run_id"] == runID
-		})
-		return hasNullConv && hasRunUnavail
-	})
+	bobCtrlResp.Body.Close()
+	if bobCtrlResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for non-admin bob control ws ticket, got %d", bobCtrlResp.StatusCode)
+	}
 
 	// Trigger live NOTIFY on guild_activity_list & guild_thread_events -> Alice Control WS receives fresh updates!
 	beforeCtrlCount := func() int {
@@ -2412,12 +2397,12 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 	defer bobWorkWS.Close()
 	bobWorkRec := startReader(bobWorkWS)
 
-	aliceCtrlWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+mintTicket(aliceTok, "control"), nil)
+	adminCtrlWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+mintTicket(bobTok, "control"), nil)
 	if err != nil {
-		t.Fatalf("dial alice control ws: %v", err)
+		t.Fatalf("dial admin control ws: %v", err)
 	}
-	defer aliceCtrlWS.Close()
-	aliceCtrlRec := startReader(aliceCtrlWS)
+	defer adminCtrlWS.Close()
+	adminCtrlRec := startReader(adminCtrlWS)
 
 	// Alice syncs childChatID -> sync bracket includes BOTH subagent_tree (child + grandchild)
 	// and chat_tree (parent=root, origin=origin, agent_name=Researcher, status=running, own=true).
@@ -2486,12 +2471,12 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 			return f["type"] == "sync_done" && f["chat_id"] == rootChatID
 		})
 	})
-	_ = aliceCtrlWS.WriteJSON(map[string]any{
+	_ = adminCtrlWS.WriteJSON(map[string]any{
 		"type":          "sync",
 		"activity_list": map[string]any{"period": "7d", "query": "", "background": false, "limit": 50},
 	})
-	waitForCondition(t, 4*time.Second, "alice control initial activity_list", func() bool {
-		return hasFrame(aliceCtrlRec, func(f map[string]any) bool {
+	waitForCondition(t, 4*time.Second, "admin control initial activity_list", func() bool {
+		return hasFrame(adminCtrlRec, func(f map[string]any) bool {
 			return f["type"] == "activity_list"
 		})
 	})
@@ -2531,7 +2516,7 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 	//    and Activity subscriptions respecting Work vs Control surfaces.
 	// -------------------------------------------------------------------------
 	clearFrames(aliceWorkRec)
-	clearFrames(aliceCtrlRec)
+	clearFrames(adminCtrlRec)
 
 	if _, err := pool.Exec(ctx,
 		`SELECT pg_terminate_backend(pid)
@@ -2561,7 +2546,7 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 			}
 		}
 		for _, c := range wantCtrl {
-			if !hasFrame(aliceCtrlRec, func(f map[string]any) bool { return f["type"] == c }) {
+			if !hasFrame(adminCtrlRec, func(f map[string]any) bool { return f["type"] == c }) {
 				return false
 			}
 		}
@@ -2578,7 +2563,7 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 		"thread_list", "archived_thread_list", "project_list", "machine_list",
 		"thread_state", "chat_tree", "subagent_tree", "context_usage",
 	} {
-		if hasFrame(aliceCtrlRec, func(f map[string]any) bool { return f["type"] == forbidden }) {
+		if hasFrame(adminCtrlRec, func(f map[string]any) bool { return f["type"] == forbidden }) {
 			t.Fatalf("control socket received work-only frame %q on LISTEN reconnect", forbidden)
 		}
 	}

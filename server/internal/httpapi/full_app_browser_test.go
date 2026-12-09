@@ -641,12 +641,14 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		Roles:         []string{},
 		Groups:        []string{"/engineering"},
 	}
-	memberRoutes := []string{
+	memberWorkRoutes := []string{
 		"/chats",
 		"/chats/new",
 		"/skills",
 		"/apps",
 		"/settings/account",
+	}
+	memberControlDeniedRoutes := []string{
 		"/control/",
 		"/control/agents",
 		"/control/skills",
@@ -723,7 +725,62 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 			t.Errorf("live chat turn produced HTTP >= 400 responses: %v", bad)
 		}
 	})
-	t.Run("MemberBothSurfaces", func(t *testing.T) {
-		checkRoutes(t, "guild-smoke-member", memberProfile, memberRoutes)
+	t.Run("MemberWorkAndControlDenied", func(t *testing.T) {
+		checkRoutes(t, "guild-smoke-member-work", memberProfile, memberWorkRoutes)
+
+		oidcSrv.SetProfile(memberProfile)
+		uniqueSession := fmt.Sprintf("guild-smoke-member-cc-%d", time.Now().UnixNano())
+		runAB := func(args ...string) string {
+			cmd := exec.CommandContext(ctx, "agent-browser", args...)
+			cmd.Env = append(os.Environ(), "AGENT_BROWSER_SESSION="+uniqueSession)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Logf("agent-browser %v error (%v): %s", args, err, string(out))
+			}
+			return string(out)
+		}
+		defer func() { _ = runAB("close") }()
+
+		runAB("open", baseURL+"/control/")
+		runAB("wait", "--load", "networkidle")
+		time.Sleep(1000 * time.Millisecond)
+		runAB("find", "role", "button", "click", "--name", "Continue with SSO")
+		runAB("wait", "--load", "networkidle")
+		time.Sleep(600 * time.Millisecond)
+		parsed, err := url.Parse(strings.TrimSpace(runAB("get", "url")))
+		if err != nil || parsed.Query().Get("state") == "" {
+			t.Fatalf("missing OIDC state: %v", err)
+		}
+		runAB("open", baseURL+"/api/v1/auth/oidc/callback?code=mock-code&state="+url.QueryEscape(parsed.Query().Get("state")))
+		runAB("wait", "--load", "networkidle")
+		time.Sleep(1000 * time.Millisecond)
+
+		for _, route := range memberControlDeniedRoutes {
+			httpMu.Lock()
+			badResponses = nil
+			httpMu.Unlock()
+			runAB("errors", "--clear")
+			runAB("console", "--clear")
+			runAB("open", baseURL+route)
+			runAB("wait", "--load", "networkidle")
+			time.Sleep(800 * time.Millisecond)
+			text := strings.TrimSpace(runAB("eval", "document.body.innerText"))
+			if !strings.Contains(text, "Admin access required") {
+				t.Errorf("non-admin route %s did not show 'Admin access required': %s", route, text)
+			}
+			if strings.Contains(text, "Conversations & routines") {
+				t.Errorf("non-admin route %s leaked Control Center navigation: %s", route, text)
+			}
+			errJSON := strings.TrimSpace(runAB("errors", "--json"))
+			if !strings.Contains(errJSON, `"errors":[]`) {
+				t.Errorf("non-admin route %s had page errors: %s", route, errJSON)
+			}
+			httpMu.Lock()
+			bad := append([]string(nil), badResponses...)
+			httpMu.Unlock()
+			if len(bad) > 0 {
+				t.Errorf("non-admin route %s triggered unexpected API >= 400 calls: %v", route, bad)
+			}
+		}
 	})
 }

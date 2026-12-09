@@ -24,6 +24,7 @@ import {
   Package,
   PanelLeft,
   ScrollText,
+  ShieldAlert,
 } from "lucide-react";
 import { ThemedToaster } from "@guild/ui/components/toaster";
 import { WebLogin, type Profile } from "../../client/src/components/web-login";
@@ -75,7 +76,7 @@ const SECTIONS = [
   { id: "managed-assistant" as const, label: "Shared prompt", icon: <ScrollText />, admin: true },
 ];
 
-function Management({ profile, signOut }: { profile: Profile; signOut: () => void }) {
+function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut: () => void; onDemoted: () => void }) {
   const member = useMemberProfile();
   const role = member?.role ?? profile.role;
   const admin = role === "admin";
@@ -105,6 +106,10 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         if (roleRef.current !== user.role) applyActivityList(null);
         roleRef.current = user.role;
         applyMemberProfile(user);
+        if (user.role !== "admin") {
+          connection.stop();
+          onDemoted();
+        }
       },
       onAgentList: applyAgentList,
       onAgentThreads: applyAgentThreads,
@@ -129,7 +134,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       socketRef.current = null;
       connection.stop();
     };
-  }, [signOut]);
+  }, [signOut, onDemoted]);
 
   useEffect(refresh, [route.agents, role, refresh]);
 
@@ -377,6 +382,36 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
   );
 }
 
+function AdminAccessRequired({ profile, signOut }: { profile: Profile; signOut: () => void }) {
+  return (
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-4 text-foreground">
+      <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 text-center shadow-sm">
+        <div className="mx-auto mb-4 flex size-11 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+          <ShieldAlert className="size-5" aria-hidden="true" />
+        </div>
+        <h1 className="text-lg font-semibold">Admin access required</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Guild Control Center is restricted to Guild administrators. Your account (
+          <span className="font-medium text-foreground">{profile.email}</span>) does not have the{" "}
+          <code className="rounded bg-muted px-1 py-0.5 text-xs">guild-admin</code> role.
+        </p>
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+          <Button asChild size="sm">
+            <a href="/chats">
+              Open Work
+              <ArrowUpRight className="size-4" />
+            </a>
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={signOut}>
+            <LogOut className="size-4" />
+            Sign out
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function ControlApp() {
   const [profile, setProfile] = useState<Profile | null>();
   useEffect(() => {
@@ -402,12 +437,17 @@ export default function ControlApp() {
       setProfile(null);
     });
   }, []);
+  const onDemoted = useCallback(() => {
+    setProfile((current) => (current ? { ...current, role: "member" } : current));
+  }, []);
   return (
     <ThemeProvider>
-      {profile === undefined ? null : profile ? (
-        <Management profile={profile} signOut={signOut} />
-      ) : (
+      {profile === undefined ? null : !profile ? (
         <WebLogin title="Guild Control Center" onLoggedIn={setProfile} />
+      ) : profile.role !== "admin" ? (
+        <AdminAccessRequired profile={profile} signOut={signOut} />
+      ) : (
+        <Management profile={profile} signOut={signOut} onDemoted={onDemoted} />
       )}
       <ThemedToaster />
     </ThemeProvider>

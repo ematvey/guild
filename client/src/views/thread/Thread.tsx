@@ -702,10 +702,16 @@ function ThreadView(props: ThreadProps) {
   // A route page takes the column right of the rail until the member returns to chat.
   const routePage = controlRoute ? (
     <RoutePage onOpenDrawer={openDrawerFromContent}>
-      <div className="m-auto flex flex-col items-center gap-4 p-4">
-        <Button onClick={() => openExternal(serverUrl() + routePath(route), { link: true })}>
-          Open Guild Control Center
-        </Button>
+      <div className="m-auto flex flex-col items-center gap-4 p-4 text-center">
+        {role === "admin" ? (
+          <Button onClick={() => openExternal(serverUrl() + routePath(route), { link: true })}>
+            Open Guild Control Center
+          </Button>
+        ) : (
+          <p className="max-w-sm text-sm text-muted-foreground">
+            Guild Control Center is restricted to Guild administrators.
+          </p>
+        )}
         <Button variant="ghost" onClick={() => switchTab("chats")}>
           Back to chats
         </Button>
@@ -861,10 +867,14 @@ function ThreadView(props: ThreadProps) {
         if (isMobile) setOpen(false);
         pushRoute({ overlay: { kind: "device" } });
       }}
-      onOpenControl={() => {
-        if (isMobile) setOpen(false);
-        pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: "users" });
-      }}
+      onOpenControl={
+        role === "admin"
+          ? () => {
+              if (isMobile) setOpen(false);
+              pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: "users" });
+            }
+          : undefined
+      }
       onOpenHelp={() => {
         if (isMobile) setOpen(false);
         pushRoute({ ...CHAT_ROOT, overlay: { kind: "onboard" } });

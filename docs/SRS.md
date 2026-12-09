@@ -192,8 +192,11 @@ A connect from a different user is rejected `foreign_owner`, and a
 
 **SRS-21 — Ticket auth.**
 Both browsers and Machines connect to `/api/v1/ws` (or `/api/v1/control/ws`
-for Control Center) with a single-use, 30-second-TTL ticket minted over
-authenticated HTTP (`POST /api/v1/ws/ticket` or `POST /api/v1/control/ws/ticket`);
+for Control Center, restricted to `admin` members) with a single-use,
+30-second-TTL ticket minted over authenticated HTTP (`POST /api/v1/ws/ticket`
+or `POST /api/v1/control/ws/ticket`); non-admin requests to `/api/v1/control/*`
+(outside `/auth/*` and `/health`) or Control Center WebSockets receive
+`403 Forbidden`.
 raw tokens never appear in the upgrade query string. Ticket state is in-memory
 (`server/internal/hub/tickets.go`). Session expiry mid-connection sends
 `auth_required` and closes.
