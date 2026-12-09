@@ -9,7 +9,7 @@ its machine tools and hosted-file egress policy, and can bind an existing
 organization MCP endpoint. kagent owns compilation and Session revision
 pinning. The Agent and AgentTemplate hold the desired configuration. Guild provisions
 the default Assistant if it is absent and applies admin edits to the Kubernetes
-resources. Startup leaves existing resources in place.
+resources. Startup leaves existing resources in place. See [Harness authoring](../harnesses.md) for image builds and runtime capabilities.
 
 Control Center lists Agents in the configured kagent namespace and identifies
 Guild provisioning from the owned resource marker. The installation

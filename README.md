@@ -35,6 +35,6 @@ Run `scripts/check.sh` for the full checks (requires `cargo-nextest`) or `script
 
 The clients and server live in `apps/`, the Rust engine in `crates/`, shared TypeScript libraries in `packages/`, and wire contracts in `protocol/`.
 
-[API and CLI examples](docs/api.md) · [Domain model](docs/domain/README.md) · [Desktop builds](docs/clients.md)
+[API and CLI examples](docs/api.md) · [Domain model](docs/domain/README.md) · [Desktop builds](docs/clients.md) · [Harness authoring](docs/harnesses.md)
 
 </details>
