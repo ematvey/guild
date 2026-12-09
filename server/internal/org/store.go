@@ -18,11 +18,15 @@ import (
 )
 
 const (
-	KVThreadKagentAgent  = "thread_kagent_agent"
-	KVRoutineKagentAgent = "routine_kagent_agent"
-	KVRemoteImages       = "remote_images"
-	KVWorkspaceName      = "workspace_name"
-	KVWorkspaceLogoKey   = "workspace_logo_key"
+	KVThreadKagentAgent       = "thread_kagent_agent"
+	KVRoutineKagentAgent      = "routine_kagent_agent"
+	KVRemoteImages            = "remote_images"
+	KVWorkspaceName           = "workspace_name"
+	KVWorkspaceLogoKey        = "workspace_logo_key"
+	KVManagedAssistantPrompt  = "managed_assistant_prompt"
+	KVManagedAssistantHarness = "managed_assistant_harness"
+	KVKagentAgentAvailability = "kagent_agent_availability"
+	KVKagentAgentDisplayNames = "kagent_agent_display_names"
 )
 
 var reKagentTarget = regexp.MustCompile(`^[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?/[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$`)
@@ -316,6 +320,70 @@ func (s *Store) ListEvents(ctx context.Context, orgID string, limit int) ([]Even
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// FirstOrgID returns the installation's primary organization ID, or "" if none exists.
+func (s *Store) FirstOrgID(ctx context.Context) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, "SELECT id::text FROM orgs ORDER BY created_at ASC LIMIT 1").Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// GetKV reads one org_kv entry for orgID.
+func (s *Store) GetKV(ctx context.Context, orgID, key string) (string, bool, error) {
+	var val string
+	err := s.pool.QueryRow(ctx, "SELECT value FROM org_kv WHERE org_id = $1 AND key = $2", orgID, key).Scan(&val)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return val, true, nil
+}
+
+// GetKVMulti reads multiple org_kv entries for orgID.
+func (s *Store) GetKVMulti(ctx context.Context, orgID string, keys ...string) (map[string]string, error) {
+	if len(keys) == 0 {
+		return map[string]string{}, nil
+	}
+	return s.loadKV(ctx, orgID, keys...)
+}
+
+// SetKV upserts one org_kv entry for orgID.
+func (s *Store) SetKV(ctx context.Context, orgID, key, value string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		return putKVTx(ctx, tx, orgID, key, value)
+	})
+}
+
+// SetKVAndNotify upserts one or more org_kv entries and emits guild_workspace_identity in one transaction.
+func (s *Store) SetKVAndNotify(ctx context.Context, orgID string, entries map[string]string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		for k, v := range entries {
+			if err := putKVTx(ctx, tx, orgID, k, v); err != nil {
+				return err
+			}
+		}
+		return notifyWorkspaceIdentityTx(ctx, tx, orgID)
+	})
+}
+
+// DeleteKV removes one org_kv entry for orgID.
+func (s *Store) DeleteKV(ctx context.Context, orgID, key string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		return deleteKVTx(ctx, tx, orgID, key)
+	})
+}
+
+// NotifyWorkspaceIdentity broadcasts a workspace identity refresh over PostgreSQL NOTIFY.
+func (s *Store) NotifyWorkspaceIdentity(ctx context.Context, orgID string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		return notifyWorkspaceIdentityTx(ctx, tx, orgID)
+	})
 }
 
 func (s *Store) loadKV(ctx context.Context, orgID string, keys ...string) (map[string]string, error) {

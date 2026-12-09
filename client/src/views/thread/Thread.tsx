@@ -1,4 +1,3 @@
-import { request } from "../../lib/api/request";
 // The thread view: transcript, composer and sidebar for one chat. State
 // lives in the hooks under thread/hooks/ and the chat stores, pure
 // derivations in the sibling modules, the parts in their own components, and
@@ -163,10 +162,6 @@ function ThreadView(props: ThreadProps) {
     () => pushRoute({ preview: previewRef, previewFull: !(route.previewFull === true) }),
     [pushRoute, previewRef, route.previewFull],
   );
-  useEffect(() => {
-    if (route.chatId === null) return;
-    void request("POST", `/api/v1/threads/${route.chatId}/surface`, {}).catch(() => {});
-  }, [route.chatId]);
   const chatId = route.chatId;
   const overlay = route.overlay;
   const thread = useThreadStore(chatId);

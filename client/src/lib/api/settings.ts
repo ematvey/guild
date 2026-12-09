@@ -11,8 +11,6 @@ export const SETTINGS_PATHS = {
   users: "/api/v1/admin/users",
   teams: "/api/v1/admin/teams",
   mcpServers: "/api/v1/mcp/servers",
-  registryMcp: "/api/v1/registry/mcp",
-  registryIntegration: "/api/v1/registry/integration",
   usageSummary: "/api/v1/usage/summary",
 } as const;
 

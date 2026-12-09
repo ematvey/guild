@@ -32,12 +32,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handl
 		}
 		return requireUser(fn)
 	}
-	mux.Handle("GET /api/v1/push/vapid-key", wrap(h.handleVAPIDKey))
 	mux.Handle("GET /api/v1/push/config", wrap(h.handleVAPIDKey))
 	mux.Handle("GET /api/v1/push/subscriptions", wrap(h.handleList))
-	mux.Handle("POST /api/v1/push/subscriptions", wrap(h.handleSubscribe))
 	mux.Handle("POST /api/v1/push/subscribe", wrap(h.handleSubscribe))
-	mux.Handle("DELETE /api/v1/push/subscriptions", wrap(h.handleUnsubscribe))
 	mux.Handle("POST /api/v1/push/unsubscribe", wrap(h.handleUnsubscribe))
 	mux.Handle("POST /api/v1/push/test", wrap(h.handleTest))
 }

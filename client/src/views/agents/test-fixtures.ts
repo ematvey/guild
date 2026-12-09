@@ -26,8 +26,6 @@ export function makeAgent(patch: Partial<Agent> = {}): Agent {
     is_personal: false,
     can_manage: false,
     team_ids: [],
-    integrations: [],
-    integration_warnings: [],
     deleted_at: null,
     purge_after: null,
     created_at: AT,

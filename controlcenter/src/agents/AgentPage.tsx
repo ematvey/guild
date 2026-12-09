@@ -199,7 +199,6 @@ export function AgentPage({
             agent={agent}
             manage={manage}
             viewer={viewer}
-            onOpenChat={onOpenChat}
             onDeleted={() => onNavigate({ view: "directory" })}
           />
         )}

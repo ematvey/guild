@@ -28,7 +28,6 @@ import {
   archiveAgent,
   deleteAgent,
   exportAgent,
-  openAssistant,
   restoreAgent,
   updateAgent,
   type Agent,
@@ -41,13 +40,11 @@ export function AgentSettings({
   manage,
   viewer,
   onDeleted,
-  onOpenChat,
 }: {
   agent: Agent;
   manage: boolean;
   viewer: Viewer;
   onDeleted: () => void;
-  onOpenChat?: (chatId: string) => void;
 }) {
   const agentResources = (
     agent.resources && typeof agent.resources === "object" && !Array.isArray(agent.resources) ? agent.resources : {}
@@ -105,26 +102,10 @@ export function AgentSettings({
         </label>
         <p className="mt-2 text-xs text-muted-foreground">Opens a dedicated conversation for this agent.</p>
         {assistantEnabled && (
-          <>
-            {!agent.is_personal && (
-              <Button
-                className="mt-3"
-                variant="outline"
-                disabled={onOpenChat === undefined}
-                onClick={() => {
-                  void openAssistant(agent.id)
-                    .then(({ chat_id }) => onOpenChat?.(chat_id))
-                    .catch((error: unknown) => setError(error instanceof Error ? error.message : String(error)));
-                }}
-              >
-                Open assistant
-              </Button>
-            )}
-            <p className="mt-3 text-xs text-muted-foreground">
-              Shared agents use their granted integrations and do not support account impersonation. New integration
-              grants start read-only.
-            </p>
-          </>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Shared agents use their granted integrations and do not support account impersonation. New integration
+            grants start read-only.
+          </p>
         )}
       </Section>
       <Section title="Agent configuration">

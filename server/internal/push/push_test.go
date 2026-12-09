@@ -111,11 +111,11 @@ func TestVAPIDAndPushRoutes(t *testing.T) {
 	}
 	handler.RegisterRoutes(mux, requireUser)
 
-	// GET /api/v1/push/vapid-key
+	// GET /api/v1/push/config
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/push/vapid-key", nil))
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/push/config", nil))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET vapid-key status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("GET push/config status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var keyResp struct {
 		PublicKey string `json:"public_key"`
@@ -125,7 +125,7 @@ func TestVAPIDAndPushRoutes(t *testing.T) {
 		t.Fatalf("vapid public key mismatch: got %q want %q", keyResp.PublicKey, keys1.PublicKey)
 	}
 
-	// POST /api/v1/push/subscriptions
+	// POST /api/v1/push/subscribe
 	subBody := map[string]any{
 		"device_id": "browser-1",
 		"endpoint":  "https://fcm.googleapis.com/fcm/send/example-token-1",
@@ -137,7 +137,7 @@ func TestVAPIDAndPushRoutes(t *testing.T) {
 	}
 	b, _ := json.Marshal(subBody)
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/push/subscriptions", bytes.NewReader(b)))
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/push/subscribe", bytes.NewReader(b)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST subscribe status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -159,12 +159,12 @@ func TestVAPIDAndPushRoutes(t *testing.T) {
 		t.Fatalf("POST push test status=%d sent=%d", rec.Code, sender.count())
 	}
 
-	// DELETE /api/v1/push/subscriptions
+	// POST /api/v1/push/unsubscribe
 	delBody, _ := json.Marshal(map[string]string{"endpoint": "https://fcm.googleapis.com/fcm/send/example-token-1"})
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/push/subscriptions", bytes.NewReader(delBody)))
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/push/unsubscribe", bytes.NewReader(delBody)))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("DELETE subscription status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("POST unsubscribe status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	remaining, err := store.ForUser(ctx, user.ID)
 	if err != nil || len(remaining) != 0 {

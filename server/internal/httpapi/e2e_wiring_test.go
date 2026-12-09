@@ -781,9 +781,9 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	}
 
 	// Mint WS ticket and connect mock paired Machine socket.
-	st, mTicket := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ws-ticket", token, nil)
+	st, mTicket := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ws/ticket", token, nil)
 	if st != http.StatusOK {
-		t.Fatalf("mint machine ws-ticket failed: %d %v", st, mTicket)
+		t.Fatalf("mint machine ws/ticket failed: %d %v", st, mTicket)
 	}
 	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
 	machineWS, _, err := websocket.DefaultDialer.Dial(
@@ -902,9 +902,9 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	}
 	threadID := thr["id"].(string)
 
-	st, wsTicket := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ws-ticket", token, nil)
+	st, wsTicket := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ws/ticket", token, nil)
 	if st != http.StatusOK || wsTicket["ticket"] == "" {
-		t.Fatalf("POST /ws-ticket failed: %d %v", st, wsTicket)
+		t.Fatalf("POST /ws/ticket failed: %d %v", st, wsTicket)
 	}
 	memberWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+wsTicket["ticket"].(string), nil)
 	if err != nil {

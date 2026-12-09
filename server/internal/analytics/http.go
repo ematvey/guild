@@ -56,7 +56,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Usage (PostgreSQL-only, G17)
 	mux.Handle("GET /api/v1/usage", h.requireUser(http.HandlerFunc(h.handleUsageBreakdown)))
 	mux.Handle("GET /api/v1/usage/summary", h.requireUser(http.HandlerFunc(h.handleUsageSummary)))
-	mux.Handle("GET /api/v1/usage/timeseries", h.requireUser(http.HandlerFunc(h.handleUsageSeries)))
 	mux.Handle("GET /api/v1/usage/series", h.requireUser(http.HandlerFunc(h.handleUsageSeries)))
 
 	// Activity Conversations (PostgreSQL-only, G17)

@@ -20,7 +20,7 @@ describe("cache epoch guard", () => {
 
     // A lands after the clear: dropped, cache stays empty for account B.
     // (The writer checks cacheEpochChanged(epoch) before cache.set.)
-    expect(peekCached("/api/v1/gateway/keys")).toBeUndefined();
+    expect(peekCached("/api/v1/org")).toBeUndefined();
 
     // Account B's own requests capture the new epoch and write normally.
     const epochB = currentCacheEpoch();

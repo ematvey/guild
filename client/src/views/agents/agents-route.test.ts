@@ -100,16 +100,6 @@ describe("agents route contract", () => {
     expect(parseAgentsRoute("/")).toBeNull();
   });
 
-  it("canonicalizes a retired file link to its Agent overview", () => {
-    const route = parseAgentsRoute("/agents/a%2Fb/files/my%20notes/a%3Fb.md");
-    expect(route).toEqual({
-      view: "agent",
-      agentId: "a/b",
-      tab: "overview",
-    });
-    expect(agentsRoutePath(route!)).toBe("/agents/a%2Fb");
-  });
-
   it("keeps the canonical agent tab URL free of stale sub-page ids", () => {
     expect(agentsRoutePath(agentTabRoute("a1", "threads"))).toBe("/agents/a1/threads");
     expect(agentsRoutePath(agentTabRoute("a1", "overview"))).toBe("/agents/a1");

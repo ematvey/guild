@@ -21,7 +21,7 @@ const (
 	wsMaxMessage = 4 * 1024 * 1024
 )
 
-// Handler serves POST /api/v1/ws-ticket (and /api/v1/ws/ticket) and GET /api/v1/ws upgrades.
+// Handler serves POST /api/v1/ws/ticket and GET /api/v1/ws upgrades.
 type Handler struct {
 	hub      *LiveHub
 	tickets  *TicketStore
@@ -58,7 +58,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handl
 		}
 		return requireUser(fn)
 	}
-	mux.Handle("POST /api/v1/ws-ticket", wrap(h.handleMintTicket))
 	mux.Handle("POST /api/v1/ws/ticket", wrap(h.handleMintTicket))
 	mux.HandleFunc("GET /api/v1/ws", h.handleUpgrade)
 }

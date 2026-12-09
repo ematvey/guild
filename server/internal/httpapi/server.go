@@ -137,6 +137,7 @@ type App struct {
 	ThreadsStore      *threads.Store
 	KagentClient      *kagent.Client
 	KagentRuntime     *kagent.Runtime
+	KagentRegistry    *kagent.RegistryHandler
 	LiveHub           *hub.LiveHub
 	Tickets           *hub.TicketStore
 	Feed              *hub.FeedForwarder
@@ -456,6 +457,28 @@ func NewApp(
 		}),
 		kagent.WithLogger(logger),
 	)
+	kagentRegistrySvc := kagent.NewRegistryService(
+		cfg,
+		k8sMgr,
+		orgStore,
+		kagent.WithOpenUIPrompt(apps.OpenUIPrompt()),
+		kagent.WithMCPToolLister(mcpCatalogLister{client: mcpClient}),
+		kagent.WithGatewayTokenProvider(func(ctx context.Context) string {
+			if cfg.OIDC == nil {
+				return ""
+			}
+			u := auth.UserFromContext(ctx)
+			if u == nil || u.IdentityType != "oidc" {
+				return ""
+			}
+			adm, err := recheck.AdmissionIDToken(ctx, u)
+			if err != nil || adm == nil {
+				return ""
+			}
+			return adm.Token
+		}),
+	)
+	kagentRegistryHandler := kagent.NewRegistryHandler(kagentRegistrySvc, orgStore)
 
 	// 13. Threads HTTP handler wired to kagent.Runtime + Actor authenticator.
 	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, kagentRuntime, actorAuth)
@@ -607,6 +630,13 @@ func NewApp(
 
 	authHandler.RegisterRoutes(apiMux)
 	orgHandler.RegisterRoutes(apiMux)
+	kagentRegistryHandler.RegisterRoutes(apiMux, authHandler.RequireAdmin, func(ctx context.Context) (string, bool) {
+		u := auth.UserFromContext(ctx)
+		if u == nil {
+			return "", false
+		}
+		return u.OrgID, true
+	})
 	accessHandler.RegisterRoutes(apiMux)
 	projectsHandler.RegisterRoutes(apiMux)
 	machinesHandler.RegisterRoutes(apiMux)
@@ -674,6 +704,7 @@ func NewApp(
 		ThreadsStore:      threadsStore,
 		KagentClient:      kagentClient,
 		KagentRuntime:     kagentRuntime,
+		KagentRegistry:    kagentRegistryHandler,
 		LiveHub:           liveHub,
 		Tickets:           tickets,
 		Feed:              feed,
@@ -798,4 +829,26 @@ func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+type mcpCatalogLister struct {
+	client *mcp.Client
+}
+
+func (l mcpCatalogLister) ListCatalogTools(ctx context.Context, endpointURL string, headers map[string]string) ([]kagent.CatalogTool, error) {
+	if l.client == nil {
+		return nil, nil
+	}
+	_, tools, err := l.client.ListTools(ctx, endpointURL, headers)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]kagent.CatalogTool, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, kagent.CatalogTool{
+			Name:        t.Name,
+			Description: t.Description,
+		})
+	}
+	return out, nil
 }

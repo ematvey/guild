@@ -316,8 +316,3 @@ export async function getConversation(
     `/api/v1/activity/conversations/${encodeURIComponent(conversationId)}${suffix}`,
   );
 }
-
-/** Opens only this member's visible inbox, never the internal coordinator. */
-export function openAssistant(agentId?: string): Promise<{ agent_id: string; chat_id: string; thread_id: string }> {
-  return request("POST", "/api/v1/assistant", agentId === undefined ? {} : { agent_id: agentId });
-}

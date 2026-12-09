@@ -201,15 +201,8 @@ export interface Agent {
   /** The viewer manages this agent: the owner, an admin, or an `edit` entry.
    *  False on rows built for the whole org. */
   can_manage: boolean;
-  /** Teams granted this agent, at any level: the audience the Integration
-   *  warnings read. */
+  /** Teams granted this agent, at any level. */
   team_ids: string[];
-  /** The Integrations the agent's Turns see, each with its class ceiling.
-   *  Integrations are never implied by `tools_mode`. */
-  integrations: AgentIntegration[];
-  /** Where the agent gives someone more of an Integration than the
-   *  Integration's audience grants them. */
-  integration_warnings: IntegrationWarning[];
   deleted_at: string | null;
   purge_after: string | null;
   created_at: string;
@@ -218,23 +211,6 @@ export interface Agent {
 
 /** A tool's risk class: read < write < admin. */
 export type ToolClass = "read" | "write" | "admin";
-
-/** One entry of an agent's Integration list. */
-export interface AgentIntegration {
-  slug: string;
-  ceiling: ToolClass;
-}
-
-/** One subject the agent gives more of an Integration than the
- *  Integration's audience grants them. */
-export interface IntegrationWarning {
-  integration: string;
-  subject: "org" | "team" | "member";
-  subject_id: string | null;
-  subject_label: string;
-  ceiling: ToolClass;
-  granted: ToolClass | null;
-}
 
 /** One durable transcript step in a Run detail. */
 export interface AgentRunStep {

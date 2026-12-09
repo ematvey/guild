@@ -105,11 +105,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handl
 		}
 		wrap(h.handleDownloadToolArtifact).ServeHTTP(w, r)
 	}
-	mux.HandleFunc("GET /api/v1/tool-artifacts/{id}", downloadArtifact)
 	mux.HandleFunc("GET /api/v1/tool_artifacts/{id}", downloadArtifact)
 	mux.Handle("GET /api/v1/preview_link", wrap(h.handlePreviewLink))
-	mux.Handle("GET /api/v1/preview-links", wrap(h.handlePreviewLink))
-	mux.Handle("POST /api/v1/preview-links", wrap(h.handlePreviewLink))
 }
 
 func (h *Handler) handleCreateThread(w http.ResponseWriter, r *http.Request) {

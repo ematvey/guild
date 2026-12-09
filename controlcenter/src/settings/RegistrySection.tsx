@@ -16,7 +16,6 @@ import {
   registryItemPath,
   registryItemsPath,
   reviewRegistryItem,
-  SETTINGS_PATHS,
 } from "../../../client/src/lib/api/settings";
 import { ArrowUpRight, Package } from "lucide-react";
 import { toast } from "sonner";
@@ -78,8 +77,8 @@ export default function RegistrySection({ detail = null, onDetailChange }: Secti
 }
 
 function RegistryList({ onOpen }: { onOpen: (kind: Kind, slug: string) => void }) {
-  const mcp = useCachedGet<{ items: ItemRow[] }>(SETTINGS_PATHS.registryMcp);
-  const integration = useCachedGet<{ items: ItemRow[] }>(SETTINGS_PATHS.registryIntegration);
+  const mcp = useCachedGet<{ items: ItemRow[] }>(registryItemsPath("mcp"));
+  const integration = useCachedGet<{ items: ItemRow[] }>(registryItemsPath("integration"));
   const items: Record<Kind, ItemRow[] | null> = {
     mcp: mcp.data?.items ?? null,
     integration: integration.data?.items ?? null,

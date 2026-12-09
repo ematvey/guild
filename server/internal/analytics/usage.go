@@ -59,7 +59,7 @@ type UsageGroupRow struct {
 	CostUSD         *float64 `json:"cost_usd"`
 }
 
-// UsageSeriesRow is one bucketed point from GET /api/v1/usage/timeseries (and /series).
+// UsageSeriesRow is one bucketed point from GET /api/v1/usage/series.
 type UsageSeriesRow struct {
 	Bucket          string   `json:"bucket"`
 	Group           string   `json:"group"`

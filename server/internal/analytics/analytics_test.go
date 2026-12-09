@@ -196,9 +196,9 @@ func TestUsageAggregatesUnknownTokensAndScoping(t *testing.T) {
 		t.Fatalf("unexpected model rows: %+v", modelResp.Rows)
 	}
 
-	rec = doGet(bobAdmin, "/api/v1/usage/timeseries?bucket=day")
+	rec = doGet(bobAdmin, "/api/v1/usage/series?bucket=day")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("usage timeseries: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("usage series: %d %s", rec.Code, rec.Body.String())
 	}
 	var seriesResp struct {
 		Rows []analytics.UsageSeriesRow `json:"rows"`

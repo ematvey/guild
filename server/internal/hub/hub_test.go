@@ -258,7 +258,7 @@ func TestWebSocketSyncReconnectAndMachineDisplacement(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	mintTicket := func() string {
-		resp, err := http.Post(srv.URL+"/api/v1/ws-ticket", "application/json", nil)
+		resp, err := http.Post(srv.URL+"/api/v1/ws/ticket", "application/json", nil)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			t.Fatalf("mint ticket failed: err=%v resp=%v", err, resp)
 		}
