@@ -96,6 +96,10 @@ Members can access their own Routine runs through the existing Guild surfaces. K
 
 The Agent can recover or retry permitted actions within a run, subject to runtime policy. Count the final outcome of each scheduled run toward auto-pause. A successful run resets the consecutive-failure count. A separate policy to rerun an entire failed occurrence is outside this decision.
 
+## G10 decision
+
+Retire the Guild-managed background workers and coordinator for now. Remove their execution and management paths and delete historical records belonging to the retired coordinator and worker workflow. Scope the deletion to that workflow. Ordinary Member Threads and Routine run history are outside it. Verify that retired work cannot start and its history is removed. Implementation and data deletion are pending.
+
 ## Release decision
 
 The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.
