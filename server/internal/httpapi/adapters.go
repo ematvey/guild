@@ -755,6 +755,36 @@ type wireRunCounts struct {
 	FailedRuns int `json:"failed_runs"`
 }
 
+type wireSubagentNode struct {
+	ThreadID       string  `json:"thread_id"`
+	ChatID         string  `json:"chat_id"`
+	ParentThreadID *string `json:"parent_thread_id"`
+	AgentName      string  `json:"agent_name"`
+	Title          string  `json:"title"`
+	Depth          int     `json:"depth"`
+	Status         *string `json:"status"`
+}
+
+type wireChatTreeLink struct {
+	ChatID string `json:"chat_id"`
+	Title  string `json:"title"`
+}
+
+type wireChatTree struct {
+	ChatID    string            `json:"chat_id"`
+	Type      string            `json:"type"`
+	Title     string            `json:"title"`
+	AgentID   *string           `json:"agent_id"`
+	AgentName *string           `json:"agent_name"`
+	Status    *string           `json:"status"`
+	Depth     int               `json:"depth"`
+	Parent    *wireChatTreeLink `json:"parent"`
+	Origin    *wireChatTreeLink `json:"origin"`
+	Archived  bool              `json:"archived"`
+	Deleted   bool              `json:"deleted"`
+	Own       bool              `json:"own"`
+}
+
 func toWireActivityConversationRow(r analytics.ActivityConversationRow) wireActivityConversationRow {
 	cost := 0.0
 	if r.CostUSD != nil {
@@ -1041,6 +1071,202 @@ func buildSnapshotProviders(
 				return nil, nil, err
 			}
 			return ib, inb, nil
+		},
+		SubagentTree: func(ctx context.Context, orgID, chatID string) (json.RawMessage, error) {
+			if pool == nil || !crypto.IsUUID(chatID) {
+				return json.RawMessage("[]"), nil
+			}
+			rows, err := pool.Query(ctx,
+				`WITH RECURSIVE subtree AS (
+				   SELECT t.id, t.chat_id, t.parent_thread_id, t.agent_id, t.title, t.depth
+				   FROM agent_threads t
+				   JOIN chats root_c ON root_c.id = t.chat_id
+				   WHERE t.chat_id = $1::uuid AND ($2::text = '' OR root_c.org_id = $2::uuid)
+				   UNION ALL
+				   SELECT c.id, c.chat_id, c.parent_thread_id, c.agent_id, c.title, c.depth
+				   FROM agent_threads c
+				   JOIN subtree p ON c.parent_thread_id = p.id
+				 )
+				 SELECT s.id::text AS thread_id,
+				        s.chat_id::text AS chat_id,
+				        s.parent_thread_id::text AS parent_thread_id,
+				        a.name AS agent_name,
+				        COALESCE(NULLIF(sc.title, ''), s.title, '') AS title,
+				        s.depth,
+				        (SELECT r.status FROM agent_runs r
+				         WHERE r.thread_id = s.id
+				         ORDER BY r.created_at DESC, r.id DESC
+				         LIMIT 1) AS status
+				 FROM subtree s
+				 JOIN agents a ON a.id = s.agent_id
+				 LEFT JOIN chats sc ON sc.id = s.chat_id
+				 ORDER BY s.depth, s.id`,
+				chatID, orgID,
+			)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			nodes := make([]wireSubagentNode, 0)
+			for rows.Next() {
+				var n wireSubagentNode
+				if err := rows.Scan(&n.ThreadID, &n.ChatID, &n.ParentThreadID, &n.AgentName, &n.Title, &n.Depth, &n.Status); err != nil {
+					return nil, err
+				}
+				nodes = append(nodes, n)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			return json.Marshal(nodes)
+		},
+		ChatTree: func(ctx context.Context, orgID, chatID, viewerUserID string) (json.RawMessage, error) {
+			if pool == nil || !crypto.IsUUID(chatID) {
+				return nil, nil
+			}
+			var chatTitle string
+			var archived, deleted, own bool
+			err := pool.QueryRow(ctx,
+				`SELECT COALESCE(title, ''),
+				        archived_at IS NOT NULL AS archived,
+				        deleted_at IS NOT NULL AS deleted,
+				        user_id::text = $2 AS own
+				 FROM chats
+				 WHERE id = $1::uuid AND ($3::text = '' OR org_id = $3::uuid)`,
+				chatID, viewerUserID, orgID,
+			).Scan(&chatTitle, &archived, &deleted, &own)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+
+			var threadType, threadTitle, agentID, agentName string
+			var depth int
+			var runStatus, parentChatID, parentTitle, originChatID, originTitle *string
+			err = pool.QueryRow(ctx,
+				`SELECT t.type,
+				        COALESCE(NULLIF(tc.title, ''), t.title, '') AS title,
+				        t.depth,
+				        t.agent_id::text AS agent_id,
+				        a.name AS agent_name,
+				        (SELECT r.status FROM agent_runs r
+				         WHERE r.thread_id = t.id
+				         ORDER BY r.created_at DESC, r.id DESC
+				         LIMIT 1) AS run_status,
+				        p.chat_id::text AS parent_chat_id,
+				        COALESCE(NULLIF(pc.title, ''), p.title, '') AS parent_title,
+				        o.chat_id::text AS origin_chat_id,
+				        COALESCE(NULLIF(oc.title, ''), o.title, '') AS origin_title
+				 FROM agent_threads t
+				 JOIN agents a ON a.id = t.agent_id
+				 LEFT JOIN chats tc ON tc.id = t.chat_id
+				 LEFT JOIN agent_threads p ON p.id = t.parent_thread_id AND p.execution_role <> 'coordinator'
+				 LEFT JOIN chats pc ON pc.id = p.chat_id
+				 LEFT JOIN agent_threads o ON o.id = t.origin_thread_id AND o.execution_role <> 'coordinator'
+				 LEFT JOIN chats oc ON oc.id = o.chat_id
+				 WHERE t.chat_id = $1::uuid
+				 LIMIT 1`,
+				chatID,
+			).Scan(
+				&threadType, &threadTitle, &depth, &agentID, &agentName, &runStatus,
+				&parentChatID, &parentTitle, &originChatID, &originTitle,
+			)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return json.Marshal(wireChatTree{
+					ChatID:   chatID,
+					Type:     "user",
+					Title:    chatTitle,
+					Depth:    0,
+					Archived: archived,
+					Deleted:  deleted,
+					Own:      own,
+				})
+			}
+			if err != nil {
+				return nil, err
+			}
+			if threadType == "" {
+				threadType = "user"
+			}
+			tree := wireChatTree{
+				ChatID:    chatID,
+				Type:      threadType,
+				Title:     threadTitle,
+				AgentID:   &agentID,
+				AgentName: &agentName,
+				Status:    runStatus,
+				Depth:     depth,
+				Archived:  archived,
+				Deleted:   deleted,
+				Own:       own,
+			}
+			if parentChatID != nil && *parentChatID != "" {
+				pt := ""
+				if parentTitle != nil {
+					pt = *parentTitle
+				}
+				tree.Parent = &wireChatTreeLink{ChatID: *parentChatID, Title: pt}
+			}
+			if originChatID != nil && *originChatID != "" {
+				ot := ""
+				if originTitle != nil {
+					ot = *originTitle
+				}
+				tree.Origin = &wireChatTreeLink{ChatID: *originChatID, Title: ot}
+			}
+			return json.Marshal(tree)
+		},
+		TreeAffectedChats: func(ctx context.Context, orgID, chatID string) ([]string, error) {
+			if pool == nil || !crypto.IsUUID(chatID) {
+				return nil, nil
+			}
+			rows, err := pool.Query(ctx,
+				`WITH RECURSIVE up AS (
+				   SELECT t.id, t.parent_thread_id, t.chat_id
+				   FROM agent_threads t
+				   JOIN chats c ON c.id = t.chat_id
+				   WHERE t.chat_id = $1::uuid AND ($2::text = '' OR c.org_id = $2::uuid)
+				   UNION ALL
+				   SELECT p.id, p.parent_thread_id, p.chat_id
+				   FROM agent_threads p
+				   JOIN up ON p.id = up.parent_thread_id
+				 ),
+				 self_thread AS (
+				   SELECT t.id
+				   FROM agent_threads t
+				   JOIN chats c ON c.id = t.chat_id
+				   WHERE t.chat_id = $1::uuid AND ($2::text = '' OR c.org_id = $2::uuid)
+				 )
+				 SELECT DISTINCT chat_id::text
+				 FROM (
+				   SELECT chat_id FROM up
+				   UNION
+				   SELECT child.chat_id
+				   FROM agent_threads child
+				   JOIN self_thread st ON child.parent_thread_id = st.id
+				   UNION
+				   SELECT orig.chat_id
+				   FROM agent_threads orig
+				   JOIN self_thread st ON orig.origin_thread_id = st.id
+				 ) affected
+				 WHERE chat_id IS NOT NULL`,
+				chatID, orgID,
+			)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			out := make([]string, 0)
+			for rows.Next() {
+				var cid string
+				if err := rows.Scan(&cid); err != nil {
+					return nil, err
+				}
+				out = append(out, cid)
+			}
+			return out, rows.Err()
 		},
 		AgentRunByID: func(ctx context.Context, orgID, runID string) (json.RawMessage, error) {
 			if analyticsStore == nil || !crypto.IsUUID(runID) {

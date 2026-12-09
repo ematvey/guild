@@ -2138,3 +2138,448 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 		})
 	}
 }
+
+// TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync verifies end-to-end through httpapi.NewApp:
+//   - GET /api/v1/usage, /api/v1/usage/series, and /api/v1/usage/summary emit tokens_in/tokens_out
+//     wire fields alongside reasoning_tokens, cached_tokens, and unknown_count.
+//   - Member WebSocket sync emits chat_tree and subagent_tree inside sync_begin..sync_done from real
+//     PostgreSQL agent_threads, chats, and agent_runs rows (including parent, origin, and own flags),
+//     and pushes live tree updates to both the child chat and every ancestor chat.
+//   - PostgreSQL LISTEN reconnect republishes workspace identity, sidebar lists, domain catalogs,
+//     open Thread state/trees/context usage, and Activity subscriptions respecting surface allowlists.
+func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
+	pool, connStr := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	oidcSrv := testutil.NewMockOIDCServer("guild-client", "guild-secret", testutil.MockOIDCProfile{
+		Subject:       "kc-alice-r3",
+		Email:         "alice@example.com",
+		EmailVerified: true,
+		Name:          "Alice Example",
+		Roles:         []string{},
+		Groups:        []string{"/engineering"},
+	})
+	defer oidcSrv.Close()
+
+	a2a := newMockA2AServer()
+	defer a2a.Close()
+
+	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	defer notifyHub.Close()
+
+	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
+	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
+	cfg.Kagent.URL = a2a.srv.URL
+
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: "0.8.0-e2e", Commit: "0123456"},
+		pool,
+		s3.NewMemoryStore(),
+		masterKey,
+		nil,
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithPushSender(&noopPushSender{}),
+	)
+	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer app.Close(context.Background())
+
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+	cfg.APIURL = srv.URL
+	cfg.SelfBaseURL = srv.URL
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	// Authenticate Alice (member) and Bob (admin) via OIDC.
+	aliceTok, resp, body := performOIDCLogin(t, srv.URL, "")
+	if resp.StatusCode != http.StatusFound || aliceTok == "" {
+		t.Fatalf("Alice OIDC login failed: status=%d body=%s", resp.StatusCode, body)
+	}
+	st, meResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/auth/me", aliceTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("auth/me: %d %v", st, meResp)
+	}
+	aliceID := meResp["id"].(string)
+	orgID := meResp["org_id"].(string)
+
+	oidcSrv.SetProfile(testutil.MockOIDCProfile{
+		Subject:       "kc-bob-r3-admin",
+		Email:         "bob@example.com",
+		EmailVerified: true,
+		Name:          "Bob Example",
+		Roles:         []string{"guild-admin"},
+		Groups:        []string{"/engineering"},
+	})
+	bobTok, resp, body := performOIDCLogin(t, srv.URL, "")
+	if resp.StatusCode != http.StatusFound || bobTok == "" {
+		t.Fatalf("Bob OIDC login failed: status=%d body=%s", resp.StatusCode, body)
+	}
+
+	// -------------------------------------------------------------------------
+	// 1. Usage wire fields: tokens_in & tokens_out on breakdown, series, summary.
+	// -------------------------------------------------------------------------
+	inTok := int64(1200)
+	outTok := int64(350)
+	reasonTok := int64(80)
+	cacheTok := int64(100)
+	execKey1 := "e2e-usage-1"
+	execKey2 := "e2e-usage-2"
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO usage_events
+		   (id, org_id, user_id, execution_key, model, input_tokens, output_tokens, reasoning_tokens, cached_tokens, token_known)
+		 VALUES
+		   ($1, $2, $3, $4, 'gpt-5', $5, $6, $7, $8, true),
+		   ($9, $2, $3, $10, 'gpt-5', NULL, NULL, NULL, NULL, false)`,
+		crypto.UUIDv7(), orgID, aliceID, execKey1, inTok, outTok, reasonTok, cacheTok,
+		crypto.UUIDv7(), execKey2,
+	); err != nil {
+		t.Fatalf("insert usage_events: %v", err)
+	}
+
+	st, usageBreakdown := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/usage?group_by=user", bobTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /usage: %d %v", st, usageBreakdown)
+	}
+	uRows := usageBreakdown["rows"].([]any)
+	if len(uRows) != 1 {
+		t.Fatalf("expected 1 usage row, got %d", len(uRows))
+	}
+	uRow := uRows[0].(map[string]any)
+	if uRow["tokens_in"] != float64(1200) || uRow["tokens_out"] != float64(350) ||
+		uRow["reasoning_tokens"] != float64(80) || uRow["cached_tokens"] != float64(100) ||
+		uRow["unknown_count"] != float64(1) || uRow["requests"] != float64(2) {
+		t.Fatalf("unexpected usage breakdown row: %+v", uRow)
+	}
+
+	st, usageSeries := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/usage/series?bucket=day", bobTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /usage/series: %d %v", st, usageSeries)
+	}
+	sRows := usageSeries["rows"].([]any)
+	if len(sRows) != 1 {
+		t.Fatalf("expected 1 series row, got %d", len(sRows))
+	}
+	sRow := sRows[0].(map[string]any)
+	if sRow["tokens_in"] != float64(1200) || sRow["tokens_out"] != float64(350) || sRow["unknown_count"] != float64(1) {
+		t.Fatalf("unexpected usage series row: %+v", sRow)
+	}
+
+	st, usageSummary := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/usage/summary", bobTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /usage/summary: %d %v", st, usageSummary)
+	}
+	if usageSummary["today_tokens_in"] != float64(1200) || usageSummary["today_tokens_out"] != float64(350) ||
+		usageSummary["today_tokens"] != float64(1550) || usageSummary["month_tokens_in"] != float64(1200) ||
+		usageSummary["month_tokens_out"] != float64(350) || usageSummary["month_tokens"] != float64(1550) {
+		t.Fatalf("unexpected usage summary: %+v", usageSummary)
+	}
+
+	// -------------------------------------------------------------------------
+	// 2. Thread tree projections (chat_tree & subagent_tree) on sync and updates.
+	// -------------------------------------------------------------------------
+	agentID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility)
+		 VALUES ($1, $2, $3, 'Researcher', 'gpt-5', 'org')`,
+		agentID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert agent: %v", err)
+	}
+
+	originChatID := crypto.UUIDv7()
+	rootChatID := crypto.UUIDv7()
+	childChatID := crypto.UUIDv7()
+	grandChatID := crypto.UUIDv7()
+	for _, c := range []struct{ id, title string }{
+		{originChatID, "Origin Briefing"},
+		{rootChatID, "Root Investigation"},
+		{childChatID, "Child Analysis"},
+		{grandChatID, "Grandchild Lookup"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
+			c.id, orgID, aliceID, c.title,
+		); err != nil {
+			t.Fatalf("insert chat %s: %v", c.title, err)
+		}
+	}
+
+	originThrID := crypto.UUIDv7()
+	rootThrID := crypto.UUIDv7()
+	childThrID := crypto.UUIDv7()
+	grandThrID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agent_threads (id, agent_id, user_id, chat_id, title, type, parent_thread_id, origin_thread_id, depth) VALUES
+		 ($1, $5, $6, $7, 'Origin Briefing', 'user', NULL, NULL, 0),
+		 ($2, $5, $6, $8, 'Root Investigation', 'user', NULL, NULL, 0),
+		 ($3, $5, $6, $9, 'Child Analysis', 'subagent', $2, $1, 1),
+		 ($4, $5, $6, $10, 'Grandchild Lookup', 'subagent', $3, NULL, 2)`,
+		originThrID, rootThrID, childThrID, grandThrID,
+		agentID, aliceID,
+		originChatID, rootChatID, childChatID, grandChatID,
+	); err != nil {
+		t.Fatalf("insert agent_threads tree: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agent_runs (id, agent_id, user_id, thread_id, trigger, status) VALUES
+		 ($1, $4, $5, $6, 'delegation', 'running'),
+		 ($2, $4, $5, $7, 'delegation', 'queued'),
+		 ($3, $4, $5, $8, 'message', 'running')`,
+		crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(),
+		agentID, aliceID, childThrID, grandThrID, rootThrID,
+	); err != nil {
+		t.Fatalf("insert agent_runs: %v", err)
+	}
+	if _, err := app.ThreadsStore.UpdateContextOccupancy(ctx, rootChatID, "sess-root-r3", 2048, 128000, "gpt-5"); err != nil {
+		t.Fatalf("update context occupancy: %v", err)
+	}
+
+	mintTicket := func(tok, surface string) string {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/ws/ticket", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if surface != "" {
+			req.Header.Set("X-Guild-Client-Surface", surface)
+		}
+		r, err := http.DefaultClient.Do(req)
+		if err != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("mint ticket failed: err=%v resp=%v", err, r)
+		}
+		defer r.Body.Close()
+		var out struct {
+			Ticket string `json:"ticket"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		return out.Ticket
+	}
+
+	type frameRecorder struct {
+		mu     sync.Mutex
+		frames []map[string]any
+	}
+	startReader := func(conn *websocket.Conn) *frameRecorder {
+		rec := &frameRecorder{}
+		go func() {
+			for {
+				_, raw, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				var f map[string]any
+				if json.Unmarshal(raw, &f) == nil {
+					rec.mu.Lock()
+					rec.frames = append(rec.frames, f)
+					rec.mu.Unlock()
+				}
+			}
+		}()
+		return rec
+	}
+	clearFrames := func(rec *frameRecorder) {
+		rec.mu.Lock()
+		rec.frames = nil
+		rec.mu.Unlock()
+	}
+	hasFrame := func(rec *frameRecorder, pred func(map[string]any) bool) bool {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		for _, f := range rec.frames {
+			if pred(f) {
+				return true
+			}
+		}
+		return false
+	}
+
+	aliceWorkWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+mintTicket(aliceTok, "guild"), nil)
+	if err != nil {
+		t.Fatalf("dial alice work ws: %v", err)
+	}
+	defer aliceWorkWS.Close()
+	aliceWorkRec := startReader(aliceWorkWS)
+
+	bobWorkWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+mintTicket(bobTok, "guild"), nil)
+	if err != nil {
+		t.Fatalf("dial bob work ws: %v", err)
+	}
+	defer bobWorkWS.Close()
+	bobWorkRec := startReader(bobWorkWS)
+
+	aliceCtrlWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+mintTicket(aliceTok, "control"), nil)
+	if err != nil {
+		t.Fatalf("dial alice control ws: %v", err)
+	}
+	defer aliceCtrlWS.Close()
+	aliceCtrlRec := startReader(aliceCtrlWS)
+
+	// Alice syncs childChatID -> sync bracket includes BOTH subagent_tree (child + grandchild)
+	// and chat_tree (parent=root, origin=origin, agent_name=Researcher, status=running, own=true).
+	_ = aliceWorkWS.WriteJSON(map[string]any{"type": "sync", "chat_id": childChatID})
+	waitForCondition(t, 4*time.Second, "alice sync bracket with subagent_tree and chat_tree", func() bool {
+		aliceWorkRec.mu.Lock()
+		defer aliceWorkRec.mu.Unlock()
+		var inBracket, gotSub, gotTree, gotDone bool
+		for _, f := range aliceWorkRec.frames {
+			switch f["type"] {
+			case "sync_begin":
+				if f["chat_id"] == childChatID {
+					inBracket = true
+				}
+			case "subagent_tree":
+				if inBracket && f["chat_id"] == childChatID {
+					nodes, _ := f["nodes"].([]any)
+					if len(nodes) == 2 {
+						n0 := nodes[0].(map[string]any)
+						n1 := nodes[1].(map[string]any)
+						if n0["chat_id"] == childChatID && n0["status"] == "running" &&
+							n1["chat_id"] == grandChatID && n1["parent_thread_id"] == childThrID && n1["status"] == "queued" {
+							gotSub = true
+						}
+					}
+				}
+			case "chat_tree":
+				if inBracket && f["chat_id"] == childChatID {
+					tr, _ := f["tree"].(map[string]any)
+					parent, _ := tr["parent"].(map[string]any)
+					origin, _ := tr["origin"].(map[string]any)
+					if tr["type"] == "subagent" && tr["agent_id"] == agentID && tr["agent_name"] == "Researcher" &&
+						tr["status"] == "running" && tr["depth"] == float64(1) && tr["own"] == true &&
+						parent != nil && parent["chat_id"] == rootChatID && parent["title"] == "Root Investigation" &&
+						origin != nil && origin["chat_id"] == originChatID && origin["title"] == "Origin Briefing" {
+						gotTree = true
+					}
+				}
+			case "sync_done":
+				if f["chat_id"] == childChatID {
+					inBracket = false
+					gotDone = true
+				}
+			}
+		}
+		return gotSub && gotTree && gotDone
+	})
+
+	// Admin Bob syncing Alice's childChatID receives chat_tree with own=false.
+	_ = bobWorkWS.WriteJSON(map[string]any{"type": "sync", "chat_id": childChatID})
+	waitForCondition(t, 4*time.Second, "admin bob sync chat_tree own=false", func() bool {
+		return hasFrame(bobWorkRec, func(f map[string]any) bool {
+			if f["type"] != "chat_tree" || f["chat_id"] != childChatID {
+				return false
+			}
+			tr, _ := f["tree"].(map[string]any)
+			return tr["own"] == false
+		})
+	})
+
+	// Switch Alice's Work WS to rootChatID and subscribe Control WS to Activity list.
+	clearFrames(aliceWorkRec)
+	_ = aliceWorkWS.WriteJSON(map[string]any{"type": "sync", "chat_id": rootChatID})
+	waitForCondition(t, 4*time.Second, "alice sync rootChatID", func() bool {
+		return hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			return f["type"] == "sync_done" && f["chat_id"] == rootChatID
+		})
+	})
+	_ = aliceCtrlWS.WriteJSON(map[string]any{
+		"type":          "sync",
+		"activity_list": map[string]any{"period": "7d", "query": "", "background": false, "limit": 50},
+	})
+	waitForCondition(t, 4*time.Second, "alice control initial activity_list", func() bool {
+		return hasFrame(aliceCtrlRec, func(f map[string]any) bool {
+			return f["type"] == "activity_list"
+		})
+	})
+
+	// Rename grandchild chat -> PG trigger notifies guild_subagent_tree -> Alice receives updated
+	// subagent_tree for rootChatID (ancestor!) AND chat_tree for grandChatID!
+	clearFrames(aliceWorkRec)
+	if _, err := pool.Exec(ctx, `UPDATE chats SET title = 'Grandchild Updated' WHERE id = $1::uuid`, grandChatID); err != nil {
+		t.Fatalf("rename grandchild chat: %v", err)
+	}
+	waitForCondition(t, 4*time.Second, "ancestor root subagent_tree and grandchild chat_tree updated live", func() bool {
+		gotRootSub := hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			if f["type"] != "subagent_tree" || f["chat_id"] != rootChatID {
+				return false
+			}
+			nodes, _ := f["nodes"].([]any)
+			for _, raw := range nodes {
+				n, _ := raw.(map[string]any)
+				if n["chat_id"] == grandChatID && n["title"] == "Grandchild Updated" {
+					return true
+				}
+			}
+			return false
+		})
+		gotGrandTree := hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			if f["type"] != "chat_tree" || f["chat_id"] != grandChatID {
+				return false
+			}
+			tr, _ := f["tree"].(map[string]any)
+			return tr["title"] == "Grandchild Updated"
+		})
+		return gotRootSub && gotGrandTree
+	})
+
+	// -------------------------------------------------------------------------
+	// 3. PostgreSQL LISTEN reconnect resyncs workspace, catalogs, open Thread,
+	//    and Activity subscriptions respecting Work vs Control surfaces.
+	// -------------------------------------------------------------------------
+	clearFrames(aliceWorkRec)
+	clearFrames(aliceCtrlRec)
+
+	if _, err := pool.Exec(ctx,
+		`SELECT pg_terminate_backend(pid)
+		 FROM pg_stat_activity
+		 WHERE datname = current_database()
+		   AND pid <> pg_backend_pid()
+		   AND query ILIKE 'LISTEN %'`,
+	); err != nil {
+		t.Fatalf("terminate LISTEN backend: %v", err)
+	}
+
+	wantWork := []string{
+		"workspace_identity",
+		"thread_list", "archived_thread_list", "project_list", "machine_list",
+		"agent_list", "app_list", "skill_catalog", "routine_list",
+		"thread_state", "chat_tree", "subagent_tree", "context_usage",
+	}
+	wantCtrl := []string{
+		"workspace_identity",
+		"agent_list", "app_list", "skill_catalog", "routine_list",
+		"activity_list",
+	}
+	waitForCondition(t, 5*time.Second, "work and control sockets resynced after LISTEN reconnect", func() bool {
+		for _, w := range wantWork {
+			if !hasFrame(aliceWorkRec, func(f map[string]any) bool { return f["type"] == w }) {
+				return false
+			}
+		}
+		for _, c := range wantCtrl {
+			if !hasFrame(aliceCtrlRec, func(f map[string]any) bool { return f["type"] == c }) {
+				return false
+			}
+		}
+		return true
+	})
+
+	// Verify strict surface isolation after reconnect resync.
+	for _, forbidden := range []string{"activity_list", "activity_conversation", "activity_run"} {
+		if hasFrame(aliceWorkRec, func(f map[string]any) bool { return f["type"] == forbidden }) {
+			t.Fatalf("work socket received control-only frame %q on LISTEN reconnect", forbidden)
+		}
+	}
+	for _, forbidden := range []string{
+		"thread_list", "archived_thread_list", "project_list", "machine_list",
+		"thread_state", "chat_tree", "subagent_tree", "context_usage",
+	} {
+		if hasFrame(aliceCtrlRec, func(f map[string]any) bool { return f["type"] == forbidden }) {
+			t.Fatalf("control socket received work-only frame %q on LISTEN reconnect", forbidden)
+		}
+	}
+}

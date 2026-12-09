@@ -287,8 +287,46 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 				return err
 			}
 		}
-		var updatedID string
+		var curMachineID, curFolder string
 		err := tx.QueryRow(ctx,
+			`SELECT machine_id, folder FROM projects
+			 WHERE org_id = $1 AND id = $2 AND user_id = $3
+			 FOR UPDATE`,
+			orgID, projectID, userID,
+		).Scan(&curMachineID, &curFolder)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such project")
+		}
+		if err != nil {
+			return err
+		}
+		changingTarget := (patch.MachineID != nil && *patch.MachineID != curMachineID) ||
+			(patch.Folder != nil && *patch.Folder != curFolder)
+		if changingTarget {
+			// Lock bound chats in deterministic order to serialize with Turn admission.
+			if _, err := tx.Exec(ctx,
+				`SELECT id FROM chats WHERE project_id = $1 ORDER BY id FOR UPDATE`,
+				projectID,
+			); err != nil {
+				return err
+			}
+			var activeTurn bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (
+				   SELECT 1 FROM chats c
+				   JOIN turn_commands tc ON tc.chat_id = c.id
+				   WHERE c.project_id = $1 AND tc.status IN ('running', 'submitted')
+				 )`,
+				projectID,
+			).Scan(&activeTurn); err != nil {
+				return err
+			}
+			if activeTurn {
+				return errConflict("turn_in_progress", "cannot change project machine or folder while a turn is active")
+			}
+		}
+		var updatedID string
+		err = tx.QueryRow(ctx,
 			`UPDATE projects SET
 			   name = COALESCE($3, name),
 			   folder = COALESCE($4, folder),

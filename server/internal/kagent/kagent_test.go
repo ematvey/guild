@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,8 +18,10 @@ import (
 	"guild.dev/server/internal/crypto"
 	"guild.dev/server/internal/db"
 	"guild.dev/server/internal/kagent"
+	"guild.dev/server/internal/machines"
 	"guild.dev/server/internal/org"
 	"guild.dev/server/internal/s3"
+	"guild.dev/server/internal/telemetry"
 	"guild.dev/server/internal/testutil"
 	"guild.dev/server/internal/threads"
 )
@@ -1630,6 +1633,11 @@ func TestHostedRunIdentityIsolatesDistinctTargets(t *testing.T) {
 			Params json.RawMessage `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "SendStreamingMessage" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{}}`))
+			return
+		}
 		var p struct {
 			Message kagent.A2AMessage `json:"message"`
 		}
@@ -1702,5 +1710,748 @@ func TestHostedRunIdentityIsolatesDistinctTargets(t *testing.T) {
 	}
 	if gotA2.AgentID != wantAlpha {
 		t.Fatalf("expected second target-alpha run to reuse %s, got %s", wantAlpha, gotA2.AgentID)
+	}
+}
+
+// TestEmptyAssistantBlocksSerializedAsArray verifies that cancelled Turns before
+// any text/reasoning and attachment-only Turns always persist "blocks": [] in
+// thread_events and never serialize "blocks": null.
+func TestEmptyAssistantBlocksSerializedAsArray(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	cancelStarted := make(chan struct{})
+	var cancelStartOnce sync.Once
+	cancelRelease := make(chan struct{})
+	var cancelReleaseOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		switch req.Method {
+		case "SendStreamingMessage":
+			var p struct {
+				Message kagent.A2AMessage `json:"message"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			firstLine := strings.Split(p.Message.Parts[0].Text, "\n")[0]
+			tid := "task-empty-" + p.Message.MessageID[:8]
+			const sessID = "sess-empty-blocks"
+			w.Header().Set("Content-Type", "text/event-stream")
+
+			switch firstLine {
+			case "cancel-before-text":
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{ID: tid, ContextID: sessID, Status: kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"}},
+				})
+				cancelStartOnce.Do(func() { close(cancelStarted) })
+				select {
+				case <-cancelRelease:
+				case <-r.Context().Done():
+					return
+				}
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{ID: tid, ContextID: sessID, Status: kagent.A2ATaskStatus{State: "TASK_STATE_CANCELED"}},
+				})
+
+			case "attachment-only":
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{ID: tid, ContextID: sessID, Status: kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"}},
+				})
+				_, serr := env.store.StageHostedAttachment(ctx, env.objs, threads.HostedFileScope{
+					OrgID:     env.orgID,
+					UserID:    env.userID,
+					ChatID:    chat.ID,
+					CommandID: p.Message.MessageID,
+					AuthorID:  env.userID,
+				}, "report.csv", "text/csv", []byte("a,b\n1,2\n"))
+				if serr != nil {
+					t.Errorf("StageHostedAttachment: %v", serr)
+				}
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{ID: tid, ContextID: sessID, Status: kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"}},
+				})
+			}
+
+		case "CancelTask":
+			var p struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			cancelReleaseOnce.Do(func() { close(cancelRelease) })
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result":  &kagent.A2ATask{ID: p.ID, ContextID: "sess-empty-blocks", Status: kagent.A2ATaskStatus{State: "TASK_STATE_CANCELED"}},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()))
+	defer rt.Close()
+
+	// 1. Cancelled Turn before any text or reasoning.
+	mCancel := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: mCancel, Content: "cancel-before-text",
+	}); err != nil {
+		t.Fatalf("Submit cancel-before-text: %v", err)
+	}
+	<-cancelStarted
+	if err := rt.Stop(ctx, env.orgID, env.userID, chat.ID); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "cancelled turn settled", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mCancel, chat.ID)
+		return c != nil && c.Status == "cancelled"
+	})
+
+	// 2. Attachment-only Turn with no text or reasoning.
+	mAttach := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: mAttach, Content: "attachment-only",
+	}); err != nil {
+		t.Fatalf("Submit attachment-only: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "attachment-only turn settled", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mAttach, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	assertEmptyBlocksArray := func(cmdID string, expectInterrupted, expectAttachment bool) {
+		t.Helper()
+		var rawPayload []byte
+		evID := threads.KagentEventID("result:" + cmdID)
+		if err := env.store.Pool().QueryRow(ctx,
+			`SELECT payload FROM thread_events WHERE id = $1::uuid AND chat_id = $2::uuid`,
+			evID, chat.ID,
+		).Scan(&rawPayload); err != nil {
+			t.Fatalf("load thread_event %s: %v", evID, err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rawPayload, &fields); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		blocksRaw := strings.TrimSpace(string(fields["blocks"]))
+		if blocksRaw != "[]" {
+			t.Fatalf("command %s: expected blocks to serialize as [], got %s (full payload: %s)", cmdID, blocksRaw, rawPayload)
+		}
+		if expectInterrupted && strings.TrimSpace(string(fields["interrupted"])) != "true" {
+			t.Fatalf("command %s: expected interrupted=true, got %s", cmdID, rawPayload)
+		}
+		if expectAttachment && !strings.Contains(string(fields["attachments"]), "report.csv") {
+			t.Fatalf("command %s: expected report.csv attachment chip, got %s", cmdID, rawPayload)
+		}
+	}
+
+	assertEmptyBlocksArray(mCancel, true, false)
+	assertEmptyBlocksArray(mAttach, false, true)
+}
+
+// TestTelemetryEmitterAndW3CTraceparentPropagation verifies that hosted Turns send a valid
+// W3C traceparent header on kagent A2A requests (reusing the same trace context across HITL
+// resumes) and export matching OTLP Run spans on both succeeded and failed Turns.
+func TestTelemetryEmitterAndW3CTraceparentPropagation(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	type otlpKV struct {
+		Key   string `json:"key"`
+		Value struct {
+			StringValue *string `json:"stringValue"`
+			IntValue    *string `json:"intValue"`
+		} `json:"value"`
+	}
+	type otlpSpan struct {
+		TraceID    string   `json:"traceId"`
+		SpanID     string   `json:"spanId"`
+		Name       string   `json:"name"`
+		Attributes []otlpKV `json:"attributes"`
+		Status     struct {
+			Code int `json:"code"`
+		} `json:"status"`
+	}
+	type otlpReq struct {
+		ResourceSpans []struct {
+			ScopeSpans []struct {
+				Scope struct {
+					Name string `json:"name"`
+				} `json:"scope"`
+				Spans []otlpSpan `json:"spans"`
+			} `json:"scopeSpans"`
+		} `json:"resourceSpans"`
+	}
+
+	var otlpMu sync.Mutex
+	var exportedSpans []otlpSpan
+	otlpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req otlpReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		otlpMu.Lock()
+		for _, rs := range req.ResourceSpans {
+			for _, ss := range rs.ScopeSpans {
+				exportedSpans = append(exportedSpans, ss.Spans...)
+			}
+		}
+		otlpMu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer otlpSrv.Close()
+
+	emitter := telemetry.NewEmitter(otlpSrv.URL, true, true, nil)
+
+	type recordedRPC struct {
+		method      string
+		traceparent string
+	}
+	var rpcMu sync.Mutex
+	var rpcs []recordedRPC
+
+	pauseTask := &kagent.A2ATask{
+		ID:        "task-trace-ok",
+		ContextID: "sess-trace-1",
+		Status: kagent.A2ATaskStatus{
+			State: "TASK_STATE_INPUT_REQUIRED",
+			Message: &kagent.A2AMessage{
+				MessageID:  "pause-trace-1",
+				Role:       "ROLE_AGENT",
+				Extensions: []string{kagent.ExtHITL},
+				Metadata: map[string]any{
+					kagent.ExtHITL: map[string]any{
+						"type": "tool_approval_request",
+						"tools": []map[string]any{
+							{"id": "call-ok", "name": "github_create_issue", "args": map[string]any{"title": "hello"}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		rpcMu.Lock()
+		rpcs = append(rpcs, recordedRPC{method: req.Method, traceparent: r.Header.Get("traceparent")})
+		rpcMu.Unlock()
+
+		switch req.Method {
+		case "GetTask":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": "1", "result": pauseTask})
+
+		case "SendStreamingMessage":
+			var p struct {
+				Message kagent.A2AMessage `json:"message"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			w.Header().Set("Content-Type", "text/event-stream")
+
+			if hitl := kagent.HITLPayload(&p.Message); hitl != nil && hitl["type"] == "tool_approval_response" {
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        "task-trace-ok",
+						ContextID: "sess-trace-1",
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Issue created."}}}},
+					},
+				})
+				return
+			}
+
+			firstLine := strings.Split(p.Message.Parts[0].Text, "\n")[0]
+			if firstLine == "trace-succeed" {
+				writeSSE(w, kagent.A2AUpdate{Task: pauseTask})
+				return
+			}
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        "task-trace-fail",
+					ContextID: "sess-trace-1",
+					Status: kagent.A2ATaskStatus{
+						State:   "TASK_STATE_FAILED",
+						Message: &kagent.A2AMessage{MessageID: "err-trace", Role: "ROLE_AGENT", Parts: []kagent.A2APart{{Text: "upstream quota exceeded"}}},
+					},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithTelemetryEmitter(emitter),
+	)
+	defer rt.Close()
+
+	// 1. Succeeded Turn with HITL approval pause + resume.
+	m1 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: m1, Content: "trace-succeed",
+	}); err != nil {
+		t.Fatalf("Submit m1: %v", err)
+	}
+	callID := "kagent:task-trace-ok:call-ok"
+	waitUntil(t, 5*time.Second, "approval_request persisted", func() bool {
+		events, _ := env.store.ListEvents(ctx, env.orgID, chat.ID)
+		for _, ev := range events {
+			if strings.Contains(string(ev.Event), callID) {
+				return true
+			}
+		}
+		return false
+	})
+	if _, _, err := env.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "approval_decision", map[string]any{
+		"type":     "approval_decision",
+		"call_id":  callID,
+		"approved": true,
+		"expired":  false,
+	}); err != nil {
+		t.Fatalf("append approval_decision: %v", err)
+	}
+	if err := rt.ResolveApproval(ctx, chat.ID, callID); err != nil {
+		t.Fatalf("ResolveApproval: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "m1 completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m1, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	// 2. Failed Turn.
+	m2 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: m2, Content: "trace-fail",
+	}); err != nil {
+		t.Fatalf("Submit m2: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "m2 failed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m2, chat.ID)
+		return c != nil && c.Status == "failed"
+	})
+
+	emitter.Drain(ctx)
+
+	w3cRe := regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-01$`)
+	rpcMu.Lock()
+	gotRPCs := append([]recordedRPC(nil), rpcs...)
+	rpcMu.Unlock()
+	if len(gotRPCs) < 4 {
+		t.Fatalf("expected at least 4 A2A RPCs (send, getTask, resume, fail-send), got %+v", gotRPCs)
+	}
+	for i, rpc := range gotRPCs {
+		if !w3cRe.MatchString(rpc.traceparent) {
+			t.Fatalf("rpc[%d] (%s) invalid traceparent %q", i, rpc.method, rpc.traceparent)
+		}
+	}
+	tp1 := gotRPCs[0].traceparent
+	if gotRPCs[1].traceparent != tp1 || gotRPCs[2].traceparent != tp1 {
+		t.Fatalf("expected HITL GetTask & resume to reuse turn 1 traceparent %q, got %+v", tp1, gotRPCs[:3])
+	}
+	tp2 := gotRPCs[len(gotRPCs)-1].traceparent
+	if tp2 == tp1 {
+		t.Fatalf("expected distinct traceparent for turn 2, got identical %q", tp2)
+	}
+
+	otlpMu.Lock()
+	spans := append([]otlpSpan(nil), exportedSpans...)
+	otlpMu.Unlock()
+	if len(spans) != 2 {
+		t.Fatalf("expected 2 exported OTLP spans, got %d", len(spans))
+	}
+
+	attrMap := func(s otlpSpan) map[string]string {
+		out := make(map[string]string, len(s.Attributes))
+		for _, kv := range s.Attributes {
+			if kv.Value.StringValue != nil {
+				out[kv.Key] = *kv.Value.StringValue
+			} else if kv.Value.IntValue != nil {
+				out[kv.Key] = *kv.Value.IntValue
+			}
+		}
+		return out
+	}
+
+	byRun := make(map[string]otlpSpan, 2)
+	for _, sp := range spans {
+		attrs := attrMap(sp)
+		byRun[attrs["guild.run.id"]] = sp
+	}
+
+	sp1, ok := byRun[m1]
+	if !ok {
+		t.Fatalf("missing exported span for succeeded turn %s (spans=%+v)", m1, spans)
+	}
+	tp1Parts := strings.Split(tp1, "-")
+	if sp1.TraceID != tp1Parts[1] || sp1.SpanID != tp1Parts[2] {
+		t.Fatalf("span 1 trace/span (%s/%s) does not match traceparent %q", sp1.TraceID, sp1.SpanID, tp1)
+	}
+	if sp1.Status.Code != 0 {
+		t.Fatalf("expected succeeded span status code 0, got %d", sp1.Status.Code)
+	}
+	a1 := attrMap(sp1)
+	if a1["guild.org.id"] != env.orgID || a1["user.id"] != env.userID || a1["user.email"] != "alice@example.com" ||
+		a1["a2a.task.id"] != "task-trace-ok" || a1["guild.run.status"] != "succeeded" || a1["guild.approvals.approved"] != "1" {
+		t.Fatalf("unexpected succeeded span attributes: %+v", a1)
+	}
+
+	sp2, ok := byRun[m2]
+	if !ok {
+		t.Fatalf("missing exported span for failed turn %s (spans=%+v)", m2, spans)
+	}
+	tp2Parts := strings.Split(tp2, "-")
+	if sp2.TraceID != tp2Parts[1] || sp2.SpanID != tp2Parts[2] {
+		t.Fatalf("span 2 trace/span (%s/%s) does not match traceparent %q", sp2.TraceID, sp2.SpanID, tp2)
+	}
+	if sp2.Status.Code != 2 {
+		t.Fatalf("expected failed span status code 2, got %d", sp2.Status.Code)
+	}
+	a2 := attrMap(sp2)
+	if a2["a2a.task.id"] != "task-trace-fail" || a2["guild.run.status"] != "failed" ||
+		a2["error.type"] != "operation_failed" || a2["gen_ai.output.messages"] != "upstream quota exceeded" {
+		t.Fatalf("unexpected failed span attributes: %+v", a2)
+	}
+}
+
+// TestMachineApprovalPauseBindingAndFailClosed verifies that handlePause records the
+// immutable Project target tuple (project_id, machine_id, folder_path) and canonical
+// args_hash on paired-Machine write/exec approval_request events, and fails closed with
+// an immediate denial when no Project is bound to the Thread.
+func TestMachineApprovalPauseBindingAndFailClosed(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+
+	const machineID = "machine-alpha"
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2::uuid, $3::uuid, 'WORKSTATION-A')`,
+		machineID, env.orgID, env.userID,
+	); err != nil {
+		t.Fatalf("insert machine: %v", err)
+	}
+
+	projA := crypto.UUIDv7()
+	projB := crypto.UUIDv7()
+	const folderA = "/home/user/repo-a"
+	const folderB = "/home/user/repo-b"
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO projects (id, user_id, org_id, name, folder, machine_id) VALUES
+		 ($1::uuid, $3::uuid, $4::uuid, 'Repo A', $5, $6),
+		 ($2::uuid, $3::uuid, $4::uuid, 'Repo B', $7, $6)`,
+		projA, projB, env.userID, env.orgID, folderA, machineID, folderB,
+	); err != nil {
+		t.Fatalf("insert projects: %v", err)
+	}
+
+	var mu sync.Mutex
+	var unboundDenySaw bool
+	var unboundDenyApproved bool
+	var unboundDenyReason string
+
+	execArgs := map[string]any{"timeout_ms": 5000, "command": "git status"}
+	writeArgs := map[string]any{"path": "notes.txt", "content": "hello"}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "SendStreamingMessage" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{}}`))
+			return
+		}
+		var p struct {
+			Message kagent.A2AMessage `json:"message"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		w.Header().Set("Content-Type", "text/event-stream")
+
+		if hitl := kagent.HITLPayload(&p.Message); hitl != nil && hitl["type"] == "tool_approval_response" {
+			mu.Lock()
+			unboundDenySaw = true
+			if arr, ok := hitl["approvals"].([]any); ok && len(arr) > 0 {
+				if item, ok := arr[0].(map[string]any); ok {
+					unboundDenyApproved, _ = item["approved"].(bool)
+					unboundDenyReason, _ = item["rejection_reason"].(string)
+				}
+			}
+			mu.Unlock()
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        p.Message.TaskID,
+					ContextID: p.Message.ContextID,
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+					Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Denied without project."}}}},
+				},
+			})
+			return
+		}
+
+		firstLine := strings.Split(p.Message.Parts[0].Text, "\n")[0]
+		switch firstLine {
+		case "pause-immutable":
+			// Simulate thread retarget & project folder mutation BEFORE pause arrives:
+			// handlePause must honor the immutable machine_binding captured on turn_commands!
+			_, _ = pool.Exec(ctx, `UPDATE chats SET project_id = $2::uuid WHERE id = (SELECT chat_id FROM turn_commands WHERE id = $1::uuid)`, p.Message.MessageID, projB)
+			_, _ = pool.Exec(ctx, `UPDATE projects SET folder = '/home/user/mutated-a' WHERE id = $1::uuid`, projA)
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        "task-imm-1",
+					ContextID: "sess-imm-1",
+					Status: kagent.A2ATaskStatus{
+						State: "TASK_STATE_INPUT_REQUIRED",
+						Message: &kagent.A2AMessage{
+							MessageID:  "pause-imm-1",
+							Role:       "ROLE_AGENT",
+							Extensions: []string{kagent.ExtHITL},
+							Metadata: map[string]any{
+								kagent.ExtHITL: map[string]any{
+									"type": "tool_approval_request",
+									"tools": []map[string]any{
+										{"id": "call-exec-1", "name": "project_exec", "args": execArgs},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+
+		case "pause-fallback":
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        "task-fb-1",
+					ContextID: "sess-fb-1",
+					Status: kagent.A2ATaskStatus{
+						State: "TASK_STATE_INPUT_REQUIRED",
+						Message: &kagent.A2AMessage{
+							MessageID:  "pause-fb-1",
+							Role:       "ROLE_AGENT",
+							Extensions: []string{kagent.ExtHITL},
+							Metadata: map[string]any{
+								kagent.ExtHITL: map[string]any{
+									"type": "tool_approval_request",
+									"tools": []map[string]any{
+										{"id": "call-write-1", "name": "project_write", "args": writeArgs},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+
+		case "pause-unbound":
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        "task-unbound-1",
+					ContextID: "sess-unbound-1",
+					Status: kagent.A2ATaskStatus{
+						State: "TASK_STATE_INPUT_REQUIRED",
+						Message: &kagent.A2AMessage{
+							MessageID:  "pause-unbound-1",
+							Role:       "ROLE_AGENT",
+							Extensions: []string{kagent.ExtHITL},
+							Metadata: map[string]any{
+								kagent.ExtHITL: map[string]any{
+									"type": "tool_approval_request",
+									"tools": []map[string]any{
+										{"id": "call-edit-unbound", "name": "project_edit", "args": map[string]any{"path": "a.txt", "old_text": "x", "new_text": "y"}},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()))
+	defer rt.Close()
+
+	// Case A: Immutable machine_binding persisted on turn_commands is preserved even after
+	// chats.project_id and projects.folder are mutated mid-turn.
+	chatImm, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, &projA)
+	if err != nil {
+		t.Fatalf("CreateChat imm: %v", err)
+	}
+	mImm := crypto.UUIDv7()
+	if _, err := env.store.AcceptTurnCommand(ctx, mImm, env.orgID, env.userID, chatImm.ID,
+		threads.SubmitTurnRequest{MessageID: mImm, Content: "pause-immutable"},
+		threads.TurnPayload{UserMessage: "pause-immutable", KagentTarget: "kagent/guild-assistant", ProjectID: &projA},
+		false,
+	); err != nil {
+		t.Fatalf("AcceptTurnCommand immutable: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE turn_commands
+		 SET payload = payload || jsonb_build_object('machine_binding', jsonb_build_array($2::text, $3::text, $4::text))
+		 WHERE id = $1::uuid`,
+		mImm, projA, machineID, folderA,
+	); err != nil {
+		t.Fatalf("seed machine_binding: %v", err)
+	}
+	if err := rt.Recover(ctx); err != nil {
+		t.Fatalf("Recover to dispatch mImm: %v", err)
+	}
+
+	immCallID := "kagent:task-imm-1:call-exec-1"
+	immEvID := threads.KagentEventID("approval:" + immCallID)
+	waitUntil(t, 5*time.Second, "immutable approval_request persisted", func() bool {
+		var exists bool
+		_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM thread_events WHERE id = $1::uuid)`, immEvID).Scan(&exists)
+		return exists
+	})
+	var immPayload map[string]any
+	var immRaw []byte
+	if err := pool.QueryRow(ctx, `SELECT payload FROM thread_events WHERE id = $1::uuid`, immEvID).Scan(&immRaw); err != nil {
+		t.Fatalf("read imm approval_request: %v", err)
+	}
+	_ = json.Unmarshal(immRaw, &immPayload)
+	wantExecCanon, wantExecHash, err := machines.ArgsHash(execArgs)
+	if err != nil {
+		t.Fatalf("ArgsHash(execArgs): %v", err)
+	}
+	if immPayload["project_id"] != projA || immPayload["machine_id"] != machineID || immPayload["folder_path"] != folderA {
+		t.Fatalf("expected immutable Project A binding (%s, %s, %s), got %+v", projA, machineID, folderA, immPayload)
+	}
+	if immPayload["arguments"] != wantExecCanon || immPayload["args_hash"] != wantExecHash {
+		t.Fatalf("expected canonical args %q and hash %q, got %+v", wantExecCanon, wantExecHash, immPayload)
+	}
+
+	// Case B: Fallback to chats JOIN projects when machine_binding is not yet on turn_commands.
+	chatFB, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, &projB)
+	if err != nil {
+		t.Fatalf("CreateChat fb: %v", err)
+	}
+	mFB := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chatFB.ID, threads.SubmitTurnRequest{
+		MessageID: mFB, Content: "pause-fallback",
+	}); err != nil {
+		t.Fatalf("Submit fallback: %v", err)
+	}
+	fbCallID := "kagent:task-fb-1:call-write-1"
+	fbEvID := threads.KagentEventID("approval:" + fbCallID)
+	waitUntil(t, 5*time.Second, "fallback approval_request persisted", func() bool {
+		var exists bool
+		_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM thread_events WHERE id = $1::uuid)`, fbEvID).Scan(&exists)
+		return exists
+	})
+	var fbPayload map[string]any
+	var fbRaw []byte
+	if err := pool.QueryRow(ctx, `SELECT payload FROM thread_events WHERE id = $1::uuid`, fbEvID).Scan(&fbRaw); err != nil {
+		t.Fatalf("read fb approval_request: %v", err)
+	}
+	_ = json.Unmarshal(fbRaw, &fbPayload)
+	wantWriteCanon, wantWriteHash, err := machines.ArgsHash(writeArgs)
+	if err != nil {
+		t.Fatalf("ArgsHash(writeArgs): %v", err)
+	}
+	if fbPayload["project_id"] != projB || fbPayload["machine_id"] != machineID || fbPayload["folder_path"] != folderB {
+		t.Fatalf("expected fallback Project B binding (%s, %s, %s), got %+v", projB, machineID, folderB, fbPayload)
+	}
+	if fbPayload["arguments"] != wantWriteCanon || fbPayload["args_hash"] != wantWriteHash {
+		t.Fatalf("expected canonical args %q and hash %q, got %+v", wantWriteCanon, wantWriteHash, fbPayload)
+	}
+	var lockedBinding threads.MachineBinding
+	var lockedRaw []byte
+	_ = pool.QueryRow(ctx, `SELECT payload->'machine_binding' FROM turn_commands WHERE id = $1::uuid`, mFB).Scan(&lockedRaw)
+	if err := json.Unmarshal(lockedRaw, &lockedBinding); err != nil {
+		t.Fatalf("unmarshal locked machine_binding %s: %v", string(lockedRaw), err)
+	}
+	if lockedBinding.ProjectID != projB || lockedBinding.MachineID != machineID || lockedBinding.FolderPath != folderB {
+		t.Fatalf("expected turn_commands.payload.machine_binding locked to (%s, %s, %s), got %+v", projB, machineID, folderB, lockedBinding)
+	}
+
+	// Verify machines.ApprovalStore.Claim accepts the approval recorded by handlePause once approved!
+	if _, _, err := env.store.AppendEvent(ctx, chatFB.ID, crypto.UUIDv7(), "approval_decision", map[string]any{
+		"type":     "approval_decision",
+		"call_id":  fbCallID,
+		"approved": true,
+		"expired":  false,
+	}); err != nil {
+		t.Fatalf("append approval_decision for fb: %v", err)
+	}
+	approvalStore := machines.NewApprovalStore(pool)
+	claimed, err := approvalStore.Claim(ctx, machines.ApprovalClaim{
+		OrgID:      env.orgID,
+		UserID:     env.userID,
+		ChatID:     chatFB.ID,
+		ProjectID:  projB,
+		MachineID:  machineID,
+		FolderPath: folderB,
+		TaskID:     "task-fb-1",
+		Tool:       "project_write",
+		Args:       wantWriteCanon,
+		ArgsHash:   wantWriteHash,
+	})
+	if err != nil || !claimed {
+		t.Fatalf("expected ApprovalStore.Claim to succeed for handlePause approval_request, got claimed=%v err=%v", claimed, err)
+	}
+
+	// Case C: Unbound Thread (no Project) fails closed — denies immediately and persists NO approval_request.
+	chatUnbound, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	mUnbound := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chatUnbound.ID, threads.SubmitTurnRequest{
+		MessageID: mUnbound, Content: "pause-unbound",
+	}); err != nil {
+		t.Fatalf("Submit unbound: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "unbound turn settled after immediate denial", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mUnbound, chatUnbound.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	mu.Lock()
+	sawDeny := unboundDenySaw
+	approved := unboundDenyApproved
+	reason := unboundDenyReason
+	mu.Unlock()
+	if !sawDeny || approved || reason == "" {
+		t.Fatalf("expected immediate denial for unbound machine tool pause (saw=%v approved=%v reason=%q)", sawDeny, approved, reason)
+	}
+	events, _ := env.store.ListEvents(ctx, env.orgID, chatUnbound.ID)
+	for _, ev := range events {
+		var raw map[string]any
+		_ = json.Unmarshal(ev.Event, &raw)
+		if raw["type"] == "approval_request" {
+			t.Fatalf("unbound machine tool pause must NOT persist approval_request, got: %s", string(ev.Event))
+		}
 	}
 }

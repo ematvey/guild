@@ -1,6 +1,7 @@
 package threads
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -162,18 +163,56 @@ type ProjectContext struct {
 	Machine *string `json:"machine"`
 }
 
+// MachineBinding is the immutable (project_id, machine_id, folder_path) tuple
+// snapshotted onto turn_commands.payload->'machine_binding' at Turn admission.
+type MachineBinding struct {
+	ProjectID  string `json:"project_id"`
+	MachineID  string `json:"machine_id"`
+	FolderPath string `json:"folder_path"`
+}
+
+// UnmarshalJSON decodes both the canonical object shape {"project_id","machine_id","folder_path"}
+// and the legacy 3-element tuple [project_id, machine_id, folder_path].
+func (m *MachineBinding) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var tuple []string
+		if err := json.Unmarshal(trimmed, &tuple); err != nil {
+			return err
+		}
+		if len(tuple) != 3 {
+			return fmt.Errorf("invalid machine_binding tuple length %d", len(tuple))
+		}
+		m.ProjectID = tuple[0]
+		m.MachineID = tuple[1]
+		m.FolderPath = tuple[2]
+		return nil
+	}
+	type alias MachineBinding
+	var a alias
+	if err := json.Unmarshal(trimmed, &a); err != nil {
+		return err
+	}
+	*m = MachineBinding(a)
+	return nil
+}
+
 // TurnPayload holds structured fields decoded from turn_commands.payload.
 type TurnPayload struct {
-	UserMessage         string   `json:"user_message,omitempty"`
-	AttachmentIDs       []string `json:"attachment_ids,omitempty"`
-	AgentID             string   `json:"agent_id,omitempty"`
-	KagentTarget        string   `json:"kagent_target,omitempty"`
-	ProjectID           *string  `json:"project_id,omitempty"`
-	MachineID           *string  `json:"machine_id,omitempty"`
-	MachineLabel        *string  `json:"machine_label,omitempty"`
-	KagentStopRequested bool     `json:"kagent_stop_requested,omitempty"`
-	Unattended          bool     `json:"unattended,omitempty"`
-	SendMode            string   `json:"send_mode,omitempty"`
+	UserMessage         string          `json:"user_message,omitempty"`
+	AttachmentIDs       []string        `json:"attachment_ids,omitempty"`
+	AgentID             string          `json:"agent_id,omitempty"`
+	KagentTarget        string          `json:"kagent_target,omitempty"`
+	ProjectID           *string         `json:"project_id,omitempty"`
+	MachineID           *string         `json:"machine_id,omitempty"`
+	MachineLabel        *string         `json:"machine_label,omitempty"`
+	MachineBinding      *MachineBinding `json:"machine_binding,omitempty"`
+	KagentStopRequested bool            `json:"kagent_stop_requested,omitempty"`
+	Unattended          bool            `json:"unattended,omitempty"`
+	SendMode            string          `json:"send_mode,omitempty"`
 }
 
 // KagentCommand is an admitted or active hosted kagent Turn command.
@@ -191,6 +230,7 @@ type KagentCommand struct {
 	MemberText     string
 	Payload        TurnPayload
 	ProjectContext *ProjectContext
+	MachineBinding *MachineBinding
 }
 
 // AttachmentRow represents one row in attachments.

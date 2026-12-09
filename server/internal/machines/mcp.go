@@ -369,11 +369,19 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 	err := h.pool.QueryRow(ctx,
 		`SELECT c.org_id::text, c.user_id::text, c.id::text, p.id::text, p.machine_id, p.folder,
 		        COALESCE(tc.kagent_task_id, ''),
-		        CASE
-		          WHEN tc.id IS NULL THEN false
-		          WHEN tc.payload->'machine_binding' IS NULL THEN true
-		          ELSE tc.payload->'machine_binding' = jsonb_build_array(p.id, p.machine_id, p.folder)
-		        END AS write_bound
+		        COALESCE(
+		          tc.id IS NOT NULL AND (
+		            tc.payload->'machine_binding' = jsonb_build_object(
+		              'project_id', p.id::text,
+		              'machine_id', p.machine_id,
+		              'folder_path', p.folder
+		            )
+		            OR tc.payload->'machine_binding' = jsonb_build_array(
+		              p.id::text, p.machine_id, p.folder
+		            )
+		          ),
+		          false
+		        ) AS write_bound
 		 FROM chats c
 		 JOIN projects p
 		   ON p.id = c.project_id
@@ -388,7 +396,7 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 		   ON tc.chat_id = c.id
 		  AND tc.org_id = c.org_id
 		  AND tc.user_id = c.user_id
-		  AND tc.status = 'running'
+		  AND tc.status IN ('running', 'submitted')
 		 WHERE c.kagent_session_id = $1
 		   AND c.kagent_agent = $2
 		   AND c.archived_at IS NULL
@@ -652,14 +660,16 @@ func (h *MCPHandler) claimWriteApproval(ctx context.Context, b *ActiveProjectBin
 		return false, err
 	}
 	return h.approvals.Claim(ctx, ApprovalClaim{
-		OrgID:     b.OrgID,
-		UserID:    b.UserID,
-		ChatID:    b.ChatID,
-		ProjectID: b.ProjectID,
-		TaskID:    b.TaskID,
-		Tool:      tool,
-		Args:      canonical,
-		ArgsHash:  hash,
+		OrgID:      b.OrgID,
+		UserID:     b.UserID,
+		ChatID:     b.ChatID,
+		ProjectID:  b.ProjectID,
+		MachineID:  b.MachineID,
+		FolderPath: b.Folder,
+		TaskID:     b.TaskID,
+		Tool:       tool,
+		Args:       canonical,
+		ArgsHash:   hash,
 	})
 }
 

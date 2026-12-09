@@ -136,10 +136,31 @@ func TestUsageAggregatesUnknownTokensAndScoping(t *testing.T) {
 	alice := analytics.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
 	bobAdmin := analytics.Caller{OrgID: orgID, UserID: bobID, IsAdmin: true}
 
-	// 1. Admin group_by=user sees both alice@example.com and bob@example.com with unknown_count preserved.
+	// 1. Admin group_by=user sees both alice@example.com and bob@example.com with tokens_in/tokens_out & unknown_count preserved.
 	rec := doGet(bobAdmin, "/api/v1/usage?group_by=user")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("usage user: %d %s", rec.Code, rec.Body.String())
+	}
+	var rawUserResp struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawUserResp); err != nil {
+		t.Fatalf("decode raw usage user: %v", err)
+	}
+	if len(rawUserResp.Rows) != 2 {
+		t.Fatalf("expected 2 raw user rows for admin, got %d: %+v", len(rawUserResp.Rows), rawUserResp.Rows)
+	}
+	aliceRaw := rawUserResp.Rows[0]
+	if aliceRaw["tokens_in"] != float64(1000) || aliceRaw["tokens_out"] != float64(400) ||
+		aliceRaw["reasoning_tokens"] != float64(150) || aliceRaw["cached_tokens"] != float64(200) ||
+		aliceRaw["unknown_count"] != float64(1) || aliceRaw["requests"] != float64(2) {
+		t.Fatalf("unexpected raw alice usage JSON fields: %+v", aliceRaw)
+	}
+	if _, hasOldIn := aliceRaw["input_tokens"]; hasOldIn {
+		t.Fatalf("usage breakdown must emit tokens_in, not input_tokens: %+v", aliceRaw)
+	}
+	if _, hasOldOut := aliceRaw["output_tokens"]; hasOldOut {
+		t.Fatalf("usage breakdown must emit tokens_out, not output_tokens: %+v", aliceRaw)
 	}
 	var userResp struct {
 		Rows []analytics.UsageGroupRow `json:"rows"`
@@ -202,18 +223,57 @@ func TestUsageAggregatesUnknownTokensAndScoping(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("usage series: %d %s", rec.Code, rec.Body.String())
 	}
+	var rawSeriesResp struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawSeriesResp); err != nil {
+		t.Fatalf("decode raw series: %v", err)
+	}
+	if len(rawSeriesResp.Rows) != 2 {
+		t.Fatalf("expected 2 daily buckets, got %+v", rawSeriesResp.Rows)
+	}
+	for _, row := range rawSeriesResp.Rows {
+		if _, ok := row["tokens_in"]; !ok {
+			t.Fatalf("series row missing tokens_in: %+v", row)
+		}
+		if _, ok := row["tokens_out"]; !ok {
+			t.Fatalf("series row missing tokens_out: %+v", row)
+		}
+		if _, ok := row["input_tokens"]; ok {
+			t.Fatalf("series row must emit tokens_in, not input_tokens: %+v", row)
+		}
+		if _, ok := row["output_tokens"]; ok {
+			t.Fatalf("series row must emit tokens_out, not output_tokens: %+v", row)
+		}
+	}
 	var seriesResp struct {
 		Rows []analytics.UsageSeriesRow `json:"rows"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &seriesResp)
-	if len(seriesResp.Rows) != 2 {
-		t.Fatalf("expected 2 daily buckets, got %+v", seriesResp.Rows)
+	if len(seriesResp.Rows) != 2 || seriesResp.Rows[1].InputTokens != 1000 || seriesResp.Rows[1].OutputTokens != 400 {
+		t.Fatalf("expected 2 daily buckets with tokens_in/tokens_out, got %+v", seriesResp.Rows)
 	}
 
 	// 5. Usage summary: today has only Alice (1400 tokens, 1 unknown); month has Alice + Bob (2150 tokens, 1 unknown).
 	rec = doGet(bobAdmin, "/api/v1/usage/summary")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("usage summary: %d %s", rec.Code, rec.Body.String())
+	}
+	var rawSum map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawSum); err != nil {
+		t.Fatalf("decode raw summary: %v", err)
+	}
+	if rawSum["today_tokens_in"] != float64(1000) || rawSum["today_tokens_out"] != float64(400) ||
+		rawSum["today_tokens"] != float64(1400) || rawSum["today_unknown_count"] != float64(1) ||
+		rawSum["month_tokens_in"] != float64(1500) || rawSum["month_tokens_out"] != float64(650) ||
+		rawSum["month_tokens"] != float64(2150) || rawSum["month_unknown_count"] != float64(1) {
+		t.Fatalf("unexpected raw summary JSON fields: %+v", rawSum)
+	}
+	if _, ok := rawSum["today_input_tokens"]; ok {
+		t.Fatalf("summary must emit today_tokens_in, not today_input_tokens: %+v", rawSum)
+	}
+	if _, ok := rawSum["month_input_tokens"]; ok {
+		t.Fatalf("summary must emit month_tokens_in, not month_input_tokens: %+v", rawSum)
 	}
 	var sum analytics.UsageSummary
 	_ = json.Unmarshal(rec.Body.Bytes(), &sum)

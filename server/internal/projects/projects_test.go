@@ -223,3 +223,134 @@ func TestProjectsCRUDAndNotify(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectUpdateBlocksMachineAndFolderDuringActiveTurn(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	machineA := "machine-alice-1"
+	machineB := "machine-alice-2"
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label)
+		 VALUES ($1, $3, $4, 'WORKSTATION-A'), ($2, $3, $4, 'WORKSTATION-B')`,
+		machineA, machineB, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert machines: %v", err)
+	}
+
+	store := projects.NewStore(pool)
+	mux := http.NewServeMux()
+	h := projects.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(ctx context.Context) (projects.Caller, bool) {
+			c, ok := ctx.Value(callerKey{}).(projects.Caller)
+			return c, ok
+		},
+	)
+	h.RegisterRoutes(mux)
+
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
+	proj, err := store.Create(ctx, orgID, aliceID, "demo", "/home/user/demo-a", machineA)
+	if err != nil {
+		t.Fatalf("Create project: %v", err)
+	}
+
+	// Bind a chat to the project and insert an active running turn_command.
+	chatID := crypto.UUIDv7()
+	cmdID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, project_id, machine_id)
+		 VALUES ($1, $2, $3, 'Active Thread', $4, $5)`,
+		chatID, orgID, aliceID, proj.ID, machineA,
+	); err != nil {
+		t.Fatalf("insert chat: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id)
+		 VALUES ($1, $2, $3, $4, '{}'::jsonb, '{}'::jsonb, 'running', 'kagent:1')`,
+		cmdID, orgID, aliceID, chatID,
+	); err != nil {
+		t.Fatalf("insert turn_command: %v", err)
+	}
+
+	// Changing folder while turn is running -> 409 Conflict (turn_in_progress).
+	rec := doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
+		"folder": "/home/user/demo-b",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 changing folder during running turn, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var errResp struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("decode error response: %v (%s)", err, rec.Body.String())
+	}
+	if errResp.Error.Code != "turn_in_progress" {
+		t.Fatalf("expected error.code=turn_in_progress, got %+v", errResp.Error)
+	}
+
+	// Changing machine_id while turn is running -> 409 Conflict (turn_in_progress).
+	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
+		"machine_id": machineB,
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 changing machine_id during running turn, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Non-target metadata update (name/pinned) still succeeds during an active turn.
+	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
+		"name": "demo-renamed",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 renaming project during active turn, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Also blocked while turn is in 'submitted' status.
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET status = 'submitted' WHERE id = $1`, cmdID); err != nil {
+		t.Fatalf("set status=submitted: %v", err)
+	}
+	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
+		"folder": "/home/user/demo-b",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 changing folder during submitted turn, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Once turn completes, changing both machine_id and folder succeeds!
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET status = 'completed', finished_at = now() WHERE id = $1`, cmdID); err != nil {
+		t.Fatalf("set status=completed: %v", err)
+	}
+	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
+		"machine_id": machineB,
+		"folder":     "/home/user/demo-b",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating machine/folder after turn completion, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode updated: %v", err)
+	}
+	if updated.MachineID != machineB || updated.Folder != "/home/user/demo-b" {
+		t.Fatalf("unexpected updated project target: %+v", updated)
+	}
+}

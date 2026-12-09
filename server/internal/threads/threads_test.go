@@ -1289,3 +1289,179 @@ func TestDeleteThreadClosesAndStopsDescendantSubtree(t *testing.T) {
 		t.Fatalf("did not expect runtime.Stop called for unrelated sibling %s", siblingChat.ID)
 	}
 }
+
+func TestAdmitNextKagentSnapshotsMachineBindingAndBlocksSetProject(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+	pool := f.store.Pool()
+
+	machineA := "machine-alice-bind-a"
+	machineB := "machine-alice-bind-b"
+	projectA := crypto.UUIDv7()
+	projectB := crypto.UUIDv7()
+	folderA := "/home/user/workspace/project-a"
+	folderB := "/home/user/workspace/project-b"
+
+	for _, m := range []struct {
+		id, label string
+	}{
+		{machineA, "WORKSTATION-A"},
+		{machineB, "WORKSTATION-B"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, $4)`,
+			m.id, f.orgID, f.alice.ID, m.label,
+		); err != nil {
+			t.Fatalf("insert machine %s: %v", m.id, err)
+		}
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id)
+		 VALUES ($1, $3, $4, 'Project A', $5, $6),
+		        ($2, $3, $4, 'Project B', $7, $8)`,
+		projectA, projectB, f.orgID, f.alice.ID, folderA, machineA, folderB, machineB,
+	); err != nil {
+		t.Fatalf("insert projects: %v", err)
+	}
+
+	// Create a Thread bound to Project A.
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, &projectA)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// Queue a Turn and admit it: AdmitNextKagent must snapshot machine_binding onto turn_commands.payload.
+	cmdID := crypto.UUIDv7()
+	if _, err := f.store.AcceptTurnCommand(ctx, cmdID, f.orgID, f.alice.ID, chat.ID,
+		threads.SubmitTurnRequest{MessageID: cmdID, Content: "write file"},
+		threads.TurnPayload{
+			UserMessage:  "write file",
+			KagentTarget: "kagent/guild-assistant",
+		},
+		false,
+	); err != nil {
+		t.Fatalf("AcceptTurnCommand: %v", err)
+	}
+
+	admitted, err := f.store.AdmitNextKagent(ctx, chat.ID)
+	if err != nil || admitted == nil {
+		t.Fatalf("AdmitNextKagent: admitted=%v err=%v", admitted, err)
+	}
+	if admitted.MachineBinding == nil {
+		t.Fatalf("expected admitted.MachineBinding to be populated, got nil")
+	}
+	if admitted.MachineBinding.ProjectID != projectA ||
+		admitted.MachineBinding.MachineID != machineA ||
+		admitted.MachineBinding.FolderPath != folderA {
+		t.Fatalf("unexpected admitted.MachineBinding: %+v", admitted.MachineBinding)
+	}
+
+	// Verify persisted JSON in turn_commands.payload->'machine_binding'.
+	var rawBinding []byte
+	if err := pool.QueryRow(ctx,
+		`SELECT payload->'machine_binding' FROM turn_commands WHERE id = $1`,
+		cmdID,
+	).Scan(&rawBinding); err != nil {
+		t.Fatalf("select machine_binding: %v", err)
+	}
+	var stored struct {
+		ProjectID  string `json:"project_id"`
+		MachineID  string `json:"machine_id"`
+		FolderPath string `json:"folder_path"`
+	}
+	if err := json.Unmarshal(rawBinding, &stored); err != nil {
+		t.Fatalf("unmarshal stored machine_binding (%s): %v", string(rawBinding), err)
+	}
+	if stored.ProjectID != projectA || stored.MachineID != machineA || stored.FolderPath != folderA {
+		t.Fatalf("unexpected persisted machine_binding: %+v (raw=%s)", stored, string(rawBinding))
+	}
+
+	// Verify AppendEvent stamps machine_binding target onto project_write approval_request events.
+	taskID := "task-bind-1"
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET kagent_task_id = $2 WHERE id = $1`, cmdID, taskID); err != nil {
+		t.Fatalf("set kagent_task_id: %v", err)
+	}
+	ev, _, err := f.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "approval_request", map[string]any{
+		"type":      "approval_request",
+		"call_id":   "kagent:" + taskID + ":call-1",
+		"name":      "project_write",
+		"arguments": `{"content":"hi","path":"a.txt"}`,
+	})
+	if err != nil {
+		t.Fatalf("AppendEvent approval_request: %v", err)
+	}
+	var reqEv map[string]any
+	if err := json.Unmarshal(ev.Event, &reqEv); err != nil {
+		t.Fatalf("unmarshal approval_request: %v", err)
+	}
+	if reqEv["project_id"] != projectA || reqEv["machine_id"] != machineA || reqEv["folder_path"] != folderA {
+		t.Fatalf("expected approval_request stamped with immutable target, got %v", reqEv)
+	}
+
+	// SetProject MUST reject with 409 turn_in_progress while the Turn is running (both switch and unbind).
+	if _, err := f.store.SetProject(ctx, f.orgID, chat.ID, f.alice, &projectB); err == nil {
+		t.Fatalf("expected SetProject(projectB) to fail while turn is running")
+	} else {
+		var apiErr *threads.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || apiErr.Code != "turn_in_progress" {
+			t.Fatalf("expected 409 turn_in_progress on running turn, got %T %v", err, err)
+		}
+	}
+	if _, err := f.store.SetProject(ctx, f.orgID, chat.ID, f.alice, nil); err == nil {
+		t.Fatalf("expected SetProject(nil) to fail while turn is running")
+	} else {
+		var apiErr *threads.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || apiErr.Code != "turn_in_progress" {
+			t.Fatalf("expected 409 turn_in_progress on unbind during running turn, got %T %v", err, err)
+		}
+	}
+
+	// SetProject MUST ALSO reject while a Turn is in 'submitted' status.
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET status = 'submitted' WHERE id = $1`, cmdID); err != nil {
+		t.Fatalf("set status=submitted: %v", err)
+	}
+	if _, err := f.store.SetProject(ctx, f.orgID, chat.ID, f.alice, &projectB); err == nil {
+		t.Fatalf("expected SetProject(projectB) to fail while turn is submitted")
+	} else {
+		var apiErr *threads.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || apiErr.Code != "turn_in_progress" {
+			t.Fatalf("expected 409 turn_in_progress on submitted turn, got %T %v", err, err)
+		}
+	}
+
+	// Finish the Turn -> SetProject MUST now succeed.
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET status = 'running' WHERE id = $1`, cmdID); err != nil {
+		t.Fatalf("restore status=running: %v", err)
+	}
+	if _, err := f.store.FinishCommand(ctx, chat.ID, f.orgID, f.alice.ID, cmdID, admitted.InvocationID, "completed"); err != nil {
+		t.Fatalf("FinishCommand: %v", err)
+	}
+	updatedChat, err := f.store.SetProject(ctx, f.orgID, chat.ID, f.alice, &projectB)
+	if err != nil {
+		t.Fatalf("SetProject after turn completion failed: %v", err)
+	}
+	if updatedChat.ProjectID == nil || *updatedChat.ProjectID != projectB {
+		t.Fatalf("expected project_id=%s after completion, got %v", projectB, updatedChat.ProjectID)
+	}
+
+	// Unbound chat leaves MachineBinding nil on admission.
+	unboundChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat unbound: %v", err)
+	}
+	unboundCmdID := crypto.UUIDv7()
+	if _, err := f.store.AcceptTurnCommand(ctx, unboundCmdID, f.orgID, f.alice.ID, unboundChat.ID,
+		threads.SubmitTurnRequest{MessageID: unboundCmdID, Content: "hello"},
+		threads.TurnPayload{UserMessage: "hello", KagentTarget: "kagent/guild-assistant"},
+		false,
+	); err != nil {
+		t.Fatalf("AcceptTurnCommand unbound: %v", err)
+	}
+	unboundAdmitted, err := f.store.AdmitNextKagent(ctx, unboundChat.ID)
+	if err != nil || unboundAdmitted == nil {
+		t.Fatalf("AdmitNextKagent unbound: %v %v", unboundAdmitted, err)
+	}
+	if unboundAdmitted.MachineBinding != nil {
+		t.Fatalf("expected nil MachineBinding on unbound chat, got %+v", unboundAdmitted.MachineBinding)
+	}
+}

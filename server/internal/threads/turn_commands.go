@@ -183,9 +183,26 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 			`UPDATE turn_commands tc
 			 SET status = 'running',
 			     invocation_id = 'kagent:' || tc.position,
-			     payload = tc.payload || jsonb_build_object(
-			       'kagent_target', COALESCE(c.kagent_agent, tc.payload->>'kagent_target')
-			     )
+			     payload = (tc.payload - 'machine_binding')
+			       || jsonb_build_object(
+			         'kagent_target', COALESCE(c.kagent_agent, tc.payload->>'kagent_target')
+			       )
+			       || COALESCE(
+			         (SELECT jsonb_build_object(
+			            'machine_binding',
+			            jsonb_build_object(
+			              'project_id', p.id::text,
+			              'machine_id', p.machine_id,
+			              'folder_path', p.folder
+			            )
+			          )
+			          FROM projects p
+			          WHERE p.id = COALESCE(NULLIF(tc.payload->>'project_id', '')::uuid, c.project_id)
+			            AND p.org_id = tc.org_id
+			            AND p.user_id = tc.user_id
+			            AND p.archived_at IS NULL),
+			         '{}'::jsonb
+			       )
 			 FROM chats c
 			 WHERE c.id = $1 AND c.id = tc.chat_id
 			   AND tc.id = (
@@ -203,7 +220,7 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 			           tc.payload,
 			           (SELECT jsonb_build_object('id', p.id::text, 'name', p.name, 'folder', p.folder, 'machine', m.label)
 			            FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id
-			            WHERE p.id = NULLIF(tc.payload->>'project_id', '')::uuid
+			            WHERE p.id = COALESCE(NULLIF(tc.payload->>'project_id', '')::uuid, c.project_id)
 			              AND p.org_id = tc.org_id AND p.user_id = tc.user_id AND p.archived_at IS NULL)`,
 			chatID,
 		).Scan(
@@ -219,6 +236,7 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 			return err
 		}
 		_ = json.Unmarshal(payloadBytes, &cmd.Payload)
+		cmd.MachineBinding = cmd.Payload.MachineBinding
 		if len(projectCtxBytes) > 0 {
 			var pctx ProjectContext
 			if json.Unmarshal(projectCtxBytes, &pctx) == nil && pctx.Name != "" {
@@ -226,17 +244,38 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 			}
 		}
 
-		if _, err := tx.Exec(ctx,
-			`UPDATE chats
-			 SET generating = true,
-			     state_seq = GREATEST(
-			       state_seq,
-			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
-			     ) + 1
-			 WHERE id = $1`,
-			chatID,
-		); err != nil {
-			return err
+		if cmd.MachineBinding != nil {
+			if _, err := tx.Exec(ctx,
+				`UPDATE chats c
+				 SET project_id = p.id,
+				     machine_id = p.machine_id,
+				     machine_label = m.label,
+				     generating = true,
+				     state_seq = GREATEST(
+				       c.state_seq,
+				       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = c.id), 0)
+				     ) + 1
+				 FROM projects p
+				 LEFT JOIN machines m ON m.machine_id = p.machine_id
+				 WHERE c.id = $1 AND p.id = $2::uuid
+				   AND p.org_id = c.org_id AND p.user_id = c.user_id AND p.archived_at IS NULL`,
+				chatID, cmd.MachineBinding.ProjectID,
+			); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(ctx,
+				`UPDATE chats
+				 SET generating = true,
+				     state_seq = GREATEST(
+				       state_seq,
+				       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+				     ) + 1
+				 WHERE id = $1`,
+				chatID,
+			); err != nil {
+				return err
+			}
 		}
 		if err := notifyChatStatusTx(ctx, tx, orgID, userID, chatID, true); err != nil {
 			return err
@@ -303,6 +342,7 @@ func (s *Store) MarkStopAndSend(ctx context.Context, chatID, messageID string) (
 		)
 		if err == nil {
 			_ = json.Unmarshal(payloadBytes, &cmd.Payload)
+			cmd.MachineBinding = cmd.Payload.MachineBinding
 			running = &cmd
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -341,6 +381,7 @@ func (s *Store) RequestStop(ctx context.Context, chatID string) (*KagentCommand,
 		)
 		if err == nil {
 			_ = json.Unmarshal(payloadBytes, &cmd.Payload)
+			cmd.MachineBinding = cmd.Payload.MachineBinding
 			running = &cmd
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -505,6 +546,7 @@ func (s *Store) ActiveKagentCommands(ctx context.Context, chatID string) ([]Kage
 			return nil, err
 		}
 		_ = json.Unmarshal(payloadBytes, &cmd.Payload)
+		cmd.MachineBinding = cmd.Payload.MachineBinding
 		out = append(out, cmd)
 	}
 	return out, rows.Err()

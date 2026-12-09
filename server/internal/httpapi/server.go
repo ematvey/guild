@@ -444,6 +444,7 @@ func NewApp(
 		kagent.WithOrgSettings(orgStore),
 		kagent.WithInstructionAssembler(assembler),
 		kagent.WithStreamSink(liveHub),
+		kagent.WithTelemetryEmitter(opt.telemetry),
 		kagent.WithTurnEndedHook(func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
 			pushNotifier.TurnEnded(ctx, push.TurnEndedEvent{
 				OrgID:  orgID,

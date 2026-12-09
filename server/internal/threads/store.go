@@ -491,6 +491,32 @@ func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth
 		return nil, err
 	}
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var lockedChatID string
+		err := tx.QueryRow(ctx,
+			`SELECT id::text FROM chats
+			 WHERE id = $1 AND org_id = $2 AND user_id = $3 AND deleted_at IS NULL
+			 FOR UPDATE`,
+			chatID, orgID, user.ID,
+		).Scan(&lockedChatID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound("no such thread")
+		}
+		if err != nil {
+			return err
+		}
+		var activeTurn bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (
+			   SELECT 1 FROM turn_commands
+			   WHERE chat_id = $1 AND status IN ('running', 'submitted')
+			 )`,
+			chatID,
+		).Scan(&activeTurn); err != nil {
+			return err
+		}
+		if activeTurn {
+			return ErrConflict("turn_in_progress", "cannot change thread project while a turn is active")
+		}
 		if projectID == nil || *projectID == "" {
 			if _, err := tx.Exec(ctx,
 				`UPDATE chats SET project_id = NULL, machine_id = NULL, machine_label = NULL
@@ -792,6 +818,9 @@ func AppendEventTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType st
 	if eventID == "" {
 		eventID = crypto.UUIDv7()
 	}
+	if eventType == "approval_request" {
+		payload = bindMachineApprovalTargetTx(ctx, tx, chatID, payload)
+	}
 	tag, err := tx.Exec(ctx,
 		`INSERT INTO thread_events (id, chat_id, type, payload)
 		 VALUES ($1, $2, $3, $4::jsonb)
@@ -825,6 +854,71 @@ func AppendEventTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType st
 		}
 	}
 	return &out, inserted, nil
+}
+
+// bindMachineApprovalTargetTx stamps the active Turn's immutable machine_binding
+// onto approval_request payloads for paired-Machine write/exec tools when not
+// already explicitly populated by the caller.
+func bindMachineApprovalTargetTx(ctx context.Context, tx pgx.Tx, chatID string, payload []byte) []byte {
+	var body map[string]any
+	if err := json.Unmarshal(payload, &body); err != nil || body == nil {
+		return payload
+	}
+	name, _ := body["name"].(string)
+	switch name {
+	case "project_write", "project_edit", "project_exec":
+	default:
+		return payload
+	}
+	hasStr := func(k string) bool {
+		v, ok := body[k].(string)
+		return ok && strings.TrimSpace(v) != ""
+	}
+	if hasStr("project_id") && hasStr("machine_id") && hasStr("folder_path") {
+		return payload
+	}
+	var taskID string
+	if cid, _ := body["call_id"].(string); strings.HasPrefix(cid, "kagent:") {
+		parts := strings.SplitN(cid, ":", 3)
+		if len(parts) == 3 {
+			taskID = parts[1]
+		}
+	}
+	var rawBinding []byte
+	err := tx.QueryRow(ctx,
+		`SELECT tc.payload->'machine_binding'
+		 FROM turn_commands tc
+		 WHERE tc.chat_id = $1
+		   AND tc.status IN ('running', 'submitted')
+		   AND ($2::text = '' OR tc.kagent_task_id = $2::text)
+		 ORDER BY tc.position DESC
+		 LIMIT 1`,
+		chatID, taskID,
+	).Scan(&rawBinding)
+	if err != nil || len(rawBinding) == 0 {
+		return payload
+	}
+	var binding MachineBinding
+	if err := json.Unmarshal(rawBinding, &binding); err != nil {
+		return payload
+	}
+	if binding.ProjectID == "" || binding.MachineID == "" || binding.FolderPath == "" {
+		return payload
+	}
+	if !hasStr("project_id") {
+		body["project_id"] = binding.ProjectID
+	}
+	if !hasStr("machine_id") {
+		body["machine_id"] = binding.MachineID
+	}
+	if !hasStr("folder_path") {
+		body["folder_path"] = binding.FolderPath
+	}
+	enriched, err := json.Marshal(body)
+	if err != nil {
+		return payload
+	}
+	return enriched
 }
 
 // ListEvents returns all durable thread_events for chatID in ascending seq order.

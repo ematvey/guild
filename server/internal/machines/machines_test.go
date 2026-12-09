@@ -423,7 +423,7 @@ func recordExactApproval(
 	t *testing.T,
 	ctx context.Context,
 	pool *pgxpool.Pool,
-	chatID, projectID, taskID, tool string,
+	chatID, projectID, machineID, folderPath, taskID, tool string,
 	args any,
 ) {
 	t.Helper()
@@ -433,11 +433,13 @@ func recordExactApproval(
 	}
 	callID := "kagent:" + taskID + ":" + crypto.UUIDv7()
 	reqPayload, _ := json.Marshal(map[string]any{
-		"call_id":    callID,
-		"name":       tool,
-		"arguments":  canonical,
-		"args_hash":  hash,
-		"project_id": projectID,
+		"call_id":     callID,
+		"name":        tool,
+		"arguments":   canonical,
+		"args_hash":   hash,
+		"project_id":  projectID,
+		"machine_id":  machineID,
+		"folder_path": folderPath,
 	})
 	decPayload, _ := json.Marshal(map[string]any{
 		"call_id":  callID,
@@ -542,7 +544,11 @@ func TestMachineToolsMCPReadWriteEditExecAndOffline(t *testing.T) {
 		t.Fatalf("insert chat: %v", err)
 	}
 	bindingPayload, _ := json.Marshal(map[string]any{
-		"machine_binding": []string{projectID, machineID, folder},
+		"machine_binding": map[string]string{
+			"project_id":  projectID,
+			"machine_id":  machineID,
+			"folder_path": folder,
+		},
 	})
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, kagent_task_id)
@@ -625,7 +631,7 @@ func TestMachineToolsMCPReadWriteEditExecAndOffline(t *testing.T) {
 	if !isErr || !strings.Contains(text, "approval_required") {
 		t.Fatalf("expected approval_required for unapproved project_write, got (%q, err=%v)", text, isErr)
 	}
-	recordExactApproval(t, ctx, pool, chatID, projectID, taskID, "project_write", writeArgs)
+	recordExactApproval(t, ctx, pool, chatID, projectID, machineID, folder, taskID, "project_write", writeArgs)
 	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_write", writeArgs)
 	if isErr {
 		t.Fatalf("approved project_write failed: %s", text)
@@ -641,7 +647,7 @@ func TestMachineToolsMCPReadWriteEditExecAndOffline(t *testing.T) {
 
 	// 5. project_edit with exact approval modifies target file
 	editArgs := map[string]any{"path": "notes.txt", "old_text": "line2", "new_text": "LINE_TWO"}
-	recordExactApproval(t, ctx, pool, chatID, projectID, taskID, "project_edit", editArgs)
+	recordExactApproval(t, ctx, pool, chatID, projectID, machineID, folder, taskID, "project_edit", editArgs)
 	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_edit", editArgs)
 	if isErr {
 		t.Fatalf("approved project_edit failed: %s", text)
@@ -652,7 +658,7 @@ func TestMachineToolsMCPReadWriteEditExecAndOffline(t *testing.T) {
 
 	// 6. project_exec: forbidden command denied even if approved
 	forbidArgs := map[string]any{"command": "shutdown -h now"}
-	recordExactApproval(t, ctx, pool, chatID, projectID, taskID, "project_exec", forbidArgs)
+	recordExactApproval(t, ctx, pool, chatID, projectID, machineID, folder, taskID, "project_exec", forbidArgs)
 	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_exec", forbidArgs)
 	if !isErr || !strings.Contains(text, "exec_policy_denied") {
 		t.Fatalf("expected exec_policy_denied for shutdown, got (%q, err=%v)", text, isErr)
@@ -660,7 +666,7 @@ func TestMachineToolsMCPReadWriteEditExecAndOffline(t *testing.T) {
 
 	// 7. project_exec: approved safe command runs in Project dir + subdirectory
 	execArgs := map[string]any{"command": "git status", "cwd": "sub"}
-	recordExactApproval(t, ctx, pool, chatID, projectID, taskID, "project_exec", execArgs)
+	recordExactApproval(t, ctx, pool, chatID, projectID, machineID, folder, taskID, "project_exec", execArgs)
 	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_exec", execArgs)
 	if isErr || !strings.Contains(text, folder+"/sub") {
 		t.Fatalf("approved project_exec failed: (%q, err=%v)", text, isErr)
@@ -671,10 +677,13 @@ func TestMachineToolsMCPReadWriteEditExecAndOffline(t *testing.T) {
 	kagentArgsJSON, _ := json.Marshal(kagentExecArgs)
 	kagentCallID := "kagent:" + taskID + ":" + crypto.UUIDv7()
 	reqPayload, _ := json.Marshal(map[string]any{
-		"type":      "approval_request",
-		"call_id":   kagentCallID,
-		"name":      "project_exec",
-		"arguments": string(kagentArgsJSON),
+		"type":        "approval_request",
+		"call_id":     kagentCallID,
+		"name":        "project_exec",
+		"arguments":   string(kagentArgsJSON),
+		"project_id":  projectID,
+		"machine_id":  machineID,
+		"folder_path": folder,
 	})
 	decPayload, _ := json.Marshal(map[string]any{
 		"call_id":  kagentCallID,
@@ -713,7 +722,7 @@ func TestMachineToolsMCPReadWriteEditExecAndOffline(t *testing.T) {
 		"data_b64": base64.StdEncoding.EncodeToString(largeBin),
 		"encoding": "base64",
 	}
-	recordExactApproval(t, ctx, pool, chatID, projectID, taskID, "project_write", largeWriteArgs)
+	recordExactApproval(t, ctx, pool, chatID, projectID, machineID, folder, taskID, "project_write", largeWriteArgs)
 	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_write", largeWriteArgs)
 	if isErr {
 		t.Fatalf("large binary project_write failed: %s", text)
@@ -755,5 +764,219 @@ func TestMachineToolsMCPReadWriteEditExecAndOffline(t *testing.T) {
 	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools", "project_read", map[string]any{"path": "notes.txt"})
 	if !isErr || !strings.Contains(text, "machine_offline") {
 		t.Fatalf("expected machine_offline error, got (%q, err=%v)", text, isErr)
+	}
+}
+
+func TestApprovalClaimImmutableTargetBinding(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	machineA := "machine-alice-a"
+	machineB := "machine-alice-b"
+	projectA := crypto.UUIDv7()
+	projectB := crypto.UUIDv7()
+	folderA := "/home/user/workspace/alpha"
+	folderB := "/home/user/workspace/beta"
+	chatID := crypto.UUIDv7()
+	cmdID := crypto.UUIDv7()
+	taskID := "task-immutable-1"
+
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`, aliceID, orgID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label)
+		 VALUES ($1, $3, $4, 'WORKSTATION-A'), ($2, $3, $4, 'WORKSTATION-B')`,
+		machineA, machineB, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert machines: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id)
+		 VALUES ($1, $3, $4, 'alpha', $5, $6), ($2, $3, $4, 'beta', $7, $8)`,
+		projectA, projectB, orgID, aliceID, folderA, machineA, folderB, machineB,
+	); err != nil {
+		t.Fatalf("insert projects: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, project_id, machine_id, kagent_agent, kagent_session_id)
+		 VALUES ($1, $2, $3, 'Immutable Test', $4, $5, 'kagent/guild-assistant', $6)`,
+		chatID, orgID, aliceID, projectA, machineA, crypto.UUIDv7(),
+	); err != nil {
+		t.Fatalf("insert chat: %v", err)
+	}
+
+	validBindingPayload, _ := json.Marshal(map[string]any{
+		"machine_binding": map[string]string{
+			"project_id":  projectA,
+			"machine_id":  machineA,
+			"folder_path": folderA,
+		},
+	})
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, kagent_task_id)
+		 VALUES ($1, $2, $3, $4, '{}'::jsonb, $5::jsonb, 'running', $6, $7)`,
+		cmdID, orgID, aliceID, chatID, string(validBindingPayload), "kagent:"+taskID, taskID,
+	); err != nil {
+		t.Fatalf("insert turn_command: %v", err)
+	}
+
+	store := machines.NewApprovalStore(pool)
+	args := map[string]any{"path": "secret.txt", "content": "hello"}
+	canonical, hash, err := machines.ArgsHash(args)
+	if err != nil {
+		t.Fatalf("ArgsHash: %v", err)
+	}
+
+	insertApproval := func(reqFields map[string]any) {
+		t.Helper()
+		callID := "kagent:" + taskID + ":" + crypto.UUIDv7()
+		reqFields["call_id"] = callID
+		reqFields["name"] = "project_write"
+		reqFields["arguments"] = canonical
+		reqFields["args_hash"] = hash
+		reqJSON, _ := json.Marshal(reqFields)
+		decJSON, _ := json.Marshal(map[string]any{
+			"call_id":  callID,
+			"approved": true,
+			"expired":  false,
+		})
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2, 'approval_request', $3::jsonb)`,
+			crypto.UUIDv7(), chatID, string(reqJSON),
+		); err != nil {
+			t.Fatalf("insert approval_request: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2, 'approval_decision', $3::jsonb)`,
+			crypto.UUIDv7(), chatID, string(decJSON),
+		); err != nil {
+			t.Fatalf("insert approval_decision: %v", err)
+		}
+	}
+
+	baseClaim := machines.ApprovalClaim{
+		OrgID:      orgID,
+		UserID:     aliceID,
+		ChatID:     chatID,
+		ProjectID:  projectA,
+		MachineID:  machineA,
+		FolderPath: folderA,
+		TaskID:     taskID,
+		Tool:       "project_write",
+		Args:       canonical,
+		ArgsHash:   hash,
+	}
+
+	// 1. Missing project_id on approval_request MUST be rejected.
+	insertApproval(map[string]any{
+		"machine_id":  machineA,
+		"folder_path": folderA,
+	})
+	if ok, err := store.Claim(ctx, baseClaim); err != nil || ok {
+		t.Fatalf("expected rejection for missing project_id on approval_request, got ok=%v err=%v", ok, err)
+	}
+
+	// 2. Mismatched project_id on approval_request MUST be rejected.
+	insertApproval(map[string]any{
+		"project_id":  projectB,
+		"machine_id":  machineA,
+		"folder_path": folderA,
+	})
+	if ok, err := store.Claim(ctx, baseClaim); err != nil || ok {
+		t.Fatalf("expected rejection for mismatched project_id, got ok=%v err=%v", ok, err)
+	}
+
+	// 3. Mismatched machine_id on approval_request MUST be rejected.
+	insertApproval(map[string]any{
+		"project_id":  projectA,
+		"machine_id":  machineB,
+		"folder_path": folderA,
+	})
+	if ok, err := store.Claim(ctx, baseClaim); err != nil || ok {
+		t.Fatalf("expected rejection for mismatched machine_id, got ok=%v err=%v", ok, err)
+	}
+
+	// 4. Mismatched folder_path on approval_request MUST be rejected.
+	insertApproval(map[string]any{
+		"project_id":  projectA,
+		"machine_id":  machineA,
+		"folder_path": folderB,
+	})
+	if ok, err := store.Claim(ctx, baseClaim); err != nil || ok {
+		t.Fatalf("expected rejection for mismatched folder_path, got ok=%v err=%v", ok, err)
+	}
+
+	// Insert a fully valid approval_request now.
+	insertApproval(map[string]any{
+		"project_id":  projectA,
+		"machine_id":  machineA,
+		"folder_path": folderA,
+	})
+
+	// 5. Empty MachineID or FolderPath on ApprovalClaim MUST fail closed.
+	missingMachine := baseClaim
+	missingMachine.MachineID = ""
+	if ok, err := store.Claim(ctx, missingMachine); err != nil || ok {
+		t.Fatalf("expected rejection for empty claim.MachineID, got ok=%v err=%v", ok, err)
+	}
+	missingFolder := baseClaim
+	missingFolder.FolderPath = ""
+	if ok, err := store.Claim(ctx, missingFolder); err != nil || ok {
+		t.Fatalf("expected rejection for empty claim.FolderPath, got ok=%v err=%v", ok, err)
+	}
+
+	// 6. NULL machine_binding on turn_commands MUST fail closed (even with valid approval_request!).
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET payload = '{}'::jsonb WHERE id = $1`, cmdID); err != nil {
+		t.Fatalf("clear machine_binding: %v", err)
+	}
+	if ok, err := store.Claim(ctx, baseClaim); err != nil || ok {
+		t.Fatalf("expected rejection when turn_commands machine_binding is NULL, got ok=%v err=%v", ok, err)
+	}
+
+	// 7. Manually tampered machine_binding in DB (wrong folder_path) MUST fail closed!
+	tamperedBinding, _ := json.Marshal(map[string]any{
+		"machine_binding": map[string]string{
+			"project_id":  projectA,
+			"machine_id":  machineA,
+			"folder_path": folderB,
+		},
+	})
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET payload = $2::jsonb WHERE id = $1`, cmdID, string(tamperedBinding)); err != nil {
+		t.Fatalf("tamper machine_binding: %v", err)
+	}
+	if ok, err := store.Claim(ctx, baseClaim); err != nil || ok {
+		t.Fatalf("expected rejection when turn_commands machine_binding is tampered, got ok=%v err=%v", ok, err)
+	}
+
+	// 8. Manually tampered projects.folder in DB MUST fail closed even if machine_binding is restored!
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET payload = $2::jsonb WHERE id = $1`, cmdID, string(validBindingPayload)); err != nil {
+		t.Fatalf("restore machine_binding: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE projects SET folder = $2 WHERE id = $1`, projectA, folderB); err != nil {
+		t.Fatalf("tamper project folder: %v", err)
+	}
+	if ok, err := store.Claim(ctx, baseClaim); err != nil || ok {
+		t.Fatalf("expected rejection when projects.folder was tampered in DB, got ok=%v err=%v", ok, err)
+	}
+	// Restore projects.folder.
+	if _, err := pool.Exec(ctx, `UPDATE projects SET folder = $2 WHERE id = $1`, projectA, folderA); err != nil {
+		t.Fatalf("restore project folder: %v", err)
+	}
+
+	// 9. Exact full immutable tuple match SUCCEEDS once, and replay fails!
+	if ok, err := store.Claim(ctx, baseClaim); err != nil || !ok {
+		t.Fatalf("expected claim to succeed when full immutable tuple matches, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := store.Claim(ctx, baseClaim); err != nil || ok {
+		t.Fatalf("expected replay claim to fail, got ok=%v err=%v", ok, err)
 	}
 }

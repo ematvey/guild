@@ -14,14 +14,16 @@ import (
 // ApprovalClaim identifies the exact paired-Machine tool invocation whose approval
 // must be claimed before write/edit/exec dispatch.
 type ApprovalClaim struct {
-	OrgID     string
-	UserID    string
-	ChatID    string
-	ProjectID string
-	TaskID    string
-	Tool      string
-	Args      string // canonical sorted JSON
-	ArgsHash  string // sha256 hex of Args (computed automatically when empty)
+	OrgID      string
+	UserID     string
+	ChatID     string
+	ProjectID  string
+	MachineID  string
+	FolderPath string
+	TaskID     string
+	Tool       string
+	Args       string // canonical sorted JSON
+	ArgsHash   string // sha256 hex of Args (computed automatically when empty)
 }
 
 // ApprovalStore claims exact-call approvals atomically so every approved write/exec
@@ -112,10 +114,12 @@ func ArgsHash(args any) (canonical string, hash string, err error) {
 }
 
 // Claim atomically claims one unused, non-expired, approved approval_request bound
-// to the exact {org_id, user_id, chat_id, project_id, tool, args_hash} (and active
-// task + machine_binding when TaskID is set). Returns true iff a fresh claim was won.
+// to the exact {org_id, user_id, chat_id, project_id, machine_id, folder_path, tool, args_hash}
+// and active Turn's immutable machine_binding. Returns true iff a fresh claim was won.
 func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, error) {
-	if claim.OrgID == "" || claim.UserID == "" || claim.ChatID == "" || claim.ProjectID == "" || claim.Tool == "" {
+	if claim.OrgID == "" || claim.UserID == "" || claim.ChatID == "" ||
+		claim.ProjectID == "" || claim.MachineID == "" || claim.FolderPath == "" ||
+		claim.Tool == "" {
 		return false, nil
 	}
 	argsHash := claim.ArgsHash
@@ -141,7 +145,13 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 		  AND p.id = $4::uuid
 		  AND p.org_id = c.org_id
 		  AND p.user_id = c.user_id
+		  AND p.machine_id = $8::text
+		  AND p.folder = $9::text
 		  AND p.archived_at IS NULL
+		 JOIN machines m
+		   ON m.machine_id = p.machine_id
+		  AND m.org_id = p.org_id
+		  AND m.user_id = p.user_id
 		 WHERE req.chat_id = $3::uuid
 		   AND c.org_id = $1::uuid
 		   AND c.user_id = $2::uuid
@@ -153,29 +163,32 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 		     ($6::text <> '' AND req.payload->>'arguments' = $6::text)
 		     OR ($7::text <> '' AND req.payload->>'args_hash' = $7::text)
 		   )
-		   AND (
-		     req.payload->>'project_id' IS NULL
-		     OR req.payload->>'project_id' = $4::text
-		   )
+		   AND req.payload->>'project_id' = $4::text
+		   AND req.payload->>'machine_id' = $8::text
+		   AND req.payload->>'folder_path' = $9::text
 		   AND decision.payload->>'approved' = 'true'
 		   AND COALESCE(decision.payload->>'expired', 'false') = 'false'
 		   AND (
-		     $8::text = ''
-		     OR (
-		       starts_with(req.payload->>'call_id', 'kagent:' || $8::text || ':')
-		       AND EXISTS (
-		         SELECT 1 FROM turn_commands tc
-		         WHERE tc.chat_id = c.id
-		           AND tc.kagent_task_id = $8::text
-		           AND tc.status = 'running'
-		           AND tc.org_id = c.org_id
-		           AND tc.user_id = c.user_id
-		           AND (
-		             tc.payload->'machine_binding' IS NULL
-		             OR tc.payload->'machine_binding' = jsonb_build_array(p.id, p.machine_id, p.folder)
-		           )
+		     $10::text = ''
+		     OR starts_with(req.payload->>'call_id', 'kagent:' || $10::text || ':')
+		   )
+		   AND EXISTS (
+		     SELECT 1 FROM turn_commands tc
+		     WHERE tc.chat_id = c.id
+		       AND tc.status IN ('running', 'submitted')
+		       AND tc.org_id = c.org_id
+		       AND tc.user_id = c.user_id
+		       AND ($10::text = '' OR tc.kagent_task_id = $10::text)
+		       AND (
+		         tc.payload->'machine_binding' = jsonb_build_object(
+		           'project_id', p.id::text,
+		           'machine_id', p.machine_id,
+		           'folder_path', p.folder
+		         )
+		         OR tc.payload->'machine_binding' = jsonb_build_array(
+		           p.id::text, p.machine_id, p.folder
+		         )
 		       )
-		     )
 		   )
 		   AND NOT EXISTS (
 		     SELECT 1 FROM kagent_dispatch_approvals claimed
@@ -185,7 +198,7 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 		 LIMIT 1
 		 ON CONFLICT DO NOTHING`,
 		claim.OrgID, claim.UserID, claim.ChatID, claim.ProjectID,
-		claim.Tool, claim.Args, argsHash, claim.TaskID,
+		claim.Tool, claim.Args, argsHash, claim.MachineID, claim.FolderPath, claim.TaskID,
 	)
 	if err != nil {
 		return false, fmt.Errorf("claim machine dispatch approval: %w", err)

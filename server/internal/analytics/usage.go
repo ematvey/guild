@@ -50,8 +50,8 @@ type UsageFilters struct {
 type UsageGroupRow struct {
 	Group           string   `json:"group"`
 	GroupID         *string  `json:"group_id,omitempty"`
-	InputTokens     int64    `json:"input_tokens"`
-	OutputTokens    int64    `json:"output_tokens"`
+	InputTokens     int64    `json:"tokens_in"`
+	OutputTokens    int64    `json:"tokens_out"`
 	ReasoningTokens int64    `json:"reasoning_tokens"`
 	CachedTokens    int64    `json:"cached_tokens"`
 	UnknownCount    int64    `json:"unknown_count"`
@@ -63,8 +63,8 @@ type UsageGroupRow struct {
 type UsageSeriesRow struct {
 	Bucket          string   `json:"bucket"`
 	Group           string   `json:"group"`
-	InputTokens     int64    `json:"input_tokens"`
-	OutputTokens    int64    `json:"output_tokens"`
+	InputTokens     int64    `json:"tokens_in"`
+	OutputTokens    int64    `json:"tokens_out"`
 	ReasoningTokens int64    `json:"reasoning_tokens"`
 	CachedTokens    int64    `json:"cached_tokens"`
 	UnknownCount    int64    `json:"unknown_count"`
@@ -84,8 +84,8 @@ type UsageWindowTotals struct {
 
 // UsageSummary is returned by GET /api/v1/usage/summary.
 type UsageSummary struct {
-	TodayInputTokens     int64    `json:"today_input_tokens"`
-	TodayOutputTokens    int64    `json:"today_output_tokens"`
+	TodayInputTokens     int64    `json:"today_tokens_in"`
+	TodayOutputTokens    int64    `json:"today_tokens_out"`
 	TodayReasoningTokens int64    `json:"today_reasoning_tokens"`
 	TodayCachedTokens    int64    `json:"today_cached_tokens"`
 	TodayTokens          int64    `json:"today_tokens"`
@@ -93,8 +93,8 @@ type UsageSummary struct {
 	TodayRequests        int64    `json:"today_requests"`
 	TodayCostUSD         *float64 `json:"today_cost_usd"`
 
-	MonthInputTokens     int64    `json:"month_input_tokens"`
-	MonthOutputTokens    int64    `json:"month_output_tokens"`
+	MonthInputTokens     int64    `json:"month_tokens_in"`
+	MonthOutputTokens    int64    `json:"month_tokens_out"`
 	MonthReasoningTokens int64    `json:"month_reasoning_tokens"`
 	MonthCachedTokens    int64    `json:"month_cached_tokens"`
 	MonthTokens          int64    `json:"month_tokens"`

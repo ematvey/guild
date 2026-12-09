@@ -15,8 +15,10 @@ import (
 	"guild.dev/server/internal/config"
 	"guild.dev/server/internal/crypto"
 	"guild.dev/server/internal/db"
+	"guild.dev/server/internal/machines"
 	"guild.dev/server/internal/org"
 	"guild.dev/server/internal/s3"
+	"guild.dev/server/internal/telemetry"
 	"guild.dev/server/internal/threads"
 )
 
@@ -74,6 +76,7 @@ type Runtime struct {
 	streamSink    StreamSink
 	onTurnEnded   TurnEndedHook
 	admissionTok  AdmissionTokenProvider
+	emitter       *telemetry.Emitter
 	logger        *slog.Logger
 
 	ctx    context.Context
@@ -104,8 +107,9 @@ func WithInstructionAssembler(a InstructionAssembler) RuntimeOption { return fun
 func WithStreamSink(s StreamSink) RuntimeOption               { return func(r *Runtime) { r.streamSink = s } }
 func WithTurnEndedHook(h TurnEndedHook) RuntimeOption         { return func(r *Runtime) { r.onTurnEnded = h } }
 func WithAdmissionToken(fn AdmissionTokenProvider) RuntimeOption { return func(r *Runtime) { r.admissionTok = fn } }
-func WithLogger(l *slog.Logger) RuntimeOption                 { return func(r *Runtime) { r.logger = l } }
-func WithPersistRetryBackoff(d time.Duration) RuntimeOption   { return func(r *Runtime) { r.persistRetryBackoff = d } }
+func WithTelemetryEmitter(e *telemetry.Emitter) RuntimeOption    { return func(r *Runtime) { r.emitter = e } }
+func WithLogger(l *slog.Logger) RuntimeOption                    { return func(r *Runtime) { r.logger = l } }
+func WithPersistRetryBackoff(d time.Duration) RuntimeOption      { return func(r *Runtime) { r.persistRetryBackoff = d } }
 
 // NewRuntime creates a hosted kagent Turn orchestrator.
 func NewRuntime(
@@ -309,7 +313,7 @@ func (r *Runtime) cancelAndAwaitSettlement(ctx context.Context, cmd *threads.Kag
 			return false
 		}
 		bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
-		task, err := r.client.CancelTask(ctx, cmd.KagentTarget, taskID, bearer, "")
+		task, err := r.client.CancelTask(ctx, cmd.KagentTarget, taskID, bearer, r.traceparentFor(cmd.ID))
 		cancelSent = true
 		if err == nil && task != nil && IsTerminalState(task.Status.State) {
 			tid := taskID
@@ -344,7 +348,7 @@ func (r *Runtime) cancelAndAwaitSettlement(ctx context.Context, cmd *threads.Kag
 				}
 			} else {
 				bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
-				if task, err := r.client.GetTask(ctx, cmd.KagentTarget, *cur.KagentTaskID, bearer, ""); err == nil && task != nil && IsTerminalState(task.Status.State) {
+				if task, err := r.client.GetTask(ctx, cmd.KagentTarget, *cur.KagentTaskID, bearer, r.traceparentFor(cmd.ID)); err == nil && task != nil && IsTerminalState(task.Status.State) {
 					cmd.KagentTaskID = cur.KagentTaskID
 					return r.settle(cmd, task, ParseTaskUsage(task.Metadata))
 				}
@@ -482,9 +486,10 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	}
 
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
+	traceparent := r.traceparentFor(cmd.ID)
 	acc := newStreamAccumulator()
 
-	streamErr := r.client.SendStreamingMessage(ctx, target, msg, bearer, "", func(update A2AUpdate) error {
+	streamErr := r.client.SendStreamingMessage(ctx, target, msg, bearer, traceparent, func(update A2AUpdate) error {
 		taskID, ctxID := extractUpdateIDs(update)
 		if ctxID != "" && sessionID != "" && ctxID != sessionID {
 			// Upstream moved to a replacement Session: record one durable restoration event (G05).
@@ -503,7 +508,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 			if cur, cerr := r.store.GetTurnCommand(ctx, cmd.ID, cmd.ChatID); cerr == nil && cur != nil {
 				var cp threads.TurnPayload
 				if json.Unmarshal(cur.Payload, &cp) == nil && cp.KagentStopRequested {
-					_, _ = r.client.CancelTask(ctx, target, taskID, bearer, "")
+					_, _ = r.client.CancelTask(ctx, target, taskID, bearer, traceparent)
 				}
 			}
 		}
@@ -515,7 +520,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	if errors.Is(streamErr, ErrSessionNotFound) && sessionID != "" {
 		msg.ContextID = ""
 		acc = newStreamAccumulator()
-		streamErr = r.client.SendStreamingMessage(ctx, target, msg, bearer, "", func(update A2AUpdate) error {
+		streamErr = r.client.SendStreamingMessage(ctx, target, msg, bearer, traceparent, func(update A2AUpdate) error {
 			taskID, ctxID := extractUpdateIDs(update)
 			if ctxID != "" && ctxID != sessionID {
 				_ = r.store.ReplaceKagentSession(ctx, cmd.ChatID, target, ctxID)
@@ -804,7 +809,7 @@ func (r *Runtime) finalizeTerminalTask(
 	needFetch := !acc.receivedTerminalTask || !taskHasArtifactContent(task)
 	fetchedUsed := false
 	if needFetch && taskID != "" && cmd.KagentTarget != "" {
-		if fetched, err := r.client.GetTask(ctx, cmd.KagentTarget, taskID, bearer, ""); err == nil && fetched != nil {
+		if fetched, err := r.client.GetTask(ctx, cmd.KagentTarget, taskID, bearer, r.traceparentFor(cmd.ID)); err == nil && fetched != nil {
 			r.recordOccupancyFromMetadata(ctx, cmd.ChatID, fetched.Metadata)
 			for _, art := range fetched.Artifacts {
 				r.recordOccupancyFromMetadata(ctx, cmd.ChatID, art.Metadata)
@@ -924,9 +929,134 @@ func (r *Runtime) recordOccupancyFromMetadata(ctx context.Context, chatID string
 	_, _ = r.store.UpdateContextOccupancy(ctx, chatID, occ.SessionID, occ.OccupiedTokens, occ.ContextLimit, occ.Model)
 }
 
-func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, task *A2ATask) {
+func isMachineWriteTool(name string) bool {
+	switch name {
+	case "project_write", "project_edit", "project_exec":
+		return true
+	default:
+		return false
+	}
+}
+
+func validMachineBinding(b *threads.MachineBinding) *threads.MachineBinding {
+	if b == nil || b.ProjectID == "" || b.MachineID == "" || b.FolderPath == "" {
+		return nil
+	}
+	cp := *b
+	return &cp
+}
+
+// resolveMachineApprovalBinding returns the immutable Project target tuple
+// (project_id, machine_id, folder_path) captured at Turn admission on
+// cmd.MachineBinding / turn_commands.payload->'machine_binding', falling back
+// to the command's admitted project_id or the Thread's current chats JOIN projects
+// row only when machine_binding is absent. Returns nil when no Project is bound.
+func (r *Runtime) resolveMachineApprovalBinding(ctx context.Context, cmd *threads.KagentCommand) (*threads.MachineBinding, error) {
+	if b := validMachineBinding(cmd.MachineBinding); b != nil {
+		return b, nil
+	}
+	if b := validMachineBinding(cmd.Payload.MachineBinding); b != nil {
+		return b, nil
+	}
+
+	pool := r.store.Pool()
+	if crypto.IsUUID(cmd.ID) && crypto.IsUUID(cmd.ChatID) {
+		var rawBinding []byte
+		err := pool.QueryRow(ctx,
+			`SELECT payload->'machine_binding'
+			 FROM turn_commands
+			 WHERE id = $1::uuid AND chat_id = $2::uuid`,
+			cmd.ID, cmd.ChatID,
+		).Scan(&rawBinding)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if len(rawBinding) > 0 {
+			var decoded threads.MachineBinding
+			if json.Unmarshal(rawBinding, &decoded) == nil {
+				if b := validMachineBinding(&decoded); b != nil {
+					return b, nil
+				}
+			}
+		}
+	}
+
+	var b threads.MachineBinding
+	if cmd.Payload.ProjectID != nil && strings.TrimSpace(*cmd.Payload.ProjectID) != "" {
+		projID := strings.TrimSpace(*cmd.Payload.ProjectID)
+		if !crypto.IsUUID(projID) {
+			return nil, nil
+		}
+		err := pool.QueryRow(ctx,
+			`SELECT p.id::text, p.machine_id, p.folder
+			 FROM projects p
+			 WHERE p.id = $1::uuid
+			   AND p.org_id = $2::uuid
+			   AND p.user_id = $3::uuid
+			   AND p.archived_at IS NULL`,
+			projID, cmd.OrgID, cmd.UserID,
+		).Scan(&b.ProjectID, &b.MachineID, &b.FolderPath)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		err := pool.QueryRow(ctx,
+			`SELECT p.id::text, p.machine_id, p.folder
+			 FROM chats c
+			 JOIN projects p
+			   ON p.id = c.project_id
+			  AND p.org_id = c.org_id
+			  AND p.user_id = c.user_id
+			  AND p.archived_at IS NULL
+			 WHERE c.id = $1::uuid
+			   AND c.org_id = $2::uuid
+			   AND c.user_id = $3::uuid
+			   AND c.archived_at IS NULL
+			   AND c.deleted_at IS NULL`,
+			cmd.ChatID, cmd.OrgID, cmd.UserID,
+		).Scan(&b.ProjectID, &b.MachineID, &b.FolderPath)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if validMachineBinding(&b) == nil {
+		return nil, nil
+	}
+
+	// Lock the resolved immutable tuple onto turn_commands.payload when absent so
+	// downstream approval claim verification checks the exact same Project tuple.
+	if crypto.IsUUID(cmd.ID) && crypto.IsUUID(cmd.ChatID) {
+		_, _ = pool.Exec(ctx,
+			`UPDATE turn_commands
+			 SET payload = payload || jsonb_build_object(
+			       'machine_binding', jsonb_build_object(
+			         'project_id', $3::text,
+			         'machine_id', $4::text,
+			         'folder_path', $5::text
+			       )
+			     )
+			 WHERE id = $1::uuid AND chat_id = $2::uuid
+			   AND (payload->'machine_binding' IS NULL OR payload->'machine_binding' = 'null'::jsonb)`,
+			cmd.ID, cmd.ChatID, b.ProjectID, b.MachineID, b.FolderPath,
+		)
+	}
+	return &b, nil
+}
+
+func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, task *A2ATask) bool {
 	calls := ParseHITLApprovalCalls(task)
 	question := ParseHITLAskUser(task)
+	taskID := task.ID
+	if taskID == "" && cmd.KagentTaskID != nil {
+		taskID = *cmd.KagentTaskID
+	}
 
 	// Unattended Routine execution hook (G09): immediately auto-deny any HITL pause
 	// and NEVER create a Member approval wait!
@@ -941,8 +1071,8 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 				})
 			}
 			denyMsg := A2AMessage{
-				MessageID:  threads.KagentEventID("unattended-deny:" + task.ID),
-				TaskID:     task.ID,
+				MessageID:  threads.KagentEventID("unattended-deny:" + taskID + ":" + calls[0].ID),
+				TaskID:     taskID,
 				ContextID:  task.ContextID,
 				Role:       "ROLE_USER",
 				Extensions: []string{ExtHITL},
@@ -955,7 +1085,7 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 				},
 			}
 			r.resumeAfterHITL(ctx, cmd, denyMsg)
-			return
+			return true
 		}
 		if question != nil {
 			answers := make([]map[string]any, len(question.Questions))
@@ -963,8 +1093,8 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 				answers[i] = map[string]any{"answer": []string{"(Denied: unattended run cannot answer interactive questions)"}}
 			}
 			denyQ := A2AMessage{
-				MessageID:  threads.KagentEventID("unattended-question-deny:" + task.ID + ":" + question.ID),
-				TaskID:     task.ID,
+				MessageID:  threads.KagentEventID("unattended-question-deny:" + taskID + ":" + question.ID),
+				TaskID:     taskID,
 				ContextID:  task.ContextID,
 				Role:       "ROLE_USER",
 				Extensions: []string{ExtHITL},
@@ -978,13 +1108,13 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 				},
 			}
 			r.resumeAfterHITL(ctx, cmd, denyQ)
-			return
+			return true
 		}
 	}
 
 	// Interactive Member thread: project question_request or approval_request events.
 	if question != nil {
-		reqID := threads.KagentEventID("question:" + task.ID + ":" + question.ID)
+		reqID := threads.KagentEventID("question:" + taskID + ":" + question.ID)
 		payload := map[string]any{
 			"type":       "question_request",
 			"request_id": reqID,
@@ -994,28 +1124,89 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 			payload["asked_by"] = question.AskedBy
 		}
 		_, _, _ = r.store.AppendEvent(ctx, cmd.ChatID, reqID, "question_request", payload)
-		return
+		return false
 	}
+
+	if len(calls) == 0 {
+		return false
+	}
+
+	hasMachineWrite := false
 	for _, call := range calls {
-		cid := fmt.Sprintf("kagent:%s:%s", task.ID, call.ID)
-		argsJSON, _ := json.Marshal(call.Args)
+		if isMachineWriteTool(call.Name) {
+			hasMachineWrite = true
+			break
+		}
+	}
+
+	var machineBinding *threads.MachineBinding
+	if hasMachineWrite {
+		var err error
+		machineBinding, err = r.resolveMachineApprovalBinding(ctx, cmd)
+		if err != nil {
+			r.logger.Warn("resolve machine approval binding failed; denying pause fail-closed",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+		}
+		if err != nil || machineBinding == nil {
+			approvals := make([]map[string]any, 0, len(calls))
+			for _, c := range calls {
+				approvals = append(approvals, map[string]any{
+					"id":               c.ID,
+					"approved":         false,
+					"rejection_reason": "No paired-Machine Project is bound to this Thread.",
+				})
+			}
+			denyMsg := A2AMessage{
+				MessageID:  threads.KagentEventID("unbound-project-deny:" + taskID + ":" + calls[0].ID),
+				TaskID:     taskID,
+				ContextID:  task.ContextID,
+				Role:       "ROLE_USER",
+				Extensions: []string{ExtHITL},
+				Parts:      []A2APart{{Text: "Approval request denied because no paired-Machine Project is bound to this Thread."}},
+				Metadata: map[string]any{
+					ExtHITL: map[string]any{
+						"type":      "tool_approval_response",
+						"approvals": approvals,
+					},
+				},
+			}
+			r.resumeAfterHITL(ctx, cmd, denyMsg)
+			return true
+		}
+	}
+
+	for _, call := range calls {
+		cid := fmt.Sprintf("kagent:%s:%s", taskID, call.ID)
+		canonicalArgs, argsHash, err := machines.ArgsHash(call.Args)
+		if err != nil {
+			argsJSON, _ := json.Marshal(call.Args)
+			canonicalArgs = string(argsJSON)
+			argsHash = crypto.SHA256HexString(canonicalArgs)
+		}
 		payload := map[string]any{
 			"type":      "approval_request",
 			"call_id":   cid,
 			"name":      call.Name,
-			"arguments": string(argsJSON),
+			"arguments": canonicalArgs,
+			"args_hash": argsHash,
+		}
+		if isMachineWriteTool(call.Name) && machineBinding != nil {
+			payload["project_id"] = machineBinding.ProjectID
+			payload["machine_id"] = machineBinding.MachineID
+			payload["folder_path"] = machineBinding.FolderPath
 		}
 		if call.AskedBy != "" {
 			payload["asked_by"] = call.AskedBy
 		}
 		_, _, _ = r.store.AppendEvent(ctx, cmd.ChatID, threads.KagentEventID("approval:"+cid), "approval_request", payload)
 	}
+	return false
 }
 
 func (r *Runtime) resumeAfterHITL(ctx context.Context, cmd *threads.KagentCommand, msg A2AMessage) {
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
 	acc := newStreamAccumulator()
-	err := r.client.SendStreamingMessage(ctx, cmd.KagentTarget, msg, bearer, "", func(update A2AUpdate) error {
+	err := r.client.SendStreamingMessage(ctx, cmd.KagentTarget, msg, bearer, r.traceparentFor(cmd.ID), func(update A2AUpdate) error {
 		r.observeUpdate(ctx, cmd, update, acc)
 		return nil
 	})
@@ -1056,7 +1247,7 @@ func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, u
 		_ = json.Unmarshal(cur.Payload, &curPayload)
 		bearer := r.bearerFor(r.ctx, cmd.OrgID, cmd.UserID)
 
-		task, err := r.client.GetTask(r.ctx, cmd.KagentTarget, taskID, bearer, "")
+		task, err := r.client.GetTask(r.ctx, cmd.KagentTarget, taskID, bearer, r.traceparentFor(cmd.ID))
 		if err != nil {
 			r.sleep(backoff)
 			backoff = min(backoff*2, 2*time.Second)
@@ -1075,7 +1266,7 @@ func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, u
 			return
 		}
 		if curPayload.KagentStopRequested {
-			stopped, cerr := r.client.CancelTask(r.ctx, cmd.KagentTarget, taskID, bearer, "")
+			stopped, cerr := r.client.CancelTask(r.ctx, cmd.KagentTarget, taskID, bearer, r.traceparentFor(cmd.ID))
 			if cerr == nil && stopped != nil && IsTerminalState(stopped.Status.State) {
 				u := ParseTaskUsage(stopped.Metadata)
 				if !u.Known {
@@ -1089,8 +1280,8 @@ func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, u
 			continue
 		}
 		if IsInputRequiredState(task.Status.State) {
-			r.handlePause(r.ctx, cmd, task)
-			if recoverDecision && !cmd.Payload.Unattended {
+			resumed := r.handlePause(r.ctx, cmd, task)
+			if !resumed && recoverDecision && !cmd.Payload.Unattended {
 				// If an approval decision or question answer was already persisted before restart,
 				// replay it immediately so paused Tasks resume automatically instead of staying wedged.
 				if calls := ParseHITLApprovalCalls(task); len(calls) > 0 {
@@ -1122,7 +1313,7 @@ func (r *Runtime) recoverUncertainAdmission(cmd *threads.KagentCommand, sessionI
 	}
 	for r.ctx.Err() == nil {
 		bearer := r.bearerFor(r.ctx, cmd.OrgID, cmd.UserID)
-		task, err := r.client.FindTask(r.ctx, cmd.KagentTarget, sessionID, cmd.ID, since, bearer, "")
+		task, err := r.client.FindTask(r.ctx, cmd.KagentTarget, sessionID, cmd.ID, since, bearer, r.traceparentFor(cmd.ID))
 		if err == nil {
 			if task != nil {
 				_ = r.store.LinkTask(r.ctx, cmd.ChatID, cmd.OrgID, cmd.ID, cmd.KagentTarget, task.ContextID, task.ID)
@@ -1374,7 +1565,7 @@ func (r *Runtime) persistTerminalSettlement(
 	}
 
 	if finalText != "" || len(outputChips) > 0 || !failed {
-		var blocks []map[string]any
+		blocks := make([]map[string]any, 0, 2)
 		if len(reasoningParts) > 0 {
 			blocks = append(blocks, map[string]any{
 				"type": "reasoning",
@@ -1600,6 +1791,8 @@ func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUs
 		return nil
 	}
 
+	r.recordTurnSpan(ctx, cmd, task, finalText, errMsg, runStatus, failed)
+
 	r.clearLiveBuffers(cmd.ChatID)
 
 	if r.streamSink != nil {
@@ -1633,7 +1826,7 @@ func (r *Runtime) ResolveApproval(ctx context.Context, chatID, callID string) er
 		return nil
 	}
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
-	task, err := r.client.GetTask(ctx, cmd.KagentTarget, *cmd.KagentTaskID, bearer, "")
+	task, err := r.client.GetTask(ctx, cmd.KagentTarget, *cmd.KagentTaskID, bearer, r.traceparentFor(cmd.ID))
 	if err != nil || !IsInputRequiredState(task.Status.State) {
 		return nil
 	}
@@ -1711,7 +1904,7 @@ func (r *Runtime) AnswerQuestion(ctx context.Context, chatID, requestID string, 
 		return threads.ErrConflict("question_not_pending", "The Agent is no longer waiting for this answer")
 	}
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
-	task, err := r.client.GetTask(ctx, cmd.KagentTarget, *cmd.KagentTaskID, bearer, "")
+	task, err := r.client.GetTask(ctx, cmd.KagentTarget, *cmd.KagentTaskID, bearer, r.traceparentFor(cmd.ID))
 	if err != nil || !IsInputRequiredState(task.Status.State) {
 		return threads.ErrConflict("question_not_pending", "The Agent is no longer waiting for this answer")
 	}
@@ -1791,7 +1984,7 @@ func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*t
 	var outcome *CompactionOutcome
 	var updatedOccupancy *ContextOccupancyReport
 
-	err = r.client.SendStreamingMessage(ctx, *sess.Agent, msg, bearer, "", func(update A2AUpdate) error {
+	err = r.client.SendStreamingMessage(ctx, *sess.Agent, msg, bearer, r.traceparentFor(msg.MessageID), func(update A2AUpdate) error {
 		if update.ArtifactUpdate != nil {
 			if o, ok := ParseCompactionOutcome(update.ArtifactUpdate.Artifact.Metadata); ok {
 				outcome = o
@@ -2057,6 +2250,149 @@ func (r *Runtime) buildHostedFilesGuidance(target, commandID string, currentIDs 
 	}
 	b, _ := json.Marshal(info)
 	return threadFilesGuidance + "\n" + string(b)
+}
+
+func (r *Runtime) traceparentFor(runID string) string {
+	if runID == "" {
+		return ""
+	}
+	if r.emitter != nil && r.emitter.Enabled() {
+		return r.emitter.RunTraceparent(runID, runID)
+	}
+	h := crypto.SHA256HexString(runID)
+	return fmt.Sprintf("00-%s-%s-01", h[:32], h[:16])
+}
+
+func (r *Runtime) recordTurnSpan(
+	ctx context.Context,
+	cmd *threads.KagentCommand,
+	task *A2ATask,
+	finalText, errMsg, runStatus string,
+	failed bool,
+) {
+	if r.emitter == nil || !r.emitter.Enabled() {
+		return
+	}
+	now := time.Now().UTC()
+	startedAt := cmd.CreatedAt
+	if startedAt.IsZero() {
+		startedAt = now
+	}
+	trigger := "message"
+	if cmd.Payload.Unattended {
+		trigger = "routine"
+	}
+	var taskID, kagentSessionID string
+	if task != nil {
+		taskID = task.ID
+		kagentSessionID = task.ContextID
+	}
+	if taskID == "" && cmd.KagentTaskID != nil {
+		taskID = *cmd.KagentTaskID
+	}
+	output := finalText
+	if output == "" && failed && errMsg != "" {
+		output = errMsg
+	}
+
+	in := telemetry.SpanInput{
+		TraceID:         cmd.ID,
+		SpanID:          cmd.ID,
+		Name:            "invoke_agent",
+		OrgID:           cmd.OrgID,
+		UserID:          cmd.UserID,
+		AgentName:       cmd.KagentTarget,
+		SessionID:       cmd.ChatID,
+		ThreadID:        cmd.ChatID,
+		KagentTaskID:    taskID,
+		KagentSessionID: kagentSessionID,
+		Trigger:         trigger,
+		Status:          runStatus,
+		Failed:          failed,
+		Input:           cmd.MemberText,
+		Output:          output,
+		StartedAt:       startedAt,
+		FinishedAt:      now,
+	}
+
+	pool := r.store.Pool()
+	if crypto.IsUUID(cmd.ID) {
+		var agentID, agentName, threadID, routineID, parentRunID, dbSessID, userEmail string
+		var dbStartedAt, dbFinishedAt *time.Time
+		if err := pool.QueryRow(ctx,
+			`SELECT COALESCE(ar.agent_id::text, ''),
+			        COALESCE(a.name, ''),
+			        COALESCE(ar.thread_id::text, ''),
+			        COALESCE(ar.routine_id::text, ''),
+			        COALESCE(ar.parent_run_id::text, ''),
+			        COALESCE(c.kagent_session_id, ''),
+			        COALESCE(u.email, ''),
+			        ar.started_at,
+			        ar.finished_at
+			 FROM agent_runs ar
+			 LEFT JOIN agents a ON a.id = ar.agent_id
+			 LEFT JOIN agent_threads at ON at.id = ar.thread_id
+			 LEFT JOIN chats c ON c.id = at.chat_id
+			 LEFT JOIN users u ON u.id = ar.user_id
+			 WHERE ar.id = $1::uuid`,
+			cmd.ID,
+		).Scan(
+			&agentID, &agentName, &threadID, &routineID, &parentRunID,
+			&dbSessID, &userEmail, &dbStartedAt, &dbFinishedAt,
+		); err == nil {
+			if agentID != "" {
+				in.AgentID = agentID
+			}
+			if agentName != "" {
+				in.AgentName = agentName
+			}
+			if threadID != "" {
+				in.ThreadID = threadID
+			}
+			if routineID != "" {
+				in.RoutineID = routineID
+			}
+			if parentRunID != "" {
+				in.ParentSpanID = parentRunID
+			}
+			if in.KagentSessionID == "" && dbSessID != "" {
+				in.KagentSessionID = dbSessID
+			}
+			if userEmail != "" {
+				in.UserEmail = userEmail
+			}
+			if dbStartedAt != nil && !dbStartedAt.IsZero() {
+				in.StartedAt = dbStartedAt.UTC()
+			}
+			if dbFinishedAt != nil && !dbFinishedAt.IsZero() {
+				in.FinishedAt = dbFinishedAt.UTC()
+			}
+		}
+	}
+	if in.UserEmail == "" && crypto.IsUUID(cmd.UserID) {
+		var email string
+		if err := pool.QueryRow(ctx, `SELECT email FROM users WHERE id = $1::uuid`, cmd.UserID).Scan(&email); err == nil {
+			in.UserEmail = email
+		}
+	}
+	if taskID != "" && crypto.IsUUID(cmd.ChatID) {
+		var okCount, denyCount int
+		if err := pool.QueryRow(ctx,
+			`SELECT
+			   COUNT(*) FILTER (WHERE payload->>'approved' = 'true' AND COALESCE(payload->>'expired', 'false') = 'false'),
+			   COUNT(*) FILTER (WHERE payload->>'approved' = 'false' OR COALESCE(payload->>'expired', 'false') = 'true')
+			 FROM thread_events
+			 WHERE chat_id = $1::uuid
+			   AND type = 'approval_decision'
+			   AND starts_with(payload->>'call_id', 'kagent:' || $2::text || ':')`,
+			cmd.ChatID, taskID,
+		).Scan(&okCount, &denyCount); err == nil {
+			in.ApprovalsOK = okCount
+			in.ApprovalsDenied = denyCount
+		}
+	}
+
+	r.emitter.RecordSpan(in)
 }
 
 func (r *Runtime) bearerFor(ctx context.Context, orgID, userID string) string {

@@ -1126,3 +1126,363 @@ func TestFinding5_6_12_13_24_SyncAndNotifyChannels(t *testing.T) {
 		t.Fatalf("expected live activity pushes on NOTIFY, got counts=%v", actSeen)
 	}
 }
+
+// TestFeedForwarderTreeProjectionsAndReconnectResync verifies:
+//   - SyncMember emits BOTH chat_tree and subagent_tree inside the sync_begin..sync_done bracket
+//     with accurate per-viewer ownership (`own`).
+//   - Live tree NOTIFY events on guild_subagent_tree, guild_agent_threads, and guild_chats push
+//     chat_tree and subagent_tree to both the changed child chat and every ancestor chat.
+//   - PostgreSQL LISTEN reconnect republishes workspace identity, sidebar lists, domain catalogs,
+//     Activity subscriptions, and open Thread views (thread_state, chat_tree, subagent_tree,
+//     context_usage) while enforcing per-member authorization and Work vs Control surface allowlists.
+func TestFeedForwarderTreeProjectionsAndReconnectResync(t *testing.T) {
+	pool, connStr := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	agentID := crypto.UUIDv7()
+	runID := crypto.UUIDv7()
+
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES
+		 ($1, $4, 'alice@example.com', '', 'member'),
+		 ($2, $4, 'bob@example.com', '', 'member'),
+		 ($3, $4, 'admin@example.com', '', 'admin')`,
+		aliceID, bobID, adminID, orgID,
+	); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+	bob := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "member"}
+	admin := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+
+	nh := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(nh.Close)
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := nh.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	liveHub := hub.NewLiveHub()
+	store := threads.NewStore(pool, liveHub)
+
+	rootTitle := "Root Thread"
+	childTitle := "Child Thread"
+	grandTitle := "Grandchild Thread"
+	archTitle := "Archived Thread"
+	rootChat, err := store.CreateChat(ctx, orgID, aliceID, &rootTitle, nil)
+	if err != nil {
+		t.Fatalf("create root chat: %v", err)
+	}
+	childChat, err := store.CreateChat(ctx, orgID, aliceID, &childTitle, nil)
+	if err != nil {
+		t.Fatalf("create child chat: %v", err)
+	}
+	grandChat, err := store.CreateChat(ctx, orgID, aliceID, &grandTitle, nil)
+	if err != nil {
+		t.Fatalf("create grandchild chat: %v", err)
+	}
+	archChat, err := store.CreateChat(ctx, orgID, aliceID, &archTitle, nil)
+	if err != nil {
+		t.Fatalf("create archived chat: %v", err)
+	}
+	archFlag := true
+	if _, err := store.UpdateChat(ctx, orgID, archChat.ID, alice, false, nil, &archFlag, nil); err != nil {
+		t.Fatalf("archive chat: %v", err)
+	}
+
+	if _, err := store.UpdateContextOccupancy(ctx, rootChat.ID, "sess-root-1", 4096, 200000, "claude-sonnet"); err != nil {
+		t.Fatalf("set context occupancy: %v", err)
+	}
+
+	ancestorsByChat := map[string][]string{
+		grandChat.ID: {grandChat.ID, childChat.ID, rootChat.ID},
+		childChat.ID: {childChat.ID, rootChat.ID, grandChat.ID},
+		rootChat.ID:  {rootChat.ID, childChat.ID},
+	}
+
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{
+		OrgIdentity: func(_ context.Context, _ string) (*org.Identity, error) {
+			return &org.Identity{Name: "Example Org", Telemetry: true, RemoteImages: "auto"}, nil
+		},
+		MemberProfile: func(_ context.Context, uid string) (json.RawMessage, error) {
+			return json.RawMessage(`{"id":"` + uid + `","email":"user@example.com","org_id":"` + orgID + `","role":"member","display_name":null,"avatar_url":null,"onboarded":true}`), nil
+		},
+		Projects: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+			return json.RawMessage(`[{"id":"p-1","name":"Web"}]`), json.RawMessage(`[]`), nil
+		},
+		Machines: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return json.RawMessage(`[{"machine_id":"m-1","name":"WORKSTATION-A","connected":true}]`), nil
+		},
+		Apps: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return json.RawMessage(`[{"id":"app-1","name":"Pipeline"}]`), nil
+		},
+		Agents: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return json.RawMessage(`[{"id":"` + agentID + `","name":"researcher"}]`), nil
+		},
+		MemberRoutines: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return json.RawMessage(`[{"id":"r-1","name":"Daily Digest"}]`), nil
+		},
+		Skills: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+			return json.RawMessage(`[{"slug":"pdf-tools"}]`), json.RawMessage(`[]`), nil
+		},
+		SubagentTree: func(_ context.Context, _, cid string) (json.RawMessage, error) {
+			return json.RawMessage(`[{"thread_id":"` + cid + `","chat_id":"` + cid + `","parent_thread_id":null,"agent_name":"researcher","title":"Node","depth":0,"status":"running"}]`), nil
+		},
+		ChatTree: func(_ context.Context, _, cid, viewerUserID string) (json.RawMessage, error) {
+			own := "false"
+			if viewerUserID == aliceID {
+				own = "true"
+			}
+			return json.RawMessage(`{"chat_id":"` + cid + `","type":"subagent","title":"Node","agent_id":"` + agentID + `","agent_name":"researcher","status":"running","depth":1,"parent":{"chat_id":"` + rootChat.ID + `","title":"Root Thread"},"origin":null,"archived":false,"deleted":false,"own":` + own + `}`), nil
+		},
+		TreeAffectedChats: func(_ context.Context, _, cid string) ([]string, error) {
+			return ancestorsByChat[cid], nil
+		},
+		ActivityList: func(_ context.Context, u *auth.User, _ hub.ActivityListQuery) (json.RawMessage, int, error) {
+			return json.RawMessage(`[{"id":"` + rootChat.ID + `","viewer":"` + u.ID + `"}]`), 1, nil
+		},
+		ActivityConversation: func(_ context.Context, _ *auth.User, cid string) (json.RawMessage, error) {
+			return json.RawMessage(`{"conversation":{"id":"` + cid + `"},"related_threads":[],"items":[],"events":[],"has_more":false}`), nil
+		},
+		ActivityRun: func(_ context.Context, _ *auth.User, rid string) (json.RawMessage, json.RawMessage, json.RawMessage, string, bool, error) {
+			return json.RawMessage(`{"id":"` + rid + `","status":"running"}`), json.RawMessage(`[]`), json.RawMessage(`{"runs":1,"open_runs":1,"failed_runs":0}`), rootChat.ID, true, nil
+		},
+	}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	aliceWorkSink := hub.NewSocketSink("work", nil)
+	aliceWork := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Surface: "work", Sink: aliceWorkSink}
+	aliceWork.SetUser(alice)
+	liveHub.RegisterMember(aliceWork)
+
+	aliceControlSink := hub.NewSocketSink("control", nil)
+	aliceControl := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Surface: "control", Sink: aliceControlSink}
+	aliceControl.SetUser(alice)
+	liveHub.RegisterMember(aliceControl)
+
+	adminWorkSink := hub.NewSocketSink("work", nil)
+	adminWork := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: adminID, OrgID: orgID, Surface: "work", Sink: adminWorkSink}
+	adminWork.SetUser(admin)
+	liveHub.RegisterMember(adminWork)
+
+	bobWorkSink := hub.NewSocketSink("work", nil)
+	bobWork := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: bobID, OrgID: orgID, Surface: "work", Sink: bobWorkSink}
+	bobWork.SetUser(bob)
+	liveHub.RegisterMember(bobWork)
+
+	// 1. SyncMember on childChat sends BOTH subagent_tree and chat_tree inside sync_begin..sync_done.
+	if err := feed.SyncMember(ctx, aliceWork, alice, hub.SyncRequest{ChatID: childChat.ID}); err != nil {
+		t.Fatalf("alice SyncMember failed: %v", err)
+	}
+	items, _, _, _, _, _ := aliceWorkSink.Drain()
+	var inBracket, sawSubTree, sawChatTree, sawState bool
+	for _, it := range items {
+		switch it.Frame.Type {
+		case "sync_begin":
+			inBracket = true
+		case "sync_done":
+			inBracket = false
+		case "subagent_tree":
+			if inBracket && it.Frame.ChatID == childChat.ID {
+				sawSubTree = true
+			}
+		case "chat_tree":
+			if inBracket && it.Frame.ChatID == childChat.ID {
+				var tr map[string]any
+				_ = json.Unmarshal(it.Frame.Tree, &tr)
+				if tr["own"] != true {
+					t.Fatalf("expected own=true for owner chat_tree, got %+v", tr)
+				}
+				sawChatTree = true
+			}
+		case "thread_state":
+			if inBracket && it.Frame.ChatID == childChat.ID {
+				sawState = true
+			}
+		}
+	}
+	if !sawSubTree || !sawChatTree || !sawState {
+		t.Fatalf("expected subagent_tree, chat_tree, and thread_state inside sync bracket: sub=%v tree=%v state=%v", sawSubTree, sawChatTree, sawState)
+	}
+
+	// Admin syncing Alice's childChat receives chat_tree with own=false.
+	if err := feed.SyncMember(ctx, adminWork, admin, hub.SyncRequest{ChatID: childChat.ID}); err != nil {
+		t.Fatalf("admin SyncMember failed: %v", err)
+	}
+	adminItems, _, _, _, _, _ := adminWorkSink.Drain()
+	var adminSawOwnFalse bool
+	for _, it := range adminItems {
+		if it.Frame.Type == "chat_tree" && it.Frame.ChatID == childChat.ID {
+			var tr map[string]any
+			_ = json.Unmarshal(it.Frame.Tree, &tr)
+			if tr["own"] == false {
+				adminSawOwnFalse = true
+			}
+		}
+	}
+	if !adminSawOwnFalse {
+		t.Fatalf("expected admin sync chat_tree to have own=false")
+	}
+
+	// Switch Alice work to rootChat and subscribe Alice control to Activity.
+	if err := feed.SyncMember(ctx, aliceWork, alice, hub.SyncRequest{ChatID: rootChat.ID}); err != nil {
+		t.Fatalf("alice sync rootChat: %v", err)
+	}
+	aliceWorkSink.Drain()
+	if err := feed.SyncMember(ctx, aliceControl, alice, hub.SyncRequest{
+		ActivityList:   &hub.ActivityListQuery{Period: "7d", Query: "", Background: false, Limit: 50},
+		ActivityChatID: rootChat.ID,
+		RunID:          runID,
+	}); err != nil {
+		t.Fatalf("alice control sync: %v", err)
+	}
+	aliceControlSink.Drain()
+	bobWorkSink.Drain()
+
+	// 2. Live updates on guild_subagent_tree, guild_agent_threads, and guild_chats push
+	//    BOTH chat_tree and subagent_tree for grandchild AND ancestors (child, root) — never to Bob.
+	for _, tc := range []struct {
+		name    string
+		channel string
+		payload string
+	}{
+		{"guild_subagent_tree", "guild_subagent_tree", grandChat.ID},
+		{"guild_agent_threads", "guild_agent_threads", `{"org_id":"` + orgID + `","user_id":"` + aliceID + `","agent_id":"` + agentID + `","chat_id":"` + grandChat.ID + `"}`},
+		{"guild_chats", "guild_chats", `{"org_id":"` + orgID + `","user_id":"` + aliceID + `","chat_id":"` + grandChat.ID + `"}`},
+	} {
+		if err := db.Notify(ctx, pool, tc.channel, tc.payload); err != nil {
+			t.Fatalf("notify %s: %v", tc.name, err)
+		}
+		if err := nh.Barrier(ctx); err != nil {
+			t.Fatalf("barrier %s: %v", tc.name, err)
+		}
+		gotSub := make(map[string]bool)
+		gotTree := make(map[string]bool)
+		drained, _, _, _, _, _ := aliceWorkSink.Drain()
+		for _, it := range drained {
+			if it.Frame.Type == "subagent_tree" {
+				gotSub[it.Frame.ChatID] = true
+			}
+			if it.Frame.Type == "chat_tree" {
+				gotTree[it.Frame.ChatID] = true
+			}
+		}
+		for _, wantCID := range []string{grandChat.ID, childChat.ID, rootChat.ID} {
+			if !gotSub[wantCID] || !gotTree[wantCID] {
+				t.Fatalf("%s: expected subagent_tree and chat_tree for %s; sub=%v tree=%v", tc.name, wantCID, gotSub, gotTree)
+			}
+		}
+		if bobDrained, _, _, _, _, _ := bobWorkSink.Drain(); len(bobDrained) != 0 {
+			t.Fatalf("%s: unauthorized Bob received frames for Alice's tree: %+v", tc.name, bobDrained)
+		}
+		if ctrlDrained, _, _, _, _, _ := aliceControlSink.Drain(); len(ctrlDrained) != 0 {
+			t.Fatalf("%s: control surface should not receive work tree frames: %+v", tc.name, ctrlDrained)
+		}
+	}
+
+	// 3. Reconnect resync: simulate Bob having a stale unauthorized view on Alice's rootChat,
+	//    then terminate the PostgreSQL LISTEN backend so NotifyHub fires OnReconnect -> handleReconnect.
+	bobWorkSink.SetView(rootChat.ID)
+	reconnected := make(chan struct{}, 1)
+	unsubRecon := nh.OnReconnect(func() {
+		select {
+		case reconnected <- struct{}{}:
+		default:
+		}
+	})
+	defer unsubRecon()
+
+	if _, err := pool.Exec(ctx,
+		`SELECT pg_terminate_backend(pid)
+		 FROM pg_stat_activity
+		 WHERE datname = current_database()
+		   AND pid <> pg_backend_pid()
+		   AND query ILIKE 'LISTEN %'`,
+	); err != nil {
+		t.Fatalf("terminate LISTEN backend: %v", err)
+	}
+	select {
+	case <-reconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for NotifyHub OnReconnect after LISTEN backend disconnect")
+	}
+	// Allow FeedForwarder's OnReconnect callback to complete if our test callback ran first.
+	deadline := time.Now().Add(3 * time.Second)
+	workSeen := make(map[string]bool)
+	ctrlSeen := make(map[string]bool)
+	bobSeen := make(map[string]bool)
+	wantWork := []string{
+		"workspace_identity",
+		"thread_list", "archived_thread_list", "project_list", "machine_list",
+		"agent_list", "app_list", "skill_catalog", "routine_list",
+		"thread_state", "chat_tree", "subagent_tree", "context_usage",
+	}
+	wantCtrl := []string{
+		"workspace_identity",
+		"agent_list", "app_list", "skill_catalog", "routine_list",
+		"activity_list", "activity_conversation", "activity_run",
+	}
+	allPresent := func(have map[string]bool, want []string) bool {
+		for _, w := range want {
+			if !have[w] {
+				return false
+			}
+		}
+		return true
+	}
+	for time.Now().Before(deadline) {
+		for _, it := range func() []hub.SocketOutput { x, _, _, _, _, _ := aliceWorkSink.Drain(); return x }() {
+			workSeen[it.Frame.Type] = true
+		}
+		for _, it := range func() []hub.SocketOutput { x, _, _, _, _, _ := aliceControlSink.Drain(); return x }() {
+			ctrlSeen[it.Frame.Type] = true
+		}
+		for _, it := range func() []hub.SocketOutput { x, _, _, _, _, _ := bobWorkSink.Drain(); return x }() {
+			bobSeen[it.Frame.Type] = true
+		}
+		if allPresent(workSeen, wantWork) && allPresent(ctrlSeen, wantCtrl) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !allPresent(workSeen, wantWork) {
+		t.Fatalf("work socket missing frames after LISTEN reconnect: got=%v want=%v", workSeen, wantWork)
+	}
+	for _, forbidden := range []string{"activity_list", "activity_conversation", "activity_run"} {
+		if workSeen[forbidden] {
+			t.Fatalf("work socket received control-only frame %q on reconnect", forbidden)
+		}
+	}
+	if !allPresent(ctrlSeen, wantCtrl) {
+		t.Fatalf("control socket missing frames after LISTEN reconnect: got=%v want=%v", ctrlSeen, wantCtrl)
+	}
+	for _, forbidden := range []string{
+		"thread_list", "archived_thread_list", "project_list", "machine_list",
+		"thread_state", "chat_tree", "subagent_tree", "context_usage",
+	} {
+		if ctrlSeen[forbidden] {
+			t.Fatalf("control socket received work-only frame %q on reconnect", forbidden)
+		}
+	}
+	for _, forbidden := range []string{"thread_state", "chat_tree", "subagent_tree", "context_usage"} {
+		if bobSeen[forbidden] {
+			t.Fatalf("unauthorized Bob received Alice's %q on reconnect", forbidden)
+		}
+	}
+	if view, _ := bobWorkSink.CurrentView(); view != "" {
+		t.Fatalf("expected Bob's unauthorized view to be cleared on reconnect, got %q", view)
+	}
+}
