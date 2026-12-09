@@ -1,6 +1,6 @@
 {{- if and .Values.managedAgent.enabled .Values.managedAgent.gateway.name }}
 {{- $gateway := .Values.managedAgent.gateway }}
-{{- range $capability := list "machine-tools" "hosted-files" "guild-tools" "personal-mcp" }}
+{{- range $capability := list "machine-tools" "machine-tools-write" "hosted-files" "guild-tools" "personal-mcp" }}
 {{- $name := printf "%s-%s" $.Release.Name $capability }}
 {{- $host := printf "%s.%s.svc.cluster.local" $name $.Release.Namespace }}
 ---
@@ -67,9 +67,9 @@ spec:
   protocol: STREAMABLE_HTTP
   terminateOnClose: true
   timeout: 30s
-  url: http://{{ $.Release.Name }}-machine-tools.{{ $.Release.Namespace }}.svc.cluster.local:{{ $gateway.port }}/api/v1/internal/machine-tools
+  url: http://{{ $.Release.Name }}-machine-tools{{ $suffix }}.{{ $.Release.Namespace }}.svc.cluster.local:{{ $gateway.port }}/api/v1/internal/machine-tools{{ $suffix }}
   actorJwt:
-    audiences: [guild-machine-tools, kagent-agent-info]
+    audiences: [guild-machine-tools{{ $suffix }}, kagent-agent-info]
     expirationSeconds: 900
 {{- end }}
 ---
