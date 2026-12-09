@@ -98,7 +98,7 @@ The Agent can recover or retry permitted actions within a run, subject to runtim
 
 ## G10 decision
 
-Retire the Guild-managed background workers and coordinator for now. Remove their execution and management paths and delete historical records belonging to the retired coordinator and worker workflow. Scope the deletion to that workflow. Ordinary Member Threads and Routine run history are outside it. Verify that retired work cannot start and its history is removed. Implementation and data deletion are pending.
+Retire the Guild-managed background workers and coordinator for now. Remove their execution and management paths. Preserve their history during migration and mark it for future cleanup. Verify that retired work cannot start and that migration retains the historical records. Implementation is pending.
 
 ## Release decision
 
