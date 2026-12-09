@@ -39,5 +39,6 @@ describe("WebLogin", () => {
     expect(screen.getByRole("alert").textContent).toContain("Identity provider did not issue a refresh token");
     expect(screen.queryByPlaceholderText("Password")).toBeNull();
     expect(screen.queryByPlaceholderText("Email")).toBeNull();
+    expect(screen.queryByText(/keycloak/i)).toBeNull();
   });
 });

@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@guild/ui/components/c
 import { beginOidcLogin } from "../lib/oidc-login";
 import { request } from "../lib/api/request";
 
-/// Web-mode login (served by the Guild server): Keycloak OIDC SSO only.
+/// Web-mode login (served by the Guild server): OIDC SSO only.
 
 export type Profile = {
   email: string;
@@ -32,10 +32,10 @@ export function readSsoError(search: string, hash: string): string | null {
 function formatSsoErrorCode(code: string): string {
   switch (code) {
     case "missing_refresh_token":
-      return "Identity provider did not issue a refresh token. Ensure offline_access and refresh tokens are enabled in Keycloak.";
+      return "Identity provider did not issue a refresh token. Ensure offline_access and refresh tokens are enabled in your identity provider.";
     case "invalid_id_token":
     case "missing_id_token":
-      return "Identity provider did not return a usable ID token. Verify the Keycloak client configuration and try signing in again.";
+      return "Identity provider did not return a usable ID token. Verify the OIDC client configuration and try signing in again.";
     case "access_denied":
       return "Sign-in was cancelled or denied by the identity provider.";
     default:
@@ -71,10 +71,7 @@ export function WebLogin({
         if (v?.configured && v.org_id) {
           setSso({ org_id: v.org_id });
         } else {
-          setError(
-            (prev) =>
-              prev ?? "Keycloak SSO is not configured for this workspace. Contact your workspace administrator.",
-          );
+          setError((prev) => prev ?? "SSO is not configured for this workspace. Contact your workspace administrator.");
         }
       })
       .catch((cause: unknown) => {
@@ -127,9 +124,6 @@ export function WebLogin({
           >
             {loading ? "Checking sign-in…" : "Continue with SSO"}
           </Button>
-          <p className="text-center text-xs text-muted-foreground">
-            Sign in with your organization&apos;s Keycloak account.
-          </p>
         </CardContent>
       </Card>
     </div>
