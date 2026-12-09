@@ -19,6 +19,7 @@ import (
 const (
 	NotifyChannelRoutines        = "guild_routines"
 	NotifyChannelThreadCommitted = "guild_thread_committed"
+	NotifyChannelWorkspace       = "guild_workspace"
 
 	// AutoPauseFailureThreshold is the number of consecutive scheduled failures
 	// that automatically pauses a Routine before another scheduled run dispatches.
@@ -70,18 +71,19 @@ type Routine struct {
 
 // Occurrence represents one durably claimed scheduled or manual Routine execution.
 type Occurrence struct {
-	ID            string  `json:"id"`
-	RoutineID     string  `json:"routine_id"`
-	OccurrenceKey string  `json:"occurrence_key"`
-	ScheduledFor  string  `json:"scheduled_for"`
-	Status        string  `json:"status"`
-	KagentTaskID  *string `json:"kagent_task_id"`
-	RunID         *string `json:"run_id"`
-	ClaimedBy     *string `json:"claimed_by,omitempty"`
-	LeaseUntil    *string `json:"lease_until,omitempty"`
-	ErrorText     *string `json:"error_text"`
-	CreatedAt     string  `json:"created_at"`
-	SettledAt     *string `json:"settled_at"`
+	ID             string  `json:"id"`
+	RoutineID      string  `json:"routine_id"`
+	OccurrenceKey  string  `json:"occurrence_key"`
+	ScheduledFor   string  `json:"scheduled_for"`
+	Status         string  `json:"status"`
+	KagentTaskID   *string `json:"kagent_task_id"`
+	RunID          *string `json:"run_id"`
+	DeliveryChatID *string `json:"delivery_chat_id,omitempty"`
+	ClaimedBy      *string `json:"claimed_by,omitempty"`
+	LeaseUntil     *string `json:"lease_until,omitempty"`
+	ErrorText      *string `json:"error_text"`
+	CreatedAt      string  `json:"created_at"`
+	SettledAt      *string `json:"settled_at"`
 }
 
 // CreateInput holds fields for creating a recurring Member-owned Routine.
@@ -183,6 +185,12 @@ const occurrenceSelectColumns = `
 	id::text, routine_id::text, occurrence_key, scheduled_for, status,
 	kagent_task_id, run_id::text, claimed_by, lease_until, error_text,
 	created_at, settled_at
+`
+
+const occurrenceSelectColumnsPrefixed = `
+	ro.id::text, ro.routine_id::text, ro.occurrence_key, ro.scheduled_for, ro.status,
+	ro.kagent_task_id, ro.run_id::text, ro.claimed_by, ro.lease_until, ro.error_text,
+	ro.created_at, ro.settled_at
 `
 
 func scanOccurrence(row pgx.Row) (*Occurrence, error) {

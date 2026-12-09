@@ -1,12 +1,12 @@
-// Agent state shared by every view: the agent list and per agent its runs,
-// the member's threads and its routines. Every slice is live through
-// member-socket frames (`agent_list`, `agent_run`, `agent_threads`,
-// `agent_routines`). A per-agent slice is seeded over HTTP only for the first
-// paint of a connection: the server pushes it when it changes, not on
-// connect, so a reconnect drops the per-agent slices and the views on screen
-// seed them again. A frame that lands before its seed wins over the seed: a
-// pushed list replaces the slice, and a pushed run is held until the seed
-// lands and merged over it.
+// Agent state shared by every view: the agent list, the member's own routines,
+// and per agent its runs, threads and routines. Every slice is live through
+// member-socket frames (`agent_list`, `routine_list`, `agent_run`,
+// `agent_threads`, `agent_routines`). A per-agent slice is seeded over HTTP
+// only for the first paint of a connection: the server pushes it when it
+// changes, not on connect, so a reconnect drops the per-agent slices and the
+// views on screen seed them again. A frame that lands before its seed wins
+// over the seed: a pushed list replaces the slice, and a pushed run is held
+// until the seed lands and merged over it.
 
 import { useEffect } from "react";
 import type { Agent, AgentRoutine, AgentRun, AgentThread } from "./agents-api";
@@ -21,6 +21,8 @@ type Slice = "runs" | "threads" | "routines";
 interface AgentState {
   /** Every agent the member may see; null until the first push. */
   agents: Agent[] | null;
+  /** The member's own routines; null until the first `routine_list` push. */
+  memberRoutines: AgentRoutine[] | null;
   /** Per agent, newest first. */
   runs: Record<string, AgentRun[]>;
   threads: Record<string, AgentThread[]>;
@@ -34,6 +36,7 @@ interface AgentState {
 
 const EMPTY: AgentState = {
   agents: null,
+  memberRoutines: null,
   runs: {},
   threads: {},
   routines: {},
@@ -143,10 +146,27 @@ export function applyAgentList(agents: Agent[]): void {
  *  and every view that keeps its own run rows hears it. A run for an agent
  *  whose seed is still in flight waits for that seed. */
 export function applyAgentRun(run: AgentRun): void {
-  const rows = agentStore.get().runs[run.agent_id];
-  if (rows !== undefined) {
-    agentStore.update((state) => ({ ...state, runs: { ...state.runs, [run.agent_id]: upsertRun(rows, run) } }));
-  } else if (seeding.has(sliceKey("runs", run.agent_id))) {
+  const state = agentStore.get();
+  const rows = state.runs[run.agent_id];
+  const hasMemberRoutine = Boolean(
+    run.routine_id && state.memberRoutines?.some((routine) => routine.id === run.routine_id),
+  );
+  if (rows !== undefined || hasMemberRoutine) {
+    agentStore.update((cur) => ({
+      ...cur,
+      ...(rows !== undefined
+        ? { runs: { ...cur.runs, [run.agent_id]: upsertRun(cur.runs[run.agent_id] ?? [], run) } }
+        : {}),
+      ...(hasMemberRoutine && cur.memberRoutines !== null
+        ? {
+            memberRoutines: cur.memberRoutines.map((routine) =>
+              routine.id === run.routine_id ? { ...routine, last_run: run } : routine,
+            ),
+          }
+        : {}),
+    }));
+  }
+  if (rows === undefined && seeding.has(sliceKey("runs", run.agent_id))) {
     pendingRuns.set(run.agent_id, upsertRun(pendingRuns.get(run.agent_id) ?? [], run));
   }
   for (const listener of runListeners) listener(run);
@@ -160,6 +180,11 @@ export function applyAgentThreads(agentId: string, threads: AgentThread[]): void
 /** Replaces one agent's routines (the `agent_routines` frame). */
 export function applyAgentRoutines(agentId: string, routines: AgentRoutine[]): void {
   agentStore.update((state) => ({ ...state, routines: { ...state.routines, [agentId]: routines } }));
+}
+
+/** Replaces the caller's member-owned routines (the `routine_list` frame). */
+export function applyRoutineList(routines: AgentRoutine[]): void {
+  agentStore.update((state) => ({ ...state, memberRoutines: routines }));
 }
 
 function dropSeeds(): void {
@@ -241,6 +266,11 @@ export function useAgentRunUpdates(listener: (run: AgentRun) => void): void {
 /** Every agent the member may see; null until the first push. */
 export function useAgentList(): Agent[] | null {
   return agentStore.use((state) => state.agents);
+}
+
+/** The member's own routines; null until the first `routine_list` push. */
+export function useMemberRoutines(): AgentRoutine[] | null {
+  return agentStore.use((state) => state.memberRoutines);
 }
 
 /** The native member socket's generation, for views that seed live slices. */

@@ -15,10 +15,13 @@ import (
 	"guild.dev/server/internal/db"
 	"guild.dev/server/internal/mcp"
 	"guild.dev/server/internal/mcptools"
+	"guild.dev/server/internal/routines"
 	"guild.dev/server/internal/s3"
 	"guild.dev/server/internal/skills"
 	"guild.dev/server/internal/testutil"
 )
+
+var _ mcptools.RoutineService = (*routines.Store)(nil)
 
 type fakeHistoryReader struct {
 	events []mcptools.HistoryEvent
@@ -166,6 +169,11 @@ func TestGuildToolsMCPEndpointEndToEnd(t *testing.T) {
 	for _, want := range wantTools {
 		if !got[want] {
 			t.Errorf("missing expected tool %q in tools/list", want)
+		}
+	}
+	for _, unexpected := range []string{"list_routines", "create_routine", "update_routine", "delete_routine"} {
+		if got[unexpected] {
+			t.Errorf("unexpected routine tool %q when routines service is not configured", unexpected)
 		}
 	}
 
@@ -327,5 +335,397 @@ func TestGuildToolsMCPEndpointEndToEnd(t *testing.T) {
 	}
 	if stats.Total != 1 || stats.UniqueReaders != 1 || stats.Last7Days != 1 {
 		t.Fatalf("expected 1 recorded skill_read_event from MCP skill_read, got %+v", stats)
+	}
+}
+
+func TestRoutineMCPToolsEndToEnd(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+
+	orgAID := crypto.UUIDv7()
+	orgBID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	carolID := crypto.UUIDv7()
+
+	if _, err := pool.Exec(ctx,
+		"INSERT INTO orgs (id, name) VALUES ($1, 'Alpha Org'), ($2, 'Beta Org')",
+		orgAID, orgBID,
+	); err != nil {
+		t.Fatalf("insert orgs: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES
+		 ($1, $4, 'alice@example.com', '', 'Alice', 'member'),
+		 ($2, $4, 'bob@example.com', '', 'Bob', 'member'),
+		 ($3, $5, 'carol@example.com', '', 'Carol', 'member')`,
+		aliceID, bobID, carolID, orgAID, orgBID,
+	); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+
+	routineStore := routines.NewStore(pool)
+	actors := map[string]*mcptools.ActorIdentity{
+		"alice-actor": {OrgID: orgAID, UserID: aliceID, Role: "member", Email: "alice@example.com", Label: "Alice"},
+		"bob-actor":   {OrgID: orgAID, UserID: bobID, Role: "member", Email: "bob@example.com", Label: "Bob"},
+		"carol-actor": {OrgID: orgBID, UserID: carolID, Role: "member", Email: "carol@example.com", Label: "Carol"},
+	}
+
+	handler := mcptools.NewHandler(mcptools.Deps{
+		Resolver: mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
+			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			a := actors[tok]
+			if a == nil {
+				return nil, fmt.Errorf("unauthorized")
+			}
+			return a, nil
+		}),
+	}).WithRoutines(routineStore)
+
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	endpoint := srv.URL + "/api/v1/internal/guild-tools"
+	client := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
+	aliceHdr := map[string]string{"Authorization": "Bearer alice-actor"}
+	bobHdr := map[string]string{"Authorization": "Bearer bob-actor"}
+	carolHdr := map[string]string{"Authorization": "Bearer carol-actor"}
+
+	// 1. tools/list exposes all 4 routine tools when RoutineService is configured.
+	_, tools, err := client.ListTools(ctx, endpoint, aliceHdr)
+	if err != nil {
+		t.Fatalf("tools/list: %v", err)
+	}
+	gotTools := make(map[string]bool)
+	for _, tl := range tools {
+		gotTools[tl.Name] = true
+	}
+	for _, want := range []string{"list_routines", "create_routine", "update_routine", "delete_routine"} {
+		if !gotTools[want] {
+			t.Errorf("missing expected routine tool %q in tools/list", want)
+		}
+	}
+
+	type routinePayload struct {
+		ID            string  `json:"id"`
+		Name          string  `json:"name"`
+		Prompt        string  `json:"prompt"`
+		Schedule      string  `json:"schedule"`
+		HumanSchedule string  `json:"human_schedule"`
+		Timezone      string  `json:"timezone"`
+		Delivery      string  `json:"delivery"`
+		Enabled       bool    `json:"enabled"`
+		Paused        bool    `json:"paused"`
+		AutoPausedAt  *string `json:"auto_paused_at"`
+	}
+	type routineSingleResp struct {
+		Routine routinePayload `json:"routine"`
+	}
+	type routineListResp struct {
+		Routines []routinePayload `json:"routines"`
+	}
+
+	// 2. list_routines returns an empty list initially.
+	initListRes, err := client.CallTool(ctx, endpoint, aliceHdr, "list_routines", map[string]any{})
+	if err != nil || initListRes.IsError {
+		t.Fatalf("initial list_routines failed: res=%+v err=%v", initListRes, err)
+	}
+	var initList routineListResp
+	if err := json.Unmarshal([]byte(initListRes.Content), &initList); err != nil || len(initList.Routines) != 0 {
+		t.Fatalf("expected 0 routines initially, got %s (err=%v)", initListRes.Content, err)
+	}
+
+	// 3. create_routine creates recurring routines (accepting "same_chat" and "new_chat").
+	create1Res, err := client.CallTool(ctx, endpoint, aliceHdr, "create_routine", map[string]any{
+		"name":     "Morning Digest",
+		"prompt":   "Summarize overnight alerts and open incidents.",
+		"schedule": "0 9 * * 1-5",
+		"timezone": "America/New_York",
+		"delivery": "same_chat",
+	})
+	if err != nil || create1Res.IsError {
+		t.Fatalf("create_routine 1 failed: res=%+v err=%v", create1Res, err)
+	}
+	var created1 routineSingleResp
+	if err := json.Unmarshal([]byte(create1Res.Content), &created1); err != nil {
+		t.Fatalf("decode create_routine 1: %v (%s)", err, create1Res.Content)
+	}
+	if created1.Routine.ID == "" ||
+		created1.Routine.Name != "Morning Digest" ||
+		created1.Routine.Schedule != "0 9 * * 1-5" ||
+		created1.Routine.HumanSchedule != "Weekdays at 09:00" ||
+		created1.Routine.Timezone != "America/New_York" ||
+		created1.Routine.Delivery != "thread" ||
+		!created1.Routine.Enabled ||
+		created1.Routine.Paused ||
+		created1.Routine.AutoPausedAt != nil {
+		t.Fatalf("unexpected created1 routine: %+v", created1.Routine)
+	}
+
+	create2Res, err := client.CallTool(ctx, endpoint, aliceHdr, "create_routine", map[string]any{
+		"name":     "Queue Health Check",
+		"prompt":   "Check queue depth and report anomalies.",
+		"schedule": "every 30m",
+		"timezone": "UTC",
+		"delivery": "new_chat",
+	})
+	if err != nil || create2Res.IsError {
+		t.Fatalf("create_routine 2 failed: res=%+v err=%v", create2Res, err)
+	}
+	var created2 routineSingleResp
+	if err := json.Unmarshal([]byte(create2Res.Content), &created2); err != nil {
+		t.Fatalf("decode create_routine 2: %v (%s)", err, create2Res.Content)
+	}
+	if created2.Routine.Schedule != "*/30 * * * *" ||
+		created2.Routine.HumanSchedule != "Every 30 minutes" ||
+		created2.Routine.Delivery != "new_chat" {
+		t.Fatalf("unexpected created2 routine: %+v", created2.Routine)
+	}
+
+	// 4. One-time reminders and invalid inputs are rejected cleanly.
+	oneTimeCases := []struct {
+		label string
+		args  map[string]any
+	}{
+		{
+			label: "kind=once",
+			args: map[string]any{
+				"name":     "One Shot",
+				"prompt":   "Remind me once.",
+				"kind":     "once",
+				"schedule": "0 9 * * *",
+			},
+		},
+		{
+			label: "run_at set",
+			args: map[string]any{
+				"name":     "One Shot Timestamp",
+				"prompt":   "Remind me once.",
+				"schedule": "0 9 * * *",
+				"run_at":   "2026-12-10T09:00:00Z",
+			},
+		},
+		{
+			label: "iso timestamp in schedule",
+			args: map[string]any{
+				"name":     "ISO Schedule",
+				"prompt":   "Remind me once.",
+				"schedule": "2026-12-10T09:00:00Z",
+			},
+		},
+		{
+			label: "invalid timezone",
+			args: map[string]any{
+				"name":     "Bad TZ",
+				"prompt":   "Check status.",
+				"schedule": "0 9 * * *",
+				"timezone": "Invalid/Zone",
+			},
+		},
+		{
+			label: "invalid delivery",
+			args: map[string]any{
+				"name":     "Bad Delivery",
+				"prompt":   "Check status.",
+				"schedule": "0 9 * * *",
+				"delivery": "email",
+			},
+		},
+	}
+	for _, tc := range oneTimeCases {
+		res, err := client.CallTool(ctx, endpoint, aliceHdr, "create_routine", tc.args)
+		if err != nil {
+			t.Fatalf("create_routine (%s) transport error: %v", tc.label, err)
+		}
+		if !res.IsError {
+			t.Fatalf("expected create_routine (%s) to fail, got %s", tc.label, res.Content)
+		}
+	}
+
+	// 5. Simulate auto-pause in PG and verify list_routines exposes auto_paused_at and paused=true.
+	if _, err := pool.Exec(ctx,
+		"UPDATE agent_routines SET enabled = false, consecutive_failures = 3, auto_paused_at = now() WHERE id = $1::uuid",
+		created1.Routine.ID,
+	); err != nil {
+		t.Fatalf("simulate auto-pause: %v", err)
+	}
+
+	aliceListRes, err := client.CallTool(ctx, endpoint, aliceHdr, "list_routines", map[string]any{})
+	if err != nil || aliceListRes.IsError {
+		t.Fatalf("alice list_routines failed: res=%+v err=%v", aliceListRes, err)
+	}
+	var aliceList routineListResp
+	if err := json.Unmarshal([]byte(aliceListRes.Content), &aliceList); err != nil {
+		t.Fatalf("decode alice list_routines: %v", err)
+	}
+	if len(aliceList.Routines) != 2 {
+		t.Fatalf("expected 2 routines for Alice, got %d", len(aliceList.Routines))
+	}
+	var foundPaused bool
+	for _, r := range aliceList.Routines {
+		if r.ID == created1.Routine.ID {
+			if r.Enabled || !r.Paused || r.AutoPausedAt == nil || *r.AutoPausedAt == "" {
+				t.Fatalf("expected auto-paused metadata for %s, got %+v", r.ID, r)
+			}
+			foundPaused = true
+		}
+	}
+	if !foundPaused {
+		t.Fatalf("routine %s missing from Alice list_routines", created1.Routine.ID)
+	}
+
+	// 6. Cross-member and cross-org isolation: Bob and Carol cannot list, update, or delete Alice's routines.
+	for name, hdr := range map[string]map[string]string{"bob": bobHdr, "carol": carolHdr} {
+		listRes, err := client.CallTool(ctx, endpoint, hdr, "list_routines", map[string]any{})
+		if err != nil || listRes.IsError {
+			t.Fatalf("%s list_routines failed: res=%+v err=%v", name, listRes, err)
+		}
+		var otherList routineListResp
+		if err := json.Unmarshal([]byte(listRes.Content), &otherList); err != nil || len(otherList.Routines) != 0 {
+			t.Fatalf("%s should not see Alice's routines, got %s", name, listRes.Content)
+		}
+
+		updRes, err := client.CallTool(ctx, endpoint, hdr, "update_routine", map[string]any{
+			"routine_id": created1.Routine.ID,
+			"name":       "Hijacked Name",
+		})
+		if err != nil || !updRes.IsError {
+			t.Fatalf("%s update_routine on Alice's routine must fail, got res=%+v err=%v", name, updRes, err)
+		}
+
+		delRes, err := client.CallTool(ctx, endpoint, hdr, "delete_routine", map[string]any{
+			"routine_id": created1.Routine.ID,
+		})
+		if err != nil || !delRes.IsError {
+			t.Fatalf("%s delete_routine on Alice's routine must fail, got res=%+v err=%v", name, delRes, err)
+		}
+	}
+
+	// Bob creates his own routine; Alice still sees only her 2 routines, Bob sees only his 1.
+	bobCreateRes, err := client.CallTool(ctx, endpoint, bobHdr, "create_routine", map[string]any{
+		"name":     "Bob Weekly Sync",
+		"prompt":   "Prepare Monday standup notes.",
+		"schedule": "0 8 * * 1",
+		"timezone": "UTC",
+	})
+	if err != nil || bobCreateRes.IsError {
+		t.Fatalf("bob create_routine failed: res=%+v err=%v", bobCreateRes, err)
+	}
+	var bobCreated routineSingleResp
+	_ = json.Unmarshal([]byte(bobCreateRes.Content), &bobCreated)
+
+	bobListRes, err := client.CallTool(ctx, endpoint, bobHdr, "list_routines", map[string]any{})
+	if err != nil || bobListRes.IsError {
+		t.Fatalf("bob list_routines failed: res=%+v err=%v", bobListRes, err)
+	}
+	var bobList routineListResp
+	_ = json.Unmarshal([]byte(bobListRes.Content), &bobList)
+	if len(bobList.Routines) != 1 || bobList.Routines[0].ID != bobCreated.Routine.ID {
+		t.Fatalf("expected Bob to see only his routine, got %+v", bobList.Routines)
+	}
+
+	// 7. update_routine for Alice updates fields and re-enabling clears auto_paused_at.
+	updRes, err := client.CallTool(ctx, endpoint, aliceHdr, "update_routine", map[string]any{
+		"routine_id": created1.Routine.ID,
+		"name":       "Daily Digest",
+		"prompt":     "Summarize daily alerts and status.",
+		"schedule":   "30 8 * * *",
+		"timezone":   "UTC",
+		"delivery":   "new_chat",
+		"enabled":    true,
+	})
+	if err != nil || updRes.IsError {
+		t.Fatalf("alice update_routine failed: res=%+v err=%v", updRes, err)
+	}
+	var updated1 routineSingleResp
+	if err := json.Unmarshal([]byte(updRes.Content), &updated1); err != nil {
+		t.Fatalf("decode update_routine: %v", err)
+	}
+	if updated1.Routine.Name != "Daily Digest" ||
+		updated1.Routine.Prompt != "Summarize daily alerts and status." ||
+		updated1.Routine.Schedule != "30 8 * * *" ||
+		updated1.Routine.HumanSchedule != "Daily at 08:30" ||
+		updated1.Routine.Timezone != "UTC" ||
+		updated1.Routine.Delivery != "new_chat" ||
+		!updated1.Routine.Enabled ||
+		updated1.Routine.Paused ||
+		updated1.Routine.AutoPausedAt != nil {
+		t.Fatalf("unexpected updated routine: %+v", updated1.Routine)
+	}
+
+	// Pausing via enabled=false works; invalid routine_id and one-time updates are rejected.
+	pauseRes, err := client.CallTool(ctx, endpoint, aliceHdr, "update_routine", map[string]any{
+		"routine_id": created1.Routine.ID,
+		"enabled":    false,
+	})
+	if err != nil || pauseRes.IsError {
+		t.Fatalf("pause via update_routine failed: res=%+v err=%v", pauseRes, err)
+	}
+	var paused1 routineSingleResp
+	_ = json.Unmarshal([]byte(pauseRes.Content), &paused1)
+	if paused1.Routine.Enabled || !paused1.Routine.Paused {
+		t.Fatalf("expected paused routine, got %+v", paused1.Routine)
+	}
+
+	badUpdRes, err := client.CallTool(ctx, endpoint, aliceHdr, "update_routine", map[string]any{
+		"routine_id": "not-a-uuid",
+		"name":       "Nope",
+	})
+	if err != nil || !badUpdRes.IsError {
+		t.Fatalf("expected invalid routine_id error, got res=%+v err=%v", badUpdRes, err)
+	}
+
+	oneTimeUpdRes, err := client.CallTool(ctx, endpoint, aliceHdr, "update_routine", map[string]any{
+		"routine_id": created1.Routine.ID,
+		"kind":       "once",
+	})
+	if err != nil || !oneTimeUpdRes.IsError {
+		t.Fatalf("expected one-time update rejection, got res=%+v err=%v", oneTimeUpdRes, err)
+	}
+
+	// 8. delete_routine deletes Alice's routine and rejects non-existent / invalid IDs.
+	badDelRes, err := client.CallTool(ctx, endpoint, aliceHdr, "delete_routine", map[string]any{
+		"routine_id": "not-a-uuid",
+	})
+	if err != nil || !badDelRes.IsError {
+		t.Fatalf("expected invalid routine_id error on delete, got res=%+v err=%v", badDelRes, err)
+	}
+
+	delRes, err := client.CallTool(ctx, endpoint, aliceHdr, "delete_routine", map[string]any{
+		"routine_id": created1.Routine.ID,
+	})
+	if err != nil || delRes.IsError {
+		t.Fatalf("alice delete_routine failed: res=%+v err=%v", delRes, err)
+	}
+	var delOut struct {
+		Deleted   bool   `json:"deleted"`
+		RoutineID string `json:"routine_id"`
+	}
+	if err := json.Unmarshal([]byte(delRes.Content), &delOut); err != nil || !delOut.Deleted || delOut.RoutineID != created1.Routine.ID {
+		t.Fatalf("unexpected delete_routine payload: %s", delRes.Content)
+	}
+
+	// Deleting again fails with not found.
+	delAgainRes, err := client.CallTool(ctx, endpoint, aliceHdr, "delete_routine", map[string]any{
+		"routine_id": created1.Routine.ID,
+	})
+	if err != nil || !delAgainRes.IsError {
+		t.Fatalf("expected second delete_routine to fail, got res=%+v err=%v", delAgainRes, err)
+	}
+
+	// Alice now sees only created2; Bob's routine is unaffected.
+	afterDelRes, err := client.CallTool(ctx, endpoint, aliceHdr, "list_routines", map[string]any{})
+	if err != nil || afterDelRes.IsError {
+		t.Fatalf("alice list_routines after delete failed: res=%+v err=%v", afterDelRes, err)
+	}
+	var afterDel routineListResp
+	_ = json.Unmarshal([]byte(afterDelRes.Content), &afterDel)
+	if len(afterDel.Routines) != 1 || afterDel.Routines[0].ID != created2.Routine.ID {
+		t.Fatalf("expected only created2 remaining for Alice, got %+v", afterDel.Routines)
 	}
 }

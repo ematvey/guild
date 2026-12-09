@@ -53,9 +53,10 @@ type appOptions struct {
 	mcpPolicy    *mcp.URLPolicy
 	pushSender   push.Sender
 	pushGrace    *time.Duration
-	execPolicy   *machines.ExecPolicy
-	telemetry    *telemetry.Emitter
-	pollInterval time.Duration
+	execPolicy           *machines.ExecPolicy
+	telemetry            *telemetry.Emitter
+	pollInterval         time.Duration
+	wsRevalidateInterval time.Duration
 }
 
 // WithNotifyHub injects an existing PostgreSQL LISTEN/NOTIFY hub.
@@ -111,6 +112,11 @@ func WithTelemetryEmitter(e *telemetry.Emitter) AppOption {
 // WithRoutinePollInterval overrides the Routine scheduler poll interval.
 func WithRoutinePollInterval(d time.Duration) AppOption {
 	return func(o *appOptions) { o.pollInterval = d }
+}
+
+// WithWSRevalidateInterval overrides the WebSocket session revalidation interval.
+func WithWSRevalidateInterval(d time.Duration) AppOption {
+	return func(o *appOptions) { o.wsRevalidateInterval = d }
 }
 
 // App bundles the wired HTTP handler and all Guild domain services.
@@ -263,7 +269,7 @@ func NewApp(
 	if execPol == nil {
 		execPol = loadExecPolicy(cfg, logger)
 	}
-	machineAdapter := &hubMachineAdapter{liveHub: liveHub}
+	machineAdapter := &hubMachineAdapter{liveHub: liveHub, machinesStore: machinesStore}
 	toolTimeout := time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
 	if toolTimeout <= 0 {
 		toolTimeout = 30 * time.Second
@@ -367,7 +373,7 @@ func NewApp(
 					if !liveHub.MachineOnline(m.MachineID) {
 						continue
 					}
-					if _, err := liveHub.MachineRequest(syncCtx, m.MachineID, orgID, "skills.sync_v1", payload, 8*time.Second); err != nil {
+					if _, err := liveHub.MachineRequestForUser(syncCtx, m.MachineID, orgID, userID, "skills.sync_v1", payload, 8*time.Second); err != nil {
 						logger.Debug("skills.sync_v1 push failed", "machine_id", m.MachineID, "err", err)
 					}
 				}
@@ -541,6 +547,7 @@ func NewApp(
 
 	// 17. Routines (Member-owned CRUD + durable Scheduler wired to kagent.Runtime with Unattended=true).
 	routinesStore := routines.NewStore(pool)
+	mcpToolsHandler.WithRoutines(routinesStore)
 	routinesScheduler := routines.NewScheduler(routines.SchedulerConfig{
 		Pool:               pool,
 		Store:              routinesStore,
@@ -595,6 +602,20 @@ func NewApp(
 	releasesHandler := releases.NewHandler(releasesSvc, authHandler.RequireUser)
 
 	// 20. LiveHub FeedForwarder wired to NotifyHub with all real domain snapshot providers.
+	liveHub.ChatOwnerLookup = func(ctx context.Context, chatID string) (string, string, bool) {
+		sess, err := threadsStore.GetSessionByChatID(ctx, chatID)
+		if err != nil || sess == nil {
+			return "", "", false
+		}
+		return sess.OrgID, sess.UserID, true
+	}
+	liveHub.CanViewChat = func(ctx context.Context, orgID, userID, role, chatID string) bool {
+		sess, err := threadsStore.GetSessionByChatID(ctx, chatID)
+		if err != nil || sess == nil || sess.OrgID != orgID {
+			return false
+		}
+		return sess.UserID == userID || role == "admin"
+	}
 	providers := buildSnapshotProviders(
 		pool,
 		build,
@@ -610,7 +631,14 @@ func NewApp(
 		kagentRuntime,
 	)
 	feed := hub.NewFeedForwarder(liveHub, threadsStore, opt.notifyHub, providers, logger)
-	hubHandler := hub.NewHandler(liveHub, tickets, feed, threadsStore, logger)
+	hubOpts := []hub.HandlerOption{
+		hub.WithMachineRegistry(&hubMachineRegistryAdapter{store: machinesStore, liveHub: liveHub}),
+		hub.WithSessionValidator(&hubSessionValidatorAdapter{authStore: authStore}),
+	}
+	if opt.wsRevalidateInterval > 0 {
+		hubOpts = append(hubOpts, hub.WithRevalidateInterval(opt.wsRevalidateInterval))
+	}
+	hubHandler := hub.NewHandler(liveHub, tickets, feed, threadsStore, logger, hubOpts...)
 
 	// 21. Mount every API route on apiMux.
 	apiMux := http.NewServeMux()

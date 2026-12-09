@@ -365,9 +365,10 @@ export function useOutgoing(deps: OutgoingDeps) {
       try {
         const outcome = await compactChat(chatId);
         if (outcome.started) {
-          store.mutate((r) => r.compactStarted(chatId, outcome.seq));
+          if (outcome.compacted) store.mutate((r) => r.finishCompacting(chatId));
+          else store.mutate((r) => r.compactStarted(chatId, outcome.seq));
         } else {
-          if (outcome.confirmedNotNeeded) toast.info("No compaction was needed");
+          if (outcome.confirmedNotNeeded) toast.info(outcome.reason || "No compaction was needed");
           store.mutate((r) => r.finishCompacting(chatId));
         }
       } catch (e) {

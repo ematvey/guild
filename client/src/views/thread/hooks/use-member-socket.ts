@@ -32,6 +32,7 @@ import {
   applyAgentRoutines,
   applyAgentRun,
   applyAgentThreads,
+  applyRoutineList,
   resetAgentSlices,
 } from "../../agents/agents-store";
 import { applyOrgEvent, applySkillCatalog } from "../../skills/skills-store";
@@ -224,6 +225,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onAgentRun: applyAgentRun,
       onAgentThreads: applyAgentThreads,
       onAgentRoutines: applyAgentRoutines,
+      onRoutineList: applyRoutineList,
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
       onAppList: applyAppList,
       onOrgEvent: applyOrgEvent,

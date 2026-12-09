@@ -73,13 +73,18 @@ func (s *HTTPSender) Send(ctx context.Context, sub SubscriptionRow, payload Payl
 	if err != nil {
 		return SendResult{Outcome: OutcomeError, Error: err.Error()}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.Endpoint, bytes.NewReader(raw))
+	encrypted, err := EncryptPayload(raw, sub.P256DH, sub.Auth)
+	if err != nil {
+		return SendResult{Outcome: OutcomeError, Error: err.Error()}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.Endpoint, bytes.NewReader(encrypted))
 	if err != nil {
 		return SendResult{Outcome: OutcomeError, Error: err.Error()}
 	}
 	req.Header.Set("Authorization", authHeader)
 	req.Header.Set("TTL", "60")
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Encoding", "aes128gcm")
+	req.Header.Set("Content-Type", "application/octet-stream")
 	if topic != "" {
 		req.Header.Set("Topic", topic)
 	}

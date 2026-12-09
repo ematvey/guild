@@ -365,13 +365,16 @@ func (h *Handler) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid thread id"))
 		return
 	}
-	row, err := h.store.DeleteChat(r.Context(), user.OrgID, chatID, user)
+	row, descendants, err := h.store.DeleteChat(r.Context(), user.OrgID, chatID, user)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	if h.runtime != nil {
 		_ = h.runtime.Stop(r.Context(), user.OrgID, user.ID, chatID)
+		for _, childChatID := range descendants {
+			_ = h.runtime.Stop(r.Context(), user.OrgID, user.ID, childChatID)
+		}
 	}
 	writeJSON(w, http.StatusOK, row)
 }
@@ -484,9 +487,9 @@ func (h *Handler) handleReorderPin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrUnauthorized("authentication required"))
 		return
 	}
-	chatID := r.PathValue("id")
-	if !crypto.IsUUID(chatID) {
-		writeErr(w, ErrBadRequest("invalid thread id"))
+	pinID := r.PathValue("id")
+	if !crypto.IsUUID(pinID) {
+		writeErr(w, ErrBadRequest("invalid pin id"))
 		return
 	}
 	var body struct {
@@ -497,11 +500,11 @@ func (h *Handler) handleReorderPin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid json body"))
 		return
 	}
-	if !crypto.IsUUID(body.AnchorID) || body.AnchorID == chatID || body.After == nil {
+	if !crypto.IsUUID(body.AnchorID) || body.AnchorID == pinID || body.After == nil {
 		writeErr(w, ErrBadRequest("an anchor pin and a boolean after field are required"))
 		return
 	}
-	if err := h.store.ReorderPin(r.Context(), user.OrgID, user.ID, chatID, body.AnchorID, *body.After); err != nil {
+	if err := h.store.ReorderPin(r.Context(), user.OrgID, user.ID, pinID, body.AnchorID, *body.After); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -813,6 +816,40 @@ func (h *Handler) handleAnswerQuestion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func normalizeCompactionResult(in *CompactionResult) *CompactionResult {
+	var out CompactionResult
+	if in != nil {
+		out = *in
+	}
+	out.TaskID = strings.TrimSpace(out.TaskID)
+	switch strings.TrimSpace(out.Status) {
+	case "compacted":
+		out.Status = "compacted"
+		out.Compacted = true
+		out.OK = true
+	case "running":
+		out.Status = "running"
+		out.Compacted = false
+		out.OK = true
+	case "noop", "no_op", "not_needed":
+		out.Status = "noop"
+		out.Compacted = false
+		out.TaskID = ""
+	default:
+		if out.Compacted {
+			out.Status = "compacted"
+			out.OK = true
+		} else if out.OK && out.TaskID != "" {
+			out.Status = "running"
+		} else {
+			out.Status = "noop"
+			out.Compacted = false
+			out.TaskID = ""
+		}
+	}
+	return &out
+}
+
 func (h *Handler) handleCompact(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -837,7 +874,7 @@ func (h *Handler) handleCompact(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, normalizeCompactionResult(res))
 }
 
 func (h *Handler) handleCompactionStatus(w http.ResponseWriter, r *http.Request) {
@@ -847,8 +884,8 @@ func (h *Handler) handleCompactionStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	chatID := r.PathValue("id")
-	taskID := r.PathValue("taskId")
-	if !crypto.IsUUID(chatID) || strings.TrimSpace(taskID) == "" {
+	taskID := strings.TrimSpace(r.PathValue("taskId"))
+	if !crypto.IsUUID(chatID) || taskID == "" {
 		writeErr(w, ErrBadRequest("invalid compaction lookup"))
 		return
 	}
@@ -865,7 +902,7 @@ func (h *Handler) handleCompactionStatus(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, normalizeCompactionResult(res))
 }
 
 func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {

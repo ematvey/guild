@@ -47,6 +47,7 @@ import {
   applyAgentRoutines,
   applyAgentRun,
   applyAgentThreads,
+  applyRoutineList,
   resetAgentSlices,
 } from "../../client/src/views/agents/agents-store";
 import { SKILLS_CATALOG } from "../../client/src/views/skills/skills-route";
@@ -108,6 +109,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       onAgentList: applyAgentList,
       onAgentThreads: applyAgentThreads,
       onAgentRoutines: applyAgentRoutines,
+      onRoutineList: applyRoutineList,
       onAgentRun: applyAgentRun,
       onActivityList: applyActivityList,
       onActivityListUnavailable: applyActivityListUnavailable,

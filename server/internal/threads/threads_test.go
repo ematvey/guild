@@ -535,22 +535,42 @@ func TestUsageEventsDeduplication(t *testing.T) {
 }
 
 type stubTurnRuntime struct {
-	lastReq threads.SubmitTurnRequest
+	mu          sync.Mutex
+	lastReq     threads.SubmitTurnRequest
+	stoppedIDs  []string
+	compactFn   func(ctx context.Context, orgID, userID, chatID string) (*threads.CompactionResult, error)
+	compStatus  map[string]*threads.CompactionResult
 }
 
 func (s *stubTurnRuntime) Submit(_ context.Context, orgID, userID, chatID string, req threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
+	s.mu.Lock()
 	s.lastReq = req
+	s.mu.Unlock()
 	return &threads.TurnCommand{ID: req.MessageID, OrgID: orgID, UserID: userID, ChatID: chatID, Status: "pending"}, nil
 }
-func (s *stubTurnRuntime) Stop(context.Context, string, string, string) error                       { return nil }
-func (s *stubTurnRuntime) StopAndSend(context.Context, string, string, string, string) error        { return nil }
-func (s *stubTurnRuntime) RecordApproval(context.Context, string, string, bool) error               { return nil }
-func (s *stubTurnRuntime) ResolveApproval(context.Context, string, string) error                    { return nil }
-func (s *stubTurnRuntime) AnswerQuestion(context.Context, string, string, [][]string) error         { return nil }
-func (s *stubTurnRuntime) Compact(context.Context, string, string, string) (*threads.CompactionResult, error) {
+func (s *stubTurnRuntime) Stop(_ context.Context, _, _, chatID string) error {
+	s.mu.Lock()
+	s.stoppedIDs = append(s.stoppedIDs, chatID)
+	s.mu.Unlock()
+	return nil
+}
+func (s *stubTurnRuntime) StopAndSend(context.Context, string, string, string, string) error { return nil }
+func (s *stubTurnRuntime) RecordApproval(context.Context, string, string, bool) error        { return nil }
+func (s *stubTurnRuntime) ResolveApproval(context.Context, string, string) error             { return nil }
+func (s *stubTurnRuntime) AnswerQuestion(context.Context, string, string, [][]string) error  { return nil }
+func (s *stubTurnRuntime) Compact(ctx context.Context, orgID, userID, chatID string) (*threads.CompactionResult, error) {
+	if s.compactFn != nil {
+		return s.compactFn(ctx, orgID, userID, chatID)
+	}
 	return &threads.CompactionResult{OK: true}, nil
 }
-func (s *stubTurnRuntime) CompactionStatus(context.Context, string, string) (*threads.CompactionResult, error) {
+func (s *stubTurnRuntime) CompactionStatus(_ context.Context, chatID, taskID string) (*threads.CompactionResult, error) {
+	if s.compStatus != nil {
+		if res, ok := s.compStatus[chatID+":"+taskID]; ok {
+			return res, nil
+		}
+		return nil, threads.ErrNotFound("no such compaction")
+	}
 	return &threads.CompactionResult{OK: true}, nil
 }
 func (s *stubTurnRuntime) CompactionAvailable(context.Context, string) bool { return false }
@@ -612,5 +632,660 @@ func TestCanonicalThreadsRoutesAndTurnAck(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 for retired route %s %s, got %d", tc.method, tc.path, rec.Code)
 		}
+	}
+}
+
+// TestSnapshotWatermarkAdvancesOnQueueMutations verifies that queue-only mutations
+// (AcceptTurnCommand, MarkStopAndSend, WithdrawPending, AdmitNextKagent, RequestStop,
+// FinishCommand) strictly advance CaptureThreadState.Seq even when no thread_events row
+// is inserted, while preserving thread_events.seq pagination.
+func TestSnapshotWatermarkAdvancesOnQueueMutations(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	otherChat, err := f.store.CreateChat(ctx, f.orgID, f.bob.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(other): %v", err)
+	}
+
+	ev1, inserted, err := f.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "user_message", map[string]any{
+		"type": "user_message", "content": "first message", "attachments": []any{},
+	})
+	if err != nil || !inserted {
+		t.Fatalf("AppendEvent #1: inserted=%v err=%v", inserted, err)
+	}
+	// Insert several events on an unrelated chat so global MAX(thread_events.seq) is far ahead.
+	for i := 0; i < 5; i++ {
+		if _, _, err := f.store.AppendEvent(ctx, otherChat.ID, crypto.UUIDv7(), "user_message", map[string]any{
+			"type": "user_message", "content": "other chat noise", "attachments": []any{},
+		}); err != nil {
+			t.Fatalf("AppendEvent(other): %v", err)
+		}
+	}
+
+	capture := func(step string) *threads.ThreadStateCapture {
+		t.Helper()
+		snap, err := f.store.CaptureThreadState(ctx, f.orgID, chat.ID, f.alice, threads.LiveBuffers{}, false)
+		if err != nil {
+			t.Fatalf("CaptureThreadState(%s): %v", step, err)
+		}
+		return snap
+	}
+
+	s0 := capture("initial")
+	if s0.Seq < ev1.Seq {
+		t.Fatalf("expected initial seq >= %d, got %d", ev1.Seq, s0.Seq)
+	}
+
+	// 1. AcceptTurnCommand (queue-only) must strictly advance snapshot seq.
+	msg1 := crypto.UUIDv7()
+	if _, err := f.store.AcceptTurnCommand(ctx, msg1, f.orgID, f.alice.ID, chat.ID,
+		map[string]any{"content": "queued one"},
+		threads.TurnPayload{UserMessage: "queued one", KagentTarget: "kagent/guild-assistant"},
+		false,
+	); err != nil {
+		t.Fatalf("AcceptTurnCommand #1: %v", err)
+	}
+	s1 := capture("after-accept")
+	if s1.Seq <= s0.Seq {
+		t.Fatalf("expected watermark to advance after AcceptTurnCommand: prev=%d got=%d", s0.Seq, s1.Seq)
+	}
+	if len(s1.Queue) != 1 || s1.Queue[0].ID != msg1 || s1.Queue[0].StopAndSend {
+		t.Fatalf("unexpected queue after accept: %+v", s1.Queue)
+	}
+
+	// 2. MarkStopAndSend (queue-only) must strictly advance snapshot seq.
+	if _, err := f.store.MarkStopAndSend(ctx, chat.ID, msg1); err != nil {
+		t.Fatalf("MarkStopAndSend: %v", err)
+	}
+	s2 := capture("after-stop-and-send")
+	if s2.Seq <= s1.Seq {
+		t.Fatalf("expected watermark to advance after MarkStopAndSend: prev=%d got=%d", s1.Seq, s2.Seq)
+	}
+	if len(s2.Queue) != 1 || !s2.Queue[0].StopAndSend {
+		t.Fatalf("expected stop_and_send=true in queue snapshot, got %+v", s2.Queue)
+	}
+
+	// 3. WithdrawPending (queue-only) must strictly advance snapshot seq and empty the queue.
+	if err := f.store.WithdrawPending(ctx, chat.ID, msg1); err != nil {
+		t.Fatalf("WithdrawPending: %v", err)
+	}
+	s3 := capture("after-withdraw")
+	if s3.Seq <= s2.Seq {
+		t.Fatalf("expected watermark to advance after WithdrawPending: prev=%d got=%d", s2.Seq, s3.Seq)
+	}
+	if len(s3.Queue) != 0 {
+		t.Fatalf("expected empty queue after withdraw, got %+v", s3.Queue)
+	}
+
+	// 4. Accept -> Admit -> RequestStop -> FinishCommand must each strictly advance seq.
+	msg2 := crypto.UUIDv7()
+	if _, err := f.store.AcceptTurnCommand(ctx, msg2, f.orgID, f.alice.ID, chat.ID,
+		map[string]any{"content": "queued two"},
+		threads.TurnPayload{UserMessage: "queued two", KagentTarget: "kagent/guild-assistant"},
+		false,
+	); err != nil {
+		t.Fatalf("AcceptTurnCommand #2: %v", err)
+	}
+	s4 := capture("after-accept-2")
+	if s4.Seq <= s3.Seq {
+		t.Fatalf("expected watermark to advance after second accept: prev=%d got=%d", s3.Seq, s4.Seq)
+	}
+
+	cmd, err := f.store.AdmitNextKagent(ctx, chat.ID)
+	if err != nil || cmd == nil || cmd.ID != msg2 {
+		t.Fatalf("AdmitNextKagent: cmd=%v err=%v", cmd, err)
+	}
+	s5 := capture("after-admit")
+	if s5.Seq <= s4.Seq || !s5.Generating {
+		t.Fatalf("expected watermark advance + generating=true after admit: prev=%d got=%d gen=%v", s4.Seq, s5.Seq, s5.Generating)
+	}
+
+	stopped, err := f.store.RequestStop(ctx, chat.ID)
+	if err != nil || stopped == nil || stopped.ID != msg2 {
+		t.Fatalf("RequestStop: cmd=%v err=%v", stopped, err)
+	}
+	s6 := capture("after-request-stop")
+	if s6.Seq <= s5.Seq {
+		t.Fatalf("expected watermark to advance after RequestStop: prev=%d got=%d", s5.Seq, s6.Seq)
+	}
+
+	transitioned, err := f.store.FinishCommand(ctx, chat.ID, f.orgID, f.alice.ID, cmd.ID, cmd.InvocationID, "cancelled")
+	if err != nil || !transitioned {
+		t.Fatalf("FinishCommand: transitioned=%v err=%v", transitioned, err)
+	}
+	s7 := capture("after-finish")
+	if s7.Seq <= s6.Seq || s7.Generating {
+		t.Fatalf("expected watermark advance + generating=false after FinishCommand: prev=%d got=%d gen=%v", s6.Seq, s7.Seq, s7.Generating)
+	}
+
+	// 5. Subsequent AppendEvent must advance seq past s7 while preserving thread_events.seq pagination.
+	ev2, inserted, err := f.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "assistant_message", map[string]any{
+		"type": "assistant_message", "turn": 1, "step": 0,
+		"blocks": []map[string]any{{"type": "text", "text": "done"}},
+		"usage":  map[string]any{}, "model": "gpt-5",
+	})
+	if err != nil || !inserted {
+		t.Fatalf("AppendEvent #2: inserted=%v err=%v", inserted, err)
+	}
+	s8 := capture("after-event-2")
+	if s8.Seq <= s7.Seq {
+		t.Fatalf("expected watermark to advance after AppendEvent #2: prev=%d got=%d", s7.Seq, s8.Seq)
+	}
+	if len(s8.Events) != 2 || s8.Events[0].Seq != ev1.Seq || s8.Events[1].Seq != ev2.Seq {
+		t.Fatalf("expected thread_events.seq preserved, got %+v", s8.Events)
+	}
+	page, hasMore, err := f.store.ListEventPage(ctx, f.orgID, chat.ID, &ev2.Seq, 10)
+	if err != nil || hasMore || len(page) != 1 || page[0].ID != ev1.ID {
+		t.Fatalf("before_seq pagination broken: page=%+v hasMore=%v err=%v", page, hasMore, err)
+	}
+}
+
+// TestCompactionAckContractAndStatusLookup verifies the normalized compaction response
+// contract for compacted, running, and noop outcomes and string/numeric status lookups.
+func TestCompactionAckContractAndStatusLookup(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	beforeTok := 48000
+	afterTok := 11200
+	var nextResult *threads.CompactionResult
+	rt := &stubTurnRuntime{
+		compactFn: func(context.Context, string, string, string) (*threads.CompactionResult, error) {
+			return nextResult, nil
+		},
+		compStatus: map[string]*threads.CompactionResult{
+			chat.ID + ":kagent-task-str": {
+				OK:           true,
+				Compacted:    true,
+				TaskID:       "kagent-task-str",
+				BeforeTokens: &beforeTok,
+				AfterTokens:  &afterTok,
+				Summary:      "Compacted history",
+				Seq:          12,
+			},
+			chat.ID + ":42": {
+				OK:        true,
+				Compacted: false,
+				TaskID:    "42",
+				Seq:       13,
+			},
+		},
+	}
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, rt, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	postCompact := func(res *threads.CompactionResult) map[string]any {
+		t.Helper()
+		nextResult = res
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/threads/"+chat.ID+"/compact", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST compact status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode compact response: %v", err)
+		}
+		return body
+	}
+
+	// Case 1: Compacted (runtime omits Status; handler normalizes to status="compacted").
+	compacted := postCompact(&threads.CompactionResult{
+		OK:           true,
+		Compacted:    true,
+		TaskID:       "kagent-task-str",
+		BeforeTokens: &beforeTok,
+		AfterTokens:  &afterTok,
+		Summary:      "Compacted history",
+		Seq:          12,
+	})
+	if compacted["status"] != "compacted" || compacted["compacted"] != true || compacted["task_id"] != "kagent-task-str" {
+		t.Fatalf("unexpected compacted response: %v", compacted)
+	}
+	if compacted["before_tokens"] != float64(48000) || compacted["after_tokens"] != float64(11200) {
+		t.Fatalf("expected token counts in compacted response: %v", compacted)
+	}
+
+	// Case 2: Running (async task accepted).
+	running := postCompact(&threads.CompactionResult{
+		OK:        true,
+		Compacted: false,
+		TaskID:    "kagent-task-running",
+		Seq:       13,
+	})
+	if running["status"] != "running" || running["compacted"] != false || running["task_id"] != "kagent-task-running" {
+		t.Fatalf("unexpected running response: %v", running)
+	}
+
+	// Case 3: No-op (even if runtime returned an upstream task ID, task_id is omitted).
+	noop := postCompact(&threads.CompactionResult{
+		OK:        false,
+		Compacted: false,
+		TaskID:    "kagent-task-noop",
+		Reason:    "context too small to compact",
+		Seq:       14,
+	})
+	if noop["status"] != "noop" || noop["compacted"] != false || noop["reason"] != "context too small to compact" {
+		t.Fatalf("unexpected noop response: %v", noop)
+	}
+	if _, hasTaskID := noop["task_id"]; hasTaskID {
+		t.Fatalf("expected task_id omitted for noop compaction, got %v", noop)
+	}
+
+	// Case 4: GET /api/v1/threads/{id}/compactions/{taskId} works for both string and numeric taskId.
+	for _, tc := range []struct {
+		taskID     string
+		wantStatus string
+	}{
+		{"kagent-task-str", "compacted"},
+		{"42", "running"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/threads/"+chat.ID+"/compactions/"+tc.taskID, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET compactions/%s status=%d body=%s", tc.taskID, rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode compaction status: %v", err)
+		}
+		if body["status"] != tc.wantStatus || body["task_id"] != tc.taskID {
+			t.Fatalf("compactions/%s got %v, want status=%s", tc.taskID, body, tc.wantStatus)
+		}
+	}
+}
+
+// TestUnifiedSidebarPinOrderIncludesProjects verifies that ReorderPin orders pinned
+// chats and pinned projects in one shared pin_rank space, updates both tables atomically,
+// and emits guild_workspace with parts ["chats", "projects"].
+func TestUnifiedSidebarPinOrderIncludesProjects(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	chatA, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat A: %v", err)
+	}
+	chatB, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat B: %v", err)
+	}
+	bobChat, err := f.store.CreateChat(ctx, f.orgID, f.bob.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat Bob: %v", err)
+	}
+
+	proj1ID := crypto.UUIDv7()
+	proj2ID := crypto.UUIDv7()
+	unpinnedProjID := crypto.UUIDv7()
+	baseTime := time.Now().UTC().Add(-10 * time.Minute)
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO projects (id, user_id, org_id, name, folder, machine_id, pinned_at, pin_rank)
+		 VALUES
+		   ($1, $4, $5, 'Project Alpha', '/home/user/alpha', 'WORKSTATION-A', $6, NULL),
+		   ($2, $4, $5, 'Project Beta', '/home/user/beta', 'WORKSTATION-A', $7, NULL),
+		   ($3, $4, $5, 'Project Unpinned', '/home/user/gamma', 'WORKSTATION-A', NULL, NULL)`,
+		proj1ID, proj2ID, unpinnedProjID, f.alice.ID, f.orgID,
+		baseTime.Add(1*time.Minute), baseTime.Add(2*time.Minute),
+	); err != nil {
+		t.Fatalf("insert projects: %v", err)
+	}
+	// Pin chatA (t+3m), chatB (t+4m), and Bob's chat (rank=7).
+	if _, err := f.store.Pool().Exec(ctx,
+		`UPDATE chats SET pinned_at = $2, pin_rank = NULL WHERE id = $1`, chatA.ID, baseTime.Add(3*time.Minute),
+	); err != nil {
+		t.Fatalf("pin chatA: %v", err)
+	}
+	if _, err := f.store.Pool().Exec(ctx,
+		`UPDATE chats SET pinned_at = $2, pin_rank = NULL WHERE id = $1`, chatB.ID, baseTime.Add(4*time.Minute),
+	); err != nil {
+		t.Fatalf("pin chatB: %v", err)
+	}
+	if _, err := f.store.Pool().Exec(ctx,
+		`UPDATE chats SET pinned_at = $2, pin_rank = 7 WHERE id = $1`, bobChat.ID, baseTime.Add(5*time.Minute),
+	); err != nil {
+		t.Fatalf("pin bobChat: %v", err)
+	}
+
+	listenConn, err := pgx.Connect(ctx, f.connStr)
+	if err != nil {
+		t.Fatalf("pgx connect for LISTEN: %v", err)
+	}
+	defer func() { _ = listenConn.Close(context.Background()) }()
+	if _, err := listenConn.Exec(ctx, `LISTEN guild_workspace`); err != nil {
+		t.Fatalf("LISTEN guild_workspace: %v", err)
+	}
+
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, nil, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	reorder := func(pinID, anchorID string, after bool) int {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"anchor_id": anchorID, "after": after})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/sidebar/pins/"+pinID+"/order", bytes.NewReader(raw)))
+		return rec.Code
+	}
+
+	// Initial order (pin_rank NULLS FIRST, pinned_at DESC): [chatB, chatA, proj2, proj1].
+	// Move project proj1 BEFORE chatB -> [proj1, chatB, chatA, proj2].
+	if code := reorder(proj1ID, chatB.ID, false); code != http.StatusOK {
+		t.Fatalf("reorder proj1 before chatB: status=%d", code)
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	notif, err := listenConn.WaitForNotification(waitCtx)
+	if err != nil {
+		t.Fatalf("timed out waiting for guild_workspace NOTIFY: %v", err)
+	}
+	var payload struct {
+		OrgID  string   `json:"org_id"`
+		UserID string   `json:"user_id"`
+		Parts  []string `json:"parts"`
+	}
+	if err := json.Unmarshal([]byte(notif.Payload), &payload); err != nil {
+		t.Fatalf("decode workspace notify: %v", err)
+	}
+	hasChats, hasProjects := false, false
+	for _, p := range payload.Parts {
+		if p == "chats" {
+			hasChats = true
+		}
+		if p == "projects" {
+			hasProjects = true
+		}
+	}
+	if payload.UserID != f.alice.ID || !hasChats || !hasProjects {
+		t.Fatalf("expected guild_workspace parts [chats, projects] for alice, got %+v", payload)
+	}
+
+	readCombinedOrder := func() []string {
+		t.Helper()
+		rows, err := f.store.Pool().Query(ctx,
+			`SELECT id::text FROM (
+			   SELECT id, pin_rank, pinned_at FROM chats
+			   WHERE org_id = $1 AND user_id = $2 AND pinned_at IS NOT NULL AND deleted_at IS NULL
+			   UNION ALL
+			   SELECT id, pin_rank, pinned_at FROM projects
+			   WHERE org_id = $1 AND user_id = $2 AND pinned_at IS NOT NULL
+			 ) u
+			 ORDER BY pin_rank ASC NULLS FIRST, pinned_at DESC, id ASC`,
+			f.orgID, f.alice.ID,
+		)
+		if err != nil {
+			t.Fatalf("query combined pin order: %v", err)
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatalf("scan pin id: %v", err)
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+
+	want1 := []string{proj1ID, chatB.ID, chatA.ID, proj2ID}
+	got1 := readCombinedOrder()
+	for i := range want1 {
+		if len(got1) != len(want1) || got1[i] != want1[i] {
+			t.Fatalf("combined pin order after move 1: got=%v want=%v", got1, want1)
+		}
+	}
+
+	// Move chatB AFTER project proj2 -> [proj1, chatA, proj2, chatB].
+	if code := reorder(chatB.ID, proj2ID, true); code != http.StatusOK {
+		t.Fatalf("reorder chatB after proj2: status=%d", code)
+	}
+	want2 := []string{proj1ID, chatA.ID, proj2ID, chatB.ID}
+	got2 := readCombinedOrder()
+	for i := range want2 {
+		if len(got2) != len(want2) || got2[i] != want2[i] {
+			t.Fatalf("combined pin order after move 2: got=%v want=%v", got2, want2)
+		}
+	}
+
+	// Unpinned project cannot be reordered -> 404.
+	if code := reorder(unpinnedProjID, chatA.ID, false); code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unpinned project reorder, got %d", code)
+	}
+
+	// Bob's pinned chat rank must remain untouched.
+	var bobRank int
+	if err := f.store.Pool().QueryRow(ctx, `SELECT pin_rank FROM chats WHERE id = $1`, bobChat.ID).Scan(&bobRank); err != nil {
+		t.Fatalf("query bob pin_rank: %v", err)
+	}
+	if bobRank != 7 {
+		t.Fatalf("expected bob pin_rank=7 untouched, got %d", bobRank)
+	}
+}
+
+// TestDeleteThreadClosesAndStopsDescendantSubtree verifies that deleting a parent Thread
+// recursively closes and soft-deletes all descendant agent-threads/chats, cancels their
+// active runs and pending turn commands, leaves unrelated threads intact, and calls
+// TurnRuntime.Stop on the root and every descendant Thread.
+func TestDeleteThreadClosesAndStopsDescendantSubtree(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	agentID := crypto.UUIDv7()
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, model) VALUES ($1, $2, $3, 'Researcher', 'gpt-5')`,
+		agentID, f.orgID, f.alice.ID,
+	); err != nil {
+		t.Fatalf("insert agent: %v", err)
+	}
+
+	rootChat, _ := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	childChat, _ := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	grandchildChat, _ := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	siblingChat, _ := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+
+	rootThreadID := crypto.UUIDv7()
+	childThreadID := crypto.UUIDv7()
+	grandchildThreadID := crypto.UUIDv7()
+	siblingThreadID := crypto.UUIDv7()
+
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, parent_thread_id, depth, type)
+		 VALUES
+		   ($1, $5, $6, $10, NULL, 0, 'user'),
+		   ($2, $5, $7, $10, $1,   1, 'subagent'),
+		   ($3, $5, $8, $10, $2,   2, 'subagent'),
+		   ($4, $5, $9, $10, NULL, 0, 'user')`,
+		rootThreadID, childThreadID, grandchildThreadID, siblingThreadID,
+		agentID, rootChat.ID, childChat.ID, grandchildChat.ID, siblingChat.ID, f.alice.ID,
+	); err != nil {
+		t.Fatalf("insert agent_threads: %v", err)
+	}
+
+	// Mark all four chats generating=true, add active agent_runs, and queue pending turn_commands.
+	for _, cid := range []string{rootChat.ID, childChat.ID, grandchildChat.ID, siblingChat.ID} {
+		if err := f.store.SetGenerating(ctx, f.orgID, f.alice.ID, cid, true); err != nil {
+			t.Fatalf("SetGenerating(%s): %v", cid, err)
+		}
+		if _, err := f.store.AcceptTurnCommand(ctx, crypto.UUIDv7(), f.orgID, f.alice.ID, cid,
+			map[string]any{"content": "pending work"},
+			threads.TurnPayload{UserMessage: "pending work", KagentTarget: "kagent/guild-assistant"},
+			false,
+		); err != nil {
+			t.Fatalf("AcceptTurnCommand(%s): %v", cid, err)
+		}
+	}
+	rootRunID := crypto.UUIDv7()
+	childRunID := crypto.UUIDv7()
+	grandchildRunID := crypto.UUIDv7()
+	siblingRunID := crypto.UUIDv7()
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO agent_runs (id, agent_id, thread_id, user_id, trigger, status)
+		 VALUES
+		   ($1, $5, $6, $10, 'message', 'running'),
+		   ($2, $5, $7, $10, 'delegation', 'running'),
+		   ($3, $5, $8, $10, 'delegation', 'queued'),
+		   ($4, $5, $9, $10, 'message', 'running')`,
+		rootRunID, childRunID, grandchildRunID, siblingRunID,
+		agentID, rootThreadID, childThreadID, grandchildThreadID, siblingThreadID, f.alice.ID,
+	); err != nil {
+		t.Fatalf("insert agent_runs: %v", err)
+	}
+
+	// Bob cannot delete Alice's thread.
+	if _, _, err := f.store.DeleteChat(ctx, f.orgID, rootChat.ID, f.bob); err == nil {
+		t.Fatal("expected DeleteChat by non-owner bob to fail")
+	}
+
+	rt := &stubTurnRuntime{}
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, rt, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/threads/"+rootChat.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE thread status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var deletedRow threads.ChatRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &deletedRow); err != nil {
+		t.Fatalf("decode deleted row: %v", err)
+	}
+	if !deletedRow.Deleted {
+		t.Fatalf("expected deleted=true in response, got %+v", deletedRow)
+	}
+
+	// Verify root, child, and grandchild chats are soft-deleted and stopped, while sibling is untouched.
+	for _, tc := range []struct {
+		name        string
+		chatID      string
+		wantDeleted bool
+	}{
+		{"root", rootChat.ID, true},
+		{"child", childChat.ID, true},
+		{"grandchild", grandchildChat.ID, true},
+		{"sibling", siblingChat.ID, false},
+	} {
+		var deleted, generating bool
+		if err := f.store.Pool().QueryRow(ctx,
+			`SELECT deleted_at IS NOT NULL, generating FROM chats WHERE id = $1`, tc.chatID,
+		).Scan(&deleted, &generating); err != nil {
+			t.Fatalf("query chat %s: %v", tc.name, err)
+		}
+		if deleted != tc.wantDeleted {
+			t.Fatalf("chat %s: deleted=%v want=%v", tc.name, deleted, tc.wantDeleted)
+		}
+		if tc.wantDeleted && generating {
+			t.Fatalf("chat %s: expected generating=false after delete", tc.name)
+		}
+		if !tc.wantDeleted && !generating {
+			t.Fatalf("chat %s: expected sibling generating=true untouched", tc.name)
+		}
+	}
+
+	// Verify all subtree agent_threads are closed and sibling remains open.
+	for _, tc := range []struct {
+		name       string
+		threadID   string
+		wantClosed bool
+	}{
+		{"root", rootThreadID, true},
+		{"child", childThreadID, true},
+		{"grandchild", grandchildThreadID, true},
+		{"sibling", siblingThreadID, false},
+	} {
+		var closed bool
+		if err := f.store.Pool().QueryRow(ctx,
+			`SELECT closed_at IS NOT NULL FROM agent_threads WHERE id = $1`, tc.threadID,
+		).Scan(&closed); err != nil {
+			t.Fatalf("query agent_threads %s: %v", tc.name, err)
+		}
+		if closed != tc.wantClosed {
+			t.Fatalf("agent_thread %s: closed=%v want=%v", tc.name, closed, tc.wantClosed)
+		}
+	}
+
+	// Verify all subtree agent_runs are cancelled while sibling stays running.
+	for _, tc := range []struct {
+		name       string
+		runID      string
+		wantStatus string
+	}{
+		{"root", rootRunID, "cancelled"},
+		{"child", childRunID, "cancelled"},
+		{"grandchild", grandchildRunID, "cancelled"},
+		{"sibling", siblingRunID, "running"},
+	} {
+		var status string
+		if err := f.store.Pool().QueryRow(ctx,
+			`SELECT status FROM agent_runs WHERE id = $1`, tc.runID,
+		).Scan(&status); err != nil {
+			t.Fatalf("query agent_runs %s: %v", tc.name, err)
+		}
+		if status != tc.wantStatus {
+			t.Fatalf("agent_run %s: status=%q want=%q", tc.name, status, tc.wantStatus)
+		}
+	}
+
+	// Verify pending turn_commands are cancelled across the entire subtree while sibling stays pending.
+	for _, tc := range []struct {
+		name       string
+		chatID     string
+		wantStatus string
+	}{
+		{"root", rootChat.ID, "cancelled"},
+		{"child", childChat.ID, "cancelled"},
+		{"grandchild", grandchildChat.ID, "cancelled"},
+		{"sibling", siblingChat.ID, "pending"},
+	} {
+		var status string
+		if err := f.store.Pool().QueryRow(ctx,
+			`SELECT status FROM turn_commands WHERE chat_id = $1`, tc.chatID,
+		).Scan(&status); err != nil {
+			t.Fatalf("query turn_commands %s: %v", tc.name, err)
+		}
+		if status != tc.wantStatus {
+			t.Fatalf("turn_commands %s: status=%q want=%q", tc.name, status, tc.wantStatus)
+		}
+	}
+
+	// Verify TurnRuntime.Stop was called for root, child, and grandchild, and NOT sibling.
+	stoppedSet := make(map[string]bool)
+	for _, id := range rt.stoppedIDs {
+		stoppedSet[id] = true
+	}
+	for _, id := range []string{rootChat.ID, childChat.ID, grandchildChat.ID} {
+		if !stoppedSet[id] {
+			t.Fatalf("expected runtime.Stop called for %s; got stoppedIDs=%v", id, rt.stoppedIDs)
+		}
+	}
+	if stoppedSet[siblingChat.ID] {
+		t.Fatalf("did not expect runtime.Stop called for unrelated sibling %s", siblingChat.ID)
 	}
 }

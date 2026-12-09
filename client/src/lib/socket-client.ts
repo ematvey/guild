@@ -81,6 +81,8 @@ export interface SocketHandlers {
   onAgentThreads?: (agent_id: string, threads: AgentThread[]) => void;
   /** One agent's routines with their newest runs. */
   onAgentRoutines?: (agent_id: string, routines: AgentRoutine[]) => void;
+  /** The caller's member-owned routines with their newest runs. */
+  onRoutineList?: (routines: AgentRoutine[]) => void;
   /** The org skill catalog plus the member's own installs. */
   onSkillCatalog?: (items: SkillCatalogItem[], installs: SkillInstall[]) => void;
   /** The Apps the member sees: on connect and on every App change. */
@@ -212,6 +214,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "agent_routines":
       handlers.onAgentRoutines?.(message.agent_id, message.routines);
+      return;
+    case "routine_list":
+      handlers.onRoutineList?.(message.routines);
       return;
     case "skill_catalog":
       handlers.onSkillCatalog?.(message.items, message.installs);

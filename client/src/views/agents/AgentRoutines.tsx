@@ -1,12 +1,10 @@
 import Markdown from "react-markdown";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Clock, Loader2, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Clock, Ellipsis, Loader2, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "../../components/page-header";
 import { Button } from "@guild/ui/components/button";
-import { Input } from "@guild/ui/components/input";
-import { Textarea } from "@guild/ui/components/textarea";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,11 +15,18 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@guild/ui/components/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { nextRunLabel } from "../../lib/relative-time";
+import { createChat, sendChatNoStream } from "../../lib/api/chats";
 import {
-  createMemberRoutine,
+  createAgentThread,
   deleteMemberRoutine,
   getScheduledTaskDeliveryChat,
   listMemberRoutineRuns,
@@ -31,33 +36,23 @@ import {
   resumeMemberRoutine,
   runMemberRoutine,
   runRoutine,
+  sendAgentTurn,
   updateMemberRoutine,
   updateRoutine,
   type AgentRoutine,
   type AgentRun,
-  type MemberRoutineInput,
 } from "./agents-api";
-import { upsertRun, useAgentRoutines, useAgentRunUpdates } from "./agents-store";
+import {
+  upsertRun,
+  useAgentConnectionEpoch,
+  useAgentRoutines,
+  useAgentRunUpdates,
+  useMemberRoutines,
+} from "./agents-store";
 import type { AgentsRoute } from "./agents-route";
 import { ErrorState, LoadingRows, RunStatusBadge, ToneBadge } from "./agent-ui";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-const SCHEDULE_PRESETS = [
-  { label: "Daily at 09:00", cron: "0 9 * * *" },
-  { label: "Weekdays at 09:00", cron: "0 9 * * 1-5" },
-  { label: "Every Monday at 09:00", cron: "0 9 * * 1" },
-  { label: "Every hour", cron: "0 * * * *" },
-  { label: "Every 30 minutes", cron: "*/30 * * * *" },
-] as const;
-
-function defaultTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
 
 function clock(hour: number, minute: number): string {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
@@ -115,52 +110,80 @@ export function isAutoPaused(routine: AgentRoutine): boolean {
   return !routine.enabled && (Boolean(routine.auto_paused_at) || (routine.consecutive_failures ?? 0) >= 3);
 }
 
-function useRoutinesSource(agentId: string, memberOwned: boolean) {
-  const agentSlice = useAgentRoutines(agentId);
-  const [memberRows, setMemberRows] = useState<AgentRoutine[] | null>(null);
-  const [memberError, setMemberError] = useState<string | null>(null);
+interface RoutinesSource {
+  rows: AgentRoutine[] | null;
+  error: string | null;
+  retry: () => void;
+  upsertFallback: (next: AgentRoutine) => void;
+  removeFallback: (id: string) => void;
+}
 
-  const loadMember = useCallback(() => {
-    setMemberError(null);
-    void listMemberRoutines()
-      .then((rows) => setMemberRows(rows))
-      .catch((err: unknown) => {
-        setMemberError(err instanceof Error ? err.message : "Could not load scheduled tasks.");
-      });
-  }, []);
+function useMemberRoutinesSource(): RoutinesSource {
+  // Live: the member socket pushes `routine_list` on connect and whenever a
+  // routine is created, changed, scheduled, auto-paused or deleted.
+  const liveRows = useMemberRoutines();
+  const epoch = useAgentConnectionEpoch();
+  const [seedRows, setSeedRows] = useState<AgentRoutine[] | null>(null);
+  const [seedError, setSeedError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
+  const needsSeed = liveRows === null;
   useEffect(() => {
-    if (!memberOwned) return;
-    loadMember();
-  }, [memberOwned, loadMember]);
+    if (!needsSeed) return;
+    let active = true;
+    setSeedError(null);
+    void listMemberRoutines()
+      .then((rows) => {
+        if (active) setSeedRows(rows);
+      })
+      .catch((err: unknown) => {
+        if (active) setSeedError(err instanceof Error ? err.message : "Could not load scheduled tasks.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [needsSeed, epoch, attempt]);
 
-  // Keep member list fresh when routine run frames arrive on the member socket.
+  // Keep the HTTP fallback fresh while waiting for the first `routine_list` frame.
   useAgentRunUpdates((run) => {
-    if (!memberOwned || !run.routine_id) return;
-    setMemberRows((prev) => (prev ? prev.map((r) => (r.id === run.routine_id ? { ...r, last_run: run } : r)) : prev));
+    if (liveRows !== null || !run.routine_id) return;
+    setSeedRows((prev) => (prev ? prev.map((r) => (r.id === run.routine_id ? { ...r, last_run: run } : r)) : prev));
   });
 
-  if (memberOwned) {
-    return {
-      rows: memberRows,
-      error: memberError,
-      retry: loadMember,
-      upsertLocal: (next: AgentRoutine) =>
-        setMemberRows((prev) => {
-          const list = prev ?? [];
-          const idx = list.findIndex((item) => item.id === next.id);
-          return idx >= 0 ? list.map((item, i) => (i === idx ? next : item)) : [next, ...list];
-        }),
-      removeLocal: (id: string) => setMemberRows((prev) => (prev ? prev.filter((item) => item.id !== id) : prev)),
-    };
-  }
+  const retry = useCallback(() => {
+    setSeedError(null);
+    setAttempt((n) => n + 1);
+  }, []);
 
+  // Once the socket has pushed `routine_list`, it owns the view: HTTP seeds or
+  // fallback state never overwrite live WebSocket state.
   return {
-    rows: agentSlice.rows,
-    error: agentSlice.error,
-    retry: agentSlice.retry,
-    upsertLocal: () => {},
-    removeLocal: () => {},
+    rows: liveRows ?? seedRows,
+    error: liveRows !== null ? null : seedError,
+    retry,
+    upsertFallback: (next: AgentRoutine) => {
+      if (liveRows !== null) return;
+      setSeedRows((prev) => {
+        const list = prev ?? [];
+        const idx = list.findIndex((item) => item.id === next.id);
+        return idx >= 0 ? list.map((item, i) => (i === idx ? next : item)) : [next, ...list];
+      });
+    },
+    removeFallback: (id: string) => {
+      if (liveRows !== null) return;
+      setSeedRows((prev) => (prev ? prev.filter((item) => item.id !== id) : prev));
+    },
+  };
+}
+
+function useAgentRoutinesSource(agentId: string): RoutinesSource {
+  const slice = useAgentRoutines(agentId);
+  return {
+    rows: slice.rows,
+    error: slice.error,
+    retry: slice.retry,
+    upsertFallback: () => {},
+    removeFallback: () => {},
   };
 }
 
@@ -182,20 +205,92 @@ export function AgentRoutinesPage({
   onNavigate: (route: AgentsRoute) => void;
   onOpenChat: (chatId: string) => void;
 }) {
-  const source = useRoutinesSource(agentId, memberOwned);
+  /** Routines are written in chat: open a fresh thread and hand the agent the
+   *  intent, so the schedule, prompt and later changes all live in the
+   *  transcript instead of a form. */
+  const startRoutineThread = async (title: string, message: string) => {
+    if (memberOwned) {
+      const chatId = await createChat(title);
+      if (!chatId) throw new Error("Could not create a chat for this scheduled task.");
+      await sendChatNoStream(chatId, undefined, message);
+      onOpenChat(chatId);
+      return;
+    }
+    const row = await createAgentThread(agentId, title);
+    await sendAgentTurn(agentId, { thread_id: row.id, message });
+    onOpenChat(row.chat_id);
+  };
 
-  if (routineId === "new" && canManage) {
-    return (
-      <RoutineFormPage
-        agentId={agentId}
-        onCancel={() => onNavigate({ view: "agent", agentId, tab: "routines" })}
-        onSaved={(created) => {
-          source.upsertLocal(created);
-          onNavigate({ view: "agent", agentId, tab: "routines", routineId: created.id });
-        }}
-      />
+  const newRoutine = () =>
+    startRoutineThread(
+      "New scheduled task",
+      "I want to create a scheduled task. Ask me what it should do, how often it should run " +
+        "(for example weekdays at 09:00), and the timezone. Once I answer, create it with " +
+        "create_routine and show me the human-readable schedule.",
     );
-  }
+
+  const editRoutine = (routine: AgentRoutine) => {
+    const current =
+      routine.kind === "once"
+        ? `once on ${routine.run_at ? new Date(routine.run_at).toLocaleString() : "an unset date"}`
+        : `${humanSchedule(routine.schedule ?? "")} (${routine.timezone})`;
+    return startRoutineThread(
+      `Edit scheduled task: ${routine.name}`,
+      `I want to change the scheduled task "${routine.name}" (${routine.id}). Its current schedule is ` +
+        `${current}. Ask me what to change, then update it with update_routine. If I ask to remove ` +
+        "it, use delete_routine. Describe schedule changes in plain language, not cron.",
+    );
+  };
+
+  const props = {
+    agentId,
+    routineId,
+    routineRunId,
+    memberOwned,
+    canManage,
+    onNavigate,
+    onNewRoutine: newRoutine,
+    onEditRoutine: editRoutine,
+    onOpenChat,
+  };
+
+  return memberOwned ? <MemberRoutinesView {...props} /> : <AgentScopedRoutinesView {...props} />;
+}
+
+interface RoutinesViewProps {
+  agentId: string;
+  routineId?: string;
+  routineRunId?: string;
+  memberOwned: boolean;
+  canManage: boolean;
+  onNavigate: (route: AgentsRoute) => void;
+  onNewRoutine: () => Promise<void>;
+  onEditRoutine: (routine: AgentRoutine) => Promise<void>;
+  onOpenChat: (chatId: string) => void;
+}
+
+function MemberRoutinesView(props: RoutinesViewProps) {
+  const source = useMemberRoutinesSource();
+  return <AgentRoutines {...props} source={source} />;
+}
+
+function AgentScopedRoutinesView(props: RoutinesViewProps) {
+  const source = useAgentRoutinesSource(props.agentId);
+  return <AgentRoutines {...props} source={source} />;
+}
+
+function AgentRoutines({
+  agentId,
+  routineId,
+  routineRunId,
+  memberOwned,
+  source,
+  canManage,
+  onNavigate,
+  onNewRoutine,
+  onEditRoutine,
+  onOpenChat,
+}: RoutinesViewProps & { source: RoutinesSource }) {
   if (routineId && routineId !== "new") {
     return (
       <RoutineDetail
@@ -206,178 +301,19 @@ export function AgentRoutinesPage({
         source={source}
         canManage={canManage}
         onNavigate={onNavigate}
+        onEditRoutine={onEditRoutine}
         onOpenChat={onOpenChat}
       />
     );
   }
-  return <RoutineList agentId={agentId} source={source} canManage={canManage} onNavigate={onNavigate} />;
-}
-
-function RoutineForm({
-  initial,
-  submitLabel,
-  submitting,
-  error,
-  onSubmit,
-  onCancel,
-}: {
-  initial?: Partial<MemberRoutineInput>;
-  submitLabel: string;
-  submitting: boolean;
-  error: string | null;
-  onSubmit: (values: MemberRoutineInput) => void;
-  onCancel: () => void;
-}) {
-  const [name, setName] = useState(initial?.name ?? "");
-  const [schedule, setSchedule] = useState(initial?.schedule ?? "0 9 * * 1-5");
-  const [timezone, setTimezone] = useState(initial?.timezone ?? defaultTimezone());
-  const [delivery, setDelivery] = useState<"thread" | "new_chat">(initial?.delivery ?? "thread");
-  const [prompt, setPrompt] = useState(initial?.prompt ?? "");
-
-  const valid = name.trim() !== "" && schedule.trim() !== "" && timezone.trim() !== "" && prompt.trim() !== "";
-
   return (
-    <form
-      className="space-y-4 rounded-xl border border-border bg-card p-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!valid || submitting) return;
-        onSubmit({
-          name: name.trim(),
-          schedule: schedule.trim(),
-          timezone: timezone.trim(),
-          delivery,
-          prompt: prompt.trim(),
-        });
-      }}
-    >
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <label className="space-y-1.5 sm:col-span-2">
-          <span className="text-xs font-medium">Name</span>
-          <Input
-            value={name}
-            placeholder="Daily engineering digest"
-            maxLength={120}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-        <label className="space-y-1.5">
-          <span className="text-xs font-medium">Schedule (5-field cron)</span>
-          <Input
-            value={schedule}
-            placeholder="0 9 * * 1-5"
-            className="font-mono"
-            onChange={(e) => setSchedule(e.target.value)}
-          />
-          <span className="block text-xs text-muted-foreground">{humanSchedule(schedule)}</span>
-        </label>
-        <label className="space-y-1.5">
-          <span className="text-xs font-medium">Timezone</span>
-          <Input value={timezone} placeholder="UTC" onChange={(e) => setTimezone(e.target.value)} />
-        </label>
-      </div>
-
-      <div className="flex flex-wrap gap-1.5">
-        {SCHEDULE_PRESETS.map((preset) => (
-          <Button
-            key={preset.cron}
-            type="button"
-            size="sm"
-            variant={schedule.trim() === preset.cron ? "secondary" : "outline"}
-            onClick={() => setSchedule(preset.cron)}
-          >
-            {preset.label}
-          </Button>
-        ))}
-      </div>
-
-      <div className="space-y-1.5">
-        <label htmlFor="routine-form-delivery" className="text-xs font-medium">
-          Delivery thread
-        </label>
-        <Select value={delivery} onValueChange={(v) => setDelivery(v === "new_chat" ? "new_chat" : "thread")}>
-          <SelectTrigger id="routine-form-delivery" className="w-full sm:w-72">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="thread">One dedicated thread for this routine</SelectItem>
-            <SelectItem value="new_chat">New thread for each run</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-
-      <label className="block space-y-1.5">
-        <span className="text-xs font-medium">Prompt</span>
-        <Textarea
-          value={prompt}
-          rows={5}
-          placeholder="Summarize open incidents, highlights, and blockers from the past 24 hours."
-          onChange={(e) => setPrompt(e.target.value)}
-        />
-      </label>
-
-      {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      )}
-
-      <div className="flex items-center justify-end gap-2">
-        <Button type="button" variant="ghost" onClick={onCancel} disabled={submitting}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={!valid || submitting}>
-          {submitting && <Loader2 className="animate-spin" />}
-          {submitLabel}
-        </Button>
-      </div>
-    </form>
-  );
-}
-
-function RoutineFormPage({
-  onCancel,
-  onSaved,
-}: {
-  agentId: string;
-  onCancel: () => void;
-  onSaved: (routine: AgentRoutine) => void;
-}) {
-  const work = import.meta.env.MODE !== "control";
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const handleSubmit = async (values: MemberRoutineInput) => {
-    setSubmitting(true);
-    setError(null);
-    try {
-      const created = await createMemberRoutine(values);
-      toast.success("Routine created", { description: created.name });
-      onSaved(created);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create routine.");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <>
-      <PageHeader
-        variant={work ? "work" : "bar"}
-        title="New scheduled task"
-        back={{ label: "Scheduled tasks", onClick: onCancel }}
-      />
-      <div className={work ? "work-page-content pb-8 pt-3" : "py-3"}>
-        <RoutineForm
-          submitLabel="Create routine"
-          submitting={submitting}
-          error={error}
-          onSubmit={(values) => void handleSubmit(values)}
-          onCancel={onCancel}
-        />
-      </div>
-    </>
+    <RoutineList
+      agentId={agentId}
+      source={source}
+      canManage={canManage}
+      onNavigate={onNavigate}
+      onNewRoutine={onNewRoutine}
+    />
   );
 }
 
@@ -386,41 +322,54 @@ function RoutineList({
   source,
   canManage,
   onNavigate,
+  onNewRoutine,
 }: {
   agentId: string;
-  source: ReturnType<typeof useRoutinesSource>;
+  source: RoutinesSource;
   canManage: boolean;
   onNavigate: (route: AgentsRoute) => void;
+  onNewRoutine: () => Promise<void>;
 }) {
   const { rows: routines, error: loadError, retry } = source;
+  const [error, setError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+
+  const start = async () => {
+    setStarting(true);
+    setError(null);
+    try {
+      await onNewRoutine();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not open a chat for this scheduled task.");
+    } finally {
+      setStarting(false);
+    }
+  };
+
   const work = import.meta.env.MODE !== "control";
-  const openNew = () => onNavigate({ view: "agent", agentId, tab: "routines", routineId: "new" });
+  const create = canManage && (
+    <Button
+      variant={work ? "ghost" : "default"}
+      size={work ? "icon" : "sm"}
+      aria-label="New scheduled task"
+      title={work ? "New scheduled task" : undefined}
+      onClick={() => void start()}
+      disabled={starting}
+    >
+      {starting ? <Loader2 className="animate-spin" /> : <Plus />}
+      {!work && "New scheduled task"}
+    </Button>
+  );
 
   return (
     <>
-      {work && (
-        <PageHeader
-          variant="work"
-          title="Scheduled tasks"
-          actions={
-            canManage ? (
-              <Button size="sm" onClick={openNew}>
-                <Plus className="size-4" />
-                New routine
-              </Button>
-            ) : undefined
-          }
-        />
-      )}
+      {work && <PageHeader variant="work" title="Scheduled tasks" actions={create || undefined} />}
       <div className={work ? "work-page-content space-y-4 pb-8" : "space-y-4"}>
-        {!work && canManage && (
-          <div className="flex justify-end">
-            <Button size="sm" onClick={openNew}>
-              <Plus className="size-4" />
-              New routine
-            </Button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">Create or change scheduled tasks in chat.</p>
+          {!work && create}
+        </div>
+        {error !== null && <ErrorState title="Could not open a chat for this scheduled task" message={error} />}
         {loadError !== null && (
           <ErrorState title="Could not load scheduled tasks" message={loadError} onRetry={retry} />
         )}
@@ -429,14 +378,10 @@ function RoutineList({
           <EmptyState
             icon={Clock}
             title="No scheduled tasks yet"
-            hint="Create a recurring routine to run prompts on a schedule and deliver results to your thread."
-            action={
-              canManage ? (
-                <Button size="sm" onClick={openNew}>
-                  <Plus className="size-4" />
-                  New routine
-                </Button>
-              ) : undefined
+            hint={
+              canManage
+                ? "Start a chat with the agent and describe what should run, when, and in which timezone."
+                : undefined
             }
           />
         )}
@@ -467,7 +412,7 @@ function RoutineList({
                       ) : !routine.enabled ? (
                         <ToneBadge tone="neutral">Paused</ToneBadge>
                       ) : null}
-                      {routine.owner_user_id && <ToneBadge tone="neutral">Owned by you</ToneBadge>}
+                      {routine.kind === "once" && <ToneBadge tone="info">Reminder</ToneBadge>}
                     </span>
                     <span
                       className="mt-0.5 block truncate text-xs text-muted-foreground"
@@ -498,26 +443,27 @@ function RoutineDetail({
   source,
   canManage,
   onNavigate,
+  onEditRoutine,
   onOpenChat,
 }: {
   agentId: string;
   routineId: string;
   routineRunId?: string;
   memberOwned: boolean;
-  source: ReturnType<typeof useRoutinesSource>;
+  source: RoutinesSource;
   canManage: boolean;
   onNavigate: (routes: AgentsRoute) => void;
+  onEditRoutine: (routine: AgentRoutine) => Promise<void>;
   onOpenChat: (chatId: string) => void;
 }) {
-  const { rows: routines, error: loadError, retry, upsertLocal, removeLocal } = source;
+  const { rows: routines, error: loadError, retry, upsertFallback, removeFallback } = source;
   const routine = routines?.find((row) => row.id === routineId) ?? null;
   const error = loadError ?? (routines !== null && routine === null ? "This scheduled task no longer exists." : null);
   const [runs, setRuns] = useState<AgentRun[] | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
-  const [toggling, setToggling] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [savingEdit, setSavingEdit] = useState(false);
+  const [changingSchedule, setChangingSchedule] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [openingDelivery, setOpeningDelivery] = useState(false);
@@ -548,59 +494,11 @@ function RoutineDetail({
     setActionError(null);
     try {
       const { chat_id } = memberOwned ? await runMemberRoutine(routineId) : await runRoutine(agentId, routineId);
-      toast.success("Routine triggered");
       if (chat_id) onOpenChat(chat_id);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Could not run the scheduled task.");
     } finally {
       setRunning(false);
-    }
-  };
-
-  const togglePause = async (enable: boolean) => {
-    setToggling(true);
-    setActionError(null);
-    try {
-      if (memberOwned) {
-        const updated = enable ? await resumeMemberRoutine(routineId) : await pauseMemberRoutine(routineId);
-        upsertLocal(updated);
-      } else {
-        await updateRoutine(agentId, routineId, { enabled: enable });
-      }
-      toast.success(enable ? "Routine resumed" : "Routine paused");
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not update routine status.");
-    } finally {
-      setToggling(false);
-    }
-  };
-
-  const saveEdit = async (values: MemberRoutineInput) => {
-    setSavingEdit(true);
-    setActionError(null);
-    try {
-      const updated = await updateMemberRoutine(routineId, values);
-      upsertLocal(updated);
-      setEditing(false);
-      toast.success("Routine updated");
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not update routine.");
-    } finally {
-      setSavingEdit(false);
-    }
-  };
-
-  const handleDelete = async () => {
-    setDeleting(true);
-    setActionError(null);
-    try {
-      await deleteMemberRoutine(routineId);
-      removeLocal(routineId);
-      toast.success("Routine deleted");
-      onNavigate({ view: "agent", agentId, tab: "routines" });
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not delete routine.");
-      setDeleting(false);
     }
   };
 
@@ -610,7 +508,7 @@ function RoutineDetail({
     try {
       if (memberOwned) {
         const updated = await updateMemberRoutine(routineId, { delivery });
-        upsertLocal(updated);
+        upsertFallback(updated);
       } else {
         await updateRoutine(agentId, routineId, { delivery });
       }
@@ -635,6 +533,53 @@ function RoutineDetail({
       setActionError(err instanceof Error ? err.message : "Could not open the delivery chat.");
     } finally {
       setOpeningDelivery(false);
+    }
+  };
+
+  const toggleSchedule = async (enable?: boolean) => {
+    if (!routine) return;
+    const nextEnabled = enable ?? !routine.enabled;
+    setChangingSchedule(true);
+    setActionError(null);
+    try {
+      if (memberOwned) {
+        const updated = nextEnabled ? await resumeMemberRoutine(routineId) : await pauseMemberRoutine(routineId);
+        upsertFallback(updated);
+      } else {
+        await updateRoutine(agentId, routineId, { enabled: nextEnabled });
+      }
+      toast.success(nextEnabled ? "Routine resumed" : "Routine paused");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not change the schedule status.");
+    } finally {
+      setChangingSchedule(false);
+    }
+  };
+
+  const edit = async () => {
+    if (!routine) return;
+    setEditing(true);
+    setActionError(null);
+    try {
+      await onEditRoutine(routine);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not open a chat for this scheduled task.");
+    } finally {
+      setEditing(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    setDeleting(true);
+    setActionError(null);
+    try {
+      await deleteMemberRoutine(routineId);
+      removeFallback(routineId);
+      toast.success("Routine deleted");
+      onNavigate({ view: "agent", agentId, tab: "routines" });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not delete the scheduled task.");
+      setDeleting(false);
     }
   };
 
@@ -723,171 +668,153 @@ function RoutineDetail({
               </div>
             </div>
             {canManage && (
-              <Button size="sm" onClick={() => void togglePause(true)} disabled={toggling}>
-                {toggling ? <Loader2 className="animate-spin" /> : <Play />}
+              <Button size="sm" onClick={() => void toggleSchedule(true)} disabled={changingSchedule}>
+                {changingSchedule ? <Loader2 className="animate-spin" /> : <Play />}
                 Resume
               </Button>
             )}
           </div>
         )}
 
-        {editing ? (
-          <RoutineForm
-            initial={{
-              name: routine.name,
-              schedule: routine.schedule ?? "",
-              timezone: routine.timezone,
-              delivery: routine.delivery,
-              prompt: routine.prompt,
-            }}
-            submitLabel="Save changes"
-            submitting={savingEdit}
-            error={actionError}
-            onSubmit={(values) => void saveEdit(values)}
-            onCancel={() => {
-              setEditing(false);
-              setActionError(null);
-            }}
-          />
-        ) : (
-          <>
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <dl className="flex flex-wrap gap-x-8 gap-y-3">
-                <div>
-                  <dt className="text-xs text-muted-foreground">Schedule</dt>
-                  <dd className="mt-1 flex flex-wrap items-center gap-2 text-sm" title={routine.schedule ?? undefined}>
-                    {scheduleLabel(routine)}
-                    {autoPaused ? (
-                      <ToneBadge tone="danger">Auto-paused</ToneBadge>
-                    ) : !routine.enabled ? (
-                      <ToneBadge tone="neutral">Paused</ToneBadge>
-                    ) : (
-                      <ToneBadge tone="success">Active</ToneBadge>
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Next run</dt>
-                  <dd className="mt-1 text-sm">
-                    {routine.enabled && routine.next_run_at ? nextRunLabel(routine.next_run_at) : "Paused"}
-                  </dd>
-                </div>
-                {routine.owner_user_id && (
-                  <div>
-                    <dt className="text-xs text-muted-foreground">Ownership</dt>
-                    <dd className="mt-1 text-sm">Member-owned</dd>
-                  </div>
-                )}
-              </dl>
-
-              {canManage && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="outline" size="sm" onClick={() => void runNow()} disabled={running}>
-                    {running ? <Loader2 className="animate-spin" /> : <Play />}
-                    Run now
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void togglePause(!routine.enabled)}
-                    disabled={toggling}
-                  >
-                    {toggling ? <Loader2 className="animate-spin" /> : routine.enabled ? <Pause /> : <Play />}
-                    {routine.enabled ? "Pause" : "Resume"}
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-                    <Pencil />
-                    Edit
-                  </Button>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <dl className="flex flex-wrap gap-x-8 gap-y-3">
+            <div>
+              <dt className="text-muted-foreground">Schedule</dt>
+              <dd className="mt-1 flex flex-wrap items-center gap-2" title={routine.schedule ?? undefined}>
+                {scheduleLabel(routine)}
+                {autoPaused ? (
+                  <ToneBadge tone="danger">Auto-paused</ToneBadge>
+                ) : !routine.enabled ? (
+                  <ToneBadge tone="neutral">Paused</ToneBadge>
+                ) : null}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Next run</dt>
+              <dd className="mt-1">
+                {routine.enabled && routine.next_run_at
+                  ? nextRunLabel(routine.next_run_at)
+                  : routine.enabled
+                    ? "Not scheduled"
+                    : "Paused"}
+              </dd>
+            </div>
+          </dl>
+          {canManage && (
+            <div className="flex items-center gap-1">
+              <Button variant="outline" onClick={() => void runNow()} disabled={running}>
+                {running ? <Loader2 className="animate-spin" /> : <Play />}
+                Run now
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
                   <Button
                     variant="ghost"
-                    size="sm"
-                    className="text-destructive hover:text-destructive"
-                    onClick={() => setConfirmDelete(true)}
+                    size="icon"
+                    aria-label="Scheduled task actions"
+                    title="Scheduled task actions"
                   >
-                    <Trash2 />
-                    Delete
+                    <Ellipsis />
                   </Button>
-                </div>
-              )}
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => void edit()} disabled={editing}>
+                    <Pencil /> Edit in chat
+                  </DropdownMenuItem>
+                  {routine.kind === "cron" && (
+                    <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
+                      {routine.enabled ? "Pause schedule" : "Resume schedule"}
+                    </DropdownMenuItem>
+                  )}
+                  {memberOwned && (
+                    <DropdownMenuItem
+                      className="text-destructive focus:text-destructive"
+                      onSelect={() => setConfirmDelete(true)}
+                    >
+                      <Trash2 /> Delete
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
+          )}
+        </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 text-sm">
-              <label htmlFor="routine-delivery" className="text-muted-foreground">
-                Delivery thread
-              </label>
-              <Select
-                value={routine.delivery}
-                disabled={!canManage}
-                onValueChange={(value) => void changeDelivery(value as AgentRoutine["delivery"])}
-              >
-                <SelectTrigger id="routine-delivery" className="w-fit max-w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="thread">One chat for this task</SelectItem>
-                  <SelectItem value="new_chat">A new chat for each message</SelectItem>
-                </SelectContent>
-              </Select>
-              <Button variant="ghost" size="sm" onClick={() => void openDeliveryChat()} disabled={openingDelivery}>
-                {openingDelivery && <Loader2 className="animate-spin" />}
-                Open thread
-              </Button>
-              {deliveryMessage && (
-                <p role="status" className="basis-full text-xs text-muted-foreground">
-                  {deliveryMessage}
-                </p>
-              )}
-            </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <label htmlFor="routine-delivery" className="text-muted-foreground">
+            Messages go to
+          </label>
+          <Select
+            value={routine.delivery}
+            disabled={!canManage}
+            onValueChange={(value) => void changeDelivery(value as AgentRoutine["delivery"])}
+          >
+            <SelectTrigger id="routine-delivery" className="w-fit max-w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="thread">One chat for this task</SelectItem>
+              <SelectItem value="new_chat">A new chat for each message</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button variant="ghost" onClick={() => void openDeliveryChat()} disabled={openingDelivery}>
+            {openingDelivery && <Loader2 className="animate-spin" />}
+            Open
+          </Button>
+          {deliveryMessage && (
+            <p role="status" className="basis-full text-muted-foreground">
+              {deliveryMessage}
+            </p>
+          )}
+        </div>
 
-            <div className="space-y-2">
-              <h2 className="text-xs font-medium text-muted-foreground">Prompt</h2>
-              <div className={`space-y-3 leading-relaxed ${MD_CLASS} ${MD_TABLE_CLASS} ${WRAP_ANYWHERE}`}>
-                <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
-                  {routine.prompt}
-                </Markdown>
-              </div>
-            </div>
-          </>
-        )}
+        <div className="space-y-2">
+          <h2 className="text-muted-foreground">Prompt</h2>
+          <div className={`space-y-3 leading-relaxed ${MD_CLASS} ${MD_TABLE_CLASS} ${WRAP_ANYWHERE}`}>
+            <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
+              {routine.prompt}
+            </Markdown>
+          </div>
+        </div>
 
-        {actionError && !editing && (
-          <p role="alert" className="text-sm text-destructive">
+        {actionError !== null && (
+          <p role="alert" className="text-destructive">
             {actionError}
           </p>
         )}
 
-        <div className="space-y-2">
-          <h2 className="text-xs font-medium text-muted-foreground">Recent runs</h2>
+        <section aria-label="Run history" className="space-y-2 border-t border-border pt-4">
+          <h2 className="font-semibold">Run history</h2>
           {runs === null ? (
             <LoadingRows rows={2} />
           ) : runs.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No runs yet.</p>
+            <p className="text-sm text-muted-foreground">This task has not run yet.</p>
           ) : (
-            <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <ul className="divide-y divide-border">
               {runs.map((run) => {
                 const date = run.started_at ?? run.created_at;
                 return (
-                  <button
-                    key={run.id}
-                    type="button"
-                    onClick={() =>
-                      onNavigate(
-                        work
-                          ? { view: "agent", agentId, tab: "routines", routineId, routineRunId: run.id }
-                          : { view: "run", runId: run.id },
-                      )
-                    }
-                    className="flex w-full items-center justify-between gap-3 border-b border-border px-3 py-2.5 text-left text-sm outline-none transition-colors last:border-b-0 hover:bg-accent/50"
-                  >
-                    <span className="min-w-0 truncate">{formatDate(date)}</span>
-                    <RunStatusBadge status={run.status} />
-                  </button>
+                  <li key={run.id}>
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring"
+                      onClick={() =>
+                        onNavigate(
+                          work
+                            ? { view: "agent", agentId, tab: "routines", routineId, routineRunId: run.id }
+                            : { view: "run", runId: run.id },
+                        )
+                      }
+                    >
+                      <time dateTime={date}>{formatDate(date)}</time>
+                      {run.status !== "succeeded" && <RunStatusBadge status={run.status} />}
+                    </button>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           )}
-        </div>
+        </section>
       </div>
 
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>

@@ -20,6 +20,7 @@ type ServerFrame struct {
 	Arguments string          `json:"arguments,omitempty"`
 	Workdir   string          `json:"workdir,omitempty"`
 	Message   string          `json:"message,omitempty"`
+	Reason    string          `json:"reason,omitempty"`
 	RequestID string          `json:"request_id,omitempty"`
 	Op        string          `json:"op,omitempty"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
@@ -104,7 +105,9 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 	if !f.hasNullTokens && !f.hasNullMachine && !f.hasNullDetail && !f.hasNullPayload &&
 		!f.hasEmptyEvents && !f.hasEmptyChats && !f.hasEmptyConvs &&
 		f.Type != "thread_state" && f.Type != "context_usage" && f.Type != "live_frame" &&
-		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" {
+		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" &&
+		f.Type != "activity_run" && f.Type != "activity_list" && f.Type != "activity_conversation" &&
+		f.Type != "routine_list" && f.Type != "agent_list" {
 		return raw, nil
 	}
 	var m map[string]any
@@ -149,6 +152,29 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 	case "live_frame":
 		if _, ok := m["machine_id"]; !ok && f.hasNullMachine {
 			m["machine_id"] = nil
+		}
+	case "activity_run":
+		if _, ok := m["counts"]; !ok {
+			m["counts"] = nil
+		}
+	case "activity_list":
+		if _, ok := m["conversations"]; !ok {
+			m["conversations"] = []any{}
+		}
+		if _, ok := m["total"]; !ok {
+			m["total"] = 0
+		}
+	case "activity_conversation":
+		if _, ok := m["detail"]; !ok {
+			m["detail"] = nil
+		}
+	case "routine_list":
+		if _, ok := m["routines"]; !ok {
+			m["routines"] = []any{}
+		}
+	case "agent_list":
+		if _, ok := m["agents"]; !ok {
+			m["agents"] = []any{}
 		}
 	}
 	if f.hasNullPayload {
@@ -223,22 +249,58 @@ type StreamEvent struct {
 	Reason         string          `json:"reason,omitempty"`
 }
 
+// ActivityListQuery describes an Activity conversation list subscription in a sync frame.
+type ActivityListQuery struct {
+	Period     string `json:"period"`
+	Query      string `json:"query"`
+	Background bool   `json:"background"`
+	AgentID    string `json:"agent_id,omitempty"`
+	Limit      int    `json:"limit"`
+}
+
+// ParseActivityListQuery decodes and validates raw JSON into an ActivityListQuery.
+// Returns (nil, nil) when raw is empty or JSON null.
+func ParseActivityListQuery(raw json.RawMessage) (*ActivityListQuery, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var q ActivityListQuery
+	if err := json.Unmarshal(raw, &q); err != nil {
+		return nil, fmt.Errorf("invalid sync activity_list")
+	}
+	switch q.Period {
+	case "24h", "7d", "30d":
+	default:
+		return nil, fmt.Errorf("invalid sync activity_list period")
+	}
+	if len(q.Query) > 256 {
+		return nil, fmt.Errorf("invalid sync activity_list query length")
+	}
+	if q.Limit < 1 || q.Limit > 5000 {
+		return nil, fmt.Errorf("invalid sync activity_list limit")
+	}
+	if q.AgentID != "" && !crypto.IsUUID(q.AgentID) {
+		return nil, fmt.Errorf("invalid sync activity_list agent_id")
+	}
+	return &q, nil
+}
+
 // ClientFrame is a JSON text frame sent from a client or paired Machine to the server.
 type ClientFrame struct {
-	Type                string          `json:"type"`
-	ChatID              *string         `json:"chat_id,omitempty"`
-	RunID               *string         `json:"run_id,omitempty"`
+	Type           string          `json:"type"`
+	ChatID         *string         `json:"chat_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
 	ActivityChatID *string         `json:"activity_chat_id,omitempty"`
 	ActivityList   json.RawMessage `json:"activity_list,omitempty"`
 	RequestID      string          `json:"request_id,omitempty"`
-	OK                  *bool           `json:"ok,omitempty"`
-	Payload             json.RawMessage `json:"payload,omitempty"`
-	Error               string          `json:"error,omitempty"`
-	CallID              string          `json:"call_id,omitempty"`
-	Content             string          `json:"content,omitempty"`
-	IsError             *bool           `json:"is_error,omitempty"`
-	Meta                json.RawMessage `json:"meta,omitempty"`
-	Images              []string        `json:"images,omitempty"`
+	OK             *bool           `json:"ok,omitempty"`
+	Payload        json.RawMessage `json:"payload,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	CallID         string          `json:"call_id,omitempty"`
+	Content        string          `json:"content,omitempty"`
+	IsError        *bool           `json:"is_error,omitempty"`
+	Meta           json.RawMessage `json:"meta,omitempty"`
+	Images         []string        `json:"images,omitempty"`
 }
 
 // DeferredUntilSync classifies every ServerFrame tag for the sync_begin..sync_done gate.
@@ -303,11 +365,14 @@ func ParseClientFrame(data []byte) (*ClientFrame, error) {
 		if f.ChatID != nil && *f.ChatID != "" && !crypto.IsUUID(*f.ChatID) {
 			return nil, fmt.Errorf("invalid sync chat_id")
 		}
-		if f.RunID != nil && !crypto.IsUUID(*f.RunID) {
+		if f.RunID != nil && *f.RunID != "" && !crypto.IsUUID(*f.RunID) {
 			return nil, fmt.Errorf("invalid sync run_id")
 		}
-		if f.ActivityChatID != nil && !crypto.IsUUID(*f.ActivityChatID) {
+		if f.ActivityChatID != nil && *f.ActivityChatID != "" && !crypto.IsUUID(*f.ActivityChatID) {
 			return nil, fmt.Errorf("invalid sync activity_chat_id")
+		}
+		if _, err := ParseActivityListQuery(f.ActivityList); err != nil {
+			return nil, err
 		}
 		return &f, nil
 	case "read":

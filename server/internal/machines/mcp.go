@@ -484,6 +484,65 @@ func (h *MCPHandler) execProjectStatus(ctx context.Context, b *ActiveProjectBind
 	return mcpText("Project folder unavailable on the paired Machine.", true)
 }
 
+func decodeRawArgsMap(raw json.RawMessage) (map[string]any, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return map[string]any{}, nil
+	}
+	var out map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return nil, errors.New("arguments must be a JSON object")
+	}
+	return out, nil
+}
+
+func extractMachineError(out *ToolDispatchOutcome, fallback string) string {
+	if out.Error != "" {
+		return out.Error
+	}
+	if out.Content != "" {
+		var parsed struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal([]byte(out.Content), &parsed) == nil && parsed.Message != "" {
+			return parsed.Message
+		}
+		return out.Content
+	}
+	return fallback
+}
+
+func decodeProjectReadBytes(content string) ([]byte, error) {
+	var payload struct {
+		DataB64       string  `json:"data_b64"`
+		ContentBase64 string  `json:"content_base64"`
+		Content       *string `json:"content"`
+		Encoding      string  `json:"encoding"`
+	}
+	if err := json.Unmarshal([]byte(content), &payload); err != nil {
+		return nil, errors.New("The paired Machine returned an invalid file payload.")
+	}
+	b64 := payload.DataB64
+	if b64 == "" {
+		b64 = payload.ContentBase64
+	}
+	if b64 != "" {
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return nil, errors.New("The paired Machine returned invalid base64 bytes.")
+		}
+		return raw, nil
+	}
+	if payload.Content != nil {
+		return []byte(*payload.Content), nil
+	}
+	return []byte{}, nil
+}
+
 func (h *MCPHandler) execProjectRead(ctx context.Context, b *ActiveProjectBinding, rawArgs json.RawMessage) mcpToolResult {
 	var args struct {
 		Path       string `json:"path"`
@@ -519,7 +578,7 @@ func (h *MCPHandler) execProjectRead(ctx context.Context, b *ActiveProjectBindin
 		MachineID: b.MachineID,
 		OrgID:     b.OrgID,
 		ChatID:    b.ChatID,
-		Tool:      "fs.read_project_v1",
+		Tool:      "project_read",
 		Args:      map[string]any{"path": args.Path},
 		Workdir:   b.Folder,
 		Timeout:   8 * time.Second,
@@ -528,21 +587,11 @@ func (h *MCPHandler) execProjectRead(ctx context.Context, b *ActiveProjectBindin
 		return mcpText(h.dispatchErrorText(err), true)
 	}
 	if out.IsError {
-		msg := out.Error
-		if msg == "" {
-			msg = "The paired Machine could not read this file."
-		}
-		return mcpText(msg, true)
+		return mcpText(extractMachineError(out, "The paired Machine could not read this file."), true)
 	}
-	var payload struct {
-		DataB64 string `json:"data_b64"`
-	}
-	if err := json.Unmarshal([]byte(out.Content), &payload); err != nil {
-		return mcpText("The paired Machine returned an invalid file payload.", true)
-	}
-	raw, err := base64.StdEncoding.DecodeString(payload.DataB64)
+	raw, err := decodeProjectReadBytes(out.Content)
 	if err != nil {
-		return mcpText("The paired Machine returned invalid base64 bytes.", true)
+		return mcpText(err.Error(), true)
 	}
 	if len(raw) > maxProjectReadBytes {
 		return mcpText("File exceeds maximum read size (2 MiB).", true)
@@ -615,6 +664,10 @@ func (h *MCPHandler) claimWriteApproval(ctx context.Context, b *ActiveProjectBin
 }
 
 func (h *MCPHandler) execProjectWrite(ctx context.Context, b *ActiveProjectBinding, rawArgs json.RawMessage) mcpToolResult {
+	origArgs, err := decodeRawArgsMap(rawArgs)
+	if err != nil {
+		return mcpText("Invalid project_write arguments.", true)
+	}
 	var args struct {
 		Path     string  `json:"path"`
 		Content  *string `json:"content"`
@@ -635,7 +688,6 @@ func (h *MCPHandler) execProjectWrite(ctx context.Context, b *ActiveProjectBindi
 	}
 
 	var rawBytes []byte
-	var approvalArgs map[string]any
 	dispatchArgs := map[string]any{"path": args.Path}
 	if args.DataB64 != nil {
 		decoded, err := base64.StdEncoding.DecodeString(*args.DataB64)
@@ -647,20 +699,21 @@ func (h *MCPHandler) execProjectWrite(ctx context.Context, b *ActiveProjectBindi
 		}
 		rawBytes = decoded
 		b64 := base64.StdEncoding.EncodeToString(rawBytes)
-		approvalArgs = map[string]any{"path": args.Path, "data_b64": b64}
 		dispatchArgs["data_b64"] = b64
+		dispatchArgs["content_base64"] = b64
 		dispatchArgs["encoding"] = "base64"
 	} else {
 		if len(*args.Content) > maxProjectWriteBytes {
 			return mcpText("Write exceeds maximum size (2 MiB).", true)
 		}
 		rawBytes = []byte(*args.Content)
-		approvalArgs = map[string]any{"path": args.Path, "content": *args.Content}
+		b64 := base64.StdEncoding.EncodeToString(rawBytes)
 		dispatchArgs["content"] = *args.Content
-		dispatchArgs["data_b64"] = base64.StdEncoding.EncodeToString(rawBytes)
+		dispatchArgs["data_b64"] = b64
+		dispatchArgs["content_base64"] = b64
 	}
 
-	claimed, err := h.claimWriteApproval(ctx, b, "project_write", approvalArgs)
+	claimed, err := h.claimWriteApproval(ctx, b, "project_write", origArgs)
 	if err != nil {
 		return mcpText("Failed to verify approval for project_write.", true)
 	}
@@ -672,7 +725,7 @@ func (h *MCPHandler) execProjectWrite(ctx context.Context, b *ActiveProjectBindi
 		MachineID: b.MachineID,
 		OrgID:     b.OrgID,
 		ChatID:    b.ChatID,
-		Tool:      "fs.write_project_v1",
+		Tool:      "project_write",
 		Args:      dispatchArgs,
 		Workdir:   b.Folder,
 		Timeout:   10 * time.Second,
@@ -681,7 +734,7 @@ func (h *MCPHandler) execProjectWrite(ctx context.Context, b *ActiveProjectBindi
 		return mcpText(h.dispatchErrorText(err), true)
 	}
 	if out.IsError {
-		return mcpText("The paired Machine could not write the Project file.", true)
+		return mcpText(extractMachineError(out, "The paired Machine could not write the Project file."), true)
 	}
 	return mcpJSON(map[string]any{
 		"ok":         true,
@@ -691,6 +744,10 @@ func (h *MCPHandler) execProjectWrite(ctx context.Context, b *ActiveProjectBindi
 }
 
 func (h *MCPHandler) execProjectEdit(ctx context.Context, b *ActiveProjectBinding, rawArgs json.RawMessage) mcpToolResult {
+	origArgs, err := decodeRawArgsMap(rawArgs)
+	if err != nil {
+		return mcpText("Invalid project_edit arguments.", true)
+	}
 	var args struct {
 		Path       string  `json:"path"`
 		OldText    *string `json:"old_text"`
@@ -725,18 +782,7 @@ func (h *MCPHandler) execProjectEdit(ctx context.Context, b *ActiveProjectBindin
 		}
 	}
 
-	approvalArgs := map[string]any{"path": args.Path, "new_text": *args.NewText}
-	if byText {
-		approvalArgs["old_text"] = *args.OldText
-		if args.ReplaceAll {
-			approvalArgs["replace_all"] = true
-		}
-	} else {
-		approvalArgs["start_line"] = *args.StartLine
-		approvalArgs["end_line"] = *args.EndLine
-	}
-
-	claimed, err := h.claimWriteApproval(ctx, b, "project_edit", approvalArgs)
+	claimed, err := h.claimWriteApproval(ctx, b, "project_edit", origArgs)
 	if err != nil {
 		return mcpText("Failed to verify approval for project_edit.", true)
 	}
@@ -749,7 +795,7 @@ func (h *MCPHandler) execProjectEdit(ctx context.Context, b *ActiveProjectBindin
 		MachineID: b.MachineID,
 		OrgID:     b.OrgID,
 		ChatID:    b.ChatID,
-		Tool:      "fs.read_project_v1",
+		Tool:      "project_read",
 		Args:      map[string]any{"path": args.Path},
 		Workdir:   b.Folder,
 		Timeout:   8 * time.Second,
@@ -758,15 +804,9 @@ func (h *MCPHandler) execProjectEdit(ctx context.Context, b *ActiveProjectBindin
 		return mcpText(h.dispatchErrorText(err), true)
 	}
 	if readOut.IsError {
-		return mcpText("The paired Machine could not read the file to edit.", true)
+		return mcpText(extractMachineError(readOut, "The paired Machine could not read the file to edit."), true)
 	}
-	var payload struct {
-		DataB64 string `json:"data_b64"`
-	}
-	if err := json.Unmarshal([]byte(readOut.Content), &payload); err != nil {
-		return mcpText("The paired Machine returned an invalid file payload.", true)
-	}
-	raw, err := base64.StdEncoding.DecodeString(payload.DataB64)
+	raw, err := decodeProjectReadBytes(readOut.Content)
 	if err != nil || bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
 		return mcpText("Target file is not valid UTF-8 text and cannot be edited with project_edit.", true)
 	}
@@ -807,15 +847,17 @@ func (h *MCPHandler) execProjectEdit(ctx context.Context, b *ActiveProjectBindin
 		return mcpText("Edited file exceeds maximum size (2 MiB).", true)
 	}
 
+	updatedB64 := base64.StdEncoding.EncodeToString([]byte(updated))
 	writeOut, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{
 		MachineID: b.MachineID,
 		OrgID:     b.OrgID,
 		ChatID:    b.ChatID,
-		Tool:      "fs.write_project_v1",
+		Tool:      "project_write",
 		Args: map[string]any{
-			"path":     args.Path,
-			"content":  updated,
-			"data_b64": base64.StdEncoding.EncodeToString([]byte(updated)),
+			"path":           args.Path,
+			"content":        updated,
+			"data_b64":       updatedB64,
+			"content_base64": updatedB64,
 		},
 		Workdir: b.Folder,
 		Timeout: 10 * time.Second,
@@ -824,7 +866,7 @@ func (h *MCPHandler) execProjectEdit(ctx context.Context, b *ActiveProjectBindin
 		return mcpText(h.dispatchErrorText(err), true)
 	}
 	if writeOut.IsError {
-		return mcpText("The paired Machine could not save the edited file.", true)
+		return mcpText(extractMachineError(writeOut, "The paired Machine could not save the edited file."), true)
 	}
 	return mcpJSON(map[string]any{
 		"ok":           true,
@@ -837,6 +879,10 @@ func (h *MCPHandler) execProjectEdit(ctx context.Context, b *ActiveProjectBindin
 func (h *MCPHandler) execProjectExec(ctx context.Context, b *ActiveProjectBinding, rawArgs json.RawMessage) mcpToolResult {
 	if !h.allowShellTools {
 		return mcpText("Paired-machine shell execution is disabled for this deployment.", true)
+	}
+	origArgs, err := decodeRawArgsMap(rawArgs)
+	if err != nil {
+		return mcpText("Invalid project_exec arguments.", true)
 	}
 	var args struct {
 		Command   string `json:"command"`
@@ -871,11 +917,7 @@ func (h *MCPHandler) execProjectExec(ctx context.Context, b *ActiveProjectBindin
 		}
 	}
 
-	approvalArgs := map[string]any{"command": args.Command}
-	if strings.TrimSpace(args.Cwd) != "" {
-		approvalArgs["cwd"] = strings.TrimSpace(args.Cwd)
-	}
-	claimed, err := h.claimWriteApproval(ctx, b, "project_exec", approvalArgs)
+	claimed, err := h.claimWriteApproval(ctx, b, "project_exec", origArgs)
 	if err != nil {
 		return mcpText("Failed to verify approval for project_exec.", true)
 	}

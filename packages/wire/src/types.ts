@@ -206,6 +206,7 @@ export type ServerFrame =
   | { type: "activity_conversation"; chat_id: Uuid; detail: ConversationSnapshot | null }
   | { type: "agent_threads"; agent_id: Uuid; threads: AgentThread[] }
   | { type: "agent_routines"; agent_id: Uuid; routines: AgentRoutine[] }
+  | { type: "routine_list"; routines: AgentRoutine[] }
   | { type: "skill_catalog"; items: SkillCatalogItem[]; installs: SkillInstall[] }
   /** The Apps the member sees: their own and those shared with the org. */
   | { type: "app_list"; apps: App[] }

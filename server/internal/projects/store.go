@@ -149,9 +149,10 @@ func notifyProjectsTx(ctx context.Context, tx pgx.Tx, orgID, userID, projectID, 
 	if err := db.Notify(ctx, tx, NotifyChannelProjects, string(payload)); err != nil {
 		return err
 	}
-	wsPayload, _ := json.Marshal(map[string]string{
+	wsPayload, _ := json.Marshal(map[string]any{
 		"org_id":  orgID,
 		"user_id": userID,
+		"parts":   []string{"projects"},
 	})
 	return db.Notify(ctx, tx, NotifyChannelWorkspace, string(wsPayload))
 }

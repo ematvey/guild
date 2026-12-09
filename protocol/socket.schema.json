@@ -48,6 +48,7 @@
     "ActivityListFrame": { "$ref": "#/$defs/ActivityListFrame" },
     "AgentThreads": { "$ref": "#/$defs/AgentThreads" },
     "AgentRoutines": { "$ref": "#/$defs/AgentRoutines" },
+    "RoutineList": { "$ref": "#/$defs/RoutineList" },
     "SkillCatalog": { "$ref": "#/$defs/SkillCatalog" },
     "AppList": { "$ref": "#/$defs/AppList" },
     "ChatTreeFrame": { "$ref": "#/$defs/ChatTreeFrame" },
@@ -78,13 +79,13 @@
     "WorkServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "skill_catalog", "app_list", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "context_usage"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "context_usage"]}}}
       ]
     },
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
@@ -133,6 +134,7 @@
         { "$ref": "#/$defs/ActivityListUnavailableFrame" },
         { "$ref": "#/$defs/AgentThreads" },
         { "$ref": "#/$defs/AgentRoutines" },
+        { "$ref": "#/$defs/RoutineList" },
         { "$ref": "#/$defs/SkillCatalog" },
         { "$ref": "#/$defs/AppList" },
         { "$ref": "#/$defs/ChatTreeFrame" },
@@ -600,6 +602,19 @@
       "properties": {
         "type": { "const": "agent_routines" },
         "agent_id": { "$ref": "#/$defs/Uuid" },
+        "routines": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AgentRoutine" }
+        }
+      }
+    },
+    "RoutineList": {
+      "description": "The caller's member-owned routines with their newest runs. Sent on connect and whenever one of the member's routines is created, changed, scheduled, auto-paused or deleted.",
+      "type": "object",
+      "required": ["type", "routines"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "routine_list" },
         "routines": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AgentRoutine" }

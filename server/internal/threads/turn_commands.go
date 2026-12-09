@@ -103,6 +103,9 @@ func (s *Store) AcceptTurnCommand(
 		}
 
 		if tag.RowsAffected() == 1 || out.Status == "pending" {
+			if err := advanceStateSeqTx(ctx, tx, chatID); err != nil {
+				return err
+			}
 			if err := db.Notify(ctx, tx, "guild_turn_queue", chatID); err != nil {
 				return err
 			}
@@ -223,7 +226,16 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 			}
 		}
 
-		if _, err := tx.Exec(ctx, `UPDATE chats SET generating = true WHERE id = $1`, chatID); err != nil {
+		if _, err := tx.Exec(ctx,
+			`UPDATE chats
+			 SET generating = true,
+			     state_seq = GREATEST(
+			       state_seq,
+			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+			     ) + 1
+			 WHERE id = $1`,
+			chatID,
+		); err != nil {
 			return err
 		}
 		if err := notifyChatStatusTx(ctx, tx, orgID, userID, chatID, true); err != nil {
@@ -296,6 +308,9 @@ func (s *Store) MarkStopAndSend(ctx context.Context, chatID, messageID string) (
 			return err
 		}
 
+		if err := advanceStateSeqTx(ctx, tx, chatID); err != nil {
+			return err
+		}
 		return db.Notify(ctx, tx, "guild_turn_queue", chatID)
 	})
 	return running, err
@@ -306,6 +321,9 @@ func (s *Store) MarkStopAndSend(ctx context.Context, chatID, messageID string) (
 func (s *Store) RequestStop(ctx context.Context, chatID string) (*KagentCommand, error) {
 	var running *KagentCommand
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1 FOR UPDATE`, chatID); err != nil {
+			return err
+		}
 		var cmd KagentCommand
 		var payloadBytes []byte
 		err := tx.QueryRow(ctx,
@@ -327,6 +345,9 @@ func (s *Store) RequestStop(ctx context.Context, chatID string) (*KagentCommand,
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		if err := advanceStateSeqTx(ctx, tx, chatID); err != nil {
+			return err
+		}
 		return nil
 	})
 	return running, err
@@ -335,6 +356,9 @@ func (s *Store) RequestStop(ctx context.Context, chatID string) (*KagentCommand,
 // WithdrawPending removes (cancels) a pending queued command before placement (G12).
 func (s *Store) WithdrawPending(ctx context.Context, chatID, messageID string) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1 FOR UPDATE`, chatID); err != nil {
+			return err
+		}
 		var status string
 		err := tx.QueryRow(ctx,
 			`SELECT status FROM turn_commands WHERE id = $1 AND chat_id = $2 FOR UPDATE`,
@@ -359,6 +383,9 @@ func (s *Store) WithdrawPending(ctx context.Context, chatID, messageID string) e
 		); err != nil {
 			return err
 		}
+		if err := advanceStateSeqTx(ctx, tx, chatID); err != nil {
+			return err
+		}
 		return db.Notify(ctx, tx, "guild_turn_queue", chatID)
 	})
 }
@@ -366,11 +393,17 @@ func (s *Store) WithdrawPending(ctx context.Context, chatID, messageID string) e
 // CancelAllPending cancels all pending queued commands for chatID (e.g., on archive).
 func (s *Store) CancelAllPending(ctx context.Context, chatID string) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1 FOR UPDATE`, chatID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE turn_commands SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
 			 WHERE chat_id = $1 AND status IN ('pending', 'submitted')`,
 			chatID,
 		); err != nil {
+			return err
+		}
+		if err := advanceStateSeqTx(ctx, tx, chatID); err != nil {
 			return err
 		}
 		return db.Notify(ctx, tx, "guild_turn_queue", chatID)
@@ -385,6 +418,9 @@ func (s *Store) FinishCommand(ctx context.Context, chatID, orgID, userID, comman
 	}
 	var transitioned bool
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1 FOR UPDATE`, chatID); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx,
 			`UPDATE turn_commands
 			 SET status = $3, finished_at = COALESCE(finished_at, now())
@@ -405,7 +441,16 @@ func (s *Store) FinishCommand(ctx context.Context, chatID, orgID, userID, comman
 		).Scan(&stillRunning); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE chats SET generating = $2 WHERE id = $1`, chatID, stillRunning); err != nil {
+		if _, err := tx.Exec(ctx,
+			`UPDATE chats
+			 SET generating = $2,
+			     state_seq = GREATEST(
+			       state_seq,
+			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+			     ) + 1
+			 WHERE id = $1`,
+			chatID, stillRunning,
+		); err != nil {
 			return err
 		}
 		if err := notifyChatStatusTx(ctx, tx, orgID, userID, chatID, stillRunning); err != nil {

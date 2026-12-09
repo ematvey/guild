@@ -199,7 +199,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		  AND c.deleted_at IS NULL
 		  AND %s
 		  AND (at.type IS NULL OR at.type = 'user')
-		ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pin_rank ASC NULLS LAST, last_activity DESC
+		ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pin_rank ASC NULLS FIRST, c.pinned_at DESC, last_activity DESC
 	`, archiveFilter), orgID, userID)
 	if err != nil {
 		return nil, err
@@ -259,10 +259,9 @@ func (s *Store) UpdateChat(ctx context.Context, orgID, chatID string, user *auth
 		if pinned != nil {
 			if *pinned {
 				if _, err := tx.Exec(ctx,
-					`UPDATE chats SET pinned_at = COALESCE(pinned_at, now()),
-					 pin_rank = COALESCE(pin_rank, (SELECT COALESCE(MAX(pin_rank), 0) + 1 FROM chats WHERE org_id = $2 AND user_id = $3 AND pinned_at IS NOT NULL))
+					`UPDATE chats SET pinned_at = COALESCE(pinned_at, clock_timestamp())
 					 WHERE id = $1 AND org_id = $2`,
-					chatID, orgID, user.ID,
+					chatID, orgID,
 				); err != nil {
 					return err
 				}
@@ -336,30 +335,154 @@ func (s *Store) FirstMessageForTitle(ctx context.Context, orgID, chatID string) 
 	return strings.TrimSpace(content), err
 }
 
-// DeleteChat soft-deletes a Thread owned by user.
-func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, error) {
-	if _, err := s.GetOwnChat(ctx, orgID, chatID, user); err != nil {
-		return nil, err
-	}
+// DeleteChat soft-deletes a Thread owned by user and closes its entire descendant
+// agent-thread subtree (cancelling queued/running runs, closing agent_threads,
+// soft-deleting descendant chats, and cancelling pending turn_commands).
+// Returns the deleted root ChatRow and all descendant chat IDs so the caller can
+// stop active upstream tasks across the full subtree.
+func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, []string, error) {
+	var descendants []string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var rootID string
+		err := tx.QueryRow(ctx,
+			`UPDATE chats
+			 SET deleted_at = COALESCE(deleted_at, now()),
+			     generating = false,
+			     state_seq = GREATEST(
+			       state_seq,
+			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+			     ) + 1
+			 WHERE id = $1 AND org_id = $2 AND user_id = $3
+			 RETURNING id::text`,
+			chatID, orgID, user.ID,
+		).Scan(&rootID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound("no such thread")
+		}
+		if err != nil {
+			return err
+		}
+
+		rows, err := tx.Query(ctx,
+			`WITH RECURSIVE subtree AS (
+			   SELECT id, chat_id, 0 AS distance
+			   FROM agent_threads
+			   WHERE chat_id = $1
+			   UNION ALL
+			   SELECT child.id, child.chat_id, subtree.distance + 1
+			   FROM agent_threads child
+			   JOIN subtree ON child.parent_thread_id = subtree.id
+			   WHERE subtree.distance < 64
+			 )
+			 SELECT id::text, chat_id::text FROM subtree`,
+			chatID,
+		)
+		if err != nil {
+			return err
+		}
+		var threadIDs []string
+		seenDesc := make(map[string]struct{})
+		for rows.Next() {
+			var tid, cid string
+			if err := rows.Scan(&tid, &cid); err != nil {
+				rows.Close()
+				return err
+			}
+			threadIDs = append(threadIDs, tid)
+			if cid != chatID {
+				if _, exists := seenDesc[cid]; !exists {
+					seenDesc[cid] = struct{}{}
+					descendants = append(descendants, cid)
+				}
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		if len(threadIDs) > 0 {
+			if _, err := tx.Exec(ctx,
+				`UPDATE agent_runs
+				 SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
+				 WHERE thread_id = ANY($1::uuid[]) AND status IN ('queued', 'running')`,
+				threadIDs,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`UPDATE agent_threads
+				 SET closed_at = COALESCE(closed_at, now())
+				 WHERE id = ANY($1::uuid[]) AND closed_at IS NULL`,
+				threadIDs,
+			); err != nil {
+				return err
+			}
+		}
+
+		affectedUsers := map[string]struct{}{user.ID: {}}
+		if len(descendants) > 0 {
+			dRows, err := tx.Query(ctx,
+				`UPDATE chats
+				 SET deleted_at = COALESCE(deleted_at, now()),
+				     generating = false,
+				     state_seq = GREATEST(
+				       state_seq,
+				       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+				     ) + 1
+				 WHERE org_id = $1 AND id = ANY($2::uuid[])
+				 RETURNING user_id::text`,
+				orgID, descendants,
+			)
+			if err != nil {
+				return err
+			}
+			for dRows.Next() {
+				var uid string
+				if err := dRows.Scan(&uid); err != nil {
+					dRows.Close()
+					return err
+				}
+				affectedUsers[uid] = struct{}{}
+			}
+			dRows.Close()
+			if err := dRows.Err(); err != nil {
+				return err
+			}
+		}
+
+		allChatIDs := make([]string, 0, 1+len(descendants))
+		allChatIDs = append(allChatIDs, chatID)
+		allChatIDs = append(allChatIDs, descendants...)
 		if _, err := tx.Exec(ctx,
-			`UPDATE chats SET deleted_at = COALESCE(deleted_at, now()), generating = false
-			 WHERE id = $1 AND org_id = $2`,
-			chatID, orgID,
+			`UPDATE turn_commands
+			 SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
+			 WHERE chat_id = ANY($1::uuid[]) AND finished_at IS NULL AND status IN ('pending', 'submitted')`,
+			allChatIDs,
 		); err != nil {
 			return err
 		}
-		_, _ = tx.Exec(ctx,
-			`UPDATE turn_commands SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
-			 WHERE chat_id = $1 AND status IN ('pending', 'submitted')`,
-			chatID,
-		)
-		return notifyWorkspaceTx(ctx, tx, orgID, user.ID, []string{"chats", "archived"})
+
+		for uid := range affectedUsers {
+			if err := notifyWorkspaceTx(ctx, tx, orgID, uid, []string{"chats", "archived"}); err != nil {
+				return err
+			}
+		}
+		if len(threadIDs) > 0 {
+			if err := db.Notify(ctx, tx, "guild_subagent_tree", chatID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return s.GetChatListRow(ctx, orgID, user.ID, chatID)
+	row, err := s.GetChatListRow(ctx, orgID, user.ID, chatID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return row, descendants, nil
 }
 
 // SetProject binds or unbinds a paired-Machine Project on a Thread.
@@ -398,6 +521,9 @@ func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth
 			); err != nil {
 				return err
 			}
+		}
+		if err := advanceStateSeqTx(ctx, tx, chatID); err != nil {
+			return err
 		}
 		if err := db.Notify(ctx, tx, "guild_thread_committed", chatID); err != nil {
 			return err
@@ -470,64 +596,116 @@ func (s *Store) MarkRead(ctx context.Context, orgID, chatID string, user *auth.U
 	})
 }
 
-// ReorderPin moves pinned chatID before or after anchorID in the user's pinned sidebar order.
-func (s *Store) ReorderPin(ctx context.Context, orgID, userID, chatID, anchorID string, after bool) error {
+// ReorderPin moves a pinned Thread or Project before or after anchorID in the
+// member's unified sidebar pin order across both chats and projects.
+func (s *Store) ReorderPin(ctx context.Context, orgID, userID, pinID, anchorID string, after bool) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx,
-			`SELECT id::text FROM chats
+		// Lock projects first, then chats, matching project writes that touch chats.
+		if _, err := tx.Exec(ctx,
+			`SELECT id FROM projects
+			 WHERE org_id = $1 AND user_id = $2 AND pinned_at IS NOT NULL
+			 ORDER BY id FOR UPDATE`,
+			orgID, userID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`SELECT id FROM chats
 			 WHERE org_id = $1 AND user_id = $2 AND pinned_at IS NOT NULL AND deleted_at IS NULL
-			 ORDER BY pin_rank ASC NULLS LAST, pinned_at ASC, id ASC FOR UPDATE`,
+			 ORDER BY id FOR UPDATE`,
+			orgID, userID,
+		); err != nil {
+			return err
+		}
+
+		rows, err := tx.Query(ctx,
+			`SELECT id::text, 'chat' AS kind, pin_rank, pinned_at
+			 FROM chats
+			 WHERE org_id = $1 AND user_id = $2 AND pinned_at IS NOT NULL AND deleted_at IS NULL
+			 UNION ALL
+			 SELECT id::text, 'project' AS kind, pin_rank, pinned_at
+			 FROM projects
+			 WHERE org_id = $1 AND user_id = $2 AND pinned_at IS NOT NULL
+			 ORDER BY pin_rank ASC NULLS FIRST, pinned_at DESC, id ASC`,
 			orgID, userID,
 		)
 		if err != nil {
 			return err
 		}
-		var order []string
+		type pinEntry struct {
+			id   string
+			kind string
+		}
+		var order []pinEntry
 		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
+			var e pinEntry
+			var rank *int
+			var pinnedAt time.Time
+			if err := rows.Scan(&e.id, &e.kind, &rank, &pinnedAt); err != nil {
 				rows.Close()
 				return err
 			}
-			order = append(order, id)
+			order = append(order, e)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		foundTarget, foundAnchor := false, false
-		var filtered []string
-		for _, id := range order {
-			if id == chatID {
-				foundTarget = true
+
+		var source *pinEntry
+		foundAnchor := false
+		filtered := make([]pinEntry, 0, len(order))
+		for i := range order {
+			e := order[i]
+			if e.id == pinID {
+				cp := e
+				source = &cp
 				continue
 			}
-			if id == anchorID {
+			if e.id == anchorID {
 				foundAnchor = true
 			}
-			filtered = append(filtered, id)
+			filtered = append(filtered, e)
 		}
-		if !foundTarget || !foundAnchor {
-			return ErrNotFound("pinned thread not found")
+		if source == nil || !foundAnchor {
+			return ErrNotFound("no such sidebar pin")
 		}
-		reordered := make([]string, 0, len(order))
-		for _, id := range filtered {
-			if id == anchorID {
+
+		reordered := make([]pinEntry, 0, len(order))
+		for _, e := range filtered {
+			if e.id == anchorID {
 				if after {
-					reordered = append(reordered, id, chatID)
+					reordered = append(reordered, e, *source)
 				} else {
-					reordered = append(reordered, chatID, id)
+					reordered = append(reordered, *source, e)
 				}
 			} else {
-				reordered = append(reordered, id)
+				reordered = append(reordered, e)
 			}
 		}
-		for idx, id := range reordered {
-			if _, err := tx.Exec(ctx, `UPDATE chats SET pin_rank = $2 WHERE id = $1`, id, idx+1); err != nil {
-				return err
+
+		for idx, e := range reordered {
+			if e.kind == "project" {
+				if _, err := tx.Exec(ctx,
+					`UPDATE projects SET pin_rank = $4
+					 WHERE org_id = $1 AND user_id = $2 AND id = $3
+					   AND pinned_at IS NOT NULL AND pin_rank IS DISTINCT FROM $4`,
+					orgID, userID, e.id, idx,
+				); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(ctx,
+					`UPDATE chats SET pin_rank = $4
+					 WHERE org_id = $1 AND user_id = $2 AND id = $3
+					   AND pinned_at IS NOT NULL AND pin_rank IS DISTINCT FROM $4`,
+					orgID, userID, e.id, idx,
+				); err != nil {
+					return err
+				}
 			}
 		}
-		return notifyWorkspaceTx(ctx, tx, orgID, userID, []string{"chats"})
+		return notifyWorkspaceTx(ctx, tx, orgID, userID, []string{"chats", "projects"})
 	})
 }
 
@@ -553,11 +731,32 @@ func (s *Store) ReadSeq(ctx context.Context, userID, chatID string) (*int64, err
 	return &seq, nil
 }
 
-// Watermark returns the global monotonic sequence watermark of thread_events.
+// Watermark returns the global monotonic sequence watermark across thread_events and chats.
 func (s *Store) Watermark(ctx context.Context) (int64, error) {
 	var seq int64
-	err := s.pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM thread_events`).Scan(&seq)
+	err := s.pool.QueryRow(ctx,
+		`SELECT GREATEST(
+		   COALESCE((SELECT MAX(seq) FROM thread_events), 0),
+		   COALESCE((SELECT MAX(state_seq) FROM chats), 0)
+		 )`,
+	).Scan(&seq)
 	return seq, err
+}
+
+// advanceStateSeqTx advances chats.state_seq strictly past both its current value
+// and the thread's highest event seq so queue-only and status-only state changes
+// produce a strictly increasing snapshot watermark.
+func advanceStateSeqTx(ctx context.Context, tx pgx.Tx, chatID string) error {
+	_, err := tx.Exec(ctx,
+		`UPDATE chats
+		 SET state_seq = GREATEST(
+		   state_seq,
+		   COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+		 ) + 1
+		 WHERE id = $1`,
+		chatID,
+	)
+	return err
 }
 
 // AppendEvent inserts one durable event idempotently by eventID and notifies guild_thread_committed.
@@ -613,6 +812,14 @@ func AppendEventTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType st
 	}
 	out.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
 	if inserted {
+		if _, err := tx.Exec(ctx,
+			`UPDATE chats
+			 SET state_seq = GREATEST(state_seq + 1, $2)
+			 WHERE id = $1`,
+			chatID, out.Seq,
+		); err != nil {
+			return nil, false, err
+		}
 		if err := db.Notify(ctx, tx, "guild_thread_committed", chatID); err != nil {
 			return nil, false, err
 		}
@@ -738,15 +945,16 @@ func (s *Store) CaptureThreadState(
 
 	var ownerID string
 	var generating bool
+	var stateSeq int64
 	var projectID, projectName, projectMachineLabel *string
 	err = tx.QueryRow(ctx,
-		`SELECT c.user_id::text, c.generating, c.project_id::text, p.name, pm.label
+		`SELECT c.user_id::text, c.generating, c.state_seq, c.project_id::text, p.name, pm.label
 		 FROM chats c
 		 LEFT JOIN projects p ON p.id = c.project_id
 		 LEFT JOIN machines pm ON pm.machine_id = p.machine_id
 		 WHERE c.id = $1 AND c.org_id = $2`,
 		chatID, orgID,
-	).Scan(&ownerID, &generating, &projectID, &projectName, &projectMachineLabel)
+	).Scan(&ownerID, &generating, &stateSeq, &projectID, &projectName, &projectMachineLabel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound("no such thread")
 	}
@@ -867,9 +1075,13 @@ func (s *Store) CaptureThreadState(
 		})
 	}
 
-	var watermark int64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM thread_events`).Scan(&watermark); err != nil {
+	var maxEventSeq int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM thread_events WHERE chat_id = $1`, chatID).Scan(&maxEventSeq); err != nil {
 		return nil, err
+	}
+	watermark := maxEventSeq
+	if stateSeq > watermark {
+		watermark = stateSeq
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -972,7 +1184,11 @@ func (s *Store) ReplaceKagentSession(ctx context.Context, chatID, agent, newSess
 			     context_occupied_tokens = NULL,
 			     context_limit_tokens = NULL,
 			     context_session_id = NULL,
-			     context_updated_at = NULL
+			     context_updated_at = NULL,
+			     state_seq = GREATEST(
+			       state_seq,
+			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+			     ) + 1
 			 WHERE id = $1
 			 RETURNING org_id::text, user_id::text`,
 			chatID, agent, newSessionID,
@@ -1060,7 +1276,11 @@ func (s *Store) UpdateContextOccupancy(
 			 SET context_occupied_tokens = $3,
 			     context_limit_tokens = $4,
 			     context_session_id = $2,
-			     context_updated_at = now()
+			     context_updated_at = now(),
+			     state_seq = GREATEST(
+			       state_seq,
+			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+			     ) + 1
 			 WHERE id = $1
 			   AND (kagent_session_id = $2)
 			 RETURNING org_id::text, user_id::text`,
@@ -1132,7 +1352,11 @@ func (s *Store) ClearContextOccupancy(ctx context.Context, chatID string) error 
 			 SET context_occupied_tokens = NULL,
 			     context_limit_tokens = NULL,
 			     context_session_id = NULL,
-			     context_updated_at = NULL
+			     context_updated_at = NULL,
+			     state_seq = GREATEST(
+			       state_seq,
+			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+			     ) + 1
 			 WHERE id = $1
 			 RETURNING org_id::text, user_id::text`,
 			chatID,
@@ -1150,7 +1374,16 @@ func (s *Store) ClearContextOccupancy(ctx context.Context, chatID string) error 
 // SetGenerating sets chats.generating and notifies guild_chat_status.
 func (s *Store) SetGenerating(ctx context.Context, orgID, userID, chatID string, generating bool) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE chats SET generating = $2 WHERE id = $1 AND org_id = $3`, chatID, generating, orgID); err != nil {
+		if _, err := tx.Exec(ctx,
+			`UPDATE chats
+			 SET generating = $2,
+			     state_seq = GREATEST(
+			       state_seq,
+			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+			     ) + 1
+			 WHERE id = $1 AND org_id = $3`,
+			chatID, generating, orgID,
+		); err != nil {
 			return err
 		}
 		return notifyChatStatusTx(ctx, tx, orgID, userID, chatID, generating)
@@ -1182,7 +1415,16 @@ func (s *Store) ReconcileGenerating(ctx context.Context, orgID, chatID string) (
 			return err
 		}
 		if gen != prev {
-			if _, err := tx.Exec(ctx, `UPDATE chats SET generating = $2 WHERE id = $1`, chatID, gen); err != nil {
+			if _, err := tx.Exec(ctx,
+				`UPDATE chats
+				 SET generating = $2,
+				     state_seq = GREATEST(
+				       state_seq,
+				       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+				     ) + 1
+				 WHERE id = $1`,
+				chatID, gen,
+			); err != nil {
 				return err
 			}
 			return notifyChatStatusTx(ctx, tx, orgID, userID, chatID, gen)

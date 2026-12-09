@@ -3,12 +3,14 @@ package hub_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -417,5 +419,710 @@ func TestWebSocketSyncReconnectAndMachineDisplacement(t *testing.T) {
 	}
 	if f := readFrame(mConn1); f.Type != "displaced" {
 		t.Fatalf("expected old machine socket to receive displaced, got %+v", f)
+	}
+}
+
+// TestFinding1_LiveBroadcastAuthorization verifies MatchesChat fails closed before sync,
+// SyncMember authorizes CaptureThreadState before installing openChatID, and LiveHub
+// never broadcasts live_frame deltas to unauthorized or unsynced recipients.
+func TestFinding1_LiveBroadcastAuthorization(t *testing.T) {
+	// 1. SocketSink.MatchesChat must return false before first sync and after SetView("").
+	sink := hub.NewSocketSink("work", nil)
+	chatA := crypto.UUIDv7()
+	if sink.MatchesChat(chatA) {
+		t.Fatal("MatchesChat must return false before first sync")
+	}
+	sink.SetView("")
+	if sink.MatchesChat(chatA) {
+		t.Fatal("MatchesChat must return false when viewChatID is empty")
+	}
+	sink.SetView(chatA)
+	if !sink.MatchesChat(chatA) {
+		t.Fatal("MatchesChat must return true after syncing chatA")
+	}
+	if sink.MatchesChat(crypto.UUIDv7()) {
+		t.Fatal("MatchesChat must return false for a different chat")
+	}
+
+	// 2. End-to-end DB authorization check: Bob trying to sync Alice's chat must be rejected
+	// and never receive Alice's live deltas.
+	pool, connStr := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	otherOrgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Org One'), ($2, 'Org Two')`, orgID, otherOrgID); err != nil {
+		t.Fatalf("insert orgs: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES
+		 ($1, $2, 'alice@example.com', '', 'member'),
+		 ($3, $2, 'bob@example.com', '', 'member'),
+		 ($4, $2, 'admin@example.com', '', 'admin')`,
+		aliceID, orgID, bobID, adminID,
+	); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+	bob := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "member"}
+	admin := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+
+	nh := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(nh.Close)
+	liveHub := hub.NewLiveHub()
+	store := threads.NewStore(pool, liveHub)
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{}, nil)
+
+	aliceChat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat alice: %v", err)
+	}
+	bobChat, err := store.CreateChat(ctx, orgID, bobID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat bob: %v", err)
+	}
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Sink: aliceSink}
+	aliceMember.SetUser(alice)
+	liveHub.RegisterMember(aliceMember)
+
+	bobSink := hub.NewSocketSink("work", nil)
+	bobMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: bobID, OrgID: orgID, Sink: bobSink}
+	bobMember.SetUser(bob)
+	liveHub.RegisterMember(bobMember)
+
+	adminSink := hub.NewSocketSink("work", nil)
+	adminMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: adminID, OrgID: orgID, Sink: adminSink}
+	adminMember.SetUser(admin)
+	liveHub.RegisterMember(adminMember)
+
+	// Unsynced Alice does NOT receive OnLiveDelta before syncing.
+	liveHub.OnLiveDelta(aliceChat.ID, crypto.UUIDv7(), "delta", "before-sync")
+	if items, _, _, _, _, _ := aliceSink.Drain(); len(items) != 0 {
+		t.Fatalf("unsynced Alice received frames before sync: %+v", items)
+	}
+
+	// Bob syncs his own chat, then attempts to sync Alice's foreign chat -> rejected & view cleared to "".
+	if err := feed.SyncMember(ctx, bobMember, bob, hub.SyncRequest{ChatID: bobChat.ID}); err != nil {
+		t.Fatalf("Bob sync own chat failed: %v", err)
+	}
+	if !bobSink.MatchesChat(bobChat.ID) {
+		t.Fatal("expected Bob to match his own chat after sync")
+	}
+	if err := feed.SyncMember(ctx, bobMember, bob, hub.SyncRequest{ChatID: aliceChat.ID}); err == nil {
+		t.Fatal("expected Bob sync of Alice's foreign chat to fail")
+	}
+	if view, _ := bobSink.CurrentView(); view != "" {
+		t.Fatalf("expected Bob view cleared to empty after rejected foreign sync, got %q", view)
+	}
+	if bobSink.MatchesChat(aliceChat.ID) {
+		t.Fatal("Bob sink must never match Alice's chat after rejected sync")
+	}
+	// Drain any workspace frames from Bob's syncs.
+	bobSink.Drain()
+
+	// Even if a malicious/buggy path manually set Bob's view to Alice's chat, BroadcastLiveFrame must block Bob!
+	bobSink.SetView(aliceChat.ID)
+
+	// Alice and Admin sync Alice's chat.
+	if err := feed.SyncMember(ctx, aliceMember, alice, hub.SyncRequest{ChatID: aliceChat.ID}); err != nil {
+		t.Fatalf("Alice sync failed: %v", err)
+	}
+	if err := feed.SyncMember(ctx, adminMember, admin, hub.SyncRequest{ChatID: aliceChat.ID}); err != nil {
+		t.Fatalf("Admin sync failed: %v", err)
+	}
+	aliceSink.Drain()
+	adminSink.Drain()
+
+	// Stream a live delta on Alice's chat.
+	liveHub.OnLiveDelta(aliceChat.ID, crypto.UUIDv7(), "delta", "secret-delta")
+
+	aliceItems, _, _, _, _, _ := aliceSink.Drain()
+	adminItems, _, _, _, _, _ := adminSink.Drain()
+	bobItems, _, _, _, _, _ := bobSink.Drain()
+
+	if len(aliceItems) != 1 || aliceItems[0].Frame.Type != "live_frame" {
+		t.Fatalf("expected Alice to receive live_frame, got %+v", aliceItems)
+	}
+	if len(adminItems) != 1 || adminItems[0].Frame.Type != "live_frame" {
+		t.Fatalf("expected org admin to receive live_frame, got %+v", adminItems)
+	}
+	if len(bobItems) != 0 {
+		t.Fatalf("unauthorized Bob received Alice's live_frame: %+v", bobItems)
+	}
+
+	// Cross-org member with matching view must also never receive Alice's live_frame.
+	crossOrgSink := hub.NewSocketSink("work", nil)
+	crossOrgSink.SetView(aliceChat.ID)
+	crossOrgMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: otherOrgID, Sink: crossOrgSink}
+	crossOrgMember.SetUser(&auth.User{ID: aliceID, OrgID: otherOrgID, Role: "admin"})
+	liveHub.RegisterMember(crossOrgMember)
+
+	liveHub.BroadcastLiveFrame(orgID, aliceID, aliceChat.ID, hub.ServerFrame{Type: "live_frame", ChatID: aliceChat.ID})
+	if items, _, _, _, _, _ := crossOrgSink.Drain(); len(items) != 0 {
+		t.Fatalf("cross-org socket received live_frame: %+v", items)
+	}
+}
+
+type mockMachineRegistry struct {
+	mu       sync.Mutex
+	owners   map[string]string // machineID -> ownerUserID
+	upserted map[string]struct {
+		orgID, userID, sessionHash string
+		meta                       hub.MachineConnectMeta
+	}
+}
+
+func (m *mockMachineRegistry) OwnerOf(_ context.Context, _, machineID string) (string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	owner, ok := m.owners[machineID]
+	return owner, ok, nil
+}
+
+func (m *mockMachineRegistry) UpsertConnected(_ context.Context, orgID, userID, machineID string, meta hub.MachineConnectMeta, sessionHash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, ok := m.owners[machineID]; ok && existing != userID {
+		return hub.ErrForeignOwner
+	}
+	m.owners[machineID] = userID
+	m.upserted[machineID] = struct {
+		orgID, userID, sessionHash string
+		meta                       hub.MachineConnectMeta
+	}{orgID: orgID, userID: userID, sessionHash: sessionHash, meta: meta}
+	return nil
+}
+
+// TestFinding2And3_MachineOwnershipPersistenceAndRPCIsolation verifies durable ownership checks,
+// connect-time persistence with engine query params, and per-user machine RPC isolation.
+func TestFinding2And3_MachineOwnershipPersistenceAndRPCIsolation(t *testing.T) {
+	orgID := crypto.UUIDv7()
+	alice := &auth.User{ID: crypto.UUIDv7(), OrgID: orgID, Email: "alice@example.com", Role: "member"}
+	bob := &auth.User{ID: crypto.UUIDv7(), OrgID: orgID, Email: "bob@example.com", Role: "member"}
+
+	reg := &mockMachineRegistry{
+		owners: map[string]string{
+			"offline-alice-box": alice.ID,
+		},
+		upserted: make(map[string]struct {
+			orgID, userID, sessionHash string
+			meta                       hub.MachineConnectMeta
+		}),
+	}
+
+	liveHub := hub.NewLiveHub()
+	tickets := hub.NewTicketStore()
+	wsHandler := hub.NewHandler(liveHub, tickets, nil, nil, nil, hub.WithMachineRegistry(reg))
+
+	mux := http.NewServeMux()
+	wsHandler.RegisterRoutes(mux, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u := alice
+			if r.Header.Get("X-Test-User") == "bob" {
+				u = bob
+			}
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	mintFor := func(who, bearer string) string {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/ws/ticket", nil)
+		req.Header.Set("X-Test-User", who)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("mint ticket for %s failed: err=%v resp=%v", who, err, resp)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Ticket string `json:"ticket"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out.Ticket
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/ws"
+
+	// 1. Bob tries to claim Alice's durable OFFLINE machine -> rejected with 403!
+	bobTicket1 := mintFor("bob", "bob-tok-1")
+	_, resp, err := websocket.DefaultDialer.Dial(wsURL+"?ticket="+bobTicket1+"&machine_id=offline-alice-box", nil)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 claiming foreign durable machine, got err=%v resp=%v", err, resp)
+	}
+
+	// 2. Alice connects a brand-new machine with full machine_link.rs metadata -> UpsertConnected persisted!
+	aliceTok := "alice-tok-1"
+	aliceTicket := mintFor("alice", aliceTok)
+	q := "?ticket=" + aliceTicket +
+		"&machine_id=WORKSTATION-A" +
+		"&machine_name=Alice+Workstation" +
+		"&machine_fingerprint=fp-12345" +
+		"&machine_os=linux" +
+		"&machine_os_version=6.8" +
+		"&machine_app_version=0.8.0" +
+		"&instance_id=" + crypto.UUIDv7()
+	aliceConn, _, err := websocket.DefaultDialer.Dial(wsURL+q, nil)
+	if err != nil {
+		t.Fatalf("Alice machine connect failed: %v", err)
+	}
+	defer aliceConn.Close()
+
+	// Read hello to confirm registration completed.
+	_ = aliceConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, raw, err := aliceConn.ReadMessage()
+	if err != nil || !strings.Contains(string(raw), `"hello"`) {
+		t.Fatalf("expected hello, got err=%v raw=%s", err, string(raw))
+	}
+
+	reg.mu.Lock()
+	rec, ok := reg.upserted["WORKSTATION-A"]
+	reg.mu.Unlock()
+	if !ok {
+		t.Fatal("expected UpsertConnected to be called on machine WS connect")
+	}
+	if rec.userID != alice.ID || rec.orgID != orgID {
+		t.Fatalf("unexpected upsert owner: %+v", rec)
+	}
+	if rec.meta.Label != "Alice Workstation" || rec.meta.HardwareFingerprint != "fp-12345" ||
+		rec.meta.OS != "linux" || rec.meta.OSVersion != "6.8" || rec.meta.AppVersion != "0.8.0" {
+		t.Fatalf("unexpected persisted machine metadata: %+v", rec.meta)
+	}
+	if rec.sessionHash != crypto.SHA256HexString(aliceTok) {
+		t.Fatalf("expected sessionHash %q, got %q", crypto.SHA256HexString(aliceTok), rec.sessionHash)
+	}
+
+	// 3. Bob tries to claim Alice's now-online machine -> rejected 403!
+	bobTicket2 := mintFor("bob", "bob-tok-2")
+	_, resp2, err2 := websocket.DefaultDialer.Dial(wsURL+"?ticket="+bobTicket2+"&machine_id=WORKSTATION-A", nil)
+	if err2 == nil || resp2 == nil || resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 claiming foreign online machine, got err=%v resp=%v", err2, resp2)
+	}
+
+	// 4. Bob dispatching MachineRequest or SendToolDispatchForUser to Alice's machine must be rejected!
+	bobCtx := auth.WithUser(context.Background(), bob)
+	if _, err := liveHub.MachineRequest(bobCtx, "WORKSTATION-A", orgID, "fs_home", nil, time.Second); !errors.Is(err, hub.ErrForeignOwner) {
+		t.Fatalf("expected ErrForeignOwner for Bob MachineRequest, got %v", err)
+	}
+	if _, err := liveHub.MachineRequestForUser(context.Background(), "WORKSTATION-A", orgID, bob.ID, "fs_home", nil, time.Second); !errors.Is(err, hub.ErrForeignOwner) {
+		t.Fatalf("expected ErrForeignOwner for Bob MachineRequestForUser, got %v", err)
+	}
+	if _, ok := liveHub.SendToolDispatchForUser("WORKSTATION-A", orgID, bob.ID, crypto.UUIDv7(), "call-1", "project_read", "{}", "/tmp"); ok {
+		t.Fatal("expected SendToolDispatchForUser to reject foreign user")
+	}
+
+	// Alice dispatching tool_dispatch to her own machine succeeds!
+	if _, ok := liveHub.SendToolDispatchForUser("WORKSTATION-A", orgID, alice.ID, crypto.UUIDv7(), "call-2", "project_read", "{}", "/tmp"); !ok {
+		t.Fatal("expected SendToolDispatchForUser to succeed for owner Alice")
+	}
+}
+
+type mockSessionValidator struct {
+	mu       sync.Mutex
+	sessions map[string]struct {
+		user      *auth.User
+		expiresAt time.Time
+		revoked   bool
+	}
+}
+
+func (v *mockSessionValidator) ValidateSession(_ context.Context, sessionHash string) (*auth.User, time.Time, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	s, ok := v.sessions[sessionHash]
+	if !ok || s.revoked || (!s.expiresAt.IsZero() && !time.Now().Before(s.expiresAt)) {
+		return nil, time.Time{}, errors.New("session revoked")
+	}
+	cp := *s.user
+	return &cp, s.expiresAt, nil
+}
+
+// TestFinding4_SessionRevalidationRevocationAndDemotion verifies periodic revocation,
+// per-frame sync/read revocation, and immediate admin demotion clearing Activity subscriptions.
+func TestFinding4_SessionRevalidationRevocationAndDemotion(t *testing.T) {
+	orgID := crypto.UUIDv7()
+	adminUser := &auth.User{ID: crypto.UUIDv7(), OrgID: orgID, Email: "alice@example.com", Role: "admin"}
+	runID := crypto.UUIDv7()
+	foreignChatID := crypto.UUIDv7()
+
+	tokPeriodic := "tok-periodic"
+	tokSync := "tok-sync"
+	tokDemote := "tok-demote"
+
+	validator := &mockSessionValidator{
+		sessions: map[string]struct {
+			user      *auth.User
+			expiresAt time.Time
+			revoked   bool
+		}{
+			crypto.SHA256HexString(tokPeriodic): {user: adminUser, expiresAt: time.Now().Add(time.Hour)},
+			crypto.SHA256HexString(tokSync):     {user: adminUser, expiresAt: time.Now().Add(time.Hour)},
+			crypto.SHA256HexString(tokDemote):   {user: adminUser, expiresAt: time.Now().Add(time.Hour)},
+		},
+	}
+
+	liveHub := hub.NewLiveHub()
+	tickets := hub.NewTicketStore()
+	feed := hub.NewFeedForwarder(liveHub, nil, nil, hub.SnapshotProviders{
+		ActivityList: func(_ context.Context, _ *auth.User, _ hub.ActivityListQuery) (json.RawMessage, int, error) {
+			return json.RawMessage("[]"), 0, nil
+		},
+		ActivityConversation: func(_ context.Context, u *auth.User, _ string) (json.RawMessage, error) {
+			if u.Role != "admin" {
+				return nil, nil
+			}
+			return json.RawMessage(`{"conversation":{"id":"` + foreignChatID + `"},"related_threads":[],"items":[],"events":[],"has_more":false}`), nil
+		},
+		ActivityRun: func(_ context.Context, u *auth.User, id string) (json.RawMessage, json.RawMessage, json.RawMessage, string, bool, error) {
+			if u.Role != "admin" {
+				return nil, nil, nil, "", false, nil
+			}
+			return json.RawMessage(`{"id":"` + id + `"}`), json.RawMessage("[]"), json.RawMessage("null"), foreignChatID, true, nil
+		},
+	}, nil)
+
+	buildServer := func(interval time.Duration) *httptest.Server {
+		h := hub.NewHandler(
+			liveHub, tickets, feed, nil, nil,
+			hub.WithSessionValidator(validator),
+			hub.WithRevalidateInterval(interval),
+		)
+		mux := http.NewServeMux()
+		h.RegisterRoutes(mux, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), adminUser)))
+			})
+		})
+		s := httptest.NewServer(mux)
+		t.Cleanup(s.Close)
+		return s
+	}
+
+	mint := func(srvURL, tok string) string {
+		req, _ := http.NewRequest(http.MethodPost, srvURL+"/api/v1/ws/ticket", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("X-Guild-Client-Surface", "control")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("mint failed: err=%v resp=%v", err, resp)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Ticket string `json:"ticket"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out.Ticket
+	}
+
+	readFrame := func(conn *websocket.Conn) (hub.ServerFrame, error) {
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return hub.ServerFrame{}, err
+		}
+		var f hub.ServerFrame
+		_ = json.Unmarshal(raw, &f)
+		return f, nil
+	}
+
+	// Subtest A: Periodic revalidation closes revoked socket with auth_required + session_revoked.
+	srvFast := buildServer(30 * time.Millisecond)
+	wsFast := "ws" + strings.TrimPrefix(srvFast.URL, "http") + "/api/v1/ws"
+	connA, _, err := websocket.DefaultDialer.Dial(wsFast+"?ticket="+mint(srvFast.URL, tokPeriodic), nil)
+	if err != nil {
+		t.Fatalf("dial periodic: %v", err)
+	}
+	defer connA.Close()
+	if f, err := readFrame(connA); err != nil || f.Type != "hello" {
+		t.Fatalf("expected hello, got %+v err=%v", f, err)
+	}
+	validator.mu.Lock()
+	entry := validator.sessions[crypto.SHA256HexString(tokPeriodic)]
+	entry.revoked = true
+	validator.sessions[crypto.SHA256HexString(tokPeriodic)] = entry
+	validator.mu.Unlock()
+
+	f, err := readFrame(connA)
+	if err != nil || f.Type != "auth_required" || f.Reason != "session_revoked" {
+		t.Fatalf("expected auth_required session_revoked on periodic check, got %+v err=%v", f, err)
+	}
+	// Next read must fail because socket closed immediately.
+	if _, err := readFrame(connA); err == nil {
+		t.Fatal("expected socket to close immediately after auth_required")
+	}
+
+	// Subtest B: Sync frame revalidates before executing and closes revoked socket immediately.
+	srvSlow := buildServer(10 * time.Second)
+	wsSlow := "ws" + strings.TrimPrefix(srvSlow.URL, "http") + "/api/v1/ws"
+	connB, _, err := websocket.DefaultDialer.Dial(wsSlow+"?ticket="+mint(srvSlow.URL, tokSync), nil)
+	if err != nil {
+		t.Fatalf("dial sync check: %v", err)
+	}
+	defer connB.Close()
+	if f, err := readFrame(connB); err != nil || f.Type != "hello" {
+		t.Fatalf("expected hello, got %+v err=%v", f, err)
+	}
+	validator.mu.Lock()
+	entryB := validator.sessions[crypto.SHA256HexString(tokSync)]
+	entryB.revoked = true
+	validator.sessions[crypto.SHA256HexString(tokSync)] = entryB
+	validator.mu.Unlock()
+
+	_ = connB.WriteJSON(map[string]any{"type": "sync"})
+	fB, err := readFrame(connB)
+	if err != nil || fB.Type != "auth_required" || fB.Reason != "session_revoked" {
+		t.Fatalf("expected auth_required session_revoked on sync, got %+v err=%v", fB, err)
+	}
+
+	// Subtest C: Admin demotion clears Activity subscriptions and emits unavailable frames.
+	connC, _, err := websocket.DefaultDialer.Dial(wsFast+"?ticket="+mint(srvFast.URL, tokDemote), nil)
+	if err != nil {
+		t.Fatalf("dial demote check: %v", err)
+	}
+	defer connC.Close()
+	if f, err := readFrame(connC); err != nil || f.Type != "hello" {
+		t.Fatalf("expected hello, got %+v err=%v", f, err)
+	}
+	_ = connC.WriteJSON(map[string]any{
+		"type":             "sync",
+		"activity_list":    map[string]any{"period": "7d", "query": "", "background": true, "limit": 50},
+		"activity_chat_id": foreignChatID,
+		"run_id":           runID,
+	})
+	var sawList, sawConv, sawRun bool
+	for !(sawList && sawConv && sawRun) {
+		fr, err := readFrame(connC)
+		if err != nil {
+			t.Fatalf("waiting for initial activity frames: %v", err)
+		}
+		switch fr.Type {
+		case "activity_list":
+			sawList = true
+		case "activity_conversation":
+			sawConv = true
+		case "activity_run":
+			sawRun = true
+		}
+	}
+
+	// Demote admin -> member in validator; next tick must emit unavailable frames!
+	demoted := *adminUser
+	demoted.Role = "member"
+	validator.mu.Lock()
+	entryC := validator.sessions[crypto.SHA256HexString(tokDemote)]
+	entryC.user = &demoted
+	validator.sessions[crypto.SHA256HexString(tokDemote)] = entryC
+	validator.mu.Unlock()
+
+	var sawListUnavail, sawRunUnavail, sawConvNull bool
+	for !(sawListUnavail && sawRunUnavail && sawConvNull) {
+		fr, err := readFrame(connC)
+		if err != nil {
+			t.Fatalf("waiting for demotion unavailable frames (list=%v run=%v conv=%v): %v", sawListUnavail, sawRunUnavail, sawConvNull, err)
+		}
+		switch fr.Type {
+		case "activity_list_unavailable":
+			sawListUnavail = true
+		case "activity_run_unavailable":
+			if fr.RunID == runID {
+				sawRunUnavail = true
+			}
+		case "activity_conversation":
+			if fr.ChatID == foreignChatID && (len(fr.Detail) == 0 || string(fr.Detail) == "null") {
+				sawConvNull = true
+			}
+		}
+	}
+}
+
+// TestFinding5_6_12_13_24_SyncAndNotifyChannels verifies Activity sync + NOTIFY, routine_list,
+// archived_thread_list, agent_list in initial SyncMember, workspace NOTIFY without parts, and
+// dedicated guild_projects/guild_machines/guild_machine_status channels.
+func TestFinding5_6_12_13_24_SyncAndNotifyChannels(t *testing.T) {
+	pool, connStr := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'admin')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "admin"}
+
+	nh := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(nh.Close)
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := nh.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	liveHub := hub.NewLiveHub()
+	store := threads.NewStore(pool, liveHub)
+
+	activeChat, _ := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	archChat, _ := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	archivedTrue := true
+	if _, err := store.UpdateChat(ctx, orgID, archChat.ID, alice, false, nil, &archivedTrue, nil); err != nil {
+		t.Fatalf("archive chat: %v", err)
+	}
+	runID := crypto.UUIDv7()
+	agentID := crypto.UUIDv7()
+
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{
+		OrgIdentity: func(_ context.Context, _ string) (*org.Identity, error) {
+			return &org.Identity{Name: "Example Org", Telemetry: true, RemoteImages: "auto"}, nil
+		},
+		Projects: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+			return json.RawMessage(`[{"id":"p1"}]`), json.RawMessage(`[]`), nil
+		},
+		Machines: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return json.RawMessage(`[{"machine_id":"m-1","name":"workstation","connected":true}]`), nil
+		},
+		Agents: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return json.RawMessage(`[{"id":"` + agentID + `","name":"researcher"}]`), nil
+		},
+		MemberRoutines: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return json.RawMessage(`[{"id":"r-1","name":"Daily Digest","enabled":true,"paused":false}]`), nil
+		},
+		Routines: func(_ context.Context, _, _, aid string) (json.RawMessage, error) {
+			return json.RawMessage(`[{"id":"r-agent","agent_id":"` + aid + `","name":"Agent Routine"}]`), nil
+		},
+		ActivityList: func(_ context.Context, _ *auth.User, _ hub.ActivityListQuery) (json.RawMessage, int, error) {
+			return json.RawMessage(`[{"id":"` + activeChat.ID + `"}]`), 1, nil
+		},
+		ActivityConversation: func(_ context.Context, _ *auth.User, cid string) (json.RawMessage, error) {
+			return json.RawMessage(`{"conversation":{"id":"` + cid + `"},"related_threads":[],"items":[],"events":[],"has_more":false}`), nil
+		},
+		ActivityRun: func(_ context.Context, _ *auth.User, rid string) (json.RawMessage, json.RawMessage, json.RawMessage, string, bool, error) {
+			if rid != runID {
+				return nil, nil, nil, "", false, nil
+			}
+			return json.RawMessage(`{"id":"` + rid + `","status":"running"}`), json.RawMessage(`[]`), json.RawMessage(`{"runs":1,"open_runs":1,"failed_runs":0}`), activeChat.ID, true, nil
+		},
+	}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	sink := hub.NewSocketSink("", nil)
+	member := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Sink: sink}
+	member.SetUser(alice)
+	liveHub.RegisterMember(member)
+
+	// 1. Initial SyncMember must emit archived_thread_list (#12), agent_list (#24), routine_list (#6),
+	//    AND activity_list + activity_conversation + activity_run (#5).
+	if err := feed.SyncMember(ctx, member, alice, hub.SyncRequest{
+		ActivityList:   &hub.ActivityListQuery{Period: "7d", Query: "", Background: false, Limit: 50},
+		ActivityChatID: activeChat.ID,
+		RunID:          runID,
+	}); err != nil {
+		t.Fatalf("SyncMember failed: %v", err)
+	}
+	items, _, _, _, _, _ := sink.Drain()
+	seen := make(map[string]hub.ServerFrame)
+	for _, it := range items {
+		seen[it.Frame.Type] = it.Frame
+	}
+	for _, reqType := range []string{
+		"thread_list", "archived_thread_list", "agent_list", "routine_list",
+		"activity_list", "activity_conversation", "activity_run",
+	} {
+		if _, ok := seen[reqType]; !ok {
+			t.Fatalf("initial SyncMember missing %q; saw=%v", reqType, seen)
+		}
+	}
+	if len(seen["archived_thread_list"].Chats) != 1 || seen["archived_thread_list"].Chats[0].ID != archChat.ID {
+		t.Fatalf("unexpected archived_thread_list: %+v", seen["archived_thread_list"].Chats)
+	}
+
+	// 2. guild_workspace without parts refreshes ALL 4 parts (#13).
+	_ = db.Notify(ctx, pool, "guild_workspace", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`"}`)
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("barrier workspace: %v", err)
+	}
+	items, _, _, _, _, _ = sink.Drain()
+	wsSeen := make(map[string]bool)
+	for _, it := range items {
+		wsSeen[it.Frame.Type] = true
+	}
+	for _, want := range []string{"thread_list", "archived_thread_list", "project_list", "machine_list"} {
+		if !wsSeen[want] {
+			t.Fatalf("guild_workspace without parts missed %q; saw=%v", want, wsSeen)
+		}
+	}
+
+	// 3. Dedicated channels guild_projects, guild_machines, guild_machine_status (#13).
+	_ = db.Notify(ctx, pool, "guild_projects", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","project_id":"p1","action":"created"}`)
+	_ = db.Notify(ctx, pool, "guild_machines", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","machine_id":"m-1","action":"created"}`)
+	_ = db.Notify(ctx, pool, "guild_machine_status", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","machine_id":"m-1","online":true}`)
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("barrier dedicated channels: %v", err)
+	}
+	items, _, _, _, _, _ = sink.Drain()
+	dedSeen := make(map[string]bool)
+	for _, it := range items {
+		dedSeen[it.Frame.Type] = true
+	}
+	for _, want := range []string{"project_list", "machine_list", "machine_status"} {
+		if !dedSeen[want] {
+			t.Fatalf("dedicated channels missed %q; saw=%v", want, dedSeen)
+		}
+	}
+
+	// 4. guild_routines + guild_agent_routines push routine_list (and agent_routines when agent_id set) (#6).
+	_ = db.Notify(ctx, pool, "guild_routines", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","routine_id":"r-1","action":"created"}`)
+	_ = db.Notify(ctx, pool, "guild_agent_routines", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","agent_id":"`+agentID+`"}`)
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("barrier routines: %v", err)
+	}
+	items, _, _, _, _, _ = sink.Drain()
+	var routineListCount, agentRoutinesCount int
+	for _, it := range items {
+		switch it.Frame.Type {
+		case "routine_list":
+			routineListCount++
+		case "agent_routines":
+			if it.Frame.AgentID == agentID {
+				agentRoutinesCount++
+			}
+		}
+	}
+	if routineListCount < 2 || agentRoutinesCount != 1 {
+		t.Fatalf("expected routine_list>=2 and agent_routines=1, got routine_list=%d agent_routines=%d", routineListCount, agentRoutinesCount)
+	}
+
+	// 5. Activity live NOTIFY channels: guild_activity_list, guild_activity_conversation, guild_agent_runs, guild_thread_events (#5).
+	_ = db.Notify(ctx, pool, "guild_activity_list", `{"org_id":"`+orgID+`"}`)
+	_ = db.Notify(ctx, pool, "guild_activity_conversation", activeChat.ID)
+	_ = db.Notify(ctx, pool, "guild_agent_runs", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","run_id":"`+runID+`"}`)
+	_ = db.Notify(ctx, pool, "guild_thread_events", activeChat.ID)
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("barrier activity channels: %v", err)
+	}
+	items, _, _, _, _, _ = sink.Drain()
+	actSeen := make(map[string]int)
+	for _, it := range items {
+		actSeen[it.Frame.Type]++
+	}
+	if actSeen["activity_list"] < 3 || actSeen["activity_conversation"] < 2 || actSeen["activity_run"] < 2 {
+		t.Fatalf("expected live activity pushes on NOTIFY, got counts=%v", actSeen)
 	}
 }

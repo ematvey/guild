@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"guild.dev/server/internal/auth"
 	"guild.dev/server/internal/crypto"
 )
 
@@ -35,6 +36,22 @@ type ToolResultPayload struct {
 	Images    []string
 }
 
+// MachineConnectMeta carries paired-Machine metadata provided during WebSocket upgrade.
+type MachineConnectMeta struct {
+	Label               string
+	HardwareFingerprint string
+	OS                  string
+	OSVersion           string
+	AppVersion          string
+	LastIP              string
+}
+
+// MachineRegistry enforces durable paired-Machine ownership and connect-time persistence.
+type MachineRegistry interface {
+	OwnerOf(ctx context.Context, orgID, machineID string) (ownerUserID string, exists bool, err error)
+	UpsertConnected(ctx context.Context, orgID, userID, machineID string, meta MachineConnectMeta, sessionHash string) error
+}
+
 // MachineLink is the clean interface consumed by internal/machines to dispatch RPCs
 // and tool executions over connected paired-Machine WebSockets.
 type MachineLink interface {
@@ -54,6 +71,57 @@ type LiveMember struct {
 	Sink    *SocketSink
 	Label   string
 	Surface string
+
+	userMu sync.RWMutex
+	user   *auth.User
+}
+
+// SetUser updates the live authenticated user snapshot associated with this connection.
+func (m *LiveMember) SetUser(u *auth.User) {
+	if m == nil {
+		return
+	}
+	m.userMu.Lock()
+	if u == nil {
+		m.user = nil
+	} else {
+		cp := *u
+		m.user = &cp
+	}
+	m.userMu.Unlock()
+}
+
+// CurrentUser returns a copy of the connection's live authenticated user snapshot.
+func (m *LiveMember) CurrentUser() *auth.User {
+	if m == nil {
+		return nil
+	}
+	m.userMu.RLock()
+	u := m.user
+	m.userMu.RUnlock()
+	if u != nil {
+		cp := *u
+		return &cp
+	}
+	return &auth.User{
+		ID:    m.UserID,
+		OrgID: m.OrgID,
+		Role:  "member",
+	}
+}
+
+// CurrentRole returns the live role for this connection ("admin", "member", etc.).
+func (m *LiveMember) CurrentRole() string {
+	if m == nil {
+		return ""
+	}
+	m.userMu.RLock()
+	u := m.user
+	m.userMu.RUnlock()
+	if u == nil {
+		return ""
+	}
+	return u.Role
 }
 
 type machineSlot struct {
@@ -84,6 +152,8 @@ type LiveHub struct {
 	OnMachineStatus       func(machineID, userID, orgID string, online bool)
 	OnMachineDisconnected func(machineID, connID string)
 	OnToolResult          func(res ToolResultPayload)
+	CanViewChat           func(ctx context.Context, orgID, userID, role, chatID string) bool
+	ChatOwnerLookup       func(ctx context.Context, chatID string) (orgID, ownerUserID string, ok bool)
 }
 
 // NewLiveHub creates a LiveHub.
@@ -236,9 +306,15 @@ func (h *LiveHub) MachineLabel(machineID string) string {
 
 // SendToolDispatch sends a tool_dispatch frame to a live Machine socket.
 func (h *LiveHub) SendToolDispatch(machineID, orgID, chatID, callID, name, arguments, workdir string) (string, bool) {
+	return h.SendToolDispatchForUser(machineID, orgID, "", chatID, callID, name, arguments, workdir)
+}
+
+// SendToolDispatchForUser sends a tool_dispatch frame to a live Machine socket,
+// verifying slot ownership matches userID when userID is non-empty.
+func (h *LiveHub) SendToolDispatchForUser(machineID, orgID, userID, chatID, callID, name, arguments, workdir string) (string, bool) {
 	h.mu.RLock()
 	slot := h.machines[machineID]
-	if slot == nil || slot.holder.OrgID != orgID {
+	if slot == nil || slot.holder.OrgID != orgID || (userID != "" && slot.holder.UserID != userID) {
 		h.mu.RUnlock()
 		return "", false
 	}
@@ -277,12 +353,32 @@ func (h *LiveHub) SendToolCancel(machineID, orgID, connID, callID string) bool {
 }
 
 // MachineRequest sends a control-plane machine_request frame and awaits its machine_response.
+// If ctx carries an authenticated auth.User, the live machine slot must belong to that user.
 func (h *LiveHub) MachineRequest(ctx context.Context, machineID, orgID, op string, payload any, timeout time.Duration) (json.RawMessage, error) {
+	userID := ""
+	if caller := auth.UserFromContext(ctx); caller != nil {
+		userID = caller.ID
+	}
+	return h.MachineRequestForUser(ctx, machineID, orgID, userID, op, payload, timeout)
+}
+
+// MachineRequestForUser sends a control-plane machine_request frame and awaits its machine_response,
+// verifying that the connected machine slot belongs to orgID and (when userID != "") userID.
+func (h *LiveHub) MachineRequestForUser(ctx context.Context, machineID, orgID, userID, op string, payload any, timeout time.Duration) (json.RawMessage, error) {
+	if userID == "" {
+		if caller := auth.UserFromContext(ctx); caller != nil {
+			userID = caller.ID
+		}
+	}
 	h.mu.RLock()
 	slot := h.machines[machineID]
 	if slot == nil || slot.holder.OrgID != orgID {
 		h.mu.RUnlock()
 		return nil, ErrMachineOffline
+	}
+	if userID != "" && slot.holder.UserID != userID {
+		h.mu.RUnlock()
+		return nil, ErrForeignOwner
 	}
 	holder := slot.holder
 	h.mu.RUnlock()
@@ -383,6 +479,36 @@ func (h *LiveHub) MemberSinksOfUser(userID string) []*SocketSink {
 	return out
 }
 
+// MembersOfUser returns all connected browser LiveMember handles for userID.
+func (h *LiveHub) MembersOfUser(userID string) []*LiveMember {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	perUser := h.members[userID]
+	if len(perUser) == 0 {
+		return nil
+	}
+	out := make([]*LiveMember, 0, len(perUser))
+	for _, m := range perUser {
+		out = append(out, m)
+	}
+	return out
+}
+
+// MembersOfOrg returns all connected browser LiveMember handles in orgID (or all orgs if orgID == "").
+func (h *LiveHub) MembersOfOrg(orgID string) []*LiveMember {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	var out []*LiveMember
+	for _, perUser := range h.members {
+		for _, m := range perUser {
+			if orgID == "" || m.OrgID == orgID {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
 // MemberUsersOfOrg returns all distinct userIDs with open Member sockets in orgID.
 func (h *LiveHub) MemberUsersOfOrg(orgID string) []string {
 	h.mu.RLock()
@@ -419,7 +545,7 @@ func (h *LiveHub) SinksOfOrg(orgID string) []*SocketSink {
 	return out
 }
 
-// OnLiveDelta pushes a streaming live_frame (delta / thinking_delta) to sockets viewing chatID.
+// OnLiveDelta pushes a streaming live_frame (delta / thinking_delta) to authorized sockets viewing chatID.
 // Implements kagent.StreamSink.
 func (h *LiveHub) OnLiveDelta(chatID, commandID, kind, content string) {
 	evBytes, _ := json.Marshal(StreamEvent{Type: kind, Content: content})
@@ -427,38 +553,124 @@ func (h *LiveHub) OnLiveDelta(chatID, commandID, kind, content string) {
 		Type:           "live_frame",
 		ChatID:         chatID,
 		GenerationID:   commandID,
+		Seq:            Int64Ptr(0),
 		Event:          evBytes,
 		hasNullMachine: true,
 	}
-	h.broadcastToChatViewers(chatID, frame)
+	h.broadcastStreamFrame(chatID, frame)
 }
 
-// OnLiveDone pushes a live_frame done event to sockets viewing chatID.
+// OnLiveDone pushes a live_frame done event to authorized sockets viewing chatID.
 func (h *LiveHub) OnLiveDone(chatID, commandID, messageID string) {
 	evBytes, _ := json.Marshal(StreamEvent{Type: "done", MessageID: messageID})
 	frame := ServerFrame{
 		Type:           "live_frame",
 		ChatID:         chatID,
 		GenerationID:   commandID,
+		Seq:            Int64Ptr(0),
 		Event:          evBytes,
 		hasNullMachine: true,
 	}
-	h.broadcastToChatViewers(chatID, frame)
+	h.broadcastStreamFrame(chatID, frame)
 }
 
-func (h *LiveHub) broadcastToChatViewers(chatID string, frame ServerFrame) {
+// BroadcastLiveFrame pushes a live thread frame only to authenticated sockets in orgID
+// that have synced chatID and are authorized to view it (matching ownerUserID, org admin,
+// and CanViewChat when configured).
+func (h *LiveHub) BroadcastLiveFrame(orgID, ownerUserID, chatID string, frame ServerFrame) {
+	if orgID == "" || chatID == "" {
+		return
+	}
+	type candidate struct {
+		orgID  string
+		userID string
+		role   string
+		sink   *SocketSink
+	}
 	h.mu.RLock()
-	var targets []*SocketSink
+	canView := h.CanViewChat
+	var candidates []candidate
 	for _, perUser := range h.members {
 		for _, m := range perUser {
-			if m.Sink.MatchesChat(chatID) {
-				targets = append(targets, m.Sink)
+			if m.OrgID != orgID {
+				continue
+			}
+			if !m.Sink.MatchesChat(chatID) {
+				continue
+			}
+			role := m.CurrentRole()
+			if ownerUserID != "" {
+				if m.UserID != ownerUserID && role != "admin" {
+					continue
+				}
+			} else if canView == nil {
+				continue
+			}
+			candidates = append(candidates, candidate{
+				orgID:  m.OrgID,
+				userID: m.UserID,
+				role:   role,
+				sink:   m.Sink,
+			})
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, c := range candidates {
+		if canView != nil && !canView(context.Background(), c.orgID, c.userID, c.role, chatID) {
+			continue
+		}
+		c.sink.Send(frame)
+	}
+}
+
+func (h *LiveHub) broadcastStreamFrame(chatID string, frame ServerFrame) {
+	if chatID == "" {
+		return
+	}
+	h.mu.RLock()
+	lookup := h.ChatOwnerLookup
+	canView := h.CanViewChat
+	h.mu.RUnlock()
+
+	if lookup != nil {
+		orgID, ownerUserID, ok := lookup(context.Background(), chatID)
+		if !ok || orgID == "" {
+			return
+		}
+		h.BroadcastLiveFrame(orgID, ownerUserID, chatID, frame)
+		return
+	}
+	if canView == nil {
+		return
+	}
+
+	type candidate struct {
+		orgID  string
+		userID string
+		role   string
+		sink   *SocketSink
+	}
+	h.mu.RLock()
+	var candidates []candidate
+	for _, perUser := range h.members {
+		for _, m := range perUser {
+			if m.OrgID != "" && m.Sink.MatchesChat(chatID) {
+				candidates = append(candidates, candidate{
+					orgID:  m.OrgID,
+					userID: m.UserID,
+					role:   m.CurrentRole(),
+					sink:   m.Sink,
+				})
 			}
 		}
 	}
 	h.mu.RUnlock()
-	for _, s := range targets {
-		s.Send(frame)
+
+	for _, c := range candidates {
+		if canView(context.Background(), c.orgID, c.userID, c.role, chatID) {
+			c.sink.Send(frame)
+		}
 	}
 }
 

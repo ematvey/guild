@@ -286,6 +286,7 @@ type SubmitTurnRequest struct {
 // CompactionResult reports the outcome of a manual compaction request.
 type CompactionResult struct {
 	OK           bool   `json:"ok"`
+	Status       string `json:"status"`
 	TaskID       string `json:"task_id,omitempty"`
 	Compacted    bool   `json:"compacted"`
 	Reason       string `json:"reason,omitempty"`

@@ -317,6 +317,11 @@ pub enum WsServerMsg {
         agent_id: Uuid,
         routines: Vec<serde_json::Value>,
     },
+    /// The caller's member-owned routines with their newest runs. Daemons
+    /// tag-peek and ignore it.
+    RoutineList {
+        routines: Vec<serde_json::Value>,
+    },
     /// The org skill catalog plus the member's own installs. Daemons
     /// tag-peek and ignore it.
     SkillCatalog {

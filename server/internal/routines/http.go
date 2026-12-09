@@ -260,9 +260,10 @@ func (h *Handler) handleRunNow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	routine, _ := h.store.Get(r.Context(), c.OrgID, c.UserID, id)
 	var chatID *string
-	if routine != nil {
+	if occ != nil && occ.DeliveryChatID != nil && *occ.DeliveryChatID != "" {
+		chatID = occ.DeliveryChatID
+	} else if routine, _ := h.store.Get(r.Context(), c.OrgID, c.UserID, id); routine != nil {
 		chatID = routine.DeliveryChatID
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

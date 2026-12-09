@@ -162,9 +162,10 @@ func notifyMachinesTx(ctx context.Context, exec db.Querier, orgID, userID, machi
 	if err := db.Notify(ctx, exec, NotifyChannelMachines, string(payload)); err != nil {
 		return err
 	}
-	wsPayload, _ := json.Marshal(map[string]string{
+	wsPayload, _ := json.Marshal(map[string]any{
 		"org_id":  orgID,
 		"user_id": userID,
+		"parts":   []string{"machines"},
 	})
 	return db.Notify(ctx, exec, NotifyChannelWorkspace, string(wsPayload))
 }

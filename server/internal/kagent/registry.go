@@ -48,11 +48,12 @@ var (
 
 	machineReadTools = []CatalogTool{
 		{Name: "project_status", Description: "Check whether the bound Project is available on the paired machine.", RequireApproval: boolPtr(false)},
-		{Name: "project_read_text", Description: "Read text files within the bound Project.", RequireApproval: boolPtr(false)},
+		{Name: "project_read", Description: "Read files within the bound Project.", RequireApproval: boolPtr(false)},
 	}
 	machineWriteTools = []CatalogTool{
-		{Name: "project_write_text", Description: "Write text files within the bound Project.", RequireApproval: boolPtr(true)},
-		{Name: "project_execute", Description: "Run a command in the bound Project on the paired machine.", RequireApproval: boolPtr(true)},
+		{Name: "project_write", Description: "Write files within the bound Project.", RequireApproval: boolPtr(true)},
+		{Name: "project_edit", Description: "Edit files within the bound Project.", RequireApproval: boolPtr(true)},
+		{Name: "project_exec", Description: "Run a command in the bound Project on the paired machine.", RequireApproval: boolPtr(true)},
 	}
 
 	reAgentSlug      = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -338,15 +339,14 @@ type managedMachineBinding struct {
 
 func guildMachineBindings(managed *config.ManagedAgentConfig) []managedMachineBinding {
 	readSrv := "guild-machine-tools"
-	writeSrv := ""
+	writeSrv := "guild-machine-tools-write"
 	if managed != nil {
 		if managed.MachineTools != "" {
 			readSrv = managed.MachineTools
 		}
-		writeSrv = managed.MachineWriteTools
-	}
-	if writeSrv == "" {
-		writeSrv = readSrv
+		if managed.MachineWriteTools != "" {
+			writeSrv = managed.MachineWriteTools
+		}
 	}
 	readNames := make([]string, len(machineReadTools))
 	for i, t := range machineReadTools {

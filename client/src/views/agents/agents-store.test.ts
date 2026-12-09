@@ -5,7 +5,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent, AgentRun, AgentThread } from "./agents-api";
-import { makeRun, makeThread } from "./test-fixtures";
+import { makeRoutine, makeRun, makeThread } from "./test-fixtures";
 import { resetSessionState } from "../../lib/session-reset";
 
 const api = vi.hoisted(() => ({
@@ -19,12 +19,14 @@ import {
   applyAgentList,
   applyAgentRun,
   applyAgentThreads,
+  applyRoutineList,
   clearAgentState,
   onAgentRun,
   resetAgentSlices,
   useAgentList,
   useAgentRuns,
   useAgentThreads,
+  useMemberRoutines,
 } from "./agents-store";
 
 function run(id: string, status: AgentRun["status"], created_at: string): AgentRun {
@@ -126,5 +128,59 @@ describe("agents store", () => {
       resolveSeed([thread("t1", "previous user")]);
     });
     expect(result.current.rows).toBeNull();
+  });
+
+  it("updates member routines live on routine_list frames and resets on clear", () => {
+    const { result } = renderHook(() => useMemberRoutines());
+    expect(result.current).toBeNull();
+
+    act(() =>
+      applyRoutineList([
+        makeRoutine({
+          id: "rt-1",
+          owner_user_id: "u1",
+          delivery_chat_id: "chat-1",
+          enabled: true,
+          consecutive_failures: 0,
+          auto_paused_at: null,
+        }),
+      ]),
+    );
+    expect(result.current).toHaveLength(1);
+    expect(result.current?.[0]).toMatchObject({ id: "rt-1", enabled: true, consecutive_failures: 0 });
+
+    act(() =>
+      applyAgentRun(
+        makeRun({
+          id: "run-fail-3",
+          routine_id: "rt-1",
+          status: "failed",
+          created_at: "2026-11-03T09:00:12Z",
+        }),
+      ),
+    );
+    expect(result.current?.[0]?.last_run?.status).toBe("failed");
+
+    act(() =>
+      applyRoutineList([
+        makeRoutine({
+          id: "rt-1",
+          owner_user_id: "u1",
+          delivery_chat_id: "chat-1",
+          enabled: false,
+          consecutive_failures: 3,
+          auto_paused_at: "2026-11-03T09:00:12Z",
+        }),
+      ]),
+    );
+    expect(result.current?.[0]).toMatchObject({
+      id: "rt-1",
+      enabled: false,
+      consecutive_failures: 3,
+      auto_paused_at: "2026-11-03T09:00:12Z",
+    });
+
+    act(() => clearAgentState());
+    expect(result.current).toBeNull();
   });
 });

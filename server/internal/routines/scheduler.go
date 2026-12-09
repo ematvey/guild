@@ -6,12 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/internal/crypto"
 	"guild.dev/server/internal/db"
+)
+
+const (
+	// DefaultMaxConcurrency bounds concurrent Routine executions per Scheduler instance.
+	DefaultMaxConcurrency = 8
+	// DefaultRunTimeout is the per-occurrence execution deadline for scheduled and manual runs.
+	DefaultRunTimeout = 15 * time.Minute
 )
 
 // TaskRequest carries the complete execution parameters forwarded to kagent for one Routine run.
@@ -43,15 +52,17 @@ type TaskRunner interface {
 
 // SchedulerConfig configures the durable Guild Routine scheduler.
 type SchedulerConfig struct {
-	Pool                *pgxpool.Pool
-	Store               *Store
-	Runner              TaskRunner
-	DefaultKagentAgent  string
-	WorkerID            string
-	LeaseDuration       time.Duration
-	PollInterval        time.Duration
-	Logger              *slog.Logger
-	Now                 func() time.Time
+	Pool               *pgxpool.Pool
+	Store              *Store
+	Runner             TaskRunner
+	DefaultKagentAgent string
+	WorkerID           string
+	LeaseDuration      time.Duration
+	PollInterval       time.Duration
+	MaxConcurrency     int
+	RunTimeout         time.Duration
+	Logger             *slog.Logger
+	Now                func() time.Time
 }
 
 // Scheduler durably claims due recurring Routine occurrences and executes them
@@ -64,8 +75,13 @@ type Scheduler struct {
 	workerID           string
 	leaseDuration      time.Duration
 	pollInterval       time.Duration
+	maxConcurrency     int
+	runTimeout         time.Duration
 	logger             *slog.Logger
 	now                func() time.Time
+
+	sem chan struct{}
+	wg  sync.WaitGroup
 }
 
 // NewScheduler creates a durable Routine Scheduler.
@@ -86,6 +102,14 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 	if poll <= 0 {
 		poll = 5 * time.Second
 	}
+	maxConc := cfg.MaxConcurrency
+	if maxConc <= 0 {
+		maxConc = DefaultMaxConcurrency
+	}
+	runTimeout := cfg.RunTimeout
+	if runTimeout <= 0 {
+		runTimeout = DefaultRunTimeout
+	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -102,13 +126,18 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 		workerID:           workerID,
 		leaseDuration:      lease,
 		pollInterval:       poll,
+		maxConcurrency:     maxConc,
+		runTimeout:         runTimeout,
 		logger:             logger,
 		now:                nowFn,
+		sem:                make(chan struct{}, maxConc),
 	}
 }
 
-// Start runs the periodic scheduler loop until ctx is cancelled.
+// Start runs the periodic scheduler loop until ctx is cancelled, draining all
+// in-flight Routine workers before returning.
 func (sc *Scheduler) Start(ctx context.Context) {
+	defer sc.wg.Wait()
 	ticker := time.NewTicker(sc.pollInterval)
 	defer ticker.Stop()
 	for {
@@ -123,25 +152,115 @@ func (sc *Scheduler) Start(ctx context.Context) {
 	}
 }
 
+// Wait blocks until all dispatched background Routine workers have finished.
+func (sc *Scheduler) Wait() {
+	sc.wg.Wait()
+}
+
 type claimedJob struct {
 	routine    Routine
 	occurrence Occurrence
 	scheduled  bool
 }
 
-// Tick finds all due enabled Routines as of now, durably claims each occurrence once,
-// and executes claimed occurrences. Concurrent replicas calling Tick at the same instant
-// will never dispatch the same occurrence twice.
+// Tick recovers expired pre-dispatch occurrence claims and durably claims due enabled
+// Routines as of now, dispatching each claimed occurrence asynchronously through the
+// bounded worker pool so slow runs never block subsequent ticks or other Members.
 func (sc *Scheduler) Tick(ctx context.Context, now time.Time) (int, error) {
 	now = now.UTC()
-	jobs, err := sc.claimDueOccurrences(ctx, now)
+	recovered, err := sc.recoverExpiredClaims(ctx, now)
 	if err != nil {
 		return 0, err
 	}
+	due, dueErr := sc.claimDueOccurrences(ctx, now)
+	jobs := make([]claimedJob, 0, len(recovered)+len(due))
+	jobs = append(jobs, recovered...)
+	jobs = append(jobs, due...)
 	for _, job := range jobs {
-		sc.executeJob(ctx, job)
+		sc.dispatchJob(ctx, job)
 	}
-	return len(jobs), nil
+	return len(jobs), dueErr
+}
+
+func (sc *Scheduler) dispatchJob(ctx context.Context, job claimedJob) {
+	sc.wg.Add(1)
+	go func() {
+		defer sc.wg.Done()
+		select {
+		case sc.sem <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		defer func() { <-sc.sem }()
+
+		runCtx, cancel := context.WithTimeout(ctx, sc.runTimeout)
+		defer cancel()
+		sc.executeJob(runCtx, job)
+	}()
+}
+
+// recoverExpiredClaims atomically reclaims pre-dispatch occurrences whose worker
+// crashed after advancing next_run_at and before dispatching to kagent.
+func (sc *Scheduler) recoverExpiredClaims(ctx context.Context, now time.Time) ([]claimedJob, error) {
+	newLease := now.Add(sc.leaseDuration)
+	var recovered []Occurrence
+	err := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx,
+			fmt.Sprintf(`WITH expired AS (
+				SELECT ro.id
+				FROM routine_occurrences ro
+				JOIN agent_routines r ON r.id = ro.routine_id
+				WHERE ro.status = 'claimed'
+				  AND ro.kagent_task_id IS NULL
+				  AND ro.lease_until IS NOT NULL
+				  AND ro.lease_until < $1
+				  AND (
+				    starts_with(ro.occurrence_key, 'manual:')
+				    OR (r.enabled = true AND r.kagent_schedule_id IS NULL)
+				  )
+				ORDER BY ro.lease_until ASC
+				LIMIT 100
+				FOR UPDATE OF ro SKIP LOCKED
+			)
+			UPDATE routine_occurrences ro
+			SET claimed_by = $2,
+			    lease_until = $3
+			FROM expired
+			WHERE ro.id = expired.id
+			RETURNING %s`, occurrenceSelectColumnsPrefixed),
+			now, sc.workerID, newLease,
+		)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			o, err := scanOccurrence(rows)
+			if err != nil {
+				return err
+			}
+			recovered = append(recovered, *o)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	jobs := make([]claimedJob, 0, len(recovered))
+	for _, occ := range recovered {
+		r, err := sc.store.GetByID(ctx, occ.RoutineID)
+		if err != nil {
+			sc.logger.Warn("failed to load routine for recovered occurrence",
+				"routine_id", occ.RoutineID, "occurrence_id", occ.ID, "err", err)
+			continue
+		}
+		jobs = append(jobs, claimedJob{
+			routine:    *r,
+			occurrence: occ,
+			scheduled:  !strings.HasPrefix(occ.OccurrenceKey, "manual:"),
+		})
+	}
+	return jobs, nil
 }
 
 // ClaimDueForRoutine attempts to durably claim one specific scheduled fire instant for routineID.
@@ -285,50 +404,93 @@ func (sc *Scheduler) RunNow(ctx context.Context, orgID, userID, routineID string
 	if err != nil {
 		return nil, err
 	}
-	return sc.executeJob(ctx, claimedJob{
+	runCtx, cancel := context.WithTimeout(ctx, sc.runTimeout)
+	defer cancel()
+	return sc.executeJob(runCtx, claimedJob{
 		routine:    *r,
 		occurrence: *occ,
 		scheduled:  false,
 	}), nil
 }
 
+func (sc *Scheduler) notifyWorkspaceChats(ctx context.Context, orgID, userID string) {
+	wsPayload, _ := json.Marshal(map[string]any{
+		"org_id":  orgID,
+		"user_id": userID,
+		"parts":   []string{"chats"},
+	})
+	_ = db.Notify(ctx, sc.pool, NotifyChannelWorkspace, string(wsPayload))
+}
+
 func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence {
 	r := job.routine
 	occ := job.occurrence
 
-	// Ensure a delivery Thread exists (preserving history and creating one if missing).
-	deliveryChatID := ""
-	if r.DeliveryChatID != nil {
-		deliveryChatID = *r.DeliveryChatID
+	// Atomically transition claimed -> running owned by this worker BEFORE creating
+	// a delivery thread or invoking TaskRunner so a lease stolen by another worker
+	// can never double-dispatch the same occurrence.
+	tag, err := sc.pool.Exec(ctx,
+		`UPDATE routine_occurrences
+		 SET status = 'running', lease_until = NULL
+		 WHERE id = $1::uuid AND status = 'claimed' AND claimed_by = $2`,
+		occ.ID, sc.workerID,
+	)
+	if err != nil {
+		sc.logger.Warn("failed to mark routine occurrence running", "occurrence_id", occ.ID, "err", err)
+		return &occ
 	}
-	if deliveryChatID == "" {
+	if tag.RowsAffected() == 0 {
+		return &occ
+	}
+
+	settleCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	}
+
+	// Honor delivery mode: "new_chat" creates a fresh Member-owned Thread per occurrence;
+	// other modes ("thread") reuse the Routine's delivery_chat_id (creating one if missing).
+	deliveryChatID := ""
+	if r.Delivery == "new_chat" {
 		cid := crypto.UUIDv7()
 		if _, err := sc.pool.Exec(ctx,
 			`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
 			cid, r.OrgID, r.OwnerUserID, r.Name,
-		); err == nil {
-			_, _ = sc.pool.Exec(ctx, `UPDATE agent_routines SET delivery_chat_id = $2 WHERE id = $1::uuid`, r.ID, cid)
-			deliveryChatID = cid
+		); err != nil {
+			sCtx, sCancel := settleCtx()
+			defer sCancel()
+			return sc.settleFailure(sCtx, r, occ, "", job.scheduled, fmt.Sprintf("create delivery thread: %v", err))
+		}
+		deliveryChatID = cid
+		sc.notifyWorkspaceChats(ctx, r.OrgID, r.OwnerUserID)
+	} else {
+		if r.DeliveryChatID != nil {
+			deliveryChatID = *r.DeliveryChatID
+		}
+		if deliveryChatID == "" {
+			cid := crypto.UUIDv7()
+			if _, err := sc.pool.Exec(ctx,
+				`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
+				cid, r.OrgID, r.OwnerUserID, r.Name,
+			); err == nil {
+				_, _ = sc.pool.Exec(ctx, `UPDATE agent_routines SET delivery_chat_id = $2 WHERE id = $1::uuid`, r.ID, cid)
+				deliveryChatID = cid
+				sc.notifyWorkspaceChats(ctx, r.OrgID, r.OwnerUserID)
+			}
 		}
 	}
 
 	// Resolve target kagent Agent from Control Center org_kv (fallback GUILD_KAGENT_PERSONAL_AGENT).
 	targetAgent, err := sc.store.ResolveRoutineKagentAgent(ctx, r.OrgID, sc.defaultKagentAgent)
 	if err != nil {
-		return sc.settleFailure(ctx, r, occ, deliveryChatID, job.scheduled, err.Error())
-	}
-
-	// Transition occurrence to running BEFORE invoking external TaskRunner so crashes
-	// after dispatch can never re-dispatch the same occurrence.
-	if _, err := sc.pool.Exec(ctx,
-		`UPDATE routine_occurrences SET status = 'running', lease_until = NULL WHERE id = $1::uuid`,
-		occ.ID,
-	); err != nil {
-		sc.logger.Warn("failed to mark routine occurrence running", "occurrence_id", occ.ID, "err", err)
+		sCtx, sCancel := settleCtx()
+		defer sCancel()
+		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, err.Error())
 	}
 
 	if sc.runner == nil {
-		return sc.settleFailure(ctx, r, occ, deliveryChatID, job.scheduled, "routine task runner is not configured")
+		sCtx, sCancel := settleCtx()
+		defer sCancel()
+		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, "routine task runner is not configured")
 	}
 
 	res, runErr := sc.runner.RunRoutineTask(ctx, TaskRequest{
@@ -344,13 +506,15 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		Unattended:     true,
 		Scheduled:      job.scheduled,
 	})
+	sCtx, sCancel := settleCtx()
+	defer sCancel()
 	if runErr != nil {
-		return sc.settleFailure(ctx, r, occ, deliveryChatID, job.scheduled, runErr.Error())
+		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, runErr.Error())
 	}
-	return sc.settleSuccess(ctx, r, occ, res)
+	return sc.settleSuccess(sCtx, r, occ, deliveryChatID, res)
 }
 
-func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrence, res TaskResult) *Occurrence {
+func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string, res TaskResult) *Occurrence {
 	var taskID *string
 	if res.TaskID != "" {
 		taskID = &res.TaskID
@@ -387,9 +551,15 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 		return notifyRoutinesTx(ctx, tx, r.OrgID, r.OwnerUserID, r.ID, "succeeded")
 	})
 	if settled != nil {
+		if deliveryChatID != "" {
+			settled.DeliveryChatID = &deliveryChatID
+		}
 		return settled
 	}
 	occ.Status = "succeeded"
+	if deliveryChatID != "" {
+		occ.DeliveryChatID = &deliveryChatID
+	}
 	return &occ
 }
 
@@ -466,9 +636,15 @@ func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrenc
 		return notifyRoutinesTx(ctx, tx, r.OrgID, r.OwnerUserID, r.ID, action)
 	})
 	if settled != nil {
+		if deliveryChatID != "" {
+			settled.DeliveryChatID = &deliveryChatID
+		}
 		return settled
 	}
 	occ.Status = "failed"
 	occ.ErrorText = &errMsg
+	if deliveryChatID != "" {
+		occ.DeliveryChatID = &deliveryChatID
+	}
 	return &occ
 }

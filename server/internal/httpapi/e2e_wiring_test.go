@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"guild.dev/server/internal/auth"
 	"guild.dev/server/internal/crypto"
 	"guild.dev/server/internal/db"
 	"guild.dev/server/internal/httpapi"
+	"guild.dev/server/internal/hub"
 	"guild.dev/server/internal/kagent"
 	"guild.dev/server/internal/mcp"
 	"guild.dev/server/internal/push"
@@ -1318,5 +1320,589 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	}
 	if orgID == "" {
 		t.Fatal("missing orgID")
+	}
+}
+
+// TestHubAndAdapterReviewFixesE2E verifies all WebSocket Hub & Adapter security and
+// live-feed fixes end-to-end against real PostgreSQL and db.NotifyHub:
+//   - #1: live thread delta authorization (unsynced/foreign sockets never receive deltas)
+//   - #2: durable machine ownership check before WS claim + per-user machine RPC isolation
+//   - #3: connect-time machine persistence on /api/v1/ws (immediate machine_list & Project bind)
+//   - #4: periodic + per-frame session revalidation, revocation, and admin demotion
+//   - #5: Activity subscriptions (activity_list, activity_conversation, activity_run) + NOTIFY
+//   - #6: member-owned routine_list on initial sync + live NOTIFY with exact wire fields
+//   - #12: archived_thread_list included in initial SyncMember
+//   - #13: guild_workspace without parts + dedicated guild_projects/guild_machines/guild_machine_status
+//   - #20: machine_list serialized with shipped MachineInfo wire shape (not raw MachineRow)
+//   - #24: agent_list sent during initial SyncMember
+func TestHubAndAdapterReviewFixesE2E(t *testing.T) {
+	pool, connStr := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	oidcSrv := testutil.NewMockOIDCServer("guild-client", "guild-secret", testutil.MockOIDCProfile{
+		Subject:       "kc-alice-admin",
+		Email:         "alice@example.com",
+		EmailVerified: true,
+		Name:          "Alice Example",
+		Roles:         []string{"guild-admin"},
+		Groups:        []string{"/engineering"},
+	})
+	defer oidcSrv.Close()
+
+	a2a := newMockA2AServer()
+	defer a2a.Close()
+
+	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	defer notifyHub.Close()
+
+	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
+	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
+	cfg.Kagent.URL = a2a.srv.URL
+
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: "0.8.0-e2e", Commit: "0123456"},
+		pool,
+		s3.NewMemoryStore(),
+		masterKey,
+		nil,
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithPushSender(&noopPushSender{}),
+		httpapi.WithRoutinePollInterval(5*time.Second),
+		httpapi.WithWSRevalidateInterval(40*time.Millisecond),
+	)
+	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer app.Close(context.Background())
+
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+	cfg.APIURL = srv.URL
+	cfg.SelfBaseURL = srv.URL
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	// Sign in Alice (admin) and Bob (member).
+	aliceTok, resp, body := performOIDCLogin(t, srv.URL, "")
+	if resp.StatusCode != http.StatusFound || aliceTok == "" {
+		t.Fatalf("Alice OIDC login failed: status=%d body=%s", resp.StatusCode, body)
+	}
+	_, aliceMe := doJSON(t, http.MethodGet, srv.URL+"/api/v1/auth/me", aliceTok, nil)
+	orgID := aliceMe["org_id"].(string)
+	aliceID := aliceMe["id"].(string)
+
+	oidcSrv.SetProfile(testutil.MockOIDCProfile{
+		Subject:       "kc-bob-member",
+		Email:         "bob@example.com",
+		EmailVerified: true,
+		Name:          "Bob Example",
+		Roles:         []string{},
+		Groups:        []string{"/engineering"},
+	})
+	bobTok, resp, body := performOIDCLogin(t, srv.URL, "")
+	if resp.StatusCode != http.StatusFound || bobTok == "" {
+		t.Fatalf("Bob OIDC login failed: status=%d body=%s", resp.StatusCode, body)
+	}
+	_, bobMe := doJSON(t, http.MethodGet, srv.URL+"/api/v1/auth/me", bobTok, nil)
+	bobID := bobMe["id"].(string)
+
+	mintTicket := func(tok, surface string) string {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/ws/ticket", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if surface != "" {
+			req.Header.Set("X-Guild-Client-Surface", surface)
+		}
+		r, err := http.DefaultClient.Do(req)
+		if err != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("mint ticket failed: err=%v resp=%v", err, r)
+		}
+		defer r.Body.Close()
+		var out struct {
+			Ticket string `json:"ticket"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		return out.Ticket
+	}
+
+	type frameRecorder struct {
+		mu     sync.Mutex
+		frames []map[string]any
+		closed chan struct{}
+	}
+	startReader := func(conn *websocket.Conn) *frameRecorder {
+		rec := &frameRecorder{closed: make(chan struct{})}
+		go func() {
+			defer close(rec.closed)
+			for {
+				_, raw, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				var f map[string]any
+				if json.Unmarshal(raw, &f) == nil {
+					rec.mu.Lock()
+					rec.frames = append(rec.frames, f)
+					rec.mu.Unlock()
+				}
+			}
+		}()
+		return rec
+	}
+	hasFrame := func(rec *frameRecorder, pred func(map[string]any) bool) bool {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		for _, f := range rec.frames {
+			if pred(f) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// =========================================================================
+	// #3 & #20: Engine connects on /api/v1/ws WITHOUT prior POST /machines ->
+	//           persisted in PG, appears in machine_list as shipped MachineInfo,
+	//           and immediately bindable to a Project!
+	// =========================================================================
+	aliceWorkWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+mintTicket(aliceTok, "guild"), nil)
+	if err != nil {
+		t.Fatalf("dial alice work ws: %v", err)
+	}
+	defer aliceWorkWS.Close()
+	aliceWorkRec := startReader(aliceWorkWS)
+
+	machineID := "WORKSTATION-A"
+	mTicket := mintTicket(aliceTok, "")
+	mURL := wsBase + "/api/v1/ws?ticket=" + mTicket +
+		"&machine_id=" + machineID +
+		"&machine_name=Alice+Workstation" +
+		"&machine_fingerprint=fp-alice-1" +
+		"&machine_os=linux" +
+		"&machine_os_version=6.8" +
+		"&machine_app_version=0.8.0" +
+		"&instance_id=" + crypto.UUIDv7()
+	aliceMachineWS, _, err := websocket.DefaultDialer.Dial(mURL, nil)
+	if err != nil {
+		t.Fatalf("dial alice machine ws: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "alice machine online", func() bool {
+		return app.LiveHub.MachineOnline(machineID)
+	})
+
+	// Verify machine row was persisted in PG with session_hash and metadata.
+	var dbOwner, dbLabel, dbOS, dbSessHash string
+	if err := pool.QueryRow(ctx,
+		`SELECT user_id::text, COALESCE(label,''), COALESCE(os,''), COALESCE(session_hash,'') FROM machines WHERE machine_id = $1`,
+		machineID,
+	).Scan(&dbOwner, &dbLabel, &dbOS, &dbSessHash); err != nil {
+		t.Fatalf("machine not persisted in PG on WS connect: %v", err)
+	}
+	if dbOwner != aliceID || dbLabel != "Alice Workstation" || dbOS != "linux" || dbSessHash != crypto.SHA256HexString(aliceTok) {
+		t.Fatalf("unexpected persisted machine row: owner=%s label=%q os=%q hash=%q", dbOwner, dbLabel, dbOS, dbSessHash)
+	}
+
+	// Verify live machine_list arrived using shipped MachineInfo shape (#20) and NOT raw MachineRow!
+	waitForCondition(t, 3*time.Second, "machine_list with MachineInfo shape", func() bool {
+		return hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			if f["type"] != "machine_list" {
+				return false
+			}
+			list, _ := f["machines"].([]any)
+			for _, raw := range list {
+				m, _ := raw.(map[string]any)
+				if m["machine_id"] == machineID && m["name"] == "Alice Workstation" && m["connected"] == true {
+					if _, hasLabel := m["label"]; hasLabel {
+						t.Errorf("machine_list leaked raw MachineRow field 'label': %v", m)
+					}
+					if _, hasOnline := m["online"]; hasOnline {
+						t.Errorf("machine_list leaked raw MachineRow field 'online': %v", m)
+					}
+					if m["os"] == "linux" && m["os_version"] == "6.8" && m["app_version"] == "0.8.0" &&
+						m["first_connected_at"] != nil && m["last_connected_at"] != nil && m["last_seen_at"] != nil {
+						return true
+					}
+				}
+			}
+			return false
+		})
+	})
+
+	// Project creation bound to the WS-registered machine must succeed immediately!
+	st, projResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/projects", aliceTok, map[string]any{
+		"name":       "Core API",
+		"folder":     "/home/user/core-api",
+		"machine_id": machineID,
+	})
+	if st != http.StatusOK {
+		t.Fatalf("POST /work/projects for WS-registered machine failed: %d %v", st, projResp)
+	}
+
+	// =========================================================================
+	// #2: Durable machine ownership check (even when offline) + RPC owner check
+	// =========================================================================
+	// While Alice's machine is online, Bob cannot dispatch MachineRequest to it.
+	bobCtx := auth.WithUser(ctx, &auth.User{ID: bobID, OrgID: orgID, Role: "member"})
+	if _, err := app.LiveHub.MachineRequest(bobCtx, machineID, orgID, "fs_home", nil, time.Second); err != hub.ErrForeignOwner {
+		t.Fatalf("expected ErrForeignOwner for Bob MachineRequest, got %v", err)
+	}
+	// Bob also gets 403 trying to connect with Alice's machine_id while online.
+	_, bobMachResp1, bobMachErr1 := websocket.DefaultDialer.Dial(
+		wsBase+"/api/v1/ws?ticket="+mintTicket(bobTok, "")+"&machine_id="+machineID, nil,
+	)
+	if bobMachErr1 == nil || bobMachResp1 == nil || bobMachResp1.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for Bob claiming Alice's online machine, got err=%v resp=%v", bobMachErr1, bobMachResp1)
+	}
+
+	// Disconnect Alice's machine so it is OFFLINE, then verify Bob STILL gets 403 from durable DB check!
+	_ = aliceMachineWS.Close()
+	waitForCondition(t, 3*time.Second, "alice machine offline", func() bool {
+		return !app.LiveHub.MachineOnline(machineID)
+	})
+	_, bobMachResp2, bobMachErr2 := websocket.DefaultDialer.Dial(
+		wsBase+"/api/v1/ws?ticket="+mintTicket(bobTok, "")+"&machine_id="+machineID, nil,
+	)
+	if bobMachErr2 == nil || bobMachResp2 == nil || bobMachResp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for Bob claiming Alice's offline durable machine, got err=%v resp=%v", bobMachErr2, bobMachResp2)
+	}
+
+	// =========================================================================
+	// #1, #6, #12, #13, #24: Initial sync (archived_thread_list, agent_list,
+	// routine_list), live routine updates, dedicated notify channels, and
+	// live broadcast authorization.
+	// =========================================================================
+	// Create active chat, archived chat, legacy agent, agent_thread, agent_run, and member routine for Alice.
+	st, activeThr := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads", aliceTok, map[string]any{})
+	if st != http.StatusOK {
+		t.Fatalf("create alice active thread: %d %v", st, activeThr)
+	}
+	aliceChatID := activeThr["id"].(string)
+
+	st, archThr := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads", aliceTok, map[string]any{})
+	if st != http.StatusOK {
+		t.Fatalf("create alice archived thread: %d %v", st, archThr)
+	}
+	aliceArchChatID := archThr["id"].(string)
+	st, _ = doJSON(t, http.MethodPatch, srv.URL+"/api/v1/work/threads/"+aliceArchChatID, aliceTok, map[string]any{"archived": true})
+	if st != http.StatusOK {
+		t.Fatalf("archive alice thread: %d", st)
+	}
+
+	// Seed an Agent + AgentThread + AgentRun for #24 and #5.
+	agentID := crypto.UUIDv7()
+	agentThreadID := crypto.UUIDv7()
+	runID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, description, model, tools_mode, visibility, status)
+		 VALUES ($1, $2, $3, 'Research Agent', 'Finds docs', 'claude-sonnet-4', 'all', 'org', 'active')`,
+		agentID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agent_threads (id, agent_id, user_id, chat_id, title, type)
+		 VALUES ($1, $2, $3, $4, 'Research Thread', 'user')`,
+		agentThreadID, agentID, aliceID, aliceChatID,
+	); err != nil {
+		t.Fatalf("seed agent_thread: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agent_runs (id, agent_id, user_id, thread_id, depth, trigger, status, tokens, internal)
+		 VALUES ($1, $2, $3, $4, 0, 'message', 'succeeded', 250, false)`,
+		runID, agentID, aliceID, agentThreadID,
+	); err != nil {
+		t.Fatalf("seed agent_run: %v", err)
+	}
+
+	// Create a Member-owned Routine for Alice.
+	st, routineResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines", aliceTok, map[string]any{
+		"name":     "Morning Summary",
+		"kind":     "cron",
+		"schedule": "0 9 * * *",
+		"timezone": "UTC",
+		"prompt":   "Summarize open work.",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create routine failed: %d %v", st, routineResp)
+	}
+	routineID := routineResp["routine"].(map[string]any)["id"].(string)
+
+	// Send initial sync on Alice's Work WS and verify #12, #24, #6!
+	_ = aliceWorkWS.WriteJSON(map[string]any{"type": "sync", "chat_id": aliceChatID})
+	waitForCondition(t, 3*time.Second, "alice initial sync frames (#12, #24, #6)", func() bool {
+		hasArch := hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			if f["type"] != "archived_thread_list" {
+				return false
+			}
+			chats, _ := f["chats"].([]any)
+			for _, c := range chats {
+				if c.(map[string]any)["id"] == aliceArchChatID {
+					return true
+				}
+			}
+			return false
+		})
+		hasAgents := hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			if f["type"] != "agent_list" {
+				return false
+			}
+			agents, _ := f["agents"].([]any)
+			for _, a := range agents {
+				if a.(map[string]any)["id"] == agentID {
+					return true
+				}
+			}
+			return false
+		})
+		hasRoutines := hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			if f["type"] != "routine_list" {
+				return false
+			}
+			list, _ := f["routines"].([]any)
+			for _, raw := range list {
+				r, _ := raw.(map[string]any)
+				if r["id"] == routineID {
+					for _, reqKey := range []string{
+						"id", "agent_id", "owner_user_id", "delivery_chat_id", "name",
+						"prompt", "schedule", "timezone", "delivery", "enabled", "paused",
+						"consecutive_failures", "last_failure_at", "auto_paused_at",
+						"next_run_at", "last_run_at", "created_at", "updated_at",
+					} {
+						if _, ok := r[reqKey]; !ok {
+							t.Errorf("routine_list row missing required key %q: %v", reqKey, r)
+						}
+					}
+					return true
+				}
+			}
+			return false
+		})
+		hasSyncDone := hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			return f["type"] == "sync_done" && f["chat_id"] == aliceChatID
+		})
+		return hasArch && hasAgents && hasRoutines && hasSyncDone
+	})
+
+	// Pause routine -> live routine_list pushed with paused=true (#6).
+	st, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines/"+routineID+"/pause", aliceTok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("pause routine failed: %d", st)
+	}
+	waitForCondition(t, 3*time.Second, "live routine_list push after pause", func() bool {
+		return hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			if f["type"] != "routine_list" {
+				return false
+			}
+			list, _ := f["routines"].([]any)
+			for _, raw := range list {
+				r, _ := raw.(map[string]any)
+				if r["id"] == routineID && r["paused"] == true && r["enabled"] == false {
+					return true
+				}
+			}
+			return false
+		})
+	})
+
+	// Bob connects a Work WS and tries to sync Alice's chat -> must NOT receive Alice's deltas (#1)!
+	bobWorkWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+mintTicket(bobTok, "guild"), nil)
+	if err != nil {
+		t.Fatalf("dial bob work ws: %v", err)
+	}
+	defer bobWorkWS.Close()
+	bobWorkRec := startReader(bobWorkWS)
+
+	_ = bobWorkWS.WriteJSON(map[string]any{"type": "sync", "chat_id": aliceChatID})
+	// Wait for Bob's workspace sync to finish (ping/pong barrier).
+	_ = bobWorkWS.WriteJSON(map[string]any{"type": "ping"})
+	waitForCondition(t, 3*time.Second, "bob pong after rejected sync", func() bool {
+		return hasFrame(bobWorkRec, func(f map[string]any) bool { return f["type"] == "pong" })
+	})
+
+	// Stream a live delta on Alice's chat -> Alice gets it, Bob NEVER gets it!
+	app.LiveHub.OnLiveDelta(aliceChatID, crypto.UUIDv7(), "delta", "alice-only-secret")
+	waitForCondition(t, 3*time.Second, "alice receives live_frame delta", func() bool {
+		return hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			return f["type"] == "live_frame" && f["chat_id"] == aliceChatID
+		})
+	})
+	_ = bobWorkWS.WriteJSON(map[string]any{"type": "ping"})
+	time.Sleep(100 * time.Millisecond)
+	if hasFrame(bobWorkRec, func(f map[string]any) bool {
+		return (f["type"] == "live_frame" || f["type"] == "thread_state") && f["chat_id"] == aliceChatID
+	}) {
+		t.Fatal("unauthorized Bob received Alice's thread_state or live_frame!")
+	}
+
+	// =========================================================================
+	// #5: Activity subscriptions on Control Center WS + live NOTIFY + access checks
+	// =========================================================================
+	aliceCtrlWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+mintTicket(aliceTok, "control"), nil)
+	if err != nil {
+		t.Fatalf("dial alice control ws: %v", err)
+	}
+	defer aliceCtrlWS.Close()
+	aliceCtrlRec := startReader(aliceCtrlWS)
+
+	_ = aliceCtrlWS.WriteJSON(map[string]any{
+		"type":             "sync",
+		"chat_id":          nil,
+		"activity_list":    map[string]any{"period": "7d", "query": "", "background": false, "limit": 50},
+		"activity_chat_id": aliceChatID,
+		"run_id":           runID,
+	})
+	waitForCondition(t, 3*time.Second, "alice control initial activity_list, activity_conversation, activity_run", func() bool {
+		hasActList := hasFrame(aliceCtrlRec, func(f map[string]any) bool {
+			if f["type"] != "activity_list" {
+				return false
+			}
+			convs, _ := f["conversations"].([]any)
+			for _, raw := range convs {
+				c, _ := raw.(map[string]any)
+				if c["id"] == aliceChatID {
+					if _, ok := c["tokens_in"]; !ok {
+						t.Errorf("activity_list row missing tokens_in: %v", c)
+					}
+					return true
+				}
+			}
+			return false
+		})
+		hasActConv := hasFrame(aliceCtrlRec, func(f map[string]any) bool {
+			return f["type"] == "activity_conversation" && f["chat_id"] == aliceChatID && f["detail"] != nil
+		})
+		hasActRun := hasFrame(aliceCtrlRec, func(f map[string]any) bool {
+			if f["type"] != "activity_run" {
+				return false
+			}
+			runObj, _ := f["run"].(map[string]any)
+			return runObj != nil && runObj["id"] == runID && f["counts"] != nil
+		})
+		return hasActList && hasActConv && hasActRun
+	})
+
+	// Bob (non-admin) syncing Alice's Activity conversation & run must receive detail:null & activity_run_unavailable!
+	bobCtrlWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+mintTicket(bobTok, "control"), nil)
+	if err != nil {
+		t.Fatalf("dial bob control ws: %v", err)
+	}
+	defer bobCtrlWS.Close()
+	bobCtrlRec := startReader(bobCtrlWS)
+
+	_ = bobCtrlWS.WriteJSON(map[string]any{
+		"type":             "sync",
+		"chat_id":          nil,
+		"activity_chat_id": aliceChatID,
+		"run_id":           runID,
+	})
+	waitForCondition(t, 3*time.Second, "bob denied foreign activity conversation & run", func() bool {
+		hasNullConv := hasFrame(bobCtrlRec, func(f map[string]any) bool {
+			if f["type"] != "activity_conversation" || f["chat_id"] != aliceChatID {
+				return false
+			}
+			_, hasDetail := f["detail"]
+			return hasDetail && f["detail"] == nil
+		})
+		hasRunUnavail := hasFrame(bobCtrlRec, func(f map[string]any) bool {
+			return f["type"] == "activity_run_unavailable" && f["run_id"] == runID
+		})
+		return hasNullConv && hasRunUnavail
+	})
+
+	// Trigger live NOTIFY on guild_activity_list & guild_thread_events -> Alice Control WS receives fresh updates!
+	beforeCtrlCount := func() int {
+		aliceCtrlRec.mu.Lock()
+		defer aliceCtrlRec.mu.Unlock()
+		return len(aliceCtrlRec.frames)
+	}()
+	_ = db.Notify(ctx, pool, "guild_thread_events", aliceChatID)
+	waitForCondition(t, 3*time.Second, "live activity update on guild_thread_events", func() bool {
+		aliceCtrlRec.mu.Lock()
+		defer aliceCtrlRec.mu.Unlock()
+		for _, f := range aliceCtrlRec.frames[beforeCtrlCount:] {
+			if f["type"] == "activity_conversation" && f["chat_id"] == aliceChatID {
+				return true
+			}
+		}
+		return false
+	})
+
+	// =========================================================================
+	// #4: Admin demotion clears org-wide Activity subscriptions immediately,
+	//     and session revocation sends auth_required (session_revoked) & closes!
+	// =========================================================================
+	// Seed a Bob-owned run + chat so when Alice is demoted from admin -> member,
+	// her org-wide Activity subscriptions watching Bob's chat/run become unavailable!
+	st, bobThr := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads", bobTok, map[string]any{})
+	if st != http.StatusOK {
+		t.Fatalf("create bob thread: %d %v", st, bobThr)
+	}
+	bobChatID := bobThr["id"].(string)
+	bobAgentThreadID := crypto.UUIDv7()
+	bobRunID := crypto.UUIDv7()
+	_, _ = pool.Exec(ctx,
+		`INSERT INTO agent_threads (id, agent_id, user_id, chat_id, title, type) VALUES ($1, $2, $3, $4, 'Bob Thread', 'user')`,
+		bobAgentThreadID, agentID, bobID, bobChatID,
+	)
+	_, _ = pool.Exec(ctx,
+		`INSERT INTO agent_runs (id, agent_id, user_id, thread_id, depth, trigger, status, tokens, internal) VALUES ($1, $2, $3, $4, 0, 'message', 'running', 10, false)`,
+		bobRunID, agentID, bobID, bobAgentThreadID,
+	)
+
+	// Alice (still admin) watches org-wide activity_list + Bob's run & conversation.
+	_ = aliceCtrlWS.WriteJSON(map[string]any{
+		"type":             "sync",
+		"chat_id":          nil,
+		"activity_list":    map[string]any{"period": "7d", "query": "", "background": true, "limit": 50},
+		"activity_chat_id": bobChatID,
+		"run_id":           bobRunID,
+	})
+	waitForCondition(t, 3*time.Second, "admin alice watches bob run", func() bool {
+		return hasFrame(aliceCtrlRec, func(f map[string]any) bool {
+			runObj, _ := f["run"].(map[string]any)
+			return f["type"] == "activity_run" && runObj != nil && runObj["id"] == bobRunID
+		})
+	})
+
+	// Demote Alice in PostgreSQL from admin -> member!
+	if _, err := pool.Exec(ctx, `UPDATE users SET role = 'member' WHERE id = $1`, aliceID); err != nil {
+		t.Fatalf("demote alice: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "demoted alice receives activity_list_unavailable & activity_run_unavailable", func() bool {
+		hasListUnavail := hasFrame(aliceCtrlRec, func(f map[string]any) bool {
+			return f["type"] == "activity_list_unavailable"
+		})
+		hasRunUnavail := hasFrame(aliceCtrlRec, func(f map[string]any) bool {
+			return f["type"] == "activity_run_unavailable" && f["run_id"] == bobRunID
+		})
+		return hasListUnavail && hasRunUnavail
+	})
+
+	// Revoke Alice's session (bump auth_generation) -> BOTH Alice WS connections receive
+	// {"type":"auth_required","reason":"session_revoked"} and close immediately!
+	if _, err := pool.Exec(ctx, `UPDATE users SET auth_generation = auth_generation + 1 WHERE id = $1`, aliceID); err != nil {
+		t.Fatalf("bump auth_generation: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "revoked alice work ws receives auth_required session_revoked", func() bool {
+		return hasFrame(aliceWorkRec, func(f map[string]any) bool {
+			return f["type"] == "auth_required" && f["reason"] == "session_revoked"
+		})
+	})
+	select {
+	case <-aliceWorkRec.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected revoked alice work ws to close immediately")
+	}
+	select {
+	case <-aliceCtrlRec.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected revoked alice control ws to close immediately")
 	}
 }

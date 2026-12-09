@@ -77,17 +77,22 @@ var surfaceFrames = map[string]map[string]bool{
 
 // SocketSink is the thread-safe outbound queue feeding one WebSocket connection's writer goroutine.
 type SocketSink struct {
-	mu           sync.Mutex
-	surface      string
-	features     map[string]bool
-	viewSet      bool
-	viewChatID   string
-	queue        []SocketOutput
-	overloaded   bool
-	authRequired bool
-	shutdown     bool
-	dead         bool
-	wake         chan struct{}
+	mu                 sync.Mutex
+	surface            string
+	features           map[string]bool
+	viewSet            bool
+	viewChatID         string
+	activityListQuery  *ActivityListQuery
+	activityChatID     string
+	activityRunID      string
+	activityRunChatID  string
+	queue              []SocketOutput
+	overloaded         bool
+	authRequired       bool
+	authRequiredReason string
+	shutdown           bool
+	dead               bool
+	wake               chan struct{}
 }
 
 // NewSocketSink creates a SocketSink scoped to optional surface ("", "work", "control").
@@ -105,6 +110,13 @@ func NewSocketSink(surface string, features []string) *SocketSink {
 	}
 }
 
+// Surface returns the client surface scope ("", "work", or "control").
+func (s *SocketSink) Surface() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.surface
+}
+
 // SetView updates the chat ID this member socket is currently viewing ("" means no chat).
 func (s *SocketSink) SetView(chatID string) {
 	s.mu.Lock()
@@ -114,12 +126,12 @@ func (s *SocketSink) SetView(chatID string) {
 }
 
 // MatchesChat reports whether per-chat frames for chatID should be sent to this socket.
-// Before the first sync frame, the socket receives all chats for its user.
+// Returns false whenever the socket has not synced a chat or has no open chat.
 func (s *SocketSink) MatchesChat(chatID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.viewSet {
-		return true
+	if !s.viewSet || s.viewChatID == "" || chatID == "" {
+		return false
 	}
 	return s.viewChatID == chatID
 }
@@ -131,6 +143,74 @@ func (s *SocketSink) CurrentView() (string, bool) {
 	return s.viewChatID, s.viewSet
 }
 
+// SetActivityList sets or clears the socket's active Activity conversation list subscription.
+func (s *SocketSink) SetActivityList(q *ActivityListQuery) {
+	s.mu.Lock()
+	if q == nil {
+		s.activityListQuery = nil
+	} else {
+		cp := *q
+		s.activityListQuery = &cp
+	}
+	s.mu.Unlock()
+}
+
+// ActivityListQuery returns a copy of the socket's active Activity list query, or nil if unsubscribed.
+func (s *SocketSink) ActivityListQuery() *ActivityListQuery {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activityListQuery == nil {
+		return nil
+	}
+	cp := *s.activityListQuery
+	return &cp
+}
+
+// SetActivityChat sets or clears the Activity conversation chat ID this socket is watching.
+func (s *SocketSink) SetActivityChat(chatID string) {
+	s.mu.Lock()
+	s.activityChatID = chatID
+	s.mu.Unlock()
+}
+
+// ActivityChatID returns the Activity conversation chat ID currently watched by this socket.
+func (s *SocketSink) ActivityChatID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activityChatID
+}
+
+// SetActivityRun sets or clears the Activity run ID this socket is watching.
+func (s *SocketSink) SetActivityRun(runID string) {
+	s.mu.Lock()
+	s.activityRunID = runID
+	if runID == "" {
+		s.activityRunChatID = ""
+	}
+	s.mu.Unlock()
+}
+
+// ActivityRunID returns the Activity run ID currently watched by this socket.
+func (s *SocketSink) ActivityRunID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activityRunID
+}
+
+// SetActivityRunChat records the backing chat ID for the currently watched Activity run.
+func (s *SocketSink) SetActivityRunChat(chatID string) {
+	s.mu.Lock()
+	s.activityRunChatID = chatID
+	s.mu.Unlock()
+}
+
+// ActivityRunChatID returns the backing chat ID for the currently watched Activity run.
+func (s *SocketSink) ActivityRunChatID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activityRunChatID
+}
+
 // Send enqueues a normal live ServerFrame.
 func (s *SocketSink) Send(frame ServerFrame) bool {
 	if frame.Type == "auth_required" {
@@ -140,6 +220,9 @@ func (s *SocketSink) Send(frame ServerFrame) bool {
 			return false
 		}
 		s.authRequired = true
+		if frame.Reason != "" {
+			s.authRequiredReason = frame.Reason
+		}
 		s.mu.Unlock()
 		s.signal()
 		return true
@@ -186,14 +269,14 @@ func (s *SocketSink) Wake() <-chan struct{} {
 }
 
 // Drain returns all queued outputs and current terminal latches atomically.
-func (s *SocketSink) Drain() (items []SocketOutput, authRequired, overloaded, shutdown, dead bool) {
+func (s *SocketSink) Drain() (items []SocketOutput, authRequired bool, authReason string, overloaded, shutdown, dead bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.queue) > 0 {
 		items = s.queue
 		s.queue = nil
 	}
-	return items, s.authRequired, s.overloaded, s.shutdown, s.dead
+	return items, s.authRequired, s.authRequiredReason, s.overloaded, s.shutdown, s.dead
 }
 
 func (s *SocketSink) enqueue(out SocketOutput) bool {

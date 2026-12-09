@@ -113,4 +113,74 @@ describe("chat writes", () => {
     expect(calls[0].init.method).toBe("PATCH");
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ title: "New" });
   });
+
+  it("accepts a string task_id when compacting a chat", async () => {
+    const calls = setup(() => json({ task_id: "task-compact-42", seq: 19 }));
+    const { compactChat } = await import("./chats");
+    expect(await compactChat("c1")).toEqual({ started: true, seq: 19 });
+    expect(calls[0].url).toBe("/api/v1/threads/c1/compact");
+    expect(calls[0].init.method).toBe("POST");
+  });
+
+  it("accepts a positive safe integer task_id when compacting a chat", async () => {
+    setup(() => json({ task_id: 7, seq: 11 }));
+    const { compactChat } = await import("./chats");
+    expect(await compactChat("c1")).toEqual({ started: true, seq: 11 });
+  });
+
+  it("handles synchronous compacted responses with or without task_id", async () => {
+    setup(() =>
+      json({
+        ok: true,
+        task_id: "task-compact-9",
+        compacted: true,
+        status: "compacted",
+        seq: 25,
+      }),
+    );
+    const { compactChat } = await import("./chats");
+    expect(await compactChat("c1")).toEqual({ started: true, seq: 25, compacted: true });
+
+    setup(() => json({ ok: true, compacted: true, status: "compacted", task_id: null, seq: 26 }));
+    expect(await compactChat("c1")).toEqual({ started: true, seq: 26, compacted: true });
+
+    setup(() => json({ ok: true, compacted: true, status: "compacted", seq: 27 }));
+    expect(await compactChat("c1")).toEqual({ started: true, seq: 27, compacted: true });
+  });
+
+  it("handles noop compaction responses with the server reason", async () => {
+    setup(() =>
+      json({
+        ok: false,
+        compacted: false,
+        status: "noop",
+        reason: "harness did not confirm compaction",
+        seq: 30,
+      }),
+    );
+    const { compactChat } = await import("./chats");
+    expect(await compactChat("c1")).toEqual({
+      started: false,
+      confirmedNotNeeded: true,
+      reason: "harness did not confirm compaction",
+    });
+
+    setup(() => json({ ok: false, compacted: false, reason: "nothing to compact", seq: 31 }));
+    expect(await compactChat("c1")).toEqual({
+      started: false,
+      confirmedNotNeeded: true,
+      reason: "nothing to compact",
+    });
+  });
+
+  it("rejects malformed compaction task_id values", async () => {
+    const { compactChat } = await import("./chats");
+    const { ApiError } = await import("./request");
+
+    setup(() => json({ task_id: 0 }));
+    await expect(compactChat("c1")).rejects.toThrow(ApiError);
+
+    setup(() => json({ task_id: "   " }));
+    await expect(compactChat("c1")).rejects.toThrow("Invalid compaction task response");
+  });
 });

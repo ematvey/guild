@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/internal/config"
+	"guild.dev/server/internal/crypto"
 	"guild.dev/server/internal/db"
 	"guild.dev/server/internal/org"
 	"guild.dev/server/internal/s3"
@@ -91,6 +92,7 @@ type Runtime struct {
 	// Optional test tuning hooks.
 	admissionAbsentWindow time.Duration
 	pollBackoff           time.Duration
+	persistRetryBackoff   time.Duration
 }
 
 // RuntimeOption configures optional collaborators on Runtime.
@@ -103,6 +105,7 @@ func WithStreamSink(s StreamSink) RuntimeOption               { return func(r *R
 func WithTurnEndedHook(h TurnEndedHook) RuntimeOption         { return func(r *Runtime) { r.onTurnEnded = h } }
 func WithAdmissionToken(fn AdmissionTokenProvider) RuntimeOption { return func(r *Runtime) { r.admissionTok = fn } }
 func WithLogger(l *slog.Logger) RuntimeOption                 { return func(r *Runtime) { r.logger = l } }
+func WithPersistRetryBackoff(d time.Duration) RuntimeOption   { return func(r *Runtime) { r.persistRetryBackoff = d } }
 
 // NewRuntime creates a hosted kagent Turn orchestrator.
 func NewRuntime(
@@ -126,6 +129,7 @@ func NewRuntime(
 		compactionCache:       make(map[string]*threads.CompactionResult),
 		admissionAbsentWindow: 30 * time.Second,
 		pollBackoff:           100 * time.Millisecond,
+		persistRetryBackoff:   50 * time.Millisecond,
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -270,6 +274,9 @@ func (r *Runtime) Recover(ctx context.Context) error {
 }
 
 func (r *Runtime) recoverRunningCommand(cmd *threads.KagentCommand) {
+	if err := r.projectHostedRun(r.ctx, cmd, nil); err != nil {
+		r.logger.Warn("project hosted run recovery admission failed", "chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+	}
 	if cmd.KagentTaskID != nil && *cmd.KagentTaskID != "" {
 		r.followTask(cmd, true, TaskUsage{})
 		return
@@ -307,7 +314,9 @@ func (r *Runtime) cancelAndAwaitSettlement(ctx context.Context, cmd *threads.Kag
 		if err == nil && task != nil && IsTerminalState(task.Status.State) {
 			tid := taskID
 			cmd.KagentTaskID = &tid
-			r.settle(cmd, task, ParseTaskUsage(task.Metadata))
+			if serr := r.settle(cmd, task, ParseTaskUsage(task.Metadata)); serr != nil {
+				return false
+			}
 			return true
 		}
 		return false
@@ -337,8 +346,7 @@ func (r *Runtime) cancelAndAwaitSettlement(ctx context.Context, cmd *threads.Kag
 				bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
 				if task, err := r.client.GetTask(ctx, cmd.KagentTarget, *cur.KagentTaskID, bearer, ""); err == nil && task != nil && IsTerminalState(task.Status.State) {
 					cmd.KagentTaskID = cur.KagentTaskID
-					r.settle(cmd, task, ParseTaskUsage(task.Metadata))
-					return nil
+					return r.settle(cmd, task, ParseTaskUsage(task.Metadata))
 				}
 			}
 		}
@@ -390,7 +398,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	ctx := r.ctx
 	session, err := r.store.GetSession(ctx, cmd.OrgID, cmd.ChatID)
 	if err != nil {
-		r.settle(cmd, nil, TaskUsage{})
+		_ = r.settle(cmd, nil, TaskUsage{})
 		return
 	}
 	target := cmd.KagentTarget
@@ -398,10 +406,15 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 		target = *session.Agent
 	}
 	if target == "" {
-		r.settle(cmd, nil, TaskUsage{})
+		_ = r.settle(cmd, nil, TaskUsage{})
 		return
 	}
 	cmd.KagentTarget = target
+
+	// Project the running hosted Run into agent_runs on Turn admission.
+	if err := r.projectHostedRun(ctx, cmd, nil); err != nil {
+		r.logger.Warn("project hosted run admission failed", "chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+	}
 
 	var sessionID string
 	if session.SessionID != nil {
@@ -469,9 +482,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	}
 
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
-	var finalTask *A2ATask
-	var latestUsage TaskUsage
-	var textBuf, thinkBuf strings.Builder
+	acc := newStreamAccumulator()
 
 	streamErr := r.client.SendStreamingMessage(ctx, target, msg, bearer, "", func(update A2AUpdate) error {
 		taskID, ctxID := extractUpdateIDs(update)
@@ -496,13 +507,14 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 				}
 			}
 		}
-		r.observeUpdate(ctx, cmd, update, &textBuf, &thinkBuf, &finalTask, &latestUsage)
+		r.observeUpdate(ctx, cmd, update, acc)
 		return nil
 	})
 
 	// If the upstream Session went missing (G05), create/re-send on a fresh Session and record restoration event.
 	if errors.Is(streamErr, ErrSessionNotFound) && sessionID != "" {
 		msg.ContextID = ""
+		acc = newStreamAccumulator()
 		streamErr = r.client.SendStreamingMessage(ctx, target, msg, bearer, "", func(update A2AUpdate) error {
 			taskID, ctxID := extractUpdateIDs(update)
 			if ctxID != "" && ctxID != sessionID {
@@ -515,7 +527,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 				tid := taskID
 				cmd.KagentTaskID = &tid
 			}
-			r.observeUpdate(ctx, cmd, update, &textBuf, &thinkBuf, &finalTask, &latestUsage)
+			r.observeUpdate(ctx, cmd, update, acc)
 			return nil
 		})
 	}
@@ -528,99 +540,379 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	}
 
 	// Check if Task paused for HITL (approval or ask_user).
-	if finalTask != nil && IsInputRequiredState(finalTask.Status.State) {
-		r.handlePause(ctx, cmd, finalTask)
+	if acc.finalTask != nil && IsInputRequiredState(acc.finalTask.Status.State) {
+		r.handlePause(ctx, cmd, acc.finalTask)
 		return
 	}
 
-	if finalTask != nil && IsTerminalState(finalTask.Status.State) {
-		usage := ParseTaskUsage(finalTask.Metadata)
-		if !usage.Known {
-			usage = latestUsage
-		}
-		r.settle(cmd, finalTask, usage)
+	if acc.finalTask != nil && IsTerminalState(acc.finalTask.Status.State) {
+		settledTask, usage := r.finalizeTerminalTask(ctx, cmd, bearer, acc)
+		_ = r.settle(cmd, settledTask, usage)
 		return
 	}
 
 	if cmd.KagentTaskID != nil && *cmd.KagentTaskID != "" {
-		r.followTask(cmd, false, latestUsage)
+		r.followTask(cmd, false, acc.latestUsage)
 		return
 	}
 	r.recoverUncertainAdmission(cmd, sessionID)
+}
+
+type streamAccumulator struct {
+	order                []string
+	artifacts            map[string]A2AArtifact
+	finalTask            *A2ATask
+	receivedTerminalTask bool
+	latestUsage          TaskUsage
+	liveText             string
+	liveThink            string
+}
+
+func newStreamAccumulator() *streamAccumulator {
+	return &streamAccumulator{
+		artifacts: make(map[string]A2AArtifact),
+	}
+}
+
+func cloneMetadata(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func mergeMetadata(dst, src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return dst
+	}
+	out := cloneMetadata(dst)
+	if out == nil {
+		out = make(map[string]any, len(src))
+	}
+	for k, v := range src {
+		if k == "kagent.dev/a2a/reasoning-summary" {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func cloneParts(parts []A2APart) []A2APart {
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make([]A2APart, len(parts))
+	for i, p := range parts {
+		cp := p
+		cp.Metadata = cloneMetadata(p.Metadata)
+		out[i] = cp
+	}
+	return out
+}
+
+func cloneArtifact(art A2AArtifact) A2AArtifact {
+	return A2AArtifact{
+		ArtifactID: art.ArtifactID,
+		Parts:      cloneParts(art.Parts),
+		Metadata:   cloneMetadata(art.Metadata),
+	}
+}
+
+func cloneArtifacts(arts []A2AArtifact) []A2AArtifact {
+	if len(arts) == 0 {
+		return nil
+	}
+	out := make([]A2AArtifact, len(arts))
+	for i, art := range arts {
+		out[i] = cloneArtifact(art)
+	}
+	return out
+}
+
+func cloneTask(t *A2ATask) *A2ATask {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	cp.Artifacts = cloneArtifacts(t.Artifacts)
+	cp.Metadata = cloneMetadata(t.Metadata)
+	return &cp
+}
+
+func (a *streamAccumulator) applyArtifactUpdate(upd *A2AArtifactUpdate) {
+	art := cloneArtifact(upd.Artifact)
+	artID := art.ArtifactID
+	if artID == "" {
+		artID = "stream-artifact"
+		art.ArtifactID = artID
+	}
+	if upd.Append {
+		if prev, ok := a.artifacts[artID]; ok {
+			prev.Parts = append(prev.Parts, art.Parts...)
+			prev.Metadata = mergeMetadata(prev.Metadata, art.Metadata)
+			a.artifacts[artID] = prev
+			return
+		}
+	}
+	if _, exists := a.artifacts[artID]; !exists {
+		a.order = append(a.order, artID)
+	}
+	a.artifacts[artID] = art
+}
+
+func (a *streamAccumulator) syncFromTask(task *A2ATask) {
+	if task == nil || len(task.Artifacts) == 0 {
+		return
+	}
+	a.order = a.order[:0]
+	clear(a.artifacts)
+	for i, raw := range task.Artifacts {
+		art := cloneArtifact(raw)
+		artID := art.ArtifactID
+		if artID == "" {
+			artID = fmt.Sprintf("task-artifact-%d", i)
+			art.ArtifactID = artID
+		}
+		if _, exists := a.artifacts[artID]; !exists {
+			a.order = append(a.order, artID)
+		}
+		a.artifacts[artID] = art
+	}
+}
+
+func (a *streamAccumulator) orderedArtifacts() []A2AArtifact {
+	if len(a.order) == 0 {
+		return nil
+	}
+	out := make([]A2AArtifact, 0, len(a.order))
+	for _, id := range a.order {
+		if art, ok := a.artifacts[id]; ok {
+			out = append(out, cloneArtifact(art))
+		}
+	}
+	return out
+}
+
+func artifactHasContent(art A2AArtifact) bool {
+	if AnswerText(art.Parts) != "" || ReasoningSummary(art) != "" {
+		return true
+	}
+	return len(art.Parts) > 0
+}
+
+func artifactIsRicher(candidate, existing A2AArtifact) bool {
+	candText := AnswerText(candidate.Parts)
+	existText := AnswerText(existing.Parts)
+	if existText == "" && candText != "" {
+		return true
+	}
+	candThink := ReasoningSummary(candidate)
+	existThink := ReasoningSummary(existing)
+	if existThink == "" && candThink != "" && existText == "" {
+		return true
+	}
+	return len(existing.Parts) == 0 && len(candidate.Parts) > 0
+}
+
+func (a *streamAccumulator) mergedArtifacts(base []A2AArtifact) []A2AArtifact {
+	if len(a.artifacts) == 0 {
+		return cloneArtifacts(base)
+	}
+	if len(base) == 0 {
+		return a.orderedArtifacts()
+	}
+	out := make([]A2AArtifact, 0, len(base)+len(a.order))
+	seen := make(map[string]struct{}, len(base))
+	for _, raw := range base {
+		art := cloneArtifact(raw)
+		if art.ArtifactID != "" {
+			seen[art.ArtifactID] = struct{}{}
+			if streamed, ok := a.artifacts[art.ArtifactID]; ok {
+				if artifactIsRicher(streamed, art) {
+					merged := cloneArtifact(streamed)
+					merged.Metadata = mergeMetadata(merged.Metadata, art.Metadata)
+					art = merged
+				} else {
+					art.Metadata = mergeMetadata(streamed.Metadata, art.Metadata)
+				}
+			}
+		}
+		out = append(out, art)
+	}
+	for _, id := range a.order {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		if streamed, ok := a.artifacts[id]; ok {
+			out = append(out, cloneArtifact(streamed))
+		}
+	}
+	return out
+}
+
+func (a *streamAccumulator) liveTextAndThinking() (string, string) {
+	var textParts []string
+	var thinkParts []string
+	for _, id := range a.order {
+		art, ok := a.artifacts[id]
+		if !ok {
+			continue
+		}
+		if t := AnswerText(art.Parts); t != "" {
+			textParts = append(textParts, t)
+		}
+		if rs := ReasoningSummary(art); rs != "" {
+			thinkParts = append(thinkParts, rs)
+		}
+	}
+	return strings.Join(textParts, ""), strings.Join(thinkParts, "\n")
+}
+
+func taskHasArtifactContent(task *A2ATask) bool {
+	if task == nil {
+		return false
+	}
+	for _, art := range task.Artifacts {
+		if artifactHasContent(art) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runtime) finalizeTerminalTask(
+	ctx context.Context,
+	cmd *threads.KagentCommand,
+	bearer string,
+	acc *streamAccumulator,
+) (*A2ATask, TaskUsage) {
+	task := cloneTask(acc.finalTask)
+	if task == nil {
+		return nil, acc.latestUsage
+	}
+	taskID := task.ID
+	if taskID == "" && cmd.KagentTaskID != nil {
+		taskID = *cmd.KagentTaskID
+	}
+	needFetch := !acc.receivedTerminalTask || !taskHasArtifactContent(task)
+	fetchedUsed := false
+	if needFetch && taskID != "" && cmd.KagentTarget != "" {
+		if fetched, err := r.client.GetTask(ctx, cmd.KagentTarget, taskID, bearer, ""); err == nil && fetched != nil {
+			r.recordOccupancyFromMetadata(ctx, cmd.ChatID, fetched.Metadata)
+			for _, art := range fetched.Artifacts {
+				r.recordOccupancyFromMetadata(ctx, cmd.ChatID, art.Metadata)
+			}
+			task.Metadata = mergeMetadata(task.Metadata, fetched.Metadata)
+			if len(fetched.Artifacts) > 0 {
+				task.Artifacts = cloneArtifacts(fetched.Artifacts)
+				fetchedUsed = true
+			}
+			if task.Status.Message == nil && fetched.Status.Message != nil {
+				task.Status.Message = fetched.Status.Message
+			}
+		}
+	}
+	// Always merge accumulated streamed artifacts so streamed text, reasoning, and tool
+	// activity are preserved even if the terminal update or GetTask omitted them.
+	if fetchedUsed {
+		task.Artifacts = acc.mergedArtifacts(task.Artifacts)
+	} else if len(acc.artifacts) > 0 {
+		task.Artifacts = acc.orderedArtifacts()
+	}
+
+	usage := ParseTaskUsage(task.Metadata)
+	if !usage.Known {
+		usage = acc.latestUsage
+	}
+	return task, usage
 }
 
 func (r *Runtime) observeUpdate(
 	ctx context.Context,
 	cmd *threads.KagentCommand,
 	update A2AUpdate,
-	textBuf, thinkBuf *strings.Builder,
-	finalTask **A2ATask,
-	latestUsage *TaskUsage,
+	acc *streamAccumulator,
 ) {
 	if update.ArtifactUpdate != nil {
-		art := update.ArtifactUpdate.Artifact
-		if delta := AnswerText(art.Parts); delta != "" {
-			textBuf.WriteString(delta)
-			if r.streamSink != nil {
-				r.streamSink.OnLiveDelta(cmd.ChatID, cmd.ID, "delta", delta)
+		acc.applyArtifactUpdate(update.ArtifactUpdate)
+		nextText, nextThink := acc.liveTextAndThinking()
+		if nextText != acc.liveText {
+			if r.streamSink != nil && strings.HasPrefix(nextText, acc.liveText) {
+				r.streamSink.OnLiveDelta(cmd.ChatID, cmd.ID, "delta", nextText[len(acc.liveText):])
 			}
+			acc.liveText = nextText
 		}
-		if thought := ReasoningSummary(art); thought != "" {
-			thinkBuf.WriteString(thought)
-			if r.streamSink != nil {
-				r.streamSink.OnLiveDelta(cmd.ChatID, cmd.ID, "thinking_delta", thought)
+		if nextThink != acc.liveThink {
+			if r.streamSink != nil && strings.HasPrefix(nextThink, acc.liveThink) {
+				r.streamSink.OnLiveDelta(cmd.ChatID, cmd.ID, "thinking_delta", nextThink[len(acc.liveThink):])
 			}
+			acc.liveThink = nextThink
 		}
-		r.setLiveBuffers(cmd.ChatID, textBuf.String(), thinkBuf.String())
-		r.recordOccupancyFromMetadata(ctx, cmd.ChatID, art.Metadata)
+		r.setLiveBuffers(cmd.ChatID, acc.liveText, acc.liveThink)
+		r.recordOccupancyFromMetadata(ctx, cmd.ChatID, update.ArtifactUpdate.Artifact.Metadata)
 	}
 	if update.StatusUpdate != nil {
 		r.recordOccupancyFromMetadata(ctx, cmd.ChatID, update.StatusUpdate.Metadata)
-		if IsTerminalState(update.StatusUpdate.Status.State) {
-			if u := ParseTaskUsage(update.StatusUpdate.Metadata); u.Known {
-				*latestUsage = u
-			}
-			// Synthesize a Task snapshot when server only streams StatusUpdate without a full Task object.
-			if *finalTask == nil {
-				t := &A2ATask{
+		if u := ParseTaskUsage(update.StatusUpdate.Metadata); u.Known {
+			acc.latestUsage = u
+		}
+		if IsTerminalState(update.StatusUpdate.Status.State) || IsInputRequiredState(update.StatusUpdate.Status.State) {
+			if acc.finalTask == nil {
+				acc.finalTask = &A2ATask{
 					ID:        update.StatusUpdate.TaskID,
 					ContextID: update.StatusUpdate.ContextID,
 					Status:    update.StatusUpdate.Status,
-					Metadata:  update.StatusUpdate.Metadata,
+					Metadata:  cloneMetadata(update.StatusUpdate.Metadata),
 				}
-				if textBuf.Len() > 0 {
-					t.Artifacts = []A2AArtifact{{
-						ArtifactID: "stream-text",
-						Parts:      []A2APart{{Text: textBuf.String()}},
-					}}
-				}
-				*finalTask = t
 			} else {
-				(*finalTask).Status = update.StatusUpdate.Status
-				if update.StatusUpdate.Metadata != nil {
-					if (*finalTask).Metadata == nil {
-						(*finalTask).Metadata = update.StatusUpdate.Metadata
-					}
+				acc.finalTask.Status = update.StatusUpdate.Status
+				if acc.finalTask.ID == "" {
+					acc.finalTask.ID = update.StatusUpdate.TaskID
 				}
+				if acc.finalTask.ContextID == "" {
+					acc.finalTask.ContextID = update.StatusUpdate.ContextID
+				}
+				acc.finalTask.Metadata = mergeMetadata(acc.finalTask.Metadata, update.StatusUpdate.Metadata)
 			}
-		} else if IsInputRequiredState(update.StatusUpdate.Status.State) {
-			*finalTask = &A2ATask{
-				ID:        update.StatusUpdate.TaskID,
-				ContextID: update.StatusUpdate.ContextID,
-				Status:    update.StatusUpdate.Status,
-				Metadata:  update.StatusUpdate.Metadata,
+			if len(acc.artifacts) > 0 {
+				acc.finalTask.Artifacts = acc.orderedArtifacts()
 			}
 		}
 	}
 	if update.Task != nil {
-		*finalTask = update.Task
-		r.recordOccupancyFromMetadata(ctx, cmd.ChatID, update.Task.Metadata)
-		for _, art := range update.Task.Artifacts {
+		t := cloneTask(update.Task)
+		r.recordOccupancyFromMetadata(ctx, cmd.ChatID, t.Metadata)
+		for _, art := range t.Artifacts {
 			r.recordOccupancyFromMetadata(ctx, cmd.ChatID, art.Metadata)
 		}
-		if u := ParseTaskUsage(update.Task.Metadata); u.Known {
-			*latestUsage = u
+		if u := ParseTaskUsage(t.Metadata); u.Known {
+			acc.latestUsage = u
 		}
+		if len(t.Artifacts) > 0 {
+			acc.syncFromTask(t)
+			nextText, nextThink := acc.liveTextAndThinking()
+			if nextText != acc.liveText || nextThink != acc.liveThink {
+				acc.liveText = nextText
+				acc.liveThink = nextThink
+				r.setLiveBuffers(cmd.ChatID, acc.liveText, acc.liveThink)
+			}
+		} else if len(acc.artifacts) > 0 {
+			t.Artifacts = acc.mergedArtifacts(t.Artifacts)
+		}
+		if acc.finalTask != nil && acc.finalTask.Metadata != nil {
+			t.Metadata = mergeMetadata(cloneMetadata(acc.finalTask.Metadata), t.Metadata)
+		}
+		if IsTerminalState(t.Status.State) && (len(update.Task.Artifacts) > 0 || t.Status.State == "TASK_STATE_CANCELED" || t.Status.State == "canceled" || t.Status.State == "TASK_STATE_FAILED" || t.Status.State == "TASK_STATE_REJECTED" || t.Status.State == "failed" || t.Status.State == "rejected") {
+			acc.receivedTerminalTask = true
+		}
+		acc.finalTask = t
 	}
 }
 
@@ -722,11 +1014,9 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 
 func (r *Runtime) resumeAfterHITL(ctx context.Context, cmd *threads.KagentCommand, msg A2AMessage) {
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
-	var finalTask *A2ATask
-	var latestUsage TaskUsage
-	var textBuf, thinkBuf strings.Builder
+	acc := newStreamAccumulator()
 	err := r.client.SendStreamingMessage(ctx, cmd.KagentTarget, msg, bearer, "", func(update A2AUpdate) error {
-		r.observeUpdate(ctx, cmd, update, &textBuf, &thinkBuf, &finalTask, &latestUsage)
+		r.observeUpdate(ctx, cmd, update, acc)
 		return nil
 	})
 	if err != nil && ctx.Err() == nil {
@@ -735,24 +1025,21 @@ func (r *Runtime) resumeAfterHITL(ctx context.Context, cmd *threads.KagentComman
 	if ctx.Err() != nil {
 		return
 	}
-	if finalTask != nil && IsInputRequiredState(finalTask.Status.State) {
-		r.handlePause(ctx, cmd, finalTask)
+	if acc.finalTask != nil && IsInputRequiredState(acc.finalTask.Status.State) {
+		r.handlePause(ctx, cmd, acc.finalTask)
 		return
 	}
-	if finalTask != nil && IsTerminalState(finalTask.Status.State) {
-		u := ParseTaskUsage(finalTask.Metadata)
-		if !u.Known {
-			u = latestUsage
-		}
-		r.settle(cmd, finalTask, u)
+	if acc.finalTask != nil && IsTerminalState(acc.finalTask.Status.State) {
+		settledTask, u := r.finalizeTerminalTask(ctx, cmd, bearer, acc)
+		_ = r.settle(cmd, settledTask, u)
 		return
 	}
-	r.followTask(cmd, false, latestUsage)
+	r.followTask(cmd, false, acc.latestUsage)
 }
 
 func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, usage TaskUsage) {
 	if cmd.KagentTaskID == nil || *cmd.KagentTaskID == "" {
-		r.settle(cmd, nil, usage)
+		_ = r.settle(cmd, nil, usage)
 		return
 	}
 	taskID := *cmd.KagentTaskID
@@ -784,7 +1071,7 @@ func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, u
 			if !u.Known {
 				u = usage
 			}
-			r.settle(cmd, task, u)
+			_ = r.settle(cmd, task, u)
 			return
 		}
 		if curPayload.KagentStopRequested {
@@ -794,7 +1081,7 @@ func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, u
 				if !u.Known {
 					u = usage
 				}
-				r.settle(cmd, stopped, u)
+				_ = r.settle(cmd, stopped, u)
 				return
 			}
 			r.sleep(backoff)
@@ -803,10 +1090,20 @@ func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, u
 		}
 		if IsInputRequiredState(task.Status.State) {
 			r.handlePause(r.ctx, cmd, task)
-			if recoverDecision {
-				// If a decision was already recorded before restart, resume immediately.
+			if recoverDecision && !cmd.Payload.Unattended {
+				// If an approval decision or question answer was already persisted before restart,
+				// replay it immediately so paused Tasks resume automatically instead of staying wedged.
 				if calls := ParseHITLApprovalCalls(task); len(calls) > 0 {
 					_ = r.ResolveApproval(r.ctx, cmd.ChatID, fmt.Sprintf("kagent:%s:%s", task.ID, calls[0].ID))
+				} else if q := ParseHITLAskUser(task); q != nil {
+					reqID := threads.KagentEventID("question:" + task.ID + ":" + q.ID)
+					answers, qerr := r.store.QuestionAnswer(r.ctx, cmd.ChatID, reqID)
+					if qerr != nil {
+						r.logger.Warn("lookup persisted question answer failed", "chat_id", cmd.ChatID, "request_id", reqID, "err", qerr)
+					} else if len(answers) == len(q.Questions) {
+						msg := buildQuestionResponseMessage(task, q, reqID, answers)
+						r.resumeAfterHITL(r.ctx, cmd, msg)
+					}
 				}
 			}
 			return
@@ -838,7 +1135,7 @@ func (r *Runtime) recoverUncertainAdmission(cmd *threads.KagentCommand, sessionI
 				absentSince = time.Now()
 			}
 			if time.Since(absentSince) >= r.admissionAbsentWindow {
-				r.settle(cmd, nil, TaskUsage{})
+				_ = r.settle(cmd, nil, TaskUsage{})
 				return
 			}
 		} else {
@@ -849,71 +1146,225 @@ func (r *Runtime) recoverUncertainAdmission(cmd *threads.KagentCommand, sessionI
 	}
 }
 
-// settle ensures single terminal settlement per Run, binds staged hosted files to
-// the completing assistant_message event (even on file-less turns!), records PG usage_events
-// once per execution, and drains the next queued command.
-func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUsage) {
-	r.settlingMu.Lock()
-	if _, active := r.settling[cmd.ID]; active {
-		r.settlingMu.Unlock()
-		return
+type hostedRunOutcome struct {
+	Status       string
+	Summary      *string
+	ErrorMessage *string
+	Tokens       int64
+}
+
+func truncateRunSummary(text string, maxRunes int) *string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return nil
 	}
-	r.settling[cmd.ID] = struct{}{}
-	r.settlingMu.Unlock()
-	defer func() {
-		r.settlingMu.Lock()
-		delete(r.settling, cmd.ID)
-		r.settlingMu.Unlock()
-	}()
+	runes := []rune(trimmed)
+	if len(runes) > maxRunes {
+		trimmed = string(runes[:maxRunes])
+	}
+	return &trimmed
+}
 
-	ctx := r.ctx
-	r.clearLiveBuffers(cmd.ChatID)
+func totalRunTokens(u TaskUsage) int64 {
+	if !u.Known {
+		return 0
+	}
+	if u.TotalTokens != nil && *u.TotalTokens > 0 {
+		return *u.TotalTokens
+	}
+	var total int64
+	if u.InputTokens != nil {
+		total += *u.InputTokens
+	}
+	if u.OutputTokens != nil {
+		total += *u.OutputTokens
+	}
+	if u.ReasoningTokens != nil {
+		total += *u.ReasoningTokens
+	}
+	return total
+}
 
-	terminalStatus := "completed"
-	failed := false
-	interrupted := false
-	var errMsg string
-	if task == nil {
-		terminalStatus = "failed"
-		failed = true
-		errMsg = "upstream task did not settle"
+func (r *Runtime) ensureHostedRunIdentityTx(ctx context.Context, tx pgx.Tx, cmd *threads.KagentCommand) (agentID, threadID string, err error) {
+	err = tx.QueryRow(ctx,
+		`SELECT t.agent_id::text, t.id::text
+		 FROM agent_threads t
+		 JOIN agents a ON a.id = t.agent_id
+		 WHERE t.chat_id = $1::uuid AND a.org_id = $2::uuid`,
+		cmd.ChatID, cmd.OrgID,
+	).Scan(&agentID, &threadID)
+	if err == nil {
+		return agentID, threadID, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", "", err
+	}
+
+	if crypto.IsUUID(cmd.Payload.AgentID) {
+		var resolved string
+		qerr := tx.QueryRow(ctx,
+			`SELECT id::text FROM agents WHERE id = $1::uuid AND org_id = $2::uuid`,
+			cmd.Payload.AgentID, cmd.OrgID,
+		).Scan(&resolved)
+		if qerr == nil {
+			agentID = resolved
+		} else if !errors.Is(qerr, pgx.ErrNoRows) {
+			return "", "", qerr
+		}
+	}
+
+	if agentID == "" {
+		target := strings.TrimSpace(cmd.KagentTarget)
+		if target == "" {
+			target = "default"
+		}
+		hostedAgentID := threads.KagentEventID("hosted-agent:" + cmd.OrgID + ":" + target)
+		var existing string
+		qerr := tx.QueryRow(ctx,
+			`SELECT id::text FROM agents
+			 WHERE org_id = $1::uuid AND status = 'active'
+			 ORDER BY (id = $2::uuid) DESC,
+			          (is_personal AND owner_user_id = $3::uuid) DESC,
+			          (visibility = 'org') DESC,
+			          created_at ASC
+			 LIMIT 1`,
+			cmd.OrgID, hostedAgentID, cmd.UserID,
+		).Scan(&existing)
+		if qerr == nil {
+			agentID = existing
+		} else if errors.Is(qerr, pgx.ErrNoRows) {
+			_, agentName := splitTarget(target)
+			if agentName == "" {
+				agentName = "Guild Assistant"
+			}
+			if _, ierr := tx.Exec(ctx,
+				`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal, status)
+				 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '', 'org', false, 'active')
+				 ON CONFLICT (id) DO NOTHING`,
+				hostedAgentID, cmd.OrgID, cmd.UserID, agentName,
+			); ierr != nil {
+				return "", "", ierr
+			}
+			agentID = hostedAgentID
+		} else {
+			return "", "", qerr
+		}
+	}
+
+	candidateThreadID := threads.KagentEventID("agent-thread:" + cmd.ChatID)
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type)
+		 VALUES (
+		   $1::uuid, $2::uuid, $3::uuid, $4::uuid,
+		   COALESCE((SELECT title FROM chats WHERE id = $3::uuid), ''),
+		   'user'
+		 )
+		 ON CONFLICT (chat_id) DO NOTHING`,
+		candidateThreadID, agentID, cmd.ChatID, cmd.UserID,
+	); err != nil {
+		return "", "", err
+	}
+	if err := tx.QueryRow(ctx,
+		`SELECT agent_id::text, id::text FROM agent_threads WHERE chat_id = $1::uuid`,
+		cmd.ChatID,
+	).Scan(&agentID, &threadID); err != nil {
+		return "", "", err
+	}
+	return agentID, threadID, nil
+}
+
+func (r *Runtime) projectHostedRunTx(ctx context.Context, tx pgx.Tx, cmd *threads.KagentCommand, outcome *hostedRunOutcome) error {
+	if !crypto.IsUUID(cmd.ID) || !crypto.IsUUID(cmd.OrgID) || !crypto.IsUUID(cmd.ChatID) {
+		return nil
+	}
+	agentID, threadID, err := r.ensureHostedRunIdentityTx(ctx, tx, cmd)
+	if err != nil {
+		return err
+	}
+	trigger := "message"
+	if cmd.Payload.Unattended {
+		trigger = "routine"
+	}
+	startedAt := cmd.CreatedAt
+	if startedAt.IsZero() {
+		startedAt = time.Now().UTC()
+	}
+	var userID *string
+	if crypto.IsUUID(cmd.UserID) {
+		uid := cmd.UserID
+		userID = &uid
+	}
+
+	var rowsAffected int64
+	if outcome == nil {
+		tag, err := tx.Exec(ctx,
+			`INSERT INTO agent_runs
+			   (id, agent_id, user_id, thread_id, trigger, status, started_at)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, 'running', $6)
+			 ON CONFLICT (id) DO NOTHING`,
+			cmd.ID, agentID, userID, threadID, trigger, startedAt,
+		)
+		if err != nil {
+			return err
+		}
+		rowsAffected = tag.RowsAffected()
 	} else {
-		switch task.Status.State {
-		case "TASK_STATE_CANCELED", "canceled":
-			terminalStatus = "cancelled"
-			interrupted = true
-		case "TASK_STATE_FAILED", "TASK_STATE_REJECTED", "failed", "rejected":
-			terminalStatus = "failed"
-			failed = true
-			if task.Status.Message != nil {
-				errMsg = AnswerText(task.Status.Message.Parts)
-			}
-			if errMsg == "" {
-				errMsg = "task failed"
-			}
+		tag, err := tx.Exec(ctx,
+			`INSERT INTO agent_runs
+			   (id, agent_id, user_id, thread_id, trigger, status, started_at, finished_at, summary, error_message, tokens)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, now(), $8, $9, $10)
+			 ON CONFLICT (id) DO UPDATE SET
+			   status = EXCLUDED.status,
+			   started_at = COALESCE(agent_runs.started_at, EXCLUDED.started_at),
+			   finished_at = COALESCE(agent_runs.finished_at, EXCLUDED.finished_at),
+			   summary = COALESCE(EXCLUDED.summary, agent_runs.summary),
+			   error_message = COALESCE(EXCLUDED.error_message, agent_runs.error_message),
+			   tokens = CASE WHEN EXCLUDED.tokens > 0 THEN EXCLUDED.tokens ELSE agent_runs.tokens END
+			 WHERE agent_runs.status IN ('queued', 'running')`,
+			cmd.ID, agentID, userID, threadID, trigger,
+			outcome.Status, startedAt, outcome.Summary, outcome.ErrorMessage, outcome.Tokens,
+		)
+		if err != nil {
+			return err
 		}
+		rowsAffected = tag.RowsAffected()
 	}
 
-	// Collect assistant text, reasoning, and staged output files (G14 — works even on file-less turns!).
-	var answerParts []string
-	var reasoningParts []string
-	if task != nil {
-		for _, art := range task.Artifacts {
-			if t := AnswerText(art.Parts); t != "" {
-				answerParts = append(answerParts, t)
-			}
-			if rs := ReasoningSummary(art); rs != "" {
-				reasoningParts = append(reasoningParts, rs)
-			}
-		}
-		if len(answerParts) == 0 && task.Status.Message != nil {
-			if t := AnswerText(task.Status.Message.Parts); t != "" {
-				answerParts = append(answerParts, t)
-			}
+	if _, err := tx.Exec(ctx, `UPDATE agent_threads SET last_activity_at = now() WHERE id = $1::uuid`, threadID); err != nil {
+		return err
+	}
+	if rowsAffected > 0 {
+		// The agent_runs_notify trigger emits guild_agent_runs automatically on INSERT/UPDATE.
+		// Emit guild_activity_list in the same transaction so activity views refresh live.
+		actPayload, _ := json.Marshal(map[string]string{"org_id": cmd.OrgID})
+		if err := db.Notify(ctx, tx, "guild_activity_list", string(actPayload)); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	stagedFiles, _ := r.store.HostedFilesForCommand(ctx, cmd.ChatID, cmd.ID)
+func (r *Runtime) projectHostedRun(ctx context.Context, cmd *threads.KagentCommand, outcome *hostedRunOutcome) error {
+	return db.WithTx(ctx, r.store.Pool(), func(tx pgx.Tx) error {
+		return r.projectHostedRunTx(ctx, tx, cmd, outcome)
+	})
+}
+
+func (r *Runtime) persistTerminalSettlement(
+	ctx context.Context,
+	cmd *threads.KagentCommand,
+	resultEventID string,
+	reasoningParts []string,
+	finalText string,
+	usage TaskUsage,
+	failed, interrupted bool,
+	errMsg string,
+	outcome hostedRunOutcome,
+) error {
+	stagedFiles, err := r.store.HostedFilesForCommand(ctx, cmd.ChatID, cmd.ID)
+	if err != nil {
+		return fmt.Errorf("load hosted files for command: %w", err)
+	}
 	outputChips := make([]threads.MessageAttachment, 0, len(stagedFiles))
 	outputIDs := make([]string, 0, len(stagedFiles))
 	for _, f := range stagedFiles {
@@ -927,25 +1378,14 @@ func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUs
 		})
 	}
 
-	resultEventID := threads.KagentEventID("result:" + cmd.ID)
-
-	// Persist terminal assistant_message (and bind any staged hosted output files atomically)
-	// BEFORE marking turn_commands terminal so observers seeing status != 'running' always see
-	// the complete transcript, bound files, and usage event.
-	cur, err := r.store.GetTurnCommand(ctx, cmd.ID, cmd.ChatID)
-	if err != nil || cur == nil || cur.Status != "running" {
-		return
-	}
-
-	var blocks []map[string]any
-	if len(reasoningParts) > 0 {
-		blocks = append(blocks, map[string]any{
-			"type": "reasoning",
-			"text": strings.Join(reasoningParts, "\n"),
-		})
-	}
-	finalText := strings.Join(answerParts, "")
 	if finalText != "" || len(outputChips) > 0 || !failed {
+		var blocks []map[string]any
+		if len(reasoningParts) > 0 {
+			blocks = append(blocks, map[string]any{
+				"type": "reasoning",
+				"text": strings.Join(reasoningParts, "\n"),
+			})
+		}
 		if finalText != "" {
 			blocks = append(blocks, map[string]any{"type": "text", "text": finalText})
 		}
@@ -975,19 +1415,159 @@ func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUs
 		if len(outputChips) > 0 {
 			ev["attachments"] = outputChips
 		}
-		evBytes, _ := json.Marshal(ev)
-		_ = db.WithTx(ctx, r.store.Pool(), func(tx pgx.Tx) error {
+		evBytes, err := json.Marshal(ev)
+		if err != nil {
+			return fmt.Errorf("marshal assistant_message event: %w", err)
+		}
+		return db.WithTx(ctx, r.store.Pool(), func(tx pgx.Tx) error {
 			if _, _, err := threads.AppendEventTx(ctx, tx, cmd.ChatID, resultEventID, "assistant_message", evBytes); err != nil {
 				return err
 			}
-			return threads.PublishHostedFilesTx(ctx, tx, cmd.ChatID, cmd.ID, resultEventID, outputIDs)
+			if err := threads.PublishHostedFilesTx(ctx, tx, cmd.ChatID, cmd.ID, resultEventID, outputIDs); err != nil {
+				return err
+			}
+			return r.projectHostedRunTx(ctx, tx, cmd, &outcome)
 		})
-	} else if failed {
-		errEv, _ := json.Marshal(map[string]any{
-			"type":    "turn_error",
-			"message": errMsg,
-		})
-		_, _, _ = r.store.AppendEvent(ctx, cmd.ChatID, resultEventID, "turn_error", json.RawMessage(errEv))
+	}
+
+	errEv, err := json.Marshal(map[string]any{
+		"type":    "turn_error",
+		"message": errMsg,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal turn_error event: %w", err)
+	}
+	return db.WithTx(ctx, r.store.Pool(), func(tx pgx.Tx) error {
+		if _, _, err := threads.AppendEventTx(ctx, tx, cmd.ChatID, resultEventID, "turn_error", errEv); err != nil {
+			return err
+		}
+		return r.projectHostedRunTx(ctx, tx, cmd, &outcome)
+	})
+}
+
+// settle ensures single terminal settlement per Run, binds staged hosted files to
+// the completing assistant_message event (even on file-less turns!), projects the
+// terminal agent_runs row atomically, records PG usage_events once per execution,
+// and drains the next queued command.
+func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUsage) error {
+	r.settlingMu.Lock()
+	if _, active := r.settling[cmd.ID]; active {
+		r.settlingMu.Unlock()
+		return nil
+	}
+	r.settling[cmd.ID] = struct{}{}
+	r.settlingMu.Unlock()
+	defer func() {
+		r.settlingMu.Lock()
+		delete(r.settling, cmd.ID)
+		r.settlingMu.Unlock()
+	}()
+
+	ctx := r.ctx
+
+	terminalStatus := "completed"
+	runStatus := "succeeded"
+	failed := false
+	interrupted := false
+	var errMsg string
+	if task == nil {
+		terminalStatus = "failed"
+		runStatus = "failed"
+		failed = true
+		errMsg = "upstream task did not settle"
+	} else {
+		switch task.Status.State {
+		case "TASK_STATE_CANCELED", "canceled":
+			terminalStatus = "cancelled"
+			runStatus = "cancelled"
+			interrupted = true
+		case "TASK_STATE_FAILED", "TASK_STATE_REJECTED", "failed", "rejected":
+			terminalStatus = "failed"
+			runStatus = "failed"
+			failed = true
+			if task.Status.Message != nil {
+				errMsg = AnswerText(task.Status.Message.Parts)
+			}
+			if errMsg == "" {
+				errMsg = "task failed"
+			}
+		}
+	}
+
+	// Collect assistant text and reasoning from Task artifacts (or terminal status message).
+	var answerParts []string
+	var reasoningParts []string
+	if task != nil {
+		for _, art := range task.Artifacts {
+			if t := AnswerText(art.Parts); t != "" {
+				answerParts = append(answerParts, t)
+			}
+			if rs := ReasoningSummary(art); rs != "" {
+				reasoningParts = append(reasoningParts, rs)
+			}
+		}
+		if len(answerParts) == 0 && task.Status.Message != nil {
+			if t := AnswerText(task.Status.Message.Parts); t != "" {
+				answerParts = append(answerParts, t)
+			}
+		}
+	}
+
+	resultEventID := threads.KagentEventID("result:" + cmd.ID)
+
+	// Persist terminal transcript, hosted output files, and agent_runs projection
+	// BEFORE marking turn_commands terminal so observers seeing status != 'running' always see
+	// the complete transcript, bound files, run outcome, and usage event.
+	cur, err := r.store.GetTurnCommand(ctx, cmd.ID, cmd.ChatID)
+	if err != nil {
+		return err
+	}
+	if cur == nil || cur.Status != "running" {
+		r.clearLiveBuffers(cmd.ChatID)
+		return nil
+	}
+
+	finalText := strings.Join(answerParts, "")
+	outcome := hostedRunOutcome{
+		Status: runStatus,
+		Tokens: totalRunTokens(usage),
+	}
+	if runStatus == "succeeded" {
+		outcome.Summary = truncateRunSummary(finalText, 500)
+	} else if runStatus == "failed" && errMsg != "" {
+		msgCopy := errMsg
+		outcome.ErrorMessage = &msgCopy
+	}
+
+	const maxPersistAttempts = 3
+	retryBackoff := r.persistRetryBackoff
+	if retryBackoff <= 0 {
+		retryBackoff = 50 * time.Millisecond
+	}
+	var persistErr error
+	for attempt := 0; attempt < maxPersistAttempts; attempt++ {
+		if attempt > 0 {
+			r.sleep(retryBackoff)
+			if ctx.Err() != nil {
+				persistErr = ctx.Err()
+				break
+			}
+			retryBackoff *= 2
+		}
+		persistErr = r.persistTerminalSettlement(
+			ctx, cmd, resultEventID, reasoningParts, finalText, usage, failed, interrupted, errMsg, outcome,
+		)
+		if persistErr == nil {
+			break
+		}
+		r.logger.Warn("persist terminal transcript attempt failed",
+			"chat_id", cmd.ChatID, "command_id", cmd.ID, "attempt", attempt+1, "err", persistErr)
+	}
+	if persistErr != nil {
+		// Keep turn_commands running and live buffers intact so recovery can safely repair it.
+		r.logger.Error("persist terminal transcript failed; leaving command running for recovery",
+			"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", persistErr)
+		return persistErr
 	}
 
 	// Record once-per-execution usage into PostgreSQL usage_events (G17).
@@ -997,10 +1577,16 @@ func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUs
 	}
 	chatID := cmd.ChatID
 	userID := cmd.UserID
+	var runIDPtr *string
+	if crypto.IsUUID(cmd.ID) {
+		rid := cmd.ID
+		runIDPtr = &rid
+	}
 	_, _ = r.store.RecordUsageEvent(ctx, threads.UsageEventInput{
 		OrgID:           cmd.OrgID,
 		UserID:          &userID,
 		ChatID:          &chatID,
+		RunID:           runIDPtr,
 		ExecutionKey:    execKey,
 		Model:           usage.Model,
 		InputTokens:     usage.InputTokens,
@@ -1013,11 +1599,13 @@ func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUs
 	transitioned, err := r.store.FinishCommand(ctx, cmd.ChatID, cmd.OrgID, cmd.UserID, cmd.ID, cmd.InvocationID, terminalStatus)
 	if err != nil {
 		r.logger.Warn("finish turn command failed", "command_id", cmd.ID, "err", err)
-		return
+		return err
 	}
 	if !transitioned {
-		return
+		return nil
 	}
+
+	r.clearLiveBuffers(cmd.ChatID)
 
 	if r.streamSink != nil {
 		r.streamSink.OnLiveDone(cmd.ChatID, cmd.ID, resultEventID)
@@ -1033,6 +1621,7 @@ func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUs
 
 	// Drain next queued (or stop_and_send) command for this Thread!
 	r.drainAsync(cmd.ChatID)
+	return nil
 }
 
 // RecordApproval prepares any delegated approval metadata (no-op when unused).
@@ -1088,6 +1677,31 @@ func (r *Runtime) ResolveApproval(ctx context.Context, chatID, callID string) er
 	return nil
 }
 
+func buildQuestionResponseMessage(task *A2ATask, q *HITLAskUser, requestID string, answers [][]string) A2AMessage {
+	wireAnswers := make([]map[string]any, len(answers))
+	for i, a := range answers {
+		if len(a) == 0 {
+			a = []string{"(Skipped by the user)"}
+		}
+		wireAnswers[i] = map[string]any{"answer": a}
+	}
+	return A2AMessage{
+		MessageID:  threads.KagentEventID("question-response:" + requestID),
+		TaskID:     task.ID,
+		ContextID:  task.ContextID,
+		Role:       "ROLE_USER",
+		Extensions: []string{ExtHITL},
+		Parts:      []A2APart{{Text: "The Thread owner answered the questions."}},
+		Metadata: map[string]any{
+			ExtHITL: map[string]any{
+				"type":    "ask_user_response",
+				"id":      q.ID,
+				"answers": wireAnswers,
+			},
+		},
+	}
+}
+
 // AnswerQuestion persists a Member's answers to an ask_user_request pause and resumes the Task.
 func (r *Runtime) AnswerQuestion(ctx context.Context, chatID, requestID string, answers [][]string) error {
 	active, err := r.store.ActiveKagentCommands(ctx, chatID)
@@ -1121,28 +1735,7 @@ func (r *Runtime) AnswerQuestion(ctx context.Context, chatID, requestID string, 
 	if _, _, err := r.store.AppendEvent(ctx, chatID, threads.KagentEventID("question-answer:"+requestID), "question_answer", evPayload); err != nil {
 		return err
 	}
-	wireAnswers := make([]map[string]any, len(answers))
-	for i, a := range answers {
-		if len(a) == 0 {
-			a = []string{"(Skipped by the user)"}
-		}
-		wireAnswers[i] = map[string]any{"answer": a}
-	}
-	msg := A2AMessage{
-		MessageID:  threads.KagentEventID("question-response:" + requestID),
-		TaskID:     task.ID,
-		ContextID:  task.ContextID,
-		Role:       "ROLE_USER",
-		Extensions: []string{ExtHITL},
-		Parts:      []A2APart{{Text: "The Thread owner answered the questions."}},
-		Metadata: map[string]any{
-			ExtHITL: map[string]any{
-				"type":    "ask_user_response",
-				"id":      q.ID,
-				"answers": wireAnswers,
-			},
-		},
-	}
+	msg := buildQuestionResponseMessage(task, q, requestID, answers)
 	r.spawn(func() { r.resumeAfterHITL(r.ctx, &cmd, msg) })
 	return nil
 }

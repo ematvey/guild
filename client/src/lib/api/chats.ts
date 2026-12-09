@@ -199,31 +199,55 @@ export async function withdrawQueued(chatId: string, messageId: string): Promise
   }
 }
 
-/** Starts a manual compaction. Returns `{ started: true, seq? }` when the
- *  server accepted or ran compaction, or `{ started: false, confirmedNotNeeded: true }`
- *  only when the server explicitly confirmed no compaction was needed. */
+function isValidCompactionTaskId(taskId: unknown): boolean {
+  if (typeof taskId === "number") return Number.isSafeInteger(taskId) && taskId >= 1;
+  if (typeof taskId === "string") return taskId.trim().length > 0;
+  return false;
+}
+
+/** Starts or completes a manual compaction. Returns `{ started: true, seq?, compacted? }`
+ *  when the server accepted or completed compaction, or `{ started: false, confirmedNotNeeded: true, reason? }`
+ *  only when the server explicitly confirmed no compaction was needed or did not compact. */
 export async function compactChat(
   chatId: string,
-): Promise<{ started: true; seq?: number } | { started: false; confirmedNotNeeded: boolean }> {
+): Promise<
+  | { started: true; seq?: number; compacted?: boolean }
+  | { started: false; confirmedNotNeeded: boolean; reason?: string }
+> {
   const res = await request<{
-    task_id?: number | null;
+    ok?: boolean;
+    task_id?: number | string | null;
     seq?: number;
     needed?: boolean;
     compacted?: boolean;
     status?: string;
+    reason?: string;
   }>("POST", `${thread(chatId)}/compact`, undefined, {
     headers: clientHeaders(),
   });
-  if (res.needed === false || res.status === "not_needed" || res.status === "no_op") {
-    return { started: false, confirmedNotNeeded: true };
+  const reason = typeof res.reason === "string" && res.reason.trim() !== "" ? res.reason.trim() : undefined;
+  const isNoop =
+    res.needed === false ||
+    res.status === "not_needed" ||
+    res.status === "no_op" ||
+    res.status === "noop" ||
+    (res.ok === false && res.compacted === false);
+  if (isNoop) {
+    return { started: false, confirmedNotNeeded: true, ...(reason !== undefined ? { reason } : {}) };
   }
-  if (res.task_id === null && res.compacted !== true && res.status !== "compacted") {
-    return { started: false, confirmedNotNeeded: true };
+  const isCompacted = res.compacted === true || res.status === "compacted";
+  if (res.task_id === null && !isCompacted) {
+    return { started: false, confirmedNotNeeded: true, ...(reason !== undefined ? { reason } : {}) };
   }
   if (res.task_id !== undefined && res.task_id !== null) {
-    if (!Number.isSafeInteger(res.task_id) || res.task_id < 1) {
+    const emptySyncTaskId = isCompacted && res.task_id === "";
+    if (!emptySyncTaskId && !isValidCompactionTaskId(res.task_id)) {
       throw new ApiError("invalid_response", "Invalid compaction task response", 200);
     }
   }
-  return typeof res.seq === "number" ? { started: true, seq: res.seq } : { started: true };
+  return {
+    started: true,
+    ...(typeof res.seq === "number" ? { seq: res.seq } : {}),
+    ...(isCompacted ? { compacted: true } : {}),
+  };
 }

@@ -79,12 +79,22 @@ func TestExecPolicyBaseRules(t *testing.T) {
 }
 
 type fakeMachineTransport struct {
-	mu       sync.Mutex
-	online   map[string]bool
-	files    map[string][]byte // path -> raw bytes
-	execOut  string
-	disp     *machines.Dispatcher
-	displaced []string
+	mu              sync.Mutex
+	online          map[string]bool
+	files           map[string][]byte // path -> raw bytes
+	execOut         string
+	disp            *machines.Dispatcher
+	displaced       []string
+	dispatchedTools []string
+}
+
+func (f *fakeMachineTransport) lastDispatchedTool() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.dispatchedTools) == 0 {
+		return ""
+	}
+	return f.dispatchedTools[len(f.dispatchedTools)-1]
 }
 
 func (f *fakeMachineTransport) IsMachineOnline(machineID string) bool {
@@ -111,6 +121,9 @@ func (f *fakeMachineTransport) SendToMachine(_ context.Context, machineID string
 	go func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if frame.Tool != "" {
+			f.dispatchedTools = append(f.dispatchedTools, frame.Tool)
+		}
 		switch frame.Tool {
 		case "fs.stat_v1":
 			f.disp.Resolve(machines.MachineInboundResult{
@@ -130,6 +143,16 @@ func (f *fakeMachineTransport) SendToMachine(_ context.Context, machineID string
 				})
 				return
 			}
+			// Mirrors client/crates/app-server/src/machine_link.rs: fs.read_project_v1 is hard-capped at 64 KiB.
+			if len(data) > 64*1024 {
+				f.disp.Resolve(machines.MachineInboundResult{
+					RequestID: frame.RequestID,
+					OK:        false,
+					IsError:   true,
+					Content:   `{"code":"too_large","message":"file exceeds 64 KiB cap"}`,
+				})
+				return
+			}
 			body, _ := json.Marshal(map[string]string{"data_b64": base64.StdEncoding.EncodeToString(data)})
 			f.disp.Resolve(machines.MachineInboundResult{
 				RequestID: frame.RequestID,
@@ -137,17 +160,100 @@ func (f *fakeMachineTransport) SendToMachine(_ context.Context, machineID string
 				Content:   string(body),
 			})
 		case "fs.write_project_v1":
-			p, _ := frame.Args["path"].(string)
-			if b64, ok := frame.Args["data_b64"].(string); ok {
-				raw, _ := base64.StdEncoding.DecodeString(b64)
-				f.files[p] = raw
-			} else if content, ok := frame.Args["content"].(string); ok {
-				f.files[p] = []byte(content)
+			// Mirrors client/crates/app-server/src/machine_link.rs: text-only and capped at 64 KiB.
+			content, ok := frame.Args["content"].(string)
+			if !ok || len(content) > 64*1024 || strings.ContainsRune(content, 0) {
+				f.disp.Resolve(machines.MachineInboundResult{
+					RequestID: frame.RequestID,
+					OK:        false,
+					IsError:   true,
+					Content:   `{"code":"invalid","message":"expected at most 64 KiB of text"}`,
+				})
+				return
 			}
+			p, _ := frame.Args["path"].(string)
+			f.files[p] = []byte(content)
 			f.disp.Resolve(machines.MachineInboundResult{
 				RequestID: frame.RequestID,
 				OK:        true,
 				Content:   `{"ok":true}`,
+			})
+		case "project_read":
+			p, _ := frame.Args["path"].(string)
+			data, ok := f.files[p]
+			if !ok {
+				f.disp.Resolve(machines.MachineInboundResult{
+					RequestID: frame.RequestID,
+					OK:        false,
+					IsError:   true,
+					Content:   `{"code":"not_found","message":"file not found"}`,
+				})
+				return
+			}
+			b64 := base64.StdEncoding.EncodeToString(data)
+			resp := map[string]any{
+				"path":     p,
+				"size":     len(data),
+				"mtime_ms": 1700000000000,
+				"data_b64": b64,
+			}
+			if bytes.IndexByte(data, 0) >= 0 {
+				resp["encoding"] = "base64"
+				resp["content_base64"] = b64
+			} else {
+				resp["encoding"] = "utf-8"
+				resp["content"] = string(data)
+			}
+			body, _ := json.Marshal(resp)
+			f.disp.Resolve(machines.MachineInboundResult{
+				RequestID: frame.RequestID,
+				OK:        true,
+				Content:   string(body),
+			})
+		case "project_write":
+			p, _ := frame.Args["path"].(string)
+			var raw []byte
+			if b64, ok := frame.Args["content_base64"].(string); ok {
+				decoded, err := base64.StdEncoding.DecodeString(b64)
+				if err != nil {
+					f.disp.Resolve(machines.MachineInboundResult{
+						RequestID: frame.RequestID,
+						OK:        false,
+						IsError:   true,
+						Content:   `{"code":"invalid","message":"invalid base64"}`,
+					})
+					return
+				}
+				raw = decoded
+			} else if b64, ok := frame.Args["data_b64"].(string); ok {
+				decoded, err := base64.StdEncoding.DecodeString(b64)
+				if err != nil {
+					f.disp.Resolve(machines.MachineInboundResult{
+						RequestID: frame.RequestID,
+						OK:        false,
+						IsError:   true,
+						Content:   `{"code":"invalid","message":"invalid base64"}`,
+					})
+					return
+				}
+				raw = decoded
+			} else if content, ok := frame.Args["content"].(string); ok {
+				raw = []byte(content)
+			} else {
+				f.disp.Resolve(machines.MachineInboundResult{
+					RequestID: frame.RequestID,
+					OK:        false,
+					IsError:   true,
+					Content:   `{"code":"invalid","message":"missing content or content_base64"}`,
+				})
+				return
+			}
+			f.files[p] = raw
+			body, _ := json.Marshal(map[string]any{"ok": true, "size": len(raw)})
+			f.disp.Resolve(machines.MachineInboundResult{
+				RequestID: frame.RequestID,
+				OK:        true,
+				Content:   string(body),
 			})
 		case "execute":
 			cmd, _ := frame.Args["command"].(string)
@@ -207,6 +313,9 @@ func TestMachineRegistryCRUDAndBoundProjectGuard(t *testing.T) {
 	defer listenConn.Close(ctx)
 	if _, err := listenConn.Exec(ctx, "LISTEN "+machines.NotifyChannelMachines); err != nil {
 		t.Fatalf("listen machines: %v", err)
+	}
+	if _, err := listenConn.Exec(ctx, "LISTEN "+machines.NotifyChannelWorkspace); err != nil {
+		t.Fatalf("listen workspace: %v", err)
 	}
 
 	store := machines.NewStore(pool)
@@ -281,9 +390,31 @@ func TestMachineRegistryCRUDAndBoundProjectGuard(t *testing.T) {
 
 	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	for i := 0; i < 3; i++ {
-		if _, err := listenConn.WaitForNotification(waitCtx); err != nil {
-			t.Fatalf("missing guild_machines notification #%d: %v", i+1, err)
+	machineNotifies := 0
+	var workspacePayloads []string
+	for machineNotifies < 3 || len(workspacePayloads) < 3 {
+		n, err := listenConn.WaitForNotification(waitCtx)
+		if err != nil {
+			t.Fatalf("missing notifications (machines=%d workspace=%d): %v", machineNotifies, len(workspacePayloads), err)
+		}
+		switch n.Channel {
+		case machines.NotifyChannelMachines:
+			machineNotifies++
+		case machines.NotifyChannelWorkspace:
+			workspacePayloads = append(workspacePayloads, n.Payload)
+		}
+	}
+	for i, raw := range workspacePayloads {
+		var ws struct {
+			OrgID  string   `json:"org_id"`
+			UserID string   `json:"user_id"`
+			Parts  []string `json:"parts"`
+		}
+		if err := json.Unmarshal([]byte(raw), &ws); err != nil {
+			t.Fatalf("workspace notify #%d invalid json: %v (%s)", i+1, err, raw)
+		}
+		if ws.OrgID != orgID || ws.UserID != aliceID || len(ws.Parts) != 1 || ws.Parts[0] != "machines" {
+			t.Fatalf("workspace notify #%d unexpected payload: %s", i+1, raw)
 		}
 	}
 }
@@ -533,6 +664,88 @@ func TestMachineToolsMCPReadWriteEditExecAndOffline(t *testing.T) {
 	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_exec", execArgs)
 	if isErr || !strings.Contains(text, folder+"/sub") {
 		t.Fatalf("approved project_exec failed: (%q, err=%v)", text, isErr)
+	}
+
+	// 7b. project_exec preserves timeout_ms and explicit empty cwd when matching kagent handlePause approval.
+	kagentExecArgs := map[string]any{"command": "git status", "cwd": "", "timeout_ms": 5000}
+	kagentArgsJSON, _ := json.Marshal(kagentExecArgs)
+	kagentCallID := "kagent:" + taskID + ":" + crypto.UUIDv7()
+	reqPayload, _ := json.Marshal(map[string]any{
+		"type":      "approval_request",
+		"call_id":   kagentCallID,
+		"name":      "project_exec",
+		"arguments": string(kagentArgsJSON),
+	})
+	decPayload, _ := json.Marshal(map[string]any{
+		"call_id":  kagentCallID,
+		"approved": true,
+		"expired":  false,
+	})
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2, 'approval_request', $3::jsonb)`,
+		crypto.UUIDv7(), chatID, string(reqPayload),
+	); err != nil {
+		t.Fatalf("insert kagent approval_request: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2, 'approval_decision', $3::jsonb)`,
+		crypto.UUIDv7(), chatID, string(decPayload),
+	); err != nil {
+		t.Fatalf("insert kagent approval_decision: %v", err)
+	}
+	// Mismatched timeout_ms must NOT claim the approval.
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_exec", map[string]any{
+		"command": "git status", "cwd": "", "timeout_ms": 15000,
+	})
+	if !isErr || !strings.Contains(text, "approval_required") {
+		t.Fatalf("expected approval_required for mismatched timeout_ms, got (%q, err=%v)", text, isErr)
+	}
+	// Exact matching arguments (including timeout_ms and cwd:"") must succeed!
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_exec", kagentExecArgs)
+	if isErr || !strings.Contains(text, "ran:git status in "+folder) {
+		t.Fatalf("approved project_exec with timeout_ms & empty cwd failed: (%q, err=%v)", text, isErr)
+	}
+
+	// 7c. Large (> 64 KiB) binary project_write and project_read dispatch to project_write / project_read ops.
+	largeBin := bytes.Repeat([]byte{0x00, 0x01, 0x7f, 0xff, 'A', 'B', 'C', 'D'}, 16*1024) // 128 KiB with NUL bytes
+	largeWriteArgs := map[string]any{
+		"path":     "large.bin",
+		"data_b64": base64.StdEncoding.EncodeToString(largeBin),
+		"encoding": "base64",
+	}
+	recordExactApproval(t, ctx, pool, chatID, projectID, taskID, "project_write", largeWriteArgs)
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_write", largeWriteArgs)
+	if isErr {
+		t.Fatalf("large binary project_write failed: %s", text)
+	}
+	if gotTool := transport.lastDispatchedTool(); gotTool != "project_write" {
+		t.Fatalf("expected project_write machine op, got %q", gotTool)
+	}
+	if !bytes.Equal(transport.files["large.bin"], largeBin) {
+		t.Fatalf("large binary file contents mismatch (got %d bytes, want %d)", len(transport.files["large.bin"]), len(largeBin))
+	}
+
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools", "project_read", map[string]any{
+		"path": "large.bin",
+	})
+	if isErr {
+		t.Fatalf("large binary project_read failed: %s", text)
+	}
+	if gotTool := transport.lastDispatchedTool(); gotTool != "project_read" {
+		t.Fatalf("expected project_read machine op, got %q", gotTool)
+	}
+	var largeReadResp struct {
+		Encoding   string `json:"encoding"`
+		TotalBytes int    `json:"total_bytes"`
+		SizeBytes  int    `json:"size_bytes"`
+		DataB64    string `json:"data_b64"`
+	}
+	if err := json.Unmarshal([]byte(text), &largeReadResp); err != nil {
+		t.Fatalf("decode large binary read: %v", err)
+	}
+	decodedLarge, err := base64.StdEncoding.DecodeString(largeReadResp.DataB64)
+	if err != nil || !bytes.Equal(decodedLarge, largeBin) {
+		t.Fatalf("large binary read mismatch: err=%v len=%d want=%d", err, len(decodedLarge), len(largeBin))
 	}
 
 	// 8. Offline machine returns clean machine_offline error

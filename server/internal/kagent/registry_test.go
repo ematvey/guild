@@ -580,11 +580,11 @@ func seedMockK8s(m *mockK8sStore, primaryUID, secondaryUID, externalUID string) 
 			Tools: []kagent.K8sToolBinding{
 				{MCP: &kagent.K8sMCPToolBinding{
 					Server: &kagent.K8sMCPServerRef{Kind: "RemoteMCPServer", Name: "guild-machine-tools"},
-					Tools:  []string{"project_status", "project_read_text"},
+					Tools:  []string{"project_status", "project_read"},
 				}},
 				{MCP: &kagent.K8sMCPToolBinding{
 					Server:          &kagent.K8sMCPServerRef{Kind: "RemoteMCPServer", Name: "guild-machine-tools-write"},
-					Tools:           []string{"project_write_text", "project_execute"},
+					Tools:           []string{"project_write", "project_edit", "project_exec"},
 					RequireApproval: true,
 				}},
 			},
@@ -931,7 +931,7 @@ func TestControlCenterAgentRegistryAndSharedPromptEndToEnd(t *testing.T) {
 	}
 	if !details.GuildProvisioned || !details.Ready || details.TemplateName == nil || *details.TemplateName != "guild-managed" ||
 		details.SystemPrompt == nil || details.TurnTemplate == nil || details.Hooks == nil ||
-		!details.Hooks.FirstPrompt || details.Hooks.SuccessfulTurn || len(details.GuildTools) != 4 {
+		!details.Hooks.FirstPrompt || details.Hooks.SuccessfulTurn || len(details.GuildTools) != 5 {
 		t.Fatalf("unexpected primary details: %+v", details)
 	}
 	// Inspect external Agent: read-only, no systemPrompt/turnTemplate/hooks.
@@ -1117,5 +1117,119 @@ func TestControlCenterGracefulDegradationWithoutKubernetes(t *testing.T) {
 	// GET inspect returns 404 when K8s is unavailable.
 	if code, _ := h.doJSON(admin, http.MethodGet, "/api/v1/org/assistant-registry/"+crypto.UUIDv7(), nil); code != http.StatusNotFound {
 		t.Fatalf("expected 404 inspecting agent without k8s, got %d", code)
+	}
+}
+
+// TestAdvertisedMachineToolBindingsAndCatalog verifies that guild:tools and provisioned
+// AgentTemplate MCP bindings use the exact advertised paired-Machine tool names from
+// machines/mcp.go and bind read vs write/edit/exec tools to the matching servers.
+func TestAdvertisedMachineToolBindingsAndCatalog(t *testing.T) {
+	h := setupRegistryHarness(t, true)
+	// Clear MachineWriteTools to verify default binding still targets guild-machine-tools-write.
+	h.cfg.Kagent.ManagedAgent.MachineTools = ""
+	h.cfg.Kagent.ManagedAgent.MachineWriteTools = ""
+	admin := &testCaller{orgID: h.orgID, isAdmin: true}
+
+	// 1. Catalog advertises exact read + write/edit/exec tool names and no retired names.
+	code, raw := h.doJSON(admin, http.MethodGet, "/api/v1/org/assistant-registry/tool-catalog", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET tool-catalog: %d %s", code, raw)
+	}
+	var catalog kagent.ToolCatalogResponse
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		t.Fatalf("decode tool-catalog: %v", err)
+	}
+	var guildTools []kagent.CatalogTool
+	for _, srv := range catalog.Servers {
+		if srv.Name == kagent.GuildToolsCatalogServer {
+			guildTools = srv.Tools
+			break
+		}
+	}
+	wantApproval := map[string]bool{
+		"project_status": false,
+		"project_read":   false,
+		"project_write":  true,
+		"project_edit":   true,
+		"project_exec":   true,
+	}
+	if len(guildTools) != len(wantApproval) {
+		t.Fatalf("expected %d guild:tools entries, got %+v", len(wantApproval), guildTools)
+	}
+	for _, tool := range guildTools {
+		want, ok := wantApproval[tool.Name]
+		if !ok {
+			t.Fatalf("unexpected tool in guild:tools catalog: %q", tool.Name)
+		}
+		if tool.RequireApproval == nil || *tool.RequireApproval != want {
+			t.Fatalf("tool %q RequireApproval=%v, want %v", tool.Name, tool.RequireApproval, want)
+		}
+	}
+
+	// 2. Provisioned AgentTemplate binds read tools to guild-machine-tools and write/edit/exec
+	// tools to guild-machine-tools-write with RequireApproval=true.
+	code, raw = h.doJSON(admin, http.MethodPost, "/api/v1/org/assistant-registry", map[string]any{
+		"name":    "machine-worker",
+		"harness": "adk-overlay",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("POST assistant-registry: %d %s", code, raw)
+	}
+	tmpl := h.k8s.templates["guild-managed-machine-worker"]
+	if tmpl == nil {
+		t.Fatal("expected provisioned AgentTemplate guild-managed-machine-worker")
+	}
+	byServer := make(map[string]*kagent.K8sMCPToolBinding)
+	for _, tb := range tmpl.Spec.Tools {
+		if tb.MCP != nil && tb.MCP.Server != nil {
+			byServer[tb.MCP.Server.Name] = tb.MCP
+		}
+	}
+	readBinding := byServer["guild-machine-tools"]
+	writeBinding := byServer["guild-machine-tools-write"]
+	if readBinding == nil || readBinding.RequireApproval || strings.Join(readBinding.Tools, ",") != "project_status,project_read" {
+		t.Fatalf("unexpected read machine binding: %+v", readBinding)
+	}
+	if writeBinding == nil || !writeBinding.RequireApproval || strings.Join(writeBinding.Tools, ",") != "project_write,project_edit,project_exec" {
+		t.Fatalf("unexpected write machine binding: %+v", writeBinding)
+	}
+
+	// 3. ConfigureTools splits advertised read vs write/edit/exec tools across the two servers.
+	workerUID := h.k8s.agents["guild-managed-machine-worker"].Metadata.UID
+	code, raw = h.doJSON(admin, http.MethodPut, "/api/v1/org/assistant-registry/"+workerUID+"/tools", map[string]any{
+		"server": kagent.GuildToolsCatalogServer,
+		"tools":  []string{"project_read", "project_edit", "project_exec"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PUT tools guild:tools: %d %s", code, raw)
+	}
+	var updated kagent.AssistantDetails
+	if err := json.Unmarshal(raw, &updated); err != nil {
+		t.Fatalf("decode updated details: %v", err)
+	}
+	if strings.Join(updated.GuildTools, ",") != "project_read,project_edit,project_exec" {
+		t.Fatalf("unexpected updated GuildTools: %+v", updated.GuildTools)
+	}
+	updatedBySrv := make(map[string]*kagent.DetailMCPBinding)
+	for _, tb := range updated.Tools {
+		if tb.MCP != nil && tb.MCP.Server != nil {
+			updatedBySrv[tb.MCP.Server.Name] = tb.MCP
+		}
+	}
+	if b := updatedBySrv["guild-machine-tools"]; b == nil || b.RequireApproval || strings.Join(b.Tools, ",") != "project_read" {
+		t.Fatalf("unexpected updated read binding: %+v", b)
+	}
+	if b := updatedBySrv["guild-machine-tools-write"]; b == nil || !b.RequireApproval || strings.Join(b.Tools, ",") != "project_edit,project_exec" {
+		t.Fatalf("unexpected updated write binding: %+v", b)
+	}
+
+	// 4. Retired machine tool names are rejected with 400 Bad Request.
+	for _, retired := range []string{"project_read_text", "project_write_text", "project_execute"} {
+		if code, _ := h.doJSON(admin, http.MethodPut, "/api/v1/org/assistant-registry/"+workerUID+"/tools", map[string]any{
+			"server": kagent.GuildToolsCatalogServer,
+			"tools":  []string{retired},
+		}); code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for retired tool %q, got %d", retired, code)
+		}
 	}
 }

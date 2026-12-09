@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +33,8 @@ import (
 
 // hubMachineAdapter bridges hub.LiveHub into machines.MachineSocketSender and machines.MachineHub.
 type hubMachineAdapter struct {
-	liveHub *hub.LiveHub
+	liveHub       *hub.LiveHub
+	machinesStore *machines.Store
 
 	mu         sync.RWMutex
 	dispatcher *machines.Dispatcher
@@ -63,6 +66,17 @@ func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string,
 	if a.liveHub == nil {
 		return machines.ErrMachineOffline
 	}
+	expectedUserID := ""
+	if caller := auth.UserFromContext(ctx); caller != nil {
+		expectedUserID = caller.ID
+	} else if a.machinesStore != nil {
+		if ownerUserID, ownerOrgID, ok, err := a.machinesStore.OwnerOf(ctx, machineID); err == nil && ok {
+			if ownerOrgID != frame.OrgID {
+				return hub.ErrForeignOwner
+			}
+			expectedUserID = ownerUserID
+		}
+	}
 	switch frame.Type {
 	case "tool_dispatch":
 		argsJSON := "{}"
@@ -77,7 +91,7 @@ func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string,
 		if !crypto.IsUUID(chatID) {
 			chatID = crypto.UUIDv7()
 		}
-		if _, ok := a.liveHub.SendToolDispatch(machineID, frame.OrgID, chatID, frame.RequestID, frame.Tool, argsJSON, frame.Workdir); !ok {
+		if _, ok := a.liveHub.SendToolDispatchForUser(machineID, frame.OrgID, expectedUserID, chatID, frame.RequestID, frame.Tool, argsJSON, frame.Workdir); !ok {
 			return machines.ErrMachineOffline
 		}
 		return nil
@@ -90,7 +104,7 @@ func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string,
 			timeout = 10 * time.Second
 		}
 		go func() {
-			raw, err := a.liveHub.MachineRequest(ctx, machineID, frame.OrgID, frame.Op, frame.Payload, timeout)
+			raw, err := a.liveHub.MachineRequestForUser(ctx, machineID, frame.OrgID, expectedUserID, frame.Op, frame.Payload, timeout)
 			disp := a.getDispatcher()
 			if disp == nil {
 				return
@@ -118,6 +132,96 @@ func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string,
 	default:
 		return fmt.Errorf("unsupported machine outbound frame type: %s", frame.Type)
 	}
+}
+
+// hubMachineRegistryAdapter adapts machines.Store into hub.MachineRegistry.
+type hubMachineRegistryAdapter struct {
+	store   *machines.Store
+	liveHub *hub.LiveHub
+}
+
+func (a *hubMachineRegistryAdapter) OwnerOf(ctx context.Context, orgID, machineID string) (string, bool, error) {
+	if a.store == nil {
+		return "", false, nil
+	}
+	ownerUserID, ownerOrgID, ok, err := a.store.OwnerOf(ctx, machineID)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	if ownerOrgID != orgID {
+		return "", true, nil
+	}
+	return ownerUserID, true, nil
+}
+
+func (a *hubMachineRegistryAdapter) UpsertConnected(ctx context.Context, orgID, userID, machineID string, meta hub.MachineConnectMeta, sessionHash string) error {
+	if a.store == nil {
+		return nil
+	}
+	optStr := func(s string) *string {
+		v := strings.TrimSpace(s)
+		if v == "" {
+			return nil
+		}
+		return &v
+	}
+	out, err := a.store.UpsertConnected(ctx, machines.UpsertInput{
+		OrgID:               orgID,
+		UserID:              userID,
+		MachineID:           machineID,
+		Label:               optStr(meta.Label),
+		HardwareFingerprint: optStr(meta.HardwareFingerprint),
+		OS:                  optStr(meta.OS),
+		OSVersion:           optStr(meta.OSVersion),
+		AppVersion:          optStr(meta.AppVersion),
+		LastIP:              optStr(meta.LastIP),
+		SessionHash:         optStr(sessionHash),
+	})
+	if err != nil {
+		var apiErr *machines.APIError
+		if errors.As(err, &apiErr) && apiErr.HTTPStatus() == http.StatusForbidden {
+			return hub.ErrForeignOwner
+		}
+		return err
+	}
+	if out != nil && out.AdoptedFrom != nil && a.liveHub != nil {
+		a.liveHub.DisplaceMachine(*out.AdoptedFrom)
+	}
+	return nil
+}
+
+// hubSessionValidatorAdapter adapts auth.Store into hub.SessionValidator.
+type hubSessionValidatorAdapter struct {
+	authStore *auth.Store
+}
+
+func (a *hubSessionValidatorAdapter) ValidateSession(ctx context.Context, sessionHash string) (*auth.User, time.Time, error) {
+	if a.authStore == nil || a.authStore.Pool() == nil || strings.TrimSpace(sessionHash) == "" {
+		return nil, time.Time{}, errors.New("invalid or expired session")
+	}
+	var u auth.User
+	var sessGen int64
+	var expiresAt time.Time
+	err := a.authStore.Pool().QueryRow(ctx,
+		`SELECT u.id::text, u.org_id::text, u.email, u.role, u.identity_type, u.display_name, u.avatar_url,
+		        u.onboarded_at, u.auth_generation, u.oidc_issuer, u.oidc_subject, s.auth_generation, s.expires_at
+		 FROM sessions s
+		 JOIN users u ON u.id = s.user_id
+		 WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+		   AND s.auth_generation = u.auth_generation`,
+		sessionHash,
+	).Scan(
+		&u.ID, &u.OrgID, &u.Email, &u.Role, &u.IdentityType, &u.DisplayName, &u.AvatarURL,
+		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &sessGen, &expiresAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, time.Time{}, errors.New("invalid or expired session")
+	}
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	u.SessionGeneration = &sessGen
+	return &u, expiresAt.UTC(), nil
 }
 
 // sessionRevokerAdapter revokes a Member's login session hash when a paired Machine is deauthorized.
@@ -391,6 +495,141 @@ func loadExecPolicy(cfg *config.Config, logger *slog.Logger) *machines.ExecPolic
 	return machines.NewEmptyExecPolicy()
 }
 
+type wireMachineInfo struct {
+	MachineID        string  `json:"machine_id"`
+	Name             string  `json:"name"`
+	OS               *string `json:"os,omitempty"`
+	OSVersion        *string `json:"os_version,omitempty"`
+	AppVersion       *string `json:"app_version,omitempty"`
+	LastIP           *string `json:"last_ip,omitempty"`
+	FirstConnectedAt string  `json:"first_connected_at"`
+	LastConnectedAt  string  `json:"last_connected_at"`
+	LastSeenAt       string  `json:"last_seen_at"`
+	Connected        bool    `json:"connected"`
+}
+
+type wireRoutine struct {
+	ID                  string  `json:"id"`
+	AgentID             *string `json:"agent_id"`
+	OwnerUserID         string  `json:"owner_user_id"`
+	DeliveryChatID      *string `json:"delivery_chat_id"`
+	Name                string  `json:"name"`
+	Prompt              string  `json:"prompt"`
+	Schedule            string  `json:"schedule"`
+	Timezone            string  `json:"timezone"`
+	Delivery            string  `json:"delivery"`
+	Enabled             bool    `json:"enabled"`
+	Paused              bool    `json:"paused"`
+	ConsecutiveFailures int     `json:"consecutive_failures"`
+	LastFailureAt       *string `json:"last_failure_at"`
+	AutoPausedAt        *string `json:"auto_paused_at"`
+	NextRunAt           *string `json:"next_run_at"`
+	LastRunAt           *string `json:"last_run_at"`
+	CreatedAt           string  `json:"created_at"`
+	UpdatedAt           string  `json:"updated_at"`
+}
+
+type wireActivityConversationRow struct {
+	Internal       bool                          `json:"internal,omitempty"`
+	ID             string                        `json:"id"`
+	Title          *string                       `json:"title"`
+	Owner          analytics.ConversationOwner   `json:"owner"`
+	Agent          *analytics.ConversationAgent  `json:"agent"`
+	Thread         *analytics.ConversationThread `json:"thread"`
+	CreatedAt      string                        `json:"created_at"`
+	LastActivityAt string                        `json:"last_activity_at"`
+	Messages       int                           `json:"messages"`
+	Runs           int                           `json:"runs"`
+	OpenRuns       int                           `json:"open_runs"`
+	FailedRuns     int                           `json:"failed_runs"`
+	Archived       bool                          `json:"archived"`
+	Deleted        bool                          `json:"deleted"`
+	TokensIn       int64                         `json:"tokens_in"`
+	TokensOut      int64                         `json:"tokens_out"`
+	CostUSD        float64                       `json:"cost_usd"`
+	Errors         int64                         `json:"errors"`
+	Calls          int64                         `json:"calls"`
+	ToolCalls      int64                         `json:"tool_calls"`
+}
+
+type wireConversationSnapshot struct {
+	Conversation   wireActivityConversationRow         `json:"conversation"`
+	RelatedThreads []analytics.RelatedThread           `json:"related_threads"`
+	Items          []analytics.ConversationMessageItem `json:"items"`
+	Events         []analytics.ThreadEventRow          `json:"events"`
+	HasMore        bool                                `json:"has_more"`
+}
+
+type wireAgentRun struct {
+	Internal        bool    `json:"internal,omitempty"`
+	ID              string  `json:"id"`
+	AgentID         string  `json:"agent_id"`
+	UserID          *string `json:"user_id"`
+	ThreadID        *string `json:"thread_id"`
+	RoutineID       *string `json:"routine_id"`
+	ParentRunID     *string `json:"parent_run_id"`
+	DelegateAgentID *string `json:"delegate_agent_id"`
+	Depth           int     `json:"depth"`
+	Trigger         string  `json:"trigger"`
+	Status          string  `json:"status"`
+	Summary         *string `json:"summary"`
+	ErrorCode       *string `json:"error_code"`
+	ErrorMessage    *string `json:"error_message"`
+	ErrorStep       *string `json:"error_step"`
+	Tokens          int64   `json:"tokens"`
+	StartedAt       *string `json:"started_at"`
+	FinishedAt      *string `json:"finished_at"`
+	CreatedAt       string  `json:"created_at"`
+	AgentName       *string `json:"agent_name"`
+	RoutineName     *string `json:"routine_name"`
+}
+
+type wireRunCounts struct {
+	Runs       int `json:"runs"`
+	OpenRuns   int `json:"open_runs"`
+	FailedRuns int `json:"failed_runs"`
+}
+
+func toWireActivityConversationRow(r analytics.ActivityConversationRow) wireActivityConversationRow {
+	cost := 0.0
+	if r.CostUSD != nil {
+		cost = *r.CostUSD
+	}
+	return wireActivityConversationRow{
+		Internal:       r.Internal,
+		ID:             r.ID,
+		Title:          r.Title,
+		Owner:          r.Owner,
+		Agent:          r.Agent,
+		Thread:         r.Thread,
+		CreatedAt:      r.CreatedAt,
+		LastActivityAt: r.LastActivityAt,
+		Messages:       r.Messages,
+		Runs:           r.Runs,
+		OpenRuns:       r.OpenRuns,
+		FailedRuns:     r.FailedRuns,
+		Archived:       r.Archived,
+		Deleted:        r.Deleted,
+		TokensIn:       r.InputTokens,
+		TokensOut:      r.OutputTokens,
+		CostUSD:        cost,
+		Errors:         0,
+		Calls:          r.Calls,
+		ToolCalls:      0,
+	}
+}
+
+func nonEmptyOptPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	s := strings.TrimSpace(*p)
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func buildSnapshotProviders(
 	pool *pgxpool.Pool,
 	build BuildInfo,
@@ -440,7 +679,7 @@ func buildSnapshotProviders(
 			if err != nil || u == nil {
 				return nil, err
 			}
-			return json.Marshal(u)
+			return json.Marshal(u.Info())
 		},
 		Projects: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, error) {
 			if projectsStore == nil {
@@ -472,12 +711,38 @@ func buildSnapshotProviders(
 			if err != nil {
 				return nil, err
 			}
-			for i := range rows {
-				if liveHub != nil {
-					rows[i].Online = liveHub.MachineOnline(rows[i].MachineID)
+			infos := make([]wireMachineInfo, 0, len(rows))
+			for _, r := range rows {
+				connected := liveHub != nil && liveHub.MachineOnline(r.MachineID)
+				name := ""
+				if r.Label != nil && strings.TrimSpace(*r.Label) != "" {
+					name = strings.TrimSpace(*r.Label)
+				} else if liveHub != nil {
+					name = strings.TrimSpace(liveHub.MachineLabel(r.MachineID))
 				}
+				if name == "" {
+					name = r.MachineID
+				}
+				infos = append(infos, wireMachineInfo{
+					MachineID:        r.MachineID,
+					Name:             name,
+					OS:               nonEmptyOptPtr(r.OS),
+					OSVersion:        nonEmptyOptPtr(r.OSVersion),
+					AppVersion:       nonEmptyOptPtr(r.AppVersion),
+					LastIP:           nonEmptyOptPtr(r.LastIP),
+					FirstConnectedAt: r.FirstConnectedAt,
+					LastConnectedAt:  r.LastConnectedAt,
+					LastSeenAt:       r.LastSeenAt,
+					Connected:        connected,
+				})
 			}
-			return json.Marshal(rows)
+			sort.SliceStable(infos, func(i, j int) bool {
+				if infos[i].Connected != infos[j].Connected {
+					return infos[i].Connected
+				}
+				return infos[i].LastSeenAt > infos[j].LastSeenAt
+			})
+			return json.Marshal(infos)
 		},
 		Apps: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
 			if appsSvc == nil {
@@ -528,6 +793,68 @@ func buildSnapshotProviders(
 			}
 			return json.Marshal(rows)
 		},
+		MemberRoutines: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+			if routinesStore == nil {
+				return json.RawMessage("[]"), nil
+			}
+			rows, err := routinesStore.List(ctx, orgID, userID)
+			if err != nil {
+				return nil, err
+			}
+			lastRunByID := make(map[string]string, len(rows))
+			if pool != nil && len(rows) > 0 {
+				ids := make([]string, 0, len(rows))
+				for _, r := range rows {
+					ids = append(ids, r.ID)
+				}
+				qRows, err := pool.Query(ctx,
+					`SELECT routine_id::text, MAX(COALESCE(settled_at, created_at))
+					 FROM routine_occurrences
+					 WHERE routine_id = ANY($1::uuid[])
+					 GROUP BY routine_id`,
+					ids,
+				)
+				if err == nil {
+					for qRows.Next() {
+						var rid string
+						var ts *time.Time
+						if qRows.Scan(&rid, &ts) == nil && ts != nil {
+							lastRunByID[rid] = ts.UTC().Format(time.RFC3339Nano)
+						}
+					}
+					qRows.Close()
+				}
+			}
+			out := make([]wireRoutine, 0, len(rows))
+			for _, r := range rows {
+				var lastRun *string
+				if ts, ok := lastRunByID[r.ID]; ok {
+					v := ts
+					lastRun = &v
+				}
+				out = append(out, wireRoutine{
+					ID:                  r.ID,
+					AgentID:             r.AgentID,
+					OwnerUserID:         r.OwnerUserID,
+					DeliveryChatID:      r.DeliveryChatID,
+					Name:                r.Name,
+					Prompt:              r.Prompt,
+					Schedule:            r.Schedule,
+					Timezone:            r.Timezone,
+					Delivery:            r.Delivery,
+					Enabled:             r.Enabled,
+					Paused:              r.Paused,
+					ConsecutiveFailures: r.ConsecutiveFailures,
+					LastFailureAt:       r.LastFailureAt,
+					AutoPausedAt:        r.AutoPausedAt,
+					NextRunAt:           r.NextRunAt,
+					LastRunAt:           lastRun,
+					CreatedAt:           r.CreatedAt,
+					UpdatedAt:           r.UpdatedAt,
+				})
+			}
+			return json.Marshal(out)
+		},
 		Skills: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, error) {
 			if skillsStore == nil {
 				return json.RawMessage("[]"), json.RawMessage("[]"), nil
@@ -559,6 +886,134 @@ func buildSnapshotProviders(
 				return nil, err
 			}
 			return json.Marshal(row)
+		},
+		ActivityList: func(ctx context.Context, user *auth.User, query hub.ActivityListQuery) (json.RawMessage, int, error) {
+			if analyticsStore == nil || user == nil {
+				return json.RawMessage("[]"), 0, nil
+			}
+			isAdmin := user.Role == "admin"
+			ownerFilter := user.ID
+			if isAdmin {
+				ownerFilter = ""
+			}
+			days := 7
+			switch query.Period {
+			case "24h":
+				days = 1
+			case "30d":
+				days = 30
+			}
+			from := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
+			rows, total, _, err := analyticsStore.ListConversations(ctx, analytics.ConversationFilters{
+				OrgID:             user.OrgID,
+				UserID:            ownerFilter,
+				IncludeBackground: isAdmin && query.Background,
+				From:              &from,
+				AgentID:           query.AgentID,
+				Query:             query.Query,
+				Limit:             query.Limit,
+				Offset:            0,
+			})
+			if err != nil {
+				return nil, 0, err
+			}
+			out := make([]wireActivityConversationRow, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, toWireActivityConversationRow(r))
+			}
+			b, err := json.Marshal(out)
+			if err != nil {
+				return nil, 0, err
+			}
+			return b, total, nil
+		},
+		ActivityConversation: func(ctx context.Context, user *auth.User, chatID string) (json.RawMessage, error) {
+			if analyticsStore == nil || user == nil || !crypto.IsUUID(chatID) {
+				return nil, nil
+			}
+			isAdmin := user.Role == "admin"
+			detail, err := analyticsStore.GetConversationDetail(ctx, user.OrgID, user.ID, isAdmin, chatID, nil, 100)
+			if err != nil || detail == nil {
+				return nil, nil
+			}
+			snap := wireConversationSnapshot{
+				Conversation:   toWireActivityConversationRow(detail.Conversation),
+				RelatedThreads: detail.RelatedThreads,
+				Items:          detail.Items,
+				Events:         detail.Events,
+				HasMore:        detail.HasMore,
+			}
+			return json.Marshal(snap)
+		},
+		ActivityRun: func(ctx context.Context, user *auth.User, runID string) (json.RawMessage, json.RawMessage, json.RawMessage, string, bool, error) {
+			if analyticsStore == nil || user == nil || !crypto.IsUUID(runID) {
+				return nil, nil, nil, "", false, nil
+			}
+			isAdmin := user.Role == "admin"
+			row, thread, err := analyticsStore.GetRun(ctx, user.OrgID, user.ID, isAdmin, runID)
+			if err != nil || row == nil {
+				return nil, nil, nil, "", false, nil
+			}
+			var agentName, routineName *string
+			if pool != nil {
+				var an string
+				if err := pool.QueryRow(ctx, `SELECT name FROM agents WHERE id = $1::uuid`, row.AgentID).Scan(&an); err == nil {
+					agentName = &an
+				}
+				if row.RoutineID != nil && *row.RoutineID != "" {
+					var rn string
+					if err := pool.QueryRow(ctx, `SELECT name FROM agent_routines WHERE id = $1::uuid`, *row.RoutineID).Scan(&rn); err == nil {
+						routineName = &rn
+					}
+				}
+			}
+			wireRun := wireAgentRun{
+				Internal:        row.Internal,
+				ID:              row.ID,
+				AgentID:         row.AgentID,
+				UserID:          row.UserID,
+				ThreadID:        row.ThreadID,
+				RoutineID:       row.RoutineID,
+				ParentRunID:     row.ParentRunID,
+				DelegateAgentID: row.DelegateAgentID,
+				Depth:           row.Depth,
+				Trigger:         row.Trigger,
+				Status:          row.Status,
+				Summary:         row.Summary,
+				ErrorCode:       row.ErrorCode,
+				ErrorMessage:    row.ErrorMessage,
+				ErrorStep:       row.ErrorStep,
+				Tokens:          row.Tokens,
+				StartedAt:       row.StartedAt,
+				FinishedAt:      row.FinishedAt,
+				CreatedAt:       row.CreatedAt,
+				AgentName:       agentName,
+				RoutineName:     routineName,
+			}
+			runBytes, err := json.Marshal(wireRun)
+			if err != nil {
+				return nil, nil, nil, "", false, err
+			}
+			countsBytes := json.RawMessage("null")
+			if row.ThreadID != nil && *row.ThreadID != "" && pool != nil {
+				var c wireRunCounts
+				if err := pool.QueryRow(ctx,
+					`SELECT COUNT(*)::int,
+					        COUNT(*) FILTER (WHERE status IN ('queued', 'running'))::int,
+					        COUNT(*) FILTER (WHERE status = 'failed')::int
+					 FROM agent_runs WHERE thread_id = $1::uuid`,
+					*row.ThreadID,
+				).Scan(&c.Runs, &c.OpenRuns, &c.FailedRuns); err == nil {
+					if cb, err := json.Marshal(c); err == nil {
+						countsBytes = cb
+					}
+				}
+			}
+			chatID := ""
+			if thread != nil {
+				chatID = thread.ChatID
+			}
+			return runBytes, json.RawMessage("[]"), countsBytes, chatID, true, nil
 		},
 		LiveBuffers: func(chatID string) threads.LiveBuffers {
 			if kagentRuntime == nil {

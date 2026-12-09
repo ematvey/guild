@@ -101,6 +101,9 @@ func TestProjectsCRUDAndNotify(t *testing.T) {
 	if _, err := listenConn.Exec(ctx, "LISTEN "+projects.NotifyChannelProjects); err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	if _, err := listenConn.Exec(ctx, "LISTEN "+projects.NotifyChannelWorkspace); err != nil {
+		t.Fatalf("listen workspace: %v", err)
+	}
 
 	alice := projects.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
 	bobAdmin := projects.Caller{OrgID: orgID, UserID: bobID, IsAdmin: true}
@@ -189,15 +192,34 @@ func TestProjectsCRUDAndNotify(t *testing.T) {
 
 	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	var events []string
-	for len(events) < 3 {
+	var projectEvents []string
+	var workspaceEvents []string
+	for len(projectEvents) < 3 || len(workspaceEvents) < 3 {
 		n, err := listenConn.WaitForNotification(waitCtx)
 		if err != nil {
-			t.Fatalf("waiting for guild_projects notification #%d: %v", len(events)+1, err)
+			t.Fatalf("waiting for notifications (projects=%d workspace=%d): %v", len(projectEvents), len(workspaceEvents), err)
 		}
-		events = append(events, n.Payload)
+		switch n.Channel {
+		case projects.NotifyChannelProjects:
+			projectEvents = append(projectEvents, n.Payload)
+		case projects.NotifyChannelWorkspace:
+			workspaceEvents = append(workspaceEvents, n.Payload)
+		}
 	}
-	if len(events) != 3 {
-		t.Fatalf("expected 3 guild_projects notifications (create, update, delete), got %d: %v", len(events), events)
+	if len(projectEvents) != 3 {
+		t.Fatalf("expected 3 guild_projects notifications (create, update, delete), got %d: %v", len(projectEvents), projectEvents)
+	}
+	for i, raw := range workspaceEvents {
+		var ws struct {
+			OrgID  string   `json:"org_id"`
+			UserID string   `json:"user_id"`
+			Parts  []string `json:"parts"`
+		}
+		if err := json.Unmarshal([]byte(raw), &ws); err != nil {
+			t.Fatalf("workspace notify #%d invalid json: %v (%s)", i+1, err, raw)
+		}
+		if ws.OrgID != orgID || ws.UserID != aliceID || len(ws.Parts) != 1 || ws.Parts[0] != "projects" {
+			t.Fatalf("workspace notify #%d unexpected payload: %s", i+1, raw)
+		}
 	}
 }

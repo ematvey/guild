@@ -3,9 +3,19 @@ package push_test
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -224,5 +234,155 @@ func TestTurnEndedGracePeriodAndGoneCleanup(t *testing.T) {
 	subs, err := store.ForUser(ctx, user.ID)
 	if err != nil || len(subs) != 0 {
 		t.Fatalf("expected gone subscription to be deleted, remaining=%d err=%v", len(subs), err)
+	}
+}
+
+func decryptRFC8291(t *testing.T, body []byte, uaPriv *ecdh.PrivateKey, authSecret []byte) []byte {
+	t.Helper()
+	if len(body) < 86+17 {
+		t.Fatalf("ciphertext too short: %d bytes", len(body))
+	}
+	salt := body[0:16]
+	rs := binary.BigEndian.Uint32(body[16:20])
+	idLen := int(body[20])
+	if idLen != 65 {
+		t.Fatalf("expected idlen=65, got %d", idLen)
+	}
+	if rs < 18 {
+		t.Fatalf("invalid record size: %d", rs)
+	}
+	asPubBytes := body[21 : 21+idLen]
+	ciphertext := body[21+idLen:]
+
+	asPub, err := ecdh.P256().NewPublicKey(asPubBytes)
+	if err != nil {
+		t.Fatalf("parse as_public: %v", err)
+	}
+	ecdhSecret, err := uaPriv.ECDH(asPub)
+	if err != nil {
+		t.Fatalf("ecdh: %v", err)
+	}
+
+	hmacSHA256 := func(key, data []byte) []byte {
+		m := hmac.New(sha256.New, key)
+		m.Write(data)
+		return m.Sum(nil)
+	}
+
+	prkKey := hmacSHA256(authSecret, ecdhSecret)
+	keyInfo := append([]byte("WebPush: info\x00"), uaPriv.PublicKey().Bytes()...)
+	keyInfo = append(keyInfo, asPubBytes...)
+	keyInfo = append(keyInfo, 0x01)
+	ikm := hmacSHA256(prkKey, keyInfo)
+
+	prk := hmacSHA256(salt, ikm)
+	cek := hmacSHA256(prk, append([]byte("Content-Encoding: aes128gcm\x00"), 0x01))[:16]
+	nonce := hmacSHA256(prk, append([]byte("Content-Encoding: nonce\x00"), 0x01))[:12]
+
+	block, err := aes.NewCipher(cek)
+	if err != nil {
+		t.Fatalf("aes cipher: %v", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatalf("aes gcm: %v", err)
+	}
+	padded, err := gcm.Open(nil, nonce, ciphertext, nil)
+	if err != nil {
+		t.Fatalf("aes-128-gcm decrypt failed: %v", err)
+	}
+
+	// Strip trailing 0x00 padding bytes and verify final-record delimiter 0x02 (RFC 8188 Section 2).
+	end := len(padded)
+	for end > 0 && padded[end-1] == 0x00 {
+		end--
+	}
+	if end == 0 || padded[end-1] != 0x02 {
+		t.Fatalf("missing RFC 8188 0x02 record delimiter in decrypted payload: %x", padded)
+	}
+	return padded[:end-1]
+}
+
+func TestHTTPSenderRFC8291EncryptRoundTrip(t *testing.T) {
+	uaPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate subscriber key: %v", err)
+	}
+	authSecret := make([]byte, 16)
+	if _, err := io.ReadFull(rand.Reader, authSecret); err != nil {
+		t.Fatalf("generate auth secret: %v", err)
+	}
+	vapidKeys, err := push.GenerateVAPIDKeys()
+	if err != nil {
+		t.Fatalf("generate vapid keys: %v", err)
+	}
+
+	var gotHeaders http.Header
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+
+	sender := &push.HTTPSender{
+		Keys:       vapidKeys,
+		Subject:    push.Subject("https://guild.example.com"),
+		HTTPClient: srv.Client(),
+	}
+	wantPayload := push.Payload{
+		Title:  "Morning Digest",
+		Body:   "The answer is ready.",
+		URL:    "/thread/01900000-0000-7000-8000-000000000001",
+		Tag:    "chat-01900000-0000-7000-8000-000000000001",
+		ChatID: "01900000-0000-7000-8000-000000000001",
+	}
+	sub := push.SubscriptionRow{
+		Endpoint: srv.URL + "/push/sub-1",
+		P256DH:   base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes()),
+		Auth:     base64.RawURLEncoding.EncodeToString(authSecret),
+	}
+
+	res := sender.Send(context.Background(), sub, wantPayload, "guild-topic-1")
+	if res.Outcome != push.OutcomeOK {
+		t.Fatalf("HTTPSender.Send failed: %+v", res)
+	}
+
+	if got := gotHeaders.Get("Content-Encoding"); got != "aes128gcm" {
+		t.Fatalf("Content-Encoding = %q, want aes128gcm", got)
+	}
+	if got := gotHeaders.Get("Content-Type"); got != "application/octet-stream" {
+		t.Fatalf("Content-Type = %q, want application/octet-stream", got)
+	}
+	if got := gotHeaders.Get("TTL"); got != "60" {
+		t.Fatalf("TTL = %q, want 60", got)
+	}
+	if got := gotHeaders.Get("Topic"); got != "guild-topic-1" {
+		t.Fatalf("Topic = %q, want guild-topic-1", got)
+	}
+	authHdr := gotHeaders.Get("Authorization")
+	if !strings.HasPrefix(authHdr, "vapid t=") || !strings.Contains(authHdr, ", k="+vapidKeys.PublicKey) {
+		t.Fatalf("unexpected VAPID Authorization header: %q", authHdr)
+	}
+	if bytes.Contains(gotBody, []byte(wantPayload.Title)) || bytes.Contains(gotBody, []byte(wantPayload.Body)) {
+		t.Fatalf("HTTP body leaked plaintext payload!")
+	}
+
+	plaintext := decryptRFC8291(t, gotBody, uaPriv, authSecret)
+	var decrypted push.Payload
+	if err := json.Unmarshal(plaintext, &decrypted); err != nil {
+		t.Fatalf("unmarshal decrypted JSON: %v (%q)", err, string(plaintext))
+	}
+	if decrypted != wantPayload {
+		t.Fatalf("decrypted payload mismatch:\n got: %+v\nwant: %+v", decrypted, wantPayload)
+	}
+
+	// Invalid subscription keys must fail cleanly without sending plaintext.
+	badSub := sub
+	badSub.P256DH = "not-a-valid-key"
+	badRes := sender.Send(context.Background(), badSub, wantPayload, "guild-topic-1")
+	if badRes.Outcome != push.OutcomeError {
+		t.Fatalf("expected OutcomeError for invalid p256dh, got %+v", badRes)
 	}
 }

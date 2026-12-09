@@ -71,6 +71,7 @@ type Deps struct {
 	History  HistoryReader
 	Apps     *apps.Service
 	Skills   *skills.Service
+	Routines RoutineService
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -81,6 +82,12 @@ type Handler struct {
 // NewHandler creates a Guild Actor MCP tools Handler.
 func NewHandler(deps Deps) *Handler {
 	return &Handler{deps: deps}
+}
+
+// WithRoutines attaches a Member-owned RoutineService to the Handler and returns h.
+func (h *Handler) WithRoutines(svc RoutineService) *Handler {
+	h.deps.Routines = svc
+	return h
 }
 
 // RegisterRoutes mounts POST /api/v1/internal/guild-tools onto mux.
@@ -186,7 +193,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) toolDefinitions() []toolDefinition {
-	return []toolDefinition{
+	defs := []toolDefinition{
 		{
 			Name:        "thread_history",
 			Description: "Read paginated durable events from the active Thread (or another Thread visible to the Member).",
@@ -330,6 +337,10 @@ func (h *Handler) toolDefinitions() []toolDefinition {
 			},
 		},
 	}
+	if h.deps.Routines != nil {
+		defs = append(defs, routineToolDefinitions()...)
+	}
+	return defs
 }
 
 func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name string, args map[string]any) (map[string]any, *rpcError) {
@@ -356,6 +367,14 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callSkillRead(ctx, actor, args), nil
 	case "skill_publish":
 		return h.callSkillPublish(ctx, actor, args), nil
+	case "list_routines":
+		return h.callListRoutines(ctx, actor), nil
+	case "create_routine":
+		return h.callCreateRoutine(ctx, actor, args), nil
+	case "update_routine":
+		return h.callUpdateRoutine(ctx, actor, args), nil
+	case "delete_routine":
+		return h.callDeleteRoutine(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}

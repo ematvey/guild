@@ -167,6 +167,7 @@ describe("routeMessage", () => {
       onAgentRun: (run) => calls.push(`run:${run.id}`),
       onAgentThreads: (agentId, threads) => calls.push(`threads:${agentId}:${threads.length}`),
       onAgentRoutines: (agentId, routines) => calls.push(`routines:${agentId}:${routines.length}`),
+      onRoutineList: (routines) => calls.push(`member_routines:${routines.length}`),
       onSkillCatalog: (items, installs) => calls.push(`skills:${items.length}:${installs.length}`),
       onChatTree: (tree) => calls.push(`tree:${tree.chat_id}`),
     };
@@ -174,9 +175,86 @@ describe("routeMessage", () => {
     routeMessage({ type: "agent_run", run: { id: "r1" } } as never, handlers);
     routeMessage({ type: "agent_threads", agent_id: "a1", threads: [] }, handlers);
     routeMessage({ type: "agent_routines", agent_id: "a1", routines: [] }, handlers);
+    routeMessage({ type: "routine_list", routines: [] }, handlers);
     routeMessage({ type: "skill_catalog", items: [], installs: [] }, handlers);
     routeMessage({ type: "chat_tree", chat_id: "c1", tree: { chat_id: "c1" } } as never, handlers);
-    expect(calls).toEqual(["agents:0", "run:r1", "threads:a1:0", "routines:a1:0", "skills:0:0", "tree:c1"]);
+    expect(calls).toEqual([
+      "agents:0",
+      "run:r1",
+      "threads:a1:0",
+      "routines:a1:0",
+      "member_routines:0",
+      "skills:0:0",
+      "tree:c1",
+    ]);
+  });
+
+  it("delivers routine_list frames live over the member socket", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("localStorage", { getItem: () => "client" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, json: async () => ({ ticket: "ticket" }) })),
+    );
+    const sockets: FakeSocket[] = [];
+    const received: unknown[][] = [];
+    const connection = startSocket({
+      onThreadList: () => {},
+      onChatStatus: () => {},
+      onFrame: () => {},
+      onSync: () => {},
+      onRoutineList: (routines) => received.push(routines),
+      getOpenChatId: () => null,
+      socketFactory: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0].open();
+    sockets[0].onmessage?.({
+      data: JSON.stringify({
+        type: "routine_list",
+        routines: [
+          {
+            id: "rt-1",
+            agent_id: "a1",
+            owner_user_id: "u1",
+            delivery_chat_id: "chat-1",
+            created_by_user_id: "u1",
+            name: "Daily brief",
+            kind: "cron",
+            schedule: "0 9 * * 1-5",
+            timezone: "UTC",
+            run_at: null,
+            prompt: "Summarize updates",
+            context: "isolated",
+            delivery: "thread",
+            enabled: false,
+            consecutive_failures: 3,
+            auto_paused_at: "2026-11-03T09:00:12Z",
+            next_run_at: null,
+            created_at: "2026-11-01T10:00:00Z",
+            updated_at: "2026-11-03T09:00:12Z",
+            last_run: null,
+          },
+        ],
+      }),
+    });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject([
+      {
+        id: "rt-1",
+        owner_user_id: "u1",
+        enabled: false,
+        consecutive_failures: 3,
+        auto_paused_at: "2026-11-03T09:00:12Z",
+      },
+    ]);
+    connection.stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it("routes incremental thread_events frames to their handler", () => {

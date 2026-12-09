@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"guild.dev/server/internal/analytics"
 	"guild.dev/server/internal/config"
 	"guild.dev/server/internal/crypto"
 	"guild.dev/server/internal/db"
@@ -53,6 +55,7 @@ func (a staticAssembler) AssembleTurnInstructions(context.Context, kagent.TurnIn
 type kagentEnv struct {
 	orgID    string
 	userID   string
+	connStr  string
 	store    *threads.Store
 	orgStore *org.Store
 	objs     *s3.MemoryStore
@@ -61,7 +64,7 @@ type kagentEnv struct {
 
 func setupKagentEnv(t *testing.T) *kagentEnv {
 	t.Helper()
-	pool, _ := testutil.NewTestDB(t)
+	pool, connStr := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("migrations: %v", err)
@@ -86,6 +89,7 @@ func setupKagentEnv(t *testing.T) *kagentEnv {
 	return &kagentEnv{
 		orgID:    orgID,
 		userID:   userID,
+		connStr:  connStr,
 		store:    threads.NewStore(pool, nil),
 		orgStore: org.NewStore(pool, cfg),
 		objs:     s3.NewMemoryStore(),
@@ -752,5 +756,848 @@ func TestHTTPK8sClientCompactionAndTitleGeneration(t *testing.T) {
 	fallback, err := kagent.GenerateThreadTitle(context.Background(), "\n   First nonblank line here   \nsecond", nil, nil)
 	if err != nil || fallback != "First nonblank line here" {
 		t.Fatalf("unexpected fallback title: %q err=%v", fallback, err)
+	}
+}
+
+// TestStreamedArtifactsPreservedOnTerminalStatusUpdate verifies that when an SSE stream sends
+// an initial working Task (making finalTask non-nil), followed by artifact replace/append deltas,
+// followed by a terminal StatusUpdate without a full terminal Task, streamed text/reasoning/tool
+// artifacts are merged (with GetTask fallback/enrichment) and never lost on settle.
+func TestStreamedArtifactsPreservedOnTerminalStatusUpdate(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	var getTaskCalls atomic.Int32
+	var mode atomic.Int32 // 1 = GetTask fails (must preserve streamed deltas), 2 = GetTask enriches
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		switch req.Method {
+		case "SendStreamingMessage":
+			w.Header().Set("Content-Type", "text/event-stream")
+			curMode := mode.Load()
+			if curMode == 1 {
+				// Initial working Task with empty artifacts -> makes finalTask non-nil!
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        "task-stream-1",
+						ContextID: "sess-stream-1",
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+					},
+				})
+				// Artifact replace followed by append + reasoning summary + tool activity.
+				writeSSE(w, kagent.A2AUpdate{
+					ArtifactUpdate: &kagent.A2AArtifactUpdate{
+						TaskID:    "task-stream-1",
+						ContextID: "sess-stream-1",
+						Append:    false,
+						Artifact: kagent.A2AArtifact{
+							ArtifactID: "art-main",
+							Parts:      []kagent.A2APart{{Text: "stale draft"}},
+						},
+					},
+				})
+				writeSSE(w, kagent.A2AUpdate{
+					ArtifactUpdate: &kagent.A2AArtifactUpdate{
+						TaskID:    "task-stream-1",
+						ContextID: "sess-stream-1",
+						Append:    false,
+						Artifact: kagent.A2AArtifact{
+							ArtifactID: "art-main",
+							Parts:      []kagent.A2APart{{Text: "Hello "}},
+						},
+					},
+				})
+				writeSSE(w, kagent.A2AUpdate{
+					ArtifactUpdate: &kagent.A2AArtifactUpdate{
+						TaskID:    "task-stream-1",
+						ContextID: "sess-stream-1",
+						Append:    true,
+						Artifact: kagent.A2AArtifact{
+							ArtifactID: "art-main",
+							Parts:      []kagent.A2APart{{Text: "from streamed deltas!"}},
+							Metadata:   map[string]any{"kagent.dev/a2a/reasoning-summary": "Verified repository layout."},
+						},
+					},
+				})
+				writeSSE(w, kagent.A2AUpdate{
+					ArtifactUpdate: &kagent.A2AArtifactUpdate{
+						TaskID:    "task-stream-1",
+						ContextID: "sess-stream-1",
+						Append:    false,
+						Artifact: kagent.A2AArtifact{
+							ArtifactID: "art-tool",
+							Parts: []kagent.A2APart{{
+								Data:     map[string]any{"id": "call-1", "name": "project_read"},
+								Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_call"},
+							}},
+						},
+					},
+				})
+				// Terminal StatusUpdate ONLY (no terminal Task frame).
+				writeSSE(w, kagent.A2AUpdate{
+					StatusUpdate: &kagent.A2AStatusUpdate{
+						TaskID:    "task-stream-1",
+						ContextID: "sess-stream-1",
+						Final:     true,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Metadata: map[string]any{
+							kagent.ExtUsage: map[string]any{"inputTokens": 320, "outputTokens": 80, "model": "gpt-5"},
+						},
+					},
+				})
+				return
+			}
+
+			// Mode 2: initial working Task already has partial artifact, then append delta, then terminal StatusUpdate.
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        "task-stream-2",
+					ContextID: "sess-stream-1",
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+					Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Part 1"}}}},
+				},
+			})
+			writeSSE(w, kagent.A2AUpdate{
+				ArtifactUpdate: &kagent.A2AArtifactUpdate{
+					TaskID:    "task-stream-2",
+					ContextID: "sess-stream-1",
+					Append:    true,
+					Artifact:  kagent.A2AArtifact{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: " + Part 2"}}},
+				},
+			})
+			writeSSE(w, kagent.A2AUpdate{
+				StatusUpdate: &kagent.A2AStatusUpdate{
+					TaskID:    "task-stream-2",
+					ContextID: "sess-stream-1",
+					Final:     true,
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				},
+			})
+
+		case "GetTask":
+			getTaskCalls.Add(1)
+			if mode.Load() == 1 {
+				// Simulate GetTask unavailable: streamed artifacts must still be preserved!
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result": &kagent.A2ATask{
+					ID:        "task-stream-2",
+					ContextID: "sess-stream-1",
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+					Artifacts: []kagent.A2AArtifact{
+						{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Part 1 + Part 2"}}},
+						{ArtifactID: "a2", Parts: []kagent.A2APart{{Text: " + Part 3"}}},
+					},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()))
+	defer rt.Close()
+
+	// Mode 1: GetTask fails -> streamed replace+append text & reasoning must be persisted.
+	mode.Store(1)
+	m1 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: m1, Content: "stream deltas only",
+	}); err != nil {
+		t.Fatalf("Submit mode 1: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "mode 1 settled", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m1, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+	if getTaskCalls.Load() < 1 {
+		t.Fatal("expected GetTask to be attempted when terminal StatusUpdate lacked full terminal Task")
+	}
+	events, err := env.store.ListEvents(ctx, env.orgID, chat.ID)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	var m1Event map[string]any
+	for _, ev := range events {
+		if ev.ID == threads.KagentEventID("result:"+m1) {
+			_ = json.Unmarshal(ev.Event, &m1Event)
+		}
+	}
+	if m1Event == nil {
+		t.Fatalf("expected persisted assistant_message for %s, got events=%+v", m1, events)
+	}
+	rawEv, _ := json.Marshal(m1Event)
+	if !strings.Contains(string(rawEv), "Hello from streamed deltas!") || strings.Contains(string(rawEv), "stale draft") {
+		t.Fatalf("expected replaced+appended streamed text without stale draft, got %s", rawEv)
+	}
+	if !strings.Contains(string(rawEv), "Verified repository layout.") {
+		t.Fatalf("expected streamed reasoning summary preserved, got %s", rawEv)
+	}
+
+	// Mode 2: GetTask enriches terminal artifacts cleanly.
+	mode.Store(2)
+	m2 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: m2, Content: "stream + gettask enrich",
+	}); err != nil {
+		t.Fatalf("Submit mode 2: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "mode 2 settled", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m2, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+	events, _ = env.store.ListEvents(ctx, env.orgID, chat.ID)
+	var m2Raw string
+	for _, ev := range events {
+		if ev.ID == threads.KagentEventID("result:"+m2) {
+			m2Raw = string(ev.Event)
+		}
+	}
+	if !strings.Contains(m2Raw, "Part 1 + Part 2 + Part 3") {
+		t.Fatalf("expected GetTask-enriched artifact content, got %s", m2Raw)
+	}
+}
+
+// TestRecoverReplaysPersistedQuestionAnswer verifies that startup Recover replays
+// persisted question_answer events for a Task paused in input-required state instead
+// of leaving the Thread wedged.
+func TestRecoverReplaysPersistedQuestionAnswer(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	const (
+		taskID     = "task-q-recover-1"
+		sessionID  = "sess-q-recover-1"
+		questionID = "ask-deploy-env"
+	)
+	cmdID := crypto.UUIDv7()
+	if _, err := env.store.AcceptTurnCommand(ctx, cmdID, env.orgID, env.userID, chat.ID,
+		threads.SubmitTurnRequest{MessageID: cmdID, Content: "deploy the release"},
+		threads.TurnPayload{UserMessage: "deploy the release", KagentTarget: "kagent/guild-assistant"},
+		false,
+	); err != nil {
+		t.Fatalf("AcceptTurnCommand: %v", err)
+	}
+	if _, err := env.store.AdmitNextKagent(ctx, chat.ID); err != nil {
+		t.Fatalf("AdmitNextKagent: %v", err)
+	}
+	if err := env.store.LinkTask(ctx, chat.ID, env.orgID, cmdID, "kagent/guild-assistant", sessionID, taskID); err != nil {
+		t.Fatalf("LinkTask: %v", err)
+	}
+
+	// Persist both question_request and the Member's question_answer before "restart".
+	reqID := threads.KagentEventID("question:" + taskID + ":" + questionID)
+	if _, _, err := env.store.AppendEvent(ctx, chat.ID, reqID, "question_request", map[string]any{
+		"type":       "question_request",
+		"request_id": reqID,
+		"questions": []map[string]any{
+			{"question": "Target environment?", "choices": []string{"staging", "production"}, "multiple": false},
+			{"question": "Release note?", "choices": []string{}, "multiple": false},
+		},
+	}); err != nil {
+		t.Fatalf("append question_request: %v", err)
+	}
+	if _, _, err := env.store.AppendEvent(ctx, chat.ID, threads.KagentEventID("question-answer:"+reqID), "question_answer", map[string]any{
+		"type":       "question_answer",
+		"request_id": reqID,
+		"answers":    [][]string{{"staging"}, {}},
+	}); err != nil {
+		t.Fatalf("append question_answer: %v", err)
+	}
+
+	var mu sync.Mutex
+	var resumedMsg *kagent.A2AMessage
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		switch req.Method {
+		case "GetTask":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result": &kagent.A2ATask{
+					ID:        taskID,
+					ContextID: sessionID,
+					Status: kagent.A2ATaskStatus{
+						State: "TASK_STATE_INPUT_REQUIRED",
+						Message: &kagent.A2AMessage{
+							MessageID:  "pause-q-1",
+							Role:       "ROLE_AGENT",
+							Extensions: []string{kagent.ExtHITL},
+							Metadata: map[string]any{
+								kagent.ExtHITL: map[string]any{
+									"type": "ask_user_request",
+									"id":   questionID,
+									"questions": []map[string]any{
+										{"question": "Target environment?", "choices": []string{"staging", "production"}, "multiple": false},
+										{"question": "Release note?", "choices": []string{}, "multiple": false},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+
+		case "SendStreamingMessage":
+			var p struct {
+				Message kagent.A2AMessage `json:"message"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			msgCopy := p.Message
+			mu.Lock()
+			resumedMsg = &msgCopy
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        taskID,
+					ContextID: sessionID,
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+					Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Deployed to staging."}}}},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()))
+	defer rt.Close()
+
+	if err := rt.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "command completed after replaying persisted question_answer", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, cmdID, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	mu.Lock()
+	got := resumedMsg
+	mu.Unlock()
+	if got == nil {
+		t.Fatal("expected Recover to send ask_user_response to kagent")
+	}
+	wantMsgID := threads.KagentEventID("question-response:" + reqID)
+	if got.MessageID != wantMsgID || got.TaskID != taskID || got.ContextID != sessionID {
+		t.Fatalf("unexpected resumed message identity: %+v", got)
+	}
+	hitl := kagent.HITLPayload(got)
+	if hitl == nil || hitl["type"] != "ask_user_response" || hitl["id"] != questionID {
+		t.Fatalf("unexpected HITL payload: %+v", hitl)
+	}
+	answersJSON, _ := json.Marshal(hitl["answers"])
+	if !strings.Contains(string(answersJSON), `"staging"`) || !strings.Contains(string(answersJSON), `"(Skipped by the user)"`) {
+		t.Fatalf("unexpected replayed answers payload: %s", answersJSON)
+	}
+	events, _ := env.store.ListEvents(ctx, env.orgID, chat.ID)
+	foundReply := false
+	for _, ev := range events {
+		if strings.Contains(string(ev.Event), "Deployed to staging.") {
+			foundReply = true
+		}
+	}
+	if !foundReply {
+		t.Fatalf("expected resumed assistant reply persisted, events=%+v", events)
+	}
+}
+
+// TestTranscriptPersistenceRequiredBeforeCompletingCommand verifies that settle retries
+// transient DB persistence failures with bounded backoff, and on persistent failure refuses
+// to mark turn_commands completed or clear live state so recovery can safely repair it.
+func TestTranscriptPersistenceRequiredBeforeCompletingCommand(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+
+	// Create a non-transactional PostgreSQL sequence (survives ROLLBACK!) and config table
+	// to drive deterministic persistent & transient DB failure tests on thread_events.
+	if _, err := pool.Exec(ctx, `
+		CREATE SEQUENCE test_persist_attempt_seq START 1;
+		CREATE TABLE test_persist_failures (
+			fail_until bigint NOT NULL
+		);
+		INSERT INTO test_persist_failures (fail_until) VALUES (999);
+
+		CREATE OR REPLACE FUNCTION test_fail_assistant_persist() RETURNS trigger AS $$
+		DECLARE
+			attempt_no bigint;
+			limit_no bigint;
+		BEGIN
+			IF NEW.type = 'assistant_message' THEN
+				attempt_no := nextval('test_persist_attempt_seq');
+				SELECT fail_until INTO limit_no FROM test_persist_failures LIMIT 1;
+				IF attempt_no <= limit_no THEN
+					RAISE EXCEPTION 'simulated transient db failure on attempt %', attempt_no;
+				END IF;
+			END IF;
+			RETURN NEW;
+		END
+		$$ LANGUAGE plpgsql;
+
+		CREATE TRIGGER trg_test_fail_assistant_persist
+			BEFORE INSERT ON thread_events
+			FOR EACH ROW EXECUTE FUNCTION test_fail_assistant_persist();
+	`); err != nil {
+		t.Fatalf("install test trigger: %v", err)
+	}
+	readAttempts := func() int64 {
+		var val int64
+		var called bool
+		_ = pool.QueryRow(ctx, `SELECT last_value, is_called FROM test_persist_attempt_seq`).Scan(&val, &called)
+		if !called {
+			return 0
+		}
+		return val
+	}
+
+	const replyText = "Critical answer that must never be dropped."
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		switch req.Method {
+		case "SendStreamingMessage":
+			var p struct {
+				Message kagent.A2AMessage `json:"message"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			tid := "task-persist-" + p.Message.MessageID[:8]
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{ID: tid, ContextID: "sess-persist-1", Status: kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"}},
+			})
+			writeSSE(w, kagent.A2AUpdate{
+				ArtifactUpdate: &kagent.A2AArtifactUpdate{
+					TaskID: tid, ContextID: "sess-persist-1",
+					Artifact: kagent.A2AArtifact{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: replyText}}},
+				},
+			})
+			writeSSE(w, kagent.A2AUpdate{
+				StatusUpdate: &kagent.A2AStatusUpdate{
+					TaskID: tid, ContextID: "sess-persist-1", Final: true,
+					Status: kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				},
+			})
+		case "GetTask":
+			var p struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result": &kagent.A2ATask{
+					ID:        p.ID,
+					ContextID: "sess-persist-1",
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+					Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: replyText}}}},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	// Part A: Persistent failure exhausts 3 bounded retries and leaves command running + live buffer intact.
+	chat1, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithPersistRetryBackoff(10*time.Millisecond),
+	)
+	m1 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat1.ID, threads.SubmitTurnRequest{
+		MessageID: m1, Content: "do not lose reply",
+	}); err != nil {
+		t.Fatalf("Submit m1: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "3 persist attempts exhausted", func() bool {
+		return readAttempts() >= 3
+	})
+	// Wait briefly to ensure settle has fully exited after the 3rd failure.
+	time.Sleep(80 * time.Millisecond)
+
+	if attempts := readAttempts(); attempts != 3 {
+		t.Fatalf("expected exactly 3 bounded persist attempts, got %d", attempts)
+	}
+	cmd1, err := env.store.GetTurnCommand(ctx, m1, chat1.ID)
+	if err != nil || cmd1 == nil || cmd1.Status != "running" {
+		t.Fatalf("command must remain running when transcript persistence fails, got %+v err=%v", cmd1, err)
+	}
+	var generating bool
+	_ = pool.QueryRow(ctx, `SELECT generating FROM chats WHERE id = $1`, chat1.ID).Scan(&generating)
+	if !generating {
+		t.Fatal("chat.generating must remain true when transcript persistence fails")
+	}
+	if live := rt.LiveBuffers(chat1.ID); live.Text != replyText {
+		t.Fatalf("expected live buffer preserved on failed persist, got %q", live.Text)
+	}
+	var runStatus string
+	_ = pool.QueryRow(ctx, `SELECT status FROM agent_runs WHERE id = $1`, m1).Scan(&runStatus)
+	if runStatus != "running" {
+		t.Fatalf("expected agent_runs.status to remain 'running' after rolled-back settlement, got %q", runStatus)
+	}
+	rt.Close()
+
+	// Clear DB failure -> startup Recover repairs and completes the command without losing the reply!
+	if _, err := pool.Exec(ctx, `UPDATE test_persist_failures SET fail_until = 0; SELECT setval('test_persist_attempt_seq', 1, false);`); err != nil {
+		t.Fatalf("clear failure trigger: %v", err)
+	}
+	rt2 := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithPersistRetryBackoff(10*time.Millisecond),
+	)
+	defer rt2.Close()
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover after DB recovery: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "m1 repaired and completed after Recover", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m1, chat1.ID)
+		return c != nil && c.Status == "completed"
+	})
+	events1, _ := env.store.ListEvents(ctx, env.orgID, chat1.ID)
+	found1 := false
+	for _, ev := range events1 {
+		if strings.Contains(string(ev.Event), replyText) {
+			found1 = true
+		}
+	}
+	if !found1 {
+		t.Fatalf("expected recovered reply persisted in thread_events, got %+v", events1)
+	}
+
+	// Part B: Transient failure on first 2 attempts succeeds on attempt 3 automatically.
+	if _, err := pool.Exec(ctx, `UPDATE test_persist_failures SET fail_until = 2; SELECT setval('test_persist_attempt_seq', 1, false);`); err != nil {
+		t.Fatalf("configure transient failure: %v", err)
+	}
+	chat2, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	m2 := crypto.UUIDv7()
+	if _, err := rt2.Submit(ctx, env.orgID, env.userID, chat2.ID, threads.SubmitTurnRequest{
+		MessageID: m2, Content: "transient db blip",
+	}); err != nil {
+		t.Fatalf("Submit m2: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "m2 succeeded on retry attempt 3", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m2, chat2.ID)
+		return c != nil && c.Status == "completed"
+	})
+	if attempts := readAttempts(); attempts != 3 {
+		t.Fatalf("expected 3 attempts (2 failures + 1 success), got %d", attempts)
+	}
+}
+
+// TestHostedTurnPersistsAgentRunsProjectionAndNotifies verifies that hosted Turns create
+// an agent_runs row on admission, update it atomically on terminal settlement (succeeded,
+// failed, cancelled), emit guild_agent_runs & guild_activity_list PG NOTIFY, and are
+// visible through analytics.Store queries.
+func TestHostedTurnPersistsAgentRunsProjectionAndNotifies(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+	anStore := analytics.NewStore(pool)
+
+	// Listen for PG NOTIFY events on guild_agent_runs and guild_activity_list.
+	notifyHub := db.NewNotifyHub(ctx, env.connStr, nil)
+	defer notifyHub.Close()
+	if err := notifyHub.WaitReady(ctx); err != nil {
+		t.Fatalf("notifyHub WaitReady: %v", err)
+	}
+	var notifyMu sync.Mutex
+	var agentRunNotifies []string
+	var activityListNotifies []string
+	unsubRuns := notifyHub.Subscribe("guild_agent_runs", func(_, payload string) {
+		notifyMu.Lock()
+		agentRunNotifies = append(agentRunNotifies, payload)
+		notifyMu.Unlock()
+	})
+	defer unsubRuns()
+	unsubAct := notifyHub.Subscribe("guild_activity_list", func(_, payload string) {
+		notifyMu.Lock()
+		activityListNotifies = append(activityListNotifies, payload)
+		notifyMu.Unlock()
+	})
+	defer unsubAct()
+
+	turn1Started := make(chan struct{})
+	var startOnce sync.Once
+	turn1Release := make(chan struct{})
+	cancelRelease := make(chan struct{})
+	var cancelOnce sync.Once
+	cancelStarted := make(chan struct{})
+	var cancelStartOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		switch req.Method {
+		case "SendStreamingMessage":
+			var p struct {
+				Message kagent.A2AMessage `json:"message"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			firstLine := strings.Split(p.Message.Parts[0].Text, "\n")[0]
+			tid := "task-run-" + p.Message.MessageID[:8]
+			sid := "sess-run-" + p.Message.MessageID[:8]
+			w.Header().Set("Content-Type", "text/event-stream")
+
+			switch firstLine {
+			case "interactive-success":
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{ID: tid, ContextID: sid, Status: kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"}},
+				})
+				startOnce.Do(func() { close(turn1Started) })
+				<-turn1Release
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        tid,
+						ContextID: sid,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Analysis complete."}}}},
+						Metadata: map[string]any{
+							kagent.ExtUsage: map[string]any{"inputTokens": 1200, "outputTokens": 300, "model": "gpt-5"},
+						},
+					},
+				})
+			case "routine-failure":
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        tid,
+						ContextID: sid,
+						Status: kagent.A2ATaskStatus{
+							State:   "TASK_STATE_FAILED",
+							Message: &kagent.A2AMessage{MessageID: "err-1", Role: "ROLE_AGENT", Parts: []kagent.A2APart{{Text: "upstream timeout"}}},
+						},
+					},
+				})
+			case "cancel-me":
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{ID: tid, ContextID: sid, Status: kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"}},
+				})
+				cancelStartOnce.Do(func() { close(cancelStarted) })
+				select {
+				case <-cancelRelease:
+				case <-r.Context().Done():
+					return
+				}
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{ID: tid, ContextID: sid, Status: kagent.A2ATaskStatus{State: "TASK_STATE_CANCELED"}},
+				})
+			default:
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        tid,
+						ContextID: sid,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Custom agent reply."}}}},
+					},
+				})
+			}
+
+		case "CancelTask":
+			var p struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			cancelOnce.Do(func() { close(cancelRelease) })
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result":  &kagent.A2ATask{ID: p.ID, ContextID: "sess-cancel", Status: kagent.A2ATaskStatus{State: "TASK_STATE_CANCELED"}},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()))
+	defer rt.Close()
+
+	// 1. Interactive turn: running on admission -> succeeded on completion.
+	chat, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	m1 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: m1, Content: "interactive-success",
+	}); err != nil {
+		t.Fatalf("Submit interactive: %v", err)
+	}
+	<-turn1Started
+
+	// While running: agent_runs row exists with status='running', trigger='message', and notifications fired!
+	runRow, threadLink, err := anStore.GetRun(ctx, env.orgID, env.userID, false, m1)
+	if err != nil {
+		t.Fatalf("GetRun while running: %v", err)
+	}
+	if runRow.Status != "running" || runRow.Trigger != "message" || runRow.FinishedAt != nil || threadLink == nil || threadLink.ChatID != chat.ID {
+		t.Fatalf("unexpected running agent_run: row=%+v thread=%+v", runRow, threadLink)
+	}
+	convs, _, _, err := anStore.ListConversations(ctx, analytics.ConversationFilters{OrgID: env.orgID, UserID: env.userID})
+	if err != nil || len(convs) != 1 || convs[0].OpenRuns != 1 {
+		t.Fatalf("expected 1 open run in activity conversations while running, got %+v err=%v", convs, err)
+	}
+	waitUntil(t, 3*time.Second, "admission PG NOTIFY on guild_agent_runs & guild_activity_list", func() bool {
+		notifyMu.Lock()
+		defer notifyMu.Unlock()
+		return len(agentRunNotifies) >= 1 && len(activityListNotifies) >= 1
+	})
+	notifyMu.Lock()
+	admissionRunNotifies := len(agentRunNotifies)
+	admissionActNotifies := len(activityListNotifies)
+	notifyMu.Unlock()
+
+	// Complete turn 1.
+	close(turn1Release)
+	waitUntil(t, 5*time.Second, "m1 completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m1, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	runRow, _, err = anStore.GetRun(ctx, env.orgID, env.userID, false, m1)
+	if err != nil {
+		t.Fatalf("GetRun after completion: %v", err)
+	}
+	if runRow.Status != "succeeded" || runRow.FinishedAt == nil || runRow.Tokens != 1500 || runRow.Summary == nil || *runRow.Summary != "Analysis complete." {
+		t.Fatalf("unexpected completed agent_run: %+v", runRow)
+	}
+	var linkedUsageRunID *string
+	_ = pool.QueryRow(ctx, `SELECT run_id::text FROM usage_events WHERE chat_id = $1 LIMIT 1`, chat.ID).Scan(&linkedUsageRunID)
+	if linkedUsageRunID == nil || *linkedUsageRunID != m1 {
+		t.Fatalf("expected usage_events.run_id=%s, got %v", m1, linkedUsageRunID)
+	}
+	waitUntil(t, 3*time.Second, "settlement PG NOTIFY on guild_agent_runs & guild_activity_list", func() bool {
+		notifyMu.Lock()
+		defer notifyMu.Unlock()
+		return len(agentRunNotifies) > admissionRunNotifies && len(activityListNotifies) > admissionActNotifies
+	})
+
+	// 2. Unattended routine failure: trigger='routine', status='failed', error_message populated.
+	m2 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: m2, Content: "routine-failure", Unattended: true,
+	}); err != nil {
+		t.Fatalf("Submit routine failure: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "m2 failed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m2, chat.ID)
+		return c != nil && c.Status == "failed"
+	})
+	failRun, _, err := anStore.GetRun(ctx, env.orgID, env.userID, false, m2)
+	if err != nil {
+		t.Fatalf("GetRun failed routine: %v", err)
+	}
+	if failRun.Trigger != "routine" || failRun.Status != "failed" || failRun.FinishedAt == nil ||
+		failRun.ErrorMessage == nil || *failRun.ErrorMessage != "upstream timeout" {
+		t.Fatalf("unexpected failed routine agent_run: %+v", failRun)
+	}
+
+	// 3. Cancelled turn: status='cancelled', finished_at populated.
+	m3 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: m3, Content: "cancel-me",
+	}); err != nil {
+		t.Fatalf("Submit cancel-me: %v", err)
+	}
+	<-cancelStarted
+	if err := rt.Stop(ctx, env.orgID, env.userID, chat.ID); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "m3 cancelled", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m3, chat.ID)
+		return c != nil && c.Status == "cancelled"
+	})
+	cancelRun, _, err := anStore.GetRun(ctx, env.orgID, env.userID, false, m3)
+	if err != nil {
+		t.Fatalf("GetRun cancelled: %v", err)
+	}
+	if cancelRun.Status != "cancelled" || cancelRun.FinishedAt == nil {
+		t.Fatalf("unexpected cancelled agent_run: %+v", cancelRun)
+	}
+
+	// Verify analytics.ListConversations counts all 3 runs (0 open, 1 failed).
+	convs, _, _, err = anStore.ListConversations(ctx, analytics.ConversationFilters{OrgID: env.orgID, UserID: env.userID})
+	if err != nil || len(convs) != 1 || convs[0].Runs != 3 || convs[0].OpenRuns != 0 || convs[0].FailedRuns != 1 {
+		t.Fatalf("unexpected activity conversation run totals: %+v err=%v", convs, err)
+	}
+
+	// 4. Pre-existing agent_threads row preserves its exact agent_id.
+	customAgentID := crypto.UUIDv7()
+	customThreadID := crypto.UUIDv7()
+	chatCustom, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility) VALUES ($1, $2, $3, 'Finance Helper', 'gpt-5', 'org')`,
+		customAgentID, env.orgID, env.userID,
+	); err != nil {
+		t.Fatalf("insert custom agent: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type) VALUES ($1, $2, $3, $4, 'Finance Chat', 'user')`,
+		customThreadID, customAgentID, chatCustom.ID, env.userID,
+	); err != nil {
+		t.Fatalf("insert custom agent_thread: %v", err)
+	}
+	m4 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chatCustom.ID, threads.SubmitTurnRequest{
+		MessageID: m4, Content: "custom-agent-turn",
+	}); err != nil {
+		t.Fatalf("Submit custom agent turn: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "m4 completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m4, chatCustom.ID)
+		return c != nil && c.Status == "completed"
+	})
+	customRun, _, err := anStore.GetRun(ctx, env.orgID, env.userID, false, m4)
+	if err != nil {
+		t.Fatalf("GetRun custom agent: %v", err)
+	}
+	if customRun.AgentID != customAgentID || customRun.ThreadID == nil || *customRun.ThreadID != customThreadID {
+		t.Fatalf("expected run linked to existing agent=%s thread=%s, got %+v", customAgentID, customThreadID, customRun)
 	}
 }

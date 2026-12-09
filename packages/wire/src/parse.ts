@@ -43,6 +43,7 @@ const SERVER_TAG_NAMES = [
   "activity_list_unavailable",
   "agent_threads",
   "agent_routines",
+  "routine_list",
   "skill_catalog",
   "app_list",
   "chat_tree",

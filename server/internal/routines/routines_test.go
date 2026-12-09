@@ -268,6 +268,7 @@ func TestSchedulerConcurrentDoubleClaimAndRestartIdempotency(t *testing.T) {
 				t.Errorf("tick error: %v", err)
 				return
 			}
+			sc.Wait()
 			totalDispatched.Add(int64(n))
 		}()
 	}
@@ -345,10 +346,12 @@ func TestSchedulerAutoPauseAfterThreeFailuresAndReset(t *testing.T) {
 	if n, err := sc.Tick(ctx, baseTime.Add(1*time.Hour)); err != nil || n != 1 {
 		t.Fatalf("tick 1: n=%d err=%v", n, err)
 	}
+	sc.Wait()
 	// Failure 2 at 11:00
 	if n, err := sc.Tick(ctx, baseTime.Add(2*time.Hour)); err != nil || n != 1 {
 		t.Fatalf("tick 2: n=%d err=%v", n, err)
 	}
+	sc.Wait()
 	r2, _ := store.GetByID(ctx, created.ID)
 	if r2.ConsecutiveFailures != 2 || r2.Paused || r2.AutoPausedAt != nil {
 		t.Fatalf("after 2 failures expected active with count=2, got %+v", r2)
@@ -358,6 +361,7 @@ func TestSchedulerAutoPauseAfterThreeFailuresAndReset(t *testing.T) {
 	if n, err := sc.Tick(ctx, baseTime.Add(3*time.Hour)); err != nil || n != 1 {
 		t.Fatalf("tick 3: n=%d err=%v", n, err)
 	}
+	sc.Wait()
 	r3, _ := store.GetByID(ctx, created.ID)
 	if r3.ConsecutiveFailures != 3 || !r3.Paused || r3.Enabled || r3.AutoPausedAt == nil {
 		t.Fatalf("after 3 failures expected auto-paused, got %+v", r3)
@@ -367,6 +371,7 @@ func TestSchedulerAutoPauseAfterThreeFailuresAndReset(t *testing.T) {
 	if n, err := sc.Tick(ctx, baseTime.Add(4*time.Hour)); err != nil || n != 0 {
 		t.Fatalf("expected 0 dispatches after auto-pause, got n=%d err=%v", n, err)
 	}
+	sc.Wait()
 	if runner.count() != 3 {
 		t.Fatalf("expected runner count 3, got %d", runner.count())
 	}
@@ -396,10 +401,12 @@ func TestSchedulerAutoPauseAfterThreeFailuresAndReset(t *testing.T) {
 	if _, err := sc.Tick(ctx, baseTime.Add(5*time.Hour)); err != nil {
 		t.Fatalf("tick after resume: %v", err)
 	}
+	sc.Wait()
 	runner.failNext.Store(false)
 	if _, err := sc.Tick(ctx, baseTime.Add(6*time.Hour)); err != nil {
 		t.Fatalf("tick success: %v", err)
 	}
+	sc.Wait()
 	rFinal, _ := store.GetByID(ctx, created.ID)
 	if rFinal.ConsecutiveFailures != 0 || rFinal.Paused {
 		t.Fatalf("expected success to reset consecutive_failures to 0, got %+v", rFinal)
@@ -523,5 +530,387 @@ func TestNativeScheduleCutoverDisablesUpstreamFirst(t *testing.T) {
 	runs, err := store.ListOccurrences(ctx, created.ID, 10, nil)
 	if err != nil || len(runs) != 1 || runs[0].OccurrenceKey != "legacy:1" {
 		t.Fatalf("historical occurrence not preserved: %v %+v", err, runs)
+	}
+}
+
+func TestDeliveryNewChatCreatesFreshThreadPerOccurrence(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	baseTime := time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC)
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return baseTime })
+
+	newChatRoutine, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Fresh Thread Digest",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Summarize updates",
+		Delivery: "new_chat",
+	})
+	if err != nil {
+		t.Fatalf("create new_chat routine: %v", err)
+	}
+	initialChatID := ""
+	if newChatRoutine.DeliveryChatID != nil {
+		initialChatID = *newChatRoutine.DeliveryChatID
+	}
+
+	sameChatRoutine, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Same Thread Digest",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Summarize updates",
+		Delivery: "thread",
+	})
+	if err != nil {
+		t.Fatalf("create thread routine: %v", err)
+	}
+
+	runner := &recordingRunner{}
+	sc := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/guild-assistant",
+	})
+
+	// Run 2 scheduled ticks + 1 manual RunNow.
+	if n, err := sc.Tick(ctx, baseTime.Add(1*time.Hour)); err != nil || n != 2 {
+		t.Fatalf("tick 1: n=%d err=%v", n, err)
+	}
+	sc.Wait()
+	if n, err := sc.Tick(ctx, baseTime.Add(2*time.Hour)); err != nil || n != 2 {
+		t.Fatalf("tick 2: n=%d err=%v", n, err)
+	}
+	sc.Wait()
+	manualOcc, err := sc.RunNow(ctx, orgID, userID, newChatRoutine.ID)
+	if err != nil {
+		t.Fatalf("RunNow new_chat: %v", err)
+	}
+	if manualOcc.DeliveryChatID == nil || *manualOcc.DeliveryChatID == "" || *manualOcc.DeliveryChatID == initialChatID {
+		t.Fatalf("expected fresh DeliveryChatID on manual RunNow, got %v (initial=%q)", manualOcc.DeliveryChatID, initialChatID)
+	}
+
+	runner.mu.Lock()
+	reqs := append([]routines.TaskRequest(nil), runner.requests...)
+	runner.mu.Unlock()
+
+	newChatIDs := map[string]bool{}
+	var sameChatIDs []string
+	for _, req := range reqs {
+		if req.RoutineID == newChatRoutine.ID {
+			if req.DeliveryChatID == "" {
+				t.Fatalf("new_chat occurrence missing DeliveryChatID")
+			}
+			if req.DeliveryChatID == initialChatID {
+				t.Fatalf("new_chat occurrence reused routine's initial DeliveryChatID %q", initialChatID)
+			}
+			if newChatIDs[req.DeliveryChatID] {
+				t.Fatalf("new_chat occurrence reused previous run's chat %q", req.DeliveryChatID)
+			}
+			newChatIDs[req.DeliveryChatID] = true
+
+			var ownerID string
+			if err := pool.QueryRow(ctx, `SELECT user_id::text FROM chats WHERE id = $1::uuid AND org_id = $2::uuid`, req.DeliveryChatID, orgID).Scan(&ownerID); err != nil {
+				t.Fatalf("fresh delivery chat %s missing from chats: %v", req.DeliveryChatID, err)
+			}
+			if ownerID != userID {
+				t.Fatalf("fresh delivery chat owned by %s, want %s", ownerID, userID)
+			}
+		} else if req.RoutineID == sameChatRoutine.ID {
+			sameChatIDs = append(sameChatIDs, req.DeliveryChatID)
+		}
+	}
+	if len(newChatIDs) != 3 {
+		t.Fatalf("expected 3 distinct delivery threads for new_chat routine, got %d", len(newChatIDs))
+	}
+	if len(sameChatIDs) != 2 || sameChatIDs[0] != *sameChatRoutine.DeliveryChatID || sameChatIDs[1] != *sameChatRoutine.DeliveryChatID {
+		t.Fatalf("expected thread-mode routine to reuse %q, got %v", *sameChatRoutine.DeliveryChatID, sameChatIDs)
+	}
+}
+
+type funcRunner struct {
+	fn func(ctx context.Context, req routines.TaskRequest) (routines.TaskResult, error)
+}
+
+func (f funcRunner) RunRoutineTask(ctx context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
+	return f.fn(ctx, req)
+}
+
+func TestSchedulerConcurrentBoundedWorkersAndRunTimeout(t *testing.T) {
+	pool, _, orgID, aliceID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	bobID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'bob@example.com', '', 'member')`,
+		bobID, orgID,
+	); err != nil {
+		t.Fatalf("insert bob: %v", err)
+	}
+
+	baseTime := time.Date(2026, 8, 1, 9, 0, 0, 0, time.UTC)
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return baseTime })
+
+	slowRoutine, err := store.Create(ctx, orgID, aliceID, routines.CreateInput{
+		Name:     "Alice Slow",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Slow job",
+	})
+	if err != nil {
+		t.Fatalf("create slow routine: %v", err)
+	}
+	fastRoutine, err := store.Create(ctx, orgID, bobID, routines.CreateInput{
+		Name:     "Bob Fast",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Fast job",
+	})
+	if err != nil {
+		t.Fatalf("create fast routine: %v", err)
+	}
+
+	// Part 1: Slow routine MUST NOT block Tick or delay Bob's routine!
+	slowStarted := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	fastDone := make(chan struct{})
+	runner := funcRunner{fn: func(runCtx context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
+		if req.RoutineID == slowRoutine.ID {
+			close(slowStarted)
+			select {
+			case <-releaseSlow:
+				return routines.TaskResult{TaskID: "slow-ok"}, nil
+			case <-runCtx.Done():
+				return routines.TaskResult{}, runCtx.Err()
+			}
+		}
+		if req.RoutineID == fastRoutine.ID {
+			defer close(fastDone)
+		}
+		return routines.TaskResult{TaskID: "fast-ok"}, nil
+	}}
+
+	sc := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/guild-assistant",
+		MaxConcurrency:     4,
+		RunTimeout:         5 * time.Second,
+	})
+
+	tickStart := time.Now()
+	n, err := sc.Tick(ctx, baseTime.Add(1*time.Hour))
+	if err != nil || n != 2 {
+		t.Fatalf("tick: n=%d err=%v", n, err)
+	}
+	if time.Since(tickStart) > time.Second {
+		t.Fatalf("Tick blocked on slow routine: took %v", time.Since(tickStart))
+	}
+	select {
+	case <-slowStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("slow routine did not start")
+	}
+	// Bob's routine MUST finish while Alice's is still blocked!
+	select {
+	case <-fastDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("fast routine was delayed by slow routine")
+	}
+	close(releaseSlow)
+	sc.Wait()
+
+	// Part 2: Bounded maxConcurrency=2 across 5 concurrent routines.
+	var active atomic.Int32
+	var peak atomic.Int32
+	var completed atomic.Int32
+	boundedStore := routines.NewStore(pool)
+	boundedBase := time.Date(2026, 8, 2, 9, 0, 0, 0, time.UTC)
+	boundedStore.SetClock(func() time.Time { return boundedBase })
+	for i := 0; i < 5; i++ {
+		if _, err := boundedStore.Create(ctx, orgID, bobID, routines.CreateInput{
+			Name:     "Batch Job",
+			Schedule: "0 * * * *",
+			Timezone: "UTC",
+			Prompt:   "Work",
+		}); err != nil {
+			t.Fatalf("create batch routine %d: %v", i, err)
+		}
+	}
+	boundedSC := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              boundedStore,
+		DefaultKagentAgent: "kagent/guild-assistant",
+		MaxConcurrency:     2,
+		RunTimeout:         5 * time.Second,
+		Runner: funcRunner{fn: func(_ context.Context, _ routines.TaskRequest) (routines.TaskResult, error) {
+			cur := active.Add(1)
+			for {
+				p := peak.Load()
+				if cur <= p || peak.CompareAndSwap(p, cur) {
+					break
+				}
+			}
+			time.Sleep(40 * time.Millisecond)
+			active.Add(-1)
+			completed.Add(1)
+			return routines.TaskResult{TaskID: "ok"}, nil
+		}},
+	})
+	n, err = boundedSC.Tick(ctx, boundedBase.Add(1*time.Hour))
+	if err != nil || n < 5 {
+		t.Fatalf("bounded tick: n=%d err=%v", n, err)
+	}
+	boundedSC.Wait()
+	if peak.Load() > 2 {
+		t.Fatalf("concurrency exceeded MaxConcurrency=2: peak=%d", peak.Load())
+	}
+	if completed.Load() < 5 {
+		t.Fatalf("expected at least 5 completed runs, got %d", completed.Load())
+	}
+
+	// Part 3: Per-run RunTimeout cancels stuck routine and settles it to failed.
+	timeoutBase := time.Date(2026, 8, 3, 9, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return timeoutBase })
+	stuckRoutine, err := store.Create(ctx, orgID, aliceID, routines.CreateInput{
+		Name:     "Stuck Job",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Hang forever",
+	})
+	if err != nil {
+		t.Fatalf("create stuck routine: %v", err)
+	}
+	timeoutSC := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		DefaultKagentAgent: "kagent/guild-assistant",
+		MaxConcurrency:     2,
+		RunTimeout:         80 * time.Millisecond,
+		Runner: funcRunner{fn: func(runCtx context.Context, _ routines.TaskRequest) (routines.TaskResult, error) {
+			<-runCtx.Done()
+			return routines.TaskResult{}, runCtx.Err()
+		}},
+	})
+	if n, err := timeoutSC.Tick(ctx, timeoutBase.Add(1*time.Hour)); err != nil || n == 0 {
+		t.Fatalf("timeout tick: n=%d err=%v", n, err)
+	}
+	timeoutSC.Wait()
+	runs, err := store.ListOccurrences(ctx, stuckRoutine.ID, 5, nil)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("list stuck runs: len=%d err=%v", len(runs), err)
+	}
+	if runs[0].Status != "failed" || runs[0].ErrorText == nil || !strings.Contains(*runs[0].ErrorText, "deadline exceeded") {
+		t.Fatalf("expected timed-out occurrence settled to failed with deadline exceeded, got status=%s err=%v", runs[0].Status, runs[0].ErrorText)
+	}
+}
+
+func TestSchedulerRecoversExpiredPreDispatchClaims(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	baseTime := time.Date(2026, 9, 1, 9, 0, 0, 0, time.UTC)
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return baseTime })
+
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Crash Recovery Job",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Must not be skipped",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+
+	dueTime := baseTime.Add(1 * time.Hour) // 10:00
+	// Simulate Worker A claiming the 10:00 occurrence (advancing next_run_at to 11:00)
+	// and crashing BEFORE dispatching to kagent.
+	crashedWorker := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		DefaultKagentAgent: "kagent/guild-assistant",
+		WorkerID:           "worker-crashed",
+		LeaseDuration:      2 * time.Minute,
+		Now:                func() time.Time { return dueTime },
+	})
+	occ, won, err := crashedWorker.ClaimDueForRoutine(ctx, created.ID, dueTime)
+	if err != nil || !won || occ == nil {
+		t.Fatalf("crashed worker claim: won=%v occ=%+v err=%v", won, occ, err)
+	}
+	// Confirm next_run_at already advanced to 11:00 so normal due-claim will not see 10:00!
+	afterClaim, _ := store.GetByID(ctx, created.ID)
+	if afterClaim.NextRunAt == nil || !strings.Contains(*afterClaim.NextRunAt, "11:00:00") {
+		t.Fatalf("expected next_run_at advanced to 11:00, got %v", afterClaim.NextRunAt)
+	}
+
+	// Also insert an already-dispatched row (kagent_task_id IS NOT NULL) with expired lease
+	// to prove recovery NEVER re-dispatches already-dispatched occurrences!
+	dispatchedID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO routine_occurrences
+		   (id, routine_id, occurrence_key, scheduled_for, status, kagent_task_id, claimed_by, lease_until)
+		 VALUES ($1, $2, 'already-dispatched', $3, 'claimed', 'task-existing', 'worker-old', $4)`,
+		dispatchedID, created.ID, baseTime, dueTime,
+	); err != nil {
+		t.Fatalf("insert already-dispatched occurrence: %v", err)
+	}
+
+	// 4 concurrent healthy replicas tick after lease expiry (10:05 < 11:00 next_run_at).
+	recoveryTime := dueTime.Add(5 * time.Minute)
+	runner := &recordingRunner{}
+	const replicas = 4
+	var wg sync.WaitGroup
+	var totalRecovered atomic.Int64
+	for i := 0; i < replicas; i++ {
+		wg.Add(1)
+		workerName := "worker-healthy-" + string(rune('a'+i))
+		go func(wid string) {
+			defer wg.Done()
+			sc := routines.NewScheduler(routines.SchedulerConfig{
+				Pool:               pool,
+				Store:              store,
+				Runner:             runner,
+				DefaultKagentAgent: "kagent/guild-assistant",
+				WorkerID:           wid,
+				LeaseDuration:      2 * time.Minute,
+				Now:                func() time.Time { return recoveryTime },
+			})
+			n, err := sc.Tick(ctx, recoveryTime)
+			if err != nil {
+				t.Errorf("recovery tick (%s): %v", wid, err)
+				return
+			}
+			sc.Wait()
+			totalRecovered.Add(int64(n))
+		}(workerName)
+	}
+	wg.Wait()
+
+	if totalRecovered.Load() != 1 || runner.count() != 1 {
+		t.Fatalf("expected exactly 1 recovered execution across %d replicas, got recovered=%d runner=%d",
+			replicas, totalRecovered.Load(), runner.count())
+	}
+	req := runner.last()
+	if req.OccurrenceID != occ.ID {
+		t.Fatalf("expected recovered occurrence %s, got %s", occ.ID, req.OccurrenceID)
+	}
+
+	// Verify DB row settled to succeeded and claimed_by updated to a healthy worker.
+	var status, claimedBy string
+	if err := pool.QueryRow(ctx,
+		`SELECT status, claimed_by FROM routine_occurrences WHERE id = $1::uuid`, occ.ID,
+	).Scan(&status, &claimedBy); err != nil {
+		t.Fatalf("query recovered occurrence: %v", err)
+	}
+	if status != "succeeded" {
+		t.Fatalf("expected recovered occurrence status=succeeded, got %q", status)
+	}
+	if !strings.HasPrefix(claimedBy, "worker-healthy-") {
+		t.Fatalf("expected claimed_by updated to healthy worker, got %q", claimedBy)
 	}
 }

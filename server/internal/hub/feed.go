@@ -4,32 +4,48 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"guild.dev/server/internal/auth"
+	"guild.dev/server/internal/crypto"
 	"guild.dev/server/internal/db"
 	"guild.dev/server/internal/org"
 	"guild.dev/server/internal/threads"
 )
 
+// SyncRequest carries every view subscription requested by a client sync frame.
+type SyncRequest struct {
+	ChatID         string
+	ActivityList   *ActivityListQuery
+	ActivityChatID string
+	RunID          string
+}
+
 // SnapshotProviders supplies optional domain snapshots pushed by FeedForwarder.
 // Each field is nil-safe so packages can be wired incrementally in cmd/guild-server.
 type SnapshotProviders struct {
-	OrgIdentity    func(ctx context.Context, orgID string) (*org.Identity, error)
-	OrgEventByID   func(ctx context.Context, orgID, eventID string) (json.RawMessage, error)
-	MemberProfile  func(ctx context.Context, userID string) (json.RawMessage, error)
-	Projects       func(ctx context.Context, orgID, userID string) (active json.RawMessage, archived json.RawMessage, err error)
-	Machines       func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
-	Apps           func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
-	Agents         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
-	Routines       func(ctx context.Context, orgID, userID, agentID string) (json.RawMessage, error)
-	Skills         func(ctx context.Context, orgID, userID string) (items json.RawMessage, installs json.RawMessage, err error)
-	SubagentTree   func(ctx context.Context, orgID, chatID string) (json.RawMessage, error)
-	AgentRunByID   func(ctx context.Context, orgID, runID string) (json.RawMessage, error)
-	LiveBuffers    func(chatID string) threads.LiveBuffers
-	CompactionOpen func(ctx context.Context, chatID string) bool
-	ServerVersion  string
+	OrgIdentity          func(ctx context.Context, orgID string) (*org.Identity, error)
+	OrgEventByID         func(ctx context.Context, orgID, eventID string) (json.RawMessage, error)
+	MemberProfile        func(ctx context.Context, userID string) (json.RawMessage, error)
+	Projects             func(ctx context.Context, orgID, userID string) (active json.RawMessage, archived json.RawMessage, err error)
+	Machines             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	Agents               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	Routines             func(ctx context.Context, orgID, userID, agentID string) (json.RawMessage, error)
+	MemberRoutines       func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	Skills               func(ctx context.Context, orgID, userID string) (items json.RawMessage, installs json.RawMessage, err error)
+	SubagentTree         func(ctx context.Context, orgID, chatID string) (json.RawMessage, error)
+	AgentRunByID         func(ctx context.Context, orgID, runID string) (json.RawMessage, error)
+	ActivityList         func(ctx context.Context, user *auth.User, query ActivityListQuery) (conversations json.RawMessage, total int, err error)
+	ActivityConversation func(ctx context.Context, user *auth.User, chatID string) (detail json.RawMessage, err error)
+	ActivityRun          func(ctx context.Context, user *auth.User, runID string) (run json.RawMessage, steps json.RawMessage, counts json.RawMessage, chatID string, found bool, err error)
+	LiveBuffers          func(chatID string) threads.LiveBuffers
+	CompactionOpen       func(ctx context.Context, chatID string) bool
+	ServerVersion        string
 }
+
+var defaultWorkspaceParts = []string{"chats", "archived", "projects", "machines"}
 
 // FeedForwarder subscribes to PostgreSQL LISTEN/NOTIFY channels via db.NotifyHub
 // and pushes live ServerFrames to connected WebSocket clients in LiveHub.
@@ -63,8 +79,20 @@ func NewFeedForwarder(
 		providers: providers,
 		logger:    logger,
 	}
-	hub.OnMachineStatus = func(machineID, userID, _ string, online bool) {
+	if store != nil && hub.ChatOwnerLookup == nil {
+		hub.ChatOwnerLookup = func(ctx context.Context, chatID string) (string, string, bool) {
+			sess, err := store.GetSessionByChatID(ctx, chatID)
+			if err != nil || sess == nil {
+				return "", "", false
+			}
+			return sess.OrgID, sess.UserID, true
+		}
+	}
+	hub.OnMachineStatus = func(machineID, userID, orgID string, online bool) {
 		f.pushMachineStatus(userID, machineID, online)
+		if orgID != "" && userID != "" {
+			f.pushWorkspaceParts(context.Background(), orgID, userID, []string{"machines"})
+		}
 	}
 	return f
 }
@@ -96,17 +124,24 @@ func (f *FeedForwarder) Close() {
 	f.unsubs = nil
 }
 
-// SyncMember pushes the initial workspace snapshot and (when chatID != "") runs the
-// `sync_begin` -> `thread_state` -> `sync_done` bracket on member.Sink so concurrent
-// live frames are held by SocketGate until sync_done completes.
-func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user *auth.User, chatID string) error {
-	member.Sink.SetView(chatID)
+// SyncMember pushes the initial workspace snapshot, updates any Activity subscriptions,
+// and (when req.ChatID != "") authorizes and captures thread state BEFORE installing
+// the chat view on member.Sink inside a `sync_begin` -> `thread_state` -> `sync_done` bracket.
+func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user *auth.User, req SyncRequest) error {
+	if user == nil {
+		user = member.CurrentUser()
+	} else {
+		member.SetUser(user)
+	}
 
-	// Push workspace identity & thread list outside the per-chat sync bracket.
+	// Push workspace identity and member-scoped lists outside the per-chat sync bracket.
 	f.pushWorkspaceIdentityToSink(ctx, member.OrgID, member.Sink)
 	if f.store != nil {
 		if chats, err := f.store.ListChats(ctx, member.OrgID, member.UserID, false); err == nil {
 			member.Sink.Send(ServerFrame{Type: "thread_list", Chats: chats})
+		}
+		if archived, err := f.store.ListChats(ctx, member.OrgID, member.UserID, true); err == nil {
+			member.Sink.Send(ServerFrame{Type: "archived_thread_list", Chats: archived})
 		}
 	}
 	if f.providers.MemberProfile != nil {
@@ -129,54 +164,153 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 			member.Sink.Send(ServerFrame{Type: "app_list", Apps: raw})
 		}
 	}
+	if f.providers.Agents != nil {
+		if raw, err := f.providers.Agents(ctx, member.OrgID, member.UserID); err == nil {
+			member.Sink.Send(ServerFrame{Type: "agent_list", Agents: raw})
+		}
+	}
+	if f.providers.MemberRoutines != nil {
+		if raw, err := f.providers.MemberRoutines(ctx, member.OrgID, member.UserID); err == nil {
+			member.Sink.Send(ServerFrame{Type: "routine_list", Routines: raw})
+		}
+	}
 	if f.providers.Skills != nil {
 		if items, installs, err := f.providers.Skills(ctx, member.OrgID, member.UserID); err == nil {
 			member.Sink.Send(ServerFrame{Type: "skill_catalog", Items: items, Installs: installs})
 		}
 	}
 
-	if chatID == "" || f.store == nil {
+	// Update Activity subscriptions and emit initial snapshots.
+	member.Sink.SetActivityList(req.ActivityList)
+	member.Sink.SetActivityChat(req.ActivityChatID)
+	member.Sink.SetActivityRun(req.RunID)
+	if req.ActivityList != nil {
+		f.pushActivityListToSink(ctx, member, user, *req.ActivityList)
+	}
+	if req.ActivityChatID != "" {
+		f.pushActivityConversationToSink(ctx, member, user, req.ActivityChatID)
+	}
+	if req.RunID != "" {
+		f.pushActivityRunToSink(ctx, member, user, req.RunID)
+	}
+
+	if req.ChatID == "" || f.store == nil {
+		member.Sink.SetView("")
 		return nil
 	}
 
-	// Open the sync bracket before reading the atomic thread snapshot so any
-	// concurrent live frames (chat_status, live_frame, context_usage, etc.)
-	// are held by SocketGate and flushed in order immediately after sync_done.
-	member.Sink.StartSync()
-	member.Sink.SendSync(ServerFrame{Type: "sync_begin", ChatID: chatID})
-
+	// Authorize and capture thread state FIRST so a rejected foreign chat_id is never installed.
 	var bufs threads.LiveBuffers
 	if f.providers.LiveBuffers != nil {
-		bufs = f.providers.LiveBuffers(chatID)
+		bufs = f.providers.LiveBuffers(req.ChatID)
 	}
-	compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, chatID)
-	capture, err := f.store.CaptureThreadState(ctx, member.OrgID, chatID, user, bufs, compAvail)
+	compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, req.ChatID)
+	capture, err := f.store.CaptureThreadState(ctx, member.OrgID, req.ChatID, user, bufs, compAvail)
 	if err != nil {
-		member.Sink.SendSync(ServerFrame{Type: "sync_done", ChatID: chatID})
+		member.Sink.SetView("")
 		return err
 	}
+
+	// Open the sync bracket and install the authorized view so concurrent live frames
+	// (chat_status, live_frame, context_usage, etc.) are held by SocketGate and flushed
+	// in order immediately after sync_done.
+	member.Sink.StartSync()
+	member.Sink.SetView(req.ChatID)
+	member.Sink.SendSync(ServerFrame{Type: "sync_begin", ChatID: req.ChatID})
 	member.Sink.SendSync(ThreadStateFrame(capture))
 
-	if occ, err := f.store.GetContextOccupancy(ctx, member.OrgID, chatID); err == nil && occ != nil {
-		member.Sink.SendSync(ContextUsageFrame(chatID, occ.Tokens, occ.ContextLimit, occ.SessionID, occ.Model))
+	if occ, err := f.store.GetContextOccupancy(ctx, member.OrgID, req.ChatID); err == nil && occ != nil {
+		member.Sink.SendSync(ContextUsageFrame(req.ChatID, occ.Tokens, occ.ContextLimit, occ.SessionID, occ.Model))
 	}
 	if f.providers.SubagentTree != nil {
-		if nodes, err := f.providers.SubagentTree(ctx, member.OrgID, chatID); err == nil && len(nodes) > 0 {
-			member.Sink.SendSync(ServerFrame{Type: "subagent_tree", ChatID: chatID, Nodes: nodes})
+		if nodes, err := f.providers.SubagentTree(ctx, member.OrgID, req.ChatID); err == nil && len(nodes) > 0 {
+			member.Sink.SendSync(ServerFrame{Type: "subagent_tree", ChatID: req.ChatID, Nodes: nodes})
 		}
 	}
-	member.Sink.SendSync(ServerFrame{Type: "sync_done", ChatID: chatID})
+	member.Sink.SendSync(ServerFrame{Type: "sync_done", ChatID: req.ChatID})
 	return nil
+}
+
+// HandleRoleChange enforces immediate access revocation when a live WebSocket's
+// role changes (for example, admin demotion) during session revalidation.
+func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember, prevUser, newUser *auth.User) {
+	if member == nil || newUser == nil {
+		return
+	}
+	wasAdmin := prevUser != nil && prevUser.Role == "admin"
+	nowAdmin := newUser.Role == "admin"
+	if !wasAdmin || nowAdmin {
+		return
+	}
+
+	// Demoted admin can no longer watch an org-wide Activity list subscription.
+	if q := member.Sink.ActivityListQuery(); q != nil {
+		rawQuery, _ := json.Marshal(q)
+		member.Sink.SetActivityList(nil)
+		member.Sink.Send(ServerFrame{
+			Type:  "activity_list_unavailable",
+			Query: rawQuery,
+		})
+	}
+
+	// Re-check watched Activity run; clear and notify if no longer permitted.
+	if runID := member.Sink.ActivityRunID(); runID != "" {
+		allowed := false
+		if f.providers.ActivityRun != nil {
+			if _, _, _, _, found, err := f.providers.ActivityRun(ctx, newUser, runID); err == nil && found {
+				allowed = true
+			}
+		}
+		if !allowed {
+			member.Sink.SetActivityRun("")
+			member.Sink.Send(ServerFrame{
+				Type:  "activity_run_unavailable",
+				RunID: runID,
+			})
+		}
+	}
+
+	// Re-check watched Activity conversation; clear and send null detail if no longer permitted.
+	if actChatID := member.Sink.ActivityChatID(); actChatID != "" {
+		allowed := false
+		if f.providers.ActivityConversation != nil {
+			if detail, err := f.providers.ActivityConversation(ctx, newUser, actChatID); err == nil && len(detail) > 0 && string(detail) != "null" {
+				allowed = true
+			}
+		}
+		if !allowed {
+			member.Sink.SetActivityChat("")
+			member.Sink.Send(ServerFrame{
+				Type:          "activity_conversation",
+				ChatID:        actChatID,
+				hasNullDetail: true,
+			})
+		}
+	}
+
+	// Re-check open thread view; clear if demoted user no longer owns the thread.
+	if viewChatID, ok := member.Sink.CurrentView(); ok && viewChatID != "" && f.store != nil {
+		if _, err := f.store.GetChat(ctx, member.OrgID, viewChatID, newUser); err != nil {
+			member.Sink.SetView("")
+		}
+	}
 }
 
 func (f *FeedForwarder) handleNotify(channel, payload string) {
 	ctx := context.Background()
 	switch channel {
-	case "guild_thread_committed", "guild_turn_queue":
-		chatID := payload
+	case "guild_thread_committed":
+		chatID := strings.TrimSpace(payload)
+		f.pushThreadStateUpdate(ctx, chatID)
+		f.refreshActivityForChat(ctx, chatID, "")
+	case "guild_thread_events":
+		chatID, orgID := parseChatNotifyPayload(payload)
+		f.refreshActivityForChat(ctx, chatID, orgID)
+	case "guild_turn_queue":
+		chatID := strings.TrimSpace(payload)
 		f.pushThreadStateUpdate(ctx, chatID)
 	case "guild_compaction":
-		chatID := payload
+		chatID := strings.TrimSpace(payload)
 		f.pushThreadStateUpdate(ctx, chatID)
 		f.pushContextUsageFromDB(ctx, chatID)
 	case "guild_chat_status":
@@ -221,7 +355,58 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			Parts  []string `json:"parts"`
 		}
 		if json.Unmarshal([]byte(payload), &msg) == nil && msg.UserID != "" {
-			f.pushWorkspaceParts(ctx, msg.OrgID, msg.UserID, msg.Parts)
+			parts := msg.Parts
+			if len(parts) == 0 {
+				parts = defaultWorkspaceParts
+			}
+			f.pushWorkspaceParts(ctx, msg.OrgID, msg.UserID, parts)
+			for _, p := range parts {
+				if p == "chats" || p == "member" {
+					f.refreshActivityListsForOrg(ctx, msg.OrgID)
+					break
+				}
+			}
+		}
+	case "guild_projects":
+		var msg struct {
+			OrgID  string `json:"org_id"`
+			UserID string `json:"user_id"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil {
+			if msg.UserID != "" {
+				f.pushWorkspaceParts(ctx, msg.OrgID, msg.UserID, []string{"projects"})
+			} else if msg.OrgID != "" {
+				for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+					f.pushWorkspaceParts(ctx, msg.OrgID, uid, []string{"projects"})
+				}
+			}
+		}
+	case "guild_machines":
+		var msg struct {
+			OrgID  string `json:"org_id"`
+			UserID string `json:"user_id"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil {
+			if msg.UserID != "" {
+				f.pushWorkspaceParts(ctx, msg.OrgID, msg.UserID, []string{"machines"})
+			} else if msg.OrgID != "" {
+				for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+					f.pushWorkspaceParts(ctx, msg.OrgID, uid, []string{"machines"})
+				}
+			}
+		}
+	case "guild_machine_status":
+		var msg struct {
+			OrgID     string `json:"org_id"`
+			UserID    string `json:"user_id"`
+			MachineID string `json:"machine_id"`
+			Online    bool   `json:"online"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.UserID != "" && msg.MachineID != "" {
+			f.pushMachineStatus(msg.UserID, msg.MachineID, msg.Online)
+			if msg.OrgID != "" {
+				f.pushWorkspaceParts(ctx, msg.OrgID, msg.UserID, []string{"machines"})
+			}
 		}
 	case "guild_workspace_identity":
 		var msg struct {
@@ -245,8 +430,14 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 				}
 			}
 		}
+	case "guild_activity_list":
+		orgID := parseOrgNotifyPayload(payload)
+		f.refreshActivityListsForOrg(ctx, orgID)
+	case "guild_activity_conversation":
+		chatID, orgID := parseChatNotifyPayload(payload)
+		f.refreshActivityForChat(ctx, chatID, orgID)
 	case "guild_subagent_tree":
-		chatID := payload
+		chatID := strings.TrimSpace(payload)
 		if f.store != nil && f.providers.SubagentTree != nil {
 			if sess, err := f.store.GetSessionByChatID(ctx, chatID); err == nil && sess != nil {
 				if nodes, err := f.providers.SubagentTree(ctx, sess.OrgID, chatID); err == nil {
@@ -287,27 +478,34 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			UserID string `json:"user_id"`
 			RunID  string `json:"run_id"`
 		}
-		if json.Unmarshal([]byte(payload), &msg) == nil && msg.RunID != "" && f.providers.AgentRunByID != nil {
-			if raw, err := f.providers.AgentRunByID(ctx, msg.OrgID, msg.RunID); err == nil {
-				frame := ServerFrame{Type: "agent_run", Run: raw}
-				if msg.UserID != "" {
-					f.sendToUser(msg.UserID, frame)
-				} else {
-					for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
-						f.sendToUser(uid, frame)
-					}
-				}
-			}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.RunID != "" {
+			f.handleAgentRunNotify(ctx, msg.OrgID, msg.UserID, msg.RunID)
 		}
-	case "guild_routines":
+	case "guild_routines", "guild_agent_routines":
 		var msg struct {
 			OrgID   string `json:"org_id"`
 			UserID  string `json:"user_id"`
 			AgentID string `json:"agent_id"`
 		}
-		if json.Unmarshal([]byte(payload), &msg) == nil && msg.UserID != "" && f.providers.Routines != nil {
-			if raw, err := f.providers.Routines(ctx, msg.OrgID, msg.UserID, msg.AgentID); err == nil {
-				f.sendToUser(msg.UserID, ServerFrame{Type: "agent_routines", AgentID: msg.AgentID, Routines: raw})
+		if json.Unmarshal([]byte(payload), &msg) == nil {
+			users := []string{msg.UserID}
+			if msg.UserID == "" && msg.OrgID != "" {
+				users = f.hub.MemberUsersOfOrg(msg.OrgID)
+			}
+			for _, uid := range users {
+				if uid == "" {
+					continue
+				}
+				if f.providers.MemberRoutines != nil {
+					if raw, err := f.providers.MemberRoutines(ctx, msg.OrgID, uid); err == nil {
+						f.sendToUser(uid, ServerFrame{Type: "routine_list", Routines: raw})
+					}
+				}
+				if msg.AgentID != "" && f.providers.Routines != nil {
+					if raw, err := f.providers.Routines(ctx, msg.OrgID, uid, msg.AgentID); err == nil {
+						f.sendToUser(uid, ServerFrame{Type: "agent_routines", AgentID: msg.AgentID, Routines: raw})
+					}
+				}
 			}
 		}
 	case "guild_skills":
@@ -327,6 +525,206 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			}
 		}
 	}
+}
+
+func (f *FeedForwarder) handleAgentRunNotify(ctx context.Context, orgID, userID, runID string) {
+	var convChatIDs map[string]struct{}
+
+	if f.providers.ActivityRun != nil {
+		for _, m := range f.hub.MembersOfOrg(orgID) {
+			u := m.CurrentUser()
+			runRaw, steps, counts, chatID, found, err := f.providers.ActivityRun(ctx, u, runID)
+			if err != nil {
+				continue
+			}
+			watchingRun := m.Sink.ActivityRunID() == runID
+			if !found {
+				if watchingRun {
+					m.Sink.Send(ServerFrame{Type: "activity_run_unavailable", RunID: runID})
+				}
+				continue
+			}
+			if chatID != "" {
+				if convChatIDs == nil {
+					convChatIDs = make(map[string]struct{})
+				}
+				convChatIDs[chatID] = struct{}{}
+			}
+			if userID == "" || m.UserID == userID || u.Role == "admin" {
+				m.Sink.Send(ServerFrame{Type: "agent_run", Run: runRaw})
+			}
+			if watchingRun {
+				m.Sink.SetActivityRunChat(chatID)
+				m.Sink.Send(ServerFrame{
+					Type:   "activity_run",
+					Run:    runRaw,
+					Steps:  steps,
+					Counts: counts,
+				})
+			} else if m.Sink.ActivityListQuery() != nil || m.Sink.Surface() == "control" {
+				m.Sink.Send(ServerFrame{
+					Type:   "activity_run",
+					Run:    runRaw,
+					Counts: counts,
+				})
+			}
+		}
+	} else if f.providers.AgentRunByID != nil {
+		if raw, err := f.providers.AgentRunByID(ctx, orgID, runID); err == nil && len(raw) > 0 {
+			frame := ServerFrame{Type: "agent_run", Run: raw}
+			if userID != "" {
+				f.sendToUser(userID, frame)
+			} else {
+				for _, uid := range f.hub.MemberUsersOfOrg(orgID) {
+					f.sendToUser(uid, frame)
+				}
+			}
+		}
+	}
+
+	for cid := range convChatIDs {
+		f.refreshActivityConversationWatchers(ctx, cid)
+	}
+	f.refreshActivityListsForOrg(ctx, orgID)
+}
+
+func (f *FeedForwarder) pushActivityListToSink(ctx context.Context, member *LiveMember, user *auth.User, query ActivityListQuery) {
+	rawQuery, _ := json.Marshal(query)
+	if f.providers.ActivityList == nil {
+		member.Sink.Send(ServerFrame{Type: "activity_list_unavailable", Query: rawQuery})
+		return
+	}
+	convs, total, err := f.providers.ActivityList(ctx, user, query)
+	if err != nil {
+		member.Sink.Send(ServerFrame{Type: "activity_list_unavailable", Query: rawQuery})
+		return
+	}
+	if len(convs) == 0 {
+		convs = json.RawMessage("[]")
+	}
+	t := total
+	member.Sink.Send(ServerFrame{
+		Type:          "activity_list",
+		Query:         rawQuery,
+		Conversations: convs,
+		Total:         &t,
+	})
+}
+
+func (f *FeedForwarder) pushActivityConversationToSink(ctx context.Context, member *LiveMember, user *auth.User, chatID string) {
+	if f.providers.ActivityConversation == nil {
+		member.Sink.Send(ServerFrame{
+			Type:          "activity_conversation",
+			ChatID:        chatID,
+			hasNullDetail: true,
+		})
+		return
+	}
+	detail, err := f.providers.ActivityConversation(ctx, user, chatID)
+	if err != nil || len(detail) == 0 || string(detail) == "null" {
+		member.Sink.Send(ServerFrame{
+			Type:          "activity_conversation",
+			ChatID:        chatID,
+			hasNullDetail: true,
+		})
+		return
+	}
+	member.Sink.Send(ServerFrame{
+		Type:   "activity_conversation",
+		ChatID: chatID,
+		Detail: detail,
+	})
+}
+
+func (f *FeedForwarder) pushActivityRunToSink(ctx context.Context, member *LiveMember, user *auth.User, runID string) {
+	if f.providers.ActivityRun == nil {
+		member.Sink.Send(ServerFrame{Type: "activity_run_unavailable", RunID: runID})
+		return
+	}
+	runRaw, steps, counts, chatID, found, err := f.providers.ActivityRun(ctx, user, runID)
+	if err != nil || !found || len(runRaw) == 0 {
+		member.Sink.SetActivityRunChat("")
+		member.Sink.Send(ServerFrame{Type: "activity_run_unavailable", RunID: runID})
+		return
+	}
+	member.Sink.SetActivityRunChat(chatID)
+	member.Sink.Send(ServerFrame{
+		Type:   "activity_run",
+		Run:    runRaw,
+		Steps:  steps,
+		Counts: counts,
+	})
+}
+
+func (f *FeedForwarder) refreshActivityListsForOrg(ctx context.Context, orgID string) {
+	for _, m := range f.hub.MembersOfOrg(orgID) {
+		if q := m.Sink.ActivityListQuery(); q != nil {
+			f.pushActivityListToSink(ctx, m, m.CurrentUser(), *q)
+		}
+	}
+}
+
+func (f *FeedForwarder) refreshActivityConversationWatchers(ctx context.Context, chatID string) {
+	if chatID == "" {
+		return
+	}
+	for _, m := range f.hub.MembersOfOrg("") {
+		if m.Sink.ActivityChatID() == chatID {
+			f.pushActivityConversationToSink(ctx, m, m.CurrentUser(), chatID)
+		}
+		if m.Sink.ActivityRunChatID() == chatID {
+			if runID := m.Sink.ActivityRunID(); runID != "" {
+				f.pushActivityRunToSink(ctx, m, m.CurrentUser(), runID)
+			}
+		}
+	}
+}
+
+func (f *FeedForwarder) refreshActivityForChat(ctx context.Context, chatID, orgID string) {
+	if chatID != "" {
+		f.refreshActivityConversationWatchers(ctx, chatID)
+		if orgID == "" && f.store != nil {
+			if sess, err := f.store.GetSessionByChatID(ctx, chatID); err == nil && sess != nil {
+				orgID = sess.OrgID
+			}
+		}
+	}
+	f.refreshActivityListsForOrg(ctx, orgID)
+}
+
+func parseChatNotifyPayload(payload string) (chatID, orgID string) {
+	trimmed := strings.TrimSpace(payload)
+	if trimmed == "" {
+		return "", ""
+	}
+	if crypto.IsUUID(trimmed) {
+		return trimmed, ""
+	}
+	var msg struct {
+		ChatID string `json:"chat_id"`
+		OrgID  string `json:"org_id"`
+	}
+	if json.Unmarshal([]byte(trimmed), &msg) == nil {
+		return strings.TrimSpace(msg.ChatID), strings.TrimSpace(msg.OrgID)
+	}
+	return "", ""
+}
+
+func parseOrgNotifyPayload(payload string) string {
+	trimmed := strings.TrimSpace(payload)
+	if trimmed == "" {
+		return ""
+	}
+	if crypto.IsUUID(trimmed) {
+		return trimmed
+	}
+	var msg struct {
+		OrgID string `json:"org_id"`
+	}
+	if json.Unmarshal([]byte(trimmed), &msg) == nil {
+		return strings.TrimSpace(msg.OrgID)
+	}
+	return ""
 }
 
 func (f *FeedForwarder) pushThreadStateUpdate(ctx context.Context, chatID string) {
@@ -472,22 +870,26 @@ func (f *FeedForwarder) sendToUser(userID string, frame ServerFrame) {
 }
 
 func (f *FeedForwarder) resyncAll() {
-	// Re-push active views after PostgreSQL LISTEN reconnects.
+	// Re-push active thread views and Activity subscriptions after PostgreSQL LISTEN reconnects.
 	ctx := context.Background()
-	f.hub.mu.RLock()
-	type viewTarget struct {
-		chatID string
-	}
-	seen := make(map[string]struct{})
-	for _, perUser := range f.hub.members {
-		for _, m := range perUser {
-			if cid, ok := m.Sink.CurrentView(); ok && cid != "" {
-				seen[cid] = struct{}{}
-			}
+	members := f.hub.MembersOfOrg("")
+	seenChats := make(map[string]struct{})
+	for _, m := range members {
+		if cid, ok := m.Sink.CurrentView(); ok && cid != "" {
+			seenChats[cid] = struct{}{}
+		}
+		u := m.CurrentUser()
+		if q := m.Sink.ActivityListQuery(); q != nil {
+			f.pushActivityListToSink(ctx, m, u, *q)
+		}
+		if actChatID := m.Sink.ActivityChatID(); actChatID != "" {
+			f.pushActivityConversationToSink(ctx, m, u, actChatID)
+		}
+		if runID := m.Sink.ActivityRunID(); runID != "" {
+			f.pushActivityRunToSink(ctx, m, u, runID)
 		}
 	}
-	f.hub.mu.RUnlock()
-	for cid := range seen {
+	for cid := range seenChats {
 		f.pushThreadStateUpdate(ctx, cid)
 	}
 }
