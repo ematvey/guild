@@ -78,21 +78,21 @@ Use `auto` as the default remote-image policy. Preserve and apply an existing or
 
 ## G07 decision
 
-Members must be able to manage recurring Routines in Guild, subject to their Routine permissions. Guild provides the controls to create, view, edit, pause, resume, run now and delete recurring Routines. kagent owns schedule execution. Implementation is pending.
+Members must be able to manage recurring Routines in Guild, subject to their Routine permissions. Guild provides the controls to create, view, edit, pause, resume, run now and delete recurring Routines. Guild stores and schedules recurring Routines in its database. When a Routine is due, Guild submits a Task to the configured kagent Agent through the hosted execution path used for Threads. kagent runs the Task. Implementation is pending.
 
-One-time reminders may be retired. They do not require restoration or migration to kagent. Migrate existing recurring Routines in place after their creator signs in through SSO. Routines can remain inactive until that sign-in and successful migration. Use the existing sign-in migration path. No separate bulk Routine migration script is required.
+One-time reminders may be retired. Existing Guild recurring Routines stay in Guild; creator sign-in is no longer a trigger for migrating them to native kagent schedules. Routines already linked to a native kagent schedule need a cutover plan that preserves history and prevents duplicate execution before Guild takes over scheduling.
 
 ## G08 decision
 
 Refactor Routines as Member-owned scheduled work with delivery linked to a Guild Thread. Remove the legacy Guild Agent link from Routine ownership, management, and delivery. Guild settings hold a kagent Agent reference for Routine execution and a separate reference for user Threads. The kagent Agent is the execution target. If it is missing, Guild surfaces a configuration error for the affected capability and preserves the Member's Routine and Thread history.
 
-The refactor is pending. Verify that Members can manage Routines independently of legacy Guild Agents, that results reach the configured Thread, and that a missing execution target produces the expected error. Retain the consistency check for concurrent Routine migration, edit, and deletion. See [runtime and scheduling ownership](../adr/0003-kagent-hosted-runtime.md).
+The refactor is pending. Verify that Members can manage Routines independently of legacy Guild Agents, that results reach the configured Thread, and that a missing execution target produces the expected error. Verify that concurrent edits, deletion, restart, and cutover from a native schedule cannot dispatch the same occurrence twice. See [runtime and scheduling ownership](../adr/0003-kagent-hosted-runtime.md).
 
 ## G09 decision
 
 Routine runs are unattended. An action that policy permits can proceed. An action the judge denies or the runtime would send to a Member for approval is automatically denied. Return the denial to the runtime as the action outcome. A Routine never waits for a Member decision or creates a Member approval request. Implementation is pending.
 
-Members can access their own Routine runs through the existing Guild surfaces. Keep the current run UI for this scope. Post a failure notice in the delivery Thread when a run ends unsuccessfully. Automatically pause the Routine after three consecutive failed scheduled runs, expose the paused status to the Member, and let the Member resume it.
+Members can access their own Routine runs through the existing Guild surfaces. Keep the current run UI for this scope. Post a failure notice in the delivery Thread when a run ends unsuccessfully. Guild pauses the Routine after three consecutive failed scheduled runs before dispatching another scheduled occurrence. Expose the paused status to the Member and let the Member resume it.
 
 The Agent can recover or retry permitted actions within a run, subject to runtime policy. Count the final outcome of each scheduled run toward auto-pause. A successful run resets the consecutive-failure count. A separate policy to rerun an entire failed occurrence is outside this decision.
 
