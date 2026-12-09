@@ -96,6 +96,9 @@ func NewFeedForwarder(
 			f.pushWorkspaceParts(context.Background(), orgID, userID, []string{"machines"})
 		}
 	}
+	hub.OnLiveResetCallback = func(ctx context.Context, chatID string) {
+		f.PushThreadState(ctx, chatID)
+	}
 	return f
 }
 
@@ -726,7 +729,9 @@ func parseOrgNotifyPayload(payload string) string {
 	return ""
 }
 
-func (f *FeedForwarder) pushThreadStateUpdate(ctx context.Context, chatID string) {
+// PushThreadState captures and broadcasts an authoritative thread_state snapshot
+// to all authorized sockets currently viewing chatID.
+func (f *FeedForwarder) PushThreadState(ctx context.Context, chatID string) {
 	if f.store == nil || chatID == "" {
 		return
 	}
@@ -734,8 +739,7 @@ func (f *FeedForwarder) pushThreadStateUpdate(ctx context.Context, chatID string
 	if err != nil || sess == nil {
 		return
 	}
-	sinks := f.hub.MemberSinksOfUser(sess.UserID)
-	if len(sinks) == 0 {
+	if !f.hasChatViewers(sess.OrgID, sess.UserID, chatID) {
 		return
 	}
 	var bufs threads.LiveBuffers
@@ -747,13 +751,42 @@ func (f *FeedForwarder) pushThreadStateUpdate(ctx context.Context, chatID string
 	if err != nil {
 		return
 	}
-	frame := ThreadStateFrame(capture)
-	for _, sink := range sinks {
-		if sink.MatchesChat(chatID) {
-			sink.Send(frame)
+	f.hub.BroadcastLiveFrame(sess.OrgID, sess.UserID, chatID, ThreadStateFrame(capture))
+}
+
+func (f *FeedForwarder) hasChatViewers(orgID, ownerUserID, chatID string) bool {
+	for _, m := range f.hub.MembersOfOrg(orgID) {
+		if !m.Sink.MatchesChat(chatID) {
+			continue
+		}
+		if m.UserID == ownerUserID || m.CurrentRole() == "admin" {
+			return true
 		}
 	}
-	f.pushChatRow(ctx, sess.OrgID, sess.UserID, chatID)
+	return false
+}
+
+func (f *FeedForwarder) pushThreadStateUpdate(ctx context.Context, chatID string) {
+	if f.store == nil || chatID == "" {
+		return
+	}
+	sess, err := f.store.GetSessionByChatID(ctx, chatID)
+	if err != nil || sess == nil {
+		return
+	}
+	if f.hasChatViewers(sess.OrgID, sess.UserID, chatID) {
+		var bufs threads.LiveBuffers
+		if f.providers.LiveBuffers != nil {
+			bufs = f.providers.LiveBuffers(chatID)
+		}
+		compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, chatID)
+		if capture, err := f.store.CaptureThreadState(ctx, sess.OrgID, chatID, nil, bufs, compAvail); err == nil {
+			f.hub.BroadcastLiveFrame(sess.OrgID, sess.UserID, chatID, ThreadStateFrame(capture))
+		}
+	}
+	if len(f.hub.MemberSinksOfUser(sess.UserID)) > 0 {
+		f.pushChatRow(ctx, sess.OrgID, sess.UserID, chatID)
+	}
 }
 
 func (f *FeedForwarder) pushContextUsageFromDB(ctx context.Context, chatID string) {

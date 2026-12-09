@@ -1486,3 +1486,176 @@ func TestFeedForwarderTreeProjectionsAndReconnectResync(t *testing.T) {
 		t.Fatalf("expected Bob's unauthorized view to be cleared on reconnect, got %q", view)
 	}
 }
+
+// TestLiveToolFramesAndResetSnapshot verifies schema-complete serialization of
+// tool_started and tool_completed live_frame payloads (including empty strings and
+// is_error=false), authorization filtering, and synchronous advancing thread_state
+// snapshots triggered by OnLiveReset.
+func TestLiveToolFramesAndResetSnapshot(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES
+		 ($1, $2, 'alice@example.com', '', 'member'),
+		 ($3, $2, 'bob@example.com', '', 'member'),
+		 ($4, $2, 'admin@example.com', '', 'admin')`,
+		aliceID, orgID, bobID, adminID,
+	); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+	bob := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "member"}
+	admin := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+
+	liveHub := hub.NewLiveHub()
+	store := threads.NewStore(pool, liveHub)
+
+	var bufMu sync.Mutex
+	curBuf := threads.LiveBuffers{Text: "stale draft", Thinking: "initial thought"}
+	feed := hub.NewFeedForwarder(liveHub, store, nil, hub.SnapshotProviders{
+		LiveBuffers: func(string) threads.LiveBuffers {
+			bufMu.Lock()
+			defer bufMu.Unlock()
+			return curBuf
+		},
+	}, nil)
+
+	chat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Sink: aliceSink}
+	aliceMember.SetUser(alice)
+	liveHub.RegisterMember(aliceMember)
+
+	adminSink := hub.NewSocketSink("work", nil)
+	adminMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: adminID, OrgID: orgID, Sink: adminSink}
+	adminMember.SetUser(admin)
+	liveHub.RegisterMember(adminMember)
+
+	bobSink := hub.NewSocketSink("work", nil)
+	bobMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: bobID, OrgID: orgID, Sink: bobSink}
+	bobMember.SetUser(bob)
+	liveHub.RegisterMember(bobMember)
+	// Even if a buggy path set Bob's view to Alice's chat, broadcasts must exclude Bob.
+	bobSink.SetView(chat.ID)
+
+	if err := feed.SyncMember(ctx, aliceMember, alice, hub.SyncRequest{ChatID: chat.ID}); err != nil {
+		t.Fatalf("SyncMember alice: %v", err)
+	}
+	if err := feed.SyncMember(ctx, adminMember, admin, hub.SyncRequest{ChatID: chat.ID}); err != nil {
+		t.Fatalf("SyncMember admin: %v", err)
+	}
+
+	var initialSeq int64
+	aliceSyncItems, _, _, _, _, _ := aliceSink.Drain()
+	for _, it := range aliceSyncItems {
+		if it.Frame.Type == "thread_state" && it.Frame.Seq != nil {
+			initialSeq = *it.Frame.Seq
+		}
+	}
+	adminSink.Drain()
+	bobSink.Drain()
+
+	cmdID := crypto.UUIDv7()
+	call1 := crypto.UUIDv7()
+	call2 := crypto.UUIDv7()
+
+	// 1. Emit tool_started with empty arguments (must still include "arguments": "") and client executor,
+	//    plus tool_completed with empty content and is_error: false (must include both required keys).
+	liveHub.OnLiveToolStarted(chat.ID, cmdID, call1, "read_file", "", "client")
+	liveHub.OnLiveToolCompleted(chat.ID, cmdID, call1, "read_file", "", false)
+	liveHub.OnLiveToolStarted(chat.ID, cmdID, call2, "project_read", `{"path":"README.md"}`, "server")
+	liveHub.OnLiveToolCompleted(chat.ID, cmdID, call2, "project_read", "boom", true)
+
+	aliceItems, _, _, _, _, _ := aliceSink.Drain()
+	adminItems, _, _, _, _, _ := adminSink.Drain()
+	bobItems, _, _, _, _, _ := bobSink.Drain()
+
+	if len(aliceItems) != 4 {
+		t.Fatalf("expected 4 live tool frames for Alice, got %d: %+v", len(aliceItems), aliceItems)
+	}
+	if len(adminItems) != 4 {
+		t.Fatalf("expected 4 live tool frames for Admin, got %d: %+v", len(adminItems), adminItems)
+	}
+	if len(bobItems) != 0 {
+		t.Fatalf("unauthorized Bob received live tool frames: %+v", bobItems)
+	}
+
+	var startEv map[string]any
+	if err := json.Unmarshal(aliceItems[0].Frame.Event, &startEv); err != nil {
+		t.Fatalf("unmarshal tool_started: %v", err)
+	}
+	for _, key := range []string{"type", "call_id", "name", "arguments", "executor"} {
+		if _, ok := startEv[key]; !ok {
+			t.Fatalf("tool_started missing required key %q: %s", key, string(aliceItems[0].Frame.Event))
+		}
+	}
+	if len(startEv) != 5 || startEv["type"] != "tool_started" || startEv["call_id"] != call1 ||
+		startEv["name"] != "read_file" || startEv["arguments"] != "" || startEv["executor"] != "client" {
+		t.Fatalf("unexpected tool_started payload: %+v", startEv)
+	}
+
+	var doneEv map[string]any
+	if err := json.Unmarshal(aliceItems[1].Frame.Event, &doneEv); err != nil {
+		t.Fatalf("unmarshal tool_completed: %v", err)
+	}
+	for _, key := range []string{"type", "call_id", "name", "content", "is_error"} {
+		if _, ok := doneEv[key]; !ok {
+			t.Fatalf("tool_completed missing required key %q: %s", key, string(aliceItems[1].Frame.Event))
+		}
+	}
+	if len(doneEv) != 5 || doneEv["type"] != "tool_completed" || doneEv["call_id"] != call1 ||
+		doneEv["name"] != "read_file" || doneEv["content"] != "" || doneEv["is_error"] != false {
+		t.Fatalf("unexpected tool_completed payload: %+v", doneEv)
+	}
+
+	var errDoneEv map[string]any
+	_ = json.Unmarshal(aliceItems[3].Frame.Event, &errDoneEv)
+	if errDoneEv["is_error"] != true || errDoneEv["content"] != "boom" {
+		t.Fatalf("unexpected error tool_completed payload: %+v", errDoneEv)
+	}
+
+	// 2. Replace live buffers, advance state_seq, and trigger OnLiveReset -> advancing thread_state pushed.
+	bufMu.Lock()
+	curBuf = threads.LiveBuffers{Text: "Hello ", Thinking: "Revised thought"}
+	bufMu.Unlock()
+	if err := store.AdvanceStateSeq(ctx, chat.ID); err != nil {
+		t.Fatalf("AdvanceStateSeq: %v", err)
+	}
+	liveHub.OnLiveReset(chat.ID, cmdID)
+
+	aliceReset, _, _, _, _, _ := aliceSink.Drain()
+	adminReset, _, _, _, _, _ := adminSink.Drain()
+	bobReset, _, _, _, _, _ := bobSink.Drain()
+
+	if len(aliceReset) != 1 || aliceReset[0].Frame.Type != "thread_state" {
+		t.Fatalf("expected 1 thread_state frame for Alice on OnLiveReset, got %+v", aliceReset)
+	}
+	if len(adminReset) != 1 || adminReset[0].Frame.Type != "thread_state" {
+		t.Fatalf("expected 1 thread_state frame for Admin on OnLiveReset, got %+v", adminReset)
+	}
+	if len(bobReset) != 0 {
+		t.Fatalf("unauthorized Bob received thread_state on OnLiveReset: %+v", bobReset)
+	}
+	rf := aliceReset[0].Frame
+	if rf.Seq == nil || *rf.Seq <= initialSeq {
+		t.Fatalf("expected advancing thread_state seq > %d, got %v", initialSeq, rf.Seq)
+	}
+	if rf.Text == nil || *rf.Text != "Hello " || rf.Thinking == nil || *rf.Thinking != "Revised thought" {
+		t.Fatalf("unexpected reset buffers in thread_state: text=%v thinking=%v", rf.Text, rf.Thinking)
+	}
+}

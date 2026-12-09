@@ -323,6 +323,7 @@ func (a *threadHistoryAdapter) ReadHistory(ctx context.Context, orgID, userID, c
 			role = "assistant"
 		}
 		events = append(events, mcptools.HistoryEvent{
+			ChatID:    chatID,
 			Seq:       ev.Seq,
 			Kind:      ev.Type,
 			Role:      role,
@@ -352,7 +353,13 @@ func (a *threadHistoryAdapter) SearchHistory(ctx context.Context, orgID, userID,
 		case "assistant_message":
 			role = "assistant"
 		}
+		chatTitle := ""
+		if hit.ChatTitle != nil {
+			chatTitle = *hit.ChatTitle
+		}
 		events = append(events, mcptools.HistoryEvent{
+			ChatID:    hit.ChatID,
+			ChatTitle: chatTitle,
 			Seq:       hit.Seq,
 			Kind:      hit.Type,
 			Role:      role,

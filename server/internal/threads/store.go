@@ -562,6 +562,46 @@ func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth
 	return s.GetChatListRow(ctx, orgID, user.ID, chatID)
 }
 
+// ApprovalPolicy holds a Member's account-level approval configuration stored in users.approval.
+type ApprovalPolicy struct {
+	Default   *string           `json:"default,omitempty"`
+	Overrides map[string]string `json:"overrides,omitempty"`
+}
+
+// EffectiveApprovalPolicy combines a Thread's per-chat approval mode with the owner's account policy.
+type EffectiveApprovalPolicy struct {
+	ChatMode   *string
+	UserPolicy *ApprovalPolicy
+}
+
+// ApprovalPolicyOf resolves the Thread's per-chat approval default and the owner's
+// account-level approval policy in one query.
+func (s *Store) ApprovalPolicyOf(ctx context.Context, chatID string) (*EffectiveApprovalPolicy, error) {
+	var chatMode *string
+	var userRaw []byte
+	err := s.pool.QueryRow(ctx,
+		`SELECT c.approval->>'default', u.approval
+		 FROM chats c
+		 JOIN users u ON u.id = c.user_id
+		 WHERE c.id = $1::uuid`,
+		chatID,
+	).Scan(&chatMode, &userRaw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &EffectiveApprovalPolicy{ChatMode: chatMode}
+	if len(userRaw) > 0 && string(userRaw) != "null" {
+		var up ApprovalPolicy
+		if err := json.Unmarshal(userRaw, &up); err == nil {
+			out.UserPolicy = &up
+		}
+	}
+	return out, nil
+}
+
 // GetApprovalPolicy returns the Thread's per-chat approval policy default (or nil).
 func (s *Store) GetApprovalPolicy(ctx context.Context, orgID, chatID string, user *auth.User) (*string, error) {
 	if _, err := s.GetChat(ctx, orgID, chatID, user); err != nil {
@@ -767,6 +807,29 @@ func (s *Store) Watermark(ctx context.Context) (int64, error) {
 		 )`,
 	).Scan(&seq)
 	return seq, err
+}
+
+// LatestTurn returns the highest integer turn number recorded in thread_events for chatID (0 if none).
+func (s *Store) LatestTurn(ctx context.Context, chatID string) (int, error) {
+	var turn int
+	err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(MAX((payload->>'turn')::int), 0)
+		 FROM thread_events
+		 WHERE chat_id = $1
+		   AND payload ? 'turn'
+		   AND (payload->>'turn') ~ '^[0-9]+$'`,
+		chatID,
+	).Scan(&turn)
+	return turn, err
+}
+
+// AdvanceStateSeq advances chats.state_seq strictly past both its current value
+// and the thread's highest event seq so live buffer replacements produce an
+// advancing ThreadState watermark.
+func (s *Store) AdvanceStateSeq(ctx context.Context, chatID string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		return advanceStateSeqTx(ctx, tx, chatID)
+	})
 }
 
 // advanceStateSeqTx advances chats.state_seq strictly past both its current value

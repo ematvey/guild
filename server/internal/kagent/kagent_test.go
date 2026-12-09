@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"guild.dev/server/internal/analytics"
+	"guild.dev/server/internal/auth"
 	"guild.dev/server/internal/config"
 	"guild.dev/server/internal/crypto"
 	"guild.dev/server/internal/db"
+	"guild.dev/server/internal/hub"
 	"guild.dev/server/internal/kagent"
 	"guild.dev/server/internal/machines"
 	"guild.dev/server/internal/org"
@@ -916,10 +918,14 @@ func TestStreamedArtifactsPreservedOnTerminalStatusUpdate(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()))
+	sink := &recordingStreamSink{}
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithStreamSink(sink),
+	)
 	defer rt.Close()
 
-	// Mode 1: GetTask fails -> streamed replace+append text & reasoning must be persisted.
+	// Mode 1: GetTask fails -> streamed replace+append text, reasoning & tool call must be persisted.
 	mode.Store(1)
 	m1 := crypto.UUIDv7()
 	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
@@ -938,10 +944,16 @@ func TestStreamedArtifactsPreservedOnTerminalStatusUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListEvents: %v", err)
 	}
+	wantToolCallID := threads.KagentEventID("tool:" + m1 + ":call-1")
+	wantToolEventID := threads.KagentEventID("tool_call:" + wantToolCallID)
 	var m1Event map[string]any
+	var toolEventRaw string
 	for _, ev := range events {
 		if ev.ID == threads.KagentEventID("result:"+m1) {
 			_ = json.Unmarshal(ev.Event, &m1Event)
+		}
+		if ev.ID == wantToolEventID {
+			toolEventRaw = string(ev.Event)
 		}
 	}
 	if m1Event == nil {
@@ -953,6 +965,35 @@ func TestStreamedArtifactsPreservedOnTerminalStatusUpdate(t *testing.T) {
 	}
 	if !strings.Contains(string(rawEv), "Verified repository layout.") {
 		t.Fatalf("expected streamed reasoning summary preserved, got %s", rawEv)
+	}
+	var toolEv map[string]any
+	if toolEventRaw != "" {
+		_ = json.Unmarshal([]byte(toolEventRaw), &toolEv)
+	}
+	toolBlocks, _ := toolEv["blocks"].([]any)
+	var firstToolBlock map[string]any
+	if len(toolBlocks) == 1 {
+		firstToolBlock, _ = toolBlocks[0].(map[string]any)
+	}
+	if toolEv == nil || toolEv["type"] != "assistant_message" || firstToolBlock == nil ||
+		firstToolBlock["type"] != "tool_call" || firstToolBlock["id"] != wantToolCallID || firstToolBlock["name"] != "project_read" {
+		t.Fatalf("expected art-tool projected into durable tool_call assistant_message, got %q", toolEventRaw)
+	}
+	startedCount := 0
+	resetCount := 0
+	for _, ev := range sink.snapshot() {
+		if ev.kind == "tool_started" && ev.callID == wantToolCallID {
+			startedCount++
+		}
+		if ev.kind == "reset" {
+			resetCount++
+		}
+	}
+	if startedCount != 1 {
+		t.Fatalf("expected exactly 1 live tool_started for art-tool call-1, got %d", startedCount)
+	}
+	if resetCount != 1 {
+		t.Fatalf("expected exactly 1 live reset for stale draft replacement, got %d", resetCount)
 	}
 
 	// Mode 2: GetTask enriches terminal artifacts cleanly.
@@ -2453,5 +2494,1002 @@ func TestMachineApprovalPauseBindingAndFailClosed(t *testing.T) {
 		if raw["type"] == "approval_request" {
 			t.Fatalf("unbound machine tool pause must NOT persist approval_request, got: %s", string(ev.Event))
 		}
+	}
+}
+
+type recordedStreamEvent struct {
+	kind      string // delta, thinking_delta, tool_started, tool_completed, reset, done
+	chatID    string
+	commandID string
+	content   string
+	callID    string
+	name      string
+	arguments string
+	executor  string
+	isError   bool
+	messageID string
+}
+
+type recordingStreamSink struct {
+	mu     sync.Mutex
+	events []recordedStreamEvent
+}
+
+func (s *recordingStreamSink) OnLiveDelta(chatID, commandID, kind, content string) {
+	s.mu.Lock()
+	s.events = append(s.events, recordedStreamEvent{
+		kind: kind, chatID: chatID, commandID: commandID, content: content,
+	})
+	s.mu.Unlock()
+}
+
+func (s *recordingStreamSink) OnLiveToolStarted(chatID, commandID, callID, name, arguments, executor string) {
+	s.mu.Lock()
+	s.events = append(s.events, recordedStreamEvent{
+		kind: "tool_started", chatID: chatID, commandID: commandID,
+		callID: callID, name: name, arguments: arguments, executor: executor,
+	})
+	s.mu.Unlock()
+}
+
+func (s *recordingStreamSink) OnLiveToolCompleted(chatID, commandID, callID, name, content string, isError bool) {
+	s.mu.Lock()
+	s.events = append(s.events, recordedStreamEvent{
+		kind: "tool_completed", chatID: chatID, commandID: commandID,
+		callID: callID, name: name, content: content, isError: isError,
+	})
+	s.mu.Unlock()
+}
+
+func (s *recordingStreamSink) OnLiveReset(chatID, commandID string) {
+	s.mu.Lock()
+	s.events = append(s.events, recordedStreamEvent{
+		kind: "reset", chatID: chatID, commandID: commandID,
+	})
+	s.mu.Unlock()
+}
+
+func (s *recordingStreamSink) OnLiveDone(chatID, commandID, messageID string) {
+	s.mu.Lock()
+	s.events = append(s.events, recordedStreamEvent{
+		kind: "done", chatID: chatID, commandID: commandID, messageID: messageID,
+	})
+	s.mu.Unlock()
+}
+
+func (s *recordingStreamSink) snapshot() []recordedStreamEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]recordedStreamEvent(nil), s.events...)
+}
+
+// TestStructuredToolActivityProjectionAndDeduplication verifies that structured A2A
+// function_call and function_response parts (from ArtifactUpdate, StatusUpdate, and Task
+// history/artifacts) are projected into durable thread_events and live StreamSink tool
+// frames without duplicates, while skipping ask_user and ADK confirmation placeholders.
+func TestStructuredToolActivityProjectionAndDeduplication(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	fc1Call := kagent.A2APart{
+		Data:     map[string]any{"id": "fc-1", "name": "project_read", "args": map[string]any{"path": "README.md"}},
+		Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_call"},
+	}
+	fcAskCall := kagent.A2APart{
+		Data:     map[string]any{"id": "fc-ask", "name": "ask_user", "args": map[string]any{"question": "env?"}},
+		Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_call"},
+	}
+	fc1ConfirmPlaceholder := kagent.A2APart{
+		Data: map[string]any{
+			"id":   "fc-1",
+			"name": "project_read",
+			"response": map[string]any{
+				"error": `error tool "project_read" requires confirmation, please approve or reject`,
+			},
+		},
+		Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_response"},
+	}
+	fc2Call := kagent.A2APart{
+		Data:     map[string]any{"id": "fc-2", "name": "read_file", "args": map[string]any{"path": "main.go"}},
+		Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_call"},
+	}
+	fc1Resp := kagent.A2APart{
+		Data:     map[string]any{"id": "fc-1", "name": "project_read", "response": "file body ok"},
+		Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_response"},
+	}
+	fc2Resp := kagent.A2APart{
+		Data:     map[string]any{"id": "fc-2", "name": "read_file", "response": map[string]any{"isError": true, "message": "not found"}},
+		Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_response"},
+	}
+	fc3Call := kagent.A2APart{
+		Data:     map[string]any{"id": "fc-3", "name": "web_search", "args": map[string]any{"q": "guild"}},
+		Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_call"},
+	}
+	fc3Resp := kagent.A2APart{
+		Data:     map[string]any{"id": "fc-3", "name": "web_search", "response": map[string]any{"error": "rate limited"}},
+		Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_response"},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "SendStreamingMessage" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        "task-tools-1",
+				ContextID: "sess-tools-1",
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+			},
+		})
+		// Stream fc-1 call, ask_user (skipped), confirmation placeholder (skipped).
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID:    "task-tools-1",
+				ContextID: "sess-tools-1",
+				Artifact:  kagent.A2AArtifact{ArtifactID: "art-1", Parts: []kagent.A2APart{fc1Call, fcAskCall, fc1ConfirmPlaceholder}},
+			},
+		})
+		// Stream fc-2 call via StatusUpdate agent message (no HITL metadata).
+		writeSSE(w, kagent.A2AUpdate{
+			StatusUpdate: &kagent.A2AStatusUpdate{
+				TaskID:    "task-tools-1",
+				ContextID: "sess-tools-1",
+				Status: kagent.A2ATaskStatus{
+					State: "TASK_STATE_WORKING",
+					Message: &kagent.A2AMessage{
+						MessageID: "status-tool-2",
+						Role:      "ROLE_AGENT",
+						Parts:     []kagent.A2APart{fc2Call},
+					},
+				},
+			},
+		})
+		// Stream responses for fc-1 and fc-2.
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID:    "task-tools-1",
+				ContextID: "sess-tools-1",
+				Artifact:  kagent.A2AArtifact{ArtifactID: "art-2", Parts: []kagent.A2APart{fc1Resp, fc2Resp}},
+			},
+		})
+		// Terminal Task repeats fc-1 & fc-2 AND introduces unstreamed fc-3 + final text.
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        "task-tools-1",
+				ContextID: "sess-tools-1",
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				History: []kagent.A2AMessage{{
+					MessageID: "hist-1",
+					Role:      "ROLE_AGENT",
+					Parts:     []kagent.A2APart{fc1Call, fc1Resp, fc2Call, fc2Resp},
+				}},
+				Artifacts: []kagent.A2AArtifact{
+					{ArtifactID: "art-3", Parts: []kagent.A2APart{fc3Call, fc3Resp}},
+					{ArtifactID: "art-final", Parts: []kagent.A2APart{{Text: "All done."}}},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	sink := &recordingStreamSink{}
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithStreamSink(sink),
+	)
+	defer rt.Close()
+
+	m1 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: m1, Content: "inspect repo",
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "tool turn completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m1, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	id1 := threads.KagentEventID("tool:" + m1 + ":fc-1")
+	id2 := threads.KagentEventID("tool:" + m1 + ":fc-2")
+	id3 := threads.KagentEventID("tool:" + m1 + ":fc-3")
+
+	// Verify live StreamSink emitted each tool_started and tool_completed exactly once.
+	liveEvents := sink.snapshot()
+	started := make(map[string]recordedStreamEvent)
+	completed := make(map[string]recordedStreamEvent)
+	startedCount := make(map[string]int)
+	completedCount := make(map[string]int)
+	for _, ev := range liveEvents {
+		switch ev.kind {
+		case "tool_started":
+			started[ev.callID] = ev
+			startedCount[ev.callID]++
+		case "tool_completed":
+			completed[ev.callID] = ev
+			completedCount[ev.callID]++
+		}
+	}
+	if len(started) != 3 || len(completed) != 3 {
+		t.Fatalf("expected 3 unique tool_started and 3 tool_completed, got started=%+v completed=%+v", started, completed)
+	}
+	for _, id := range []string{id1, id2, id3} {
+		if startedCount[id] != 1 || completedCount[id] != 1 {
+			t.Fatalf("duplicate or missing live tool events for %s: started=%d completed=%d", id, startedCount[id], completedCount[id])
+		}
+	}
+	if started[id1].executor != "server" || started[id2].executor != "client" || started[id3].executor != "server" {
+		t.Fatalf("unexpected tool executors: fc1=%q fc2=%q fc3=%q", started[id1].executor, started[id2].executor, started[id3].executor)
+	}
+	if completed[id1].isError || completed[id1].content != "file body ok" {
+		t.Fatalf("unexpected fc-1 completion: %+v", completed[id1])
+	}
+	if !completed[id2].isError || !strings.Contains(completed[id2].content, "not found") {
+		t.Fatalf("unexpected fc-2 completion: %+v", completed[id2])
+	}
+	if !completed[id3].isError || !strings.Contains(completed[id3].content, "rate limited") {
+		t.Fatalf("unexpected fc-3 completion: %+v", completed[id3])
+	}
+
+	// Verify durable thread_events on reload: 3 tool_call assistant_messages + 3 tool_results + 1 terminal answer,
+	// all sharing the same turn, with terminal answer ordered after tool activity and zero skipped items.
+	events, err := env.store.ListEvents(ctx, env.orgID, chat.ID)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	toolCalls := make(map[string]map[string]any)
+	toolResults := make(map[string]map[string]any)
+	var resultSeq int64
+	var maxToolSeq int64
+	var turnsSeen []float64
+	for _, ev := range events {
+		rawStr := string(ev.Event)
+		if strings.Contains(rawStr, "ask_user") {
+			t.Fatalf("ask_user should not be projected into thread_events: %s", rawStr)
+		}
+		if strings.Contains(rawStr, "requires confirmation, please approve or reject") {
+			t.Fatalf("ADK confirmation placeholder should not be projected into thread_events: %s", rawStr)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(ev.Event, &m)
+		switch m["type"] {
+		case "assistant_message":
+			if turnVal, ok := m["turn"].(float64); ok {
+				turnsSeen = append(turnsSeen, turnVal)
+			}
+			if ev.ID == threads.KagentEventID("result:"+m1) {
+				resultSeq = ev.Seq
+				if !strings.Contains(rawStr, "All done.") {
+					t.Fatalf("expected final answer text, got %s", rawStr)
+				}
+				continue
+			}
+			blocks, _ := m["blocks"].([]any)
+			if len(blocks) != 1 {
+				t.Fatalf("expected 1 tool_call block in %s, got %+v", ev.ID, blocks)
+			}
+			b, _ := blocks[0].(map[string]any)
+			if b["type"] != "tool_call" {
+				t.Fatalf("expected tool_call block, got %+v", b)
+			}
+			cid, _ := b["id"].(string)
+			toolCalls[cid] = b
+			if ev.Seq > maxToolSeq {
+				maxToolSeq = ev.Seq
+			}
+		case "tool_result":
+			if turnVal, ok := m["turn"].(float64); ok {
+				turnsSeen = append(turnsSeen, turnVal)
+			}
+			cid, _ := m["call_id"].(string)
+			toolResults[cid] = m
+			if ev.Seq > maxToolSeq {
+				maxToolSeq = ev.Seq
+			}
+		}
+	}
+	if len(toolCalls) != 3 || len(toolResults) != 3 {
+		t.Fatalf("expected 3 durable tool_calls and 3 durable tool_results, got calls=%d results=%d", len(toolCalls), len(toolResults))
+	}
+	if resultSeq == 0 || resultSeq <= maxToolSeq {
+		t.Fatalf("expected terminal result event seq (%d) after all tool activity seq (%d)", resultSeq, maxToolSeq)
+	}
+	for _, tv := range turnsSeen {
+		if tv != 1 {
+			t.Fatalf("expected consistent turn=1 across all command events, got %v", turnsSeen)
+		}
+	}
+	if toolResults[id1]["is_error"] != false || toolResults[id2]["is_error"] != true || toolResults[id3]["is_error"] != true {
+		t.Fatalf("unexpected durable is_error values: %+v", toolResults)
+	}
+}
+
+// TestApprovalModesStaticExecPolicyAndJudge verifies Thread/account approval mode resolution,
+// static ExecPolicy enforcement (including denying forbidden commands even under full_access),
+// exact-call ApprovalStore.Claim receipts on auto-approved Machine tools, real HTTP approval
+// judge invocation with org_kv policy prompt, and fail-safe member waits.
+func TestApprovalModesStaticExecPolicyAndJudge(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+
+	const (
+		machineID = "machine-approval-1"
+		folderA   = "/home/user/project-a"
+	)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2::uuid, $3::uuid, 'WORKSTATION-A')`,
+		machineID, env.orgID, env.userID,
+	); err != nil {
+		t.Fatalf("insert machine: %v", err)
+	}
+	projA := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO projects (id, user_id, org_id, name, folder, machine_id) VALUES ($1::uuid, $2::uuid, $3::uuid, 'Project A', $4, $5)`,
+		projA, env.userID, env.orgID, folderA, machineID,
+	); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	rulesSrc := `
+prefix_rule(pattern=["git", "status"], decision="allow")
+prefix_rule(pattern=["shutdown"], decision="forbidden", justification="shutdown is forbidden")
+`
+	specs, _, err := machines.ParseRulesFile(rulesSrc)
+	if err != nil {
+		t.Fatalf("ParseRulesFile: %v", err)
+	}
+	execPol := machines.NewExecPolicyFromSpecs(specs)
+
+	// Custom org approval prompt in org_kv.
+	const customPolicyPrompt = "Approve only safe workspace operations; deny destructive ones."
+	if err := env.orgStore.SetKV(ctx, env.orgID, "assistant_approval_policy_prompt", customPolicyPrompt); err != nil {
+		t.Fatalf("SetKV: %v", err)
+	}
+
+	// Mock LLM judge gateway (used by default judgeToolApproval via cfg.Kagent.TitleModel).
+	var judgeMu sync.Mutex
+	var judgeCalls int
+	var lastJudgeSystem string
+	var lastJudgeTraceparent string
+	var lastJudgeMaxTokens float64
+	judgeMode := "approve" // "approve", "reject", "error"
+
+	judgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model     string  `json:"model"`
+			MaxTokens float64 `json:"max_tokens"`
+			Messages  []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		// Title generation shares TitleModel; handle it separately so judgeCalls counts only approval judge calls.
+		if len(body.Messages) > 0 && strings.Contains(body.Messages[0].Content, "You name conversations") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"Test Thread Title"}}]}`))
+			return
+		}
+		judgeMu.Lock()
+		judgeCalls++
+		if len(body.Messages) > 0 {
+			lastJudgeSystem = body.Messages[0].Content
+		}
+		lastJudgeTraceparent = r.Header.Get("traceparent")
+		lastJudgeMaxTokens = body.MaxTokens
+		mode := judgeMode
+		judgeMu.Unlock()
+
+		switch mode {
+		case "error":
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		case "reject":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"approve\":false,\"reason\":\"Needs member confirmation\"}"}}]}`))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"approve\":true,\"reason\":\"Safe scoped write\"}"}}]}`))
+		}
+	}))
+	defer judgeSrv.Close()
+
+	env.cfg.Kagent.TitleModel = &config.TitleModelConfig{URL: judgeSrv.URL, Model: "judge-mini"}
+
+	type approvalRespRecord struct {
+		approved bool
+		reason   string
+		claimed1 bool
+		claimed2 bool
+	}
+	var respMu sync.Mutex
+	resumedByTask := make(map[string]approvalRespRecord)
+	pausedTasks := make(map[string]*kagent.A2ATask)
+	approvalStore := machines.NewApprovalStore(pool)
+
+	writeArgs := map[string]any{"path": "hello.txt", "content": "world"}
+	writeCanon, writeHash, err := machines.ArgsHash(writeArgs)
+	if err != nil {
+		t.Fatalf("ArgsHash: %v", err)
+	}
+
+	makePauseTask := func(taskID, sessID, callID, toolName string, args map[string]any) *kagent.A2ATask {
+		return &kagent.A2ATask{
+			ID:        taskID,
+			ContextID: sessID,
+			Status: kagent.A2ATaskStatus{
+				State: "TASK_STATE_INPUT_REQUIRED",
+				Message: &kagent.A2AMessage{
+					MessageID:  "pause-" + taskID,
+					Role:       "ROLE_AGENT",
+					Extensions: []string{kagent.ExtHITL},
+					Metadata: map[string]any{
+						kagent.ExtHITL: map[string]any{
+							"type": "tool_approval_request",
+							"tools": []map[string]any{
+								{"id": callID, "name": toolName, "args": args},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	kagentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		if req.Method == "GetTask" {
+			var p struct{ ID string `json:"id"` }
+			_ = json.Unmarshal(req.Params, &p)
+			respMu.Lock()
+			tObj := pausedTasks[p.ID]
+			respMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": "1", "result": tObj})
+			return
+		}
+
+		var p struct {
+			Message kagent.A2AMessage `json:"message"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		w.Header().Set("Content-Type", "text/event-stream")
+
+		if hitl := kagent.HITLPayload(&p.Message); hitl != nil && hitl["type"] == "tool_approval_response" {
+			var rec approvalRespRecord
+			if arr, ok := hitl["approvals"].([]any); ok && len(arr) > 0 {
+				if item, ok := arr[0].(map[string]any); ok {
+					rec.approved, _ = item["approved"].(bool)
+					rec.reason, _ = item["rejection_reason"].(string)
+				}
+			}
+			// For full-access project_write, verify exact-call receipt can be claimed once (and not twice).
+			if p.Message.TaskID == "task-full-write" && rec.approved {
+				var chatID string
+				_ = pool.QueryRow(ctx, `SELECT chat_id::text FROM turn_commands WHERE kagent_task_id = $1`, p.Message.TaskID).Scan(&chatID)
+				c1, cerr1 := approvalStore.Claim(ctx, machines.ApprovalClaim{
+					OrgID: env.orgID, UserID: env.userID, ChatID: chatID,
+					ProjectID: projA, MachineID: machineID, FolderPath: folderA,
+					TaskID: p.Message.TaskID, Tool: "project_write", Args: writeCanon, ArgsHash: writeHash,
+				})
+				if cerr1 != nil {
+					t.Errorf("Claim 1 error: %v", cerr1)
+				}
+				c2, _ := approvalStore.Claim(ctx, machines.ApprovalClaim{
+					OrgID: env.orgID, UserID: env.userID, ChatID: chatID,
+					ProjectID: projA, MachineID: machineID, FolderPath: folderA,
+					TaskID: p.Message.TaskID, Tool: "project_write", Args: writeCanon, ArgsHash: writeHash,
+				})
+				rec.claimed1 = c1
+				rec.claimed2 = c2
+			}
+			respMu.Lock()
+			resumedByTask[p.Message.TaskID] = rec
+			respMu.Unlock()
+
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        p.Message.TaskID,
+					ContextID: p.Message.ContextID,
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+					Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Resumed ok."}}}},
+				},
+			})
+			return
+		}
+
+		firstLine := strings.Split(p.Message.Parts[0].Text, "\n")[0]
+		var pause *kagent.A2ATask
+		switch firstLine {
+		case "full-write":
+			pause = makePauseTask("task-full-write", "sess-full-1", "c-write", "project_write", writeArgs)
+		case "full-forbidden":
+			pause = makePauseTask("task-full-forbidden", "sess-full-2", "c-shut", "project_exec", map[string]any{"command": "shutdown -h now"})
+		case "judge-approve":
+			pause = makePauseTask("task-judge-ok", "sess-judge-1", "c-jok", "project_write", writeArgs)
+		case "judge-reject":
+			pause = makePauseTask("task-judge-no", "sess-judge-2", "c-jno", "project_write", writeArgs)
+		case "judge-error":
+			pause = makePauseTask("task-judge-err", "sess-judge-3", "c-jerr", "project_write", writeArgs)
+		case "ask-write":
+			pause = makePauseTask("task-ask-1", "sess-ask-1", "c-ask", "project_write", writeArgs)
+		case "acct-allow":
+			pause = makePauseTask("task-acct-allow", "sess-acct-1", "c-a1", "project_write", writeArgs)
+		case "acct-never":
+			pause = makePauseTask("task-acct-never", "sess-acct-2", "c-a2", "project_exec", map[string]any{"command": "npm publish"})
+		case "acct-ask":
+			pause = makePauseTask("task-acct-ask", "sess-acct-3", "c-a3", "custom_ask", map[string]any{"x": 1})
+		case "chat-overrides-acct":
+			pause = makePauseTask("task-chat-ov", "sess-acct-4", "c-a4", "project_exec", map[string]any{"command": "npm publish"})
+		default:
+			t.Errorf("unexpected prompt %q", firstLine)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		respMu.Lock()
+		pausedTasks[pause.ID] = pause
+		respMu.Unlock()
+		writeSSE(w, kagent.A2AUpdate{Task: pause})
+	}))
+	defer kagentSrv.Close()
+
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(kagentSrv.URL, kagentSrv.Client()),
+		kagent.WithOrgSettings(env.orgStore),
+		kagent.WithExecPolicy(execPol),
+	)
+	defer rt.Close()
+
+	alice := &auth.User{ID: env.userID, OrgID: env.orgID, Email: "alice@example.com", Role: "member"}
+
+	// A. full_access auto-approves project_write, writes claimable receipt, and resumes automatically.
+	chatFull, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, &projA)
+	fullMode := "full_access"
+	if err := env.store.SetApprovalPolicy(ctx, env.orgID, chatFull.ID, alice, &fullMode); err != nil {
+		t.Fatalf("SetApprovalPolicy full_access: %v", err)
+	}
+	mFullWrite := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chatFull.ID, threads.SubmitTurnRequest{
+		MessageID: mFullWrite, Content: "full-write",
+	}); err != nil {
+		t.Fatalf("Submit full-write: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "full_access write completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mFullWrite, chatFull.ID)
+		return c != nil && c.Status == "completed"
+	})
+	respMu.Lock()
+	fwRec := resumedByTask["task-full-write"]
+	respMu.Unlock()
+	if !fwRec.approved || !fwRec.claimed1 || fwRec.claimed2 {
+		t.Fatalf("expected full_access write approved & single-use claimable receipt, got %+v", fwRec)
+	}
+
+	// B. full_access STILL denies statically forbidden project_exec command via ExecPolicy!
+	mFullDeny := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chatFull.ID, threads.SubmitTurnRequest{
+		MessageID: mFullDeny, Content: "full-forbidden",
+	}); err != nil {
+		t.Fatalf("Submit full-forbidden: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "full_access forbidden exec settled", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mFullDeny, chatFull.ID)
+		return c != nil && c.Status == "completed"
+	})
+	respMu.Lock()
+	fdRec := resumedByTask["task-full-forbidden"]
+	respMu.Unlock()
+	if fdRec.approved || !strings.Contains(fdRec.reason, "shutdown is forbidden") {
+		t.Fatalf("expected static ExecPolicy deny under full_access, got %+v", fdRec)
+	}
+
+	// C1. approve_for_me + judge approves -> auto-approves with org_kv policy prompt and resumes.
+	chatJudgeOK, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, &projA)
+	afmMode := "approve_for_me"
+	_ = env.store.SetApprovalPolicy(ctx, env.orgID, chatJudgeOK.ID, alice, &afmMode)
+	mJudgeOK := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chatJudgeOK.ID, threads.SubmitTurnRequest{
+		MessageID: mJudgeOK, Content: "judge-approve",
+	}); err != nil {
+		t.Fatalf("Submit judge-approve: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "judge-approved turn settled", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mJudgeOK, chatJudgeOK.ID)
+		return c != nil && c.Status == "completed"
+	})
+	judgeMu.Lock()
+	gotSys := lastJudgeSystem
+	gotTP := lastJudgeTraceparent
+	gotMaxTok := lastJudgeMaxTokens
+	judgeMu.Unlock()
+	if gotSys != customPolicyPrompt || gotTP == "" || gotMaxTok != 384 {
+		t.Fatalf("unexpected judge HTTP call: sys=%q tp=%q max_tokens=%v", gotSys, gotTP, gotMaxTok)
+	}
+	respMu.Lock()
+	jokRec := resumedByTask["task-judge-ok"]
+	respMu.Unlock()
+	if !jokRec.approved {
+		t.Fatalf("expected judge approval to resume with approved=true, got %+v", jokRec)
+	}
+
+	// C2. approve_for_me + judge rejects -> persists judge verdict & waits for Member; Recover does NOT re-run judge!
+	judgeMu.Lock()
+	judgeMode = "reject"
+	callsBeforeReject := judgeCalls
+	judgeMu.Unlock()
+
+	chatJudgeNo, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, &projA)
+	_ = env.store.SetApprovalPolicy(ctx, env.orgID, chatJudgeNo.ID, alice, &afmMode)
+	mJudgeNo := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chatJudgeNo.ID, threads.SubmitTurnRequest{
+		MessageID: mJudgeNo, Content: "judge-reject",
+	}); err != nil {
+		t.Fatalf("Submit judge-reject: %v", err)
+	}
+	rejCallID := "kagent:task-judge-no:c-jno"
+	waitUntil(t, 5*time.Second, "rejected approval_request persisted", func() bool {
+		ok, _ := env.store.HasApprovalRequest(ctx, chatJudgeNo.ID, rejCallID)
+		return ok
+	})
+	// Confirm command is still running (waiting for Member) and judge verdict is stored.
+	if dec, _ := env.store.LatestApprovalDecision(ctx, chatJudgeNo.ID, rejCallID); dec != nil {
+		t.Fatalf("expected no approval_decision when judge rejects, got %+v", dec)
+	}
+	var rejPayload map[string]any
+	var rejRaw []byte
+	_ = pool.QueryRow(ctx, `SELECT payload FROM thread_events WHERE id = $1::uuid`, threads.KagentEventID("approval:"+rejCallID)).Scan(&rejRaw)
+	_ = json.Unmarshal(rejRaw, &rejPayload)
+	judgeObj, ok := rejPayload["judge"].(map[string]any)
+	if !ok || judgeObj["approve"] != false || judgeObj["reason"] != "Needs member confirmation" {
+		t.Fatalf("expected persisted judge rejection verdict, got %s", string(rejRaw))
+	}
+	// Simulate restart recovery on paused command: judge MUST NOT be called a second time!
+	if err := rt.Recover(ctx); err != nil {
+		t.Fatalf("Recover on rejected judge pause: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	judgeMu.Lock()
+	callsAfterRecover := judgeCalls
+	judgeMu.Unlock()
+	if callsAfterRecover != callsBeforeReject+1 {
+		t.Fatalf("expected judge invoked once (not re-run on Recover), before=%d after=%d", callsBeforeReject, callsAfterRecover)
+	}
+
+	// C3. approve_for_me + judge HTTP error -> fails safe to waiting for Member.
+	judgeMu.Lock()
+	judgeMode = "error"
+	judgeMu.Unlock()
+	chatJudgeErr, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, &projA)
+	_ = env.store.SetApprovalPolicy(ctx, env.orgID, chatJudgeErr.ID, alice, &afmMode)
+	mJudgeErr := crypto.UUIDv7()
+	_, _ = rt.Submit(ctx, env.orgID, env.userID, chatJudgeErr.ID, threads.SubmitTurnRequest{
+		MessageID: mJudgeErr, Content: "judge-error",
+	})
+	errCallID := "kagent:task-judge-err:c-jerr"
+	waitUntil(t, 5*time.Second, "error-fallback approval_request persisted", func() bool {
+		ok, _ := env.store.HasApprovalRequest(ctx, chatJudgeErr.ID, errCallID)
+		return ok
+	})
+	if dec, _ := env.store.LatestApprovalDecision(ctx, chatJudgeErr.ID, errCallID); dec != nil {
+		t.Fatalf("expected fail-safe wait on judge error, got decision %+v", dec)
+	}
+
+	// D. ask mode waits for Member WITHOUT calling the judge!
+	judgeMu.Lock()
+	judgeMode = "approve"
+	callsBeforeAsk := judgeCalls
+	judgeMu.Unlock()
+	chatAsk, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, &projA)
+	askMode := "ask"
+	_ = env.store.SetApprovalPolicy(ctx, env.orgID, chatAsk.ID, alice, &askMode)
+	mAsk := crypto.UUIDv7()
+	_, _ = rt.Submit(ctx, env.orgID, env.userID, chatAsk.ID, threads.SubmitTurnRequest{
+		MessageID: mAsk, Content: "ask-write",
+	})
+	askCallID := "kagent:task-ask-1:c-ask"
+	waitUntil(t, 5*time.Second, "ask approval_request persisted", func() bool {
+		ok, _ := env.store.HasApprovalRequest(ctx, chatAsk.ID, askCallID)
+		return ok
+	})
+	if dec, _ := env.store.LatestApprovalDecision(ctx, chatAsk.ID, askCallID); dec != nil {
+		t.Fatalf("expected ask mode to wait for member, got decision %+v", dec)
+	}
+	judgeMu.Lock()
+	callsAfterAsk := judgeCalls
+	judgeMu.Unlock()
+	if callsAfterAsk != callsBeforeAsk {
+		t.Fatalf("ask mode must not call approval judge (before=%d after=%d)", callsBeforeAsk, callsAfterAsk)
+	}
+
+	// E. Account policy (users.approval) with per-tool overrides applies when chats.approval is NULL,
+	//    and is overridden when chats.approval is explicitly set.
+	if _, err := pool.Exec(ctx,
+		`UPDATE users SET approval = '{"default":"never","overrides":{"project_write":"allow","custom_ask":"ask"}}'::jsonb WHERE id = $1::uuid`,
+		env.userID,
+	); err != nil {
+		t.Fatalf("set users.approval: %v", err)
+	}
+
+	// E1: override project_write=allow -> auto-approves & resumes.
+	chatAcct1, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, &projA)
+	mAcct1 := crypto.UUIDv7()
+	_, _ = rt.Submit(ctx, env.orgID, env.userID, chatAcct1.ID, threads.SubmitTurnRequest{
+		MessageID: mAcct1, Content: "acct-allow",
+	})
+	waitUntil(t, 5*time.Second, "account override allow completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mAcct1, chatAcct1.ID)
+		return c != nil && c.Status == "completed"
+	})
+	respMu.Lock()
+	if !resumedByTask["task-acct-allow"].approved {
+		respMu.Unlock()
+		t.Fatalf("expected account override project_write=allow to approve")
+	}
+	respMu.Unlock()
+
+	// E2: default=never on project_exec -> auto-denies & resumes with approved=false.
+	chatAcct2, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, &projA)
+	mAcct2 := crypto.UUIDv7()
+	_, _ = rt.Submit(ctx, env.orgID, env.userID, chatAcct2.ID, threads.SubmitTurnRequest{
+		MessageID: mAcct2, Content: "acct-never",
+	})
+	waitUntil(t, 5*time.Second, "account default never completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mAcct2, chatAcct2.ID)
+		return c != nil && c.Status == "completed"
+	})
+	respMu.Lock()
+	anRec := resumedByTask["task-acct-never"]
+	respMu.Unlock()
+	if anRec.approved || anRec.reason == "" {
+		t.Fatalf("expected account default never to deny with reason, got %+v", anRec)
+	}
+
+	// E3: override custom_ask=ask -> waits for Member.
+	chatAcct3, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	mAcct3 := crypto.UUIDv7()
+	_, _ = rt.Submit(ctx, env.orgID, env.userID, chatAcct3.ID, threads.SubmitTurnRequest{
+		MessageID: mAcct3, Content: "acct-ask",
+	})
+	acctAskCID := "kagent:task-acct-ask:c-a3"
+	waitUntil(t, 5*time.Second, "account override ask persisted", func() bool {
+		ok, _ := env.store.HasApprovalRequest(ctx, chatAcct3.ID, acctAskCID)
+		return ok
+	})
+	if dec, _ := env.store.LatestApprovalDecision(ctx, chatAcct3.ID, acctAskCID); dec != nil {
+		t.Fatalf("expected account override ask to wait, got decision %+v", dec)
+	}
+
+	// E4: Thread chats.approval = full_access overrides account default=never!
+	chatOv, _ := env.store.CreateChat(ctx, env.orgID, env.userID, nil, &projA)
+	_ = env.store.SetApprovalPolicy(ctx, env.orgID, chatOv.ID, alice, &fullMode)
+	mOv := crypto.UUIDv7()
+	_, _ = rt.Submit(ctx, env.orgID, env.userID, chatOv.ID, threads.SubmitTurnRequest{
+		MessageID: mOv, Content: "chat-overrides-acct",
+	})
+	waitUntil(t, 5*time.Second, "chat override full_access completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mOv, chatOv.ID)
+		return c != nil && c.Status == "completed"
+	})
+	respMu.Lock()
+	if !resumedByTask["task-chat-ov"].approved {
+		respMu.Unlock()
+		t.Fatalf("expected Thread full_access to override account default=never")
+	}
+	respMu.Unlock()
+}
+
+// TestAuthoritativeLiveReplacementPushesAdvancingThreadState verifies that when a live
+// artifact replacement changes previously streamed text or thinking rather than extending it,
+// Runtime advances chats.state_seq and synchronously pushes an authoritative thread_state
+// snapshot through LiveHub + FeedForwarder BEFORE any subsequent delta frame arrives.
+func TestAuthoritativeLiveReplacementPushesAdvancingThreadState(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "GetTask" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        "task-replace-1",
+				ContextID: "sess-replace-1",
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+			},
+		})
+		// 1. Initial draft text -> delta("stale draft")
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID:    "task-replace-1",
+				ContextID: "sess-replace-1",
+				Append:    false,
+				Artifact:  kagent.A2AArtifact{ArtifactID: "art-main", Parts: []kagent.A2APart{{Text: "stale draft"}}},
+			},
+		})
+		// 2. Non-prefix replacement -> MUST push advancing thread_state(text="Hello ")
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID:    "task-replace-1",
+				ContextID: "sess-replace-1",
+				Append:    false,
+				Artifact:  kagent.A2AArtifact{ArtifactID: "art-main", Parts: []kagent.A2APart{{Text: "Hello "}}},
+			},
+		})
+		// 3. Append delta -> delta("from streamed deltas!") + thinking_delta("First thought")
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID:    "task-replace-1",
+				ContextID: "sess-replace-1",
+				Append:    true,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "art-main",
+					Parts:      []kagent.A2APart{{Text: "from streamed deltas!"}},
+					Metadata:   map[string]any{"kagent.dev/a2a/reasoning-summary": "First thought"},
+				},
+			},
+		})
+		// 4. Non-prefix thinking replacement -> MUST push advancing thread_state(thinking="Revised thought")
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID:    "task-replace-1",
+				ContextID: "sess-replace-1",
+				Append:    false,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "art-main",
+					Parts:      []kagent.A2APart{{Text: "Hello from streamed deltas!"}},
+					Metadata:   map[string]any{"kagent.dev/a2a/reasoning-summary": "Revised thought"},
+				},
+			},
+		})
+		// 5. Terminal status
+		writeSSE(w, kagent.A2AUpdate{
+			StatusUpdate: &kagent.A2AStatusUpdate{
+				TaskID:    "task-replace-1",
+				ContextID: "sess-replace-1",
+				Final:     true,
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	liveHub := hub.NewLiveHub()
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithStreamSink(liveHub),
+	)
+	defer rt.Close()
+
+	feed := hub.NewFeedForwarder(liveHub, env.store, nil, hub.SnapshotProviders{
+		LiveBuffers: rt.LiveBuffers,
+	}, nil)
+
+	alice := &auth.User{ID: env.userID, OrgID: env.orgID, Email: "alice@example.com", Role: "member"}
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: env.userID, OrgID: env.orgID, Sink: aliceSink}
+	aliceMember.SetUser(alice)
+	liveHub.RegisterMember(aliceMember)
+
+	if err := feed.SyncMember(ctx, aliceMember, alice, hub.SyncRequest{ChatID: chat.ID}); err != nil {
+		t.Fatalf("SyncMember: %v", err)
+	}
+	var initialSeq int64
+	syncItems, _, _, _, _, _ := aliceSink.Drain()
+	for _, it := range syncItems {
+		if it.Frame.Type == "thread_state" && it.Frame.Seq != nil {
+			initialSeq = *it.Frame.Seq
+		}
+	}
+
+	msgID := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msgID, Content: "replace draft live",
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "live replacement turn completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msgID, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	items, _, _, _, _, _ := aliceSink.Drain()
+	type step struct {
+		kind     string
+		text     string
+		thinking string
+		seq      int64
+	}
+	var trace []step
+	for _, it := range items {
+		switch it.Frame.Type {
+		case "live_frame":
+			var ev hub.StreamEvent
+			_ = json.Unmarshal(it.Frame.Event, &ev)
+			trace = append(trace, step{kind: ev.Type, text: ev.Content})
+		case "thread_state":
+			var seq int64
+			if it.Frame.Seq != nil {
+				seq = *it.Frame.Seq
+			}
+			txt := ""
+			if it.Frame.Text != nil {
+				txt = *it.Frame.Text
+			}
+			thk := ""
+			if it.Frame.Thinking != nil {
+				thk = *it.Frame.Thinking
+			}
+			trace = append(trace, step{kind: "thread_state", text: txt, thinking: thk, seq: seq})
+		}
+	}
+
+	// Verify exact ordered sequence:
+	// 0: delta("stale draft")
+	// 1: thread_state(seq > initialSeq, text == "Hello ")
+	// 2: delta("from streamed deltas!")
+	// 3: thinking_delta("First thought")
+	// 4: thread_state(seq > step1.seq, text == "Hello from streamed deltas!", thinking == "Revised thought")
+	// 5: done
+	if len(trace) != 6 {
+		t.Fatalf("expected 6 ordered frames (delta, reset, delta, thinking_delta, reset, done), got %d: %+v", len(trace), trace)
+	}
+	if trace[0].kind != "delta" || trace[0].text != "stale draft" {
+		t.Fatalf("step 0 mismatch: %+v", trace[0])
+	}
+	if trace[1].kind != "thread_state" || trace[1].seq <= initialSeq || trace[1].text != "Hello " {
+		t.Fatalf("step 1 (text reset) mismatch (initialSeq=%d): %+v", initialSeq, trace[1])
+	}
+	if trace[2].kind != "delta" || trace[2].text != "from streamed deltas!" {
+		t.Fatalf("step 2 mismatch: %+v", trace[2])
+	}
+	if trace[3].kind != "thinking_delta" || trace[3].text != "First thought" {
+		t.Fatalf("step 3 mismatch: %+v", trace[3])
+	}
+	if trace[4].kind != "thread_state" || trace[4].seq <= trace[1].seq ||
+		trace[4].text != "Hello from streamed deltas!" || trace[4].thinking != "Revised thought" {
+		t.Fatalf("step 4 (thinking reset) mismatch: %+v", trace[4])
+	}
+	if trace[5].kind != "done" {
+		t.Fatalf("step 5 mismatch: %+v", trace[5])
 	}
 }

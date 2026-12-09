@@ -45,6 +45,8 @@ func (f ActorResolverFunc) ResolveActor(r *http.Request) (*ActorIdentity, error)
 
 // HistoryEvent represents one durable Thread event returned by thread_history and thread_search.
 type HistoryEvent struct {
+	ChatID    string          `json:"chat_id,omitempty"`
+	ChatTitle string          `json:"chat_title,omitempty"`
 	Seq       int64           `json:"seq"`
 	Kind      string          `json:"kind"`
 	Role      string          `json:"role,omitempty"`
@@ -221,13 +223,13 @@ func (h *Handler) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "thread_search",
-			Description: "Search durable events in the active Thread (or a specified Thread) by keyword.",
+			Description: "Search durable messages across all non-deleted Threads owned by the active Member by keyword, returning matching snippets with each hit's source chat_id and chat_title (which can be passed to thread_history to read full surrounding messages).",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"query"},
 				"properties": map[string]any{
-					"query":   map[string]any{"type": "string", "description": "Text to search for in Thread history."},
-					"chat_id": map[string]any{"type": "string", "description": "Thread UUID; defaults to the active Thread."},
+					"query":   map[string]any{"type": "string", "description": "Text to search for across the Member's Thread history."},
+					"chat_id": map[string]any{"type": "string", "description": "Optional anchor Thread UUID (defaults to the active Thread) used to verify owner scope while searching across all Threads owned by the Member."},
 					"limit":   map[string]any{"type": "integer", "description": "Maximum matches to return (1-100, default 20)."},
 				},
 			},
@@ -431,9 +433,6 @@ func (h *Handler) callThreadSearch(ctx context.Context, actor *ActorIdentity, ar
 	chatID := strArg(args, "chat_id")
 	if chatID == "" {
 		chatID = actor.ChatID
-	}
-	if chatID == "" {
-		return toolError("chat_id is required when no active Thread is bound")
 	}
 	limit := 20
 	if v, ok := int64Arg(args, "limit"); ok && v > 0 {

@@ -46,9 +46,12 @@ type InstructionAssembler interface {
 	AssembleTurnInstructions(ctx context.Context, in TurnInstructionInput) (string, error)
 }
 
-// StreamSink receives live streaming deltas during active Turn execution.
+// StreamSink receives live streaming deltas, tool activity, buffer resets, and completion during active Turn execution.
 type StreamSink interface {
 	OnLiveDelta(chatID, commandID, kind, content string)
+	OnLiveToolStarted(chatID, commandID, callID, name, arguments, executor string)
+	OnLiveToolCompleted(chatID, commandID, callID, name, content string, isError bool)
+	OnLiveReset(chatID, commandID string)
 	OnLiveDone(chatID, commandID, messageID string)
 }
 
@@ -76,6 +79,8 @@ type Runtime struct {
 	streamSink    StreamSink
 	onTurnEnded   TurnEndedHook
 	admissionTok  AdmissionTokenProvider
+	execPolicy    *machines.ExecPolicy
+	approvalJudge ApprovalJudgeFunc
 	emitter       *telemetry.Emitter
 	logger        *slog.Logger
 
@@ -85,6 +90,9 @@ type Runtime struct {
 
 	liveMu      sync.RWMutex
 	liveBuffers map[string]threads.LiveBuffers
+
+	cmdStateMu sync.Mutex
+	cmdStates  map[string]*commandStreamState
 
 	settlingMu sync.Mutex
 	settling   map[string]struct{}
@@ -129,6 +137,7 @@ func NewRuntime(
 		ctx:                   ctx,
 		cancel:                cancel,
 		liveBuffers:           make(map[string]threads.LiveBuffers),
+		cmdStates:             make(map[string]*commandStreamState),
 		settling:              make(map[string]struct{}),
 		compactionCache:       make(map[string]*threads.CompactionResult),
 		admissionAbsentWindow: 30 * time.Second,
@@ -646,6 +655,9 @@ func cloneTask(t *A2ATask) *A2ATask {
 		return nil
 	}
 	cp := *t
+	if len(t.History) > 0 {
+		cp.History = append([]A2AMessage(nil), t.History...)
+	}
 	cp.Artifacts = cloneArtifacts(t.Artifacts)
 	cp.Metadata = cloneMetadata(t.Metadata)
 	return &cp
@@ -819,6 +831,9 @@ func (r *Runtime) finalizeTerminalTask(
 				task.Artifacts = cloneArtifacts(fetched.Artifacts)
 				fetchedUsed = true
 			}
+			if len(task.History) == 0 && len(fetched.History) > 0 {
+				task.History = append([]A2AMessage(nil), fetched.History...)
+			}
 			if task.Status.Message == nil && fetched.Status.Message != nil {
 				task.Status.Message = fetched.Status.Message
 			}
@@ -839,6 +854,304 @@ func (r *Runtime) finalizeTerminalTask(
 	return task, usage
 }
 
+type commandStreamState struct {
+	turn           int
+	startedTools   map[string]struct{}
+	completedTools map[string]struct{}
+}
+
+func (r *Runtime) getCommandStateLocked(commandID string) *commandStreamState {
+	st := r.cmdStates[commandID]
+	if st == nil {
+		st = &commandStreamState{
+			startedTools:   make(map[string]struct{}),
+			completedTools: make(map[string]struct{}),
+		}
+		r.cmdStates[commandID] = st
+	}
+	return st
+}
+
+func (r *Runtime) commandTurn(ctx context.Context, cmd *threads.KagentCommand) int {
+	r.cmdStateMu.Lock()
+	if st := r.cmdStates[cmd.ID]; st != nil && st.turn > 0 {
+		turn := st.turn
+		r.cmdStateMu.Unlock()
+		return turn
+	}
+	r.cmdStateMu.Unlock()
+
+	latest, err := r.store.LatestTurn(ctx, cmd.ChatID)
+	turn := 1
+	if err == nil && latest >= 0 {
+		turn = latest + 1
+	}
+
+	r.cmdStateMu.Lock()
+	st := r.getCommandStateLocked(cmd.ID)
+	if st.turn == 0 {
+		st.turn = turn
+	}
+	turn = st.turn
+	r.cmdStateMu.Unlock()
+	return turn
+}
+
+func (r *Runtime) markToolStarted(commandID, callID string) bool {
+	r.cmdStateMu.Lock()
+	defer r.cmdStateMu.Unlock()
+	st := r.getCommandStateLocked(commandID)
+	if _, exists := st.startedTools[callID]; exists {
+		return false
+	}
+	st.startedTools[callID] = struct{}{}
+	return true
+}
+
+func (r *Runtime) markToolCompleted(commandID, callID string) bool {
+	r.cmdStateMu.Lock()
+	defer r.cmdStateMu.Unlock()
+	st := r.getCommandStateLocked(commandID)
+	if _, exists := st.completedTools[callID]; exists {
+		return false
+	}
+	st.completedTools[callID] = struct{}{}
+	return true
+}
+
+func (r *Runtime) clearCommandState(commandID string) {
+	r.cmdStateMu.Lock()
+	delete(r.cmdStates, commandID)
+	r.cmdStateMu.Unlock()
+}
+
+type structuredToolActivity struct {
+	Kind       string
+	ToolCallID string
+	Name       string
+	ArgsJSON   string
+	Content    string
+	IsError    bool
+}
+
+func toolExecutor(name string) string {
+	switch name {
+	case "read_file", "execute", "edit_file", "write_file":
+		return "client"
+	default:
+		return "server"
+	}
+}
+
+func messageActivity(msg *A2AMessage) []A2APart {
+	if msg == nil || msg.Role != "ROLE_AGENT" {
+		return nil
+	}
+	if msg.Metadata != nil {
+		if _, hasHITL := msg.Metadata[ExtHITL]; hasHITL {
+			return nil
+		}
+	}
+	return msg.Parts
+}
+
+func taskActivity(task *A2ATask) []A2APart {
+	if task == nil {
+		return nil
+	}
+	var out []A2APart
+	for i := range task.History {
+		out = append(out, messageActivity(&task.History[i])...)
+	}
+	out = append(out, messageActivity(task.Status.Message)...)
+	for _, art := range task.Artifacts {
+		out = append(out, art.Parts...)
+	}
+	return out
+}
+
+func isTruthy(v any) bool {
+	switch val := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return val
+	case string:
+		return val != ""
+	case int:
+		return val != 0
+	case int64:
+		return val != 0
+	case float64:
+		return val != 0
+	case json.Number:
+		s := val.String()
+		return s != "" && s != "0"
+	default:
+		return true
+	}
+}
+
+func extractToolActivity(commandID string, parts []A2APart) []structuredToolActivity {
+	if len(parts) == 0 {
+		return nil
+	}
+	var out []structuredToolActivity
+	for _, part := range parts {
+		if part.Metadata == nil {
+			continue
+		}
+		kind, _ := part.Metadata["kagent.dev/a2a/part-type"].(string)
+		if kind != "function_call" && kind != "function_response" {
+			continue
+		}
+		data, ok := part.Data.(map[string]any)
+		if !ok || data == nil {
+			continue
+		}
+		rawID, _ := data["id"].(string)
+		name, _ := data["name"].(string)
+		if rawID == "" || name == "" || name == "ask_user" {
+			continue
+		}
+		if kind == "function_response" {
+			if respMap, ok := data["response"].(map[string]any); ok && len(respMap) == 1 {
+				if errStr, ok := respMap["error"].(string); ok &&
+					errStr == `error tool "`+name+`" requires confirmation, please approve or reject` {
+					continue
+				}
+			}
+		}
+		toolCallID := threads.KagentEventID("tool:" + commandID + ":" + rawID)
+		item := structuredToolActivity{
+			Kind:       kind,
+			ToolCallID: toolCallID,
+			Name:       name,
+		}
+		if kind == "function_call" {
+			argsJSON := "{}"
+			if args, exists := data["args"]; exists && args != nil {
+				if b, err := json.Marshal(args); err == nil {
+					argsJSON = string(b)
+				}
+			}
+			item.ArgsJSON = argsJSON
+		} else {
+			resp := data["response"]
+			if s, ok := resp.(string); ok {
+				item.Content = s
+			} else if resp == nil {
+				item.Content = "null"
+			} else if b, err := json.Marshal(resp); err == nil {
+				item.Content = string(b)
+			} else {
+				item.Content = "null"
+			}
+			if fields, ok := resp.(map[string]any); ok && fields != nil {
+				if b, ok := fields["isError"].(bool); ok && b {
+					item.IsError = true
+				} else if isTruthy(fields["error"]) {
+					item.IsError = true
+				}
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func (r *Runtime) projectToolActivity(ctx context.Context, cmd *threads.KagentCommand, parts []A2APart) {
+	items := extractToolActivity(cmd.ID, parts)
+	if len(items) == 0 {
+		return
+	}
+	turn := r.commandTurn(ctx, cmd)
+	for _, item := range items {
+		switch item.Kind {
+		case "function_call":
+			eventID := threads.KagentEventID("tool_call:" + item.ToolCallID)
+			payload := map[string]any{
+				"type": "assistant_message",
+				"turn": turn,
+				"step": 1,
+				"blocks": []map[string]any{{
+					"type":      "tool_call",
+					"id":        item.ToolCallID,
+					"name":      item.Name,
+					"arguments": item.ArgsJSON,
+				}},
+				"usage": map[string]any{
+					"tokens_in":  0,
+					"tokens_out": 0,
+					"cost_usd":   0,
+				},
+				"model": "",
+			}
+			_, inserted, err := r.store.AppendEvent(ctx, cmd.ChatID, eventID, "assistant_message", payload)
+			if err != nil {
+				r.logger.Warn("persist tool_call event failed", "chat_id", cmd.ChatID, "call_id", item.ToolCallID, "err", err)
+				continue
+			}
+			if inserted && r.markToolStarted(cmd.ID, item.ToolCallID) && r.streamSink != nil {
+				r.streamSink.OnLiveToolStarted(cmd.ChatID, cmd.ID, item.ToolCallID, item.Name, item.ArgsJSON, toolExecutor(item.Name))
+			}
+
+		case "function_response":
+			eventID := threads.KagentEventID("tool_result:" + item.ToolCallID)
+			payload := map[string]any{
+				"type":     "tool_result",
+				"turn":     turn,
+				"step":     1,
+				"call_id":  item.ToolCallID,
+				"name":     item.Name,
+				"content":  item.Content,
+				"is_error": item.IsError,
+			}
+			_, inserted, err := r.store.AppendEvent(ctx, cmd.ChatID, eventID, "tool_result", payload)
+			if err != nil {
+				r.logger.Warn("persist tool_result event failed", "chat_id", cmd.ChatID, "call_id", item.ToolCallID, "err", err)
+				continue
+			}
+			if inserted && r.markToolCompleted(cmd.ID, item.ToolCallID) && r.streamSink != nil {
+				r.streamSink.OnLiveToolCompleted(cmd.ChatID, cmd.ID, item.ToolCallID, item.Name, item.Content, item.IsError)
+			}
+		}
+	}
+}
+
+func (r *Runtime) syncLiveOutput(ctx context.Context, cmd *threads.KagentCommand, acc *streamAccumulator) {
+	nextText, nextThink := acc.liveTextAndThinking()
+	if nextText == acc.liveText && nextThink == acc.liveThink {
+		return
+	}
+	prevText, prevThink := acc.liveText, acc.liveThink
+	acc.liveText = nextText
+	acc.liveThink = nextThink
+	r.setLiveBuffers(cmd.ChatID, acc.liveText, acc.liveThink)
+
+	textExtends := nextText == prevText || strings.HasPrefix(nextText, prevText)
+	thinkExtends := nextThink == prevThink || strings.HasPrefix(nextThink, prevThink)
+
+	if textExtends && thinkExtends {
+		if r.streamSink != nil {
+			if nextText != prevText {
+				r.streamSink.OnLiveDelta(cmd.ChatID, cmd.ID, "delta", nextText[len(prevText):])
+			}
+			if nextThink != prevThink {
+				r.streamSink.OnLiveDelta(cmd.ChatID, cmd.ID, "thinking_delta", nextThink[len(prevThink):])
+			}
+		}
+		return
+	}
+
+	if err := r.store.AdvanceStateSeq(ctx, cmd.ChatID); err != nil {
+		r.logger.Warn("advance state_seq for live buffer reset failed", "chat_id", cmd.ChatID, "err", err)
+	}
+	if r.streamSink != nil {
+		r.streamSink.OnLiveReset(cmd.ChatID, cmd.ID)
+	}
+}
+
 func (r *Runtime) observeUpdate(
 	ctx context.Context,
 	cmd *threads.KagentCommand,
@@ -847,26 +1160,17 @@ func (r *Runtime) observeUpdate(
 ) {
 	if update.ArtifactUpdate != nil {
 		acc.applyArtifactUpdate(update.ArtifactUpdate)
-		nextText, nextThink := acc.liveTextAndThinking()
-		if nextText != acc.liveText {
-			if r.streamSink != nil && strings.HasPrefix(nextText, acc.liveText) {
-				r.streamSink.OnLiveDelta(cmd.ChatID, cmd.ID, "delta", nextText[len(acc.liveText):])
-			}
-			acc.liveText = nextText
-		}
-		if nextThink != acc.liveThink {
-			if r.streamSink != nil && strings.HasPrefix(nextThink, acc.liveThink) {
-				r.streamSink.OnLiveDelta(cmd.ChatID, cmd.ID, "thinking_delta", nextThink[len(acc.liveThink):])
-			}
-			acc.liveThink = nextThink
-		}
-		r.setLiveBuffers(cmd.ChatID, acc.liveText, acc.liveThink)
+		r.syncLiveOutput(ctx, cmd, acc)
+		r.projectToolActivity(ctx, cmd, update.ArtifactUpdate.Artifact.Parts)
 		r.recordOccupancyFromMetadata(ctx, cmd.ChatID, update.ArtifactUpdate.Artifact.Metadata)
 	}
 	if update.StatusUpdate != nil {
 		r.recordOccupancyFromMetadata(ctx, cmd.ChatID, update.StatusUpdate.Metadata)
 		if u := ParseTaskUsage(update.StatusUpdate.Metadata); u.Known {
 			acc.latestUsage = u
+		}
+		if parts := messageActivity(update.StatusUpdate.Status.Message); len(parts) > 0 {
+			r.projectToolActivity(ctx, cmd, parts)
 		}
 		if IsTerminalState(update.StatusUpdate.Status.State) || IsInputRequiredState(update.StatusUpdate.Status.State) {
 			if acc.finalTask == nil {
@@ -902,14 +1206,12 @@ func (r *Runtime) observeUpdate(
 		}
 		if len(t.Artifacts) > 0 {
 			acc.syncFromTask(t)
-			nextText, nextThink := acc.liveTextAndThinking()
-			if nextText != acc.liveText || nextThink != acc.liveThink {
-				acc.liveText = nextText
-				acc.liveThink = nextThink
-				r.setLiveBuffers(cmd.ChatID, acc.liveText, acc.liveThink)
-			}
+			r.syncLiveOutput(ctx, cmd, acc)
 		} else if len(acc.artifacts) > 0 {
 			t.Artifacts = acc.mergedArtifacts(t.Artifacts)
+		}
+		if parts := taskActivity(t); len(parts) > 0 {
+			r.projectToolActivity(ctx, cmd, parts)
 		}
 		if acc.finalTask != nil && acc.finalTask.Metadata != nil {
 			t.Metadata = mergeMetadata(cloneMetadata(acc.finalTask.Metadata), t.Metadata)
@@ -1175,14 +1477,89 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 		}
 	}
 
+	policy, polErr := r.store.ApprovalPolicyOf(ctx, cmd.ChatID)
+	if polErr != nil {
+		r.logger.Warn("resolve thread approval policy failed; defaulting to approve_for_me",
+			"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", polErr)
+	}
+
 	for _, call := range calls {
 		cid := fmt.Sprintf("kagent:%s:%s", taskID, call.ID)
+		if existingDec, _ := r.store.LatestApprovalDecision(ctx, cmd.ChatID, cid); existingDec != nil {
+			// Already decided (by Member or earlier auto-policy); never override on retry/recovery.
+			continue
+		}
 		canonicalArgs, argsHash, err := machines.ArgsHash(call.Args)
 		if err != nil {
 			argsJSON, _ := json.Marshal(call.Args)
 			canonicalArgs = string(argsJSON)
 			argsHash = crypto.SHA256HexString(canonicalArgs)
 		}
+
+		alreadyRequested, _ := r.store.HasApprovalRequest(ctx, cmd.ChatID, cid)
+
+		var approved *bool
+		var reason string
+		var execDenied bool
+		if (call.Name == "project_exec" || call.Name == "project_execute") && r.execPolicy != nil {
+			if argsMap, ok := call.Args.(map[string]any); ok {
+				if cmdStr, ok := argsMap["command"].(string); ok {
+					dec := r.execPolicy.EvaluateCommand(cmdStr)
+					switch dec.Kind {
+					case machines.DecisionDeny:
+						v := false
+						approved = &v
+						reason = dec.Reason
+						if reason == "" {
+							reason = "Denied by exec policy"
+						}
+						execDenied = true
+					case machines.DecisionAllow:
+						v := true
+						approved = &v
+					}
+				}
+			}
+		}
+
+		var verdict *JudgeVerdict
+		if !execDenied {
+			mode := effectiveApprovalMode(policy, call.Name)
+			switch mode {
+			case "never":
+				v := false
+				approved = &v
+				reason = "Denied by approval policy"
+			case "full_access", "allow":
+				if approved == nil {
+					v := true
+					approved = &v
+				}
+			case "approve_for_me":
+				if approved == nil && !alreadyRequested {
+					policyPrompt := r.approvalPolicyPrompt(ctx, cmd.OrgID)
+					var jErr error
+					if r.approvalJudge != nil {
+						verdict, jErr = r.approvalJudge(ctx, call.Name, canonicalArgs, policyPrompt, r.traceparentFor(cmd.ID))
+					} else if r.cfg != nil && r.cfg.Kagent.TitleModel != nil {
+						verdict, jErr = judgeToolApproval(ctx, r.cfg.Kagent.TitleModel, nil, call.Name, canonicalArgs, policyPrompt, r.traceparentFor(cmd.ID))
+					}
+					if jErr != nil {
+						r.logger.Warn("approval judge unavailable; waiting for member",
+							"chat_id", cmd.ChatID, "call_id", cid, "tool", call.Name, "err", jErr)
+						verdict = nil
+					}
+					if verdict != nil && verdict.Approve {
+						v := true
+						approved = &v
+						reason = verdict.Reason
+					}
+				}
+			case "ask":
+				// Leave approved as-is (nil unless statically allowed by ExecPolicy).
+			}
+		}
+
 		payload := map[string]any{
 			"type":      "approval_request",
 			"call_id":   cid,
@@ -1198,9 +1575,53 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 		if call.AskedBy != "" {
 			payload["asked_by"] = call.AskedBy
 		}
+		if verdict != nil {
+			payload["judge"] = verdict
+		}
 		_, _, _ = r.store.AppendEvent(ctx, cmd.ChatID, threads.KagentEventID("approval:"+cid), "approval_request", payload)
+
+		if approved != nil {
+			decPayload := map[string]any{
+				"type":     "approval_decision",
+				"call_id":  cid,
+				"approved": *approved,
+			}
+			if reason != "" {
+				decPayload["reason"] = reason
+			}
+			_, _, _ = r.store.AppendEvent(ctx, cmd.ChatID, threads.KagentEventID("approval-auto:"+cid), "approval_decision", decPayload)
+		}
 	}
-	return false
+
+	approvals := make([]map[string]any, 0, len(calls))
+	for _, call := range calls {
+		cid := fmt.Sprintf("kagent:%s:%s", taskID, call.ID)
+		dec, err := r.store.LatestApprovalDecision(ctx, cmd.ChatID, cid)
+		if err != nil || dec == nil {
+			return false
+		}
+		item := map[string]any{"id": call.ID, "approved": dec.Approved}
+		if !dec.Approved && dec.Reason != nil && *dec.Reason != "" {
+			item["rejection_reason"] = *dec.Reason
+		}
+		approvals = append(approvals, item)
+	}
+	resumeMsg := A2AMessage{
+		MessageID:  threads.KagentEventID("approval-response:" + taskID + ":" + calls[0].ID),
+		TaskID:     taskID,
+		ContextID:  task.ContextID,
+		Role:       "ROLE_USER",
+		Extensions: []string{ExtHITL},
+		Parts:      []A2APart{{Text: "Guild resolved the tool approval request."}},
+		Metadata: map[string]any{
+			ExtHITL: map[string]any{
+				"type":      "tool_approval_response",
+				"approvals": approvals,
+			},
+		},
+	}
+	r.resumeAfterHITL(ctx, cmd, resumeMsg)
+	return true
 }
 
 func (r *Runtime) resumeAfterHITL(ctx context.Context, cmd *threads.KagentCommand, msg A2AMessage) {
@@ -1280,6 +1701,7 @@ func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, u
 			continue
 		}
 		if IsInputRequiredState(task.Status.State) {
+			r.projectToolActivity(r.ctx, cmd, taskActivity(task))
 			resumed := r.handlePause(r.ctx, cmd, task)
 			if !resumed && recoverDecision && !cmd.Payload.Unattended {
 				// If an approval decision or question answer was already persisted before restart,
@@ -1540,6 +1962,7 @@ func (r *Runtime) persistTerminalSettlement(
 	ctx context.Context,
 	cmd *threads.KagentCommand,
 	resultEventID string,
+	turn int,
 	reasoningParts []string,
 	finalText string,
 	usage TaskUsage,
@@ -1586,7 +2009,7 @@ func (r *Runtime) persistTerminalSettlement(
 		}
 		ev := map[string]any{
 			"type":   "assistant_message",
-			"turn":   1,
+			"turn":   turn,
 			"step":   0,
 			"blocks": blocks,
 			"usage":  usageMap,
@@ -1710,8 +2133,14 @@ func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUs
 	}
 	if cur == nil || cur.Status != "running" {
 		r.clearLiveBuffers(cmd.ChatID)
+		r.clearCommandState(cmd.ID)
 		return nil
 	}
+
+	if task != nil {
+		r.projectToolActivity(ctx, cmd, taskActivity(task))
+	}
+	turn := r.commandTurn(ctx, cmd)
 
 	finalText := strings.Join(answerParts, "")
 	outcome := hostedRunOutcome{
@@ -1741,7 +2170,7 @@ func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUs
 			retryBackoff *= 2
 		}
 		persistErr = r.persistTerminalSettlement(
-			ctx, cmd, resultEventID, reasoningParts, finalText, usage, failed, interrupted, errMsg, outcome,
+			ctx, cmd, resultEventID, turn, reasoningParts, finalText, usage, failed, interrupted, errMsg, outcome,
 		)
 		if persistErr == nil {
 			break
@@ -1794,6 +2223,7 @@ func (r *Runtime) settle(cmd *threads.KagentCommand, task *A2ATask, usage TaskUs
 	r.recordTurnSpan(ctx, cmd, task, finalText, errMsg, runStatus, failed)
 
 	r.clearLiveBuffers(cmd.ChatID)
+	r.clearCommandState(cmd.ID)
 
 	if r.streamSink != nil {
 		r.streamSink.OnLiveDone(cmd.ChatID, cmd.ID, resultEventID)

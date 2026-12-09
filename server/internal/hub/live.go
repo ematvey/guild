@@ -152,6 +152,7 @@ type LiveHub struct {
 	OnMachineStatus       func(machineID, userID, orgID string, online bool)
 	OnMachineDisconnected func(machineID, connID string)
 	OnToolResult          func(res ToolResultPayload)
+	OnLiveResetCallback   func(ctx context.Context, chatID string)
 	CanViewChat           func(ctx context.Context, orgID, userID, role, chatID string) bool
 	ChatOwnerLookup       func(ctx context.Context, chatID string) (orgID, ownerUserID string, ok bool)
 }
@@ -558,6 +559,78 @@ func (h *LiveHub) OnLiveDelta(chatID, commandID, kind, content string) {
 		hasNullMachine: true,
 	}
 	h.broadcastStreamFrame(chatID, frame)
+}
+
+type streamToolStartedEvent struct {
+	Type      string `json:"type"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+	Executor  string `json:"executor"`
+}
+
+type streamToolCompletedEvent struct {
+	Type    string `json:"type"`
+	CallID  string `json:"call_id"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	IsError bool   `json:"is_error"`
+}
+
+// OnLiveToolStarted pushes a live_frame tool_started event to authorized sockets viewing chatID.
+// Implements kagent.StreamSink.
+func (h *LiveHub) OnLiveToolStarted(chatID, commandID, callID, name, arguments, executor string) {
+	if executor != "client" {
+		executor = "server"
+	}
+	evBytes, _ := json.Marshal(streamToolStartedEvent{
+		Type:      "tool_started",
+		CallID:    callID,
+		Name:      name,
+		Arguments: arguments,
+		Executor:  executor,
+	})
+	frame := ServerFrame{
+		Type:           "live_frame",
+		ChatID:         chatID,
+		GenerationID:   commandID,
+		Seq:            Int64Ptr(0),
+		Event:          evBytes,
+		hasNullMachine: true,
+	}
+	h.broadcastStreamFrame(chatID, frame)
+}
+
+// OnLiveToolCompleted pushes a live_frame tool_completed event to authorized sockets viewing chatID.
+// Implements kagent.StreamSink.
+func (h *LiveHub) OnLiveToolCompleted(chatID, commandID, callID, name, content string, isError bool) {
+	evBytes, _ := json.Marshal(streamToolCompletedEvent{
+		Type:    "tool_completed",
+		CallID:  callID,
+		Name:    name,
+		Content: content,
+		IsError: isError,
+	})
+	frame := ServerFrame{
+		Type:           "live_frame",
+		ChatID:         chatID,
+		GenerationID:   commandID,
+		Seq:            Int64Ptr(0),
+		Event:          evBytes,
+		hasNullMachine: true,
+	}
+	h.broadcastStreamFrame(chatID, frame)
+}
+
+// OnLiveReset pushes an authoritative thread_state snapshot when live buffers are replaced.
+// Implements kagent.StreamSink.
+func (h *LiveHub) OnLiveReset(chatID, _ string) {
+	h.mu.RLock()
+	cb := h.OnLiveResetCallback
+	h.mu.RUnlock()
+	if cb != nil {
+		cb(context.Background(), chatID)
+	}
 }
 
 // OnLiveDone pushes a live_frame done event to authorized sockets viewing chatID.

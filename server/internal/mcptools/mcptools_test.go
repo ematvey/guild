@@ -26,7 +26,9 @@ import (
 var _ mcptools.RoutineService = (*routines.Store)(nil)
 
 type fakeHistoryReader struct {
-	events []mcptools.HistoryEvent
+	mu               sync.Mutex
+	events           []mcptools.HistoryEvent
+	lastSearchChatID string
 }
 
 func (f *fakeHistoryReader) ReadHistory(_ context.Context, _, _, _ string, beforeSeq *int64, limit int) (*mcptools.HistoryPage, error) {
@@ -43,7 +45,10 @@ func (f *fakeHistoryReader) ReadHistory(_ context.Context, _, _, _ string, befor
 	return &mcptools.HistoryPage{Events: out, HasMore: false}, nil
 }
 
-func (f *fakeHistoryReader) SearchHistory(_ context.Context, _, _, _, query string, limit int) ([]mcptools.HistoryEvent, error) {
+func (f *fakeHistoryReader) SearchHistory(_ context.Context, _, _, chatID, query string, limit int) ([]mcptools.HistoryEvent, error) {
+	f.mu.Lock()
+	f.lastSearchChatID = chatID
+	f.mu.Unlock()
 	q := strings.ToLower(query)
 	var out []mcptools.HistoryEvent
 	for _, ev := range f.events {
@@ -1156,5 +1161,137 @@ func TestAppCallFunctionApprovalEnforcement(t *testing.T) {
 	}
 	if len(verifier.Claims()) != claimsBeforeBobWrite {
 		t.Fatalf("expected Bob write call lacking reach not to invoke AppApprovalVerifier")
+	}
+}
+
+func TestThreadSearchMetadataAndScope(t *testing.T) {
+	ctx := context.Background()
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	activeChatID := crypto.UUIDv7()
+	otherChatID := crypto.UUIDv7()
+
+	history := &fakeHistoryReader{
+		events: []mcptools.HistoryEvent{
+			{
+				ChatID:    otherChatID,
+				ChatTitle: "Release Notes",
+				Seq:       42,
+				Kind:      "assistant_message",
+				Role:      "assistant",
+				Text:      "Published rollout checklist for v0.8",
+				CreatedAt: "2026-01-02T03:04:05Z",
+			},
+		},
+	}
+
+	actors := map[string]*mcptools.ActorIdentity{
+		"alice-bound":   {OrgID: orgID, UserID: aliceID, ChatID: activeChatID, Role: "member", Email: "alice@example.com", Label: "Alice"},
+		"alice-unbound": {OrgID: orgID, UserID: aliceID, ChatID: "", Role: "member", Email: "alice@example.com", Label: "Alice"},
+	}
+	handler := mcptools.NewHandler(mcptools.Deps{
+		Resolver: mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
+			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if a := actors[tok]; a != nil {
+				return a, nil
+			}
+			return nil, errors.New("unauthorized")
+		}),
+		History: history,
+	})
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	endpoint := srv.URL + "/api/v1/internal/guild-tools"
+	client := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
+	boundHdr := map[string]string{"Authorization": "Bearer alice-bound"}
+	unboundHdr := map[string]string{"Authorization": "Bearer alice-unbound"}
+
+	// 1. tools/list advertises cross-Thread search scope and source Thread metadata.
+	_, tools, err := client.ListTools(ctx, endpoint, boundHdr)
+	if err != nil {
+		t.Fatalf("tools/list: %v", err)
+	}
+	var searchTool *mcp.Tool
+	for i := range tools {
+		if tools[i].Name == "thread_search" {
+			searchTool = &tools[i]
+			break
+		}
+	}
+	if searchTool == nil {
+		t.Fatal("thread_search missing from tools/list")
+	}
+	lowerDesc := strings.ToLower(searchTool.Description)
+	for _, want := range []string{"all", "threads", "chat_id", "chat_title", "thread_history"} {
+		if !strings.Contains(lowerDesc, want) {
+			t.Errorf("thread_search description %q missing %q", searchTool.Description, want)
+		}
+	}
+	var searchSchema struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(searchTool.InputSchema, &searchSchema); err != nil {
+		t.Fatalf("unmarshal thread_search schema: %v", err)
+	}
+	chatIDDesc := strings.ToLower(searchSchema.Properties["chat_id"].Description)
+	if !strings.Contains(chatIDDesc, "anchor") || !strings.Contains(chatIDDesc, "all threads") {
+		t.Errorf("thread_search chat_id description %q should clarify optional anchor scope across all Threads", searchSchema.Properties["chat_id"].Description)
+	}
+
+	// 2. thread_search JSON output preserves chat_id and chat_title and forwards bound actor.ChatID.
+	res, err := client.CallTool(ctx, endpoint, boundHdr, "thread_search", map[string]any{"query": "rollout"})
+	if err != nil || res.IsError {
+		t.Fatalf("thread_search failed: res=%+v err=%v", res, err)
+	}
+	var out struct {
+		Events []mcptools.HistoryEvent `json:"events"`
+	}
+	if err := json.Unmarshal([]byte(res.Content), &out); err != nil {
+		t.Fatalf("decode thread_search output: %v (%s)", err, res.Content)
+	}
+	if len(out.Events) != 1 {
+		t.Fatalf("expected 1 search hit, got %d (%s)", len(out.Events), res.Content)
+	}
+	hit := out.Events[0]
+	if hit.ChatID != otherChatID || hit.ChatTitle != "Release Notes" || hit.Seq != 42 {
+		t.Fatalf("expected hit to preserve source Thread identity (chat_id=%s, chat_title=%q, seq=42), got %+v", otherChatID, "Release Notes", hit)
+	}
+	history.mu.Lock()
+	gotBoundAnchor := history.lastSearchChatID
+	history.mu.Unlock()
+	if gotBoundAnchor != activeChatID {
+		t.Fatalf("expected bound actor.ChatID %s to be forwarded to SearchHistory, got %q", activeChatID, gotBoundAnchor)
+	}
+
+	// 3. thread_search succeeds when neither args["chat_id"] nor actor.ChatID is set.
+	unboundRes, err := client.CallTool(ctx, endpoint, unboundHdr, "thread_search", map[string]any{"query": "rollout"})
+	if err != nil || unboundRes.IsError {
+		t.Fatalf("expected unbound thread_search to succeed, got res=%+v err=%v", unboundRes, err)
+	}
+	history.mu.Lock()
+	gotUnboundAnchor := history.lastSearchChatID
+	history.mu.Unlock()
+	if gotUnboundAnchor != "" {
+		t.Fatalf("expected empty anchor chatID for unbound actor, got %q", gotUnboundAnchor)
+	}
+
+	// 4. Explicit args["chat_id"] overrides actor.ChatID when supplied.
+	explicitRes, err := client.CallTool(ctx, endpoint, boundHdr, "thread_search", map[string]any{
+		"query":   "rollout",
+		"chat_id": otherChatID,
+	})
+	if err != nil || explicitRes.IsError {
+		t.Fatalf("expected explicit-anchor thread_search to succeed, got res=%+v err=%v", explicitRes, err)
+	}
+	history.mu.Lock()
+	gotExplicitAnchor := history.lastSearchChatID
+	history.mu.Unlock()
+	if gotExplicitAnchor != otherChatID {
+		t.Fatalf("expected explicit chat_id %s to be forwarded to SearchHistory, got %q", otherChatID, gotExplicitAnchor)
 	}
 }
