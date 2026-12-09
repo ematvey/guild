@@ -696,3 +696,401 @@ func TestActorCallFunctionApprovalIsolation(t *testing.T) {
 		t.Fatalf("expected 2 verified Actor write/admin audit events for Alice, got %d (err=%v)", verifiedWriteAudits, err)
 	}
 }
+
+func TestStripToolNamespace(t *testing.T) {
+	tests := []struct {
+		toolName    string
+		integration string
+		want        string
+	}{
+		{"github__get_issue", "github", "get_issue"},
+		{"github__delete_read_receipt", "github", "delete_read_receipt"},
+		{"github_list_issues", "github", "list_issues"},
+		{"github_listIssues", "github", "listIssues"},
+		{"crm_update_watchlist_item", "crm", "update_watchlist_item"},
+		{"read_svc__delete_item", "read_svc", "delete_item"},
+		{"github.get_issue", "github", "get_issue"},
+		{"github:get_issue", "github", "get_issue"},
+		{"github/get_issue", "github", "get_issue"},
+		{"GitHub__getIssue", "github", "getIssue"},
+		{"github__api", "github", "api"},
+		{"github__", "github", "github__"},
+		{"delete_read_receipt", "github", "delete_read_receipt"},
+		{"delete_read_receipt", "", "delete_read_receipt"},
+		{"github__github__get_issue", "github", "github__get_issue"},
+	}
+	for _, tc := range tests {
+		got := apps.StripToolNamespace(tc.toolName, tc.integration)
+		if got != tc.want {
+			t.Errorf("StripToolNamespace(%q, %q) = %q, want %q", tc.toolName, tc.integration, got, tc.want)
+		}
+	}
+}
+
+func TestClassifyMCPTool(t *testing.T) {
+	tests := []struct {
+		name        string
+		integration string
+		toolName    string
+		annotations map[string]any
+		want        apps.ToolClass
+	}{
+		// Write defaults: substring read verbs must NOT classify as read.
+		{name: "delete_read_receipt", toolName: "delete_read_receipt", want: apps.ClassWrite},
+		{name: "namespaced delete_read_receipt", integration: "github", toolName: "github__delete_read_receipt", want: apps.ClassWrite},
+		{name: "update_watchlist_item", toolName: "update_watchlist_item", want: apps.ClassWrite},
+		{name: "namespaced update_watchlist_item", integration: "crm", toolName: "crm_update_watchlist_item", want: apps.ClassWrite},
+		{name: "read-prefixed integration delete tool", integration: "read_svc", toolName: "read_svc__delete_item", want: apps.ClassWrite},
+		{name: "create_getaway", toolName: "create_getaway", want: apps.ClassWrite},
+		{name: "getaway lowercase continuation", toolName: "getaway", want: apps.ClassWrite},
+		{name: "GETAWAY uppercase continuation", toolName: "GETAWAY", want: apps.ClassWrite},
+		{name: "readable_write lowercase continuation", toolName: "readable_write", want: apps.ClassWrite},
+		{name: "CHECKOUT uppercase continuation", toolName: "CHECKOUT", want: apps.ClassWrite},
+		{name: "checkout_order lowercase continuation", toolName: "checkout_order", want: apps.ClassWrite},
+		{name: "post_message", toolName: "post_message", want: apps.ClassWrite},
+		{name: "write_file", toolName: "write_file", want: apps.ClassWrite},
+		{name: "leading underscore not anchored read", toolName: "_get_issue", want: apps.ClassWrite},
+		{name: "empty name defaults write", toolName: "", want: apps.ClassWrite},
+
+		// Anchored leading read verbs.
+		{name: "get_issue", toolName: "get_issue", want: apps.ClassRead},
+		{name: "github__get_issue", integration: "github", toolName: "github__get_issue", want: apps.ClassRead},
+		{name: "github_list_issues", integration: "github", toolName: "github_list_issues", want: apps.ClassRead},
+		{name: "github_listIssues camelCase", integration: "github", toolName: "github_listIssues", want: apps.ClassRead},
+		{name: "listIssues camelCase", toolName: "listIssues", want: apps.ClassRead},
+		{name: "ListIssues PascalCase", toolName: "ListIssues", want: apps.ClassRead},
+		{name: "GetUser PascalCase", toolName: "GetUser", want: apps.ClassRead},
+		{name: "search_docs", toolName: "search_docs", want: apps.ClassRead},
+		{name: "read_config", toolName: "read_config", want: apps.ClassRead},
+		{name: "fetchMetrics", toolName: "fetchMetrics", want: apps.ClassRead},
+		{name: "find_records", toolName: "find_records", want: apps.ClassRead},
+		{name: "describe.schema", toolName: "describe.schema", want: apps.ClassRead},
+		{name: "query-rows", toolName: "query-rows", want: apps.ClassRead},
+		{name: "lookup_user", toolName: "lookup_user", want: apps.ClassRead},
+		{name: "show_status", toolName: "show_status", want: apps.ClassRead},
+		{name: "view_logs", toolName: "view_logs", want: apps.ClassRead},
+		{name: "count_rows", toolName: "count_rows", want: apps.ClassRead},
+		{name: "check_health", toolName: "check_health", want: apps.ClassRead},
+		{name: "retrieve_doc", toolName: "retrieve_doc", want: apps.ClassRead},
+		{name: "browse_catalog", toolName: "browse_catalog", want: apps.ClassRead},
+		{name: "bare get", toolName: "get", want: apps.ClassRead},
+		{name: "bare GET", toolName: "GET", want: apps.ClassRead},
+		{name: "GET_ISSUE uppercase separator", toolName: "GET_ISSUE", want: apps.ClassRead},
+
+		// Explicit annotations take precedence.
+		{
+			name:        "readOnlyHint overrides write verb",
+			toolName:    "delete_item",
+			annotations: map[string]any{"readOnlyHint": true},
+			want:        apps.ClassRead,
+		},
+		{
+			name:        "destructiveHint overrides read verb",
+			toolName:    "get_balance",
+			annotations: map[string]any{"destructiveHint": true},
+			want:        apps.ClassAdmin,
+		},
+		{
+			name:        "guildClass overrides readOnlyHint",
+			toolName:    "get_issue",
+			annotations: map[string]any{"guildClass": "admin", "readOnlyHint": true},
+			want:        apps.ClassAdmin,
+		},
+		{
+			name:        "guildClass write overrides read verb",
+			toolName:    "get_issue",
+			annotations: map[string]any{"guildClass": "write"},
+			want:        apps.ClassWrite,
+		},
+		{
+			name:        "guildClass read overrides write verb",
+			toolName:    "delete_read_receipt",
+			annotations: map[string]any{"guildClass": "read"},
+			want:        apps.ClassRead,
+		},
+		{
+			name:        "invalid guildClass falls back to readOnlyHint",
+			toolName:    "delete_item",
+			annotations: map[string]any{"guildClass": "invalid", "readOnlyHint": true},
+			want:        apps.ClassRead,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rawName := apps.StripToolNamespace(tc.toolName, tc.integration)
+			got := apps.ClassifyMCPTool(rawName, tc.annotations)
+			if got != tc.want {
+				t.Errorf("ClassifyMCPTool(%q [from %q / %q], %v) = %q, want %q",
+					rawName, tc.toolName, tc.integration, tc.annotations, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUnannotatedMCPToolClassificationEnforcesApproval(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	u := seedOrgAndUsers(t, pool)
+
+	var mu sync.Mutex
+	callsByTool := map[string]int{}
+
+	gwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": mcp.ProtocolVersion,
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]string{"name": "mock-unannotated-gateway", "version": "1.0.0"},
+				},
+			})
+		case "tools/list":
+			tools := []map[string]any{
+				{
+					"name":        "github__delete_read_receipt",
+					"description": "Delete a read receipt",
+					"inputSchema": map[string]any{"type": "object"},
+				},
+				{
+					"name":        "github__update_watchlist_item",
+					"description": "Update a watchlist item",
+					"inputSchema": map[string]any{"type": "object"},
+				},
+				{
+					"name":        "github__get_issue",
+					"description": "Fetch an issue",
+					"inputSchema": map[string]any{"type": "object"},
+				},
+				{
+					"name":        "read_svc__delete_item",
+					"description": "Delete item in read_svc",
+					"inputSchema": map[string]any{"type": "object"},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"tools": tools},
+			})
+		case "tools/call":
+			var p struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			mu.Lock()
+			callsByTool[p.Name]++
+			mu.Unlock()
+			payload, _ := json.Marshal(map[string]any{"tool": p.Name, "args": p.Arguments})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]string{{"type": "text", "text": string(payload)}},
+					"isError": false,
+				},
+			})
+		}
+	}))
+	t.Cleanup(gwSrv.Close)
+
+	mcpClient := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
+	invoker := &apps.GatewayToolInvoker{
+		EndpointURL: gwSrv.URL,
+		Client:      mcpClient,
+	}
+
+	aliceViewer := apps.Viewer{OrgID: u.orgID, UserID: u.alice.ID, Email: u.alice.Email, Role: u.alice.Role}
+
+	// Verify CheckReach strips namespace longest-first and anchors read verbs properly.
+	checkCases := []struct {
+		integration string
+		tool        string
+		wantRaw     string
+		wantClass   apps.ToolClass
+	}{
+		{"github", "delete_read_receipt", "delete_read_receipt", apps.ClassWrite},
+		{"github", "update_watchlist_item", "update_watchlist_item", apps.ClassWrite},
+		{"github", "get_issue", "get_issue", apps.ClassRead},
+		{"read_svc", "delete_item", "delete_item", apps.ClassWrite},
+	}
+	for _, tc := range checkCases {
+		meta, err := invoker.CheckReach(ctx, aliceViewer, tc.integration, tc.tool)
+		if err != nil {
+			t.Fatalf("CheckReach(%s, %s): %v", tc.integration, tc.tool, err)
+		}
+		if !meta.Available {
+			t.Fatalf("CheckReach(%s, %s) unavailable: %s", tc.integration, tc.tool, meta.Reason)
+		}
+		if meta.RawName != tc.wantRaw {
+			t.Errorf("CheckReach(%s, %s).RawName = %q, want %q", tc.integration, tc.tool, meta.RawName, tc.wantRaw)
+		}
+		if meta.Class != tc.wantClass {
+			t.Errorf("CheckReach(%s, %s).Class = %q, want %q", tc.integration, tc.tool, meta.Class, tc.wantClass)
+		}
+	}
+
+	store := apps.NewStore(pool)
+	accessStore := access.NewStore(pool)
+	svc := apps.NewService(store, accessStore, invoker, "test-anchored-class-secret")
+
+	// Publishing a weaker "read" class for delete_read_receipt must be rejected.
+	if _, err := svc.Publish(ctx, aliceViewer, apps.PublishInput{
+		Name: "Weak Class Attempt",
+		HTML: "<!doctype html><html><body>Test</body></html>",
+		Functions: []apps.AppFunction{
+			{
+				Name:        "delete_receipt",
+				Integration: "github",
+				Tool:        "delete_read_receipt",
+				Class:       apps.ClassRead,
+			},
+		},
+	}); err == nil {
+		t.Fatal("expected Publish to reject weaker read declaration on delete_read_receipt")
+	}
+
+	// Publish App with unannotated write tools and an unannotated read tool.
+	appRow, err := svc.Publish(ctx, aliceViewer, apps.PublishInput{
+		Name:        "Anchored Tool Classification App",
+		Description: "Verifies unannotated mutation tools require confirmation",
+		HTML:        "<!doctype html><html><body>App</body></html>",
+		Functions: []apps.AppFunction{
+			{
+				Name:        "delete_receipt",
+				Description: "Delete a read receipt",
+				Integration: "github",
+				Tool:        "delete_read_receipt",
+				Args:        map[string]any{"id": map[string]any{"$param": "id"}},
+				Params: map[string]apps.AppParam{
+					"id": {Type: "string", Required: true},
+				},
+			},
+			{
+				Name:        "update_watchlist",
+				Description: "Update a watchlist item",
+				Integration: "github",
+				Tool:        "update_watchlist_item",
+				Args:        map[string]any{"id": map[string]any{"$param": "id"}},
+				Params: map[string]apps.AppParam{
+					"id": {Type: "string", Required: true},
+				},
+			},
+			{
+				Name:        "get_issue",
+				Description: "Fetch an issue",
+				Integration: "github",
+				Tool:        "get_issue",
+				Args:        map[string]any{"id": map[string]any{"$param": "id"}},
+				Params: map[string]apps.AppParam{
+					"id": {Type: "string", Required: true},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("publish app: %v", err)
+	}
+
+	// GetDetail must report class="write" and confirm=true for both mutation tools,
+	// and class="read" and confirm=false for get_issue.
+	detail, err := svc.GetDetail(ctx, aliceViewer, appRow.ID)
+	if err != nil {
+		t.Fatalf("GetDetail: %v", err)
+	}
+	byName := make(map[string]apps.ViewerFunction, len(detail.Functions))
+	for _, fn := range detail.Functions {
+		byName[fn.Name] = fn
+	}
+	for _, mutFn := range []string{"delete_receipt", "update_watchlist"} {
+		vf, ok := byName[mutFn]
+		if !ok {
+			t.Fatalf("missing function %s in GetDetail", mutFn)
+		}
+		if !vf.Available {
+			t.Fatalf("expected %s available=true", mutFn)
+		}
+		if vf.Class == nil || *vf.Class != string(apps.ClassWrite) {
+			t.Fatalf("expected %s class=%q, got %v", mutFn, apps.ClassWrite, vf.Class)
+		}
+		if !vf.Confirm {
+			t.Fatalf("expected %s confirm=true, got false", mutFn)
+		}
+	}
+	if vf := byName["get_issue"]; !vf.Available || vf.Class == nil || *vf.Class != string(apps.ClassRead) || vf.Confirm {
+		t.Fatalf("expected get_issue available=true class=read confirm=false, got %+v", vf)
+	}
+
+	// CallFunction without confirmation must return 409 confirmation_required and NEVER execute mutations.
+	for _, mutFn := range []string{"delete_receipt", "update_watchlist"} {
+		res, err := svc.CallFunction(ctx, aliceViewer, appRow.ID, mutFn, map[string]any{"id": "42"}, false, false)
+		if err == nil || res != nil {
+			t.Fatalf("expected confirmation_required error for unconfirmed %s, got res=%+v err=%v", mutFn, res, err)
+		}
+		var apiErr *apps.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || apiErr.Code != "confirmation_required" {
+			t.Fatalf("expected 409 confirmation_required for %s, got %+v", mutFn, err)
+		}
+	}
+
+	// ActorCallFunction without verified approval must fail closed with ErrApprovalRequired.
+	for _, mutFn := range []string{"delete_receipt", "update_watchlist"} {
+		res, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, mutFn, map[string]any{"id": "42"}, false)
+		if err == nil || res != nil {
+			t.Fatalf("expected ErrApprovalRequired for unapproved actor call %s, got res=%+v err=%v", mutFn, res, err)
+		}
+		if !errors.Is(err, apps.ErrApprovalRequired) {
+			t.Fatalf("expected ErrApprovalRequired for %s, got %v", mutFn, err)
+		}
+	}
+
+	// Unconfirmed read tool executes immediately.
+	readRes, err := svc.CallFunction(ctx, aliceViewer, appRow.ID, "get_issue", map[string]any{"id": "7"}, false, false)
+	if err != nil || !readRes.OK {
+		t.Fatalf("expected unconfirmed get_issue to succeed, got res=%+v err=%v", readRes, err)
+	}
+
+	mu.Lock()
+	if callsByTool["github__delete_read_receipt"] != 0 || callsByTool["github__update_watchlist_item"] != 0 {
+		t.Fatalf("mutation tools executed without confirmation/approval: %+v", callsByTool)
+	}
+	if callsByTool["github__get_issue"] != 1 {
+		t.Fatalf("expected 1 github__get_issue call, got %d", callsByTool["github__get_issue"])
+	}
+	mu.Unlock()
+
+	// Confirmed CallFunction and verified ActorCallFunction execute mutations.
+	if res, err := svc.CallFunction(ctx, aliceViewer, appRow.ID, "delete_receipt", map[string]any{"id": "42"}, true, false); err != nil || !res.OK {
+		t.Fatalf("expected confirmed delete_receipt to succeed, got res=%+v err=%v", res, err)
+	}
+	if res, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, "update_watchlist", map[string]any{"id": "99"}, true); err != nil || !res.OK {
+		t.Fatalf("expected approved actor update_watchlist to succeed, got res=%+v err=%v", res, err)
+	}
+
+	mu.Lock()
+	if callsByTool["github__delete_read_receipt"] != 1 || callsByTool["github__update_watchlist_item"] != 1 {
+		t.Fatalf("expected 1 confirmed call per mutation tool, got %+v", callsByTool)
+	}
+	mu.Unlock()
+}

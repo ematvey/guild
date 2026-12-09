@@ -213,18 +213,27 @@ func (r *Runtime) ResolveThreadTarget(ctx context.Context, orgID, chatID string)
 
 // Submit durably accepts a Turn command and kicks off queue admission (G11, G12).
 func (r *Runtime) Submit(ctx context.Context, orgID, userID, chatID string, req threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
-	target, _, err := r.ResolveThreadTarget(ctx, orgID, chatID)
-	if err != nil {
-		return nil, err
+	var target string
+	var forceTarget bool
+	if forced := strings.TrimSpace(req.KagentAgent); forced != "" {
+		target = forced
+		forceTarget = true
+	} else {
+		var err error
+		target, _, err = r.ResolveThreadTarget(ctx, orgID, chatID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	stopAndSend := req.SendMode == "stop_and_send" || req.SendMode == "steer"
 	payload := threads.TurnPayload{
-		UserMessage:   req.Content,
-		AttachmentIDs: req.AttachmentIDs,
-		KagentTarget:  target,
-		ProjectID:     req.ProjectID,
-		Unattended:    req.Unattended,
-		SendMode:      req.SendMode,
+		UserMessage:       req.Content,
+		AttachmentIDs:     req.AttachmentIDs,
+		KagentTarget:      target,
+		ForceKagentTarget: forceTarget,
+		ProjectID:         req.ProjectID,
+		Unattended:        req.Unattended,
+		SendMode:          req.SendMode,
 	}
 	cmd, err := r.store.AcceptTurnCommand(ctx, req.MessageID, orgID, userID, chatID, req, payload, stopAndSend)
 	if err != nil {
@@ -293,6 +302,18 @@ func (r *Runtime) Recover(ctx context.Context) error {
 	return nil
 }
 
+func shouldPreserveChatBinding(cmd *threads.KagentCommand, session *threads.SessionInfo) bool {
+	if cmd == nil || !cmd.Payload.ForceKagentTarget {
+		return false
+	}
+	forced := strings.TrimSpace(cmd.KagentTarget)
+	if forced == "" || session == nil || session.Agent == nil {
+		return false
+	}
+	bound := strings.TrimSpace(*session.Agent)
+	return bound != "" && bound != forced
+}
+
 func (r *Runtime) recoverRunningCommand(cmd *threads.KagentCommand) {
 	if err := r.projectHostedRun(r.ctx, cmd, nil); err != nil {
 		r.logger.Warn("project hosted run recovery admission failed", "chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
@@ -302,11 +323,12 @@ func (r *Runtime) recoverRunningCommand(cmd *threads.KagentCommand) {
 		return
 	}
 	session, err := r.store.GetSession(r.ctx, cmd.OrgID, cmd.ChatID)
+	preserveChatBinding := err == nil && shouldPreserveChatBinding(cmd, session)
 	var sessionID string
-	if err == nil && session != nil && session.SessionID != nil {
+	if !preserveChatBinding && err == nil && session != nil && session.SessionID != nil {
 		sessionID = *session.SessionID
 	}
-	r.recoverUncertainAdmission(cmd, sessionID)
+	r.recoverUncertainAdmission(cmd, sessionID, preserveChatBinding)
 }
 
 func (r *Runtime) triggerCancelActive(ctx context.Context, chatID string) {
@@ -421,9 +443,13 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 		_ = r.settle(cmd, nil, TaskUsage{})
 		return
 	}
-	target := cmd.KagentTarget
-	if session.Agent != nil && *session.Agent != "" {
-		target = *session.Agent
+	target := strings.TrimSpace(cmd.KagentTarget)
+	preserveChatBinding := shouldPreserveChatBinding(cmd, session)
+	if !cmd.Payload.ForceKagentTarget && session.Agent != nil && strings.TrimSpace(*session.Agent) != "" {
+		target = strings.TrimSpace(*session.Agent)
+	}
+	if target == "" && session.Agent != nil {
+		target = strings.TrimSpace(*session.Agent)
 	}
 	if target == "" {
 		_ = r.settle(cmd, nil, TaskUsage{})
@@ -437,7 +463,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	}
 
 	var sessionID string
-	if session.SessionID != nil {
+	if !preserveChatBinding && session.SessionID != nil {
 		sessionID = *session.SessionID
 	}
 
@@ -513,20 +539,26 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 
 	streamErr := r.client.SendStreamingMessage(ctx, target, msg, bearer, traceparent, func(update A2AUpdate) error {
 		taskID, ctxID := extractUpdateIDs(update)
-		if ctxID != "" && sessionID != "" && ctxID != sessionID {
+		if !preserveChatBinding && ctxID != "" && sessionID != "" && ctxID != sessionID {
 			// Upstream moved to a replacement Session: record one durable restoration event (G05).
 			_ = r.store.ReplaceKagentSession(ctx, cmd.ChatID, target, ctxID)
 			_, _, _ = r.store.RecordSessionRestored(ctx, cmd.ChatID, ctxID)
 			sessionID = ctxID
 		}
 		if (cmd.KagentTaskID == nil || *cmd.KagentTaskID == "") && taskID != "" && ctxID != "" {
-			_ = r.store.LinkTask(ctx, cmd.ChatID, cmd.OrgID, cmd.ID, target, ctxID, taskID)
+			if preserveChatBinding {
+				_ = r.store.LinkCommandTaskOnly(ctx, cmd.ChatID, cmd.ID, ctxID, taskID)
+			} else {
+				_ = r.store.LinkTask(ctx, cmd.ChatID, cmd.OrgID, cmd.ID, target, ctxID, taskID)
+			}
 			tid := taskID
 			cmd.KagentTaskID = &tid
 			if sessionID == "" {
 				sessionID = ctxID
 			}
-			r.SyncTitle(cmd.ChatID)
+			if !preserveChatBinding {
+				r.SyncTitle(cmd.ChatID)
+			}
 			if cur, cerr := r.store.GetTurnCommand(ctx, cmd.ID, cmd.ChatID); cerr == nil && cur != nil {
 				var cp threads.TurnPayload
 				if json.Unmarshal(cur.Payload, &cp) == nil && cp.KagentStopRequested {
@@ -539,18 +571,22 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	})
 
 	// If the upstream Session went missing (G05), create/re-send on a fresh Session and record restoration event.
-	if errors.Is(streamErr, ErrSessionNotFound) && sessionID != "" {
+	if !preserveChatBinding && errors.Is(streamErr, ErrSessionNotFound) && sessionID != "" {
 		msg.ContextID = ""
 		acc = newStreamAccumulator()
 		streamErr = r.client.SendStreamingMessage(ctx, target, msg, bearer, traceparent, func(update A2AUpdate) error {
 			taskID, ctxID := extractUpdateIDs(update)
-			if ctxID != "" && ctxID != sessionID {
+			if !preserveChatBinding && ctxID != "" && ctxID != sessionID {
 				_ = r.store.ReplaceKagentSession(ctx, cmd.ChatID, target, ctxID)
 				_, _, _ = r.store.RecordSessionRestored(ctx, cmd.ChatID, ctxID)
 				sessionID = ctxID
 			}
 			if (cmd.KagentTaskID == nil || *cmd.KagentTaskID == "") && taskID != "" && ctxID != "" {
-				_ = r.store.LinkTask(ctx, cmd.ChatID, cmd.OrgID, cmd.ID, target, ctxID, taskID)
+				if preserveChatBinding {
+					_ = r.store.LinkCommandTaskOnly(ctx, cmd.ChatID, cmd.ID, ctxID, taskID)
+				} else {
+					_ = r.store.LinkTask(ctx, cmd.ChatID, cmd.OrgID, cmd.ID, target, ctxID, taskID)
+				}
 				tid := taskID
 				cmd.KagentTaskID = &tid
 			}
@@ -582,7 +618,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 		r.followTask(cmd, false, acc.latestUsage)
 		return
 	}
-	r.recoverUncertainAdmission(cmd, sessionID)
+	r.recoverUncertainAdmission(cmd, sessionID, preserveChatBinding)
 }
 
 type streamAccumulator struct {
@@ -1739,7 +1775,7 @@ func (r *Runtime) followTask(cmd *threads.KagentCommand, recoverDecision bool, u
 	}
 }
 
-func (r *Runtime) recoverUncertainAdmission(cmd *threads.KagentCommand, sessionID string) {
+func (r *Runtime) recoverUncertainAdmission(cmd *threads.KagentCommand, sessionID string, preserveChatBinding bool) {
 	since := cmd.CreatedAt.Add(-1 * time.Minute)
 	var absentSince time.Time
 	backoff := r.pollBackoff
@@ -1751,7 +1787,11 @@ func (r *Runtime) recoverUncertainAdmission(cmd *threads.KagentCommand, sessionI
 		task, err := r.client.FindTask(r.ctx, cmd.KagentTarget, sessionID, cmd.ID, since, bearer, r.traceparentFor(cmd.ID))
 		if err == nil {
 			if task != nil {
-				_ = r.store.LinkTask(r.ctx, cmd.ChatID, cmd.OrgID, cmd.ID, cmd.KagentTarget, task.ContextID, task.ID)
+				if preserveChatBinding {
+					_ = r.store.LinkCommandTaskOnly(r.ctx, cmd.ChatID, cmd.ID, task.ContextID, task.ID)
+				} else {
+					_ = r.store.LinkTask(r.ctx, cmd.ChatID, cmd.OrgID, cmd.ID, cmd.KagentTarget, task.ContextID, task.ID)
+				}
 				tid := task.ID
 				cmd.KagentTaskID = &tid
 				r.followTask(cmd, true, ParseTaskUsage(task.Metadata))

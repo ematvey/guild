@@ -1329,6 +1329,22 @@ func (s *Store) LinkTask(ctx context.Context, chatID, orgID, commandID, agent, s
 	})
 }
 
+// LinkCommandTaskOnly records the upstream kagent Task ID (and command-scoped Session ID)
+// on the Turn command without altering chats.kagent_agent or chats.kagent_session_id.
+func (s *Store) LinkCommandTaskOnly(ctx context.Context, chatID, commandID, sessionID, taskID string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE turn_commands
+		 SET kagent_task_id = $2,
+		     payload = CASE
+		       WHEN $4::text <> '' THEN payload || jsonb_build_object('kagent_session_id', $4::text)
+		       ELSE payload
+		     END
+		 WHERE id = $1 AND chat_id = $3`,
+		commandID, taskID, chatID, sessionID,
+	)
+	return err
+}
+
 // ReplaceKagentSession replaces a Thread's kagent_session_id (e.g. after missing upstream Session)
 // and clears stale context occupancy.
 func (s *Store) ReplaceKagentSession(ctx context.Context, chatID, agent, newSessionID string) error {

@@ -290,8 +290,8 @@ func NewApp(
 			Content:   res.Content,
 		})
 	}
-	liveHub.OnMachineDisconnected = func(machineID, _ string) {
-		dispatcher.FailMachine(machineID)
+	liveHub.OnMachineDisconnected = func(machineID, connID string) {
+		dispatcher.FailConnection(machineID, connID)
 	}
 	machinesHandler := machines.NewHandler(
 		machinesStore,

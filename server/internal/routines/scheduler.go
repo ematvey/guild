@@ -448,7 +448,8 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 	}
 
 	// Honor delivery mode: "new_chat" creates a fresh Member-owned Thread per occurrence;
-	// other modes ("thread") reuse the Routine's delivery_chat_id (creating one if missing).
+	// other modes ("thread") reuse the Routine's active delivery_chat_id (creating and
+	// persisting a replacement if missing, archived, or deleted).
 	deliveryChatID := ""
 	if r.Delivery == "new_chat" {
 		cid := crypto.UUIDv7()
@@ -464,16 +465,79 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		sc.notifyWorkspaceChats(ctx, r.OrgID, r.OwnerUserID)
 	} else {
 		if r.DeliveryChatID != nil {
-			deliveryChatID = *r.DeliveryChatID
+			deliveryChatID = strings.TrimSpace(*r.DeliveryChatID)
 		}
-		if deliveryChatID == "" {
-			cid := crypto.UUIDv7()
-			if _, err := sc.pool.Exec(ctx,
-				`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
-				cid, r.OrgID, r.OwnerUserID, r.Name,
-			); err == nil {
-				_, _ = sc.pool.Exec(ctx, `UPDATE agent_routines SET delivery_chat_id = $2 WHERE id = $1::uuid`, r.ID, cid)
-				deliveryChatID = cid
+		needsReplacement := deliveryChatID == "" || !crypto.IsUUID(deliveryChatID)
+		if !needsReplacement {
+			var active bool
+			if err := sc.pool.QueryRow(ctx,
+				`SELECT EXISTS (
+				   SELECT 1 FROM chats
+				   WHERE id = $1::uuid AND org_id = $2::uuid AND user_id = $3::uuid
+				     AND deleted_at IS NULL AND archived_at IS NULL
+				 )`,
+				deliveryChatID, r.OrgID, r.OwnerUserID,
+			).Scan(&active); err != nil {
+				sCtx, sCancel := settleCtx()
+				defer sCancel()
+				return sc.settleFailure(sCtx, r, occ, "", job.scheduled, TaskResult{}, fmt.Sprintf("check delivery thread: %v", err))
+			}
+			needsReplacement = !active
+		}
+		if needsReplacement {
+			var replacedChatID string
+			var createdNewChat bool
+			if err := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
+				var currentChatID *string
+				if err := tx.QueryRow(ctx,
+					`SELECT delivery_chat_id::text FROM agent_routines WHERE id = $1::uuid FOR UPDATE`,
+					r.ID,
+				).Scan(&currentChatID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if currentChatID != nil {
+					curID := strings.TrimSpace(*currentChatID)
+					if crypto.IsUUID(curID) {
+						var curActive bool
+						if err := tx.QueryRow(ctx,
+							`SELECT EXISTS (
+							   SELECT 1 FROM chats
+							   WHERE id = $1::uuid AND org_id = $2::uuid AND user_id = $3::uuid
+							     AND deleted_at IS NULL AND archived_at IS NULL
+							 )`,
+							curID, r.OrgID, r.OwnerUserID,
+						).Scan(&curActive); err != nil {
+							return err
+						}
+						if curActive {
+							replacedChatID = curID
+							return nil
+						}
+					}
+				}
+				cid := crypto.UUIDv7()
+				if _, err := tx.Exec(ctx,
+					`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
+					cid, r.OrgID, r.OwnerUserID, r.Name,
+				); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx,
+					`UPDATE agent_routines SET delivery_chat_id = $2, updated_at = now() WHERE id = $1::uuid`,
+					r.ID, cid,
+				); err != nil {
+					return err
+				}
+				replacedChatID = cid
+				createdNewChat = true
+				return notifyRoutinesTx(ctx, tx, r.OrgID, r.OwnerUserID, r.ID, "updated")
+			}); err != nil {
+				sCtx, sCancel := settleCtx()
+				defer sCancel()
+				return sc.settleFailure(sCtx, r, occ, "", job.scheduled, TaskResult{}, fmt.Sprintf("create delivery thread: %v", err))
+			}
+			deliveryChatID = replacedChatID
+			if createdNewChat {
 				sc.notifyWorkspaceChats(ctx, r.OrgID, r.OwnerUserID)
 			}
 		}

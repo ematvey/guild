@@ -206,6 +206,7 @@ type TurnPayload struct {
 	AttachmentIDs       []string        `json:"attachment_ids,omitempty"`
 	AgentID             string          `json:"agent_id,omitempty"`
 	KagentTarget        string          `json:"kagent_target,omitempty"`
+	ForceKagentTarget   bool            `json:"force_kagent_target,omitempty"`
 	ProjectID           *string         `json:"project_id,omitempty"`
 	MachineID           *string         `json:"machine_id,omitempty"`
 	MachineLabel        *string         `json:"machine_label,omitempty"`
@@ -321,6 +322,7 @@ type SubmitTurnRequest struct {
 	ProjectID     *string             `json:"project_id"`
 	SendMode      string              `json:"send_mode"`
 	Unattended    bool                `json:"unattended"`
+	KagentAgent   string              `json:"kagent_agent,omitempty"`
 }
 
 // CompactionResult reports the outcome of a manual compaction request.

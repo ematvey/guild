@@ -434,8 +434,7 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 	if req.DeliveryChatID == "" {
 		return routines.TaskResult{}, errors.New("routine delivery thread is missing")
 	}
-	// Bind the delivery Thread to the Routine target kagent Agent when unset so
-	// kagent.Runtime.ResolveThreadTarget dispatches to routine_kagent_agent.
+	// Bind brand-new delivery Threads to the Routine target kagent Agent when unset.
 	if req.KagentAgent != "" && r.pool != nil {
 		_, _ = r.pool.Exec(ctx,
 			`UPDATE chats SET kagent_agent = $2 WHERE id = $1::uuid AND kagent_agent IS NULL`,
@@ -444,9 +443,10 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 	}
 
 	cmd, err := r.runtime.Submit(ctx, req.OrgID, req.UserID, req.DeliveryChatID, threads.SubmitTurnRequest{
-		MessageID:  crypto.UUIDv7(),
-		Content:    req.Prompt,
-		Unattended: true,
+		MessageID:   crypto.UUIDv7(),
+		Content:     req.Prompt,
+		Unattended:  true,
+		KagentAgent: req.KagentAgent,
 	})
 	if err != nil {
 		return routines.TaskResult{}, err

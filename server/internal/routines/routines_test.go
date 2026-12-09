@@ -1050,3 +1050,164 @@ func TestRoutineRunsReturnNavigableAgentRunRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestSchedulerReplacesArchivedAndDeletedDeliveryThreads(t *testing.T) {
+	pool, connStr, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	listenConn, err := pgx.Connect(ctx, connStr)
+	if err != nil {
+		t.Fatalf("listen connect: %v", err)
+	}
+	defer listenConn.Close(ctx)
+	if _, err := listenConn.Exec(ctx, "LISTEN "+routines.NotifyChannelRoutines); err != nil {
+		t.Fatalf("listen routines: %v", err)
+	}
+	if _, err := listenConn.Exec(ctx, "LISTEN "+routines.NotifyChannelWorkspace); err != nil {
+		t.Fatalf("listen workspace: %v", err)
+	}
+
+	baseTime := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return baseTime })
+
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Morning Briefing",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Send daily briefing",
+		Delivery: "thread",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+	if created.DeliveryChatID == nil || *created.DeliveryChatID == "" {
+		t.Fatalf("expected initial delivery_chat_id")
+	}
+	initialChatID := *created.DeliveryChatID
+
+	runner := &recordingRunner{}
+	sc := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/routine-runner",
+	})
+
+	// Drain initial "created" notification.
+	drainCtx, drainCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	for {
+		if _, err := listenConn.WaitForNotification(drainCtx); err != nil {
+			break
+		}
+	}
+	drainCancel()
+
+	// 1. Archive the delivery Thread -> scheduled Tick must create & persist an active replacement Thread.
+	if _, err := pool.Exec(ctx, `UPDATE chats SET archived_at = now() WHERE id = $1::uuid`, initialChatID); err != nil {
+		t.Fatalf("archive delivery chat: %v", err)
+	}
+
+	n, err := sc.Tick(ctx, baseTime.Add(1*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("tick after archive: n=%d err=%v", n, err)
+	}
+	sc.Wait()
+
+	if runner.count() != 1 {
+		t.Fatalf("expected 1 run after archive, got %d", runner.count())
+	}
+	archivedReplacementID := runner.last().DeliveryChatID
+	if archivedReplacementID == "" || archivedReplacementID == initialChatID {
+		t.Fatalf("expected fresh replacement delivery_chat_id after archive, got %q (initial=%q)", archivedReplacementID, initialChatID)
+	}
+
+	afterArchive, err := store.GetByID(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("get routine after archive: %v", err)
+	}
+	if afterArchive.DeliveryChatID == nil || *afterArchive.DeliveryChatID != archivedReplacementID {
+		t.Fatalf("expected persisted delivery_chat_id=%q after archive, got %v", archivedReplacementID, afterArchive.DeliveryChatID)
+	}
+	if afterArchive.ConsecutiveFailures != 0 || afterArchive.Paused {
+		t.Fatalf("expected routine active with 0 failures after archive replacement, got %+v", afterArchive)
+	}
+
+	var isActive bool
+	if err := pool.QueryRow(ctx,
+		`SELECT EXISTS (
+		   SELECT 1 FROM chats
+		   WHERE id = $1::uuid AND org_id = $2::uuid AND user_id = $3::uuid
+		     AND archived_at IS NULL AND deleted_at IS NULL
+		 )`,
+		archivedReplacementID, orgID, userID,
+	).Scan(&isActive); err != nil || !isActive {
+		t.Fatalf("expected active replacement chat %s in DB: active=%v err=%v", archivedReplacementID, isActive, err)
+	}
+
+	// Verify both guild_routines (updated) and guild_workspace (chats) notifications arrived.
+	sawRoutineUpdated := false
+	sawWorkspaceChats := false
+	waitNotifCtx, waitNotifCancel := context.WithTimeout(ctx, 2*time.Second)
+	for !(sawRoutineUpdated && sawWorkspaceChats) {
+		notif, err := listenConn.WaitForNotification(waitNotifCtx)
+		if err != nil {
+			break
+		}
+		if notif.Channel == routines.NotifyChannelRoutines && strings.Contains(notif.Payload, `"updated"`) {
+			sawRoutineUpdated = true
+		}
+		if notif.Channel == routines.NotifyChannelWorkspace && strings.Contains(notif.Payload, `"chats"`) {
+			sawWorkspaceChats = true
+		}
+	}
+	waitNotifCancel()
+	if !sawRoutineUpdated {
+		t.Fatalf("expected guild_routines notification with action=updated on replacement")
+	}
+	if !sawWorkspaceChats {
+		t.Fatalf("expected guild_workspace notification with parts=chats on replacement")
+	}
+
+	// 2. Delete the replacement delivery Thread -> manual RunNow must create & persist another active replacement Thread.
+	if _, err := pool.Exec(ctx, `UPDATE chats SET deleted_at = now() WHERE id = $1::uuid`, archivedReplacementID); err != nil {
+		t.Fatalf("delete delivery chat: %v", err)
+	}
+
+	occ, err := sc.RunNow(ctx, orgID, userID, created.ID)
+	if err != nil {
+		t.Fatalf("RunNow after delete: %v", err)
+	}
+	if occ.Status != "succeeded" {
+		t.Fatalf("expected succeeded occurrence after delete replacement, got status=%s err=%v", occ.Status, occ.ErrorText)
+	}
+	if runner.count() != 2 {
+		t.Fatalf("expected 2 runs total, got %d", runner.count())
+	}
+	deletedReplacementID := runner.last().DeliveryChatID
+	if deletedReplacementID == "" || deletedReplacementID == archivedReplacementID || deletedReplacementID == initialChatID {
+		t.Fatalf("expected fresh replacement delivery_chat_id after delete, got %q", deletedReplacementID)
+	}
+	if occ.DeliveryChatID == nil || *occ.DeliveryChatID != deletedReplacementID {
+		t.Fatalf("expected occurrence delivery_chat_id=%q, got %v", deletedReplacementID, occ.DeliveryChatID)
+	}
+
+	afterDelete, err := store.GetByID(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("get routine after delete: %v", err)
+	}
+	if afterDelete.DeliveryChatID == nil || *afterDelete.DeliveryChatID != deletedReplacementID {
+		t.Fatalf("expected persisted delivery_chat_id=%q after delete, got %v", deletedReplacementID, afterDelete.DeliveryChatID)
+	}
+
+	if err := pool.QueryRow(ctx,
+		`SELECT EXISTS (
+		   SELECT 1 FROM chats
+		   WHERE id = $1::uuid AND org_id = $2::uuid AND user_id = $3::uuid
+		     AND archived_at IS NULL AND deleted_at IS NULL
+		 )`,
+		deletedReplacementID, orgID, userID,
+	).Scan(&isActive); err != nil || !isActive {
+		t.Fatalf("expected active replacement chat %s in DB after delete: active=%v err=%v", deletedReplacementID, isActive, err)
+	}
+}

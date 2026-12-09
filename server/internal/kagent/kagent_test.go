@@ -3756,3 +3756,181 @@ func TestUserMessagePersistFailureAbortsBeforeDispatch(t *testing.T) {
 		t.Fatalf("expected 1 SendStreamingMessage call for follow-up turn, got %d", got)
 	}
 }
+
+func TestForcedKagentTargetPreservesExistingThreadBindingAndSession(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// Pre-bind the Thread to a personal assistant Agent and Session.
+	const personalAgent = "kagent/personal-assistant"
+	const personalSession = "sess-personal-1"
+	const routineAgent = "kagent/routine-runner"
+	const routineSession = "sess-routine-99"
+
+	if _, err := env.store.Pool().Exec(ctx,
+		`UPDATE chats SET kagent_agent = $2, kagent_session_id = $3 WHERE id = $1::uuid`,
+		chat.ID, personalAgent, personalSession,
+	); err != nil {
+		t.Fatalf("bind personal session: %v", err)
+	}
+
+	type capturedCall struct {
+		Target    string
+		ContextID string
+		MessageID string
+	}
+	var mu sync.Mutex
+	var calls []capturedCall
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		target := strings.TrimPrefix(r.URL.Path, "/api/a2a/")
+		target = strings.TrimPrefix(target, "/agents/")
+		target = strings.Trim(target, "/")
+
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "SendStreamingMessage" {
+			http.Error(w, "unexpected method "+req.Method, http.StatusBadRequest)
+			return
+		}
+		var p struct {
+			Message kagent.A2AMessage `json:"message"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+
+		mu.Lock()
+		calls = append(calls, capturedCall{
+			Target:    target,
+			ContextID: p.Message.ContextID,
+			MessageID: p.Message.MessageID,
+		})
+		mu.Unlock()
+
+		respCtxID := routineSession
+		replyText := "Routine report complete."
+		if target == personalAgent {
+			respCtxID = personalSession
+			replyText = "Personal assistant reply."
+		}
+		doneTask := &kagent.A2ATask{
+			ID:        "task-" + p.Message.MessageID[:8],
+			ContextID: respCtxID,
+			Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+			Artifacts: []kagent.A2AArtifact{{
+				ArtifactID: "a1",
+				Parts:      []kagent.A2APart{{Text: replyText}},
+			}},
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, kagent.A2AUpdate{Task: doneTask})
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()), kagent.WithOrgSettings(env.orgStore))
+	defer rt.Close()
+
+	// 1. Submit an unattended Routine Turn explicitly targeting kagent/routine-runner.
+	routineMsgID := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID:   routineMsgID,
+		Content:     "Run daily audit",
+		Unattended:  true,
+		KagentAgent: routineAgent,
+	}); err != nil {
+		t.Fatalf("Submit routine turn: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "routine turn completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, routineMsgID, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	mu.Lock()
+	if len(calls) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 kagent call, got %d", len(calls))
+	}
+	c0 := calls[0]
+	mu.Unlock()
+
+	if c0.Target != routineAgent {
+		t.Fatalf("expected SendStreamingMessage target %q, got %q", routineAgent, c0.Target)
+	}
+	if c0.ContextID != "" {
+		t.Fatalf("expected empty ContextID so personal session is not leaked to routine agent, got %q", c0.ContextID)
+	}
+
+	// Verify chats.kagent_agent and chats.kagent_session_id were NOT overwritten.
+	sess, err := env.store.GetSession(ctx, env.orgID, chat.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if sess.Agent == nil || *sess.Agent != personalAgent {
+		t.Fatalf("expected chats.kagent_agent to remain %q, got %v", personalAgent, sess.Agent)
+	}
+	if sess.SessionID == nil || *sess.SessionID != personalSession {
+		t.Fatalf("expected chats.kagent_session_id to remain %q, got %v", personalSession, sess.SessionID)
+	}
+
+	// Verify turn_commands recorded the Routine Task ID.
+	cmdRow, err := env.store.GetTurnCommand(ctx, routineMsgID, chat.ID)
+	if err != nil || cmdRow == nil || cmdRow.KagentTaskID == nil || *cmdRow.KagentTaskID == "" {
+		t.Fatalf("expected kagent_task_id linked on turn_command, got %+v err=%v", cmdRow, err)
+	}
+
+	// Verify the Routine transcript was persisted into the Thread without any spurious session-restored event.
+	events, err := env.store.ListEvents(ctx, env.orgID, chat.ID)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	var sawAssistant bool
+	for _, ev := range events {
+		if strings.Contains(string(ev.Event), "Session was restored") {
+			t.Fatalf("unexpected session-restored event on forced target run: %s", string(ev.Event))
+		}
+		if strings.Contains(string(ev.Event), "Routine report complete.") {
+			sawAssistant = true
+		}
+	}
+	if !sawAssistant {
+		t.Fatalf("expected Routine assistant reply persisted in Thread, got %+v", events)
+	}
+
+	// 2. Subsequent normal interactive Turn on the same Thread still targets personal-assistant with sess-personal-1.
+	interactiveMsgID := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: interactiveMsgID,
+		Content:   "Continue my personal thread",
+	}); err != nil {
+		t.Fatalf("Submit interactive turn: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "interactive turn completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, interactiveMsgID, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	mu.Lock()
+	if len(calls) != 2 {
+		mu.Unlock()
+		t.Fatalf("expected 2 kagent calls, got %d", len(calls))
+	}
+	c1 := calls[1]
+	mu.Unlock()
+	if c1.Target != personalAgent || c1.ContextID != personalSession {
+		t.Fatalf("expected interactive turn to target %q with %q, got target=%q context_id=%q",
+			personalAgent, personalSession, c1.Target, c1.ContextID)
+	}
+}

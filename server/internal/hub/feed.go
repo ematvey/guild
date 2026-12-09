@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -130,8 +131,9 @@ func (f *FeedForwarder) Close() {
 }
 
 // SyncMember pushes the initial workspace snapshot, updates any Activity subscriptions,
-// and (when req.ChatID != "") authorizes and captures thread state BEFORE installing
-// the chat view on member.Sink inside a `sync_begin` -> `thread_state` -> `sync_done` bracket.
+// and (when req.ChatID != "") authorizes the Thread, opens the `sync_begin`..`sync_done`
+// bracket, and installs the chat view on member.Sink before capturing the snapshot so
+// concurrent commits and live frames cannot fall into the gap between capture and SetView.
 func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user *auth.User, req SyncRequest) error {
 	if user == nil {
 		user = member.CurrentUser()
@@ -156,12 +158,27 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 		f.pushActivityRunToSink(ctx, member, user, req.RunID)
 	}
 
-	if req.ChatID == "" || f.store == nil {
+	if req.ChatID == "" || f.store == nil || !sinkAllows(member.Sink, "sync_begin") {
 		member.Sink.SetView("")
 		return nil
 	}
 
-	// Authorize and capture thread state FIRST so a rejected foreign chat_id is never installed.
+	// Authorize access to the requested Thread FIRST so an unauthorized or missing
+	// chat_id never installs a view or opens a sync bracket.
+	if _, err := f.store.GetChat(ctx, member.OrgID, req.ChatID, user); err != nil {
+		member.Sink.SetView("")
+		return err
+	}
+
+	// Open the sync bracket and install the authorized view BEFORE capturing the
+	// snapshot so concurrent commits and live frames (chat_status, live_frame,
+	// context_usage, chat_tree, subagent_tree, thread_state) reach this socket
+	// and deferred frames flush in order immediately after sync_done.
+	member.Sink.StartSync()
+	member.Sink.SetView(req.ChatID)
+	member.Sink.SendSync(ServerFrame{Type: "sync_begin", ChatID: req.ChatID})
+	defer member.Sink.SendSync(ServerFrame{Type: "sync_done", ChatID: req.ChatID})
+
 	var bufs threads.LiveBuffers
 	if f.providers.LiveBuffers != nil {
 		bufs = f.providers.LiveBuffers(req.ChatID)
@@ -170,15 +187,15 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 	capture, err := f.store.CaptureThreadState(ctx, member.OrgID, req.ChatID, user, bufs, compAvail)
 	if err != nil {
 		member.Sink.SetView("")
+		msg := "internal server error"
+		var apiErr *threads.APIError
+		if errors.As(err, &apiErr) && apiErr.Message != "" {
+			msg = apiErr.Message
+		}
+		member.Sink.SendSync(ServerFrame{Type: "error", Message: msg})
 		return err
 	}
 
-	// Open the sync bracket and install the authorized view so concurrent live frames
-	// (chat_status, live_frame, context_usage, chat_tree, subagent_tree, etc.) are held
-	// by SocketGate and flushed in order immediately after sync_done.
-	member.Sink.StartSync()
-	member.Sink.SetView(req.ChatID)
-	member.Sink.SendSync(ServerFrame{Type: "sync_begin", ChatID: req.ChatID})
 	if f.providers.SubagentTree != nil && sinkAllows(member.Sink, "subagent_tree") {
 		if nodes, err := f.providers.SubagentTree(ctx, member.OrgID, req.ChatID); err == nil {
 			if len(nodes) == 0 {
@@ -200,7 +217,6 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 		member.Sink.SendSync(ContextUsageFrame(req.ChatID, occ.Tokens, occ.ContextLimit, occ.SessionID, occ.Model))
 	}
 	member.Sink.SendSync(ThreadStateFrame(capture))
-	member.Sink.SendSync(ServerFrame{Type: "sync_done", ChatID: req.ChatID})
 	return nil
 }
 

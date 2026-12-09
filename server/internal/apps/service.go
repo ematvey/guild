@@ -203,8 +203,8 @@ func (g *GatewayToolInvoker) CheckReach(ctx context.Context, viewer Viewer, inte
 		if !matched {
 			continue
 		}
-		cls := classifyMCPTool(t)
-		rawName := strings.TrimPrefix(strings.TrimPrefix(t.Name, integration+"_"), integration+mcp.ToolNamespaceSep)
+		rawName := StripToolNamespace(t.Name, integration)
+		cls := ClassifyMCPTool(rawName, t.Annotations)
 		alwaysAsk := false
 		if v, ok := t.Annotations["alwaysAsk"].(bool); ok && v {
 			alwaysAsk = true
@@ -258,23 +258,83 @@ func (g *GatewayToolInvoker) headers(ctx context.Context, viewer Viewer) (map[st
 	return g.HeaderProvider(ctx, viewer)
 }
 
-func classifyMCPTool(t mcp.Tool) ToolClass {
-	if t.Annotations != nil {
-		if c, ok := t.Annotations["guildClass"].(string); ok && IsToolClass(c) {
+// StripToolNamespace removes a single recognized integration namespace prefix
+// (longest-first: "__", "_", ".", ":", "/") from toolName when the remainder
+// is non-empty.
+func StripToolNamespace(toolName, integration string) string {
+	if integration == "" || toolName == "" {
+		return toolName
+	}
+	seps := []string{mcp.ToolNamespaceSep, "_", ".", ":", "/"}
+	for _, sep := range seps {
+		prefix := integration + sep
+		if len(toolName) < len(prefix) || !strings.EqualFold(toolName[:len(prefix)], prefix) {
+			continue
+		}
+		if len(toolName) == len(prefix) {
+			return toolName
+		}
+		return toolName[len(prefix):]
+	}
+	return toolName
+}
+
+var leadingReadVerbs = []string{
+	"get",
+	"list",
+	"search",
+	"read",
+	"fetch",
+	"find",
+	"query",
+	"describe",
+	"lookup",
+	"show",
+	"view",
+	"count",
+	"check",
+	"retrieve",
+	"browse",
+}
+
+func hasLeadingReadVerb(name string) bool {
+	for _, verb := range leadingReadVerbs {
+		n := len(verb)
+		if len(name) < n || !strings.EqualFold(name[:n], verb) {
+			continue
+		}
+		if len(name) == n {
+			return true
+		}
+		next := name[n]
+		if next == '_' || next == '-' || next == '.' {
+			return true
+		}
+		lastVerbChar := name[n-1]
+		if lastVerbChar >= 'a' && lastVerbChar <= 'z' && next >= 'A' && next <= 'Z' {
+			return true
+		}
+	}
+	return false
+}
+
+// ClassifyMCPTool determines the ToolClass of an MCP tool from explicit
+// annotations or, when unannotated, an anchored leading read verb on its
+// namespace-stripped name. Unrecognized names default to ClassWrite.
+func ClassifyMCPTool(rawToolName string, annotations map[string]any) ToolClass {
+	if annotations != nil {
+		if c, ok := annotations["guildClass"].(string); ok && IsToolClass(c) {
 			return ToolClass(c)
 		}
-		if ro, ok := t.Annotations["readOnlyHint"].(bool); ok && ro {
+		if ro, ok := annotations["readOnlyHint"].(bool); ok && ro {
 			return ClassRead
 		}
-		if dest, ok := t.Annotations["destructiveHint"].(bool); ok && dest {
+		if dest, ok := annotations["destructiveHint"].(bool); ok && dest {
 			return ClassAdmin
 		}
 	}
-	lower := strings.ToLower(t.Name)
-	for _, prefix := range []string{"get_", "list_", "search_", "find_", "read_", "query_", "describe_", "fetch_"} {
-		if strings.Contains(lower, prefix) {
-			return ClassRead
-		}
+	if hasLeadingReadVerb(rawToolName) {
+		return ClassRead
 	}
 	return ClassWrite
 }

@@ -425,13 +425,11 @@ func ThreadStateFrame(c *threads.ThreadStateCapture) ServerFrame {
 		ProjectName:         c.ProjectName,
 		ProjectMachineLabel: c.ProjectMachineLabel,
 		HasMoreEvents:       &hasMore,
+		CompactionAvailable: &compAvail,
 		Queue:               c.Queue,
 	}
 	if compacting {
 		f.Compacting = &compacting
-	}
-	if compAvail {
-		f.CompactionAvailable = &compAvail
 	}
 	return f
 }

@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1658,4 +1659,349 @@ func TestLiveToolFramesAndResetSnapshot(t *testing.T) {
 	if rf.Text == nil || *rf.Text != "Hello " || rf.Thinking == nil || *rf.Thinking != "Revised thought" {
 		t.Fatalf("unexpected reset buffers in thread_state: text=%v thinking=%v", rf.Text, rf.Thinking)
 	}
+}
+
+// TestSyncViewInstalledBeforeCapture verifies that SyncMember authorizes the Thread
+// first, then installs the view under the sync bracket before capturing the snapshot
+// so concurrent commits and live frames are never lost in the capture-to-SetView gap.
+func TestSyncViewInstalledBeforeCapture(t *testing.T) {
+	pool, connStr := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES
+		 ($1, $2, 'alice@example.com', '', 'member'),
+		 ($3, $2, 'bob@example.com', '', 'member')`,
+		aliceID, orgID, bobID,
+	); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+	bob := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "member"}
+
+	nh := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(nh.Close)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	if err := nh.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	liveHub := hub.NewLiveHub()
+	store := threads.NewStore(pool, liveHub)
+
+	aliceChat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat alice: %v", err)
+	}
+	if _, _, err := store.AppendEvent(ctx, aliceChat.ID, crypto.UUIDv7(), "user_message", map[string]any{
+		"type": "user_message", "content": "initial prompt", "attachments": []any{},
+	}); err != nil {
+		t.Fatalf("append initial event: %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("barrier initial event: %v", err)
+	}
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Surface: "work", Sink: aliceSink}
+	aliceMember.SetUser(alice)
+	liveHub.RegisterMember(aliceMember)
+
+	bobSink := hub.NewSocketSink("work", nil)
+	bobMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: bobID, OrgID: orgID, Surface: "work", Sink: bobSink}
+	bobMember.SetUser(bob)
+	liveHub.RegisterMember(bobMember)
+
+	var (
+		compHookCalls              atomic.Int32
+		viewMatchedBeforeCapture   atomic.Bool
+		concurrentCommitInjected   atomic.Bool
+		cancelOnCapture            atomic.Bool
+		cancelSyncFn               context.CancelFunc
+		cancelSyncMu               sync.Mutex
+	)
+	cmdID := crypto.UUIDv7()
+
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{
+		CompactionOpen: func(_ context.Context, cid string) bool {
+			compHookCalls.Add(1)
+			if cid == aliceChat.ID && aliceSink.MatchesChat(aliceChat.ID) {
+				if viewMatchedBeforeCapture.CompareAndSwap(false, true) {
+					// Emit a concurrent live delta while the sync bracket is open and before capture finishes.
+					liveHub.OnLiveDelta(aliceChat.ID, cmdID, "delta", "delta-during-capture")
+				}
+			}
+			if cancelOnCapture.Load() {
+				cancelSyncMu.Lock()
+				fn := cancelSyncFn
+				cancelSyncMu.Unlock()
+				if fn != nil {
+					fn()
+				}
+			}
+			return false
+		},
+		SubagentTree: func(_ context.Context, _, cid string) (json.RawMessage, error) {
+			if cid == aliceChat.ID && concurrentCommitInjected.CompareAndSwap(false, true) {
+				// Simulate a Turn's final response committing AFTER CaptureThreadState read its snapshot
+				// while SyncMember is still inside the sync bracket.
+				if _, _, err := store.AppendEvent(ctx, aliceChat.ID, crypto.UUIDv7(), "assistant_message", map[string]any{
+					"type": "assistant_message", "turn": 1, "step": 0,
+					"blocks": []map[string]any{{"type": "text", "text": "final response during sync"}},
+					"usage":  map[string]any{}, "model": "gpt-5",
+				}); err != nil {
+					t.Errorf("concurrent AppendEvent: %v", err)
+				}
+				if err := nh.Barrier(ctx); err != nil {
+					t.Errorf("concurrent notify barrier: %v", err)
+				}
+			}
+			return json.RawMessage("[]"), nil
+		},
+	}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	// 1. Unauthorized foreign chat_id fails at GetChat before installing view or opening sync_begin.
+	if err := feed.SyncMember(ctx, bobMember, bob, hub.SyncRequest{ChatID: aliceChat.ID}); err == nil {
+		t.Fatal("expected Bob sync of Alice's chat to fail")
+	}
+	if compHookCalls.Load() != 0 {
+		t.Fatalf("expected capture hooks not to run for unauthorized foreign chat, got %d calls", compHookCalls.Load())
+	}
+	if view, _ := bobSink.CurrentView(); view != "" {
+		t.Fatalf("expected Bob view cleared to empty, got %q", view)
+	}
+	bobOutputs, _, _, _, _, _ := bobSink.Drain()
+	for _, out := range bobOutputs {
+		if out.Kind == hub.OutputSyncStart || out.Frame.Type == "sync_begin" || out.Frame.Type == "sync_done" || out.Frame.Type == "thread_state" {
+			t.Fatalf("unauthorized foreign sync emitted unexpected sync output: %+v", out)
+		}
+	}
+
+	// 2. Authorized sync installs view before CaptureThreadState and delivers concurrent delta + commit.
+	if err := feed.SyncMember(ctx, aliceMember, alice, hub.SyncRequest{ChatID: aliceChat.ID}); err != nil {
+		t.Fatalf("Alice SyncMember failed: %v", err)
+	}
+	if !viewMatchedBeforeCapture.Load() {
+		t.Fatal("expected member.Sink.MatchesChat(chatID) to be true before CaptureThreadState completed")
+	}
+	if !concurrentCommitInjected.Load() {
+		t.Fatal("expected concurrent commit hook to run")
+	}
+
+	rawOutputs, _, _, _, _, _ := aliceSink.Drain()
+	var gate hub.SocketGate
+	var delivered []hub.ServerFrame
+	for _, out := range rawOutputs {
+		delivered = append(delivered, gate.Push(out)...)
+	}
+
+	syncBeginIdx := -1
+	syncDoneIdx := -1
+	liveFrameIdx := -1
+	sawFinalCommit := false
+	for i, f := range delivered {
+		switch f.Type {
+		case "sync_begin":
+			if f.ChatID == aliceChat.ID && syncBeginIdx == -1 {
+				syncBeginIdx = i
+			}
+		case "sync_done":
+			if f.ChatID == aliceChat.ID {
+				syncDoneIdx = i
+			}
+		case "live_frame":
+			if f.ChatID == aliceChat.ID && strings.Contains(string(f.Event), "delta-during-capture") {
+				liveFrameIdx = i
+			}
+		case "thread_state":
+			if f.ChatID == aliceChat.ID && len(f.Events) == 2 {
+				for _, ev := range f.Events {
+					if strings.Contains(string(ev.Event), "final response during sync") {
+						sawFinalCommit = true
+					}
+				}
+			}
+		}
+	}
+	if syncBeginIdx < 0 || syncDoneIdx < 0 || syncDoneIdx <= syncBeginIdx {
+		t.Fatalf("expected valid sync_begin..sync_done bracket, begin=%d done=%d frames=%+v", syncBeginIdx, syncDoneIdx, delivered)
+	}
+	if !sawFinalCommit {
+		t.Fatalf("expected concurrent commit thread_state to reach syncing socket, frames=%+v", delivered)
+	}
+	if liveFrameIdx < 0 {
+		t.Fatalf("expected concurrent live_frame to be delivered, frames=%+v", delivered)
+	}
+	if liveFrameIdx <= syncDoneIdx {
+		t.Fatalf("expected concurrent live_frame to flush after sync_done (live=%d, done=%d)", liveFrameIdx, syncDoneIdx)
+	}
+	// Verify SocketGate is back to syncDepth == 0.
+	if immediate := gate.Push(hub.SocketOutput{Kind: hub.OutputMessage, Frame: hub.ServerFrame{Type: "live_frame", ChatID: aliceChat.ID}}); len(immediate) != 1 {
+		t.Fatalf("expected SocketGate syncDepth == 0 after sync_done, got %+v", immediate)
+	}
+
+	// 3. Failure during CaptureThreadState still closes the sync bracket with sync_done and resets view.
+	cancelCtx, cancelFn := context.WithCancel(ctx)
+	cancelSyncMu.Lock()
+	cancelSyncFn = cancelFn
+	cancelSyncMu.Unlock()
+	cancelOnCapture.Store(true)
+	defer cancelOnCapture.Store(false)
+
+	if err := feed.SyncMember(cancelCtx, aliceMember, alice, hub.SyncRequest{ChatID: aliceChat.ID}); err == nil {
+		t.Fatal("expected SyncMember to return error when CaptureThreadState context is canceled")
+	}
+	if view, _ := aliceSink.CurrentView(); view != "" {
+		t.Fatalf("expected view reset to empty on mid-sync capture error, got %q", view)
+	}
+	errOutputs, _, _, _, _, _ := aliceSink.Drain()
+	var errFrames []hub.ServerFrame
+	for _, out := range errOutputs {
+		errFrames = append(errFrames, gate.Push(out)...)
+	}
+	var sawErrBegin, sawErrFrame, sawErrDone bool
+	for _, f := range errFrames {
+		switch f.Type {
+		case "sync_begin":
+			sawErrBegin = true
+		case "error":
+			sawErrFrame = true
+		case "sync_done":
+			sawErrDone = true
+		}
+	}
+	if !sawErrBegin || !sawErrFrame || !sawErrDone {
+		t.Fatalf("expected sync_begin, error, and sync_done on mid-sync failure; begin=%v err=%v done=%v frames=%+v",
+			sawErrBegin, sawErrFrame, sawErrDone, errFrames)
+	}
+	if immediate := gate.Push(hub.SocketOutput{Kind: hub.OutputMessage, Frame: hub.ServerFrame{Type: "live_frame", ChatID: aliceChat.ID}}); len(immediate) != 1 {
+		t.Fatalf("expected SocketGate syncDepth == 0 after failed sync_done, got %+v", immediate)
+	}
+}
+
+// TestThreadStateCompactionAvailableSerialization verifies that thread_state always
+// serializes compaction_available for both true and false so a Thread can revoke a
+// previously advertised compaction capability on subsequent syncs or state pushes.
+func TestThreadStateCompactionAvailableSerialization(t *testing.T) {
+	chatID := crypto.UUIDv7()
+	for _, want := range []bool{true, false} {
+		frame := hub.ThreadStateFrame(&threads.ThreadStateCapture{
+			ChatID:              chatID,
+			Seq:                 1,
+			CompactionAvailable: want,
+		})
+		if frame.CompactionAvailable == nil || *frame.CompactionAvailable != want {
+			t.Fatalf("ThreadStateFrame CompactionAvailable=%v, want %v", frame.CompactionAvailable, want)
+		}
+		raw, err := hub.SerializeServerFrame(frame)
+		if err != nil {
+			t.Fatalf("SerializeServerFrame(compaction_available=%v): %v", want, err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal serialized frame: %v", err)
+		}
+		got, present := decoded["compaction_available"]
+		if !present {
+			t.Fatalf("compaction_available omitted when %v: raw=%s", want, string(raw))
+		}
+		if got != want {
+			t.Fatalf("compaction_available=%v, want %v (raw=%s)", got, want, string(raw))
+		}
+	}
+
+	// End-to-end SyncMember + PushThreadState test when CompactionOpen flips true -> false.
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	liveHub := hub.NewLiveHub()
+	store := threads.NewStore(pool, liveHub)
+	chat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	var compOpen atomic.Bool
+	compOpen.Store(true)
+	feed := hub.NewFeedForwarder(liveHub, store, nil, hub.SnapshotProviders{
+		CompactionOpen: func(_ context.Context, _ string) bool {
+			return compOpen.Load()
+		},
+	}, nil)
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Surface: "work", Sink: aliceSink}
+	aliceMember.SetUser(alice)
+	liveHub.RegisterMember(aliceMember)
+
+	assertWireCompactionAvailable := func(step string, want bool) {
+		t.Helper()
+		outputs, _, _, _, _, _ := aliceSink.Drain()
+		var found bool
+		for _, out := range outputs {
+			if out.Frame.Type != "thread_state" || out.Frame.ChatID != chat.ID {
+				continue
+			}
+			raw, err := hub.SerializeServerFrame(out.Frame)
+			if err != nil {
+				t.Fatalf("%s: SerializeServerFrame: %v", step, err)
+			}
+			var m map[string]any
+			if err := json.Unmarshal(raw, &m); err != nil {
+				t.Fatalf("%s: unmarshal: %v", step, err)
+			}
+			v, ok := m["compaction_available"]
+			if !ok {
+				t.Fatalf("%s: thread_state omitted compaction_available: raw=%s", step, string(raw))
+			}
+			if v != want {
+				t.Fatalf("%s: compaction_available=%v, want %v (raw=%s)", step, v, want, string(raw))
+			}
+			found = true
+		}
+		if !found {
+			t.Fatalf("%s: no thread_state frame found in drained outputs", step)
+		}
+	}
+
+	if err := feed.SyncMember(ctx, aliceMember, alice, hub.SyncRequest{ChatID: chat.ID}); err != nil {
+		t.Fatalf("SyncMember #1 (true): %v", err)
+	}
+	assertWireCompactionAvailable("sync #1 (true)", true)
+
+	compOpen.Store(false)
+	if err := feed.SyncMember(ctx, aliceMember, alice, hub.SyncRequest{ChatID: chat.ID}); err != nil {
+		t.Fatalf("SyncMember #2 (false): %v", err)
+	}
+	assertWireCompactionAvailable("sync #2 (false)", false)
+
+	feed.PushThreadState(ctx, chat.ID)
+	assertWireCompactionAvailable("PushThreadState (false)", false)
 }

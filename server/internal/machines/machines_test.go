@@ -1164,3 +1164,331 @@ func TestMachineToolCancelDispatcher(t *testing.T) {
 		}
 	})
 }
+
+type gatedSendCall struct {
+	connID    string
+	enteredCh chan struct{}
+	releaseCh chan struct{}
+	frameCh   chan machines.MachineOutboundFrame
+}
+
+type gatedMachineTransport struct {
+	mu      sync.Mutex
+	online  map[string]bool
+	byTool  map[string]*gatedSendCall
+	cancels []recordedCancel
+}
+
+func (g *gatedMachineTransport) IsMachineOnline(machineID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.online[machineID]
+}
+
+func (g *gatedMachineTransport) SendToMachine(_ context.Context, machineID string, frame machines.MachineOutboundFrame) (string, error) {
+	g.mu.Lock()
+	if !g.online[machineID] {
+		g.mu.Unlock()
+		return "", machines.ErrMachineOffline
+	}
+	call := g.byTool[frame.Tool]
+	g.mu.Unlock()
+
+	if call == nil {
+		return "conn-default", nil
+	}
+	if call.frameCh != nil {
+		call.frameCh <- frame
+	}
+	if call.enteredCh != nil {
+		close(call.enteredCh)
+	}
+	if call.releaseCh != nil {
+		<-call.releaseCh
+	}
+	return call.connID, nil
+}
+
+func (g *gatedMachineTransport) CancelTool(machineID, orgID, connID, callID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.cancels = append(g.cancels, recordedCancel{
+		machineID: machineID,
+		orgID:     orgID,
+		connID:    connID,
+		callID:    callID,
+	})
+}
+
+func TestMachineDisconnectScopedToConnection(t *testing.T) {
+	orgID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+	machineID := "WORKSTATION-A"
+
+	type dispatchOutcome struct {
+		out *machines.ToolDispatchOutcome
+		err error
+	}
+
+	t.Run("fails only departed connection and preserves replacement connection", func(t *testing.T) {
+		transport := &fakeMachineTransport{
+			online:       map[string]bool{machineID: true},
+			connIDs:      map[string]string{machineID: "conn-old"},
+			holdTools:    true,
+			dispatchedCh: make(chan machines.MachineOutboundFrame, 2),
+		}
+		disp := machines.NewDispatcher(transport, 5*time.Second)
+		transport.disp = disp
+
+		oldResCh := make(chan dispatchOutcome, 1)
+		go func() {
+			out, err := disp.Dispatch(context.Background(), machines.ToolDispatchRequest{
+				MachineID: machineID,
+				OrgID:     orgID,
+				ChatID:    chatID,
+				Tool:      "execute",
+				Args:      map[string]any{"command": "echo old"},
+				Workdir:   "/home/user/demo",
+				Timeout:   5 * time.Second,
+			})
+			oldResCh <- dispatchOutcome{out: out, err: err}
+		}()
+
+		var oldFrame machines.MachineOutboundFrame
+		select {
+		case oldFrame = <-transport.dispatchedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for conn-old dispatch")
+		}
+		if oldFrame.RequestID == "" {
+			t.Fatal("expected non-empty request ID for conn-old")
+		}
+
+		// Switch active connection to replacement socket conn-new and dispatch tool B.
+		transport.mu.Lock()
+		transport.connIDs[machineID] = "conn-new"
+		transport.mu.Unlock()
+
+		newResCh := make(chan dispatchOutcome, 1)
+		go func() {
+			out, err := disp.Dispatch(context.Background(), machines.ToolDispatchRequest{
+				MachineID: machineID,
+				OrgID:     orgID,
+				ChatID:    chatID,
+				Tool:      "execute",
+				Args:      map[string]any{"command": "echo new"},
+				Workdir:   "/home/user/demo",
+				Timeout:   5 * time.Second,
+			})
+			newResCh <- dispatchOutcome{out: out, err: err}
+		}()
+
+		var newFrame machines.MachineOutboundFrame
+		select {
+		case newFrame = <-transport.dispatchedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for conn-new dispatch")
+		}
+
+		// Old connection finishes unregistering after replacement is already active.
+		disp.FailConnection(machineID, "conn-old")
+
+		select {
+		case got := <-oldResCh:
+			if !errors.Is(got.err, machines.ErrMachineOffline) {
+				t.Fatalf("conn-old dispatch err = %v, want ErrMachineOffline", got.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for conn-old dispatch to fail")
+		}
+
+		// Replacement connection request must still be pending and resolve cleanly.
+		select {
+		case got := <-newResCh:
+			t.Fatalf("conn-new dispatch returned early after conn-old disconnect: out=%+v err=%v", got.out, got.err)
+		default:
+		}
+
+		if ok := disp.Resolve(machines.MachineInboundResult{
+			RequestID: newFrame.RequestID,
+			OK:        true,
+			Content:   "new-connection-result",
+		}); !ok {
+			t.Fatal("expected conn-new request to remain pending in dispatcher")
+		}
+
+		select {
+		case got := <-newResCh:
+			if got.err != nil {
+				t.Fatalf("conn-new dispatch err = %v, want nil", got.err)
+			}
+			if got.out == nil || got.out.IsError || got.out.Content != "new-connection-result" {
+				t.Fatalf("conn-new dispatch outcome = %+v, want content=new-connection-result", got.out)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for conn-new dispatch result")
+		}
+	})
+
+	t.Run("FailConnection racing before roundTrip stores connID fails departed and keeps replacement", func(t *testing.T) {
+		oldCall := &gatedSendCall{
+			connID:    "conn-old",
+			enteredCh: make(chan struct{}),
+			releaseCh: make(chan struct{}),
+			frameCh:   make(chan machines.MachineOutboundFrame, 1),
+		}
+		newCall := &gatedSendCall{
+			connID:    "conn-new",
+			enteredCh: make(chan struct{}),
+			releaseCh: make(chan struct{}),
+			frameCh:   make(chan machines.MachineOutboundFrame, 1),
+		}
+		transport := &gatedMachineTransport{
+			online: map[string]bool{machineID: true},
+			byTool: map[string]*gatedSendCall{
+				"tool_old": oldCall,
+				"tool_new": newCall,
+			},
+		}
+		disp := machines.NewDispatcher(transport, 5*time.Second)
+
+		oldResCh := make(chan dispatchOutcome, 1)
+		go func() {
+			out, err := disp.Dispatch(context.Background(), machines.ToolDispatchRequest{
+				MachineID: machineID,
+				OrgID:     orgID,
+				ChatID:    chatID,
+				Tool:      "tool_old",
+				Workdir:   "/home/user/demo",
+				Timeout:   5 * time.Second,
+			})
+			oldResCh <- dispatchOutcome{out: out, err: err}
+		}()
+
+		newResCh := make(chan dispatchOutcome, 1)
+		go func() {
+			out, err := disp.Dispatch(context.Background(), machines.ToolDispatchRequest{
+				MachineID: machineID,
+				OrgID:     orgID,
+				ChatID:    chatID,
+				Tool:      "tool_new",
+				Workdir:   "/home/user/demo",
+				Timeout:   5 * time.Second,
+			})
+			newResCh <- dispatchOutcome{out: out, err: err}
+		}()
+
+		// Wait until both goroutines are inside SendToMachine (entry.connID == "" in pending map).
+		select {
+		case <-oldCall.enteredCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for tool_old SendToMachine")
+		}
+		select {
+		case <-newCall.enteredCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for tool_new SendToMachine")
+		}
+		newFrame := <-newCall.frameCh
+
+		// Fail conn-old BEFORE either SendToMachine returns its connID.
+		disp.FailConnection(machineID, "conn-old")
+
+		// Release both SendToMachine calls.
+		close(oldCall.releaseCh)
+		close(newCall.releaseCh)
+
+		// tool_old must fail immediately with ErrMachineOffline (not wait 5s for timeout).
+		select {
+		case got := <-oldResCh:
+			if !errors.Is(got.err, machines.ErrMachineOffline) {
+				t.Fatalf("raced conn-old dispatch err = %v, want ErrMachineOffline", got.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("raced conn-old dispatch hung instead of failing immediately")
+		}
+
+		// tool_new must remain pending and succeed when resolved.
+		select {
+		case got := <-newResCh:
+			t.Fatalf("raced conn-new dispatch returned early: out=%+v err=%v", got.out, got.err)
+		default:
+		}
+
+		if ok := disp.Resolve(machines.MachineInboundResult{
+			RequestID: newFrame.RequestID,
+			OK:        true,
+			Content:   "raced-new-ok",
+		}); !ok {
+			t.Fatal("expected raced conn-new request to remain pending")
+		}
+
+		select {
+		case got := <-newResCh:
+			if got.err != nil {
+				t.Fatalf("raced conn-new dispatch err = %v, want nil", got.err)
+			}
+			if got.out == nil || got.out.IsError || got.out.Content != "raced-new-ok" {
+				t.Fatalf("raced conn-new dispatch outcome = %+v, want content=raced-new-ok", got.out)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for raced conn-new dispatch")
+		}
+	})
+
+	t.Run("empty connID delegates to FailMachine", func(t *testing.T) {
+		transport := &fakeMachineTransport{
+			online:       map[string]bool{machineID: true},
+			connIDs:      map[string]string{machineID: "conn-1"},
+			holdTools:    true,
+			dispatchedCh: make(chan machines.MachineOutboundFrame, 2),
+		}
+		disp := machines.NewDispatcher(transport, 5*time.Second)
+		transport.disp = disp
+
+		res1Ch := make(chan dispatchOutcome, 1)
+		go func() {
+			out, err := disp.Dispatch(context.Background(), machines.ToolDispatchRequest{
+				MachineID: machineID,
+				OrgID:     orgID,
+				ChatID:    chatID,
+				Tool:      "execute",
+				Workdir:   "/home/user/demo",
+				Timeout:   5 * time.Second,
+			})
+			res1Ch <- dispatchOutcome{out: out, err: err}
+		}()
+		<-transport.dispatchedCh
+
+		transport.mu.Lock()
+		transport.connIDs[machineID] = "conn-2"
+		transport.mu.Unlock()
+
+		res2Ch := make(chan dispatchOutcome, 1)
+		go func() {
+			out, err := disp.Dispatch(context.Background(), machines.ToolDispatchRequest{
+				MachineID: machineID,
+				OrgID:     orgID,
+				ChatID:    chatID,
+				Tool:      "execute",
+				Workdir:   "/home/user/demo",
+				Timeout:   5 * time.Second,
+			})
+			res2Ch <- dispatchOutcome{out: out, err: err}
+		}()
+		<-transport.dispatchedCh
+
+		disp.FailConnection(machineID, "")
+
+		for idx, ch := range []chan dispatchOutcome{res1Ch, res2Ch} {
+			select {
+			case got := <-ch:
+				if !errors.Is(got.err, machines.ErrMachineOffline) {
+					t.Fatalf("request %d err = %v, want ErrMachineOffline", idx+1, got.err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for request %d to fail on empty connID", idx+1)
+			}
+		}
+	})
+}

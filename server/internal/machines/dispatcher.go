@@ -67,6 +67,13 @@ type ToolDispatchOutcome struct {
 	Error   string
 }
 
+const maxDepartedConns = 128
+
+type departedConnKey struct {
+	machineID string
+	connID    string
+}
+
 // Dispatcher correlates outbound tool dispatches and control-plane fs requests
 // over an injectable MachineSocketSender, enforcing timeouts, cancellation,
 // and clean machine_offline errors.
@@ -74,8 +81,11 @@ type Dispatcher struct {
 	sender         MachineSocketSender
 	defaultTimeout time.Duration
 
-	mu      sync.Mutex
-	pending map[string]pendingEntry
+	mu            sync.Mutex
+	pending       map[string]pendingEntry
+	departed      map[departedConnKey]struct{}
+	departedOrder []departedConnKey
+	departedHead  int
 }
 
 type pendingEntry struct {
@@ -93,6 +103,8 @@ func NewDispatcher(sender MachineSocketSender, defaultTimeout time.Duration) *Di
 		sender:         sender,
 		defaultTimeout: defaultTimeout,
 		pending:        make(map[string]pendingEntry),
+		departed:       make(map[departedConnKey]struct{}, maxDepartedConns),
+		departedOrder:  make([]departedConnKey, 0, maxDepartedConns),
 	}
 }
 
@@ -117,6 +129,9 @@ func (d *Dispatcher) Resolve(res MachineInboundResult) bool {
 
 // FailMachine aborts every pending request for a Machine that disconnected.
 func (d *Dispatcher) FailMachine(machineID string) {
+	if d == nil {
+		return
+	}
 	d.mu.Lock()
 	var doomed []pendingEntry
 	for id, entry := range d.pending {
@@ -132,6 +147,53 @@ func (d *Dispatcher) FailMachine(machineID string) {
 		default:
 		}
 	}
+}
+
+// FailConnection aborts pending requests for machineID that were accepted by connID.
+// When connID is empty, it falls back to FailMachine(machineID).
+func (d *Dispatcher) FailConnection(machineID, connID string) {
+	if d == nil {
+		return
+	}
+	if connID == "" {
+		d.FailMachine(machineID)
+		return
+	}
+	d.mu.Lock()
+	d.recordDepartedLocked(machineID, connID)
+	var doomed []pendingEntry
+	for id, entry := range d.pending {
+		if entry.machineID == machineID && entry.connID == connID {
+			doomed = append(doomed, entry)
+			delete(d.pending, id)
+		}
+	}
+	d.mu.Unlock()
+	for _, entry := range doomed {
+		select {
+		case entry.ch <- MachineInboundResult{OK: false, IsError: true, Error: ErrMachineOffline.Error()}:
+		default:
+		}
+	}
+}
+
+func (d *Dispatcher) recordDepartedLocked(machineID, connID string) {
+	key := departedConnKey{machineID: machineID, connID: connID}
+	if d.departed == nil {
+		d.departed = make(map[departedConnKey]struct{}, maxDepartedConns)
+	}
+	if _, exists := d.departed[key]; exists {
+		return
+	}
+	if len(d.departedOrder) < maxDepartedConns {
+		d.departedOrder = append(d.departedOrder, key)
+	} else {
+		oldest := d.departedOrder[d.departedHead]
+		delete(d.departed, oldest)
+		d.departedOrder[d.departedHead] = key
+		d.departedHead = (d.departedHead + 1) % maxDepartedConns
+	}
+	d.departed[key] = struct{}{}
 }
 
 // Dispatch sends a tool_dispatch frame to machineID and waits for its correlated reply.
@@ -273,6 +335,11 @@ func (d *Dispatcher) roundTrip(ctx context.Context, machineID string, frame Mach
 	if connID != "" {
 		d.mu.Lock()
 		if entry, ok := d.pending[frame.RequestID]; ok {
+			if _, departed := d.departed[departedConnKey{machineID: machineID, connID: connID}]; departed {
+				delete(d.pending, frame.RequestID)
+				d.mu.Unlock()
+				return MachineInboundResult{}, ErrMachineOffline
+			}
 			entry.connID = connID
 			d.pending[frame.RequestID] = entry
 		}

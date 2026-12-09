@@ -185,7 +185,13 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 			     invocation_id = 'kagent:' || tc.position,
 			     payload = (tc.payload - 'machine_binding')
 			       || jsonb_build_object(
-			         'kagent_target', COALESCE(c.kagent_agent, tc.payload->>'kagent_target')
+			         'kagent_target',
+			         CASE
+			           WHEN COALESCE((tc.payload->>'force_kagent_target')::boolean, false)
+			             AND NULLIF(btrim(tc.payload->>'kagent_target'), '') IS NOT NULL
+			           THEN btrim(tc.payload->>'kagent_target')
+			           ELSE COALESCE(c.kagent_agent, tc.payload->>'kagent_target')
+			         END
 			       )
 			       || COALESCE(
 			         (SELECT jsonb_build_object(
@@ -582,10 +588,16 @@ func (s *Store) ActiveMemberForSession(ctx context.Context, sessionID, namespace
 		`SELECT c.org_id::text, c.user_id::text, c.id::text, tc.id::text, tc.payload
 		 FROM chats c
 		 JOIN turn_commands tc ON tc.chat_id = c.id
-		 WHERE c.kagent_session_id = $1
-		   AND (c.kagent_agent = $2 OR c.kagent_agent = $3)
-		   AND c.deleted_at IS NULL
+		 WHERE c.deleted_at IS NULL
 		   AND tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+		   AND (
+		     (c.kagent_session_id = $1 AND (c.kagent_agent = $2 OR c.kagent_agent = $3))
+		     OR (
+		       COALESCE((tc.payload->>'force_kagent_target')::boolean, false)
+		       AND tc.payload->>'kagent_session_id' = $1
+		       AND (tc.payload->>'kagent_target' = $2 OR tc.payload->>'kagent_target' = $3)
+		     )
+		   )
 		 ORDER BY tc.position DESC LIMIT 1`,
 		sessionID, fullTarget, agentName,
 	).Scan(&scope.OrgID, &scope.UserID, &scope.ChatID, &scope.CommandID, &payloadBytes)
