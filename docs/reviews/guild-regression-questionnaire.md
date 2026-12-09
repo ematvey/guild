@@ -14,7 +14,7 @@ Reply inline by ID. Short answers are enough. For any gap, choose **restore in G
 5. **Q05 · Apps (G01–G02), decided.** Restore live data and chat-based App publishing under the existing Guild permission and confirmation contract. See the [G01–G03 decision](guild-regression-review.md#g01g03-decision).
 6. **Q06 · Identity and privacy (G04, G06), decided.** [Guild sign-in is SSO-only](guild-regression-review.md#g04-decision). [Remote images default to Auto](guild-regression-review.md#g06-decision), with existing saved choices preserved where practical without architectural complexity.
 7. **Q07 · Existing Agents and Threads (G05).** The [G05 decision](guild-regression-review.md#g05-decision) covers default Agent selection, Session restoration and history access. What should happen to unmapped legacy Agents and to queued or in-flight commands at cutover? Is a maintenance window with a drained queue acceptable?
-8. **Q08 · Chat controls (G11–G12, G16).** [Replace Steer with Stop and send, and retain real compaction](guild-regression-review.md#g11-decision). The UI enables compaction only for a [recognized Harness annotation](../adr/0004-thread-history-and-a2a-projection.md#manual-compaction). [Queued messages offer Remove and Stop and send](guild-regression-review.md#g12-decision). Should Guild show context occupancy?
+8. **Q08 · Chat controls (G11–G12, G16), decided.** [Replace Steer with Stop and send, and retain real compaction](guild-regression-review.md#g11-decision). The UI enables compaction only for a [recognized Harness annotation](../adr/0004-thread-history-and-a2a-projection.md#manual-compaction). [Queued messages offer Remove and Stop and send](guild-regression-review.md#g12-decision). [Show the context meter only when the Agent reports occupancy](guild-regression-review.md#g16-decision).
 9. **Q09 · Skills, Projects and files (G13–G15).** [Automatic Skills discovery and Project instructions are decided](guild-regression-review.md#g13-decision). [Automatic attachment delivery, prior-turn file access, and audio support are decided](guild-regression-review.md#g14-decision). [Project tools mirror local Agent tools](guild-regression-review.md#g15-decision). Which must survive: install-on-use, Skill publishing, or Agent workspace browsing? What is the oldest paired client that must keep working?
 
 ## Unattended work and administration
@@ -34,7 +34,6 @@ Q01 Upgrade model and installations:
 Q02 Must ship / can follow / retirement:
 Q03 State to preserve and rehearsal data:
 Q07 Legacy Agents and pending work:
-Q08 Chat controls and context:
 Q09 Skills, files, Projects and client floor:
 Q13 Usage and quotas:
 Q14 Connectors and client compatibility:

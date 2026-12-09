@@ -22,6 +22,12 @@ Keep the runtime transcript and context management with the kagent Session. Keep
 - The server revalidates the capability before executing. Guild sends the configured command unchanged to the same Session, without normal prompt enrichment. Confirm compaction using the harness outcome before recording the durable Thread compaction event and projecting it over the Member WebSocket.
 - This decision is pending implementation and end-to-end verification against the first supported harness.
 
+## Context occupancy
+
+- A harness can advertise an optional A2A extension for Session context occupancy. The report carries the Session ID, occupied tokens, and context-window limit. Guild accepts a valid report for the Thread's active Session and publishes it through the existing Member WebSocket `context_usage` frame.
+- Work displays the context meter only when Guild has a valid reading for the active Session. Clear the reading after compaction or Session replacement until a new report arrives. Task-lifetime usage counts remain available for usage accounting.
+- Implementation is pending. Verify that the deployed kagent path preserves the harness's extension and report metadata.
+
 ## Pilot evidence and open work
 
 The deployed pilot verified that captured tool activity renders in a browser. A2A reconnect and snapshot tests cover single terminal settlement and restored generation. Changes `99636ada` and `31e5c233` carry artifact reconciliation and terminal recovery. Scripted summaries reached the Member event path and Langfuse. The live provider probe returned reasoning usage without public summary text, so live summary availability and full trace parity remain open.

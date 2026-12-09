@@ -128,6 +128,10 @@ Project tools should mirror the local Agent tool workflows on the paired Machine
 
 Implementation and the oldest supported paired-client version remain open.
 
+## G16 decision
+
+Render the context meter only after the Agent sends a valid occupancy report for the active Session through an optional A2A extension. Hide the meter when there is no valid report, including after compaction or Session replacement until a fresh reading arrives. See the [context occupancy contract](../adr/0004-thread-history-and-a2a-projection.md#context-occupancy). Implementation is pending.
+
 ## Release decision
 
 The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.
