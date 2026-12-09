@@ -31,5 +31,13 @@
       "deprecated_in": "0.7.14",
       "remove_after": "2027-03-15"
     }
+  ],
+  "cutover": [
+    {
+      "target": "server->client socket.QueuedInput.mode",
+      "kind": "enum",
+      "release": "0.8.0",
+      "reason": "stop_and_send replaces steer"
+    }
   ]
 }

@@ -52,7 +52,7 @@ function genLog(seed: number, len: number): ThreadEventRow[] {
           type: "user_message",
           content: r() < 0.3 ? "see\n\n[Attachment: a.txt]" : `hi ${seq}`,
           attachments: r() < 0.3 ? [file(`u${seq}`)] : [],
-          ...(queued ? { queued: true, mode: r() < 0.5 ? "steer" : "queue" } : {}),
+          ...(queued ? { queued: true, mode: r() < 0.5 ? "stop_and_send" : "queue" } : {}),
         };
         break;
       }

@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -15,22 +16,31 @@ const BarrierChannel = "guild_notify_barrier"
 
 // DefaultNotifyChannels lists every PostgreSQL LISTEN/NOTIFY channel used by Guild.
 var DefaultNotifyChannels = []string{
+	"guild_chats",
+	"guild_thread_events",
 	"guild_thread_committed",
 	"guild_turn_queue",
 	"guild_chat_status",
+	"guild_compaction",
+	"guild_context_usage",
 	"guild_workspace",
 	"guild_workspace_identity",
+	"guild_member_profile",
 	"guild_events",
-	"guild_compaction",
+	"guild_org_events",
 	"guild_activity_conversation",
 	"guild_activity_list",
 	"guild_subagent_tree",
 	"guild_agents",
 	"guild_agent_runs",
-	"guild_routines",
 	"guild_agent_threads",
+	"guild_routines",
+	"guild_agent_routines",
 	"guild_skills",
 	"guild_apps",
+	"guild_projects",
+	"guild_machines",
+	"guild_machine_status",
 	BarrierChannel,
 }
 
@@ -48,6 +58,8 @@ type ReconnectHandler func()
 
 // NotifyHub holds one dedicated PostgreSQL LISTEN connection with automatic reconnect
 // and fans out notifications to in-process subscribers.
+// The listen loop goroutine is the sole owner of the pgx.Conn; dynamic subscriptions
+// enqueue channel names and wake the loop via context cancellation.
 type NotifyHub struct {
 	connString string
 	logger     *slog.Logger
@@ -59,11 +71,11 @@ type NotifyHub struct {
 	reconnectHandlers map[int]ReconnectHandler
 	barriers          map[string]chan struct{}
 	channels          map[string]struct{}
+	pendingListen     []string
+	waitCancel        context.CancelFunc
 
-	listenMu   sync.Mutex
-	listenConn *pgx.Conn
-	ready      chan struct{}
-	readyOnce  sync.Once
+	ready     chan struct{}
+	readyOnce sync.Once
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -106,6 +118,8 @@ func (h *NotifyHub) WaitReady(ctx context.Context) error {
 
 // Subscribe registers a handler for a specific NOTIFY channel and returns an unsubscribe func.
 func (h *NotifyHub) Subscribe(channel string, fn NotifyHandler) func() {
+	var wake context.CancelFunc
+
 	h.mu.Lock()
 	h.nextID++
 	id := h.nextID
@@ -113,16 +127,15 @@ func (h *NotifyHub) Subscribe(channel string, fn NotifyHandler) func() {
 		h.channelHandlers[channel] = make(map[int]NotifyHandler)
 	}
 	h.channelHandlers[channel][id] = fn
-	_, alreadyListening := h.channels[channel]
-	h.channels[channel] = struct{}{}
+	if _, alreadyListening := h.channels[channel]; !alreadyListening {
+		h.channels[channel] = struct{}{}
+		h.pendingListen = append(h.pendingListen, channel)
+		wake = h.waitCancel
+	}
 	h.mu.Unlock()
 
-	if !alreadyListening {
-		h.listenMu.Lock()
-		if h.listenConn != nil {
-			_, _ = h.listenConn.Exec(context.Background(), "LISTEN "+pgx.Identifier{channel}.Sanitize())
-		}
-		h.listenMu.Unlock()
+	if wake != nil {
+		wake()
 	}
 
 	return func() {
@@ -236,10 +249,6 @@ func (h *NotifyHub) loop(ctx context.Context) {
 			continue
 		}
 
-		h.listenMu.Lock()
-		h.listenConn = conn
-		h.listenMu.Unlock()
-
 		backoff = 250 * time.Millisecond
 		h.readyOnce.Do(func() { close(h.ready) })
 
@@ -250,35 +259,83 @@ func (h *NotifyHub) loop(ctx context.Context) {
 		listened = true
 
 		for {
-			notification, err := conn.WaitForNotification(ctx)
-			if err != nil {
+			if err := h.listenPending(ctx, conn); err != nil {
 				if ctx.Err() == nil {
-					h.logger.Warn("notify connection lost", "err", err)
+					h.logger.Warn("notify dynamic LISTEN failed", "err", err)
 				}
+				break
+			}
+
+			waitCtx, waitCancel := context.WithCancel(ctx)
+			h.mu.Lock()
+			if len(h.pendingListen) > 0 {
+				h.mu.Unlock()
+				waitCancel()
+				continue
+			}
+			h.waitCancel = waitCancel
+			h.mu.Unlock()
+
+			notification, err := conn.WaitForNotification(waitCtx)
+
+			h.mu.Lock()
+			h.waitCancel = nil
+			h.mu.Unlock()
+			waitCancel()
+
+			if err != nil {
+				if ctx.Err() != nil {
+					break
+				}
+				if errors.Is(err, context.Canceled) {
+					if !conn.IsClosed() {
+						continue
+					}
+					break
+				}
+				h.logger.Warn("notify connection lost", "err", err)
 				break
 			}
 			h.dispatch(notification.Channel, notification.Payload)
 		}
 
-		h.listenMu.Lock()
-		if h.listenConn == conn {
-			h.listenConn = nil
-		}
-		h.listenMu.Unlock()
 		_ = conn.Close(context.Background())
 	}
 }
 
 func (h *NotifyHub) listenAll(ctx context.Context, conn *pgx.Conn) error {
-	h.mu.RLock()
+	h.mu.Lock()
 	chans := make([]string, 0, len(h.channels))
 	for ch := range h.channels {
 		chans = append(chans, ch)
 	}
-	h.mu.RUnlock()
+	h.pendingListen = nil
+	h.mu.Unlock()
 
 	for _, ch := range chans {
 		if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{ch}.Sanitize()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *NotifyHub) listenPending(ctx context.Context, conn *pgx.Conn) error {
+	h.mu.Lock()
+	if len(h.pendingListen) == 0 {
+		h.mu.Unlock()
+		return nil
+	}
+	pending := h.pendingListen
+	h.pendingListen = nil
+	h.mu.Unlock()
+
+	for _, ch := range pending {
+		if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{ch}.Sanitize()); err != nil {
+			// Re-queue remaining channels so reconnect subscribes them.
+			h.mu.Lock()
+			h.pendingListen = append(h.pendingListen, ch)
+			h.mu.Unlock()
 			return err
 		}
 	}

@@ -127,6 +127,4 @@ describe("agents store", () => {
     });
     expect(result.current.rows).toBeNull();
   });
-
-
 });

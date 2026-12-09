@@ -286,11 +286,17 @@ describe("member socket → thread store (integration)", () => {
         type: "context_usage",
         chat_id: CHAT,
         tokens: 1200,
+        context_limit: 200_000,
         usage_model: "m",
         usage_model_alias: "Model",
       }),
     );
-    expect(contextUsageOf(CHAT)).toEqual({ tokens: 1200, usage_model: "m", usage_model_alias: "Model" });
+    expect(contextUsageOf(CHAT)).toEqual({
+      tokens: 1200,
+      context_limit: 200_000,
+      usage_model: "m",
+      usage_model_alias: "Model",
+    });
     unmount();
   });
 

@@ -8,6 +8,8 @@ import { createStore } from "./store";
  *  model it ran on. */
 export interface ContextUsage {
   tokens: number | null;
+  /** Harness-reported context limit in tokens; null/undefined when unreported. */
+  context_limit?: number | null;
   usage_model: string | null;
   /** Display name of `usage_model`; null when that route is gone or unnamed. */
   usage_model_alias: string | null;

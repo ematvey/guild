@@ -14,6 +14,7 @@
       "!client/src-tauri/gen",
       "!**/*.schema.json",
       "!protocol/fixtures",
+      "!deploy/kubernetes/guild/templates",
       "!**/*.md"
     ]
   },

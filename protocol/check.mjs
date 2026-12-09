@@ -77,9 +77,10 @@ async function main() {
 
   // Compatibility first: a break against a shipped client is the finding
   // that matters most, and fixtures edited to match it would hide nothing.
+  const allowBreaking = process.argv.includes("--allow-breaking");
   const newestStable = stableTag();
-  loadDeprecations(newestStable === undefined ? undefined : deprecationsAt(newestStable));
-  const compat = compatibility(schemas);
+  const workingDeprecations = loadDeprecations(newestStable === undefined ? undefined : deprecationsAt(newestStable));
+  const compat = compatibility(schemas, workingDeprecations.cutover, allowBreaking);
   if (compat.missing !== undefined) {
     // Without a baseline nothing holds the schemas to what installed clients
     // read. Locally that is a warning; in CI it is a failure.
@@ -811,6 +812,33 @@ function parseDeprecations(raw, where) {
   return entries;
 }
 
+function parseCutover(raw, where) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    fail(`${where} is not JSON: ${error.message}`);
+  }
+  const cutover = parsed.cutover ?? [];
+  if (!Array.isArray(cutover)) fail(`${where}: cutover is not an array`);
+  for (const [index, entry] of cutover.entries()) {
+    const at = `${where}: cutover ${index}`;
+    if (typeof entry?.target !== "string" || !/^(server->client|client->server) \S+$/.test(entry.target)) {
+      fail(`${at}: target is not "<direction> <definition or path>"`);
+    }
+    if (!DEPRECATION_KINDS.has(entry.kind)) {
+      fail(`${at}: kind is not one of ${[...DEPRECATION_KINDS].join(", ")}`);
+    }
+    if (typeof entry.release !== "string" || !/^\d+\.\d+\.\d+$/.test(entry.release)) {
+      fail(`${at}: release is not a stable version`);
+    }
+    if (typeof entry.reason !== "string" || entry.reason.trim() === "") {
+      fail(`${at}: reason must be a non-empty string`);
+    }
+  }
+  return cutover;
+}
+
 /// The declarations of the working tree. An entry the newest stable release
 /// does not already carry is new in this release: it must leave the full
 /// cooldown, so a typo or a too-short date fails before the release ships.
@@ -819,12 +847,13 @@ function loadDeprecations(shipped) {
   try {
     raw = readFileSync(DEPRECATIONS_PATH, "utf8");
   } catch {
-    return [];
+    return { entries: [], cutover: [] };
   }
   const entries = parseDeprecations(raw, "deprecations.json");
+  const cutover = parseCutover(raw, "deprecations.json");
   // Without a baseline every entry looks new; the compatibility check is
   // skipped there too, so only the syntax stands.
-  if (shipped === undefined) return entries;
+  if (shipped === undefined) return { entries, cutover };
   const declared = new Set(shipped.map((entry) => `${entry.target} ${entry.kind}`));
   const earliest = new Date(Date.now() + DEPRECATION_COOLDOWN_DAYS * DAY_MS);
   for (const entry of entries) {
@@ -837,7 +866,7 @@ function loadDeprecations(shipped) {
       );
     }
   }
-  return entries;
+  return { entries, cutover };
 }
 
 /// The newest stable release tag, or undefined when the history has none.
@@ -947,7 +976,7 @@ function deprecationVerdict(problem, baseline) {
   return { allowed: true, reason: `deprecated in ${version}` };
 }
 
-function compatibility(current) {
+function compatibility(current, cutover = [], allowBreaking = false) {
   let tag;
   try {
     tag = runGit(["tag", "--list", "client-v*", "--sort=-v:refname"])
@@ -1037,7 +1066,8 @@ function compatibility(current) {
       return;
     }
     if (typeSet(o) !== typeSet(n)) {
-      for (const dir of dirs) report(dir, where, "type", `type changed from ${typeSet(o) || "any"} to ${typeSet(n) || "any"}`);
+      for (const dir of dirs)
+        report(dir, where, "type", `type changed from ${typeSet(o) || "any"} to ${typeSet(n) || "any"}`);
     }
     if (o.const !== undefined && o.const !== n.const) {
       for (const dir of dirs)
@@ -1136,10 +1166,22 @@ function compatibility(current) {
     const verdict = deprecationVerdict(problem, tag);
     if (verdict.allowed) {
       allowed.push(`compat ${problem.dir} ${problem.where}: ${problem.message} (${verdict.reason})`);
-    } else {
-      const note = verdict.note === undefined ? "" : ` [${verdict.note}]`;
-      remaining.push(`compat ${problem.dir} ${problem.where}: ${problem.message}${note}`);
+      continue;
     }
+    const target = `${problem.dir} ${problem.where}`;
+    const cut = cutover.find((entry) => entry.target === target && entry.kind === problem.kind);
+    if (cut !== undefined) {
+      allowed.push(
+        `compat ${problem.dir} ${problem.where}: ${problem.message} (${cut.release} cutover: ${cut.reason})`,
+      );
+      continue;
+    }
+    if (allowBreaking) {
+      allowed.push(`compat ${problem.dir} ${problem.where}: ${problem.message} (--allow-breaking)`);
+      continue;
+    }
+    const note = verdict.note === undefined ? "" : ` [${verdict.note}]`;
+    remaining.push(`compat ${problem.dir} ${problem.where}: ${problem.message}${note}`);
   }
 
   return {
@@ -1148,7 +1190,7 @@ function compatibility(current) {
     allowed,
     note:
       `compatible with ${tag} (${compared} definition(s) compared)` +
-      (allowed.length === 0 ? "" : `, ${allowed.length} deprecated shape(s) removed`),
+      (allowed.length === 0 ? "" : `, ${allowed.length} approved breaking change(s)`),
   };
 }
 

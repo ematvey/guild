@@ -107,7 +107,6 @@ it("shows synced pins, keeps project threads in Recent, and hides archived proje
   expect(onPinChat).toHaveBeenCalledWith(liveChat.id, false);
 });
 
-
 it("keeps sidebar sections and project folders as the member left them when switching threads", () => {
   const folder = project("p-live", "Project folder");
   const pinned = { ...project("p-pin", "Pinned folder"), pinned_at: "2026-01-02T00:00:00Z" };

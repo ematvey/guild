@@ -42,9 +42,7 @@ export function ThreadList({
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
-        <p className="text-sm text-muted-foreground">
-          Threads are separate conversations with this agent.
-        </p>
+        <p className="text-sm text-muted-foreground">Threads are separate conversations with this agent.</p>
         <div className="flex-1" />
         <Button size="sm" onClick={() => void create()} disabled={creating || agent.status === "deleting"}>
           {creating ? <Loader2 className="animate-spin" /> : <MessageSquare />}

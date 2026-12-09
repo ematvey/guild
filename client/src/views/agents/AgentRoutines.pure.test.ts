@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { humanSchedule, scheduleLabel } from "./AgentRoutines";
+import { humanSchedule, isAutoPaused, scheduleLabel } from "./AgentRoutines";
 import { nextRunLabel } from "../../lib/relative-time";
 import type { AgentRoutine } from "./agents-api";
 import { makeRoutine } from "./test-fixtures";
@@ -49,5 +49,12 @@ describe("scheduleLabel", () => {
     const label = scheduleLabel(routine({ kind: "once", schedule: null, run_at: "2026-10-21T09:00:00.000Z" }));
     expect(label.startsWith("Once on ")).toBe(true);
     expect(label).not.toContain("2026-10-21T");
+  });
+
+  it("detects auto-paused routines from auto_paused_at or consecutive failures", () => {
+    expect(isAutoPaused(routine({ enabled: true, consecutive_failures: 3 }))).toBe(false);
+    expect(isAutoPaused(routine({ enabled: false, consecutive_failures: 1 }))).toBe(false);
+    expect(isAutoPaused(routine({ enabled: false, consecutive_failures: 3 }))).toBe(true);
+    expect(isAutoPaused(routine({ enabled: false, auto_paused_at: "2026-10-21T09:00:00.000Z" }))).toBe(true);
   });
 });

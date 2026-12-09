@@ -6,5 +6,7 @@ import "./styles.css";
 document.documentElement.dataset.surface = "control";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode><ControlApp /></React.StrictMode>,
+  <React.StrictMode>
+    <ControlApp />
+  </React.StrictMode>,
 );

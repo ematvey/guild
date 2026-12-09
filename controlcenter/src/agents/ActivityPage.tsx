@@ -2,13 +2,27 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Search } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
-import { ACTIVITY_CONVERSATION_PAGE, ACTIVITY_LIST_MAX, ACTIVITY_LIST_PAGE, type ConversationSnapshot } from "@guild/wire/rest";
 import {
-  AGENTS_ACTIVITY, activityListQuery, agentsRoutePath, parseAgentsRoute, type ActivityFilters, type ActivityPeriod, type AgentsRoute,
+  ACTIVITY_CONVERSATION_PAGE,
+  ACTIVITY_LIST_MAX,
+  ACTIVITY_LIST_PAGE,
+  type ConversationSnapshot,
+} from "@guild/wire/rest";
+import {
+  AGENTS_ACTIVITY,
+  activityListQuery,
+  agentsRoutePath,
+  parseAgentsRoute,
+  type ActivityFilters,
+  type ActivityPeriod,
+  type AgentsRoute,
 } from "../../../client/src/views/agents/agents-route";
 import { getConversation, getRun } from "../../../client/src/views/agents/agents-api";
 import {
-  retryActivityList, useActivityConversationUpdates, useActivityList, useActivityListError,
+  retryActivityList,
+  useActivityConversationUpdates,
+  useActivityList,
+  useActivityListError,
 } from "../../../client/src/views/agents/agents-store";
 import { ErrorState, InlineLoading, PageBody } from "../../../client/src/views/agents/agent-ui";
 import { PageHeader } from "../../../client/src/components/page-header";
@@ -27,7 +41,12 @@ const PERIODS: ActivityPeriod[] = ["24h", "7d", "30d"];
 const SEARCH_DEBOUNCE_MS = 300;
 
 export function ActivityPage({
-  filters, onFiltersChange, onNavigate, agentId, embedded = false, role,
+  filters,
+  onFiltersChange,
+  onNavigate,
+  agentId,
+  embedded = false,
+  role,
 }: {
   filters: ActivityFilters;
   onFiltersChange: (filters: ActivityFilters, options?: { replace?: boolean }) => void;
@@ -37,9 +56,8 @@ export function ActivityPage({
   embedded?: boolean;
   role: string;
 }) {
-  const listRoute: AgentsRoute = agentId === undefined
-    ? { view: "activity", filters }
-    : { view: "agent", agentId, tab: "activity", filters };
+  const listRoute: AgentsRoute =
+    agentId === undefined ? { view: "activity", filters } : { view: "agent", agentId, tab: "activity", filters };
   const query = activityListQuery(listRoute, role)!;
   const result = useActivityList(query);
   const listFailed = useActivityListError(query);
@@ -64,7 +82,9 @@ export function ActivityPage({
 
   const content = (
     <div className="space-y-4">
-      {!embedded && <PageHeader title="Activity" description="Inspect conversations, model calls, and tool activity." />}
+      {!embedded && (
+        <PageHeader title="Activity" description="Inspect conversations, model calls, and tool activity." />
+      )}
       <section className="console-panel">
         <div className="console-toolbar" aria-label="Activity filters">
           <label className="flex min-w-0 items-center gap-2 rounded-md border px-3">
@@ -78,10 +98,19 @@ export function ActivityPage({
               onChange={(event) => setSearch(event.target.value)}
             />
           </label>
-          <Select value={filters.period} onValueChange={(period) => changeFilters({ ...filters, period: period as ActivityPeriod })}>
-            <SelectTrigger aria-label="Activity period" className="w-24"><SelectValue /></SelectTrigger>
+          <Select
+            value={filters.period}
+            onValueChange={(period) => changeFilters({ ...filters, period: period as ActivityPeriod })}
+          >
+            <SelectTrigger aria-label="Activity period" className="w-24">
+              <SelectValue />
+            </SelectTrigger>
             <SelectContent>
-              {PERIODS.map((period) => <SelectItem key={period} value={period}>{period}</SelectItem>)}
+              {PERIODS.map((period) => (
+                <SelectItem key={period} value={period}>
+                  {period}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           {role === "admin" && (
@@ -102,7 +131,9 @@ export function ActivityPage({
             onRetry={retryActivityList}
           />
         ) : result === null ? (
-          <div className="p-4"><InlineLoading label="Loading conversations" /></div>
+          <div className="p-4">
+            <InlineLoading label="Loading conversations" />
+          </div>
         ) : result.conversations.length === 0 ? (
           <p className="p-5 text-sm text-muted-foreground">No conversations match the current filters.</p>
         ) : (
@@ -118,26 +149,49 @@ export function ActivityPage({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium">{row.title || "Untitled thread"}</span>
                       <span className="block truncate text-xs text-muted-foreground">
-                        {[row.owner.display_name || row.owner.email, row.agent?.name, row.internal ? "Background" : null].filter(Boolean).join(" · ")}
+                        {[
+                          row.owner.display_name || row.owner.email,
+                          row.agent?.name,
+                          row.internal ? "Background" : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </span>
                     </span>
-                    <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">{count(row.messages, "message")}</span>
+                    <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">
+                      {count(row.messages, "message")}
+                    </span>
                     <span className="hidden text-xs tabular-nums text-muted-foreground lg:block">
                       {count(row.calls, "model call")} · {count(row.tool_calls, "tool call")}
                       {row.errors > 0 && ` · ${row.errors} failed`}
                     </span>
-                    <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">{money(row.cost_usd)}</span>
-                    <time className="text-xs text-muted-foreground" dateTime={row.last_activity_at}>{time(row.last_activity_at)}</time>
+                    <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">
+                      {money(row.cost_usd)}
+                    </span>
+                    <time className="text-xs text-muted-foreground" dateTime={row.last_activity_at}>
+                      {time(row.last_activity_at)}
+                    </time>
                     <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
                   </button>
                 </li>
               ))}
             </ul>
-            {result.conversations.length < result.total && (query.limit < ACTIVITY_LIST_MAX ? (
-              <Button variant="ghost" onClick={() => onFiltersChange({
-                ...filters, limit: Math.min(ACTIVITY_LIST_MAX, query.limit + ACTIVITY_LIST_PAGE),
-              })}>Load more conversations</Button>
-            ) : <p className="text-sm text-muted-foreground">Narrow the filters to see more conversations.</p>)}
+            {result.conversations.length < result.total &&
+              (query.limit < ACTIVITY_LIST_MAX ? (
+                <Button
+                  variant="ghost"
+                  onClick={() =>
+                    onFiltersChange({
+                      ...filters,
+                      limit: Math.min(ACTIVITY_LIST_MAX, query.limit + ACTIVITY_LIST_PAGE),
+                    })
+                  }
+                >
+                  Load more conversations
+                </Button>
+              ) : (
+                <p className="text-sm text-muted-foreground">Narrow the filters to see more conversations.</p>
+              ))}
           </>
         )}
       </section>
@@ -148,7 +202,12 @@ export function ActivityPage({
 }
 
 export function ConversationPage({
-  chatId, onNavigate, preview, previewFull, activityReturn, onResync,
+  chatId,
+  onNavigate,
+  preview,
+  previewFull,
+  activityReturn,
+  onResync,
 }: {
   chatId: string;
   activityReturn?: string;
@@ -165,13 +224,24 @@ export function ConversationPage({
   const [atBottom, setAtBottom] = useState(true);
   const pane = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const restore = useRef<{ chatId: string | null; top: number; atBottom: boolean } | null>({ chatId, top: 0, atBottom: true });
+  const restore = useRef<{ chatId: string | null; top: number; atBottom: boolean } | null>({
+    chatId,
+    top: 0,
+    atBottom: true,
+  });
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const detail = snapshot?.detail;
   const blocks = useMemo(() => eventsToBlocks(detail?.events ?? []), [detail?.events]);
   const scroll = useScrollPin({
-    pane, stick, setAtBottom, scrollRestoreRef: restore, earlierAnchor: anchor,
-    displayedChatId: chatId, blocks, repinKeys: [detail?.has_more], onNearTop: () => {},
+    pane,
+    stick,
+    setAtBottom,
+    scrollRestoreRef: restore,
+    earlierAnchor: anchor,
+    displayedChatId: chatId,
+    blocks,
+    repinKeys: [detail?.has_more],
+    onNearTop: () => {},
   });
 
   useActivityConversationUpdates(({ chat_id, detail: newest }) => {
@@ -184,7 +254,14 @@ export function ConversationPage({
         return { detail: newest, socket: true };
       }
       const prefix = older.events.filter((event) => event.seq < first);
-      return { detail: { ...newest, events: [...prefix, ...newest.events], has_more: prefix.length ? older.has_more : newest.has_more }, socket: true };
+      return {
+        detail: {
+          ...newest,
+          events: [...prefix, ...newest.events],
+          has_more: prefix.length ? older.has_more : newest.has_more,
+        },
+        socket: true,
+      };
     });
   });
 
@@ -192,12 +269,14 @@ export function ConversationPage({
     let live = true;
     void getConversation(chatId, { limit: ACTIVITY_CONVERSATION_PAGE })
       .then((page) => {
-        if (live) setSnapshot((current) => current?.socket ? current : { detail: page, socket: false });
+        if (live) setSnapshot((current) => (current?.socket ? current : { detail: page, socket: false }));
       })
       .catch((cause: unknown) => {
         if (live) setError(cause instanceof Error ? cause.message : String(cause));
       });
-    return () => { live = false; };
+    return () => {
+      live = false;
+    };
   }, [chatId]);
 
   function loadEarlier() {
@@ -222,35 +301,50 @@ export function ConversationPage({
   }
 
   const row = detail?.conversation;
-  const origin = activityReturn ?? (row?.internal
-    ? agentsRoutePath({ ...AGENTS_ACTIVITY, filters: { ...AGENTS_ACTIVITY.filters, background: true } })
-    : undefined);
+  const origin =
+    activityReturn ??
+    (row?.internal
+      ? agentsRoutePath({ ...AGENTS_ACTIVITY, filters: { ...AGENTS_ACTIVITY.filters, background: true } })
+      : undefined);
   const open = (id: string, ref?: PreviewRef, full?: true) =>
     onNavigate({ view: "chat", chatId: id, activityReturn: origin, preview: ref, previewFull: full });
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
-        <Button variant="ghost" size="icon" aria-label="Back to Activity" onClick={() => onNavigate((origin && parseAgentsRoute(origin)) || AGENTS_ACTIVITY)}>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Back to Activity"
+          onClick={() => onNavigate((origin && parseAgentsRoute(origin)) || AGENTS_ACTIVITY)}
+        >
           <ArrowLeft />
         </Button>
         <div className="min-w-0">
           <h1 className="truncate text-base font-medium">{row?.title || "Conversation"}</h1>
-          {row && <p className="text-xs text-muted-foreground">
-            {[row.owner.display_name || row.owner.email, row.agent?.name].filter(Boolean).join(" · ")}
-          </p>}
+          {row && (
+            <p className="text-xs text-muted-foreground">
+              {[row.owner.display_name || row.owner.email, row.agent?.name].filter(Boolean).join(" · ")}
+            </p>
+          )}
         </div>
         {!!detail?.related_threads?.length && (
           <Select onValueChange={(id) => open(id)}>
-            <SelectTrigger aria-label="Related conversations" className="w-40"><SelectValue placeholder="Related threads" /></SelectTrigger>
+            <SelectTrigger aria-label="Related conversations" className="w-40">
+              <SelectValue placeholder="Related threads" />
+            </SelectTrigger>
             <SelectContent>
               {detail.related_threads.map((thread) => (
-                <SelectItem key={thread.id} value={thread.id}>{thread.title || "Untitled thread"}</SelectItem>
+                <SelectItem key={thread.id} value={thread.id}>
+                  {thread.title || "Untitled thread"}
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>
         )}
         {row?.thread?.parent_chat_id && (
-          <Button variant="ghost" size="sm" onClick={() => open(row.thread!.parent_chat_id!)}>Parent thread</Button>
+          <Button variant="ghost" size="sm" onClick={() => open(row.thread!.parent_chat_id!)}>
+            Parent thread
+          </Button>
         )}
       </div>
       {snapshot?.detail === null || (snapshot === null && error !== null) ? (
@@ -285,16 +379,18 @@ export function ConversationPage({
               />
             </PreviewProvider>
           </div>
-          {preview && <PreviewPane
-            tabs={[{ ref: preview }]}
-            active={preview}
-            full={previewFull === true}
-            isMobile={false}
-            onSelect={(ref) => open(chatId, ref)}
-            onClose={() => open(chatId)}
-            onCloseAll={() => open(chatId)}
-            onToggleFull={() => open(chatId, preview, previewFull ? undefined : true)}
-          />}
+          {preview && (
+            <PreviewPane
+              tabs={[{ ref: preview }]}
+              active={preview}
+              full={previewFull === true}
+              isMobile={false}
+              onSelect={(ref) => open(chatId, ref)}
+              onClose={() => open(chatId)}
+              onCloseAll={() => open(chatId)}
+              onToggleFull={() => open(chatId, preview, previewFull ? undefined : true)}
+            />
+          )}
         </div>
       )}
     </div>
@@ -302,16 +398,25 @@ export function ConversationPage({
 }
 
 /** Older Activity links open the conversation that contains the Run. */
-export function ActivityRunLink({ runId, onNavigate }: {
+export function ActivityRunLink({
+  runId,
+  onNavigate,
+}: {
   runId: string;
   onNavigate: (route: AgentsRoute, options?: { replace?: boolean }) => void;
 }) {
   useEffect(() => {
     let live = true;
-    void getRun(runId).then(({ thread }) => {
-      if (live) onNavigate(thread ? { view: "chat", chatId: thread.chat_id } : AGENTS_ACTIVITY, { replace: true });
-    }).catch(() => { if (live) onNavigate(AGENTS_ACTIVITY, { replace: true }); });
-    return () => { live = false; };
+    void getRun(runId)
+      .then(({ thread }) => {
+        if (live) onNavigate(thread ? { view: "chat", chatId: thread.chat_id } : AGENTS_ACTIVITY, { replace: true });
+      })
+      .catch(() => {
+        if (live) onNavigate(AGENTS_ACTIVITY, { replace: true });
+      });
+    return () => {
+      live = false;
+    };
   }, [runId, onNavigate]);
   return <InlineLoading label="Opening conversation" />;
 }

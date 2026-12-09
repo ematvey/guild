@@ -321,7 +321,6 @@ describe("publishedLabel (the versions table's Published cell)", () => {
   });
 });
 
-
 describe("actionVariant (the top bar's per-action button style)", () => {
   it("installs and pin updates are primary, unpublish is ghost, the rest outline", () => {
     expect(actionVariant("Install")).toBe("default");

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-// The context meter reads the pushed usage and the pushed model list: it
-// never fetches, and a frame repaints it.
+// The context meter reads strictly from the pushed Harness occupancy report
+// (tokens + context_limit > 0): it never fetches and never falls back to a
+// static model catalog window.
 import { act, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyContextUsage, clearContextUsage } from "../lib/context-usage-store";
@@ -17,25 +18,49 @@ describe("ContextRing", () => {
     vi.unstubAllGlobals();
   });
 
-  it("paints the pushed usage over the measured model's window without a request", () => {
+  it("paints strictly from Harness tokens and context_limit without fetching", () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
-    applyModelList([{ id: "m", alias: "Model", context_window: 10_000 }]);
     const { container } = render(<ContextRing chatId="c1" />);
     expect(label(container)).toBe("");
 
-    act(() => applyContextUsage("c1", { tokens: 2_500, usage_model: "m", usage_model_alias: "Model" }));
-    expect(label(container)).toBe("Historical context: ~2.5K / 10K tokens (25%)");
+    act(() =>
+      applyContextUsage("c1", {
+        tokens: 2_500,
+        context_limit: 10_000,
+        usage_model: "m",
+        usage_model_alias: "Model",
+      }),
+    );
+    expect(label(container)).toBe("Context: ~2.5K / 10K tokens (25%)");
 
-    act(() => applyContextUsage("c1", { tokens: null, usage_model: null, usage_model_alias: null }));
+    // Invalidation after compaction or Session replacement hides the meter.
+    act(() =>
+      applyContextUsage("c1", {
+        tokens: null,
+        context_limit: null,
+        usage_model: null,
+        usage_model_alias: null,
+      }),
+    );
     expect(label(container)).toBe("");
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("shows historical token counts when the model is absent from the catalog", () => {
-    applyModelList([]);
+  it("hides the meter when context_limit is absent or non-positive even if models exist", () => {
+    applyModelList([{ id: "m", alias: "Model", context_window: 10_000 }]);
     applyContextUsage("c1", { tokens: 5_000, usage_model: "m", usage_model_alias: "Model" });
     const { container } = render(<ContextRing chatId="c1" />);
-    expect(label(container)).toBe("Historical context: ~5K tokens");
+    expect(label(container)).toBe("");
+
+    act(() =>
+      applyContextUsage("c1", {
+        tokens: 5_000,
+        context_limit: 0,
+        usage_model: "m",
+        usage_model_alias: "Model",
+      }),
+    );
+    expect(label(container)).toBe("");
   });
 });

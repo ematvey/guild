@@ -1,0 +1,1360 @@
+package threads
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/internal/auth"
+	"guild.dev/server/internal/crypto"
+	"guild.dev/server/internal/db"
+)
+
+const (
+	// ThreadStateEventLimit is the default tail window size for ThreadState snapshots.
+	ThreadStateEventLimit = 120
+	// ThreadStateByteBudget bounds serialized event bytes in a ThreadState frame.
+	ThreadStateByteBudget = 512 * 1024
+	// SessionRestoredSummary is the canonical durable event summary on Session replacement (G05).
+	SessionRestoredSummary = "Session was restored from transcript"
+)
+
+// Store manages Threads, durable events, Turn commands, attachments, tool artifacts,
+// context occupancy, and PostgreSQL usage events.
+type Store struct {
+	pool   *pgxpool.Pool
+	online OnlineChecker
+}
+
+// NewStore creates a threads Store backed by pool.
+func NewStore(pool *pgxpool.Pool, online OnlineChecker) *Store {
+	return &Store{pool: pool, online: online}
+}
+
+// Pool exposes the underlying pgxpool for coordinated transactions.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
+// SetOnlineChecker sets or updates the paired-Machine presence checker.
+func (s *Store) SetOnlineChecker(online OnlineChecker) { s.online = online }
+
+// CreateChat inserts a new Thread row and notifies workspace listeners.
+func (s *Store) CreateChat(ctx context.Context, orgID, userID string, title *string, projectID *string) (*ChatRow, error) {
+	id := crypto.UUIDv7()
+	var cleanTitle *string
+	if title != nil {
+		if t := strings.TrimSpace(*title); t != "" {
+			cleanTitle = &t
+		}
+	}
+
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var machineID, machineLabel *string
+		if projectID != nil && *projectID != "" {
+			var mid string
+			var lbl *string
+			err := tx.QueryRow(ctx,
+				`SELECT p.machine_id, m.label
+				 FROM projects p
+				 LEFT JOIN machines m ON m.machine_id = p.machine_id
+				 WHERE p.id = $1 AND p.org_id = $2 AND p.user_id = $3 AND p.archived_at IS NULL`,
+				*projectID, orgID, userID,
+			).Scan(&mid, &lbl)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound("no such project")
+			}
+			if err != nil {
+				return err
+			}
+			machineID = &mid
+			machineLabel = lbl
+		}
+
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO chats (id, org_id, user_id, title, project_id, machine_id, machine_label)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			id, orgID, userID, cleanTitle, projectID, machineID, machineLabel,
+		); err != nil {
+			return err
+		}
+		return notifyWorkspaceTx(ctx, tx, orgID, userID, []string{"chats"})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetChatListRow(ctx, orgID, userID, id)
+}
+
+// GetChat checks that chatID exists in orgID and is readable by user (owner or org admin).
+func (s *Store) GetChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, error) {
+	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, true)
+	if err != nil {
+		return nil, err
+	}
+	if row.UserID != user.ID && user.Role != "admin" {
+		return nil, ErrNotFound("no such thread")
+	}
+	return row, nil
+}
+
+// GetOwnChat checks that chatID exists, is not deleted, and belongs to user.
+func (s *Store) GetOwnChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, error) {
+	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, false)
+	if err != nil {
+		return nil, err
+	}
+	if row.UserID != user.ID || row.Deleted {
+		return nil, ErrNotFound("no such thread")
+	}
+	return row, nil
+}
+
+// GetChatListRow loads a single Thread formatted as a sidebar ChatRow.
+func (s *Store) GetChatListRow(ctx context.Context, orgID, viewerUserID, chatID string) (*ChatRow, error) {
+	return s.loadChatRow(ctx, orgID, viewerUserID, chatID, true)
+}
+
+func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID string, includeDeleted bool) (*ChatRow, error) {
+	deletedClause := "AND c.deleted_at IS NULL"
+	if includeDeleted {
+		deletedClause = ""
+	}
+	query := fmt.Sprintf(`
+		SELECT c.id::text, c.org_id::text, c.user_id::text, c.title, c.created_at,
+		       c.machine_id, c.machine_label, c.generating,
+		       c.project_id::text, p.name, pm.label,
+		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
+		       c.pinned_at IS NOT NULL, c.pin_rank,
+		       c.kagent_agent, c.kagent_session_id,
+		       COALESCE(at.type, 'user'),
+		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at),
+		       EXISTS (
+		         SELECT 1 FROM thread_events e
+		         WHERE e.chat_id = c.id AND e.type = 'assistant_message'
+		           AND e.seq > COALESCE((SELECT r.last_read_seq FROM chat_reads r WHERE r.chat_id = c.id AND r.user_id = $3), 0)
+		       ) AS unread
+		FROM chats c
+		LEFT JOIN projects p ON p.id = c.project_id
+		LEFT JOIN machines pm ON pm.machine_id = p.machine_id
+		LEFT JOIN agent_threads at ON at.chat_id = c.id
+		WHERE c.id = $1 AND c.org_id = $2 %s
+	`, deletedClause)
+
+	var r ChatRow
+	var createdAt, lastActivity time.Time
+	var unread bool
+	err := s.pool.QueryRow(ctx, query, chatID, orgID, viewerUserID).Scan(
+		&r.ID, &r.OrgID, &r.UserID, &r.Title, &createdAt,
+		&r.MachineID, &r.MachineLabel, &r.Generating,
+		&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
+		&r.Archived, &r.Deleted, &r.Pinned, &r.PinRank,
+		&r.KagentAgent, &r.KagentSessionID, &r.Type,
+		&lastActivity, &unread,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound("no such thread")
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+	r.LastActivityAt = lastActivity.UTC().Format(time.RFC3339Nano)
+	r.Unread = unread && !r.Generating
+	r.Working = r.Generating
+	if r.MachineID != nil && *r.MachineID != "" && s.online != nil {
+		r.MachineOnline = s.online.MachineOnline(*r.MachineID)
+	}
+	return &r, nil
+}
+
+// ListChats lists active or archived non-deleted Threads for (orgID, userID).
+func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bool) ([]ChatRow, error) {
+	archiveFilter := "c.archived_at IS NULL"
+	if archived {
+		archiveFilter = "c.archived_at IS NOT NULL"
+	}
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT c.id::text, c.org_id::text, c.user_id::text, c.title, c.created_at,
+		       c.machine_id, c.machine_label, c.generating,
+		       c.project_id::text, p.name, pm.label,
+		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
+		       c.pinned_at IS NOT NULL, c.pin_rank,
+		       c.kagent_agent, c.kagent_session_id,
+		       COALESCE(at.type, 'user'),
+		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at) AS last_activity,
+		       EXISTS (
+		         SELECT 1 FROM thread_events e
+		         WHERE e.chat_id = c.id AND e.type = 'assistant_message'
+		           AND e.seq > COALESCE((SELECT r.last_read_seq FROM chat_reads r WHERE r.chat_id = c.id AND r.user_id = $2), 0)
+		       ) AS unread
+		FROM chats c
+		LEFT JOIN projects p ON p.id = c.project_id
+		LEFT JOIN machines pm ON pm.machine_id = p.machine_id
+		LEFT JOIN agent_threads at ON at.chat_id = c.id
+		WHERE c.org_id = $1 AND c.user_id = $2
+		  AND c.deleted_at IS NULL
+		  AND %s
+		  AND (at.type IS NULL OR at.type = 'user')
+		ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pin_rank ASC NULLS LAST, last_activity DESC
+	`, archiveFilter), orgID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChatRow, 0)
+	for rows.Next() {
+		var r ChatRow
+		var createdAt, lastActivity time.Time
+		var unread bool
+		if err := rows.Scan(
+			&r.ID, &r.OrgID, &r.UserID, &r.Title, &createdAt,
+			&r.MachineID, &r.MachineLabel, &r.Generating,
+			&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
+			&r.Archived, &r.Deleted, &r.Pinned, &r.PinRank,
+			&r.KagentAgent, &r.KagentSessionID, &r.Type,
+			&lastActivity, &unread,
+		); err != nil {
+			return nil, err
+		}
+		r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+		r.LastActivityAt = lastActivity.UTC().Format(time.RFC3339Nano)
+		r.Unread = unread && !r.Generating
+		r.Working = r.Generating
+		if r.MachineID != nil && *r.MachineID != "" && s.online != nil {
+			r.MachineOnline = s.online.MachineOnline(*r.MachineID)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// UpdateChat updates title, archive state, and/or pin state on a Thread owned by user.
+func (s *Store) UpdateChat(ctx context.Context, orgID, chatID string, user *auth.User, titleSet bool, title *string, archived *bool, pinned *bool) (*ChatRow, error) {
+	if _, err := s.GetOwnChat(ctx, orgID, chatID, user); err != nil {
+		return nil, err
+	}
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if titleSet {
+			if _, err := tx.Exec(ctx, `UPDATE chats SET title = $2 WHERE id = $1 AND org_id = $3`, chatID, title, orgID); err != nil {
+				return err
+			}
+			_, _ = tx.Exec(ctx, `UPDATE agent_threads SET title = COALESCE($2, ''), title_locked = true WHERE chat_id = $1`, chatID, title)
+		}
+		if archived != nil {
+			if *archived {
+				if _, err := tx.Exec(ctx, `UPDATE chats SET archived_at = COALESCE(archived_at, now()) WHERE id = $1 AND org_id = $2`, chatID, orgID); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `UPDATE chats SET archived_at = NULL WHERE id = $1 AND org_id = $2`, chatID, orgID); err != nil {
+					return err
+				}
+			}
+		}
+		if pinned != nil {
+			if *pinned {
+				if _, err := tx.Exec(ctx,
+					`UPDATE chats SET pinned_at = COALESCE(pinned_at, now()),
+					 pin_rank = COALESCE(pin_rank, (SELECT COALESCE(MAX(pin_rank), 0) + 1 FROM chats WHERE org_id = $2 AND user_id = $3 AND pinned_at IS NOT NULL))
+					 WHERE id = $1 AND org_id = $2`,
+					chatID, orgID, user.ID,
+				); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `UPDATE chats SET pinned_at = NULL, pin_rank = NULL WHERE id = $1 AND org_id = $2`, chatID, orgID); err != nil {
+					return err
+				}
+			}
+		}
+		parts := []string{"chats"}
+		if archived != nil {
+			parts = append(parts, "archived")
+		}
+		return notifyWorkspaceTx(ctx, tx, orgID, user.ID, parts)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetChatListRow(ctx, orgID, user.ID, chatID)
+}
+
+// SetGeneratedTitle sets a generated title if the chat currently has no title.
+func (s *Store) SetGeneratedTitle(ctx context.Context, orgID, chatID, title string) (bool, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return false, nil
+	}
+	var updated bool
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var userID string
+		err := tx.QueryRow(ctx,
+			`UPDATE chats SET title = $3
+			 WHERE id = $1 AND org_id = $2 AND (title IS NULL OR btrim(title) = '')
+			 RETURNING user_id::text`,
+			chatID, orgID, title,
+		).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		updated = true
+		_, _ = tx.Exec(ctx, `UPDATE agent_threads SET title = $2 WHERE chat_id = $1 AND NOT title_locked`, chatID, title)
+		return notifyWorkspaceTx(ctx, tx, orgID, userID, []string{"chats"})
+	})
+	return updated, err
+}
+
+// FirstMessageForTitle returns the first user_message text if the chat has no title yet.
+func (s *Store) FirstMessageForTitle(ctx context.Context, orgID, chatID string) (string, error) {
+	var title *string
+	if err := s.pool.QueryRow(ctx, `SELECT title FROM chats WHERE id = $1 AND org_id = $2`, chatID, orgID).Scan(&title); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	if title != nil && strings.TrimSpace(*title) != "" {
+		return "", nil
+	}
+	var content string
+	err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(payload->>'content', '') FROM thread_events
+		 WHERE chat_id = $1 AND type = 'user_message' ORDER BY seq ASC LIMIT 1`,
+		chatID,
+	).Scan(&content)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return strings.TrimSpace(content), err
+}
+
+// DeleteChat soft-deletes a Thread owned by user.
+func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, error) {
+	if _, err := s.GetOwnChat(ctx, orgID, chatID, user); err != nil {
+		return nil, err
+	}
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`UPDATE chats SET deleted_at = COALESCE(deleted_at, now()), generating = false
+			 WHERE id = $1 AND org_id = $2`,
+			chatID, orgID,
+		); err != nil {
+			return err
+		}
+		_, _ = tx.Exec(ctx,
+			`UPDATE turn_commands SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
+			 WHERE chat_id = $1 AND status IN ('pending', 'submitted')`,
+			chatID,
+		)
+		return notifyWorkspaceTx(ctx, tx, orgID, user.ID, []string{"chats", "archived"})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetChatListRow(ctx, orgID, user.ID, chatID)
+}
+
+// SetProject binds or unbinds a paired-Machine Project on a Thread.
+func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth.User, projectID *string) (*ChatRow, error) {
+	if _, err := s.GetOwnChat(ctx, orgID, chatID, user); err != nil {
+		return nil, err
+	}
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if projectID == nil || *projectID == "" {
+			if _, err := tx.Exec(ctx,
+				`UPDATE chats SET project_id = NULL, machine_id = NULL, machine_label = NULL
+				 WHERE id = $1 AND org_id = $2`,
+				chatID, orgID,
+			); err != nil {
+				return err
+			}
+		} else {
+			var machineID string
+			var label *string
+			err := tx.QueryRow(ctx,
+				`SELECT p.machine_id, m.label FROM projects p
+				 LEFT JOIN machines m ON m.machine_id = p.machine_id
+				 WHERE p.id = $1 AND p.org_id = $2 AND p.user_id = $3 AND p.archived_at IS NULL`,
+				*projectID, orgID, user.ID,
+			).Scan(&machineID, &label)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound("no such project")
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`UPDATE chats SET project_id = $3, machine_id = $4, machine_label = $5
+				 WHERE id = $1 AND org_id = $2`,
+				chatID, orgID, *projectID, machineID, label,
+			); err != nil {
+				return err
+			}
+		}
+		if err := db.Notify(ctx, tx, "guild_thread_committed", chatID); err != nil {
+			return err
+		}
+		return notifyWorkspaceTx(ctx, tx, orgID, user.ID, []string{"chats"})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetChatListRow(ctx, orgID, user.ID, chatID)
+}
+
+// GetApprovalPolicy returns the Thread's per-chat approval policy default (or nil).
+func (s *Store) GetApprovalPolicy(ctx context.Context, orgID, chatID string, user *auth.User) (*string, error) {
+	if _, err := s.GetChat(ctx, orgID, chatID, user); err != nil {
+		return nil, err
+	}
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `SELECT approval FROM chats WHERE id = $1 AND org_id = $2`, chatID, orgID).Scan(&raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var parsed struct {
+		Default *string `json:"default"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, nil
+	}
+	return parsed.Default, nil
+}
+
+// SetApprovalPolicy updates the Thread's per-chat approval policy.
+func (s *Store) SetApprovalPolicy(ctx context.Context, orgID, chatID string, user *auth.User, mode *string) error {
+	if _, err := s.GetOwnChat(ctx, orgID, chatID, user); err != nil {
+		return err
+	}
+	var val any
+	if mode != nil {
+		b, _ := json.Marshal(map[string]string{"default": *mode})
+		val = string(b)
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE chats SET approval = $3::jsonb WHERE id = $1 AND org_id = $2`, chatID, orgID, val)
+	return err
+}
+
+// MarkRead records user's read marker up to the Thread's latest event sequence.
+func (s *Store) MarkRead(ctx context.Context, orgID, chatID string, user *auth.User) error {
+	if _, err := s.GetChat(ctx, orgID, chatID, user); err != nil {
+		return err
+	}
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var maxSeq *int64
+		if err := tx.QueryRow(ctx, `SELECT MAX(seq) FROM thread_events WHERE chat_id = $1`, chatID).Scan(&maxSeq); err != nil {
+			return err
+		}
+		if maxSeq == nil {
+			return nil
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO chat_reads (chat_id, user_id, last_read_seq) VALUES ($1, $2, $3)
+			 ON CONFLICT (chat_id, user_id) DO UPDATE SET last_read_seq = GREATEST(chat_reads.last_read_seq, EXCLUDED.last_read_seq)`,
+			chatID, user.ID, *maxSeq,
+		); err != nil {
+			return err
+		}
+		return notifyWorkspaceTx(ctx, tx, orgID, user.ID, []string{"chats"})
+	})
+}
+
+// ReorderPin moves pinned chatID before or after anchorID in the user's pinned sidebar order.
+func (s *Store) ReorderPin(ctx context.Context, orgID, userID, chatID, anchorID string, after bool) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx,
+			`SELECT id::text FROM chats
+			 WHERE org_id = $1 AND user_id = $2 AND pinned_at IS NOT NULL AND deleted_at IS NULL
+			 ORDER BY pin_rank ASC NULLS LAST, pinned_at ASC, id ASC FOR UPDATE`,
+			orgID, userID,
+		)
+		if err != nil {
+			return err
+		}
+		var order []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			order = append(order, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		foundTarget, foundAnchor := false, false
+		var filtered []string
+		for _, id := range order {
+			if id == chatID {
+				foundTarget = true
+				continue
+			}
+			if id == anchorID {
+				foundAnchor = true
+			}
+			filtered = append(filtered, id)
+		}
+		if !foundTarget || !foundAnchor {
+			return ErrNotFound("pinned thread not found")
+		}
+		reordered := make([]string, 0, len(order))
+		for _, id := range filtered {
+			if id == anchorID {
+				if after {
+					reordered = append(reordered, id, chatID)
+				} else {
+					reordered = append(reordered, chatID, id)
+				}
+			} else {
+				reordered = append(reordered, id)
+			}
+		}
+		for idx, id := range reordered {
+			if _, err := tx.Exec(ctx, `UPDATE chats SET pin_rank = $2 WHERE id = $1`, id, idx+1); err != nil {
+				return err
+			}
+		}
+		return notifyWorkspaceTx(ctx, tx, orgID, userID, []string{"chats"})
+	})
+}
+
+// LastEventSeq returns the highest thread_events.seq for chatID, or nil if empty.
+func (s *Store) LastEventSeq(ctx context.Context, chatID string) (*int64, error) {
+	var seq *int64
+	if err := s.pool.QueryRow(ctx, `SELECT MAX(seq) FROM thread_events WHERE chat_id = $1`, chatID).Scan(&seq); err != nil {
+		return nil, err
+	}
+	return seq, nil
+}
+
+// ReadSeq returns the user's last_read_seq for chatID, or nil if never read.
+func (s *Store) ReadSeq(ctx context.Context, userID, chatID string) (*int64, error) {
+	var seq int64
+	err := s.pool.QueryRow(ctx, `SELECT last_read_seq FROM chat_reads WHERE chat_id = $1 AND user_id = $2`, chatID, userID).Scan(&seq)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &seq, nil
+}
+
+// Watermark returns the global monotonic sequence watermark of thread_events.
+func (s *Store) Watermark(ctx context.Context) (int64, error) {
+	var seq int64
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM thread_events`).Scan(&seq)
+	return seq, err
+}
+
+// AppendEvent inserts one durable event idempotently by eventID and notifies guild_thread_committed.
+func (s *Store) AppendEvent(ctx context.Context, chatID, eventID, eventType string, payload any) (*ThreadEventRow, bool, error) {
+	if eventID == "" {
+		eventID = crypto.UUIDv7()
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false, fmt.Errorf("marshal thread event: %w", err)
+	}
+	var out ThreadEventRow
+	var inserted bool
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var row *ThreadEventRow
+		var ins bool
+		row, ins, err = AppendEventTx(ctx, tx, chatID, eventID, eventType, raw)
+		if err != nil {
+			return err
+		}
+		out = *row
+		inserted = ins
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return &out, inserted, nil
+}
+
+// AppendEventTx inserts an event inside an existing transaction and emits guild_thread_committed.
+func AppendEventTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType string, payload []byte) (*ThreadEventRow, bool, error) {
+	if eventID == "" {
+		eventID = crypto.UUIDv7()
+	}
+	tag, err := tx.Exec(ctx,
+		`INSERT INTO thread_events (id, chat_id, type, payload)
+		 VALUES ($1, $2, $3, $4::jsonb)
+		 ON CONFLICT (id) DO NOTHING`,
+		eventID, chatID, eventType, string(payload),
+	)
+	if err != nil {
+		return nil, false, err
+	}
+	inserted := tag.RowsAffected() == 1
+	var out ThreadEventRow
+	var createdAt time.Time
+	if err := tx.QueryRow(ctx,
+		`SELECT id::text, chat_id::text, seq, payload, created_at FROM thread_events WHERE id = $1`,
+		eventID,
+	).Scan(&out.ID, &out.ChatID, &out.Seq, &out.Event, &createdAt); err != nil {
+		return nil, false, err
+	}
+	out.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+	if inserted {
+		if err := db.Notify(ctx, tx, "guild_thread_committed", chatID); err != nil {
+			return nil, false, err
+		}
+	}
+	return &out, inserted, nil
+}
+
+// ListEvents returns all durable thread_events for chatID in ascending seq order.
+func (s *Store) ListEvents(ctx context.Context, orgID, chatID string) ([]ThreadEventRow, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT e.id::text, e.chat_id::text, e.seq, e.payload, e.created_at
+		 FROM thread_events e
+		 JOIN chats c ON c.id = e.chat_id
+		 WHERE c.org_id = $1 AND e.chat_id = $2
+		 ORDER BY e.seq ASC`,
+		orgID, chatID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEventRows(rows)
+}
+
+// ListEventPage returns a bounded page of thread_events (ascending seq order) plus hasMore.
+func (s *Store) ListEventPage(ctx context.Context, orgID, chatID string, beforeSeq *int64, limit int) ([]ThreadEventRow, bool, error) {
+	if limit < 1 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	var rows pgx.Rows
+	var err error
+	if beforeSeq != nil {
+		rows, err = s.pool.Query(ctx,
+			`SELECT e.id::text, e.chat_id::text, e.seq, e.payload, e.created_at
+			 FROM thread_events e
+			 JOIN chats c ON c.id = e.chat_id
+			 WHERE c.org_id = $1 AND e.chat_id = $2 AND e.seq < $3
+			 ORDER BY e.seq DESC LIMIT $4`,
+			orgID, chatID, *beforeSeq, limit+1,
+		)
+	} else {
+		rows, err = s.pool.Query(ctx,
+			`SELECT e.id::text, e.chat_id::text, e.seq, e.payload, e.created_at
+			 FROM thread_events e
+			 JOIN chats c ON c.id = e.chat_id
+			 WHERE c.org_id = $1 AND e.chat_id = $2
+			 ORDER BY e.seq DESC LIMIT $3`,
+			orgID, chatID, limit+1,
+		)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	desc, err := scanEventRows(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(desc) > limit
+	if hasMore {
+		desc = desc[:limit]
+	}
+	// Reverse to ascending seq order.
+	for i, j := 0, len(desc)-1; i < j; i, j = i+1, j-1 {
+		desc[i], desc[j] = desc[j], desc[i]
+	}
+	return desc, hasMore, nil
+}
+
+// EventsAfterSeq returns all durable events on chatID with seq > afterSeq in ascending order.
+func (s *Store) EventsAfterSeq(ctx context.Context, orgID, chatID string, afterSeq int64) ([]ThreadEventRow, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT e.id::text, e.chat_id::text, e.seq, e.payload, e.created_at
+		 FROM thread_events e
+		 JOIN chats c ON c.id = e.chat_id
+		 WHERE c.org_id = $1 AND e.chat_id = $2 AND e.seq > $3
+		 ORDER BY e.seq ASC`,
+		orgID, chatID, afterSeq,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEventRows(rows)
+}
+
+func scanEventRows(rows pgx.Rows) ([]ThreadEventRow, error) {
+	out := make([]ThreadEventRow, 0)
+	for rows.Next() {
+		var r ThreadEventRow
+		var createdAt time.Time
+		if err := rows.Scan(&r.ID, &r.ChatID, &r.Seq, &r.Event, &createdAt); err != nil {
+			return nil, err
+		}
+		r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// CaptureThreadState performs a single REPEATABLE READ snapshot transaction reading
+// chats, thread_events, pending/unplaced turn_commands, and the global watermark together (G12).
+// A queued input whose command is claimed ('running') but whose user_message event is not
+// yet committed in thread_events remains visible in Queue — eliminating any visibility gap.
+func (s *Store) CaptureThreadState(
+	ctx context.Context,
+	orgID, chatID string,
+	caller *auth.User,
+	buffers LiveBuffers,
+	compactionAvailable bool,
+) (*ThreadStateCapture, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("begin thread state snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var ownerID string
+	var generating bool
+	var projectID, projectName, projectMachineLabel *string
+	err = tx.QueryRow(ctx,
+		`SELECT c.user_id::text, c.generating, c.project_id::text, p.name, pm.label
+		 FROM chats c
+		 LEFT JOIN projects p ON p.id = c.project_id
+		 LEFT JOIN machines pm ON pm.machine_id = p.machine_id
+		 WHERE c.id = $1 AND c.org_id = $2`,
+		chatID, orgID,
+	).Scan(&ownerID, &generating, &projectID, &projectName, &projectMachineLabel)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound("no such thread")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if caller != nil && ownerID != caller.ID && caller.Role != "admin" {
+		return nil, ErrNotFound("no such thread")
+	}
+
+	evRows, err := tx.Query(ctx,
+		`SELECT id::text, chat_id::text, seq, payload, created_at
+		 FROM thread_events
+		 WHERE chat_id = $1
+		 ORDER BY seq DESC LIMIT $2`,
+		chatID, ThreadStateEventLimit+1,
+	)
+	if err != nil {
+		return nil, err
+	}
+	descEvents, err := scanEventRows(evRows)
+	evRows.Close()
+	if err != nil {
+		return nil, err
+	}
+	hasMore := len(descEvents) > ThreadStateEventLimit
+	if hasMore {
+		descEvents = descEvents[:ThreadStateEventLimit]
+	}
+	for i, j := 0, len(descEvents)-1; i < j; i, j = i+1, j-1 {
+		descEvents[i], descEvents[j] = descEvents[j], descEvents[i]
+	}
+	windowEvents, hasMore := fitEventWindow(descEvents, hasMore)
+
+	// Read queued AND in-flight-unplaced turn_commands in the SAME snapshot so a
+	// message is never missing between queue admission and user_message journaling.
+	qRows, err := tx.Query(ctx,
+		`SELECT tc.id::text, tc.payload, tc.stop_and_send
+		 FROM turn_commands tc
+		 WHERE tc.chat_id = $1 AND tc.org_id = $2
+		   AND tc.status IN ('pending', 'submitted', 'running')
+		   AND tc.finished_at IS NULL
+		   AND NOT EXISTS (
+		     SELECT 1 FROM thread_events te WHERE te.id = tc.id
+		   )
+		 ORDER BY tc.position ASC`,
+		chatID, orgID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	var queue []QueuedInput
+	var allAttachmentIDs []string
+	type rawQ struct {
+		id          string
+		payload     TurnPayload
+		stopAndSend bool
+	}
+	var rawQueue []rawQ
+	for qRows.Next() {
+		var id string
+		var payloadBytes []byte
+		var stopAndSend bool
+		if err := qRows.Scan(&id, &payloadBytes, &stopAndSend); err != nil {
+			qRows.Close()
+			return nil, err
+		}
+		var p TurnPayload
+		_ = json.Unmarshal(payloadBytes, &p)
+		rawQueue = append(rawQueue, rawQ{id: id, payload: p, stopAndSend: stopAndSend})
+		allAttachmentIDs = append(allAttachmentIDs, p.AttachmentIDs...)
+	}
+	qRows.Close()
+	if err := qRows.Err(); err != nil {
+		return nil, err
+	}
+
+	attMap := make(map[string]MessageAttachment)
+	if len(allAttachmentIDs) > 0 {
+		aRows, err := tx.Query(ctx,
+			`SELECT id::text, filename, content_type, size_bytes
+			 FROM attachments WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+			orgID, allAttachmentIDs,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for aRows.Next() {
+			var a MessageAttachment
+			if err := aRows.Scan(&a.ID, &a.Filename, &a.ContentType, &a.SizeBytes); err != nil {
+				aRows.Close()
+				return nil, err
+			}
+			a.Modality = ModalityOf(a.ContentType)
+			attMap[a.ID] = a
+		}
+		aRows.Close()
+	}
+
+	for _, rq := range rawQueue {
+		mode := "queue"
+		if rq.stopAndSend || rq.payload.SendMode == "stop_and_send" {
+			mode = "stop_and_send"
+		}
+		atts := make([]MessageAttachment, 0, len(rq.payload.AttachmentIDs))
+		for _, aid := range rq.payload.AttachmentIDs {
+			if a, ok := attMap[aid]; ok {
+				atts = append(atts, a)
+			}
+		}
+		queue = append(queue, QueuedInput{
+			ID:          rq.id,
+			Kind:        "message",
+			Mode:        mode,
+			Text:        rq.payload.UserMessage,
+			Attachments: atts,
+			StopAndSend: rq.stopAndSend,
+		})
+	}
+
+	var watermark int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM thread_events`).Scan(&watermark); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+
+	return &ThreadStateCapture{
+		ChatID:              chatID,
+		Seq:                 watermark,
+		Events:              windowEvents,
+		Text:                buffers.Text,
+		Thinking:            buffers.Thinking,
+		Generating:          generating,
+		ProjectID:           projectID,
+		ProjectName:         projectName,
+		ProjectMachineLabel: projectMachineLabel,
+		HasMoreEvents:       hasMore,
+		CompactionAvailable: compactionAvailable,
+		Queue:               queue,
+	}, nil
+}
+
+func fitEventWindow(rows []ThreadEventRow, hasMore bool) ([]ThreadEventRow, bool) {
+	total := 0
+	start := len(rows)
+	for i := len(rows) - 1; i >= 0; i-- {
+		b, _ := json.Marshal(rows[i])
+		if start != len(rows) && total+len(b) > ThreadStateByteBudget {
+			break
+		}
+		total += len(b)
+		start = i
+	}
+	return rows[start:], hasMore || start > 0
+}
+
+// GetSession loads a Thread's kagent agent and session binding.
+func (s *Store) GetSession(ctx context.Context, orgID, chatID string) (*SessionInfo, error) {
+	var info SessionInfo
+	err := s.pool.QueryRow(ctx,
+		`SELECT id::text, org_id::text, user_id::text, title, kagent_agent, kagent_session_id
+		 FROM chats WHERE id = $1 AND org_id = $2`,
+		chatID, orgID,
+	).Scan(&info.ChatID, &info.OrgID, &info.UserID, &info.Title, &info.Agent, &info.SessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound("no such thread")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// GetSessionByChatID loads a Thread's kagent binding without org filter (for runtime background tasks).
+func (s *Store) GetSessionByChatID(ctx context.Context, chatID string) (*SessionInfo, error) {
+	var info SessionInfo
+	err := s.pool.QueryRow(ctx,
+		`SELECT id::text, org_id::text, user_id::text, title, kagent_agent, kagent_session_id
+		 FROM chats WHERE id = $1`,
+		chatID,
+	).Scan(&info.ChatID, &info.OrgID, &info.UserID, &info.Title, &info.Agent, &info.SessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound("no such thread")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// LinkTask binds the kagent Agent, Session ID, and Task ID to the Thread and Turn command.
+func (s *Store) LinkTask(ctx context.Context, chatID, orgID, commandID, agent, sessionID, taskID string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`UPDATE chats SET kagent_agent = $3, kagent_session_id = $4
+			 WHERE id = $1 AND org_id = $2`,
+			chatID, orgID, agent, sessionID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE turn_commands SET kagent_task_id = $2
+			 WHERE id = $1 AND chat_id = $3`,
+			commandID, taskID, chatID,
+		); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+// ReplaceKagentSession replaces a Thread's kagent_session_id (e.g. after missing upstream Session)
+// and clears stale context occupancy.
+func (s *Store) ReplaceKagentSession(ctx context.Context, chatID, agent, newSessionID string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var orgID, userID string
+		err := tx.QueryRow(ctx,
+			`UPDATE chats
+			 SET kagent_agent = $2,
+			     kagent_session_id = $3,
+			     context_occupied_tokens = NULL,
+			     context_limit_tokens = NULL,
+			     context_session_id = NULL,
+			     context_updated_at = NULL
+			 WHERE id = $1
+			 RETURNING org_id::text, user_id::text`,
+			chatID, agent, newSessionID,
+		).Scan(&orgID, &userID)
+		if err != nil {
+			return err
+		}
+		return notifyContextUsageTx(ctx, tx, orgID, userID, chatID, nil, nil, nil, nil)
+	})
+}
+
+// RecordSessionRestored persists one durable compaction-style event stating
+// "Session was restored from transcript" when a Thread with existing history moves to
+// a replacement Session. It is idempotent per (chatID, newSessionID) and a no-op for
+// empty Threads with no prior conversation messages (G05).
+func (s *Store) RecordSessionRestored(ctx context.Context, chatID, newSessionID string) (*ThreadEventRow, bool, error) {
+	if strings.TrimSpace(newSessionID) == "" {
+		return nil, false, ErrBadRequest("newSessionID is required")
+	}
+	var out *ThreadEventRow
+	var inserted bool
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var hasHistory bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS(
+			   SELECT 1 FROM thread_events
+			   WHERE chat_id = $1 AND type IN ('user_message', 'assistant_message')
+			 )`,
+			chatID,
+		).Scan(&hasHistory); err != nil {
+			return err
+		}
+		if !hasHistory {
+			return nil
+		}
+		eventID := KagentEventID("session-restored:" + chatID + ":" + newSessionID)
+		payload, _ := json.Marshal(map[string]any{
+			"type":       "compaction",
+			"summary":    SessionRestoredSummary,
+			"session_id": newSessionID,
+		})
+		row, ins, err := AppendEventTx(ctx, tx, chatID, eventID, "compaction", payload)
+		if err != nil {
+			return err
+		}
+		out = row
+		inserted = ins
+
+		// Clear stale context occupancy when session changes.
+		var orgID, userID string
+		if err := tx.QueryRow(ctx,
+			`UPDATE chats
+			 SET context_occupied_tokens = NULL,
+			     context_limit_tokens = NULL,
+			     context_session_id = NULL,
+			     context_updated_at = NULL
+			 WHERE id = $1
+			 RETURNING org_id::text, user_id::text`,
+			chatID,
+		).Scan(&orgID, &userID); err == nil && inserted {
+			_ = notifyContextUsageTx(ctx, tx, orgID, userID, chatID, nil, nil, nil, nil)
+		}
+		return nil
+	})
+	return out, inserted, err
+}
+
+// UpdateContextOccupancy stores context occupancy on chats ONLY if sessionID matches
+// the Thread's active kagent_session_id and occupied >= 0 && limit > 0, then emits
+// guild_context_usage PG NOTIFY (G16). Returns true if persisted.
+func (s *Store) UpdateContextOccupancy(
+	ctx context.Context,
+	chatID, sessionID string,
+	occupiedTokens, limitTokens int,
+	model string,
+) (bool, error) {
+	if sessionID == "" || occupiedTokens < 0 || limitTokens <= 0 {
+		return false, nil
+	}
+	var updated bool
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var orgID, userID string
+		err := tx.QueryRow(ctx,
+			`UPDATE chats
+			 SET context_occupied_tokens = $3,
+			     context_limit_tokens = $4,
+			     context_session_id = $2,
+			     context_updated_at = now()
+			 WHERE id = $1
+			   AND (kagent_session_id = $2)
+			 RETURNING org_id::text, user_id::text`,
+			chatID, sessionID, occupiedTokens, limitTokens,
+		).Scan(&orgID, &userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		updated = true
+		occ := occupiedTokens
+		lim := limitTokens
+		sid := sessionID
+		var mdl *string
+		if strings.TrimSpace(model) != "" {
+			m := strings.TrimSpace(model)
+			mdl = &m
+		}
+		return notifyContextUsageTx(ctx, tx, orgID, userID, chatID, &occ, &lim, &sid, mdl)
+	})
+	return updated, err
+}
+
+// GetContextOccupancy returns the active Session's reported context occupancy (G16).
+// When unreported, missing a positive limit, or belonging to a replaced Session,
+// Tokens and ContextLimit are nil.
+func (s *Store) GetContextOccupancy(ctx context.Context, orgID, chatID string) (*ContextOccupancy, error) {
+	var occ, lim *int
+	var ctxSession, activeSession *string
+	var updatedAt *time.Time
+	err := s.pool.QueryRow(ctx,
+		`SELECT context_occupied_tokens, context_limit_tokens, context_session_id,
+		        kagent_session_id, context_updated_at
+		 FROM chats WHERE id = $1 AND org_id = $2`,
+		chatID, orgID,
+	).Scan(&occ, &lim, &ctxSession, &activeSession, &updatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound("no such thread")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if occ == nil || lim == nil || *occ < 0 || *lim <= 0 {
+		return &ContextOccupancy{}, nil
+	}
+	if activeSession != nil && ctxSession != nil && *activeSession != *ctxSession {
+		return &ContextOccupancy{}, nil
+	}
+	out := &ContextOccupancy{
+		Tokens:       occ,
+		ContextLimit: lim,
+		SessionID:    ctxSession,
+	}
+	if updatedAt != nil {
+		ts := updatedAt.UTC().Format(time.RFC3339Nano)
+		out.UpdatedAt = &ts
+	}
+	return out, nil
+}
+
+// ClearContextOccupancy resets context occupancy columns on chatID and notifies guild_context_usage.
+func (s *Store) ClearContextOccupancy(ctx context.Context, chatID string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var orgID, userID string
+		err := tx.QueryRow(ctx,
+			`UPDATE chats
+			 SET context_occupied_tokens = NULL,
+			     context_limit_tokens = NULL,
+			     context_session_id = NULL,
+			     context_updated_at = NULL
+			 WHERE id = $1
+			 RETURNING org_id::text, user_id::text`,
+			chatID,
+		).Scan(&orgID, &userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return notifyContextUsageTx(ctx, tx, orgID, userID, chatID, nil, nil, nil, nil)
+	})
+}
+
+// SetGenerating sets chats.generating and notifies guild_chat_status.
+func (s *Store) SetGenerating(ctx context.Context, orgID, userID, chatID string, generating bool) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE chats SET generating = $2 WHERE id = $1 AND org_id = $3`, chatID, generating, orgID); err != nil {
+			return err
+		}
+		return notifyChatStatusTx(ctx, tx, orgID, userID, chatID, generating)
+	})
+}
+
+// ReconcileGenerating recomputes chats.generating from active running turn_commands.
+func (s *Store) ReconcileGenerating(ctx context.Context, orgID, chatID string) (bool, error) {
+	var gen bool
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var userID string
+		var prev bool
+		if err := tx.QueryRow(ctx,
+			`SELECT user_id::text, generating FROM chats WHERE id = $1 AND org_id = $2 FOR UPDATE`,
+			chatID, orgID,
+		).Scan(&userID, &prev); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS(
+			   SELECT 1 FROM turn_commands
+			   WHERE chat_id = $1 AND status = 'running' AND finished_at IS NULL
+			 )`,
+			chatID,
+		).Scan(&gen); err != nil {
+			return err
+		}
+		if gen != prev {
+			if _, err := tx.Exec(ctx, `UPDATE chats SET generating = $2 WHERE id = $1`, chatID, gen); err != nil {
+				return err
+			}
+			return notifyChatStatusTx(ctx, tx, orgID, userID, chatID, gen)
+		}
+		return nil
+	})
+	return gen, err
+}
+
+// HasApprovalRequest reports whether an approval_request event exists for (chatID, callID).
+func (s *Store) HasApprovalRequest(ctx context.Context, chatID, callID string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS(
+		   SELECT 1 FROM thread_events
+		   WHERE chat_id = $1 AND type = 'approval_request' AND payload->>'call_id' = $2
+		 )`,
+		chatID, callID,
+	).Scan(&exists)
+	return exists, err
+}
+
+// LatestApprovalDecision returns the settled approval_decision for (chatID, callID), or nil.
+func (s *Store) LatestApprovalDecision(ctx context.Context, chatID, callID string) (*ApprovalDecision, error) {
+	var raw []byte
+	err := s.pool.QueryRow(ctx,
+		`SELECT payload FROM thread_events
+		 WHERE chat_id = $1 AND type = 'approval_decision' AND payload->>'call_id' = $2
+		 ORDER BY seq DESC LIMIT 1`,
+		chatID, callID,
+	).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var d ApprovalDecision
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// SettleApproval records a single approval_decision event for (chatID, callID) idempotently.
+func (s *Store) SettleApproval(ctx context.Context, chatID, callID string, build func(generating bool) ApprovalDecision) (*ApprovalDecision, bool, error) {
+	var result ApprovalDecision
+	var appended bool
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var generating bool
+		if err := tx.QueryRow(ctx, `SELECT generating FROM chats WHERE id = $1 FOR UPDATE`, chatID).Scan(&generating); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound("no such thread")
+			}
+			return err
+		}
+		var existingRaw []byte
+		err := tx.QueryRow(ctx,
+			`SELECT payload FROM thread_events
+			 WHERE chat_id = $1 AND type = 'approval_decision' AND payload->>'call_id' = $2
+			 ORDER BY seq DESC LIMIT 1`,
+			chatID, callID,
+		).Scan(&existingRaw)
+		if err == nil {
+			return json.Unmarshal(existingRaw, &result)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		dec := build(generating)
+		payloadMap := map[string]any{
+			"type":     "approval_decision",
+			"call_id":  dec.CallID,
+			"approved": dec.Approved,
+			"expired":  dec.Expired,
+		}
+		if dec.Reason != nil {
+			payloadMap["reason"] = *dec.Reason
+		}
+		raw, _ := json.Marshal(payloadMap)
+		eventID := KagentEventID("approval-decision:" + chatID + ":" + callID)
+		_, ins, err := AppendEventTx(ctx, tx, chatID, eventID, "approval_decision", raw)
+		if err != nil {
+			return err
+		}
+		result = dec
+		appended = ins
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return &result, appended, nil
+}
+
+// QuestionAnswer returns recorded answers for (chatID, requestID), or nil.
+func (s *Store) QuestionAnswer(ctx context.Context, chatID, requestID string) ([][]string, error) {
+	var raw []byte
+	err := s.pool.QueryRow(ctx,
+		`SELECT payload FROM thread_events
+		 WHERE chat_id = $1 AND type = 'question_answer' AND payload->>'request_id' = $2
+		 ORDER BY seq DESC LIMIT 1`,
+		chatID, requestID,
+	).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Answers [][]string `json:"answers"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	return parsed.Answers, nil
+}
+
+// RecordUsageEvent persists one execution's usage row into PostgreSQL usage_events
+// deduplicated by execution_key (G17). Returns true if a new row was inserted.
+func (s *Store) RecordUsageEvent(ctx context.Context, in UsageEventInput) (bool, error) {
+	if strings.TrimSpace(in.ExecutionKey) == "" {
+		return false, ErrBadRequest("execution_key is required")
+	}
+	tag, err := s.pool.Exec(ctx,
+		`INSERT INTO usage_events
+		   (id, org_id, user_id, team_id, chat_id, run_id, execution_key, model,
+		    input_tokens, output_tokens, reasoning_tokens, cached_tokens, token_known)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		 ON CONFLICT (execution_key) DO NOTHING`,
+		crypto.UUIDv7(), in.OrgID, in.UserID, in.TeamID, in.ChatID, in.RunID,
+		in.ExecutionKey, in.Model,
+		in.InputTokens, in.OutputTokens, in.ReasoningTokens, in.CachedTokens, in.TokenKnown,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func notifyWorkspaceTx(ctx context.Context, tx pgx.Tx, orgID, userID string, parts []string) error {
+	body, _ := json.Marshal(map[string]any{
+		"org_id":  orgID,
+		"user_id": userID,
+		"parts":   parts,
+	})
+	return db.Notify(ctx, tx, "guild_workspace", string(body))
+}
+
+func notifyChatStatusTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID string, generating bool) error {
+	body, _ := json.Marshal(map[string]any{
+		"org_id":     orgID,
+		"user_id":    userID,
+		"chat_id":    chatID,
+		"generating": generating,
+	})
+	return db.Notify(ctx, tx, "guild_chat_status", string(body))
+}
+
+func notifyContextUsageTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID string, tokens, limit *int, sessionID, model *string) error {
+	body, _ := json.Marshal(map[string]any{
+		"org_id":        orgID,
+		"user_id":       userID,
+		"chat_id":       chatID,
+		"tokens":        tokens,
+		"context_limit": limit,
+		"session_id":    sessionID,
+		"model":         model,
+	})
+	if err := db.Notify(ctx, tx, "guild_context_usage", string(body)); err != nil {
+		return err
+	}
+	return db.Notify(ctx, tx, "guild_compaction", chatID)
+}

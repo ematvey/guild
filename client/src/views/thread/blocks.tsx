@@ -55,9 +55,17 @@ export function ThreadTitle({ chatId, title, loading }: { chatId: string | null;
   // stays that way until its first message, so it says so instead of
   // holding a skeleton open forever.
   if (title === "") {
-    return <span className="flex min-w-0 font-bold text-muted-foreground"><FadeTitle text="New thread" /></span>;
+    return (
+      <span className="flex min-w-0 font-bold text-muted-foreground">
+        <FadeTitle text="New thread" />
+      </span>
+    );
   }
-  return <span className="flex min-w-0 font-bold"><FadeTitle text={title} /></span>;
+  return (
+    <span className="flex min-w-0 font-bold">
+      <FadeTitle text={title} />
+    </span>
+  );
 }
 
 /// Collapsible "Thinking" frame for a reasoning block; default collapsed,
@@ -88,16 +96,18 @@ export function ReasoningFrame({ text, live }: { text: string; live: boolean }) 
   );
 }
 
-/// Collapsed system-style card for a compaction event: header names the
-/// event (and the summarization model); the body holds the summary and the
-/// retained-tail note. Always collapsed by default.
+/// Collapsed system-style card for a compaction or session-restoration event:
+/// header names the event; the body holds the summary and retained-tail note.
+/// Always collapsed by default.
 export function CompactionCard({ c }: { c: CompactionBlock }) {
+  const restored = c.reason === "session_restored" || c.summary.trim() === "Session was restored from transcript";
+  const title = restored ? "Session was restored from transcript" : "Context compacted";
   return (
-    <Frame title={<span>Context compacted</span>}>
+    <Frame title={<span>{title}</span>}>
       <div className="space-y-2">
         <div className={`max-h-64 overflow-y-auto leading-relaxed text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
           <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
-            {c.summary}
+            {c.summary || title}
           </Markdown>
         </div>
         {c.keepLast != null && <p className="text-muted-foreground">kept last {c.keepLast} messages</p>}
@@ -138,10 +148,7 @@ export function prettyStamp(iso: string): string {
 }
 
 /// The message footer: an always-visible timestamp and copy button.
-export function MessageStamp({ ts, copyText }: {
-  ts?: string;
-  copyText?: string;
-}) {
+export function MessageStamp({ ts, copyText }: { ts?: string; copyText?: string }) {
   const text = ts ? prettyStamp(ts) : "";
   const canCopy = copyText !== undefined && copyText !== "";
   const [copied, setCopied] = useState(false);
@@ -152,9 +159,7 @@ export function MessageStamp({ ts, copyText }: {
   }, [copied]);
   if (!text && !canCopy) return null;
   return (
-    <div
-      className="flex items-center gap-2 pt-3 text-base leading-none text-muted-foreground"
-    >
+    <div className="flex items-center gap-2 pt-3 text-base leading-none text-muted-foreground">
       {canCopy && (
         <button
           type="button"

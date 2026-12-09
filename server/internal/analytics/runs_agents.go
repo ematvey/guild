@@ -1,0 +1,451 @@
+package analytics
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// RunRow represents one historical or active row in agent_runs.
+type RunRow struct {
+	ID              string  `json:"id"`
+	AgentID         string  `json:"agent_id"`
+	UserID          *string `json:"user_id"`
+	ThreadID        *string `json:"thread_id"`
+	RoutineID       *string `json:"routine_id"`
+	ParentRunID     *string `json:"parent_run_id"`
+	DelegateAgentID *string `json:"delegate_agent_id"`
+	Depth           int     `json:"depth"`
+	Trigger         string  `json:"trigger"`
+	Status          string  `json:"status"`
+	Summary         *string `json:"summary"`
+	ErrorCode       *string `json:"error_code"`
+	ErrorMessage    *string `json:"error_message"`
+	ErrorStep       *string `json:"error_step"`
+	Tokens          int64   `json:"tokens"`
+	Internal        bool    `json:"internal"`
+	StartedAt       *string `json:"started_at"`
+	FinishedAt      *string `json:"finished_at"`
+	CreatedAt       string  `json:"created_at"`
+}
+
+// RunFilters filters GET /api/v1/runs and GET /api/v1/activity.
+type RunFilters struct {
+	OrgID     string
+	ViewerID  string
+	IsAdmin   bool
+	AgentID   string
+	RoutineID string
+	Status    string
+	Trigger   string
+	Before    *time.Time
+	Limit     int
+}
+
+// AgentRow represents one legacy or managed Guild Agent row from agents.
+type AgentRow struct {
+	ID           string          `json:"id"`
+	OrgID        string          `json:"org_id"`
+	OwnerUserID  string          `json:"owner_user_id"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description"`
+	Model        string          `json:"model"`
+	ToolsMode    string          `json:"tools_mode"`
+	GenerativeUI bool            `json:"generative_ui"`
+	Visibility   string          `json:"visibility"`
+	IsPersonal   bool            `json:"is_personal"`
+	Status       string          `json:"status"`
+	Resources    json.RawMessage `json:"resources"`
+	CreatedAt    string          `json:"created_at"`
+	UpdatedAt    string          `json:"updated_at"`
+}
+
+// CoordinationOutcome is one preserved historical row from agent_coordination_inputs.
+type CoordinationOutcome struct {
+	ID                  string  `json:"id"`
+	Kind                string  `json:"kind"`
+	SourceName          *string `json:"source_name"`
+	SourceKey           *string `json:"source_key"`
+	CreatedAt           string  `json:"created_at"`
+	DeliveredAt         *string `json:"delivered_at"`
+	ReplyQueued         bool    `json:"reply_queued"`
+	ReplyMissing        bool    `json:"reply_missing"`
+	ReplyDeliveredAt    *string `json:"reply_delivered_at"`
+	ReplyFailedAt       *string `json:"reply_failed_at"`
+	Decision            *string `json:"decision"`
+	DecisionReason      *string `json:"decision_reason"`
+	MatchedRule         *string `json:"matched_rule"`
+	AcceptedScope       *string `json:"accepted_scope"`
+	LaunchedRunID       *string `json:"launched_run_id"`
+	LaunchError         *string `json:"launch_error"`
+	RunStatus           *string `json:"run_status"`
+	WorkReportState     *string `json:"work_report_state"`
+	WorkReportSummary   *string `json:"work_report_summary"`
+	WorkReportQuestion  *string `json:"work_report_question"`
+	SourceChatID        *string `json:"source_chat_id"`
+	WorkerChatID        *string `json:"worker_chat_id"`
+	Owned               bool    `json:"owned"`
+	Retryable           bool    `json:"retryable"`
+}
+
+// CoordinationSnapshot is the read-only historical coordinator record snapshot (G10).
+type CoordinationSnapshot struct {
+	Paused   bool                  `json:"paused"`
+	Retired  bool                  `json:"retired"`
+	Outcomes []CoordinationOutcome `json:"outcomes"`
+}
+
+const runSelectColumns = `
+	r.id::text, r.agent_id::text, r.user_id::text, r.thread_id::text,
+	r.routine_id::text, r.parent_run_id::text, r.delegate_agent_id::text,
+	r.depth, r.trigger, r.status, r.summary, r.error_code, r.error_message,
+	r.error_step, r.tokens, r.internal, r.started_at, r.finished_at, r.created_at
+`
+
+func scanRun(row pgx.Row) (*RunRow, error) {
+	var r RunRow
+	var startedAt, finishedAt *time.Time
+	var createdAt time.Time
+	err := row.Scan(
+		&r.ID, &r.AgentID, &r.UserID, &r.ThreadID,
+		&r.RoutineID, &r.ParentRunID, &r.DelegateAgentID,
+		&r.Depth, &r.Trigger, &r.Status, &r.Summary, &r.ErrorCode, &r.ErrorMessage,
+		&r.ErrorStep, &r.Tokens, &r.Internal, &startedAt, &finishedAt, &createdAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+	if startedAt != nil {
+		s := startedAt.UTC().Format(time.RFC3339Nano)
+		r.StartedAt = &s
+	}
+	if finishedAt != nil {
+		s := finishedAt.UTC().Format(time.RFC3339Nano)
+		r.FinishedAt = &s
+	}
+	return &r, nil
+}
+
+// ListRuns returns agent_runs visible to the caller (admins see whole org; members see own non-internal runs).
+func (s *Store) ListRuns(ctx context.Context, f RunFilters) ([]RunRow, error) {
+	if f.Limit < 1 {
+		f.Limit = 50
+	}
+	if f.Limit > 200 {
+		f.Limit = 200
+	}
+	args := []any{f.OrgID}
+	where := []string{"a.org_id = $1::uuid"}
+	if !f.IsAdmin {
+		args = append(args, f.ViewerID)
+		where = append(where, fmt.Sprintf("r.user_id = $%d::uuid AND NOT r.internal", len(args)))
+	}
+	if f.AgentID != "" {
+		args = append(args, f.AgentID)
+		where = append(where, fmt.Sprintf("r.agent_id = $%d::uuid", len(args)))
+	}
+	if f.RoutineID != "" {
+		args = append(args, f.RoutineID)
+		where = append(where, fmt.Sprintf("r.routine_id = $%d::uuid", len(args)))
+	}
+	if f.Status != "" {
+		args = append(args, f.Status)
+		where = append(where, fmt.Sprintf("r.status = $%d", len(args)))
+	}
+	if f.Trigger != "" {
+		args = append(args, f.Trigger)
+		where = append(where, fmt.Sprintf("r.trigger = $%d", len(args)))
+	}
+	if f.Before != nil {
+		args = append(args, f.Before.UTC())
+		where = append(where, fmt.Sprintf("r.created_at < $%d::timestamptz", len(args)))
+	}
+	args = append(args, f.Limit)
+
+	rows, err := s.pool.Query(ctx,
+		fmt.Sprintf(`SELECT %s
+		 FROM agent_runs r
+		 JOIN agents a ON a.id = r.agent_id
+		 WHERE %s
+		 ORDER BY r.created_at DESC, r.id DESC
+		 LIMIT $%d`, runSelectColumns, strings.Join(where, " AND "), len(args)),
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]RunRow, 0)
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+// GetRun returns one run visible to the caller, plus its linked thread if any.
+func (s *Store) GetRun(ctx context.Context, orgID, viewerID string, isAdmin bool, runID string) (*RunRow, *ConversationThread, error) {
+	r, err := scanRun(s.pool.QueryRow(ctx,
+		fmt.Sprintf(`SELECT %s
+		 FROM agent_runs r
+		 JOIN agents a ON a.id = r.agent_id
+		 WHERE r.id = $1::uuid AND a.org_id = $2::uuid`, runSelectColumns),
+		runID, orgID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, errNotFound("no such run")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if !isAdmin {
+		if r.Internal || r.UserID == nil || *r.UserID != viewerID {
+			return nil, nil, errNotFound("no such run")
+		}
+	}
+
+	var thread *ConversationThread
+	if r.ThreadID != nil {
+		var ct ConversationThread
+		err := s.pool.QueryRow(ctx,
+			`SELECT t.id::text, t.chat_id::text, t.type, t.parent_thread_id::text, pt.chat_id::text, pt.title
+			 FROM agent_threads t
+			 JOIN chats c ON c.id = t.chat_id
+			 LEFT JOIN agent_threads pt ON pt.id = t.parent_thread_id AND ($3::bool OR pt.execution_role <> 'coordinator')
+			 WHERE c.org_id = $1::uuid AND t.id = $2::uuid AND ($3::bool OR NOT c.internal)`,
+			orgID, *r.ThreadID, isAdmin,
+		).Scan(&ct.ID, &ct.ChatID, &ct.Type, &ct.ParentThreadID, &ct.ParentChatID, &ct.ParentTitle)
+		if err == nil {
+			thread = &ct
+		}
+	}
+	return r, thread, nil
+}
+
+// ListChildRuns lists child runs of runID visible to the caller.
+func (s *Store) ListChildRuns(ctx context.Context, orgID, viewerID string, isAdmin bool, runID string) ([]RunRow, error) {
+	if _, _, err := s.GetRun(ctx, orgID, viewerID, isAdmin, runID); err != nil {
+		return nil, err
+	}
+	args := []any{orgID, runID}
+	extra := ""
+	if !isAdmin {
+		args = append(args, viewerID)
+		extra = " AND r.user_id = $3::uuid AND NOT r.internal"
+	}
+	rows, err := s.pool.Query(ctx,
+		fmt.Sprintf(`SELECT %s
+		 FROM agent_runs r
+		 JOIN agents a ON a.id = r.agent_id
+		 WHERE a.org_id = $1::uuid AND r.parent_run_id = $2::uuid%s
+		 ORDER BY r.created_at ASC, r.id ASC`, runSelectColumns, extra),
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]RunRow, 0)
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+const agentSelectColumns = `
+	a.id::text, a.org_id::text, a.owner_user_id::text, a.name, a.description,
+	a.model, a.tools_mode, a.generative_ui, a.visibility, a.is_personal,
+	a.status, a.resources, a.created_at, a.updated_at
+`
+
+func scanAgent(row pgx.Row) (*AgentRow, error) {
+	var a AgentRow
+	var createdAt, updatedAt time.Time
+	err := row.Scan(
+		&a.ID, &a.OrgID, &a.OwnerUserID, &a.Name, &a.Description,
+		&a.Model, &a.ToolsMode, &a.GenerativeUI, &a.Visibility, &a.IsPersonal,
+		&a.Status, &a.Resources, &createdAt, &updatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	a.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+	a.UpdatedAt = updatedAt.UTC().Format(time.RFC3339Nano)
+	return &a, nil
+}
+
+// ListAgents lists historical/mapped Guild Agents visible to the caller.
+func (s *Store) ListAgents(ctx context.Context, orgID, viewerID string, isAdmin bool, includeArchived bool, status string) ([]AgentRow, error) {
+	args := []any{orgID, viewerID, isAdmin}
+	where := []string{
+		`a.org_id = $1::uuid`,
+		`(
+		   $3::bool
+		   OR a.owner_user_id = $2::uuid
+		   OR (
+		     NOT a.is_personal
+		     AND (
+		       a.visibility = 'org'
+		       OR EXISTS (SELECT 1 FROM agent_access aa WHERE aa.agent_id = a.id AND aa.user_id = $2::uuid)
+		       OR EXISTS (
+		         SELECT 1 FROM agent_access aa
+		         JOIN team_members tm ON tm.team_id = aa.team_id
+		         WHERE aa.agent_id = a.id AND tm.user_id = $2::uuid
+		       )
+		     )
+		   )
+		 )`,
+	}
+	if status != "" {
+		args = append(args, status)
+		where = append(where, fmt.Sprintf("a.status = $%d", len(args)))
+	} else if !includeArchived {
+		where = append(where, "a.status = 'active'")
+	}
+
+	rows, err := s.pool.Query(ctx,
+		fmt.Sprintf(`SELECT %s FROM agents a WHERE %s ORDER BY a.created_at DESC`, agentSelectColumns, strings.Join(where, " AND ")),
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AgentRow, 0)
+	for rows.Next() {
+		a, err := scanAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
+// GetAgent fetches one Agent visible to the caller (returns 404 when invisible or missing).
+func (s *Store) GetAgent(ctx context.Context, orgID, viewerID string, isAdmin bool, agentID string) (*AgentRow, error) {
+	a, err := scanAgent(s.pool.QueryRow(ctx,
+		fmt.Sprintf(`SELECT %s FROM agents a
+		 WHERE a.id = $1::uuid AND a.org_id = $2::uuid
+		   AND (
+		     $4::bool
+		     OR a.owner_user_id = $3::uuid
+		     OR (
+		       NOT a.is_personal
+		       AND (
+		         a.visibility = 'org'
+		         OR EXISTS (SELECT 1 FROM agent_access aa WHERE aa.agent_id = a.id AND aa.user_id = $3::uuid)
+		         OR EXISTS (
+		           SELECT 1 FROM agent_access aa
+		           JOIN team_members tm ON tm.team_id = aa.team_id
+		           WHERE aa.agent_id = a.id AND tm.user_id = $3::uuid
+		         )
+		       )
+		     )
+		   )`, agentSelectColumns),
+		agentID, orgID, viewerID, isAdmin,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("no such agent")
+	}
+	return a, err
+}
+
+// GetCoordinationSnapshot returns preserved historical coordinator records for an Agent (G10).
+// Coordinators and background workers are retired; this read path preserves historical audit visibility.
+func (s *Store) GetCoordinationSnapshot(ctx context.Context, orgID, viewerID string, isAdmin bool, agentID string) (*CoordinationSnapshot, error) {
+	if _, err := s.GetAgent(ctx, orgID, viewerID, isAdmin, agentID); err != nil {
+		return nil, err
+	}
+
+	var pausedAt *time.Time
+	err := s.pool.QueryRow(ctx,
+		`SELECT paused_at FROM agent_coordination_state WHERE agent_id = $1::uuid`,
+		agentID,
+	).Scan(&pausedAt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+
+	rows, err := s.pool.Query(ctx,
+		`SELECT i.id::text, i.kind, i.source_name, i.source_key,
+		        i.created_at, i.delivered_at,
+		        i.reply_due_at IS NOT NULL AS reply_queued,
+		        i.reply_missing, i.reply_delivered_at, i.reply_failed_at,
+		        i.decision, i.decision_reason, i.matched_rule, i.accepted_scope,
+		        r.id::text AS launched_run_id, i.launch_error, r.status AS run_status,
+		        r.work_report_state, r.work_report_summary, r.work_report_question,
+		        CASE WHEN i.user_id = $2::uuid THEN origin.chat_id::text END AS source_chat_id,
+		        CASE WHEN i.user_id = $2::uuid THEN worker.chat_id::text END AS worker_chat_id,
+		        (i.user_id = $2::uuid) AS owned
+		 FROM agent_coordination_inputs i
+		 LEFT JOIN agent_runs r ON r.id = COALESCE(i.launched_run_id, i.followup_run_id)
+		 LEFT JOIN agent_threads origin ON origin.id = i.source_thread_id AND origin.user_id = i.user_id
+		 LEFT JOIN agent_threads worker ON worker.id = r.thread_id AND worker.user_id = i.user_id
+		 WHERE i.agent_id = $1::uuid
+		   AND ($3::bool OR i.user_id = $2::uuid)
+		   AND i.kind IN ('request', 'candidate', 'work_followup')
+		 ORDER BY i.seq DESC
+		 LIMIT 100`,
+		agentID, viewerID, isAdmin,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	outcomes := make([]CoordinationOutcome, 0)
+	for rows.Next() {
+		var o CoordinationOutcome
+		var createdAt time.Time
+		var deliveredAt, replyDeliveredAt, replyFailedAt *time.Time
+		if err := rows.Scan(
+			&o.ID, &o.Kind, &o.SourceName, &o.SourceKey,
+			&createdAt, &deliveredAt,
+			&o.ReplyQueued,
+			&o.ReplyMissing, &replyDeliveredAt, &replyFailedAt,
+			&o.Decision, &o.DecisionReason, &o.MatchedRule, &o.AcceptedScope,
+			&o.LaunchedRunID, &o.LaunchError, &o.RunStatus,
+			&o.WorkReportState, &o.WorkReportSummary, &o.WorkReportQuestion,
+			&o.SourceChatID, &o.WorkerChatID, &o.Owned,
+		); err != nil {
+			return nil, err
+		}
+		o.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+		if deliveredAt != nil {
+			s := deliveredAt.UTC().Format(time.RFC3339Nano)
+			o.DeliveredAt = &s
+		}
+		if replyDeliveredAt != nil {
+			s := replyDeliveredAt.UTC().Format(time.RFC3339Nano)
+			o.ReplyDeliveredAt = &s
+		}
+		if replyFailedAt != nil {
+			s := replyFailedAt.UTC().Format(time.RFC3339Nano)
+			o.ReplyFailedAt = &s
+		}
+		o.Retryable = false
+		outcomes = append(outcomes, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &CoordinationSnapshot{
+		Paused:   pausedAt != nil,
+		Retired:  true,
+		Outcomes: outcomes,
+	}, nil
+}

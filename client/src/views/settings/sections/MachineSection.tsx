@@ -54,7 +54,20 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
         inlineActions
         title="Devices"
         description="Connect computers that can run project tasks and access local files."
-        actions={onSetupDevice && <Button variant="ghost" size="icon" className="size-8" aria-label="Set up a device" title="Set up a device" onClick={onSetupDevice}><Plus /></Button>}
+        actions={
+          onSetupDevice && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              aria-label="Set up a device"
+              title="Set up a device"
+              onClick={onSetupDevice}
+            >
+              <Plus />
+            </Button>
+          )
+        }
       />
       {machines === null ? (
         <SkeletonForm />
@@ -67,10 +80,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
           {machines.map((m) => {
             const meta = [m.os, m.app_version, m.last_ip].filter(Boolean).join(" · ");
             return (
-              <div
-                key={m.machine_id}
-                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-base"
-              >
+              <div key={m.machine_id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-base">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   {m.connected ? (
                     <span className="inline-flex size-2 shrink-0 rounded-full bg-emerald-500" />

@@ -5,7 +5,10 @@ import { postQuestionAnswer } from "../../lib/api/approvals";
 import type { RenderBlock } from "../../lib/thread-reducer";
 
 export function QuestionCard({
-  question, chatId, stopping = false, onDismiss,
+  question,
+  chatId,
+  stopping = false,
+  onDismiss,
 }: {
   question: NonNullable<RenderBlock["question"]>;
   chatId: string | null;
@@ -21,7 +24,7 @@ export function QuestionCard({
   const selections = answers.map((answer) => answer.filter((value) => value.trim() !== ""));
   const hasAnswer = selections.some((answer) => answer.length > 0);
   function setAnswer(index: number, value: string[]) {
-    setAnswers((current) => current.map((previous, i) => i === index ? value : previous));
+    setAnswers((current) => current.map((previous, i) => (i === index ? value : previous)));
   }
 
   if (!canAnswer) {
@@ -33,7 +36,9 @@ export function QuestionCard({
             <p>{prompt}</p>
             {settled?.[index]?.length === 0 && <p className="text-muted-foreground">Skipped</p>}
             {settled?.[index]?.map((answer, i) => (
-              <p className="whitespace-pre-wrap break-words text-muted-foreground" key={i}>{answer}</p>
+              <p className="whitespace-pre-wrap break-words text-muted-foreground" key={i}>
+                {answer}
+              </p>
             ))}
           </div>
         ))}
@@ -45,18 +50,22 @@ export function QuestionCard({
     <section aria-labelledby={id} className="overflow-hidden rounded-3xl">
       <header className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
         <MessageSquareText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <h2 id={id} className="text-base font-semibold">Questions for you</h2>
+        <h2 id={id} className="text-base font-semibold">
+          Questions for you
+        </h2>
       </header>
-      <form onSubmit={(event) => {
-        event.preventDefault();
-        if (!chatId || !canAnswer || sending || stopping || !hasAnswer) return;
-        setSending(true);
-        setError(undefined);
-        void postQuestionAnswer(chatId, question.request_id, selections).catch((cause: unknown) => {
-          setError(cause instanceof Error ? cause.message : "Could not send your answers");
-          setSending(false);
-        });
-      }}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!chatId || !canAnswer || sending || stopping || !hasAnswer) return;
+          setSending(true);
+          setError(undefined);
+          void postQuestionAnswer(chatId, question.request_id, selections).catch((cause: unknown) => {
+            setError(cause instanceof Error ? cause.message : "Could not send your answers");
+            setSending(false);
+          });
+        }}
+      >
         <div className="max-h-[40dvh] space-y-4 overflow-y-auto overscroll-contain px-4 pb-3 sm:px-5">
           {question.questions.map(({ question: prompt, choices, multiple }, index) => (
             <fieldset className="min-w-0 space-y-1.5" key={index} disabled={sending || stopping}>
@@ -71,7 +80,10 @@ export function QuestionCard({
               ) : (
                 <div className="space-y-1.5">
                   {choices.map((choice, i) => (
-                    <label key={i} className="flex min-h-9 cursor-pointer items-start gap-2 rounded-xl bg-background/65 px-3 py-2 text-sm transition-colors hover:bg-background has-[:checked]:bg-primary/10 has-[:checked]:ring-1 has-[:checked]:ring-primary/35">
+                    <label
+                      key={i}
+                      className="flex min-h-9 cursor-pointer items-start gap-2 rounded-xl bg-background/65 px-3 py-2 text-sm transition-colors hover:bg-background has-[:checked]:bg-primary/10 has-[:checked]:ring-1 has-[:checked]:ring-primary/35"
+                    >
                       <input
                         className="mt-0.5 shrink-0"
                         name={`${id}-${index}`}
@@ -79,9 +91,14 @@ export function QuestionCard({
                         checked={answers[index]?.includes(choice) ?? false}
                         onChange={(event) => {
                           const current = answers[index] ?? [];
-                          setAnswer(index, multiple
-                            ? event.currentTarget.checked ? [...current, choice] : current.filter((value) => value !== choice)
-                            : [choice]);
+                          setAnswer(
+                            index,
+                            multiple
+                              ? event.currentTarget.checked
+                                ? [...current, choice]
+                                : current.filter((value) => value !== choice)
+                              : [choice],
+                          );
                         }}
                       />
                       <span className="min-w-0 break-words">{choice}</span>
@@ -91,14 +108,24 @@ export function QuestionCard({
               )}
             </fieldset>
           ))}
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
         </div>
         <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 px-4 py-3 sm:px-5">
           {onDismiss && (
-            <Button size="sm" variant="ghost" type="button" disabled={sending || stopping} onClick={() => {
-              setError(undefined);
-              void onDismiss().then(setError);
-            }}>
+            <Button
+              size="sm"
+              variant="ghost"
+              type="button"
+              disabled={sending || stopping}
+              onClick={() => {
+                setError(undefined);
+                void onDismiss().then(setError);
+              }}
+            >
               {stopping ? "Stopping…" : "Dismiss"}
             </Button>
           )}

@@ -384,8 +384,7 @@ const SECTIONS: {
         </p>
         <p>
           You're already set up to chat. Pick any topic on the right to learn the things people add later: an app for
-          their own computer, ready-made skills, and projects to keep work
-          organized. You can skip all of it.
+          their own computer, ready-made skills, and projects to keep work organized. You can skip all of it.
         </p>
       </div>
     ),

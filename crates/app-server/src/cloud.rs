@@ -173,7 +173,6 @@ impl CloudClient {
     pub async fn chat_stream(
         &self,
         chat_id: Uuid,
-        model: &str,
         messages: &[Message],
     ) -> Result<impl Stream<Item = Result<StreamEvent, CloudError>> + 'static, CloudError> {
         self.stream_completion(ChatCompletionRequest {
@@ -182,7 +181,7 @@ impl CloudClient {
             send_mode: None,
             user_message_id: None,
             chat_id,
-            model: model.into(),
+            model: String::new(),
             messages: messages.to_vec(),
             tools: None,
             system: None,

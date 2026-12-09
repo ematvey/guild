@@ -73,7 +73,12 @@ export type ThreadEvent =
       tokens_before?: number;
       keep_last?: number;
       model?: string;
+      reason?: string;
       usage?: UsagePayload;
+    }
+  | {
+      type: "session_restored";
+      summary: string;
     }
   | {
       type: "approval_request";
@@ -164,14 +169,7 @@ export interface EventRow {
 // coherence:seam owner=@maintainer until=2027-06-01 reason="shipped clients carry the team visibility"
 export type AgentVisibility = "private" | "team" | "org";
 export type AgentStatus = "active" | "archived" | "deleting" | "deleted";
-export type AgentRunStatus =
-  | "queued"
-  | "running"
-  | "succeeded"
-  | "failed"
-  | "silent"
-  | "skipped"
-  | "cancelled";
+export type AgentRunStatus = "queued" | "running" | "succeeded" | "failed" | "silent" | "skipped" | "cancelled";
 export type AgentTrigger = "message" | "routine" | "manual" | "delegation";
 
 /** One persistent agent as its viewers see it. */
@@ -474,6 +472,8 @@ export interface AgentThread {
 export interface AgentRoutine {
   id: string;
   agent_id: string;
+  owner_user_id?: string | null;
+  delivery_chat_id?: string | null;
   created_by_user_id: string | null;
   name: string;
   kind: "cron" | "once";
@@ -488,6 +488,9 @@ export interface AgentRoutine {
   delivery: "thread" | "new_chat";
   schedule_managed_by?: "kagent";
   enabled: boolean;
+  consecutive_failures?: number;
+  last_failure_at?: string | null;
+  auto_paused_at?: string | null;
   next_run_at: string | null;
   created_at: string;
   updated_at: string;
@@ -968,6 +971,6 @@ export interface ChatCompletionRequest {
   skills_index?: string;
   /** Client-discovered AGENTS.md chain. */
   agents_md?: string;
-  /** `queue` (default) or `steer`. */
+  /** `queue` (default) or `stop_and_send`. */
   send_mode?: string;
 }

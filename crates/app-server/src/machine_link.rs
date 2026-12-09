@@ -445,6 +445,10 @@ const CAPABILITIES: &[&str] = &[
     RAW_READ_OP,
     PROJECT_READ_OP,
     PROJECT_WRITE_OP,
+    PROJECT_READ_TOOL,
+    PROJECT_WRITE_TOOL,
+    PROJECT_EDIT_TOOL,
+    PROJECT_EXEC_TOOL,
     RAW_STAT_OP,
     RAW_FETCH_OP,
 ];
@@ -533,8 +537,319 @@ struct ExecOutcome {
 const RAW_READ_OP: &str = "fs.read_raw_v1";
 const PROJECT_READ_OP: &str = "fs.read_project_v1";
 const PROJECT_WRITE_OP: &str = "fs.write_project_v1";
+const PROJECT_READ_TOOL: &str = "project_read";
+const PROJECT_WRITE_TOOL: &str = "project_write";
+const PROJECT_EDIT_TOOL: &str = "project_edit";
+const PROJECT_EXEC_TOOL: &str = "project_exec";
 const RAW_STAT_OP: &str = "fs.stat_v1";
 const RAW_FETCH_OP: &str = "fs.fetch_v1";
+
+fn is_valid_relative_project_path(path: &str) -> bool {
+    !path.is_empty()
+        && !Path::new(path).is_absolute()
+        && !path.contains(':')
+        && !path
+            .split(['/', '\\'])
+            .any(|part| part == ".." || part.is_empty())
+}
+
+async fn list_project_directory(
+    dir: &Path,
+    rel: &str,
+) -> Result<serde_json::Value, serde_json::Value> {
+    let invalid = |m: String| serde_json::json!({ "code": "invalid", "message": m });
+    let trimmed = rel.trim();
+    let target = if trimmed.is_empty() || trimmed == "." {
+        dir.to_path_buf()
+    } else {
+        if !is_valid_relative_project_path(trimmed) {
+            return Err(invalid("expected a relative Project directory path".into()));
+        }
+        guild_core::tools::resolve_scoped(dir, trimmed).map_err(|e| invalid(e.to_string()))?
+    };
+    let mut reader = tokio::fs::read_dir(&target)
+        .await
+        .map_err(|e| serde_json::json!({ "code": "not_found", "message": format!("{}: {e}", target.display()) }))?;
+    let mut dirs: Vec<serde_json::Value> = Vec::new();
+    let mut files: Vec<serde_json::Value> = Vec::new();
+    let mut truncated = false;
+    while let Some(entry) = reader
+        .next_entry()
+        .await
+        .map_err(|e| serde_json::json!({ "code": "unknown", "message": format!("{}: {e}", target.display()) }))?
+    {
+        if dirs.len() + files.len() >= FS_LIST_MAX_ENTRIES {
+            truncated = true;
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_dir = entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false);
+        let item = serde_json::json!({ "name": name, "is_dir": is_dir });
+        if is_dir {
+            dirs.push(item);
+        } else {
+            files.push(item);
+        }
+    }
+    dirs.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    dirs.extend(files);
+    let mut result = serde_json::json!({
+        "path": if trimmed.is_empty() { "." } else { trimmed },
+        "entries": dirs,
+    });
+    if truncated {
+        result["truncated"] = serde_json::json!(true);
+    }
+    Ok(result)
+}
+
+async fn execute_paired_project_tool(
+    name: &str,
+    arguments: &str,
+    workdir: Option<&str>,
+) -> ExecOutcome {
+    use base64::Engine as _;
+    use guild_core::tools::fs::{read_raw, write_raw, RawFsError, MAX_RAW_READ_BYTES};
+    let invalid = |m: String| serde_json::json!({ "code": "invalid", "message": m });
+
+    let dir = match workdir {
+        Some(d) => d,
+        None => {
+            return ExecOutcome {
+                content: invalid(NO_WORKDIR.to_string()).to_string(),
+                is_error: true,
+                meta: None,
+                images: Vec::new(),
+            };
+        }
+    };
+    let args: serde_json::Value = match serde_json::from_str(arguments) {
+        Ok(v) => v,
+        Err(e) => {
+            return ExecOutcome {
+                content: invalid(format!("invalid tool arguments: {e}")).to_string(),
+                is_error: true,
+                meta: None,
+                images: Vec::new(),
+            };
+        }
+    };
+
+    if name == PROJECT_EXEC_TOOL {
+        if args.get("command").and_then(|v| v.as_str()).is_none() {
+            if let Some(list_dir) = args
+                .get("list_dir")
+                .or_else(|| args.get("discover_dir"))
+                .and_then(|v| v.as_str())
+            {
+                let (value, is_error) = match list_project_directory(Path::new(dir), list_dir).await
+                {
+                    Ok(v) => (v, false),
+                    Err(v) => (v, true),
+                };
+                return ExecOutcome {
+                    content: value.to_string(),
+                    is_error,
+                    meta: None,
+                    images: Vec::new(),
+                };
+            }
+        }
+        let exec_dir = match args
+            .get("cwd")
+            .or_else(|| args.get("subdir"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != ".")
+        {
+            Some(sub) => {
+                if !is_valid_relative_project_path(sub) {
+                    return ExecOutcome {
+                        content: invalid(
+                            "expected a relative Project directory path for cwd".into(),
+                        )
+                        .to_string(),
+                        is_error: true,
+                        meta: None,
+                        images: Vec::new(),
+                    };
+                }
+                match guild_core::tools::resolve_scoped(Path::new(dir), sub) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return ExecOutcome {
+                            content: invalid(e.to_string()).to_string(),
+                            is_error: true,
+                            meta: None,
+                            images: Vec::new(),
+                        };
+                    }
+                }
+            }
+            None => PathBuf::from(dir),
+        };
+        let mut shell_args = serde_json::Map::new();
+        if let Some(cmd) = args.get("command") {
+            shell_args.insert("command".into(), cmd.clone());
+        }
+        if let Some(timeout_ms) = args.get("timeout_ms") {
+            shell_args.insert("timeout_ms".into(), timeout_ms.clone());
+        }
+        return match builtin_registry()
+            .run("execute", &exec_dir, serde_json::Value::Object(shell_args))
+            .await
+        {
+            Ok(out) => ExecOutcome {
+                content: out.output_for_model,
+                is_error: false,
+                meta: out.meta,
+                images: out.images,
+            },
+            Err(e) => ExecOutcome {
+                content: e.to_string(),
+                is_error: true,
+                meta: None,
+                images: Vec::new(),
+            },
+        };
+    }
+
+    let result: Result<serde_json::Value, serde_json::Value> = async {
+        let path = args["path"]
+            .as_str()
+            .ok_or_else(|| invalid("missing path".into()))?;
+        if !is_valid_relative_project_path(path) {
+            return Err(invalid("expected a relative Project file path".into()));
+        }
+        match name {
+            PROJECT_READ_TOOL => {
+                let raw = read_raw(Path::new(dir), &[], path, MAX_RAW_READ_BYTES)
+                    .await
+                    .map_err(|e: RawFsError| e.to_json())?;
+                let data_b64 = raw["data_b64"].as_str().unwrap_or_default();
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data_b64)
+                    .map_err(|e| invalid(format!("failed to decode bytes: {e}")))?;
+                let size = bytes.len();
+                let mtime_ms = raw["mtime_ms"].clone();
+                if !bytes.contains(&0) {
+                    if let Ok(text) = String::from_utf8(bytes) {
+                        return Ok(serde_json::json!({
+                            "path": path,
+                            "size": size,
+                            "mtime_ms": mtime_ms,
+                            "encoding": "utf-8",
+                            "content": text,
+                            "data_b64": data_b64,
+                        }));
+                    }
+                }
+                Ok(serde_json::json!({
+                    "path": path,
+                    "size": size,
+                    "mtime_ms": mtime_ms,
+                    "encoding": "base64",
+                    "content_base64": data_b64,
+                    "data_b64": data_b64,
+                }))
+            }
+            PROJECT_WRITE_TOOL => {
+                let encoded = if let Some(b64) = args
+                    .get("content_base64")
+                    .or_else(|| args.get("data_b64"))
+                    .and_then(|v| v.as_str())
+                {
+                    b64.to_string()
+                } else if args.get("encoding").and_then(|v| v.as_str()) == Some("base64") {
+                    args.get("content")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| invalid("missing base64 content".into()))?
+                        .to_string()
+                } else {
+                    let content = args
+                        .get("content")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| invalid("missing content or content_base64".into()))?;
+                    guild_core::tools::fs::encode_bytes(content.as_bytes())
+                };
+                write_raw(Path::new(dir), path, &encoded)
+                    .await
+                    .map_err(|e: RawFsError| e.to_json())
+            }
+            PROJECT_EDIT_TOOL => {
+                let old_text = args
+                    .get("old_text")
+                    .or_else(|| args.get("old_string"))
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| invalid("missing old_text".into()))?;
+                if old_text.is_empty() {
+                    return Err(invalid("old_text must not be empty".into()));
+                }
+                let new_text = args
+                    .get("new_text")
+                    .or_else(|| args.get("new_string"))
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| invalid("missing new_text".into()))?;
+                let replace_all = args
+                    .get("replace_all")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+
+                let raw = read_raw(Path::new(dir), &[], path, MAX_RAW_READ_BYTES)
+                    .await
+                    .map_err(|e: RawFsError| e.to_json())?;
+                let data_b64 = raw["data_b64"].as_str().unwrap_or_default();
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data_b64)
+                    .map_err(|e| invalid(format!("failed to decode file bytes: {e}")))?;
+                let original = String::from_utf8(bytes)
+                    .map_err(|_| invalid(format!("{path}: cannot edit non-UTF-8 binary file")))?;
+
+                let matches = original.matches(old_text).count();
+                if matches == 0 {
+                    return Err(serde_json::json!({
+                        "code": "not_found",
+                        "message": format!("old_text not found in {path}"),
+                    }));
+                }
+                if matches > 1 && !replace_all {
+                    return Err(serde_json::json!({
+                        "code": "ambiguous",
+                        "message": format!("old_text matched {matches} times in {path}; provide more surrounding context or set replace_all: true"),
+                    }));
+                }
+                let updated = if replace_all {
+                    original.replace(old_text, new_text)
+                } else {
+                    original.replacen(old_text, new_text, 1)
+                };
+                let encoded = guild_core::tools::fs::encode_bytes(updated.as_bytes());
+                let written = write_raw(Path::new(dir), path, &encoded)
+                    .await
+                    .map_err(|e: RawFsError| e.to_json())?;
+                Ok(serde_json::json!({
+                    "path": path,
+                    "replacements": if replace_all { matches } else { 1 },
+                    "size": written["size"],
+                }))
+            }
+            _ => Err(invalid(format!("unknown paired project tool {name}"))),
+        }
+    }
+    .await;
+
+    let (value, is_error) = match result {
+        Ok(v) => (v, false),
+        Err(v) => (v, true),
+    };
+    ExecOutcome {
+        content: value.to_string(),
+        is_error,
+        meta: None,
+        images: Vec::new(),
+    }
+}
 
 const NO_WORKDIR: &str = "no workspace folder is set for this chat — pick a project with 'Choose project' in the composer";
 
@@ -639,6 +954,12 @@ async fn execute_client_tool(
     workdir: Option<&str>,
     cloud: Option<&CloudClient>,
 ) -> ExecOutcome {
+    if matches!(
+        name,
+        PROJECT_READ_TOOL | PROJECT_WRITE_TOOL | PROJECT_EDIT_TOOL | PROJECT_EXEC_TOOL
+    ) {
+        return execute_paired_project_tool(name, arguments, workdir).await;
+    }
     if matches!(
         name,
         RAW_READ_OP | PROJECT_READ_OP | PROJECT_WRITE_OP | RAW_STAT_OP | RAW_FETCH_OP
@@ -1623,6 +1944,10 @@ mod tests {
                 "fs.read_raw_v1",
                 "fs.read_project_v1",
                 "fs.write_project_v1",
+                "project_read",
+                "project_write",
+                "project_edit",
+                "project_exec",
                 "fs.stat_v1",
                 "fs.fetch_v1"
             ])
@@ -1677,6 +2002,188 @@ mod tests {
             std::fs::read(outside.join("private.txt")).unwrap(),
             b"outside"
         );
+
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn paired_project_tools_support_read_write_edit_and_exec() {
+        use base64::Engine as _;
+
+        let root = temp_scoped_dir("paired-project-tools");
+        let outside = temp_scoped_dir("paired-project-outside");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("notes.txt"), "hello world\r\nhello again").unwrap();
+        let bin_bytes: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x00, 0xff];
+        std::fs::write(root.join("icon.bin"), &bin_bytes).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("escape.txt")).unwrap();
+
+        let workdir = root.to_str().unwrap();
+
+        // project_read: exact UTF-8 text + byte size
+        let read_txt = execute_client_tool(
+            PROJECT_READ_TOOL,
+            &serde_json::json!({ "path": "notes.txt" }).to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(!read_txt.is_error, "{}", read_txt.content);
+        let parsed: serde_json::Value = serde_json::from_str(&read_txt.content).unwrap();
+        assert_eq!(parsed["encoding"], "utf-8");
+        assert_eq!(parsed["content"], "hello world\r\nhello again");
+        assert_eq!(parsed["size"], "hello world\r\nhello again".len());
+
+        // project_read: exact base64 binary + byte size
+        let read_bin = execute_client_tool(
+            PROJECT_READ_TOOL,
+            &serde_json::json!({ "path": "icon.bin" }).to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(!read_bin.is_error, "{}", read_bin.content);
+        let parsed: serde_json::Value = serde_json::from_str(&read_bin.content).unwrap();
+        assert_eq!(parsed["encoding"], "base64");
+        assert_eq!(parsed["size"], bin_bytes.len());
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(parsed["content_base64"].as_str().unwrap())
+                .unwrap(),
+            bin_bytes
+        );
+
+        // project_read: rejects escape and symlink outside root
+        for bad in ["../secret.txt", "escape.txt", "/etc/passwd"] {
+            let res = execute_client_tool(
+                PROJECT_READ_TOOL,
+                &serde_json::json!({ "path": bad }).to_string(),
+                Some(workdir),
+                None,
+            )
+            .await;
+            assert!(res.is_error, "{bad} must be rejected");
+        }
+
+        // project_write: exact text and exact base64 binary
+        let write_txt = execute_client_tool(
+            PROJECT_WRITE_TOOL,
+            &serde_json::json!({ "path": "sub/out.txt", "content": "line1\r\nline2" }).to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(!write_txt.is_error, "{}", write_txt.content);
+        assert_eq!(
+            std::fs::read(root.join("sub/out.txt")).unwrap(),
+            b"line1\r\nline2"
+        );
+
+        let write_bin = execute_client_tool(
+            PROJECT_WRITE_TOOL,
+            &serde_json::json!({
+                "path": "sub/copy.bin",
+                "content_base64": base64::engine::general_purpose::STANDARD.encode(&bin_bytes)
+            })
+            .to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(!write_bin.is_error, "{}", write_bin.content);
+        assert_eq!(std::fs::read(root.join("sub/copy.bin")).unwrap(), bin_bytes);
+
+        // project_edit: rejects ambiguous match, succeeds on unique match, supports replace_all
+        let ambig = execute_client_tool(
+            PROJECT_EDIT_TOOL,
+            &serde_json::json!({
+                "path": "notes.txt",
+                "old_text": "hello",
+                "new_text": "hi"
+            })
+            .to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(ambig.is_error);
+        let ambig_val: serde_json::Value = serde_json::from_str(&ambig.content).unwrap();
+        assert_eq!(ambig_val["code"], "ambiguous");
+
+        let unique = execute_client_tool(
+            PROJECT_EDIT_TOOL,
+            &serde_json::json!({
+                "path": "notes.txt",
+                "old_text": "hello world",
+                "new_text": "greetings world"
+            })
+            .to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(!unique.is_error, "{}", unique.content);
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "greetings world\r\nhello again"
+        );
+
+        let missing = execute_client_tool(
+            PROJECT_EDIT_TOOL,
+            &serde_json::json!({
+                "path": "notes.txt",
+                "old_text": "does not exist",
+                "new_text": "x"
+            })
+            .to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(missing.is_error);
+        let missing_val: serde_json::Value = serde_json::from_str(&missing.content).unwrap();
+        assert_eq!(missing_val["code"], "not_found");
+
+        // project_exec: directory discovery + command execution in Project working directory
+        let discover = execute_client_tool(
+            PROJECT_EXEC_TOOL,
+            &serde_json::json!({ "list_dir": "." }).to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(!discover.is_error, "{}", discover.content);
+        let disc_val: serde_json::Value = serde_json::from_str(&discover.content).unwrap();
+        let names: Vec<&str> = disc_val["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"sub"));
+        assert!(names.contains(&"notes.txt"));
+
+        let exec_cmd = execute_client_tool(
+            PROJECT_EXEC_TOOL,
+            &serde_json::json!({ "command": "pwd && ls sub" }).to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(!exec_cmd.is_error, "{}", exec_cmd.content);
+        assert!(exec_cmd.content.contains("out.txt"));
+
+        let exec_escape = execute_client_tool(
+            PROJECT_EXEC_TOOL,
+            &serde_json::json!({ "command": "pwd", "cwd": "../" }).to_string(),
+            Some(workdir),
+            None,
+        )
+        .await;
+        assert!(exec_escape.is_error);
 
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(outside).unwrap();

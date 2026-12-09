@@ -252,7 +252,20 @@ b {
 }
 
 /* Text fields use a quiet outline. The message composer is a single surface. */
-:where(input:not([type]), input:is([type="text"], [type="email"], [type="password"], [type="search"], [type="url"], [type="tel"], [type="number"]), select, textarea:not([data-scrollable])):focus-visible {
+:where(
+  input:not([type]),
+  input:is(
+    [type="text"],
+    [type="email"],
+    [type="password"],
+    [type="search"],
+    [type="url"],
+    [type="tel"],
+    [type="number"]
+  ),
+  select,
+  textarea:not([data-scrollable])
+):focus-visible {
   outline: 1px solid color-mix(in srgb, var(--muted-foreground) 75%, var(--background));
   outline-offset: 1px;
 }

@@ -13,9 +13,9 @@ type durableMigration struct {
 	statements []string
 }
 
-// Deprecated: durable_schema maintains the historical imported Pi tables (v1-v7)
-// alongside platform schema_history. Consolidate into platform SQL migrations in
-// the next release once historical Pi tables are archived.
+// durableMigrations maintains the historical imported Pi tables (durable_schema v1-v7)
+// alongside platform schema_history. Scheduled for consolidation into platform SQL
+// migrations in the next release once historical Pi tables are archived.
 var durableMigrations = []durableMigration{
 	{
 		version: 1,
@@ -191,8 +191,8 @@ var durableMigrations = []durableMigration{
 // ApplyDurableMigrations preserves the schema used by historical Pi reads on fresh
 // and upgraded databases (durable_schema v1-v7).
 //
-// Deprecated: retained for compatibility with historical durable tables and scheduled
-// for consolidation into platform SQL migrations in the next release.
+// Retained for compatibility with historical durable tables and scheduled for
+// consolidation into platform SQL migrations in the next release.
 func ApplyDurableMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 	return WithTx(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('guild_imported_pi_schema'))"); err != nil {

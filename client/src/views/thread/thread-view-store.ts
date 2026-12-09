@@ -32,6 +32,8 @@ export interface ThreadViewSnapshot {
   /** A compaction runs for the displayed chat (the server's flag, or a
    *  manual /compact the server has not reported yet). */
   compacting: boolean;
+  /** True when the displayed chat's active Session Harness supports manual compaction. */
+  compactionAvailable: boolean;
 }
 
 export interface ThreadViewStore {
@@ -60,6 +62,7 @@ const SNAPSHOT_KEYS: (keyof ThreadViewSnapshot)[] = [
   "hasMore",
   "oldestSeq",
   "compacting",
+  "compactionAvailable",
 ];
 
 export function createThreadViewStore(
@@ -90,6 +93,7 @@ export function createThreadViewStore(
       hasMore: view.hasMore,
       oldestSeq: view.oldestSeq,
       compacting: view.compacting,
+      compactionAvailable: view.compactionAvailable,
     };
   };
   let snapshot = compute();

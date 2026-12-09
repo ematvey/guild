@@ -45,10 +45,15 @@ const detail: ConversationDetail = {
     calls: 1,
     tool_calls: 0,
   },
-  events: [{
-    id: "e1", chat_id: "c1", seq: 1, created_at: "2026-11-01T09:59:59Z",
-    event: { type: "user_message", content: "Summarize the quarter", attachments: [] },
-  }],
+  events: [
+    {
+      id: "e1",
+      chat_id: "c1",
+      seq: 1,
+      created_at: "2026-11-01T09:59:59Z",
+      event: { type: "user_message", content: "Summarize the quarter", attachments: [] },
+    },
+  ],
   items: [],
   has_more: false,
 };
@@ -74,15 +79,21 @@ describe("Activity conversation", () => {
   it("returns to the originating agent Activity filters after a reload", async () => {
     api.getConversation.mockResolvedValue(detail);
     const route = {
-      view: "agent", agentId: "a1", tab: "activity",
+      view: "agent",
+      agentId: "a1",
+      tab: "activity",
       filters: { period: "30d", background: true, q: "Quarterly numbers", limit: 100 },
     } satisfies AgentsRoute;
-    const reloaded = parseAgentsRoute(agentsRoutePath({ view: "chat", chatId: "c1", activityReturn: agentsRoutePath(route) }));
+    const reloaded = parseAgentsRoute(
+      agentsRoutePath({ view: "chat", chatId: "c1", activityReturn: agentsRoutePath(route) }),
+    );
     expect(reloaded?.view).toBe("chat");
     if (reloaded?.view !== "chat") throw new Error("Expected a conversation route");
 
     const onNavigate = vi.fn();
-    render(<ConversationPage chatId="c1" role="admin" onNavigate={onNavigate} activityReturn={reloaded.activityReturn} />);
+    render(
+      <ConversationPage chatId="c1" role="admin" onNavigate={onNavigate} activityReturn={reloaded.activityReturn} />,
+    );
     await screen.findByText("Summarize the quarter");
     fireEvent.click(screen.getByRole("button", { name: "Back to Activity" }));
     expect(onNavigate).toHaveBeenCalledWith(route);
@@ -90,16 +101,24 @@ describe("Activity conversation", () => {
 
   it("keeps socket events over a late HTTP seed", async () => {
     let seed!: (value: ConversationDetail) => void;
-    api.getConversation.mockReturnValueOnce(new Promise<ConversationDetail>((resolve) => { seed = resolve; }));
+    api.getConversation.mockReturnValueOnce(
+      new Promise<ConversationDetail>((resolve) => {
+        seed = resolve;
+      }),
+    );
     render(<ConversationPage chatId="c1" role="admin" onNavigate={() => {}} />);
-    act(() => applyActivityConversation({
-      type: "activity_conversation",
-      chat_id: "c1",
-      detail: {
-        ...detail,
-        events: [{ ...detail.events[0]!, event: { type: "user_message", content: "New socket message", attachments: [] } }],
-      },
-    }));
+    act(() =>
+      applyActivityConversation({
+        type: "activity_conversation",
+        chat_id: "c1",
+        detail: {
+          ...detail,
+          events: [
+            { ...detail.events[0]!, event: { type: "user_message", content: "New socket message", attachments: [] } },
+          ],
+        },
+      }),
+    );
     await act(async () => seed(detail));
     expect(screen.getByText("New socket message")).toBeTruthy();
     expect(screen.queryByText("Summarize the quarter")).toBeNull();

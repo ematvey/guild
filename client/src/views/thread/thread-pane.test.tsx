@@ -8,7 +8,13 @@ import type { RenderBlock } from "../../lib/thread-reducer";
 import { ThreadPane } from "./thread-pane";
 
 const blocks: RenderBlock[] = [
-  { kind: "user", text: "go", key: "u", eventId: "00000000-0000-4000-8000-000000000001", ts: "2026-10-15T12:00:00.000Z" },
+  {
+    kind: "user",
+    text: "go",
+    key: "u",
+    eventId: "00000000-0000-4000-8000-000000000001",
+    ts: "2026-10-15T12:00:00.000Z",
+  },
   { kind: "text", text: "first message", key: "x1", ts: "2026-10-15T12:00:01.000Z" },
   {
     kind: "tool",
@@ -72,7 +78,6 @@ describe("ThreadPane turn folding", () => {
     expect(html).toContain("Agent worked for 4s");
   });
 });
-
 
 it("leaves memory out of the message footer", () => {
   expect(render(false)).not.toContain("Remember privately");

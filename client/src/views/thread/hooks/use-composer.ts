@@ -35,11 +35,13 @@ import { HAS_ENGINE } from "../../../lib/session";
 export function useComposer({
   email,
   chatId,
+  compactionAvailable = false,
   onSignOut,
   openChatIdRef,
 }: {
   email: string;
   chatId: string | null;
+  compactionAvailable?: boolean;
   onSignOut: () => void;
   openChatIdRef: RefObject<string | null>;
 }) {
@@ -154,8 +156,8 @@ export function useComposer({
     [prompt, caret, mentionDismissed],
   );
   const mentionMatches = useMemo(
-    () => (mention ? mentionCandidates(BUILTIN_COMMANDS, skills, mention.query) : []),
-    [mention, skills],
+    () => (mention ? mentionCandidates(compactionAvailable ? BUILTIN_COMMANDS : [], skills, mention.query) : []),
+    [mention, skills, compactionAvailable],
   );
   // a fresh token re-opens the menu after Esc; typing within one stays closed
   useEffect(() => {

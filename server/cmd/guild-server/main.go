@@ -65,10 +65,23 @@ func main() {
 
 	emitter := telemetry.NewEmitter(cfg.OTLPTraceEndpoint, cfg.TracePayloads, cfg.OTLPTraceUserEmail, logger)
 
-	app := httpapi.NewApp(cfg, httpapi.BuildInfo{Version: Version, Commit: Commit}, pool, objStore, masterKey, logger)
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: Version, Commit: Commit},
+		pool,
+		objStore,
+		masterKey,
+		logger,
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithTelemetryEmitter(emitter),
+	)
 	orgID, err := app.Auth.Store().EnsureDefaultOrg(rootCtx, cfg.OrgName)
 	if err != nil {
 		logger.Error("failed to ensure default organization", "err", err)
+		os.Exit(1)
+	}
+	if err := app.Start(rootCtx); err != nil {
+		logger.Error("failed to start background services", "err", err)
 		os.Exit(1)
 	}
 	logger.Info("default organization ready", "org_id", orgID, "version", Version, "commit", Commit)
@@ -103,7 +116,7 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("graceful http shutdown failed", "err", err)
 	}
-	emitter.Drain(shutdownCtx)
+	app.Close(shutdownCtx)
 	logger.Info("guild-server stopped")
 }
 

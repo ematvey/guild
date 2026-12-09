@@ -32,6 +32,14 @@ describe("CompactionCard", () => {
     const html = renderToStaticMarkup(<CompactionCard c={{ summary: "earlier work", keepLast: 6 }} />);
     expect(html).toContain("Context compacted");
   });
+
+  it("renders session restoration inline with the same compaction card", () => {
+    const html = renderToStaticMarkup(
+      <CompactionCard c={{ summary: "Session was restored from transcript", reason: "session_restored" }} />,
+    );
+    expect(html).toContain("Session was restored from transcript");
+    expect(html).not.toContain("Context compacted");
+  });
 });
 
 describe("chat markdown", () => {

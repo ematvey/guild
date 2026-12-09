@@ -1,99 +1,84 @@
 # 003 Execution
 
-Guild admits Member requests and projects results into Threads, Activity and Routine history. kagent executes hosted Turns and owns their runtime state.
+Guild admits Member requests and Routine occurrences, manages durable queues and schedules in PostgreSQL, and projects execution results into Threads, Activity, and Routine history. kagent executes hosted Turns and owns their runtime Sessions.
 
+## Target Agents and Managed Provisioning
 
-The managed hosted Assistant uses a Guild-owned kagent AgentTemplate and Agent.
-The installation supplies an existing Harness and ModelConfig as provisioning defaults. Guild attaches
-its machine tools and hosted-file egress policy, and can bind an existing
-organization MCP endpoint. kagent owns compilation and Session revision
-pinning. The Agent and AgentTemplate hold the desired configuration. Guild provisions
-the default Assistant if it is absent and applies admin edits to the Kubernetes
-resources. Startup leaves existing resources in place. See [Harness authoring](../harnesses.md) for image builds and runtime capabilities.
+Control Center configures two separate kagent Agent targets for the organization:
 
-Control Center lists Agents in the configured kagent namespace and identifies
-Guild provisioning from the owned resource marker. The installation
-administrator can provision another Agent using an installed Harness.
-Guild edits only Guild-provisioned Agents and AgentTemplates; a Kubernetes
-`ValidatingAdmissionPolicy` enforces that write boundary on Guild's
-ServiceAccount. External Agents are read-only in Control Center and remain
-available when ready unless an operator sets an availability label on the
-resource.
+- **Thread target Agent:** the default kagent Agent used for new Member Threads (falling back to `GUILD_KAGENT_PERSONAL_AGENT` when unset). In default mode, Members start Threads directly without an Agent picker.
+- **Routine target Agent:** the kagent Agent used to execute scheduled and manual Routine occurrences, configured independently from the Thread target Agent.
 
-## Admitting a Turn
+The managed hosted Assistant uses a Guild-owned kagent `AgentTemplate` and `Agent`. The installation supplies an existing `Harness` and `ModelConfig` as provisioning defaults. When `managedAgent.gateway` is configured, Guild attaches its managed MCP servers (`machine-tools`, `machine-tools-write`, `guild-tools`, `personal-mcp`), its `hosted-files` `EgressPolicy`, and any configured organization MCP endpoint. kagent owns compilation and Session revision pinning. Guild provisions the primary managed Assistant if absent and applies Control Center edits only to Guild-provisioned resources (names matching `<release>-managed` or `<release>-managed-*` with a matching `guild.dev/managed-agent` annotation), enforced by a Kubernetes `ValidatingAdmissionPolicy`. External kagent Agents appear read-only in Control Center. See [Harness authoring](../harnesses.md) for image builds and runtime extension contracts.
 
-A Member submits a message to their Thread. Guild validates the request, checks current Agent access and adopts an unbound Thread into the Member's personal Agent. Guild provisions the personal Agent without consulting the historical model catalog. A Member can select an Agent before execution. The configured mapping resolves the Guild Agent to a kagent Agent for a new Session. A Thread with a pinned kagent Session keeps its stored target while the Guild Agent still has a mapping and the Member can use it.
+## Admitting a Turn and Queue Control
 
-Guild persists the Member's request and its kagent target under a message ID. Submitting the same ID and request returns the existing admission. Reusing the ID with different request material fails. The Thread admits only one active hosted Turn.
+A Member submits a message to a Thread via `POST /api/v1/threads/:id/turns`. Guild validates ownership and persists a durable `TurnCommand` in PostgreSQL under an idempotent message ID. Submitting the same ID and request material returns the existing admission; reusing the ID with different material fails. Only one hosted Turn runs at a time per Thread.
 
-A Thread opening its first kagent Session can pass a bounded excerpt of its previous Member and assistant text. Each subsequent Turn uses that Session's transcript. kagent performs model calls, tool loops and context management. Its ModelConfig routes model requests through agentgateway. The Turn request can omit the legacy model label. Guild records it in the idempotency material when supplied.
+When a Thread is busy:
 
-## Observing a Task
+- **Queue (`send_mode: "queue"`):** Accepted messages stay visible in FIFO arrival order in `thread_state.queue` across admission. As each active Task settles, Guild admits the next queued command automatically. Server startup restores pending queues from PostgreSQL.
+- **Remove (`DELETE /api/v1/threads/:id/pending/:messageId`):** Withdraws a waiting queued input before placement.
+- **Stop and send (`send_mode: "stop_and_send"` or `POST /api/v1/threads/:id/pending/:messageId/stop-and-send`):** Cancels the active kagent Task, awaits terminal settlement, and submits the selected input once in the same kagent Session.
 
-Guild sends an admitted message once through the shared Agent Gateway using the Member's fresh signed OIDC ID token (`Authorization: Bearer`). When a cached ID token is missing or nearing expiry, Guild refreshes it through the OIDC refresh token and requires reauthentication if the grant is refused. The Gateway verifies the ID token, strips it before forwarding so admission credentials never enter the sandbox or MCP traffic, and binds the kagent Session to the canonical issuer-qualified principal (`human|<issuer>|<sub>`). Guild leaves admission tokens out of Thread history and trace payloads. kagent assigns a Task and Session, and Guild records their identifiers with the Turn command. Guild copies generated and manually edited Thread titles to the linked kagent Session name through the same Gateway admission route.
+## Per-Turn Dynamic System Instructions (`{{GUILD_INSTRUCTIONS}}`)
 
-Guild observes the Task and projects generation state, approval and question requests, terminal output and usage into the Thread and Run. A2A admission, recovery, approval and cancellation requests carry the same Run trace context. The member WebSocket carries live changes and snapshots. Guild assembles live A2A text by artifact ID and uses the Task snapshot to reconcile revisions and reconnects. Text associated with tool rounds is projected as commentary alongside the tool activity. The final answer uses the text artifacts after the last tool round. A2A artifacts can carry an explicit public reasoning summary. Guild projects that summary separately from answer text through the existing live thinking buffer and durable reasoning block. The terminal projection settles the Run once. When trace payload capture is enabled, Guild exports the committed Member message and final answer on the Run span. The kagent runtime exports model and tool payloads on their own spans. The hosted Thread sends the durable Guild input queue in the member-socket ThreadState frame and has no Guild compaction Task. Reported token counts come from kagent's Task usage. Hosted transcript events leave the model label empty when kagent supplies no provider model identity. Historical records preserve stored model labels and usage.
+On each Turn admission, Guild dynamically assembles per-Turn system instructions without mutating shared `AgentTemplate` state:
 
-If Guild loses the admission response, it searches kagent Task history for the exact Member message ID under the same principal and restores the Task and Session link. On startup Guild reattaches to linked work and looks up admissions without a Task ID. It observes a known Task through interrupted connections and never resends the original model request. An admission with no recoverable Task becomes interrupted. A Member can withdraw a command before Guild claims it for kagent admission. Once claimed, Guild records a stop request and sends it to the linked kagent Task as soon as its identity is known.
+- **Generated UI guidance:** When Generated UI is enabled, Guild injects OpenUI fence grammar and component guidance automatically.
+- **Automatic Skills discovery and injection:** Guild includes relevant Skills guidance and the Member's installed/available Skill catalog context.
+- **Project `AGENTS.md`:** When the Thread is bound to a paired-Machine Project, Guild reads and attaches the Project's `AGENTS.md` instructions alongside the captured Project and Machine binding.
 
-Accepted Member sends are stored as Turn Commands. When a Thread is busy,
-Guild keeps its accepted commands in arrival order and admits the next one
-after the active Task settles. The ThreadState queue shows commands waiting
-behind earlier Turns. Startup restores the queue from the command store.
-Withdrawal can cancel a waiting command before it is admitted.
+Guild passes these instructions in A2A `Message.Metadata` under `https://guild.dev/extensions/turn-instructions/v1`. Compatible Harnesses substitute `{{GUILD_INSTRUCTIONS}}` in the `AgentTemplate` system prompt strictly within that Turn's invocation context (and strip the placeholder when empty so the literal token never reaches the model). Dynamic instructions are never injected as user messages.
 
-## Tools and approval
+## Observing a Task, Session Restoration, and Thread History Tools
 
-The kagent AgentTemplate declares the hosted tool servers and tool bindings. Control Center administrators can select tools on Guild-owned AgentTemplates using the kagent MCP server catalog and the configured Agent Gateway MCP endpoint. Guild applies the selection to the AgentTemplate. Control Center presents paired-machine capabilities under Guild tools and keeps their read and approval-gated bindings distinct in the AgentTemplate. Gateway authorization and tool approval still apply when the Agent calls a tool. Substrate runs the Agent's Actor. agentgateway routes external MCP and model traffic, resolving Actor identity through the shared Actor-to-principal resolver for shared organization and workspace tools. Guild serves only Guild-specific extensions: paired-machine tools and hosted Thread files, verified via kagent's Actor identity service and Guild's active Thread binding.
+Guild sends each admitted message once through the shared Agent Gateway using the Member's fresh signed OIDC ID token (`Authorization: Bearer`). When a cached ID token is missing or nearing expiry, Guild refreshes it via Keycloak under a single-flight lock and requires reauthentication if refused. The Gateway verifies the ID token, strips it before forwarding so admission credentials never enter the sandbox or MCP traffic, and binds the kagent Session to the canonical issuer-qualified principal (`human|<issuer>|<sub>`). Guild synchronizes generated and manually edited Thread titles to the linked kagent Session.
 
-A native kagent approval pauses the Task. Guild projects the approval state to the Thread and delivers the decision to that Task. The paused call's placeholder is omitted from tool results so that the result of the resumed call appears against the original call. The connector checks the current Member, Agent and resource access. Where an exact-call approval is required, the connector consumes one receipt before dispatch. Unknown outcomes can leave external side effects, so Guild does not retry a dispatched tool invocation. Configured corporate tools use the shared approval service. Guild sends the verified Member, linked Actor Session and original tool call ID to that service, records the decision there, journals the accepted decision in the Thread, and resumes the existing Task. The Gateway claims the matching exact-call approval before dispatch. The Run trace records approval outcomes from the Thread journal. The shared gateway can request a dispatch decision from Guild. Guild verifies the Actor and checks current access before claiming the receipt for the exact namespaced tool and arguments. A successful decision supplies the authenticated Member identity to the gateway.
+Guild observes the Task stream over A2A SSE and reconciles against the kagent Task snapshot on reconnects and server restarts:
 
-A paired Machine executes within the Thread's recorded Project binding. Guild checks current ownership and the binding captured at Turn admission. The Machine confines file paths to the Project root. Shell execution also uses the static execution policy. [004 Capabilities](004-capabilities.md) names the exposed Machine tools and limits.
+- Live text artifacts are assembled by artifact ID; text before the final tool round projects as commentary alongside tool activity, and text after the last tool round becomes the final answer.
+- Explicit public reasoning summaries project separately through the live thinking stream and durable reasoning blocks.
+- Context occupancy metadata (`https://guild.dev/extensions/context-occupancy/v1`) reports the active Session's last-request `occupied_tokens` and `context_limit`, driving the Thread context meter and clearing on compaction or Session replacement.
+- Reported Task token usage (`https://kagent.dev/extensions/usage/v1`) persists directly in PostgreSQL for Usage and Activity reporting.
+- If Guild loses an admission response, startup recovery searches kagent Task history for the exact Member message ID under the same principal and reattaches rather than resending the model request.
 
-Guild-provisioned Agents take the installation’s shared prompt from their
-Guild-owned AgentTemplates. Guild appends fixed workspace and tool guidance
-to the shared persona. Each managed turn carries the organization, member,
-and the Project and Machine binding captured at admission in the A2A message.
-An Agent is Guild-provisioned when its name is the
-configured primary name or starts with that name followed by a hyphen, and its
-`guild.dev/managed-agent` annotation equals its namespace and name joined by a
-slash. The Control Center edits the shared prompt and reconciles the templates
-referenced by Guild-provisioned Agents. The Agent detail shows the configured
-system prompt, a placeholder view of the A2A message parts, and the separate
-caller identity headers. Guild attaches guidance for files, retrieved memory,
-and prior Thread history when those parts are present. Tool descriptions are
-provided through the Agent’s tool bindings. External Agents keep their own
-templates.
+**Session restoration and history access:** When a Thread's linked kagent Session is missing or replaced, Guild opens a fresh kagent Session and records one durable `"Session was restored from transcript"` event in `thread_events`. Agents access complete durable Thread history across Session boundaries using the `thread_history` and `thread_search` tools served on `/api/v1/internal/guild-tools`.
 
-A kagent `ask_user` request pauses the same Task for one or more
-questions. Guild delivers the questions and the first recorded answer through
-the Thread journal on the member WebSocket. Questions accept free text,
-one choice, or several choices. The Member can answer any subset. Guild preserves the request order
-and tells kagent which questions the Member skipped. A pending question replaces the Thread composer until the
-Member answers it or dismisses it by stopping the Run. Guild correlates the answer with the paused Task and
-Session and relays it through the kagent HITL extension. Requests propagated
-from a child Agent show the child's name, and the response resumes the
-parent Task with the child request's identifiers.
+## Verified Manual Compaction
+
+Manual compaction (`POST /api/v1/threads/:id/compact`) is available (`compaction_available: true` in `thread_state`) only when the active Session's kagent `Harness` carries a recognized `guild.dev/compaction-command` annotation (for example, `"/compact"`).
+
+On request, Guild revalidates the Harness annotation on the server, sends the literal configured command unchanged in the same kagent Session with `https://guild.dev/extensions/manual-compaction/v1` metadata (skipping normal prompt enrichment), and awaits the terminal Task outcome. Guild persists a durable Thread compaction event and resets context occupancy only when the runtime confirms `compacted: true`.
+
+## Tools, Paired-Machine Projects, and Approvals
+
+Hosted Actors reach Guild extensions through Agent Gateway internal routes, each authenticated with dedicated Substrate Actor JWT audiences verified via kagent's `AgentIdentityService`:
+
+- **Paired-Machine Project tools (`/api/v1/internal/machine-tools`):** Exposes `project_status`, `project_read`, `project_write`, `project_edit`, and `project_exec` scoped strictly to the bound Project root on the Thread owner's paired Machine:
+  - `project_read` supports paged text reads and exact-byte/binary reads (`fs.read_raw_v1`), rejecting symlinks that escape the Project root.
+  - `project_write` supports UTF-8 and binary transfer (staging binary payloads as Thread tool artifacts fetched by the Machine via `fs.fetch_v1`) and requires an exact-call approval claim.
+  - `project_edit` applies targeted edits inside the Project root and requires an exact-call approval claim.
+  - `project_exec` executes commands in the Project working directory when `GUILD_ALLOW_SHELL_TOOLS=1`, passing the static policy in `server/assets/exec_policy_base.rules` and claiming an exact-call approval before dispatch.
+- **Guild Actor tools (`/api/v1/internal/guild-tools`):** Exposes `thread_history`, `thread_search`, App tools (`list_apps`, `read_app`, `publish_app`, `set_app_access`, `call_app`), and Skill tools (`read_skill`, search, install, `push_skill`).
+- **Member-filtered personal MCP (`/api/v1/internal/personal-mcp`):** Aggregates only the active Thread owner's enabled personal MCP connections.
+- **Hosted Thread files (`/api/v1/internal/hosted-files`):** Lists current and earlier Thread files, streams original attachment bytes, and accepts Agent output uploads even on file-less turns.
+
+Interactive approvals and `ask_user` questions pause the active kagent Task through kagent's HITL extension (`https://kagent.dev/extensions/hitl/v1`). Guild journals the Member's approval decision or question answers in the Thread and resumes the same Task.
 
 ## Routines
 
-kagent owns recurring schedules and their executions. Guild creates a recurring Routine through kagent under the Member’s principal and uses the accepted schedule ID for the Routine projection. The creator edits or pauses a linked schedule through Guild, which submits the change to kagent with the current schedule etag. Guild stores the delivery setting. The creator triggers and deletes a linked schedule through kagent. Deleted schedules leave the active Routine list and retain their Run history. Guild checks the creator and Agent access and projects the native settings, pause status and next execution time over the member WebSocket.
+Routines are Member-owned recurring cron schedules managed through `/api/v1/routines` (`create`, `view`, `edit`, `pause`, `resume`, `run now`, `delete`). Each Routine stores its owner, prompt, cron expression, timezone, paused state, consecutive failure count, and linked delivery Thread in PostgreSQL.
 
-Guild imports a terminal execution once under its upstream execution ID. It records the Run and occurrence. Successful nonempty output reaches the Routine feed or a new Thread according to the delivery setting. Failures remain in Run history. In-progress native scheduled executions and their approvals remain in kagent.
+Guild's durable Routine scheduler claims due occurrences in PostgreSQL using `FOR UPDATE SKIP LOCKED` and dispatches each occurrence once under a stable occurrence ID to the Control Center's configured Routine kagent Agent, acting for the Routine's owner:
 
-For a linked Routine, a manual trigger returns a queued Run keyed by the native execution ID. Guild projects the terminal execution and its delivery under that same identity. Historical unlinked Routines remain available for history and settings. Manual execution requires a linked kagent schedule.
+- **Delivery:** Successful output delivers directly to the Routine's linked Guild Thread (or a new Thread when configured) and records a Run and Occurrence in PostgreSQL.
+- **Unattended approval handling:** Any approval-required tool call during a Routine run is automatically denied and the denial is returned to the runtime.
+- **Failure notice and auto-pause:** A terminal failure records the failed Run and posts one failure notice in the delivery Thread. Three consecutive failed scheduled runs automatically pause the Routine until the Member resumes it.
+- **Manual execution:** `POST /api/v1/routines/:id/run` creates an immediate occurrence using the same execution and delivery pipeline.
 
-## Memory and files
+## Memory and Files
 
-A hosted Agent can opt into lifecycle hooks through a compatible Harness
-declaring `lifecycle.agent.dev/hooks: v1` and `KAGENT_LIFECYCLE_MCP`. The
-first-prompt hook recalls relevant memory through the Hindsight lifecycle MCP
-endpoint on agentgateway. The successful-turn hook runs in `Cleanup` after the
-kagent task store commits the completed task state and submits bounded excerpts
-of the user input and final output for retention. The shared Actor-to-principal
-resolver verifies the Actor, its canonical Session owner, and task completion
-in kagent's database, and Hindsight scopes the bank by canonical principal.
-Direct Hindsight MCP access uses its own policy and does not require lifecycle
-hooks. Hindsight owns memory extraction, indexing, storage and recall.
+A hosted Agent can opt into lifecycle hooks through a compatible Harness declaring `lifecycle.agent.dev/hooks: v1` and `KAGENT_LIFECYCLE_MCP`. The first-prompt hook recalls relevant memory through Hindsight on Agent Gateway, and the successful-turn hook runs after kagent commits the completed Task to retain bounded excerpts under the canonical principal bank.
 
-A paired Project's working files stay on its Machine. Attachments are stored as Guild objects and accessed under their Thread's authorization. An embedded binary resource in a successful Organization MCP tool result is staged as a Thread attachment, and the kagent Actor fetches it from a direct gateway URL. The Actor sends the file response’s `Authorization: actor` placeholder. Stock Substrate egress replaces it with the Actor JWT, and Guild checks the active Thread before serving the file. An Actor can upload output to the same gateway using its Turn upload URL. Guild reads a prefix of each document and caps the total text appended to an arriving message and sends PNG, JPEG, WebP and GIF attachments as kagent file parts, up to 8 MiB of image bytes per Turn.
+A paired Project's working files stay on its Machine. Thread attachments (documents, images, and audio MIME types up to 64 MiB) live in S3-compatible object storage under Thread authorization. Hosted Threads supply current-turn attachments automatically, keep earlier Thread files accessible via `/api/v1/internal/hosted-files`, and provide an upload URL so Agents can deliver output files on any turn, including turns with no input files.

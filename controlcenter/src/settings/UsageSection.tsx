@@ -143,10 +143,7 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
 
   return (
     <div className="space-y-5">
-      <PageHeader
-        title="Usage"
-        description="Model usage and spend across the organization."
-      />
+      <PageHeader title="Usage" description="Model usage and spend across the organization." />
       {error && <p className="text-sm text-destructive">{error}</p>}
       <div className="console-panel">
         <div className="console-toolbar justify-between border-b-0">

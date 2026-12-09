@@ -310,6 +310,10 @@
           "type": "boolean",
           "description": "True while a compaction of the chat's context is running. Absent from servers that do not report it."
         },
+        "compaction_available": {
+          "type": "boolean",
+          "description": "True when the chat's active Session Harness advertises a recognized manual compaction command."
+        },
         "queue": {
           "type": "array",
           "items": { "$ref": "#/$defs/QueuedInput" },
@@ -330,7 +334,7 @@
           "enum": ["message", "turn", "child_result"],
           "description": "message: a member's message; turn: a turn posted by an agent or routine; child_result: a child thread's result."
         },
-        "mode": { "enum": ["steer", "queue"] },
+        "mode": { "enum": ["queue", "stop_and_send"] },
         "text": { "type": "string" },
         "attachments": {
           "type": "array",
@@ -902,14 +906,15 @@
       }
     },
     "ContextUsage": {
-      "description": "One chat's context usage: the prompt-plus-response tokens of its last completed model request since the last compaction, and the model that request ran on. Sent inside the chat's sync bracket and to the chat owner's sockets when it changes (a turn ends, a compaction lands). The meter's denominator is the selected model's `ModelOption.context_window`.",
+      "description": "One chat's context usage reported by the active Session Harness: occupied tokens and context limit. Sent inside the chat's sync bracket and to the chat owner's sockets when it changes (a turn ends, a compaction lands, or a Session is replaced).",
       "type": "object",
       "required": ["type", "chat_id", "tokens", "usage_model", "usage_model_alias"],
       "additionalProperties": false,
       "properties": {
         "type": { "const": "context_usage" },
         "chat_id": { "$ref": "#/$defs/Uuid" },
-        "tokens": { "type": ["integer", "null"], "description": "Null when no completed request is measured yet." },
+        "tokens": { "type": ["integer", "null"], "description": "Null when no current Harness occupancy reading is available." },
+        "context_limit": { "type": ["integer", "null"], "description": "Harness-reported context limit in tokens; null or omitted when unreported." },
         "usage_model": { "type": ["string", "null"], "description": "The model the measured request ran on." },
         "usage_model_alias": { "type": ["string", "null"], "description": "Display name of `usage_model`; null when that route is gone or unnamed." }
       }

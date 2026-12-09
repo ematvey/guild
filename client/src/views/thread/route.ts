@@ -143,9 +143,13 @@ export const CONTROL_PREFIX = "/control";
 
 export function isControlRoute(route: ChatRoute): boolean {
   const agent = route.agents;
-  return (agent !== null && !(agent.view === "agent" && agent.personalRoutines)) ||
-    route.integrations !== null || route.skills?.management === true || route.apps?.management === true ||
-    (route.tab === "settings" && isControlSection(route.settingsSection));
+  return (
+    (agent !== null && !(agent.view === "agent" && agent.personalRoutines)) ||
+    route.integrations !== null ||
+    route.skills?.management === true ||
+    route.apps?.management === true ||
+    (route.tab === "settings" && isControlSection(route.settingsSection))
+  );
 }
 
 export function withoutControlPrefix(pathname: string): string {
@@ -576,12 +580,10 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           ? null
           : (route.preview ?? null);
   const previewFull = preview !== null && ("previewFull" in next ? !!next.previewFull : route.previewFull === true);
-  const projectsPage = next.projectsPage ?? (
-    route.projectsPage && !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null)
-  );
-  const searchOpen = next.searchOpen ?? (
-    route.searchOpen && Object.keys(next).every((key) => key === "historyFilter")
-  );
+  const projectsPage =
+    next.projectsPage ??
+    (route.projectsPage && !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null));
+  const searchOpen = next.searchOpen ?? (route.searchOpen && Object.keys(next).every((key) => key === "historyFilter"));
   const historyFilter = "historyFilter" in next ? next.historyFilter : route.historyFilter;
   return {
     chatId,

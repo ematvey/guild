@@ -182,7 +182,7 @@ export const ChatsPanel = memo(function ChatsPanel({
         routine={chat.routine?.name}
         scheduledTask={chat.type === "routine"}
         project={mode !== "projects" && Boolean(chat.project_id)}
-        lastActivity={showActivity ? chat.last_activity_at ?? chat.created_at : undefined}
+        lastActivity={showActivity ? (chat.last_activity_at ?? chat.created_at) : undefined}
         active={chat.id === chatId}
         status={{
           generating: !!chat.generating,
@@ -196,11 +196,7 @@ export const ChatsPanel = memo(function ChatsPanel({
             : undefined
         }
         pinned={!!chat.pinned_at}
-        onPin={
-          !restricted && !sharedInbox && onPinChat
-            ? () => onPinChat(chat.id, !chat.pinned_at)
-            : undefined
-        }
+        onPin={!restricted && !sharedInbox && onPinChat ? () => onPinChat(chat.id, !chat.pinned_at) : undefined}
         onClick={() => onOpenChat(chat.id)}
         onRename={!chat.archived && !sharedInbox && onRenameChat ? (title) => onRenameChat(chat.id, title) : undefined}
         archiveLabel={chat.archived ? "Unarchive" : undefined}
@@ -314,19 +310,21 @@ export const ChatsPanel = memo(function ChatsPanel({
   };
   const archivedThreads = archivedChats?.filter((chat) => !chat.project_id || !archivedProjectIds.has(chat.project_id));
   const query = search.trim().toLocaleLowerCase();
-  const matches = query === "" ? [] : [
-    ...grouping.visible,
-    ...Object.values(grouping.chatsByProject).flat(),
-    ...(archivedChats ?? []),
-  ]
-    .filter((chat) => (chat.title ?? "").toLocaleLowerCase().includes(query))
-    .sort(byRecentActivity);
+  const matches =
+    query === ""
+      ? []
+      : [...grouping.visible, ...Object.values(grouping.chatsByProject).flat(), ...(archivedChats ?? [])]
+          .filter((chat) => (chat.title ?? "").toLocaleLowerCase().includes(query))
+          .sort(byRecentActivity);
   if (mode === "projects") {
     const project = activeProject ?? archivedProject;
     const machine = machines?.find((item) => item.machine_id === project?.machine_id);
     const machineName = machine?.name ?? project?.machine_label;
     const projectChats = project
-      ? [...(grouping.chatsByProject[project.id] ?? []), ...(archivedChats ?? []).filter((chat) => chat.project_id === project.id)].sort(byRecentActivity)
+      ? [
+          ...(grouping.chatsByProject[project.id] ?? []),
+          ...(archivedChats ?? []).filter((chat) => chat.project_id === project.id),
+        ].sort(byRecentActivity)
       : [];
     return (
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -335,9 +333,31 @@ export const ChatsPanel = memo(function ChatsPanel({
           inlineActions
           title={project?.name ?? "Projects"}
           back={projectId ? { label: "Projects", onClick: () => onBackToProjects?.() } : undefined}
-          actions={project
-            ? !archivedProject && <Button variant="ghost" size="icon" aria-label="New chat" title="New chat" onClick={() => onNewChatInProject?.(project)}><Plus /></Button>
-            : !projectId && <Button variant="ghost" size="icon" aria-label="New project" title="New project" onClick={onNewProject}><Plus /></Button>}
+          actions={
+            project
+              ? !archivedProject && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="New chat"
+                    title="New chat"
+                    onClick={() => onNewChatInProject?.(project)}
+                  >
+                    <Plus />
+                  </Button>
+                )
+              : !projectId && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="New project"
+                    title="New project"
+                    onClick={onNewProject}
+                  >
+                    <Plus />
+                  </Button>
+                )
+          }
         />
         <div className="work-page-content pb-8 pt-3">
           {projectId ? (
@@ -347,9 +367,12 @@ export const ChatsPanel = memo(function ChatsPanel({
                   {machineName && (
                     <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                       {machines && (
-                        <span role="img" aria-label={machine?.connected ? "Online" : "Offline"}
+                        <span
+                          role="img"
+                          aria-label={machine?.connected ? "Online" : "Offline"}
                           title={machine?.connected ? "Online" : "Offline"}
-                          className={`size-2 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`} />
+                          className={`size-2 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+                        />
                       )}
                       {machineName}
                     </span>
@@ -357,7 +380,9 @@ export const ChatsPanel = memo(function ChatsPanel({
                   <span className="break-all">{project.folder}</span>
                 </p>
               )}
-              {projects === null || loadingChats ? <SkeletonRows rows={3} /> : !project ? (
+              {projects === null || loadingChats ? (
+                <SkeletonRows rows={3} />
+              ) : !project ? (
                 <p className="text-muted-foreground">This project is unavailable.</p>
               ) : projectChats.length === 0 ? (
                 <p className="text-muted-foreground">No chats yet.</p>
@@ -382,9 +407,18 @@ export const ChatsPanel = memo(function ChatsPanel({
     return (
       <>
         <div className="relative">
-          <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input type="search" aria-label="Search chats by title" placeholder="Search chats by title"
-            value={search} onChange={(event) => setSearch(event.target.value)} className="pl-9 text-base md:text-base" />
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            type="search"
+            aria-label="Search chats by title"
+            placeholder="Search chats by title"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            className="pl-9 text-base md:text-base"
+          />
         </div>
         <section aria-label="Chat search results" className="max-h-[55dvh] space-y-0.5 overflow-y-auto">
           {loadingChats && <SkeletonRows rows={3} />}
@@ -396,7 +430,9 @@ export const ChatsPanel = memo(function ChatsPanel({
       </>
     );
   }
-  const history = recent.filter((chat) => !historyFilter || (chat.type === "routine" || Boolean(chat.routine)) === (historyFilter === "tasks"));
+  const history = recent.filter(
+    (chat) => !historyFilter || (chat.type === "routine" || Boolean(chat.routine)) === (historyFilter === "tasks"),
+  );
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col text-base">
       <div className="pl-1.5 pr-0.5">
@@ -447,21 +483,32 @@ export const ChatsPanel = memo(function ChatsPanel({
           label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats and tasks"}
           open={sections.recent}
           onToggle={() => toggleSection("recent")}
-          action={onHistoryFilter && (
-            <Select value={historyFilter ?? "all"} onValueChange={(value) => {
-              onHistoryFilter(value === "chats" || value === "tasks" ? value : null);
-            }}>
-              <SelectTrigger
-                aria-label="Filter history"
-                className="size-8 shrink-0 justify-center border-0 bg-transparent p-0 shadow-none hover:bg-sidebar-accent"
-              />
-              <SelectContent>
-                <SelectItem value="all" className="text-base">Chats and tasks</SelectItem>
-                <SelectItem value="chats" className="text-base">Chats</SelectItem>
-                <SelectItem value="tasks" className="text-base">Tasks</SelectItem>
-              </SelectContent>
-            </Select>
-          )}
+          action={
+            onHistoryFilter && (
+              <Select
+                value={historyFilter ?? "all"}
+                onValueChange={(value) => {
+                  onHistoryFilter(value === "chats" || value === "tasks" ? value : null);
+                }}
+              >
+                <SelectTrigger
+                  aria-label="Filter history"
+                  className="size-8 shrink-0 justify-center border-0 bg-transparent p-0 shadow-none hover:bg-sidebar-accent"
+                />
+                <SelectContent>
+                  <SelectItem value="all" className="text-base">
+                    Chats and tasks
+                  </SelectItem>
+                  <SelectItem value="chats" className="text-base">
+                    Chats
+                  </SelectItem>
+                  <SelectItem value="tasks" className="text-base">
+                    Tasks
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            )
+          }
         >
           {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
           {!loadingChats && history.map((chat) => renderChat(chat))}

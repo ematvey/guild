@@ -427,9 +427,9 @@ pub struct ChatCompletionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents_md: Option<String>,
     /// What to do when a turn is already generating in this chat:
-    /// `"queue"` (default) commits the message to the thread and the running
-    /// turn flushes it at its exit; `"steer"` also interrupts the in-flight
-    /// turn (delivered prefix stays in history) so the message runs now.
+    /// `"queue"` (default) commits the message to the queue and the running
+    /// turn flushes it at its exit; `"stop_and_send"` cancels the active turn
+    /// and dispatches this message once the active turn settles.
     /// Ignored when no turn is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_mode: Option<String>,
@@ -613,9 +613,9 @@ pub enum ThreadEvent {
         /// the row to the placement position) when the input is placed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         queued: Option<bool>,
-        /// Requested placement for the same chip: "steer" (joins the
-        /// running turn at the next tool boundary) or "queue" (runs as the
-        /// next turn's input). Absent on old events and idle sends.
+        /// Requested placement for the same chip: "stop_and_send" (cancels the
+        /// running turn and dispatches next) or "queue" (runs as the next
+        /// turn's input). Absent on old events and idle sends.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
     },
@@ -686,8 +686,12 @@ pub enum ThreadEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<UsagePayload>,
     },
+    /// Replacement Session seeded from transcript history.
+    SessionRestored { summary: String },
     /// A client-tool call is awaiting user approval. Log-only:
     /// excluded from model-facing history derivation.
     ApprovalRequest {
@@ -721,7 +725,10 @@ pub enum ThreadEvent {
         asked_by: Option<String>,
     },
     /// The Member's answers, in request order.
-    QuestionAnswer { request_id: Uuid, answers: Vec<Vec<String>> },
+    QuestionAnswer {
+        request_id: Uuid,
+        answers: Vec<Vec<String>>,
+    },
     /// The turn's generation failed (model unreachable, route gone). The
     /// thread shows it as a terminal error card; excluded from model-facing
     /// history derivation.

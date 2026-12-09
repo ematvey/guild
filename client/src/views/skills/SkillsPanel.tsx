@@ -285,14 +285,25 @@ export function SkillsPanel({
     </div>
   );
   const publishAction = route.management ? (
-    <Button size="sm" onClick={() => onNavigate(toCatalog({ view: "catalog", slug: null, editor: "new", management: true }))}>
+    <Button
+      size="sm"
+      onClick={() => onNavigate(toCatalog({ view: "catalog", slug: null, editor: "new", management: true }))}
+    >
       <Plus />
       New skill
     </Button>
-  ) : onCreateSkill && (
-    <Button size="icon" variant="ghost" aria-label="Create skill in chat" title="Create skill in chat" onClick={onCreateSkill}>
-      <Plus />
-    </Button>
+  ) : (
+    onCreateSkill && (
+      <Button
+        size="icon"
+        variant="ghost"
+        aria-label="Create skill in chat"
+        title="Create skill in chat"
+        onClick={onCreateSkill}
+      >
+        <Plus />
+      </Button>
+    )
   );
   const catalogFilters = (
     <>
@@ -336,21 +347,21 @@ export function SkillsPanel({
                 .filter(([value]) => value !== "activity" || route.management)
                 .map(([value, label]) => [value, !route.management && value === "catalog" ? "Skills" : label] as const)
                 .map(([value, label]) => (
-                <button
-                  key={value}
-                  role="tab"
-                  aria-selected={tab === value}
-                  aria-label={`${label} tab`}
-                  onClick={() => onNavigate({ view: value, slug: null, editor: null })}
-                  className={`-mb-px border-b-2 px-3 pb-2 pt-2 text-sm outline-none transition-colors ${
-                    tab === value
-                      ? "border-primary text-primary"
-                      : "border-transparent text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+                  <button
+                    key={value}
+                    role="tab"
+                    aria-selected={tab === value}
+                    aria-label={`${label} tab`}
+                    onClick={() => onNavigate({ view: value, slug: null, editor: null })}
+                    className={`-mb-px border-b-2 px-3 pb-2 pt-2 text-sm outline-none transition-colors ${
+                      tab === value
+                        ? "border-primary text-primary"
+                        : "border-transparent text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
             </div>
           </>
         }
@@ -367,7 +378,12 @@ export function SkillsPanel({
           {tab === "machine" && HAS_ENGINE && <LocalSkills />}
           {tab === "catalog" && (
             <div className={route.management ? "console-panel divide-y divide-border" : "grid gap-3 lg:grid-cols-2"}>
-              {route.management && <div className="console-toolbar border-b-0">{searchField}{catalogFilters}</div>}
+              {route.management && (
+                <div className="console-toolbar border-b-0">
+                  {searchField}
+                  {catalogFilters}
+                </div>
+              )}
               {skills === null && [0, 1, 2, 3, 4, 5].map((i) => <SkeletonRows key={i} rows={1} />)}
               {skills !== null &&
                 filtered.map((item) => {
@@ -378,7 +394,11 @@ export function SkillsPanel({
                       role="button"
                       tabIndex={0}
                       aria-label={`Open skill ${row.slug}`}
-                      className={route.management ? "cursor-pointer px-4 py-3 outline-none hover:bg-accent focus-visible:bg-accent sm:px-5" : "cursor-pointer rounded-xl border border-border bg-card p-4 outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"}
+                      className={
+                        route.management
+                          ? "cursor-pointer px-4 py-3 outline-none hover:bg-accent focus-visible:bg-accent sm:px-5"
+                          : "cursor-pointer rounded-xl border border-border bg-card p-4 outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                      }
                       onClick={() => onNavigate({ view: "catalog", slug: row.slug, editor: null })}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
@@ -387,7 +407,13 @@ export function SkillsPanel({
                         }
                       }}
                     >
-                      <div className={route.management ? "flex flex-col justify-between gap-2 sm:flex-row sm:items-start sm:gap-3" : "flex flex-col gap-3"}>
+                      <div
+                        className={
+                          route.management
+                            ? "flex flex-col justify-between gap-2 sm:flex-row sm:items-start sm:gap-3"
+                            : "flex flex-col gap-3"
+                        }
+                      >
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-sm font-semibold">{row.slug}</span>
@@ -420,10 +446,7 @@ export function SkillsPanel({
                         <div className="flex shrink-0 items-center gap-3 text-sm text-muted-foreground">
                           {row.ownerLabel !== "" && (
                             <span className="flex min-w-0 items-center gap-1.5">
-                              <Avatar
-                                src={row.ownerAvatar}
-                                className="size-5 border border-border"
-                              />
+                              <Avatar src={row.ownerAvatar} className="size-5 border border-border" />
                               <span className="hidden max-w-32 truncate md:inline">{row.ownerLabel}</span>
                             </span>
                           )}

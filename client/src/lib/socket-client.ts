@@ -78,9 +78,7 @@ export interface SocketHandlers {
   /** One run, created or changed. */
   onAgentRun?: (run: AgentRun) => void;
   onActivityList?: (message: Extract<ServerFrame, { type: "activity_list" }>) => void;
-  onActivityListUnavailable?: (
-    message: Extract<ServerFrame, { type: "activity_list_unavailable" }>,
-  ) => void;
+  onActivityListUnavailable?: (message: Extract<ServerFrame, { type: "activity_list_unavailable" }>) => void;
   onActivityConversation?: (message: Extract<ServerFrame, { type: "activity_conversation" }>) => void;
   onActivityRun?: (message: Extract<ServerFrame, { type: "activity_run" | "activity_run_unavailable" }>) => void;
   /** The member's open threads with one agent. */
@@ -107,7 +105,8 @@ export interface SocketHandlers {
 
 /** Optional server frames this client applies: one changed chat-list row
  *  instead of the whole list. */
-export const SOCKET_FEATURES = import.meta.env.MODE === "control" ? "coordination_watch" : `chat_row,${HOSTED_MODEL_FEATURE}`;
+export const SOCKET_FEATURES =
+  import.meta.env.MODE === "control" ? "coordination_watch" : `chat_row,${HOSTED_MODEL_FEATURE}`;
 
 /** Converts the current HTTP origin into the WebSocket origin. */
 
@@ -255,6 +254,7 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
     case "context_usage":
       handlers.onContextUsage?.(message.chat_id, {
         tokens: message.tokens,
+        context_limit: message.context_limit ?? null,
         usage_model: message.usage_model,
         usage_model_alias: message.usage_model_alias,
       });

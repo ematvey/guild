@@ -3,18 +3,17 @@
 // the user was. Pure parse/format functions only — the view never keeps
 // navigation in local state.
 
-import { ACTIVITY_LIST_MAX, ACTIVITY_LIST_PAGE, type ActivityListQuery, type ActivityPeriod as WireActivityPeriod } from "@guild/wire/rest";
-import type {
-  AgentRunStatus,
-  AgentStatus,
-  AgentTrigger,
-  AgentVisibility,
+import {
+  ACTIVITY_LIST_MAX,
+  ACTIVITY_LIST_PAGE,
+  type ActivityListQuery,
+  type ActivityPeriod as WireActivityPeriod,
 } from "@guild/wire/rest";
+import type { AgentRunStatus, AgentStatus, AgentTrigger, AgentVisibility } from "@guild/wire/rest";
 
 import { parsePreview, type PreviewRef } from "../thread/route";
 
-export type AgentTab =
-  "overview" | "threads" | "routines" | "activity" | "settings";
+export type AgentTab = "overview" | "threads" | "routines" | "activity" | "settings";
 
 export type ActivityPeriod = WireActivityPeriod;
 
@@ -86,10 +85,7 @@ function filtersFrom(search: string): ActivityFilters {
   const period = params.get("period");
   const limit = Number(params.get("limit"));
   return {
-    period:
-      period === "24h" || period === "30d"
-        ? period
-        : DEFAULT_ACTIVITY_FILTERS.period,
+    period: period === "24h" || period === "30d" ? period : DEFAULT_ACTIVITY_FILTERS.period,
     q: params.get("q") ?? DEFAULT_ACTIVITY_FILTERS.q,
     background: params.get("background") === "true",
     ...(Number.isInteger(limit) && limit > ACTIVITY_LIST_PAGE && limit <= ACTIVITY_LIST_MAX ? { limit } : {}),
@@ -142,35 +138,35 @@ export function parseAgentsRoute(url: string): AgentsRoute | null {
   if (parts.length === 0) return null;
 
   if (parts[0] === "routines" && parts[1]) {
-    return { view: "agent", agentId: parts[1], tab: "routines", routineId: parts[2], personalRoutines: true, ...(parts[2] && parts[3] === "runs" && parts[4] ? { routineRunId: parts[4] } : {}) };
+    return {
+      view: "agent",
+      agentId: parts[1],
+      tab: "routines",
+      routineId: parts[2],
+      personalRoutines: true,
+      ...(parts[2] && parts[3] === "runs" && parts[4] ? { routineRunId: parts[4] } : {}),
+    };
   }
-  if (parts[0] === "activity" && parts.length === 1)
-    return { view: "activity", filters: filtersFrom(search) };
-  if (parts[0] === "runs" && parts[1])
-    return { view: "run", runId: parts[1], ...traceViewFrom(search) };
+  if (parts[0] === "activity" && parts.length === 1) return { view: "activity", filters: filtersFrom(search) };
+  if (parts[0] === "runs" && parts[1]) return { view: "run", runId: parts[1], ...traceViewFrom(search) };
   // A turn with no agent run has no run id; its trace id owns its own route.
-  if (parts[0] === "traces" && parts[1])
-    return { view: "trace", traceId: parts[1], ...traceViewFrom(search) };
+  if (parts[0] === "traces" && parts[1]) return { view: "trace", traceId: parts[1], ...traceViewFrom(search) };
   // Old activity chat links used /sessions/<id>; they now resolve to the
   // canonical /chats/<id> address.
-  if (
-    (parts[0] === "chats" || parts[0] === "sessions") &&
-    parts[1] &&
-    parts[1] !== "new" &&
-    parts[1] !== "device"
-  )
-    {
-      const params = new URLSearchParams(search);
-      const preview = parsePreview(search);
-      const activityReturn = params.get("activity");
-      const originPath = activityReturn?.split("?")[0] ?? "";
-      const fromActivity = activityReturn && (originPath === "/activity" || /^\/agents\/[^/]+\/activity$/.test(originPath));
-      return {
-        view: "chat", chatId: parts[1],
-        ...(preview ? { preview, ...(params.get("full") === "1" ? { previewFull: true } : {}) } : {}),
-        ...(fromActivity ? { activityReturn } : {}),
-      };
-    }
+  if ((parts[0] === "chats" || parts[0] === "sessions") && parts[1] && parts[1] !== "new" && parts[1] !== "device") {
+    const params = new URLSearchParams(search);
+    const preview = parsePreview(search);
+    const activityReturn = params.get("activity");
+    const originPath = activityReturn?.split("?")[0] ?? "";
+    const fromActivity =
+      activityReturn && (originPath === "/activity" || /^\/agents\/[^/]+\/activity$/.test(originPath));
+    return {
+      view: "chat",
+      chatId: parts[1],
+      ...(preview ? { preview, ...(params.get("full") === "1" ? { previewFull: true } : {}) } : {}),
+      ...(fromActivity ? { activityReturn } : {}),
+    };
+  }
   if (parts[0] !== "agents") return null;
   if (parts.length === 1) return AGENTS_DIRECTORY;
   if (parts[1] === "new") return AGENTS_DIRECTORY;
@@ -229,8 +225,7 @@ export function agentsRoutePath(route: AgentsRoute): string {
       }
       const base = `/agents/${segment(route.agentId)}`;
       if (route.tab === "overview") return base;
-      if (route.tab === "routines" && route.routineId)
-        return `${base}/routines/${segment(route.routineId)}`;
+      if (route.tab === "routines" && route.routineId) return `${base}/routines/${segment(route.routineId)}`;
       if (route.tab === "activity")
         return `${base}/activity${filtersSearch(route.filters ?? DEFAULT_ACTIVITY_FILTERS)}`;
       return `${base}/${route.tab}`;
@@ -245,12 +240,7 @@ export function agentsRouteTab(route: AgentsRoute): AgentTab | null {
 
 /** The rail tab that owns an agents route. */
 export function agentsRailTab(route: AgentsRoute): "agents" | "activity" {
-  if (
-    route.view === "activity" ||
-    route.view === "run" ||
-    route.view === "trace" ||
-    route.view === "chat"
-  )
+  if (route.view === "activity" || route.view === "run" || route.view === "trace" || route.view === "chat")
     return "activity";
   return "agents";
 }
@@ -262,34 +252,6 @@ export function agentTabRoute(agentId: string, tab: AgentTab): AgentsRoute {
     : { view: "agent", agentId, tab };
 }
 
-/** Breadcrumbs for a workspace path. The root crumb is the workspace. */
-export function fileBreadcrumbs(
-  path: string,
-): { label: string; path: string }[] {
-  const clean = path.replace(/^\/+|\/+$/g, "");
-  const out = [{ label: "Workspace", path: "" }];
-  if (clean === "") return out;
-  let acc = "";
-  for (const part of clean.split("/").filter(Boolean)) {
-    acc = acc === "" ? part : `${acc}/${part}`;
-    out.push({ label: part, path: acc });
-  }
-  return out;
-}
-
-/** Parent directory of a workspace path ("" is the root). */
-export function parentPath(path: string): string {
-  const clean = path.replace(/^\/+|\/+$/g, "");
-  const cut = clean.lastIndexOf("/");
-  return cut < 0 ? "" : clean.slice(0, cut);
-}
-
-/** Joins a child onto a workspace path without a leading slash. */
-export function joinPath(parent: string, child: string): string {
-  const clean = parent.replace(/^\/+|\/+$/g, "");
-  return clean === "" ? child : `${clean}/${child}`;
-}
-
 /** File extension in lowercase, without the dot; "" for no extension. */
 export function fileExtension(name: string): string {
   const cut = name.lastIndexOf(".");
@@ -297,8 +259,7 @@ export function fileExtension(name: string): string {
 }
 
 /** How the file preview renders a name. */
-export type FilePreviewKind =
-  "text" | "image" | "pdf" | "csv" | "audio" | "video" | "binary";
+export type FilePreviewKind = "text" | "image" | "pdf" | "csv" | "audio" | "video" | "binary";
 
 const TEXT_EXTENSIONS = new Set([
   "txt",
@@ -360,8 +321,7 @@ const TEXT_EXTENSIONS = new Set([
 /** Preview kind from a file name. Unknown extensions are binary downloads. */
 export function previewKindOf(name: string): FilePreviewKind {
   const ext = fileExtension(name);
-  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"].includes(ext))
-    return "image";
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"].includes(ext)) return "image";
   if (ext === "pdf") return "pdf";
   if (ext === "csv") return "csv";
   if (ext === "tsv") return "csv";
@@ -413,10 +373,7 @@ export const VISIBILITY_LABEL: Record<AgentVisibility, string> = {
 
 /** Who can reach an agent, in one word: everyone, the teams it is shared
  *  with, or the owner alone. */
-export function agentAccessLabel(agent: {
-  visibility: AgentVisibility;
-  team_ids: string[];
-}): string {
+export function agentAccessLabel(agent: { visibility: AgentVisibility; team_ids: string[] }): string {
   if (agent.visibility === "org") return VISIBILITY_LABEL.org;
   return agent.team_ids.length > 0 ? "Shared" : VISIBILITY_LABEL.private;
 }

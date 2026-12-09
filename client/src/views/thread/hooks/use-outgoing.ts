@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import {
   createChat,
   sendChatNoStream,
-  steerQueued,
+  stopAndSendQueued,
   stopChat,
   uploadAttachment,
   withdrawQueued,
@@ -91,10 +91,10 @@ export function useOutgoing(deps: OutgoingDeps) {
     refreshOutgoing,
   } = composer;
   const { store, setSendPending, openChatIdRef, loadSeq, stopping, setStopping } = thread;
-  const { compacting } = thread.view;
+  const { compacting, compactionAvailable } = thread.view;
   const { openRow, currentProject, pickedProjectRef, approvalMode } = target;
   const [pendingSubmitId, setPendingSubmitId] = useState<string | null>(null);
-  const [steeringMessage, setSteeringMessage] = useState<string | null>(null);
+  const [stoppingAndSendingMessage, setStoppingAndSendingMessage] = useState<string | null>(null);
 
   const settleOutgoing = (command: OutgoingCommand) => {
     if (!mountedRef.current) return;
@@ -334,7 +334,7 @@ export function useOutgoing(deps: OutgoingDeps) {
   /** Sends the composer's draft, or `message` in its place: a message
    *  that comes from the transcript (a Generated UI button) leaves the
    *  draft and its files alone, and queues while a turn runs. */
-  const send = async (mode: "normal" | "queue" | "steer" = "normal", message?: string) => {
+  const send = async (mode: "normal" | "queue" | "stop_and_send" = "normal", message?: string) => {
     if (!mountedRef.current || !filesReady) return;
     const fromComposer = message === undefined;
     const text = fromComposer ? promptRef.current.trim() : message.trim();
@@ -344,6 +344,10 @@ export function useOutgoing(deps: OutgoingDeps) {
     if (fromComposer && text.toLowerCase() === "/compact") {
       if (!chatId) {
         toast.error("Compact needs an existing chat — send a message first");
+        return;
+      }
+      if (!compactionAvailable) {
+        toast.error("Manual compaction is not available for this thread");
         return;
       }
       if (compacting) {
@@ -359,11 +363,11 @@ export function useOutgoing(deps: OutgoingDeps) {
       // lowers it here.
       store.mutate((r) => r.setCompacting(chatId));
       try {
-        const started = await compactChat(chatId);
-        if (started !== null) {
-          store.mutate((r) => r.compactStarted(chatId, started.seq));
+        const outcome = await compactChat(chatId);
+        if (outcome.started) {
+          store.mutate((r) => r.compactStarted(chatId, outcome.seq));
         } else {
-          toast.info("No compaction was needed");
+          if (outcome.confirmedNotNeeded) toast.info("No compaction was needed");
           store.mutate((r) => r.finishCompacting(chatId));
         }
       } catch (e) {
@@ -407,7 +411,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         executor ?? undefined,
         HAS_ENGINE ? machineId() : "",
       ),
-      sendMode: busy ? (mode === "steer" ? "steer" : "queue") : undefined,
+      sendMode: busy ? (mode === "stop_and_send" ? "stop_and_send" : "queue") : undefined,
       attachments,
     });
     outgoingRef.current.set(command.id, command);
@@ -415,18 +419,18 @@ export function useOutgoing(deps: OutgoingDeps) {
     await deliverOutgoing(command);
   };
 
-  const steerChip = useCallback(
+  const stopAndSendChip = useCallback(
     async (block: RenderBlock) => {
       if (!chatId || !block.eventId) return;
-      setSteeringMessage(block.eventId);
+      setStoppingAndSendingMessage(block.eventId);
       try {
-        const outcome = await steerQueued(chatId, block.eventId);
+        const outcome = await stopAndSendQueued(chatId, block.eventId);
         if (outcome === "pending") toast.info("Message is still being queued. Try again in a moment.");
         else if (outcome === "placed") toast.info("Message was just delivered to the agent");
       } catch (error) {
         toast.error(error instanceof Error ? error.message : String(error));
       } finally {
-        setSteeringMessage(null);
+        setStoppingAndSendingMessage(null);
       }
     },
     [chatId],
@@ -476,12 +480,12 @@ export function useOutgoing(deps: OutgoingDeps) {
 
   return {
     pendingSubmitId,
-    steeringMessage,
+    stoppingAndSendingMessage,
     settleOutgoing,
     recoverOutgoing,
     deliverOutgoing,
     send,
-    steerChip,
+    stopAndSendChip,
     withdrawChip,
     requestStop,
   };

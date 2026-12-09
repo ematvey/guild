@@ -15,6 +15,7 @@
     "ThreadEventAssistantMessage": { "$ref": "#/$defs/ThreadEventAssistantMessage" },
     "ThreadEventToolResult": { "$ref": "#/$defs/ThreadEventToolResult" },
     "ThreadEventCompaction": { "$ref": "#/$defs/ThreadEventCompaction" },
+    "ThreadEventSessionRestored": { "$ref": "#/$defs/ThreadEventSessionRestored" },
     "ThreadEventApprovalRequest": { "$ref": "#/$defs/ThreadEventApprovalRequest" },
     "ThreadEventApprovalDecision": { "$ref": "#/$defs/ThreadEventApprovalDecision" },
     "ThreadQuestion": { "$ref": "#/$defs/ThreadQuestion" },
@@ -119,6 +120,7 @@
         { "$ref": "#/$defs/ThreadEventAssistantMessage" },
         { "$ref": "#/$defs/ThreadEventToolResult" },
         { "$ref": "#/$defs/ThreadEventCompaction" },
+        { "$ref": "#/$defs/ThreadEventSessionRestored" },
         { "$ref": "#/$defs/ThreadEventApprovalRequest" },
         { "$ref": "#/$defs/ThreadEventApprovalDecision" },
         { "$ref": "#/$defs/ThreadEventQuestionRequest" },
@@ -147,7 +149,7 @@
         },
         "mode": {
           "type": "string",
-          "description": "Omitted when absent. `steer` or `queue`."
+          "description": "Omitted when absent. `queue` or `stop_and_send`."
         }
       }
     },
@@ -242,7 +244,20 @@
           "type": "string",
           "description": "Omitted when absent."
         },
+        "reason": {
+          "type": "string",
+          "description": "Omitted when absent. E.g. `session_restored` when a replacement Session was seeded from the transcript."
+        },
         "usage": { "$ref": "#/$defs/UsagePayload" }
+      }
+    },
+    "ThreadEventSessionRestored": {
+      "type": "object",
+      "required": ["type", "summary"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "session_restored" },
+        "summary": { "type": "string" }
       }
     },
     "ThreadEventApprovalRequest": {
@@ -1218,6 +1233,8 @@
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
         "agent_id": { "$ref": "#/$defs/Uuid" },
+        "owner_user_id": { "type": ["string", "null"], "format": "uuid" },
+        "delivery_chat_id": { "type": ["string", "null"], "format": "uuid" },
         "created_by_user_id": { "type": ["string", "null"], "format": "uuid" },
         "name": { "type": "string" },
         "kind": { "type": "string", "enum": ["cron", "once"] },
@@ -1233,6 +1250,9 @@
         },
         "schedule_managed_by": { "const": "kagent" },
         "enabled": { "type": "boolean" },
+        "consecutive_failures": { "type": "integer", "minimum": 0 },
+        "last_failure_at": { "type": ["string", "null"], "format": "date-time" },
+        "auto_paused_at": { "type": ["string", "null"], "format": "date-time" },
         "next_run_at": { "type": ["string", "null"], "format": "date-time" },
         "created_at": { "$ref": "#/$defs/DateTime" },
         "updated_at": { "$ref": "#/$defs/DateTime" },
@@ -1634,7 +1654,7 @@
         },
         "send_mode": {
           "type": "string",
-          "description": "`queue` (default) or `steer`. Omitted when unset."
+          "description": "`queue` (default) or `stop_and_send`. Omitted when unset."
         }
       }
     }

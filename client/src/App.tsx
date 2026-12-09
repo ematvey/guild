@@ -453,12 +453,12 @@ export default function App() {
   return (
     <ThemeProvider>
       <WorkAppearanceProvider>
-      {CUSTOM_TITLE_BAR && <WindowsTitleBar />}
-      <AppInner />
-      {/* One prompt for every web screen — signed out, thread, guide. The
+        {CUSTOM_TITLE_BAR && <WindowsTitleBar />}
+        <AppInner />
+        {/* One prompt for every web screen — signed out, thread, guide. The
           desktop app has no install step, so it never renders it. */}
-      {!HAS_SHELL && <InstallPrompt />}
-      <ThemedToaster />
+        {!HAS_SHELL && <InstallPrompt />}
+        <ThemedToaster />
       </WorkAppearanceProvider>
     </ThemeProvider>
   );

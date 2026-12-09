@@ -45,13 +45,18 @@ pub fn cmd_login(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `chat [--model M] "text"`: one plain (tool-less) turn in a fresh chat.
+/// `chat "text"`: one plain (tool-less) turn in a fresh chat.
 /// The hosting engine lends its session (`session.info`); the turn itself
 /// runs between this process and the gateway, the reply streaming to
-/// stdout. Without `--model` the server picks the org's default route.
+/// stdout. The configured kagent Agent owns the model.
 pub fn cmd_chat(args: &[String]) -> anyhow::Result<()> {
+    if args
+        .iter()
+        .any(|a| a == "--model" || a.starts_with("--model="))
+    {
+        anyhow::bail!("--model is not supported; the configured kagent Agent owns the model");
+    }
     let text = args.last().context("missing prompt text")?.clone();
-    let model = flag(args, "--model").unwrap_or_default();
     let session = DaemonClient::attach()?.call("session.info", json!({}))?;
     let cloud = CloudClient {
         base_url: session["base_url"]
@@ -69,9 +74,7 @@ pub fn cmd_chat(args: &[String]) -> anyhow::Result<()> {
         .build()?;
     let done = rt.block_on(async {
         let chat_id = cloud.create_chat(None).await?;
-        let stream = cloud
-            .chat_stream(chat_id, &model, &[Message::user(text)])
-            .await?;
+        let stream = cloud.chat_stream(chat_id, &[Message::user(text)]).await?;
         let mut out = std::io::stdout();
         let done = print_chat(stream, &mut out).await?;
         anyhow::Ok((chat_id, done))
@@ -232,6 +235,14 @@ mod chat_tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("without done"), "{err}");
+    }
+
+    #[test]
+    fn chat_rejects_model_flag() {
+        let err = cmd_chat(&["--model".into(), "gpt-5".into(), "hello".into()]).unwrap_err();
+        assert!(err.to_string().contains("--model"), "{err}");
+        let err = cmd_chat(&["--model=gpt-5".into(), "hello".into()]).unwrap_err();
+        assert!(err.to_string().contains("--model"), "{err}");
     }
 }
 

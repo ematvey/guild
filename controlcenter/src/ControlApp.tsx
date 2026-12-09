@@ -44,14 +44,12 @@ import {
   applyActivityListUnavailable,
   registerSocketResync,
   applyActivityRun,
-  applyAgentCoordination,
   applyAgentList,
   applyAgentRoutines,
   applyAgentRun,
   applyAgentThreads,
   applyIntegrationAccess,
   resetAgentSlices,
-  scrubAgentCoordination,
 } from "../../client/src/views/agents/agents-store";
 import { SKILLS_CATALOG } from "../../client/src/views/skills/skills-route";
 import { applyOrgEvent, applySkillCatalog } from "../../client/src/views/skills/skills-store";
@@ -102,29 +100,15 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
       getOpenRunId: () => null,
       getOpenActivityList: () => activityListQuery(routeRef.current.agents, roleRef.current),
       getOpenActivityChatId: () => (routeRef.current.agents?.view === "chat" ? routeRef.current.agents.chatId : null),
-      getOpenCoordinationAgentId: () => {
-        const agent = routeRef.current.agents;
-        return agent?.view === "agent" && agent.tab === "activity" ? agent.agentId : null;
-      },
       onAuthRequired: signOut,
       onWorkspaceIdentity: applyWorkspaceIdentity,
       onMemberProfile: (user) => {
         if (roleRef.current !== user.role) applyActivityList(null);
         roleRef.current = user.role;
-        if (user.role !== "admin") scrubAgentCoordination();
         applyMemberProfile(user);
       },
       onModelList: applyModelList,
       onAgentList: applyAgentList,
-      onAgentCoordination: (frame) =>
-        applyAgentCoordination(
-          roleRef.current === "admin"
-            ? frame
-            : {
-                ...frame,
-                snapshot: { ...frame.snapshot, outcomes: frame.snapshot.outcomes.filter((outcome) => outcome.owned) },
-              },
-        ),
       onAgentThreads: applyAgentThreads,
       onAgentRoutines: applyAgentRoutines,
       onAgentRun: applyAgentRun,
@@ -152,10 +136,14 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
   useEffect(refresh, [route.agents, role, refresh]);
 
   useEffect(() => {
-    const canOpenSettings = SECTIONS.some(({ id, admin: restricted }) => id === route.settingsSection && (!restricted || admin));
+    const canOpenSettings = SECTIONS.some(
+      ({ id, admin: restricted }) => id === route.settingsSection && (!restricted || admin),
+    );
     if (!isControlRoute(route) || route.integrations || (route.tab === "settings" && !canOpenSettings)) {
       pushRoute(
-        admin ? { ...CHAT_ROOT, tab: "settings", settingsSection: "users" } : { ...CHAT_ROOT, agents: AGENTS_DIRECTORY },
+        admin
+          ? { ...CHAT_ROOT, tab: "settings", settingsSection: "users" }
+          : { ...CHAT_ROOT, agents: AGENTS_DIRECTORY },
         { replace: true },
       );
     }
@@ -197,7 +185,7 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         },
       ],
     },
-    { label: "Organization", items: settings(["users", "teams"]) },
+    { label: "Organization", items: settings(["workspace", "users", "teams"]) },
     {
       label: "Workspace",
       items: [
@@ -225,15 +213,16 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
   const agentDetail = route.settingsSection === "guild-agents" ? route.settingsDetail : null;
   const agentParts = agentDetail && agentDetail !== "new" ? agentDetail.split("/") : null;
   const agentUid = agentParts?.[0] ?? null;
-  const agentView = agentDetail === "new"
-    ? "Provision agent"
-    : agentParts?.[1] === "tools"
-      ? "Tools"
-      : agentParts?.[1] === "hooks"
-        ? "Hooks"
-        : agentUid
-          ? "Overview"
-          : null;
+  const agentView =
+    agentDetail === "new"
+      ? "Provision agent"
+      : agentParts?.[1] === "tools"
+        ? "Tools"
+        : agentParts?.[1] === "hooks"
+          ? "Hooks"
+          : agentUid
+            ? "Overview"
+            : null;
   const agentName = agentUid && agentTitle?.uid === agentUid ? agentTitle.label : null;
   const accountLabel = member?.display_name ?? profile.display_name ?? profile.email;
 
@@ -272,8 +261,11 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
               <PanelLeft />
             </Button>
           </SheetTrigger>
-          <SheetContent side="left" aria-describedby={undefined}
-            className="guild-sidebar-theme max-w-[calc(100vw-2rem)] gap-0 bg-sidebar text-sidebar-foreground">
+          <SheetContent
+            side="left"
+            aria-describedby={undefined}
+            className="guild-sidebar-theme max-w-[calc(100vw-2rem)] gap-0 bg-sidebar text-sidebar-foreground"
+          >
             <SheetTitle className="border-b border-border px-4 py-4 text-sm font-semibold">Control Center</SheetTitle>
             {sidebar}
           </SheetContent>
@@ -283,10 +275,17 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
           <img src="/brand/guild-icon-dark.svg" alt="" className="hidden size-5 shrink-0 dark:block" />
           <span className="truncate text-sm font-semibold">Guild Control Center</span>
         </div>
-        {workspace?.name && <span className="ml-2 hidden truncate border-l border-border pl-4 text-sm text-muted-foreground sm:block">{workspace.name}</span>}
+        {workspace?.name && (
+          <span className="ml-2 hidden truncate border-l border-border pl-4 text-sm text-muted-foreground sm:block">
+            {workspace.name}
+          </span>
+        )}
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-3">
           <Button asChild variant="ghost" size="sm" className="text-muted-foreground">
-            <a href="/chats" aria-label="Open Work"><span className="hidden sm:inline">Open Work</span><ArrowUpRight /></a>
+            <a href="/chats" aria-label="Open Work">
+              <span className="hidden sm:inline">Open Work</span>
+              <ArrowUpRight />
+            </a>
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -307,26 +306,52 @@ function Management({ profile, signOut }: { profile: Profile; signOut: () => voi
         </div>
       </header>
       <div className="flex min-h-0 flex-1">
-        <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground md:flex xl:w-60">{sidebar}</aside>
+        <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground md:flex xl:w-60">
+          {sidebar}
+        </aside>
         <div className="flex min-w-0 flex-1 flex-col">
           {activeGroup && (
-            <nav aria-label="Breadcrumb" className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-4 text-xs sm:px-6 lg:px-8">
-              {activeGroup.label !== activePage && <>
-                <span className="truncate text-muted-foreground">{activeGroup.label}</span>
-                <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-              </>}
-              {agentView ? <>
-                <a {...nav({ tab: "settings", settingsSection: "guild-agents" })} className="text-muted-foreground hover:text-foreground">Agents</a>
-                <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-                {agentUid ? <>
-                  <a {...nav({ tab: "settings", settingsSection: "guild-agents", settingsDetail: `${agentUid}/overview` })}
-                    className="max-w-52 truncate text-muted-foreground hover:text-foreground">
-                    {agentName ?? "Agent"}
+            <nav
+              aria-label="Breadcrumb"
+              className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-4 text-xs sm:px-6 lg:px-8"
+            >
+              {activeGroup.label !== activePage && (
+                <>
+                  <span className="truncate text-muted-foreground">{activeGroup.label}</span>
+                  <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+                </>
+              )}
+              {agentView ? (
+                <>
+                  <a
+                    {...nav({ tab: "settings", settingsSection: "guild-agents" })}
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    Agents
                   </a>
                   <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-                  <span className="truncate font-medium">{agentView}</span>
-                </> : <span className="truncate font-medium">{agentView}</span>}
-              </> : <span className="truncate font-medium">{activePage}</span>}
+                  {agentUid ? (
+                    <>
+                      <a
+                        {...nav({
+                          tab: "settings",
+                          settingsSection: "guild-agents",
+                          settingsDetail: `${agentUid}/overview`,
+                        })}
+                        className="max-w-52 truncate text-muted-foreground hover:text-foreground"
+                      >
+                        {agentName ?? "Agent"}
+                      </a>
+                      <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+                      <span className="truncate font-medium">{agentView}</span>
+                    </>
+                  ) : (
+                    <span className="truncate font-medium">{agentView}</span>
+                  )}
+                </>
+              ) : (
+                <span className="truncate font-medium">{activePage}</span>
+              )}
             </nav>
           )}
           <main className="control-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">

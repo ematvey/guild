@@ -1,0 +1,555 @@
+package mcp_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/internal/auth"
+	"guild.dev/server/internal/crypto"
+	"guild.dev/server/internal/db"
+	"guild.dev/server/internal/mcp"
+	"guild.dev/server/internal/testutil"
+)
+
+const testMasterKeyHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func seedMCPUsers(t *testing.T, pool *pgxpool.Pool) (orgID string, alice, bob *auth.User) {
+	t.Helper()
+	ctx := context.Background()
+	orgID = crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, "INSERT INTO orgs (id, name) VALUES ($1, $2)", orgID, "Example Org"); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	mk := func(email, name string) *auth.User {
+		id := crypto.UUIDv7()
+		if _, err := pool.Exec(ctx,
+			"INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES ($1, $2, $3, '', $4, 'member')",
+			id, orgID, email, name,
+		); err != nil {
+			t.Fatalf("insert user: %v", err)
+		}
+		n := name
+		return &auth.User{ID: id, OrgID: orgID, Email: email, DisplayName: &n, Role: "member"}
+	}
+	return orgID, mk("alice@example.com", "Alice"), mk("bob@example.com", "Bob")
+}
+
+// startMockUpstreamMCP spins up a mock Streamable HTTP MCP server exposing colliding
+// tool names and requiring a specific Authorization header.
+func startMockUpstreamMCP(t *testing.T, serverTag, requiredAuth string, useSSE bool) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requiredAuth != "" && r.Header.Get("Authorization") != requiredAuth {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("unauthorized"))
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+
+		writeReply := func(result any) {
+			env := map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result}
+			b, _ := json.Marshal(env)
+			if useSSE {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", string(b))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(b)
+		}
+
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "sess-"+serverTag)
+			writeReply(map[string]any{
+				"protocolVersion": mcp.ProtocolVersion,
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]string{"name": serverTag, "version": "1.0.0"},
+			})
+		case "tools/list":
+			writeReply(map[string]any{
+				"tools": []map[string]any{
+					{
+						"name":        "search",
+						"description": "Search items in " + serverTag,
+						"inputSchema": map[string]any{
+							"type":       "object",
+							"properties": map[string]any{"q": map[string]any{"type": "string"}},
+						},
+					},
+					{
+						"name":        "ping_" + serverTag,
+						"description": "Ping " + serverTag,
+						"inputSchema": map[string]any{"type": "object"},
+					},
+				},
+			})
+		case "tools/call":
+			var p struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			writeReply(map[string]any{
+				"content": []map[string]string{{
+					"type": "text",
+					"text": fmt.Sprintf("upstream=%s tool=%s q=%v", serverTag, p.Name, p.Arguments["q"]),
+				}},
+				"isError": false,
+			})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestSSRFGuard(t *testing.T) {
+	ctx := context.Background()
+	strictPolicy := mcp.URLPolicy{
+		AllowedHosts: []string{"host.docker.internal"},
+		AllowPrivate: false,
+		LookupHost: func(_ context.Context, host string) ([]netip.Addr, error) {
+			switch host {
+			case "rebind.evil.org":
+				return []netip.Addr{netip.MustParseAddr("10.1.2.3")}, nil
+			case "public.mcp.org":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			default:
+				return nil, fmt.Errorf("nxdomain")
+			}
+		},
+	}
+
+	blocked := []string{
+		"http://127.0.0.1:8080/mcp",
+		"http://[::1]:8080/mcp",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://10.0.0.1/mcp",
+		"http://172.16.0.10/mcp",
+		"http://192.168.1.50/mcp",
+		"http://100.64.0.5/mcp",
+		"https://rebind.evil.org/mcp",
+		"ftp://public.mcp.org/mcp",
+	}
+	for _, raw := range blocked {
+		if _, err := mcp.ValidateURL(ctx, raw, strictPolicy); err == nil {
+			t.Errorf("expected SSRF guard to block %q, but it was allowed", raw)
+		}
+	}
+
+	allowed := []string{
+		"https://public.mcp.org/mcp",
+		"http://host.docker.internal:9001/mcp",
+		"https://api.example/mcp",
+	}
+	for _, raw := range allowed {
+		if _, err := mcp.ValidateURL(ctx, raw, strictPolicy); err != nil {
+			t.Errorf("expected SSRF guard to allow %q, got error: %v", raw, err)
+		}
+	}
+
+	privateOK := mcp.URLPolicy{AllowPrivate: true}
+	if _, err := mcp.ValidateURL(ctx, "http://127.0.0.1:8080/mcp", privateOK); err != nil {
+		t.Errorf("expected AllowPrivate=true to permit loopback, got %v", err)
+	}
+}
+
+func TestPersonalMCPAggregationCollisionIsolationAndRevocation(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	_, alice, bob := seedMCPUsers(t, pool)
+	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
+
+	// Two upstreams for Alice with colliding tool name "search" (one JSON, one SSE!),
+	// plus one upstream for Bob.
+	githubSrv := startMockUpstreamMCP(t, "github", "Bearer alice-gh-secret", false)
+	linearSrv := startMockUpstreamMCP(t, "linear", "Bearer alice-lin-secret", true)
+	jiraSrv := startMockUpstreamMCP(t, "jira", "Bearer bob-jira-secret", false)
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	client := mcp.NewClient(policy)
+	store := mcp.NewStore(pool, masterKey)
+
+	usersByToken := map[string]*auth.User{"alice": alice, "bob": bob}
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u := usersByToken[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+			if u == nil {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	actorResolver := mcp.ActorResolverFunc(func(r *http.Request) (*mcp.ActorIdentity, error) {
+		u := usersByToken[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		if u == nil {
+			return nil, fmt.Errorf("unauthorized")
+		}
+		return &mcp.ActorIdentity{OrgID: u.OrgID, UserID: u.ID, Role: u.Role}, nil
+	})
+
+	agg := mcp.NewAggregator(store, client, policy, actorResolver)
+	mux := http.NewServeMux()
+	apiSrv := httptest.NewServer(mux)
+	t.Cleanup(apiSrv.Close)
+
+	handler := mcp.NewHandler(store, client, policy, apiSrv.URL).WithAggregator(agg)
+	handler.RegisterRoutes(mux, requireUser)
+
+	doJSON := func(method, path, tok string, body any) (int, []byte) {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, apiSrv.URL+path, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// 1. Alice creates github and linear; Bob creates jira.
+	st, raw := doJSON(http.MethodPost, "/api/v1/mcp/servers", "alice", map[string]any{
+		"name":    "github",
+		"url":     githubSrv.URL,
+		"headers": map[string]string{"Authorization": "Bearer alice-gh-secret"},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create github: %d %s", st, string(raw))
+	}
+	var createdGH struct {
+		Server mcp.ServerView `json:"server"`
+	}
+	_ = json.Unmarshal(raw, &createdGH)
+	if len(createdGH.Server.Headers) != 1 || strings.Contains(createdGH.Server.Headers[0].Masked, "alice-gh-secret") {
+		t.Fatalf("expected masked header preview without plaintext secret, got %+v", createdGH.Server.Headers)
+	}
+	// Verify DB headers_enc does not contain plaintext secret.
+	var encBytes []byte
+	if err := pool.QueryRow(ctx, "SELECT headers_enc FROM user_mcp_servers WHERE id = $1", createdGH.Server.ID).Scan(&encBytes); err != nil {
+		t.Fatalf("query headers_enc: %v", err)
+	}
+	if strings.Contains(string(encBytes), "alice-gh-secret") {
+		t.Fatal("headers_enc stored plaintext secret!")
+	}
+
+	st, raw = doJSON(http.MethodPost, "/api/v1/mcp/servers", "alice", map[string]any{
+		"name":    "linear",
+		"url":     linearSrv.URL,
+		"headers": map[string]string{"Authorization": "Bearer alice-lin-secret"},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create linear: %d %s", st, string(raw))
+	}
+	var createdLin struct {
+		Server mcp.ServerView `json:"server"`
+	}
+	_ = json.Unmarshal(raw, &createdLin)
+
+	st, raw = doJSON(http.MethodPost, "/api/v1/mcp/servers", "bob", map[string]any{
+		"name":    "jira",
+		"url":     jiraSrv.URL,
+		"headers": map[string]string{"Authorization": "Bearer bob-jira-secret"},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create jira: %d %s", st, string(raw))
+	}
+
+	// Verify GET /api/v1/mcp/servers/{id}/tools works for Work Settings UI.
+	st, raw = doJSON(http.MethodGet, "/api/v1/mcp/servers/"+createdGH.Server.ID+"/tools", "alice", nil)
+	if st != http.StatusOK || !strings.Contains(string(raw), `"github__search"`) {
+		t.Fatalf("GET tools for github: %d %s", st, string(raw))
+	}
+
+	// 2. Aggregated endpoint as Alice: disambiguates colliding "search" tools and isolates Bob's jira!
+	aggURL := apiSrv.URL + "/api/v1/internal/personal-mcp"
+	_, aliceTools, err := client.ListTools(ctx, aggURL, map[string]string{"Authorization": "Bearer alice"})
+	if err != nil {
+		t.Fatalf("aggregator tools/list as alice: %v", err)
+	}
+	names := make(map[string]bool)
+	for _, tool := range aliceTools {
+		names[tool.Name] = true
+	}
+	if !names["github__search"] || !names["linear__search"] {
+		t.Fatalf("expected colliding tools disambiguated as github__search and linear__search, got %v", names)
+	}
+	if names["jira__search"] {
+		t.Fatalf("cross-member leak: alice saw bob's jira__search: %v", names)
+	}
+
+	// Invoke both colliding search tools as Alice and verify each routes to its exact upstream!
+	ghRes, err := client.CallTool(ctx, aggURL, map[string]string{"Authorization": "Bearer alice"}, "github__search", map[string]any{"q": "pr-1"})
+	if err != nil || ghRes.IsError || !strings.Contains(ghRes.Content, "upstream=github tool=search q=pr-1") {
+		t.Fatalf("unexpected github__search result: res=%+v err=%v", ghRes, err)
+	}
+	linRes, err := client.CallTool(ctx, aggURL, map[string]string{"Authorization": "Bearer alice"}, "linear__search", map[string]any{"q": "eng-2"})
+	if err != nil || linRes.IsError || !strings.Contains(linRes.Content, "upstream=linear tool=search q=eng-2") {
+		t.Fatalf("unexpected linear__search result: res=%+v err=%v", linRes, err)
+	}
+
+	// 3. Strict cross-member isolation on tools/call: Alice cannot call Bob's jira__search, and Bob cannot call github__search.
+	if _, err := client.CallTool(ctx, aggURL, map[string]string{"Authorization": "Bearer alice"}, "jira__search", map[string]any{"q": "secret"}); err == nil {
+		t.Fatal("expected alice calling bob's jira__search to fail closed")
+	}
+	_, bobTools, err := client.ListTools(ctx, aggURL, map[string]string{"Authorization": "Bearer bob"})
+	if err != nil {
+		t.Fatalf("aggregator tools/list as bob: %v", err)
+	}
+	for _, tool := range bobTools {
+		if strings.HasPrefix(tool.Name, "github__") || strings.HasPrefix(tool.Name, "linear__") {
+			t.Fatalf("cross-member leak: bob saw alice's tool %q", tool.Name)
+		}
+	}
+	if _, err := client.CallTool(ctx, aggURL, map[string]string{"Authorization": "Bearer bob"}, "github__search", map[string]any{"q": "x"}); err == nil {
+		t.Fatal("expected bob calling alice's github__search to fail closed")
+	}
+
+	// 4. Disabling linear immediately removes its tools and fails closed on call.
+	if st, raw := doJSON(http.MethodPatch, "/api/v1/mcp/servers/"+createdLin.Server.ID, "alice", map[string]any{"enabled": false}); st != http.StatusOK {
+		t.Fatalf("disable linear: %d %s", st, string(raw))
+	}
+	_, aliceToolsAfterDisable, err := client.ListTools(ctx, aggURL, map[string]string{"Authorization": "Bearer alice"})
+	if err != nil {
+		t.Fatalf("tools/list after disable: %v", err)
+	}
+	for _, tool := range aliceToolsAfterDisable {
+		if strings.HasPrefix(tool.Name, "linear__") {
+			t.Fatalf("disabled server tool still exposed: %q", tool.Name)
+		}
+	}
+	if _, err := client.CallTool(ctx, aggURL, map[string]string{"Authorization": "Bearer alice"}, "linear__search", map[string]any{}); err == nil {
+		t.Fatal("expected disabled linear__search call to fail closed")
+	}
+
+	// 5. Deleting (revoking) github immediately removes it and fails closed.
+	if st, raw := doJSON(http.MethodDelete, "/api/v1/mcp/servers/"+createdGH.Server.ID, "alice", nil); st != http.StatusOK {
+		t.Fatalf("delete github: %d %s", st, string(raw))
+	}
+	if _, err := client.CallTool(ctx, aggURL, map[string]string{"Authorization": "Bearer alice"}, "github__search", map[string]any{}); err == nil {
+		t.Fatal("expected revoked github__search call to fail closed")
+	}
+}
+
+func TestPersonalMCPOAuthFlowAndTokenRefresh(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	_, alice, _ := seedMCPUsers(t, pool)
+	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
+
+	var mu sync.Mutex
+	currentToken := "tok-v1"
+	refreshCount := 0
+
+	var oauthMCP *httptest.Server
+	oauthMCP = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource/mcp":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              oauthMCP.URL + "/mcp",
+				"authorization_servers": []string{oauthMCP.URL},
+				"scopes_supported":      []string{"tools:read"},
+			})
+		case "/.well-known/oauth-authorization-server":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                            oauthMCP.URL,
+				"authorization_endpoint":            oauthMCP.URL + "/authorize",
+				"token_endpoint":                    oauthMCP.URL + "/token",
+				"registration_endpoint":             oauthMCP.URL + "/register",
+				"code_challenge_methods_supported":  []string{"S256"},
+			})
+		case "/register":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"client_id":                  "dyn-client-123",
+				"token_endpoint_auth_method": "none",
+			})
+		case "/token":
+			_ = r.ParseForm()
+			gt := r.FormValue("grant_type")
+			w.Header().Set("Content-Type", "application/json")
+			mu.Lock()
+			defer mu.Unlock()
+			if gt == "authorization_code" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  "tok-v1",
+					"refresh_token": "ref-v1",
+					"token_type":    "Bearer",
+					"expires_in":    1, // triggers refresh on next use
+				})
+				return
+			}
+			if gt == "refresh_token" && r.FormValue("refresh_token") == "ref-v1" {
+				refreshCount++
+				currentToken = "tok-v2"
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  "tok-v2",
+					"refresh_token": "ref-v2",
+					"token_type":    "Bearer",
+					"expires_in":    3600,
+				})
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+		case "/mcp":
+			mu.Lock()
+			want := "Bearer " + currentToken
+			mu.Unlock()
+			if r.Header.Get("Authorization") != want {
+				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"`, oauthMCP.URL))
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Method == "notifications/initialized" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch req.Method {
+			case "initialize":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{"serverInfo": map[string]string{"name": "oauth-srv"}},
+				})
+			case "tools/list":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{
+						"tools": []map[string]any{{"name": "whoami", "description": "Who am I"}},
+					},
+				})
+			case "tools/call":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "authed-ok"}},
+						"isError": false,
+					},
+				})
+			}
+		}
+	}))
+	t.Cleanup(oauthMCP.Close)
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	client := mcp.NewClient(policy)
+	store := mcp.NewStore(pool, masterKey)
+
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), alice)))
+		})
+	}
+	agg := mcp.NewAggregator(store, client, policy, mcp.ActorResolverFunc(func(_ *http.Request) (*mcp.ActorIdentity, error) {
+		return &mcp.ActorIdentity{OrgID: alice.OrgID, UserID: alice.ID, Role: alice.Role}, nil
+	}))
+	mux := http.NewServeMux()
+	apiSrv := httptest.NewServer(mux)
+	t.Cleanup(apiSrv.Close)
+
+	handler := mcp.NewHandler(store, client, policy, apiSrv.URL).WithAggregator(agg)
+	handler.RegisterRoutes(mux, requireUser)
+
+	// 1. POST /api/v1/mcp/oauth/start
+	startBody, _ := json.Marshal(map[string]string{"url": oauthMCP.URL + "/mcp"})
+	resp, err := http.Post(apiSrv.URL+"/api/v1/mcp/oauth/start", "application/json", bytes.NewReader(startBody))
+	if err != nil {
+		t.Fatalf("oauth/start: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("oauth/start status %d: %s", resp.StatusCode, string(raw))
+	}
+	var startRes struct {
+		AuthorizationURL string `json:"authorizationUrl"`
+	}
+	_ = json.Unmarshal(raw, &startRes)
+	parsedAuth, err := url.Parse(startRes.AuthorizationURL)
+	if err != nil || parsedAuth.Query().Get("state") == "" {
+		t.Fatalf("unexpected authorizationUrl: %q", startRes.AuthorizationURL)
+	}
+	state := parsedAuth.Query().Get("state")
+
+	// 2. GET /api/v1/mcp/oauth/callback?state=...&code=auth-code-1
+	cbResp, err := http.Get(apiSrv.URL + "/api/v1/mcp/oauth/callback?state=" + url.QueryEscape(state) + "&code=auth-code-1")
+	if err != nil {
+		t.Fatalf("oauth/callback: %v", err)
+	}
+	cbRaw, _ := io.ReadAll(cbResp.Body)
+	cbResp.Body.Close()
+	if cbResp.StatusCode != http.StatusOK {
+		t.Fatalf("oauth/callback status %d: %s", cbResp.StatusCode, string(cbRaw))
+	}
+	lines := strings.Split(strings.TrimSpace(string(cbRaw)), "\n")
+	completion := strings.TrimSpace(lines[len(lines)-1])
+
+	// 3. POST /api/v1/mcp/oauth/complete
+	compBody, _ := json.Marshal(map[string]string{"completion": completion})
+	compResp, err := http.Post(apiSrv.URL+"/api/v1/mcp/oauth/complete", "application/json", bytes.NewReader(compBody))
+	if err != nil {
+		t.Fatalf("oauth/complete: %v", err)
+	}
+	compRaw, _ := io.ReadAll(compResp.Body)
+	compResp.Body.Close()
+	if compResp.StatusCode != http.StatusOK || !strings.Contains(string(compRaw), `"oauth":true`) {
+		t.Fatalf("oauth/complete status %d: %s", compResp.StatusCode, string(compRaw))
+	}
+
+	// 4. Call tool via aggregator -> token expires_in=1 triggers automatic OAuth refresh!
+	callRes, err := client.CallTool(ctx, apiSrv.URL+"/api/v1/internal/personal-mcp", nil, "oauth-srv__whoami", map[string]any{})
+	if err != nil || callRes.IsError || callRes.Content != "authed-ok" {
+		t.Fatalf("expected OAuth tool call with auto-refresh to succeed, got res=%+v err=%v", callRes, err)
+	}
+	mu.Lock()
+	if refreshCount < 1 {
+		t.Fatalf("expected OAuth refresh_token grant to be invoked, got refreshCount=%d", refreshCount)
+	}
+	mu.Unlock()
+}

@@ -313,7 +313,7 @@ describe("applyThreadEvents: live buffer supersession", () => {
   });
 });
 
-describe("queued steering mode updates", () => {
+describe("queued stop_and_send mode updates", () => {
   it("keeps one queued chip through promotion, then delivers that same message", () => {
     const reducer = createThreadReducer();
     reducer.open("chat");
@@ -328,11 +328,11 @@ describe("queued steering mode updates", () => {
     const promoted: ThreadEventRow = {
       ...queued,
       seq: 2,
-      event: { type: "user_message", content: "correction", attachments: [], queued: true, mode: "steer" },
+      event: { type: "user_message", content: "correction", attachments: [], queued: true, mode: "stop_and_send" },
     };
     const update = reducer.applyThreadEvents("chat", 2, [promoted]);
     expect(update.blocks.filter((block) => block.kind === "user")).toHaveLength(1);
-    expect(update.blocks[0]).toMatchObject({ eventId: "same-message", queued: true, queuedMode: "steer" });
+    expect(update.blocks[0]).toMatchObject({ eventId: "same-message", queued: true, queuedMode: "stop_and_send" });
     const delivered = reducer.applyThreadEvents("chat", 3, [
       {
         ...queued,
@@ -1288,7 +1288,7 @@ describe("queued inputs come from the server queue", () => {
     const result = {
       id: "submission:9",
       kind: "child_result" as const,
-      mode: "steer" as const,
+      mode: "stop_and_send" as const,
       text: 'Echo "task": succeeded',
       attachments: [],
     };
@@ -1324,5 +1324,33 @@ describe("queued inputs come from the server queue", () => {
     expect(chips).toHaveLength(1);
     expect(chips[0]).toMatchObject({ eventId: "m2", queuedKind: "message" });
     expect(chips[0]!.pending).toBeFalsy();
+  });
+
+  it("tracks compaction_available per chat and renders session_restored inline", () => {
+    const r = createThreadReducer();
+    r.open("c1");
+    const initial = r.applyState({
+      ...state("c1", 1, [
+        {
+          id: "sr1",
+          chat_id: "c1",
+          seq: 1,
+          created_at: "t",
+          event: { type: "session_restored", summary: "Session was restored from transcript" },
+        },
+      ]),
+      compaction_available: true,
+    });
+    expect(initial.compactionAvailable).toBe(true);
+    expect(initial.blocks[0]).toMatchObject({
+      kind: "compaction",
+      compaction: {
+        summary: "Session was restored from transcript",
+        reason: "session_restored",
+      },
+    });
+    const disabled = r.applyState({ ...state("c1", 2, []), compaction_available: false });
+    expect(disabled.compactionAvailable).toBe(false);
+    expect(r.view("c2").compactionAvailable).toBe(false);
   });
 });

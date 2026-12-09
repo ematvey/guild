@@ -1,0 +1,527 @@
+package routines_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/internal/crypto"
+	"guild.dev/server/internal/db"
+	"guild.dev/server/internal/org"
+	"guild.dev/server/internal/routines"
+	"guild.dev/server/internal/testutil"
+)
+
+type callerKey struct{}
+
+type recordingRunner struct {
+	mu       sync.Mutex
+	requests []routines.TaskRequest
+	failNext atomic.Bool
+	failErr  error
+}
+
+func (r *recordingRunner) RunRoutineTask(_ context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
+	r.mu.Lock()
+	r.requests = append(r.requests, req)
+	r.mu.Unlock()
+	if r.failNext.Load() {
+		err := r.failErr
+		if err == nil {
+			err = errors.New("task execution failed")
+		}
+		return routines.TaskResult{}, err
+	}
+	return routines.TaskResult{
+		TaskID:  "task-" + req.OccurrenceID,
+		Summary: "ok",
+	}, nil
+}
+
+func (r *recordingRunner) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.requests)
+}
+
+func (r *recordingRunner) last() routines.TaskRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.requests[len(r.requests)-1]
+}
+
+type stubNativeDisabler struct {
+	mu       sync.Mutex
+	disabled []string
+	fail     bool
+}
+
+func (d *stubNativeDisabler) DisableNativeSchedule(_ context.Context, _ string, nativeID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.fail {
+		return errors.New("upstream kagent unreachable")
+	}
+	d.disabled = append(d.disabled, nativeID)
+	return nil
+}
+
+func setupRoutineEnv(t *testing.T) (*pgxpool.Pool, string, string, string) {
+	t.Helper()
+	pool, connStr := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		userID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	return pool, connStr, orgID, userID
+}
+
+func TestRoutinesCRUDAndOneTimeRejection(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	store := routines.NewStore(pool)
+	runner := &recordingRunner{}
+	sched := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/guild-assistant",
+	})
+
+	mux := http.NewServeMux()
+	h := routines.NewHandler(
+		store,
+		sched,
+		func(next http.Handler) http.Handler { return next },
+		func(ctx context.Context) (routines.Caller, bool) {
+			c, ok := ctx.Value(callerKey{}).(routines.Caller)
+			return c, ok
+		},
+	)
+	h.RegisterRoutes(mux)
+
+	alice := routines.Caller{OrgID: orgID, UserID: userID}
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req = req.WithContext(context.WithValue(req.Context(), callerKey{}, alice))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Reject one-time reminders with 400 (G07).
+	rec := doReq(http.MethodPost, "/api/v1/routines", map[string]any{
+		"name":   "One shot",
+		"kind":   "once",
+		"run_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		"prompt": "remind me",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for kind=once, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/routines", map[string]any{
+		"name":     "RunAt rejected",
+		"schedule": "0 9 * * *",
+		"run_at":   time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		"prompt":   "remind me",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when run_at is set, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Create recurring Member-owned Routine without any legacy Agent (G08).
+	rec = doReq(http.MethodPost, "/api/v1/routines", map[string]any{
+		"name":     "Morning Digest",
+		"schedule": "every 15m",
+		"timezone": "America/New_York",
+		"prompt":   "Summarize overnight updates.",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create routine: %d %s", rec.Code, rec.Body.String())
+	}
+	var createResp struct {
+		Routine routines.Routine `json:"routine"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &createResp); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	r := createResp.Routine
+	if r.AgentID != nil {
+		t.Fatalf("expected nil legacy agent_id, got %v", *r.AgentID)
+	}
+	if r.DeliveryChatID == nil || *r.DeliveryChatID == "" {
+		t.Fatalf("expected auto-created delivery_chat_id")
+	}
+	if r.Schedule != "*/15 * * * *" || r.Timezone != "America/New_York" || r.Paused {
+		t.Fatalf("unexpected routine fields: %+v", r)
+	}
+
+	// Run Now forwards Unattended=true (G09).
+	rec = doReq(http.MethodPost, "/api/v1/routines/"+r.ID+"/run", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("run now: %d %s", rec.Code, rec.Body.String())
+	}
+	if runner.count() != 1 {
+		t.Fatalf("expected 1 run, got %d", runner.count())
+	}
+	lastReq := runner.last()
+	if !lastReq.Unattended || lastReq.Scheduled || lastReq.DeliveryChatID != *r.DeliveryChatID {
+		t.Fatalf("unexpected TaskRequest: %+v", lastReq)
+	}
+
+	// Pause -> Resume -> List Runs -> Delete.
+	rec = doReq(http.MethodPost, "/api/v1/routines/"+r.ID+"/pause", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pause: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/routines/"+r.ID+"/resume", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resume: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/routines/"+r.ID+"/runs", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list runs: %d %s", rec.Code, rec.Body.String())
+	}
+	var runsResp struct {
+		Runs []routines.Occurrence `json:"runs"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &runsResp)
+	if len(runsResp.Runs) != 1 || runsResp.Runs[0].Status != "succeeded" {
+		t.Fatalf("unexpected runs list: %+v", runsResp.Runs)
+	}
+	rec = doReq(http.MethodDelete, "/api/v1/routines/"+r.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSchedulerConcurrentDoubleClaimAndRestartIdempotency(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	baseTime := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return baseTime })
+
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Hourly Check",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Check health",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+
+	// Override target kagent agent via Control Center org_kv (G08).
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO org_kv (org_id, key, value) VALUES ($1, $2, 'kagent/routine-runner')`,
+		orgID, org.KVRoutineKagentAgent,
+	); err != nil {
+		t.Fatalf("set routine_kagent_agent: %v", err)
+	}
+
+	dueTime := time.Date(2026, 5, 1, 11, 0, 0, 0, time.UTC)
+	runner := &recordingRunner{}
+
+	// Launch 8 concurrent scheduler replicas ticking at the exact same fire instant.
+	const replicas = 8
+	var wg sync.WaitGroup
+	var totalDispatched atomic.Int64
+	for i := 0; i < replicas; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sc := routines.NewScheduler(routines.SchedulerConfig{
+				Pool:               pool,
+				Store:              store,
+				Runner:             runner,
+				DefaultKagentAgent: "kagent/fallback",
+				Now:                func() time.Time { return dueTime },
+			})
+			n, err := sc.Tick(ctx, dueTime)
+			if err != nil {
+				t.Errorf("tick error: %v", err)
+				return
+			}
+			totalDispatched.Add(int64(n))
+		}()
+	}
+	wg.Wait()
+
+	if totalDispatched.Load() != 1 || runner.count() != 1 {
+		t.Fatalf("expected exactly 1 dispatch across %d replicas, got dispatched=%d runner=%d",
+			replicas, totalDispatched.Load(), runner.count())
+	}
+	if got := runner.last().KagentAgent; got != "kagent/routine-runner" {
+		t.Fatalf("expected Control Center routine_kagent_agent kagent/routine-runner, got %q", got)
+	}
+	if !runner.last().Unattended {
+		t.Fatalf("expected Unattended=true on scheduled task")
+	}
+
+	// Simulate restart attempting to claim the exact same occurrence again: MUST NOT re-dispatch!
+	restarted := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/fallback",
+		Now:                func() time.Time { return dueTime },
+	})
+	occ, won, err := restarted.ClaimDueForRoutine(ctx, created.ID, dueTime)
+	if err != nil {
+		t.Fatalf("restarted claim: %v", err)
+	}
+	if won || occ != nil {
+		t.Fatalf("restart must not double-claim already executed occurrence: won=%v occ=%+v", won, occ)
+	}
+	if runner.count() != 1 {
+		t.Fatalf("expected runner count to stay 1 after restart, got %d", runner.count())
+	}
+}
+
+func TestSchedulerAutoPauseAfterThreeFailuresAndReset(t *testing.T) {
+	pool, connStr, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	listenConn, err := pgx.Connect(ctx, connStr)
+	if err != nil {
+		t.Fatalf("listen connect: %v", err)
+	}
+	defer listenConn.Close(ctx)
+	if _, err := listenConn.Exec(ctx, "LISTEN "+routines.NotifyChannelRoutines); err != nil {
+		t.Fatalf("listen routines: %v", err)
+	}
+
+	baseTime := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return baseTime })
+
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Flaky Job",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Run check",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+
+	runner := &recordingRunner{failErr: errors.New("upstream 503")}
+	runner.failNext.Store(true)
+
+	sc := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/guild-assistant",
+	})
+
+	// Failure 1 at 10:00
+	if n, err := sc.Tick(ctx, baseTime.Add(1*time.Hour)); err != nil || n != 1 {
+		t.Fatalf("tick 1: n=%d err=%v", n, err)
+	}
+	// Failure 2 at 11:00
+	if n, err := sc.Tick(ctx, baseTime.Add(2*time.Hour)); err != nil || n != 1 {
+		t.Fatalf("tick 2: n=%d err=%v", n, err)
+	}
+	r2, _ := store.GetByID(ctx, created.ID)
+	if r2.ConsecutiveFailures != 2 || r2.Paused || r2.AutoPausedAt != nil {
+		t.Fatalf("after 2 failures expected active with count=2, got %+v", r2)
+	}
+
+	// Failure 3 at 12:00 -> MUST auto-pause BEFORE any 4th run!
+	if n, err := sc.Tick(ctx, baseTime.Add(3*time.Hour)); err != nil || n != 1 {
+		t.Fatalf("tick 3: n=%d err=%v", n, err)
+	}
+	r3, _ := store.GetByID(ctx, created.ID)
+	if r3.ConsecutiveFailures != 3 || !r3.Paused || r3.Enabled || r3.AutoPausedAt == nil {
+		t.Fatalf("after 3 failures expected auto-paused, got %+v", r3)
+	}
+
+	// Tick 4 at 13:00 MUST NOT dispatch!
+	if n, err := sc.Tick(ctx, baseTime.Add(4*time.Hour)); err != nil || n != 0 {
+		t.Fatalf("expected 0 dispatches after auto-pause, got n=%d err=%v", n, err)
+	}
+	if runner.count() != 3 {
+		t.Fatalf("expected runner count 3, got %d", runner.count())
+	}
+
+	// Delivery Thread must contain exactly 3 failure notices (one per failed scheduled run).
+	var noticeCount int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'system_message'`,
+		*created.DeliveryChatID,
+	).Scan(&noticeCount); err != nil {
+		t.Fatalf("count notices: %v", err)
+	}
+	if noticeCount != 3 {
+		t.Fatalf("expected 3 failure notices in delivery thread, got %d", noticeCount)
+	}
+
+	// Resume resets consecutive_failures=0 and clears auto_paused_at.
+	resumed, err := store.Resume(ctx, orgID, userID, created.ID)
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if resumed.Paused || !resumed.Enabled || resumed.ConsecutiveFailures != 0 || resumed.AutoPausedAt != nil {
+		t.Fatalf("resume did not reset failure state: %+v", resumed)
+	}
+
+	// One failure followed by a success resets consecutive_failures back to 0.
+	if _, err := sc.Tick(ctx, baseTime.Add(5*time.Hour)); err != nil {
+		t.Fatalf("tick after resume: %v", err)
+	}
+	runner.failNext.Store(false)
+	if _, err := sc.Tick(ctx, baseTime.Add(6*time.Hour)); err != nil {
+		t.Fatalf("tick success: %v", err)
+	}
+	rFinal, _ := store.GetByID(ctx, created.ID)
+	if rFinal.ConsecutiveFailures != 0 || rFinal.Paused {
+		t.Fatalf("expected success to reset consecutive_failures to 0, got %+v", rFinal)
+	}
+
+	// Verify guild_routines NOTIFY received auto_paused event.
+	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	sawAutoPaused := false
+	for i := 0; i < 10; i++ {
+		n, err := listenConn.WaitForNotification(waitCtx)
+		if err != nil {
+			break
+		}
+		if strings.Contains(n.Payload, `"auto_paused"`) {
+			sawAutoPaused = true
+			break
+		}
+	}
+	if !sawAutoPaused {
+		t.Fatalf("expected guild_routines notification with action=auto_paused")
+	}
+}
+
+func TestMissingAgentConfigPreservesRoutineAndHistory(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	store := routines.NewStore(pool)
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Config Guard",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Test",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	sc := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             &recordingRunner{},
+		DefaultKagentAgent: "", // missing both org_kv and fallback!
+	})
+	occ, err := sc.RunNow(ctx, orgID, userID, created.ID)
+	if err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	if occ.Status != "failed" || occ.ErrorText == nil || !strings.Contains(*occ.ErrorText, "routine_kagent_agent") {
+		t.Fatalf("expected actionable config error, got status=%s err=%v", occ.Status, occ.ErrorText)
+	}
+	// Routine and delivery Thread are preserved.
+	preserved, err := store.Get(ctx, orgID, userID, created.ID)
+	if err != nil || preserved.DeliveryChatID == nil {
+		t.Fatalf("routine or delivery thread lost: %v %+v", err, preserved)
+	}
+}
+
+func TestNativeScheduleCutoverDisablesUpstreamFirst(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	store := routines.NewStore(pool)
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Legacy Native Routine",
+		Schedule: "0 8 * * *",
+		Timezone: "UTC",
+		Prompt:   "Daily report",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	nativeID := crypto.UUIDv7()
+	// Simulate an existing routine still attached to a legacy native kagent schedule.
+	if _, err := pool.Exec(ctx,
+		`UPDATE agent_routines SET kagent_schedule_id = $2::uuid, next_run_at = NULL WHERE id = $1::uuid`,
+		created.ID, nativeID,
+	); err != nil {
+		t.Fatalf("set kagent_schedule_id: %v", err)
+	}
+	// Add a historical occurrence to confirm history is preserved across cutover.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO routine_occurrences (id, routine_id, occurrence_key, scheduled_for, status, settled_at)
+		 VALUES ($1, $2, 'legacy:1', now() - interval '1 day', 'succeeded', now() - interval '1 day')`,
+		crypto.UUIDv7(), created.ID,
+	); err != nil {
+		t.Fatalf("insert historical occurrence: %v", err)
+	}
+
+	// 1. If upstream disable fails, cutover MUST abort without clearing kagent_schedule_id or activating Guild scheduling.
+	failingDisabler := &stubNativeDisabler{fail: true}
+	if _, err := store.CutoverNativeSchedule(ctx, created.ID, failingDisabler); err == nil {
+		t.Fatalf("expected cutover error when upstream disable fails")
+	}
+	stillNative, _ := store.GetByID(ctx, created.ID)
+	if stillNative.KagentScheduleID == nil || *stillNative.KagentScheduleID != nativeID || stillNative.NextRunAt != nil {
+		t.Fatalf("failed cutover mutated routine state: %+v", stillNative)
+	}
+
+	// 2. When upstream disable succeeds, kagent_schedule_id moves to retired_native_schedule_id and Guild next_run_at activates.
+	okDisabler := &stubNativeDisabler{}
+	cut, err := store.CutoverNativeSchedule(ctx, created.ID, okDisabler)
+	if err != nil {
+		t.Fatalf("cutover succeeded path: %v", err)
+	}
+	if len(okDisabler.disabled) != 1 || okDisabler.disabled[0] != nativeID {
+		t.Fatalf("expected upstream disable called for %s, got %v", nativeID, okDisabler.disabled)
+	}
+	if cut.KagentScheduleID != nil {
+		t.Fatalf("expected kagent_schedule_id cleared, got %v", *cut.KagentScheduleID)
+	}
+	if cut.RetiredNativeScheduleID == nil || *cut.RetiredNativeScheduleID != nativeID {
+		t.Fatalf("expected retired_native_schedule_id=%s, got %v", nativeID, cut.RetiredNativeScheduleID)
+	}
+	if cut.NextRunAt == nil {
+		t.Fatalf("expected Guild next_run_at activated after cutover")
+	}
+
+	// 3. Historical occurrence preserved intact.
+	runs, err := store.ListOccurrences(ctx, created.ID, 10, nil)
+	if err != nil || len(runs) != 1 || runs[0].OccurrenceKey != "legacy:1" {
+		t.Fatalf("historical occurrence not preserved: %v %+v", err, runs)
+	}
+}

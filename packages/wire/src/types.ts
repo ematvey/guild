@@ -97,7 +97,7 @@ export type StreamEvent =
 export interface QueuedInput {
   id: string;
   kind: "message" | "turn" | "child_result";
-  mode: "steer" | "queue";
+  mode: "queue" | "stop_and_send";
   text: string;
   attachments: MessageAttachment[];
 }
@@ -147,6 +147,9 @@ export type ServerFrame =
       /** True while a compaction of the chat's context runs. Absent from
        *  servers that do not report it. */
       compacting?: boolean;
+      /** True when the chat's active Session Harness advertises a recognized
+       *  manual compaction command. */
+      compaction_available?: boolean;
       /** The chat's inputs waiting for the agent, in placement order. A
        *  row reaches `events` only once its input is taken. Absent from
        *  servers that do not report it. */
@@ -222,6 +225,7 @@ export type ServerFrame =
       type: "context_usage";
       chat_id: Uuid;
       tokens: number | null;
+      context_limit?: number | null;
       usage_model: string | null;
       usage_model_alias: string | null;
     };
@@ -239,7 +243,14 @@ export interface ModelOption {
 /** Client → server. */
 export type ClientFrame =
   | { type: "ping" }
-  | { type: "sync"; chat_id?: string | null; run_id?: Uuid; activity_chat_id?: Uuid; activity_list?: ActivityListQuery; coordination_agent_id?: Uuid }
+  | {
+      type: "sync";
+      chat_id?: string | null;
+      run_id?: Uuid;
+      activity_chat_id?: Uuid;
+      activity_list?: ActivityListQuery;
+      coordination_agent_id?: Uuid;
+    }
   | { type: "read"; chat_id: Uuid }
   | {
       type: "machine_response";

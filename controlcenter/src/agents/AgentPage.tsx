@@ -1,14 +1,7 @@
-import {
-  ArrowRight,
-  Plus,
-} from "lucide-react";
+import { ArrowRight, Plus } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { relativeTime } from "../../../client/src/lib/relative-time";
-import {
-  createAgentThread,
-  type Agent,
-  type AgentThread,
-} from "../../../client/src/views/agents/agents-api";
+import { createAgentThread, type Agent, type AgentThread } from "../../../client/src/views/agents/agents-api";
 import {
   AGENT_TABS,
   DEFAULT_ACTIVITY_FILTERS,
@@ -63,10 +56,7 @@ export function AgentPage({
   // member may see, so an edit, archive or visibility change repaints here.
   const agents = useAgentList();
   const agent = agents?.find((row) => row.id === agentId) ?? null;
-  const error =
-    agents !== null && agent === null
-      ? "This agent does not exist or is not shared with you."
-      : null;
+  const error = agents !== null && agent === null ? "This agent does not exist or is not shared with you." : null;
 
   const manage = agent !== null && canManageAgent(agent);
 
@@ -111,11 +101,7 @@ export function AgentPage({
           variant="bar"
           title="Agent"
           actions={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => onNavigate({ view: "directory" })}
-            >
+            <Button variant="ghost" size="sm" onClick={() => onNavigate({ view: "directory" })}>
               Agents
             </Button>
           }
@@ -170,10 +156,10 @@ export function AgentPage({
         tabs={
           <TabBar
             label="Agent sections"
-            tabs={
-              AGENT_TABS.filter(([id]) => id !== "activity" || viewer.role === "admin")
-                .map(([id, label]) => [id, id === "threads" ? "Conversations" : id === "settings" ? "Access and settings" : label] as const)
-            }
+            tabs={AGENT_TABS.filter(([id]) => id !== "activity" || viewer.role === "admin").map(
+              ([id, label]) =>
+                [id, id === "threads" ? "Conversations" : id === "settings" ? "Access and settings" : label] as const,
+            )}
             value={tab}
             onChange={setTab}
           />
@@ -181,19 +167,9 @@ export function AgentPage({
       />
       <PageBody className="console-content">
         {tab === "overview" && (
-          <AgentOverview
-            agent={agent}
-            onOpenThread={openExistingThread}
-            onNavigate={onNavigate}
-          />
+          <AgentOverview agent={agent} onOpenThread={openExistingThread} onNavigate={onNavigate} />
         )}
-        {tab === "threads" && (
-          <ThreadList
-            agent={agent}
-            onOpenThread={openExistingThread}
-            onNewThread={newThread}
-          />
-        )}
+        {tab === "threads" && <ThreadList agent={agent} onOpenThread={openExistingThread} onNewThread={newThread} />}
         {tab === "routines" && (
           <AgentRoutinesPage
             agentId={agent.id}
@@ -211,10 +187,7 @@ export function AgentPage({
               agentId={agent.id}
               filters={filters ?? DEFAULT_ACTIVITY_FILTERS}
               onFiltersChange={(next, options) =>
-                onNavigate(
-                  { view: "agent", agentId, tab: "activity", filters: next },
-                  options,
-                )
+                onNavigate({ view: "agent", agentId, tab: "activity", filters: next }, options)
               }
               onNavigate={onNavigate}
               onOpenChat={onOpenChat}
@@ -254,22 +227,33 @@ function AgentOverview({
       <section className="console-panel">
         <div className="console-toolbar justify-between">
           <h2 className="text-base font-semibold">Recent conversations</h2>
-          <Button size="sm" variant="ghost" onClick={() => onNavigate({ view: "agent", agentId: agent.id, tab: "threads" })}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => onNavigate({ view: "agent", agentId: agent.id, tab: "threads" })}
+          >
             All conversations <ArrowRight />
           </Button>
         </div>
         {threads.error !== null ? (
-          <div className="p-4"><ErrorState title="Could not load conversations" message={threads.error} onRetry={threads.retry} /></div>
+          <div className="p-4">
+            <ErrorState title="Could not load conversations" message={threads.error} onRetry={threads.retry} />
+          </div>
         ) : threads.rows === null ? (
-          <div className="p-4"><InlineLoading label="Loading conversations" /></div>
+          <div className="p-4">
+            <InlineLoading label="Loading conversations" />
+          </div>
         ) : recent.length === 0 ? (
           <p className="p-5 text-sm text-muted-foreground">No conversations yet.</p>
         ) : (
           <ul className="divide-y divide-border">
             {recent.map((thread) => (
               <li key={thread.id}>
-                <button type="button" onClick={() => onOpenThread(thread)}
-                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm hover:bg-accent focus-visible:bg-accent sm:px-5">
+                <button
+                  type="button"
+                  onClick={() => onOpenThread(thread)}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm hover:bg-accent focus-visible:bg-accent sm:px-5"
+                >
                   <span className="min-w-0 truncate font-medium">{thread.title || "Untitled thread"}</span>
                   <time className="shrink-0 text-xs text-muted-foreground" dateTime={thread.last_activity_at}>
                     {relativeTime(thread.last_activity_at)}
@@ -285,28 +269,48 @@ function AgentOverview({
         <section className="console-panel">
           <div className="console-toolbar justify-between">
             <h2 className="text-base font-semibold">Scheduled tasks</h2>
-            <Button size="sm" variant="ghost" onClick={() => onNavigate({ view: "agent", agentId: agent.id, tab: "routines" })}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => onNavigate({ view: "agent", agentId: agent.id, tab: "routines" })}
+            >
               View schedule <ArrowRight />
             </Button>
           </div>
           {routines.error !== null ? (
-            <div className="p-4"><ErrorState title="Could not load scheduled tasks" message={routines.error} onRetry={routines.retry} /></div>
+            <div className="p-4">
+              <ErrorState title="Could not load scheduled tasks" message={routines.error} onRetry={routines.retry} />
+            </div>
           ) : routines.rows === null ? (
-            <div className="p-4"><InlineLoading label="Loading scheduled tasks" /></div>
+            <div className="p-4">
+              <InlineLoading label="Loading scheduled tasks" />
+            </div>
           ) : scheduled.length === 0 ? (
             <p className="p-5 text-sm text-muted-foreground">No scheduled tasks.</p>
           ) : (
             <dl className="console-facts">
-              <div><dt>Scheduled tasks</dt><dd>{scheduled.length}</dd></div>
-              <div><dt>Enabled</dt><dd>{scheduled.filter(({ enabled }) => enabled).length}</dd></div>
+              <div>
+                <dt>Scheduled tasks</dt>
+                <dd>{scheduled.length}</dd>
+              </div>
+              <div>
+                <dt>Enabled</dt>
+                <dd>{scheduled.filter(({ enabled }) => enabled).length}</dd>
+              </div>
             </dl>
           )}
         </section>
         <section className="console-panel">
           <h2 className="console-panel-heading">Workspace access</h2>
           <dl className="console-facts">
-            <div><dt>Visibility</dt><dd>{agentAccessLabel(agent)}</dd></div>
-            <div><dt>Maintainer</dt><dd>{agent.owner_label ?? "Unknown"}</dd></div>
+            <div>
+              <dt>Visibility</dt>
+              <dd>{agentAccessLabel(agent)}</dd>
+            </div>
+            <div>
+              <dt>Maintainer</dt>
+              <dd>{agent.owner_label ?? "Unknown"}</dd>
+            </div>
           </dl>
         </section>
       </div>

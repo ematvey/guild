@@ -16,16 +16,12 @@ const agent: Agent = makeAgent({
 
 describe("agent description", () => {
   it("renders the description on the directory row", () => {
-    const html = renderToStaticMarkup(
-      <AgentRow agent={agent} onNavigate={() => {}} />,
-    );
+    const html = renderToStaticMarkup(<AgentRow agent={agent} onNavigate={() => {}} />);
     expect(html).toContain("Finds primary sources and summarizes them.");
   });
 
   it("renders no description element when the description is empty", () => {
-    const html = renderToStaticMarkup(
-      <AgentRow agent={{ ...agent, description: "" }} onNavigate={() => {}} />,
-    );
+    const html = renderToStaticMarkup(<AgentRow agent={{ ...agent, description: "" }} onNavigate={() => {}} />);
     expect(html).not.toContain("line-clamp-2");
   });
 });

@@ -2,18 +2,7 @@
 // loading placeholder, or the editable card — queued chips, retryable sends,
 // attachments, the mention picker, the prompt, and the action row (attach,
 // project chip, approval mode, context ring, send / stop).
-import {
-  ArrowUp,
-  Bot,
-  Check,
-  ChevronDown,
-  CornerDownRight,
-  Loader2,
-  Plus,
-  ShieldCheck,
-  Square,
-  Trash2,
-} from "lucide-react";
+import { ArrowUp, Check, CornerDownRight, Loader2, Plus, ShieldCheck, Square, Trash2 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import {
   DropdownMenu,
@@ -27,7 +16,6 @@ import { Skeleton } from "@guild/ui/components/skeleton";
 import { ContextRing } from "../../components/context-ring";
 import { FadeTitle } from "../sidebar/chrome";
 import { projectChipLabel, type PickedProject } from "../projects/projects";
-import type { WorkspaceIdentity } from "../../lib/workspace-store";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
 import type { OutgoingCommand } from "../../lib/outgoing-command";
 import type { RenderBlock } from "../../lib/thread-reducer";
@@ -148,63 +136,12 @@ function ApprovalModeMenu({
 }
 
 export interface ComposerSend {
-  steeringMessage: string | null;
-  steerChip: (block: RenderBlock) => Promise<void>;
+  stoppingAndSendingMessage: string | null;
+  stopAndSendChip: (block: RenderBlock) => Promise<void>;
   withdrawChip: (block: RenderBlock) => Promise<void>;
   deliverOutgoing: (command: OutgoingCommand) => Promise<unknown>;
-  send: (mode: "normal" | "queue" | "steer") => Promise<unknown>;
+  send: (mode: "normal" | "queue" | "stop_and_send") => Promise<unknown>;
   requestStop: () => Promise<string | undefined>;
-}
-
-function AgentMenu({
-  options,
-  selectedUid,
-  onSelect,
-  disabled,
-}: {
-  options: NonNullable<WorkspaceIdentity["assistant_options"]>;
-  selectedUid: string;
-  onSelect: (uid: string) => void;
-  disabled: boolean;
-}) {
-  const selected = options.find(({ uid }) => uid === selectedUid);
-  const label = selected?.displayName ?? selected?.target ??
-    (selectedUid ? "Agent unavailable" : "Default Guild Agent");
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-8 min-w-0 max-w-44 gap-1 rounded-full px-2 text-muted-foreground hover:bg-foreground/10 hover:text-foreground data-[state=open]:bg-foreground/10 pointer-coarse:h-10"
-          aria-label={`Agent: ${label}`}
-          title={label}
-          disabled={disabled}
-        >
-          <Bot className="size-4 shrink-0" />
-          <span className="hidden truncate sm:inline">{label}</span>
-          <ChevronDown className="size-3 shrink-0" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" className="max-h-72 w-64 overflow-y-auto">
-        <DropdownMenuLabel className="text-xs text-muted-foreground">Agent</DropdownMenuLabel>
-        <DropdownMenuItem role="menuitemradio" aria-checked={!selectedUid} onSelect={() => onSelect("")}>
-          <span className="flex-1">Default Guild Agent</span>
-          {!selectedUid && <Check className="size-4 shrink-0" />}
-        </DropdownMenuItem>
-        {options.map(({ uid, displayName, target, guildProvisioned }) => (
-          <DropdownMenuItem key={uid} role="menuitemradio" aria-checked={uid === selectedUid} onSelect={() => onSelect(uid)}>
-            <span className="min-w-0 flex-1 break-words">
-              {displayName ?? target}
-              {!guildProvisioned && <span className="block text-xs text-muted-foreground">External Agent</span>}
-            </span>
-            {uid === selectedUid && <Check className="size-4 shrink-0" />}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
 }
 
 export function ThreadComposer({
@@ -212,8 +149,6 @@ export function ThreadComposer({
   composer,
   sending,
   approval,
-  agentPicker,
-  externalAgentWarning,
   viewChatId,
   blocks,
   busy,
@@ -235,8 +170,6 @@ export function ThreadComposer({
     accountDefault: string;
     pickApprovalMode: (mode: keyof typeof APPROVAL_MODES) => void;
   };
-  agentPicker?: Omit<React.ComponentProps<typeof AgentMenu>, "disabled">;
-  externalAgentWarning?: boolean;
   viewChatId: string | null;
   blocks: RenderBlock[];
   busy: boolean;
@@ -278,7 +211,7 @@ export function ThreadComposer({
     fileInput,
     addFiles,
   } = composer;
-  const { steeringMessage, steerChip, withdrawChip, deliverOutgoing, send, requestStop } = sending;
+  const { stoppingAndSendingMessage, stopAndSendChip, withdrawChip, deliverOutgoing, send, requestStop } = sending;
   const { facts, foreign } = access;
   const removePending = (id: string) =>
     setPending((p) =>
@@ -291,7 +224,7 @@ export function ThreadComposer({
   const queuedChips = blocks.filter((b) => b.kind === "user" && b.queued && !b.pending);
 
   // While a turn generates the composer stays usable: with content the send
-  // queues (Ctrl/Cmd+Enter steers); empty, the button turns into Stop. A
+  // queues (Ctrl/Cmd+Enter stops the active turn and sends); empty, the button turns into Stop. A
   // clicked stop shows its own state (pulsing square, "Stopping…") until
   // the server's generating=false lands — the stop is cooperative
   // server-side, so this is the only immediate feedback the click can
@@ -331,9 +264,7 @@ export function ThreadComposer({
       className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background via-background/85 to-transparent px-3 pb-[max(1rem,calc(env(safe-area-inset-bottom)-0.25rem))] pt-6 sm:px-4"
     >
       {access.readOnly ? (
-        <div
-          className={`${COMPOSER_SURFACE} flex items-center gap-3 px-5 py-4 text-sm text-muted-foreground`}
-        >
+        <div className={`${COMPOSER_SURFACE} flex items-center gap-3 px-5 py-4 text-sm text-muted-foreground`}>
           <span className="min-w-0 flex-1">{readOnlyNotice(facts, foreign, access.deletingAgent)}</span>
           {facts.type === "user" && facts.archived && !facts.deleted && !foreign && (
             <Button variant="secondary" size="sm" onClick={access.onUnarchive}>
@@ -352,10 +283,7 @@ export function ThreadComposer({
           />
         </div>
       ) : access.unknown ? (
-        <div
-          aria-label="Loading thread composer"
-          className={`${COMPOSER_SURFACE} p-2`}
-        >
+        <div aria-label="Loading thread composer" className={`${COMPOSER_SURFACE} p-2`}>
           <div className="min-h-14 px-3 pt-3">
             <Skeleton className="h-5 w-2/5" />
           </div>
@@ -365,9 +293,7 @@ export function ThreadComposer({
           </div>
         </div>
       ) : (
-        <div
-          className={`${COMPOSER_SURFACE} p-2 text-base`}
-        >
+        <div className={`${COMPOSER_SURFACE} p-2 text-base`}>
           <input
             ref={fileInput}
             type="file"
@@ -381,10 +307,7 @@ export function ThreadComposer({
           {queuedChips.length > 0 && (
             <div className="space-y-1.5 px-1 pb-2">
               {queuedChips.map((b) => (
-                <div
-                  key={b.key}
-                  className="flex items-center gap-2 rounded-xl bg-background/40 px-3 py-2 text-sm"
-                >
+                <div key={b.key} className="flex items-center gap-2 rounded-xl bg-background/40 px-3 py-2 text-sm">
                   <CornerDownRight className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1 truncate" title={b.text}>
                     {b.text}
@@ -397,19 +320,19 @@ export function ThreadComposer({
                       ? "Subagent result"
                       : b.queuedKind === "turn"
                         ? "Queued turn"
-                        : b.queuedMode === "steer"
-                          ? "Steer"
+                        : b.queuedMode === "stop_and_send"
+                          ? "Stop and send"
                           : "Queued"}
                   </span>
-                  {b.queuedMode !== "steer" && b.eventId && (
+                  {b.queuedMode !== "stop_and_send" && b.eventId && (
                     <button
                       type="button"
-                      disabled={steeringMessage === b.eventId}
+                      disabled={stoppingAndSendingMessage === b.eventId}
                       className="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-                      onClick={() => void steerChip(b)}
-                      title="Send as guidance during the current response"
+                      onClick={() => void stopAndSendChip(b)}
+                      title="Stop the active turn and send this message next"
                     >
-                      {steeringMessage === b.eventId ? "Steering…" : "Steer now"}
+                      {stoppingAndSendingMessage === b.eventId ? "Stopping…" : "Stop and send"}
                     </button>
                   )}
                   {b.eventId && (
@@ -465,10 +388,7 @@ export function ThreadComposer({
             </div>
           )}
           {mentionMatches.length > 0 && (
-            <div
-              data-scrollable
-              className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card shadow-md"
-            >
+            <div data-scrollable className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card shadow-md">
               {mentionMatches.map((sk, i) => (
                 <button
                   key={sk.name}
@@ -542,10 +462,10 @@ export function ThreadComposer({
                 // the commit, not a submit.
                 if (isImeEnter(e)) return;
                 e.preventDefault();
-                // While a turn runs: Enter queues for the turn's next pause;
-                // Ctrl/Cmd+Enter steers — interrupts the turn and sends
-                // immediately.
-                void send(busy ? (e.ctrlKey || e.metaKey ? "steer" : "queue") : "normal");
+                // While a turn runs: Enter queues for the next turn;
+                // Ctrl/Cmd+Enter cancels the active turn and dispatches this
+                // message once the active turn settles.
+                void send(busy ? (e.ctrlKey || e.metaKey ? "stop_and_send" : "queue") : "normal");
               }
             }}
             rows={1}
@@ -560,11 +480,6 @@ export function ThreadComposer({
             aria-label="Message"
             className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-3 pb-2 pt-3 text-foreground shadow-none"
           />
-          {externalAgentWarning && (
-            <p className="px-3 pb-1 text-sm text-muted-foreground">
-              External Agent. Guild machine control and hosted-file access may be unavailable.
-            </p>
-          )}
           {/* One line, never wrapping: on narrow screens the labeled badges
               collapse to their icons (text stays in the title tooltip). */}
           <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-1">
@@ -582,12 +497,9 @@ export function ThreadComposer({
               </Button>
               <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
-              {agentPicker && <AgentMenu {...agentPicker} disabled={navigating || holdingFirstSend} />}
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
-              {!assistantInbox && (
-                <ContextRing chatId={viewChatId} />
-              )}
+              {!assistantInbox && <ContextRing chatId={viewChatId} />}
               <Button
                 size="icon"
                 className="size-8 shrink-0 rounded-full pointer-coarse:size-10"
@@ -596,12 +508,7 @@ export function ThreadComposer({
                     ? void requestStop()
                     : void send(generating ? "queue" : "normal")
                 }
-                disabled={
-                  navigating ||
-                  mode === "pending" ||
-                  mode === "stopping" ||
-                  (mode === "send" && !hasContent)
-                }
+                disabled={navigating || mode === "pending" || mode === "stopping" || (mode === "send" && !hasContent)}
                 title={
                   mode === "stopping"
                     ? "Stopping…"
@@ -610,7 +517,7 @@ export function ThreadComposer({
                       : mode === "pending"
                         ? "Sending…"
                         : generating
-                          ? "Queue (Ctrl+Enter sends immediately)"
+                          ? "Queue (Ctrl+Enter stops current turn and sends)"
                           : "Send"
                 }
               >

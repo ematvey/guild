@@ -367,7 +367,10 @@ export function SkillDetail({
   const control = import.meta.env.MODE === "control";
   const actions = detailActions(detail, me);
   const managementActions = new Set(["Edit", "Fork", "Unpublish", "Allow anyone to edit", "Restrict editing"]);
-  const visibleActions = import.meta.env.MODE === "control" && management ? actions : actions.filter((label) => !managementActions.has(label));
+  const visibleActions =
+    import.meta.env.MODE === "control" && management
+      ? actions
+      : actions.filter((label) => !managementActions.has(label));
   const forkDraft = forkPayload(detail, forkSlug.trim());
   const files = source === null ? null : bundleFilePaths(source);
   const currentPath = files?.includes(selectedFile) ? selectedFile : "SKILL.md";
@@ -432,7 +435,9 @@ export function SkillDetail({
   const actionButtons = (
     <>
       {!management && actions.some((label) => managementActions.has(label)) && (
-        <Button variant="ghost" size="sm" onClick={onManage}>Manage skill</Button>
+        <Button variant="ghost" size="sm" onClick={onManage}>
+          Manage skill
+        </Button>
       )}
       {visibleActions.map((label) =>
         label === "Install" ? (
@@ -538,45 +543,49 @@ export function SkillDetail({
       <DetailHeader slug={detail.slug} onBack={onBack} actions={control ? actionButtons : undefined} />
       <div className={`min-h-0 flex-1 overflow-y-auto ${management ? "" : "bg-muted/25"}`} data-scrollable>
         <div className={management ? "console-content" : "work-page-content pt-4 pb-12"}>
-          <section className={management ? "console-panel p-4 sm:p-5" : "rounded-xl border border-border bg-card p-4 sm:p-6"}>
-          <div className="flex flex-wrap items-center gap-2.5">
-            {!control && <h2 className="min-w-0 break-words text-base font-bold">{detail.slug}</h2>}
-            {detail.maintainer_gated && (
-              <Badge variant="secondary" className="gap-1">
-                <Lock className="size-3" /> {editAccessLabel(editAccess(detail), detail.owner?.label)}
-              </Badge>
+          <section
+            className={management ? "console-panel p-4 sm:p-5" : "rounded-xl border border-border bg-card p-4 sm:p-6"}
+          >
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!control && <h2 className="min-w-0 break-words text-base font-bold">{detail.slug}</h2>}
+              {detail.maintainer_gated && (
+                <Badge variant="secondary" className="gap-1">
+                  <Lock className="size-3" /> {editAccessLabel(editAccess(detail), detail.owner?.label)}
+                </Badge>
+              )}
+              {detail.forked_from !== null && (
+                <Badge variant="outline" className="gap-1 text-muted-foreground">
+                  fork of{" "}
+                  <button
+                    className="font-medium outline-none underline-offset-2 hover:underline"
+                    onClick={() => onOpenSkill?.(detail.forked_from as string)}
+                  >
+                    {detail.forked_from}
+                  </button>
+                </Badge>
+              )}
+              {detail.my_install !== null && (
+                <Badge variant="outline" className="text-muted-foreground">
+                  installed {detail.my_install.pinned_version ?? "latest"}
+                </Badge>
+              )}
+              {detail.tombstoned && <Badge variant="destructive">unpublished</Badge>}
+            </div>
+            {detail.description !== "" && (
+              <p className="mt-1.5 max-w-prose text-base text-muted-foreground">{detail.description}</p>
             )}
-            {detail.forked_from !== null && (
-              <Badge variant="outline" className="gap-1 text-muted-foreground">
-                fork of{" "}
-                <button
-                  className="font-medium outline-none underline-offset-2 hover:underline"
-                  onClick={() => onOpenSkill?.(detail.forked_from as string)}
-                >
-                  {detail.forked_from}
-                </button>
-              </Badge>
+            {detail.owner !== null && (
+              <p className="mt-2 flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
+                owned by
+                <Avatar
+                  src={detail.owner.avatar_url}
+                  alt={detail.owner.label}
+                  className="size-5 border border-border"
+                />
+                <span className="font-medium text-foreground">{detail.owner.label}</span>
+                {detail.owner.kind === "team" && <span>(team)</span>}
+              </p>
             )}
-            {detail.my_install !== null && (
-              <Badge variant="outline" className="text-muted-foreground">
-                installed {detail.my_install.pinned_version ?? "latest"}
-              </Badge>
-            )}
-            {detail.tombstoned && <Badge variant="destructive">unpublished</Badge>}
-          </div>
-          {detail.description !== "" && <p className="mt-1.5 max-w-prose text-base text-muted-foreground">{detail.description}</p>}
-          {detail.owner !== null && (
-            <p className="mt-2 flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
-              owned by
-              <Avatar
-                src={detail.owner.avatar_url}
-                alt={detail.owner.label}
-                className="size-5 border border-border"
-              />
-              <span className="font-medium text-foreground">{detail.owner.label}</span>
-              {detail.owner.kind === "team" && <span>(team)</span>}
-            </p>
-          )}
 
             {!control && (
               <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Skill actions">

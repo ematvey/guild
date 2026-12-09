@@ -165,7 +165,7 @@ async fn cloud_command_uses_ws_for_output_and_json_for_acknowledgment() {
         token: "t".into(),
     };
     let stream = cloud
-        .chat_stream(chat, "test", &[Message::user("hello")])
+        .chat_stream(chat, &[Message::user("hello")])
         .await
         .unwrap();
     // The command reached the gateway carrying the chat identity.
@@ -226,7 +226,7 @@ async fn cloud_command_buffers_frames_that_arrive_before_the_ack() {
         token: "t".into(),
     };
     let messages = [Message::user("hello")];
-    let stream_fut = cloud.chat_stream(chat, "test", &messages);
+    let stream_fut = cloud.chat_stream(chat, &messages);
     tokio::pin!(stream_fut);
     // Drive the client until the command is in flight: the client socket is
     // up and the gateway holds the request while its ack is delayed.
@@ -299,7 +299,7 @@ async fn a_socket_error_frame_does_not_end_the_turn() {
         token: "t".into(),
     };
     let stream = cloud
-        .chat_stream(chat, "test", &[Message::user("hello")])
+        .chat_stream(chat, &[Message::user("hello")])
         .await
         .unwrap();
     commands_rx.recv().await.unwrap();

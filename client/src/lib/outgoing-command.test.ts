@@ -56,9 +56,13 @@ describe("outgoing command lifecycle used by WebChat", () => {
     const api = io();
     await submitCommand(send, api);
     expect(send.prepared?.kagentAgentUid).toBe(send.kagentAgentUid);
-    expect(api.submit).toHaveBeenCalledWith(send.chatId, send.id, expect.objectContaining({
-      kagentAgentUid: send.kagentAgentUid,
-    }));
+    expect(api.submit).toHaveBeenCalledWith(
+      send.chatId,
+      send.id,
+      expect.objectContaining({
+        kagentAgentUid: send.kagentAgentUid,
+      }),
+    );
   });
 
   it("moves a fixed attachment snapshot across delayed create and navigation", async () => {
@@ -190,7 +194,11 @@ it("reload recovery preserves exact accepted payload and is scoped to the accoun
   const restored = restoreCommands(storage, "server/account-a").get(send.id)!;
   expect(restoreCommands(storage, "server/account-b").size).toBe(0);
   expect(restored.prepared).toEqual(send.prepared);
-  expect(restored.prepared).toMatchObject({ model: "model-a", skillsIndex: "saved index", instructions: "saved instructions" });
+  expect(restored.prepared).toMatchObject({
+    model: "model-a",
+    skillsIndex: "saved index",
+    instructions: "saved instructions",
+  });
   expect(restored.attachments[0].file).toBeUndefined();
   const retry = io();
   await submitCommand(restored, retry);

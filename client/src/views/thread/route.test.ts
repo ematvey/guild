@@ -3,7 +3,6 @@
 import { describe, expect, it } from "vitest";
 import { applyRoutePatch, parseChatRoute } from "./route";
 
-
 describe("preview pane in the address", () => {
   const id = "018f2c4e-0000-7000-8000-000000000001";
   it("parses the open file and the full-screen flag", () => {

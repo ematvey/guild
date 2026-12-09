@@ -2,61 +2,54 @@
 
 Access decides who may see and change what, and on whose behalf a Run acts. This document builds on [001 Domain model](001-domain.md).
 
-The server enforces every rule here. Messages, tool results and prompts are inputs to a Turn; they cannot widen what a Member, an Agent or a Run may do.
+The server enforces every rule here. Messages, tool results and prompts are inputs to a Turn; they cannot widen what a Member, an Agent, an App, or a Run may do.
 
 ## Identities and credentials
 
-A Member signs in with a `managed` password or through the deployment's configured OIDC provider. Guild binds the OIDC authorization code to the browser login using S256 PKCE. Guild binds the verified issuer and subject to the Member. A verified email allows initial provisioning or a first binding to an existing unbound OIDC Member. Later sign-ins resolve the bound subject. A password account or a differently bound account with the same email cannot receive that binding. An OIDC Member starts as `member`.
+Sign-in is SSO-only through Keycloak OIDC. Guild binds the OIDC authorization code to the browser login using S256 PKCE. Before persisting an identity link or issuing a Guild session, Guild verifies that Keycloak returned both a refresh token and a usable signed ID token.
+
+On the first sign-in to a fresh installation, Guild creates the Org using `GUILD_ORG_NAME` (default `Guild`). Guild binds the verified OIDC issuer and subject to the Member. On every sign-in and background token refresh, Guild syncs:
+
+- **Role:** Extracts roles from `GUILD_OIDC_ROLES_CLAIM` (default `realm_access.roles`). Members holding `GUILD_OIDC_ADMIN_ROLE` (default `guild-admin`) receive `admin`; all others receive `member`.
+- **Teams:** Syncs `teams` and `team_members` from `GUILD_OIDC_GROUPS_CLAIM` (default `groups`).
+
+Keycloak owns user lifecycle, admin roles, and group membership. Guild exposes member and team directories as read-only views.
 
 Every credential is stamped with the Member's **auth generation** when it is issued, and it is valid only while that generation is current:
 
 | Credential | What it is | Lifetime |
 | --- | --- | --- |
 | Login session | The opaque bearer token of one browser or desktop client, stored hashed | 30 days, sliding |
-| API key | A bearer key for the gateway and the integration tool API: the Org's (no owner) or a Member's own | Until revoked |
-| Pairing token | A one-time code that enrolls a desktop, which then holds a session | 30 minutes by default, 1–1440 |
+| API key | A bearer key for automation: the Org's (no owner) or a Member's own | Until revoked |
+| Pairing token | A one-time code that enrolls a desktop, which then holds a paired-Machine session | 30 minutes by default, 1–1440 |
 | Connect ticket | A single-use string spent on one socket connect | 30 seconds, in memory |
 
-Revoking a Member's credentials bumps their generation and revokes every session, API key and unused pairing token at once. It happens on an admin password reset and when the OIDC provider refuses the Member's current refresh token. Only one provider refresh is in flight per Member across server processes. A recheck stores a replacement refresh token encrypted and applies its result only to the login credential it redeemed. That recheck runs in the background on activity, at most once per interval. A provider outage changes nothing. A role change preserves credentials. The member socket clears a selected Activity Run when the new role no longer permits viewing it.
+Revoking a Member's credentials bumps their auth generation and revokes every session, API key, and unused pairing token at once. This happens when Keycloak refuses the Member's current refresh token (`invalid_grant`). Only one provider refresh is in flight per Member across server processes under a PostgreSQL lock. A recheck stores the replacement refresh token encrypted with AES-256-GCM, caches the verified ID token, re-syncs Keycloak roles and groups, and applies its result only to the credential it redeemed. That recheck runs in the background on activity at most once per `GUILD_IDP_RECHECK_SECONDS` (default 900 seconds). A provider outage changes nothing. A role change preserves credentials; the member socket clears a selected Activity Run when the new role no longer permits viewing it.
 
 ## Roles
 
 | Role | May |
 | --- | --- |
-| member | Use the Agents visible to them, own their Threads, Machines, Projects, API keys and MCP servers, install skills, and read their own usage and activity |
-| admin | Also manage Members, Teams, Integrations and their audiences and the registry; manage every non-personal Agent; read the whole Org's usage and activity, and read any Member's Thread |
+| member | Start and own Threads, own Routines, Machines, Projects, personal MCP connections, personal API keys, and published Apps, install and publish Skills, and read their own usage and activity |
+| admin | Also manage workspace settings (name, logo, remote-image policy), configure Control Center Thread and Routine target kagent Agents, manage Guild-provisioned kagent AgentTemplates, manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
 
-An admin's read of another Member's Thread is a read only. Every write to a Thread belongs to its owner. The last admin of an Org cannot be demoted or deleted.
+An admin's read of another Member's Thread is read-only. Every write to a Thread belongs to its owner.
 
-## Agents
+## Access lists
 
-An Agent is visible to a Member when the Member owns it, when the Member is an admin (every Agent of the Org, personal ones included, for inspection and analytics), or when it is not personal and its Access list names the Member, names one of the Member's Teams, or shares it with everyone. Seeing an Agent gives one of two levels:
+An App and a shared Agent answer "who may reach this" the same way: one list of entries, each naming a subject and a level. The subject is everyone in the Org (`org`), one Keycloak-synced Team (`team`), or one Member (`user`). The level is `read` or `edit`. The owner and an admin always manage the item; an entry never takes that away.
 
-| Level | Who | Allows |
-| --- | --- | --- |
-| manage | The owner, an admin, and an `edit` entry | Edit the Agent and its Access list, archive, delete and restore it; create and run its Routines |
-| use | Anyone else who sees it | Start Threads with it |
+The `org` entry is always `read`: sharing with everyone never hands out management. Team and Member entries carry either level. An `edit` entry manages the item (publishes new versions, renames, updates the access list) but cannot delete it — only the owner and an admin delete.
 
-A personal Agent is visible to its owner and to admins, and reaches no other Member. Its Access list stays empty.
+The list is the whole rule. There is no separate visibility flag: an item is private when its list is empty, shared when the list names Teams or Members, and org-wide when the list holds the `org` entry. A new App starts with an empty list.
 
-### Access lists
-
-An Agent and an App answer "who may reach this" the same way: one list of entries, each naming a subject and a level. The subject is everyone in the Org, one Team, or one Member. The level is `read` or `edit`. The owner and an admin always manage the item; an entry never takes that away.
-
-The org entry is always `read`: sharing with everyone never hands out management. Team and Member entries carry either level. An `edit` entry manages the item but cannot delete it — only the owner and an admin delete.
-
-The list is the whole rule. There is no separate visibility flag: an Agent or an App is private when its list is empty, shared when the list names Teams or Members, and org-wide when the list holds the org entry. A new Agent or App starts with an empty list.
-
-A Team entry follows the Team's membership: a Member added to the Team reaches the item at once, and one removed from it loses the item. An invisible item and a missing one answer the same 404. Changing a list needs manage, and one write replaces the whole list.
- The chat composer offers each Member only their own personal Agent and the shared Agents they can use, never another Member's personal Agent. It cannot be made non-private, archived or deleted. An invisible Agent and a missing one answer the same 404.
-
-Status limits use. Only an `active` Agent starts Runs. Archiving cancels its in-flight Runs. A `deleting` Agent keeps its Threads readable through a grace period (30 days by default), refuses new Threads and Turns with `agent_deleting`, and is purged afterwards. Restore works from `archived` or `deleting`.
+A Team entry follows the Keycloak-synced Team membership live: a Member added to the group reaches the item on sync, and one removed loses it. An invisible item and a missing one answer the same 404. Changing a list requires manage access, and one write replaces the whole list.
 
 ## Threads
 
-A Thread is readable by its Member and by admins, and writable only by its Member: Turns, renames, archive, delete, project binding, approval mode, approval decisions, answers to Agent questions, stop, steer and compact. An archived or deleted Thread refuses new Turns.
+A Thread is readable by its Member and by admins, and writable only by its Member: Turns, stop, stop-and-send, remove queued input, manual compaction, renames, archive, delete, project binding, approval mode, approval decisions, and answers to Agent questions. An archived or deleted Thread refuses new Turns.
 
-Guild preserves child Threads and their tree relationships for existing conversations. Hosted delegation runs inside kagent.
+Guild preserves child Threads and their tree relationships:
 
 - A child Thread belongs to the Member of its parent Run.
 - The Member can read and act on their own child Thread, including cancelling or closing its subtree.
@@ -75,66 +68,49 @@ Every Run names the Member it acts for, and every check during the Run is made a
 | Trigger | Acts for |
 | --- | --- |
 | message | The Member who sent it |
-| routine, manual | The Routine's creator |
+| routine, manual | The Routine's owner (the Member who created it) |
 | delegation | The Member of the parent Run |
 
-Guild checks Agent activity and Member access at Turn admission and checks them again before projecting a native scheduled execution. A Routine's Guild delivery belongs to its creator. A Run never writes into another Member's Thread.
+Guild checks Member access at Turn admission and before dispatching each scheduled or manual Routine occurrence. A Routine's delivery Thread belongs to its owner. A Run never writes into another Member's Thread.
 
-## Tools
+## Exec policy, Approvals, and Unattended Routines
 
-The Tools a Turn may call are the intersection of three things:
+The static execution policy (`server/assets/exec_policy_base.rules`) evaluates shell commands sent to a paired Machine (`project_exec`, enabled only when `GUILD_ALLOW_SHELL_TOOLS=1`). A forbidden command is denied before dispatch. A paired-Machine write (`project_write`), edit (`project_edit`), or shell execution (`project_exec`) claims an exact-call approval receipt for its arguments and Project binding captured at Turn admission. Guild rechecks the active Member and Project binding before dispatch.
 
-1. **The Agent's reach:** its built-in allowlist (all tools, or a selected list), which also decides the Trait tools, and its Integration list, each entry with a class ceiling (`read` < `write` < `admin`). With `selected` tools the list is explicit: an Integration reaches the Agent only when someone adds it. With `all` tools the list is derived at every read and has nothing to set: every enabled Integration that everyone who can use the Agent may reach, at the lowest ceiling the audience grants any of them. A personal Agent follows its owner's reach; a shared one never gives anyone more than their own, so it never warns.
-2. **The Org's curation:** every Integration tool, built in or discovered from an MCP server, is on unless an admin turned it off.
-3. **`admin`-class tools are admin-only,** whatever the Agent's ceiling says.
+In an interactive Thread, a kagent tool binding that requires approval pauses the Task through kagent's HITL extension. Guild evaluates paired-Machine static command rules first: an allowed command resumes automatically and a forbidden command is rejected. Open decisions follow the Thread approval mode (`ask`, `approve_for_me`, `full_access`). `approve_for_me` uses the configured model gateway to review the exact tool call and asks the Member when the judge declines or cannot decide. Guild records the decision against the request and relays it to the active Task, consuming each exact-call receipt once before dispatch.
 
-The Agent's list supersedes the caller's own access: everyone who can use the Agent reaches what it lists. Who may use the Agent is its visibility and grants.
+**Unattended Routine auto-deny:** Routine runs execute unattended. Any tool call that requires approval is automatically denied without pausing for a human, and Guild returns the denial to the kagent Task so the runtime can handle it explicitly.
 
-### Integration audiences
+## Personal MCP and Hosted Execution Authority
 
-An Integration has an audience: `org` (every member, up to an Org-wide ceiling), `team` (the granted Teams, each with its ceiling) or `admins`. A new Integration starts at `admins`. Ceilings in an audience are `read` or `write`; an admin always counts as `admin`.
+Guild resolves Actor credentials through kagent's `AgentIdentityService`, then verifies the Task's active Session and owning Member:
 
-The audience is checked when someone adds an Integration to an Agent or raises an entry's ceiling: the Member must manage the Agent and their own audience ceiling must be at least the entry's. Lowering or removing an entry needs only manage. Narrowing an audience removes no entry.
+- **Personal MCP (`/api/v1/internal/personal-mcp`):** Resolves strictly the active Thread owner's enabled personal MCP connections stored in PostgreSQL. Credentials are encrypted at rest with AES-256-GCM, decrypted only at call time, and never leak across Members or into prompts. Revoking or disabling a connection immediately removes it from discovery and dispatch.
+- **Guild Actor tools (`/api/v1/internal/guild-tools`):** Enforces the active Member's access for Thread history (`thread_history`, `thread_search`), App authoring/sharing/execution, and Skill discovery/install/publishing.
+- **Hosted Thread files (`/api/v1/internal/hosted-files`):** Verifies the `guild-hosted-files` Actor JWT and active Thread binding before listing, streaming, or staging files.
+- **Scoped memory:** The private Hindsight bank belongs to the Org, Agent, and Member bound to the active Thread. Published memory belongs to the Org and Agent. Access to a shared Agent never grants access to another Member's private memory or Threads.
 
-Where an Agent gives someone more of an Integration than its audience grants them, the Agent and the Integration's Access tab show a warning naming who (every member, a Team, or a Member granted the Agent by name, its owner included) and what. Nothing composes the two at call time.
+## App viewer grants
 
-A script calling the integration tool API has no Agent between it and the Integration, so the caller's own audience ceiling decides. An App's data function follows the same rule for whoever calls it — a Member opening the page, or an Agent calling it for that Member (see 004): sharing an App never lends its author's reach.
+An App's data functions execute through the supported Agent Gateway MCP tool path under the viewer's own reach — sharing an App never lends its author's reach.
 
-An Integration call acts as the Member's own mapped identity; overriding it is admin-only. An Integration that impersonates (Google Workspace) refuses a call without a Member identity. Integration secrets and MCP headers are encrypted at rest. They are decrypted only at call time and never appear in a snapshot, a prompt or a client.
-
-## Exec policy and Approvals
-
-The static execution policy evaluates commands sent to a paired Machine. A forbidden command is denied before dispatch. A Machine write or execution claims an approval for its exact arguments and Project binding. Guild rechecks the active Member and that binding before dispatch.
-
-A kagent tool binding can require approval. The Task pauses for a decision. Guild evaluates its paired-machine command rules first. An allowed command resumes automatically and a forbidden command is rejected. Open decisions follow the Thread approval mode. Approve for me uses the configured model gateway to review the exact tool call, and asks the Member when the judge declines or cannot decide. A shared grant that explicitly requires a human always asks. Guild records the decision against the request and relays it to the current Task. Guild connectors check the live grant and exact receipt before dispatching gated calls.
-
-App data functions keep their separate viewer grants. Their authorization and approval are scoped to the viewer, App version and function.
-
-## Hosted execution authority
-
-Guild resolves Actor credentials through kagent, then verifies the Task's active Session, Agent and Member. Org MCP discovery and execution are narrowed by current integration grants, tool curation and Member access. The personal MCP directory resolves only the active Member's own connections.
-
-The private Hindsight bank belongs to the Org, Agent and Member bound to the active Thread. Published memory belongs to the Org and Agent and uses explicit scope. Access to an Agent does not grant access to another Member's private memory or Threads.
+- Every function call is validated against the App's declared parameter schema, rate-limited per Member per App, and recorded in audit events.
+- A `write`-class, `admin`-class, or confirmation-required function requires viewer confirmation before execution. The viewer chooses **Decline**, **Allow once**, or **Always allow for this app**.
+- **Remembered grants** are scoped to `(viewer, App, App version, function)`. Publishing a new App version requires fresh viewer confirmation.
+- A viewer can revoke all remembered grants for an App at any time (`DELETE /api/v1/apps/:id/grants`).
+- When an Agent invokes `call_app`, the call runs under the active Member's reach and Thread approval policy; the Agent never inherits a viewer's standing page grant.
 
 ## Activity and usage
 
-An admin reads the whole Org's usage and Thread history, including internal Threads. A Member reads their own non-internal Activity. Activity displays a read-only Thread transcript under the same Org and ownership rules as Thread history. Exported OTLP traces are visible according to the destination's access controls. The deployment can disable payload and member-email capture independently. An admin's personal Agent carries the same read as its `guild` tools.
+All usage token aggregates, Activity conversation totals, and Skill read stats live in PostgreSQL. An admin reads the whole Org's usage and Thread history, including internal Threads. A Member reads their own non-internal Activity and usage. Activity displays a read-only Thread transcript under the same Org and ownership rules as Thread history. Exported OTLP traces follow the destination's access controls; deployments can disable payload and member-email capture independently.
 
 ## Rejected
 
 | Rejected | Reason |
 | --- | --- |
 | Admins writing into a Member's Thread | Reading is oversight; writing would put words in someone else's conversation |
-| Admins seeing personal Agents | A personal Agent is the Member's private assistant, so admins get a 404 |
-| Linking an OIDC login to a password account by email | An email match is not proof of ownership |
-| Passing credentials to a child Run | A spawned worker acts for the same Member under the parent Agent’s current allowlist. Credentials stay at the tool boundary |
-| Account impersonation by a shared Agent | Shared Agents have no account binding contract; the acting-scope setting cannot enable impersonation |
-| Guild-side argument filters (repo, channel or pipeline allowlists) | Per vendor, easy to get wrong, and the raw `api` tool goes around them. The vendor token is the scope |
-| Blocking a request on the IdP recheck | An IdP outage would become a Guild outage |
-| A static allow that skips the gate for compound commands | Shell features can hide a second command, so they fall back to `prompt` |
-
-## Known gaps
-
-
-- The `deleted` Agent status exists in the type, but a purge removes the row instead.
-- Agent `resources.assistant` retains the historical inbox setting and Coordinator configuration. Coordinator outcomes are read-only. The kagent configuration owns execution settings, and Substrate applies sandbox limits.
+| Passing credentials to a child Run | Credentials stay at the tool and Gateway boundary; child work acts for the same Member |
+| Pausing unattended Routines for human approval | No interactive viewer is present; unattended approval-required actions auto-deny explicitly |
+| Sharing an App lending its author's tool reach | Every App data function runs with the viewer's own reach and version-scoped confirmation grants |
+| Blocking requests on background IdP recheck | An IdP outage must not become a Guild outage |
+| A static allow that skips the gate for compound commands | Shell syntax can hide a second command, so compound commands fall back to `prompt` |

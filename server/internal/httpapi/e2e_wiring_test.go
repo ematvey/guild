@@ -1,0 +1,1322 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"guild.dev/server/internal/crypto"
+	"guild.dev/server/internal/db"
+	"guild.dev/server/internal/httpapi"
+	"guild.dev/server/internal/kagent"
+	"guild.dev/server/internal/mcp"
+	"guild.dev/server/internal/push"
+	"guild.dev/server/internal/s3"
+	"guild.dev/server/internal/testutil"
+)
+
+type mockK8sHarness struct {
+	compactionByAgent map[string]string
+}
+
+func (m *mockK8sHarness) GetAgent(context.Context, string, string) (*kagent.K8sAgentCRD, error) {
+	return nil, nil
+}
+func (m *mockK8sHarness) GetAgentTemplate(context.Context, string, string) (*kagent.K8sAgentTemplateCRD, error) {
+	return nil, nil
+}
+func (m *mockK8sHarness) GetHarness(context.Context, string, string) (*kagent.K8sHarnessCRD, error) {
+	return nil, nil
+}
+func (m *mockK8sHarness) ListHarnesses(context.Context, string) ([]kagent.K8sHarnessCRD, error) {
+	return nil, nil
+}
+func (m *mockK8sHarness) PatchAgentHarness(context.Context, string, string, string, string) error {
+	return nil
+}
+func (m *mockK8sHarness) PatchAgentTemplatePrompt(context.Context, string, string, string, string) error {
+	return nil
+}
+func (m *mockK8sHarness) CompactionCommand(_ context.Context, agentTarget string) (string, error) {
+	return m.compactionByAgent[agentTarget], nil
+}
+
+type noopPushSender struct {
+	mu   sync.Mutex
+	sent []push.Payload
+}
+
+func (s *noopPushSender) Send(_ context.Context, _ push.SubscriptionRow, payload push.Payload, _ string) push.SendResult {
+	s.mu.Lock()
+	s.sent = append(s.sent, payload)
+	s.mu.Unlock()
+	return push.SendResult{Outcome: push.OutcomeOK}
+}
+
+type recordedA2ACall struct {
+	Target       string
+	Method       string
+	Text         string
+	ContextID    string
+	Extensions   []string
+	Instructions string
+	Metadata     map[string]any
+}
+
+type mockA2AServer struct {
+	srv *httptest.Server
+
+	mu              sync.Mutex
+	calls           []recordedA2ACall
+	tasks           map[string]*kagent.A2ATask
+	canceledTasks   map[string]bool
+	sessionSeq      int
+	taskSeq         int
+	holdBlock       chan struct{}
+	holdStarted     chan struct{}
+	unattendedDeny  bool
+	actorBySession  map[string]struct{ Namespace, Name string }
+}
+
+func newMockA2AServer() *mockA2AServer {
+	m := &mockA2AServer{
+		tasks:          make(map[string]*kagent.A2ATask),
+		canceledTasks:  make(map[string]bool),
+		actorBySession: make(map[string]struct{ Namespace, Name string }),
+	}
+	m.srv = httptest.NewServer(http.HandlerFunc(m.handle))
+	return m
+}
+
+func (m *mockA2AServer) Close() { m.srv.Close() }
+
+func (m *mockA2AServer) registerActorSession(sessionID, namespace, name string) {
+	m.mu.Lock()
+	m.actorBySession[sessionID] = struct{ Namespace, Name string }{Namespace: namespace, Name: name}
+	m.mu.Unlock()
+}
+
+func (m *mockA2AServer) handle(w http.ResponseWriter, r *http.Request) {
+	// Actor JWT resolution endpoint used by kagent.Client.ResolveAgentIdentity.
+	if r.URL.Path == "/api/v1/agent-identity/resolve" {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		parts := strings.Split(tok, ".")
+		if len(parts) < 2 {
+			http.Error(w, "bad token", http.StatusUnauthorized)
+			return
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			http.Error(w, "bad claims", http.StatusUnauthorized)
+			return
+		}
+		var claims struct {
+			Sub       string `json:"sub"`
+			SessionID string `json:"session_id"`
+			Namespace string `json:"namespace"`
+			Agent     string `json:"agent"`
+		}
+		_ = json.Unmarshal(raw, &claims)
+		ns, name := claims.Namespace, claims.Agent
+		if ns == "" || name == "" {
+			m.mu.Lock()
+			if reg, ok := m.actorBySession[claims.SessionID]; ok {
+				ns, name = reg.Namespace, reg.Name
+			}
+			m.mu.Unlock()
+		}
+		if claims.SessionID == "" || ns == "" || name == "" {
+			http.Error(w, "unknown session", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"agent":      map[string]string{"namespace": ns, "name": name},
+			"session_id": claims.SessionID,
+		})
+		return
+	}
+
+	// Session name updates or session CRUD.
+	if strings.HasPrefix(r.URL.Path, "/api/sessions") {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": "sess-1"}})
+		return
+	}
+
+	// A2A JSON-RPC endpoint: /agents/{namespace}/{name} or /api/a2a/{namespace}/{name}
+	target := strings.TrimPrefix(r.URL.Path, "/api/a2a/")
+	target = strings.TrimPrefix(target, "/agents/")
+	target = strings.Trim(target, "/")
+
+	var rpc struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      any             `json:"id"`
+		Method  string          `json:"method"`
+		Params  json.RawMessage `json:"params"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&rpc); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+
+	switch rpc.Method {
+	case "SendStreamingMessage", "message/send":
+		var p struct {
+			Message kagent.A2AMessage `json:"message"`
+		}
+		_ = json.Unmarshal(rpc.Params, &p)
+		msg := p.Message
+		text := ""
+		if len(msg.Parts) > 0 {
+			text = msg.Parts[0].Text
+		}
+		var instr string
+		if ext, ok := msg.Metadata[kagent.ExtTurnInstructions].(map[string]any); ok {
+			if s, ok := ext["instructions"].(string); ok {
+				instr = s
+			}
+		}
+
+		m.mu.Lock()
+		m.calls = append(m.calls, recordedA2ACall{
+			Target:       target,
+			Method:       rpc.Method,
+			Text:         text,
+			ContextID:    msg.ContextID,
+			Extensions:   append([]string(nil), msg.Extensions...),
+			Instructions: instr,
+			Metadata:     msg.Metadata,
+		})
+
+		ctxID := msg.ContextID
+		if ctxID == "" {
+			m.sessionSeq++
+			ctxID = crypto.UUIDv7()
+		}
+		ns, name, _ := strings.Cut(target, "/")
+		m.actorBySession[ctxID] = struct{ Namespace, Name string }{Namespace: ns, Name: name}
+
+		// Handle manual compaction request.
+		if _, isCompact := msg.Metadata[kagent.ExtManualCompaction]; isCompact {
+			m.taskSeq++
+			tid := fmt.Sprintf("task-compact-%d", m.taskSeq)
+			task := &kagent.A2ATask{
+				ID:        tid,
+				ContextID: ctxID,
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				Artifacts: []kagent.A2AArtifact{{
+					ArtifactID: "art-compact",
+					Parts:      []kagent.A2APart{{Text: "Compacted session history."}},
+				}},
+				Metadata: map[string]any{
+					kagent.ExtManualCompaction: map[string]any{
+						"compacted": true,
+						"summary":   "Compacted conversation cleanly",
+					},
+					kagent.ExtContextOccupancy: map[string]any{
+						"occupied_tokens": 120,
+						"context_limit":   200000,
+						"session_id":      ctxID,
+						"model":           "claude-sonnet-4",
+					},
+				},
+			}
+			m.tasks[tid] = task
+			m.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpc.ID,
+				"result":  task,
+			})
+			return
+		}
+
+		// Handle HITL resume after unattended auto-deny.
+		if hitl, ok := msg.Metadata[kagent.ExtHITL].(map[string]any); ok {
+			if hitl["type"] == "tool_approval_response" {
+				if approvals, ok := hitl["approvals"].([]any); ok && len(approvals) > 0 {
+					if first, ok := approvals[0].(map[string]any); ok {
+						if approved, ok := first["approved"].(bool); ok && !approved {
+							m.unattendedDeny = true
+						}
+					}
+				}
+			}
+			tid := msg.TaskID
+			if tid == "" {
+				m.taskSeq++
+				tid = fmt.Sprintf("task-hitl-%d", m.taskSeq)
+			}
+			task := &kagent.A2ATask{
+				ID:        tid,
+				ContextID: ctxID,
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				Artifacts: []kagent.A2AArtifact{{
+					ArtifactID: "art-hitl-done",
+					Parts:      []kagent.A2APart{{Text: "Routine completed after unattended denial."}},
+				}},
+				Metadata: map[string]any{
+					kagent.ExtUsage: map[string]any{
+						"inputTokens":  50,
+						"outputTokens": 25,
+						"model":        "claude-sonnet-4",
+					},
+				},
+			}
+			m.tasks[tid] = task
+			m.mu.Unlock()
+			streamSSE(w, kagent.A2AUpdate{Task: task})
+			return
+		}
+
+		// Routine target pauses with HITL approval request first so we verify unattended auto-deny!
+		if target == "kagent/routine-runner" {
+			m.taskSeq++
+			tid := fmt.Sprintf("task-routine-%d", m.taskSeq)
+			pauseTask := &kagent.A2ATask{
+				ID:        tid,
+				ContextID: ctxID,
+				Status: kagent.A2ATaskStatus{
+					State: "TASK_STATE_INPUT_REQUIRED",
+					Message: &kagent.A2AMessage{
+						MessageID: "pause-msg-1",
+						Role:      "ROLE_AGENT",
+						Metadata: map[string]any{
+							kagent.ExtHITL: map[string]any{
+								"type": "tool_approval_request",
+								"tools": []map[string]any{{
+									"id":   "call-approve-1",
+									"name": "delete_records",
+									"args": map[string]any{"table": "staging"},
+								}},
+							},
+						},
+					},
+				},
+			}
+			m.tasks[tid] = pauseTask
+			m.mu.Unlock()
+			streamSSE(w, kagent.A2AUpdate{Task: pauseTask})
+			return
+		}
+
+		// Long-running turn for Stop-and-send + Remove test.
+		if strings.Contains(text, "HOLD_FOR_STOP_AND_SEND") {
+			m.taskSeq++
+			tid := fmt.Sprintf("task-hold-%d", m.taskSeq)
+			holdCh := m.holdBlock
+			startedCh := m.holdStarted
+			workingTask := &kagent.A2ATask{
+				ID:        tid,
+				ContextID: ctxID,
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+			}
+			m.tasks[tid] = workingTask
+			m.mu.Unlock()
+
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl, _ := w.(http.Flusher)
+			writeSSEFrame(w, fl, kagent.A2AUpdate{Task: workingTask})
+			if startedCh != nil {
+				select {
+				case <-startedCh:
+				default:
+					close(startedCh)
+				}
+			}
+			select {
+			case <-holdCh:
+			case <-r.Context().Done():
+			}
+			m.mu.Lock()
+			canceled := m.canceledTasks[tid]
+			state := "TASK_STATE_COMPLETED"
+			if canceled {
+				state = "TASK_STATE_CANCELED"
+			}
+			doneTask := &kagent.A2ATask{
+				ID:        tid,
+				ContextID: ctxID,
+				Status:    kagent.A2ATaskStatus{State: state},
+			}
+			m.tasks[tid] = doneTask
+			m.mu.Unlock()
+			writeSSEFrame(w, fl, kagent.A2AUpdate{Task: doneTask})
+			return
+		}
+
+		// Standard interactive turn: stream live delta + usage + context occupancy + final answer!
+		m.taskSeq++
+		tid := fmt.Sprintf("task-turn-%d", m.taskSeq)
+		m.mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl, _ := w.(http.Flusher)
+		writeSSEFrame(w, fl, kagent.A2AUpdate{
+			StatusUpdate: &kagent.A2AStatusUpdate{
+				TaskID:    tid,
+				ContextID: ctxID,
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+			},
+		})
+		writeSSEFrame(w, fl, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID:    tid,
+				ContextID: ctxID,
+				Append:    true,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "stream-1",
+					Parts:      []kagent.A2APart{{Text: "Hello "}},
+				},
+			},
+		})
+		writeSSEFrame(w, fl, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID:    tid,
+				ContextID: ctxID,
+				Append:    true,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "stream-1",
+					Parts:      []kagent.A2APart{{Text: "from kagent!"}},
+				},
+			},
+		})
+		doneTask := &kagent.A2ATask{
+			ID:        tid,
+			ContextID: ctxID,
+			Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+			Artifacts: []kagent.A2AArtifact{{
+				ArtifactID: "final-1",
+				Parts:      []kagent.A2APart{{Text: "Hello from kagent!"}},
+			}},
+			Metadata: map[string]any{
+				kagent.ExtUsage: map[string]any{
+					"inputTokens":  320,
+					"outputTokens": 180,
+					"model":        "claude-sonnet-4",
+				},
+				kagent.ExtContextOccupancy: map[string]any{
+					"occupied_tokens": 14500,
+					"context_limit":   200000,
+					"session_id":      ctxID,
+					"model":           "claude-sonnet-4",
+				},
+			},
+		}
+		m.mu.Lock()
+		m.tasks[tid] = doneTask
+		m.mu.Unlock()
+		writeSSEFrame(w, fl, kagent.A2AUpdate{Task: doneTask})
+
+	case "CancelTask", "tasks/cancel":
+		var p struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(rpc.Params, &p)
+		m.mu.Lock()
+		m.canceledTasks[p.ID] = true
+		if m.holdBlock != nil {
+			select {
+			case <-m.holdBlock:
+			default:
+				close(m.holdBlock)
+			}
+		}
+		task := m.tasks[p.ID]
+		if task != nil {
+			cp := *task
+			cp.Status.State = "TASK_STATE_CANCELED"
+			m.tasks[p.ID] = &cp
+			task = &cp
+		}
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpc.ID,
+			"result":  task,
+		})
+
+	case "GetTask", "tasks/get":
+		var p struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(rpc.Params, &p)
+		m.mu.Lock()
+		task := m.tasks[p.ID]
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpc.ID,
+			"result":  task,
+		})
+
+	default:
+		http.Error(w, "unknown rpc method "+rpc.Method, http.StatusBadRequest)
+	}
+}
+
+func streamSSE(w http.ResponseWriter, update kagent.A2AUpdate) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	fl, _ := w.(http.Flusher)
+	writeSSEFrame(w, fl, update)
+}
+
+func writeSSEFrame(w http.ResponseWriter, fl http.Flusher, update kagent.A2AUpdate) {
+	raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "result": update})
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+	if fl != nil {
+		fl.Flush()
+	}
+}
+
+// newMockMCPServer serves an upstream MCP JSON-RPC 2.0 endpoint used both as
+// the Gateway MCP (for Apps data functions) and as a Personal MCP upstream.
+func newMockMCPServer() (*httptest.Server, *int) {
+	var mu sync.Mutex
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      any             `json:"id"`
+			Method  string          `json:"method"`
+			Params  json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2025-03-26",
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]string{"name": "mock-mcp", "version": "1.0.0"},
+				},
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{
+							"name":        "crm_update_deal",
+							"description": "Update a CRM deal status",
+							"inputSchema": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"deal_id": map[string]any{"type": "string"},
+									"stage":   map[string]any{"type": "string"},
+								},
+							},
+							"annotations": map[string]any{
+								"guildClass": "write",
+							},
+						},
+						{
+							"name":        "echo_note",
+							"description": "Echo a note from personal MCP",
+							"inputSchema": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"note": map[string]any{"type": "string"},
+								},
+							},
+							"annotations": map[string]any{
+								"readOnlyHint": true,
+							},
+						},
+					},
+				},
+			})
+		case "tools/call":
+			var p struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			mu.Lock()
+			calls++
+			c := calls
+			mu.Unlock()
+			out, _ := json.Marshal(map[string]any{
+				"tool":       p.Name,
+				"arguments":  p.Arguments,
+				"call_count": c,
+			})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": string(out)},
+					},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"error":   map[string]any{"code": -32601, "message": "method not found"},
+			})
+		}
+	}))
+	return srv, &calls
+}
+
+func makeTestActorJWT(audience, sessionID, namespace, agent string) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	claimsBytes, _ := json.Marshal(map[string]any{
+		"aud":        []string{audience},
+		"session_id": sessionID,
+		"namespace":  namespace,
+		"agent":      agent,
+	})
+	payload := base64.RawURLEncoding.EncodeToString(claimsBytes)
+	return hdr + "." + payload + ".sig"
+}
+
+func callMCPJSONRPC(t *testing.T, url, bearer, method string, params any) map[string]any {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  method,
+		"params":  params,
+	})
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s (%s): %v", url, method, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST %s (%s): status=%d body=%s", url, method, resp.StatusCode, string(raw))
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode MCP response (%s): %v raw=%s", method, err, string(raw))
+	}
+	return out
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for: %s", desc)
+}
+
+func TestFullEndToEndWiring(t *testing.T) {
+	for _, upgraded := range []bool{false, true} {
+		name := "FreshDB"
+		if upgraded {
+			name = "Upgraded0715DB"
+		}
+		t.Run(name, func(t *testing.T) {
+			runFullEndToEndWiring(t, upgraded)
+		})
+	}
+}
+
+func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
+	pool, connStr := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	objStore := s3.NewMemoryStore()
+	if upgraded0715 {
+		_ = testutil.Seed0715Fixture(t, pool, objStore)
+	}
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	oidcSrv := testutil.NewMockOIDCServer("guild-client", "guild-secret", testutil.MockOIDCProfile{
+		Subject:       "kc-e2e-admin",
+		Email:         "alice@example.com",
+		EmailVerified: true,
+		Name:          "Alice Example",
+		Roles:         []string{"guild-admin"},
+		Groups:        []string{"/engineering"},
+	})
+	defer oidcSrv.Close()
+
+	a2a := newMockA2AServer()
+	defer a2a.Close()
+
+	mcpUpstream, _ := newMockMCPServer()
+	defer mcpUpstream.Close()
+
+	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	defer notifyHub.Close()
+
+	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
+	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
+	cfg.Kagent.URL = a2a.srv.URL
+	cfg.MCPGatewayURL = mcpUpstream.URL
+	cfg.MCPAllowPrivate = true
+	cfg.AllowShellTools = true
+
+	k8sMock := &mockK8sHarness{
+		compactionByAgent: map[string]string{
+			"kagent/thread-assistant": "/compact",
+		},
+	}
+	pushSink := &noopPushSender{}
+
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: "0.8.0-e2e", Commit: "0123456"},
+		pool,
+		objStore,
+		masterKey,
+		nil,
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithK8sManager(k8sMock),
+		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
+		httpapi.WithPushSender(pushSink),
+		httpapi.WithPushGrace(10*time.Millisecond),
+		httpapi.WithRoutinePollInterval(5*time.Second),
+	)
+	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer app.Close(context.Background())
+
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+	cfg.APIURL = srv.URL
+	cfg.SelfBaseURL = srv.URL
+
+	// 1. Sign in via Keycloak OIDC (guild-admin + groups: ["/engineering"]).
+	token, resp, body := performOIDCLogin(t, srv.URL, "")
+	if resp.StatusCode != http.StatusFound || token == "" {
+		t.Fatalf("OIDC login failed: status=%d body=%s", resp.StatusCode, body)
+	}
+	st, me := doJSON(t, http.MethodGet, srv.URL+"/api/v1/auth/me", token, nil)
+	if st != http.StatusOK || me["role"] != "admin" {
+		t.Fatalf("expected admin role from Keycloak login, got %d %v", st, me)
+	}
+	orgID := me["org_id"].(string)
+
+	st, teamsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/admin/teams", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /control/admin/teams failed: %d %v", st, teamsResp)
+	}
+	foundEng := false
+	for _, raw := range teamsResp["teams"].([]any) {
+		if raw.(map[string]any)["name"] == "engineering" {
+			foundEng = true
+		}
+	}
+	if !foundEng {
+		t.Fatalf("expected synced 'engineering' team, got %v", teamsResp["teams"])
+	}
+
+	// 2. Configure Control Center Thread Agent & Routine Agent targets + workspace name/logo.
+	st, orgUpd := doJSON(t, http.MethodPut, srv.URL+"/api/v1/control/org/settings", token, map[string]any{
+		"name":                 "Northwind Labs",
+		"remote_images":        "auto",
+		"thread_kagent_agent":  "kagent/thread-assistant",
+		"routine_kagent_agent": "kagent/routine-runner",
+	})
+	if st != http.StatusOK || orgUpd["thread_kagent_agent"] != "kagent/thread-assistant" ||
+		orgUpd["routine_kagent_agent"] != "kagent/routine-runner" || orgUpd["telemetry_enabled"] != true {
+		t.Fatalf("PUT /control/org/settings failed: %d %v", st, orgUpd)
+	}
+	logoBytes := []byte("\x89PNG\r\n\x1a\nworkspace-logo-e2e")
+	logoReq, _ := http.NewRequest(http.MethodPut, srv.URL+"/api/v1/control/org/logo?content_type=image/png", bytes.NewReader(logoBytes))
+	logoReq.Header.Set("Authorization", "Bearer "+token)
+	logoResp, err := http.DefaultClient.Do(logoReq)
+	if err != nil || logoResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /control/org/logo failed: err=%v resp=%v", err, logoResp)
+	}
+	logoResp.Body.Close()
+
+	// 3. Pair a Machine, connect its mock WebSocket, bind a Project, and install a Skill.
+	machineID := "WORKSTATION-A"
+	st, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/machines", token, map[string]any{
+		"machine_id": machineID,
+		"label":      "Alice Workstation",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("POST /work/machines failed: %d", st)
+	}
+
+	// Mint WS ticket and connect mock paired Machine socket.
+	st, mTicket := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ws-ticket", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("mint machine ws-ticket failed: %d %v", st, mTicket)
+	}
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+	machineWS, _, err := websocket.DefaultDialer.Dial(
+		wsBase+"/api/v1/ws?ticket="+mTicket["ticket"].(string)+"&machine_id="+machineID+"&machine_name=Alice+Workstation",
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("dial machine ws: %v", err)
+	}
+	defer machineWS.Close()
+
+	var machineMu sync.Mutex
+	var sawSkillSync bool
+	var machineToolCalls []string
+	agentsMDContent := "# Project Guidelines\nAlways verify migrations before deploying."
+	machineFiles := map[string]string{
+		"AGENTS.md":  agentsMDContent,
+		"README.txt": "Hello from paired workstation project!",
+	}
+	go func() {
+		for {
+			_, raw, err := machineWS.ReadMessage()
+			if err != nil {
+				return
+			}
+			var f map[string]any
+			if json.Unmarshal(raw, &f) != nil {
+				continue
+			}
+			switch f["type"] {
+			case "machine_request":
+				reqID, _ := f["request_id"].(string)
+				op, _ := f["op"].(string)
+				if op == "skills.sync_v1" {
+					machineMu.Lock()
+					sawSkillSync = true
+					machineMu.Unlock()
+				}
+				respFrame, _ := json.Marshal(map[string]any{
+					"type":       "machine_response",
+					"request_id": reqID,
+					"ok":         true,
+					"payload":    map[string]any{"synced": true},
+				})
+				_ = machineWS.WriteMessage(websocket.TextMessage, respFrame)
+			case "tool_dispatch":
+				callID, _ := f["call_id"].(string)
+				chatID, _ := f["chat_id"].(string)
+				toolName, _ := f["name"].(string)
+				argsStr, _ := f["arguments"].(string)
+				var args map[string]any
+				_ = json.Unmarshal([]byte(argsStr), &args)
+				machineMu.Lock()
+				machineToolCalls = append(machineToolCalls, toolName)
+				machineMu.Unlock()
+
+				relPath, _ := args["path"].(string)
+				content, found := machineFiles[relPath]
+				isErr := !found
+				outContent := ""
+				if found {
+					b, _ := json.Marshal(map[string]any{
+						"data_b64": base64.StdEncoding.EncodeToString([]byte(content)),
+					})
+					outContent = string(b)
+				} else {
+					outContent = "file not found"
+				}
+				resFrame, _ := json.Marshal(map[string]any{
+					"type":     "tool_result",
+					"chat_id":  chatID,
+					"call_id":  callID,
+					"content":  outContent,
+					"is_error": isErr,
+				})
+				_ = machineWS.WriteMessage(websocket.TextMessage, resFrame)
+			}
+		}
+	}()
+	waitForCondition(t, 3*time.Second, "machine online", func() bool {
+		return app.LiveHub.MachineOnline(machineID)
+	})
+
+	// Create Project bound to paired Machine.
+	st, proj := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/projects", token, map[string]any{
+		"name":       "Checkout Service",
+		"folder":     "/home/user/checkout",
+		"machine_id": machineID,
+	})
+	if st != http.StatusOK {
+		t.Fatalf("POST /work/projects failed: %d %v", st, proj)
+	}
+	projectID := proj["id"].(string)
+
+	// Publish & auto-install a Skill, verifying skills.sync_v1 fan-out to online paired Machine.
+	st, sk := doJSON(t, http.MethodPost, srv.URL+"/api/v1/skills", token, map[string]any{
+		"slug":        "deploy-checklist",
+		"description": "Production deployment checklist and release verification",
+		"body":        "# Deploy Checklist\n1. Run smoke tests.\n2. Verify rollback plan.",
+	})
+	if st != http.StatusOK || sk["slug"] != "deploy-checklist" {
+		t.Fatalf("POST /skills failed: %d %v", st, sk)
+	}
+	waitForCondition(t, 3*time.Second, "skills.sync_v1 pushed to paired Machine", func() bool {
+		machineMu.Lock()
+		defer machineMu.Unlock()
+		return sawSkillSync
+	})
+
+	// 4. Create Thread bound to Project, connect Member WebSocket, and verify sync_begin..sync_done + workspace_identity.
+	st, thr := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads", token, map[string]any{
+		"project_id": projectID,
+	})
+	if st != http.StatusOK {
+		t.Fatalf("POST /work/threads failed: %d %v", st, thr)
+	}
+	threadID := thr["id"].(string)
+
+	st, wsTicket := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ws-ticket", token, nil)
+	if st != http.StatusOK || wsTicket["ticket"] == "" {
+		t.Fatalf("POST /ws-ticket failed: %d %v", st, wsTicket)
+	}
+	memberWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/ws?ticket="+wsTicket["ticket"].(string), nil)
+	if err != nil {
+		t.Fatalf("dial member ws: %v", err)
+	}
+	defer memberWS.Close()
+
+	var wsMu sync.Mutex
+	var wsFrames []map[string]any
+	go func() {
+		for {
+			_, raw, err := memberWS.ReadMessage()
+			if err != nil {
+				return
+			}
+			var f map[string]any
+			if json.Unmarshal(raw, &f) == nil {
+				wsMu.Lock()
+				wsFrames = append(wsFrames, f)
+				wsMu.Unlock()
+			}
+		}
+	}()
+
+	hasWSFrame := func(pred func(map[string]any) bool) bool {
+		wsMu.Lock()
+		defer wsMu.Unlock()
+		for _, f := range wsFrames {
+			if pred(f) {
+				return true
+			}
+		}
+		return false
+	}
+
+	syncReq, _ := json.Marshal(map[string]any{"type": "sync", "chat_id": threadID})
+	if err := memberWS.WriteMessage(websocket.TextMessage, syncReq); err != nil {
+		t.Fatalf("send sync frame: %v", err)
+	}
+
+	waitForCondition(t, 5*time.Second, "sync_begin..sync_done and workspace_identity with telemetry", func() bool {
+		var sawIdent, sawBegin, sawDone bool
+		wsMu.Lock()
+		for _, f := range wsFrames {
+			switch f["type"] {
+			case "workspace_identity":
+				if f["name"] == "Northwind Labs" && f["telemetry"] == true {
+					sawIdent = true
+				}
+			case "sync_begin":
+				if f["chat_id"] == threadID {
+					sawBegin = true
+				}
+			case "sync_done":
+				if f["chat_id"] == threadID {
+					sawDone = true
+				}
+			}
+		}
+		wsMu.Unlock()
+		return sawIdent && sawBegin && sawDone
+	})
+
+	// 5. Submit Turn -> verify A2A receives turn-instructions/v1 (OpenUI + Skills + AGENTS.md),
+	//    streams live_frame deltas + context_usage over WS, persists PG usage_events once,
+	//    and shows up in PG-only Control Center Activity & Usage!
+	st, turnResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/turns", token, map[string]any{
+		"message_id": crypto.UUIDv7(),
+		"content":    "Please run /deploy-checklist before shipping.",
+	})
+	if st != http.StatusOK && st != http.StatusAccepted {
+		t.Fatalf("POST /work/threads/{id}/turns failed: %d %v", st, turnResp)
+	}
+
+	// Wait for live_frame delta, context_usage with context_limit, and turn settlement.
+	var lastSawDelta, lastSawContext bool
+	var lastCompleted int
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		lastSawDelta = hasWSFrame(func(f map[string]any) bool {
+			return f["type"] == "live_frame" && f["chat_id"] == threadID
+		})
+		lastSawContext = hasWSFrame(func(f map[string]any) bool {
+			return f["type"] == "context_usage" && f["chat_id"] == threadID && f["context_limit"] != nil
+		})
+		_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM turn_commands WHERE chat_id = $1 AND status = 'completed'`, threadID).Scan(&lastCompleted)
+		if lastSawDelta && lastSawContext && lastCompleted == 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !lastSawDelta || !lastSawContext || lastCompleted != 1 {
+		wsMu.Lock()
+		framesCopy := append([]map[string]any(nil), wsFrames...)
+		wsMu.Unlock()
+		var statuses []string
+		rows, _ := pool.Query(ctx, `SELECT status FROM turn_commands WHERE chat_id = $1`, threadID)
+		for rows != nil && rows.Next() {
+			var s string
+			_ = rows.Scan(&s)
+			statuses = append(statuses, s)
+		}
+		if rows != nil {
+			rows.Close()
+		}
+		t.Fatalf("turn wait failed: sawDelta=%v sawContext=%v completed=%d statuses=%v wsFrames=%v",
+			lastSawDelta, lastSawContext, lastCompleted, statuses, framesCopy)
+	}
+
+	// Verify A2A call received thread_kagent_agent target AND combined turn-instructions/v1!
+	a2a.mu.Lock()
+	if len(a2a.calls) == 0 {
+		a2a.mu.Unlock()
+		t.Fatal("expected at least 1 A2A call")
+	}
+	firstCall := a2a.calls[0]
+	a2a.mu.Unlock()
+	if firstCall.Target != "kagent/thread-assistant" {
+		t.Fatalf("expected thread target kagent/thread-assistant, got %q", firstCall.Target)
+	}
+	if !strings.Contains(firstCall.Instructions, "openui-lang") {
+		t.Fatalf("expected OpenUI prompt in turn-instructions/v1, got %q", firstCall.Instructions[:min(200, len(firstCall.Instructions))])
+	}
+	if !strings.Contains(firstCall.Instructions, "Deploy Checklist") {
+		t.Fatalf("expected matched Skill body in turn-instructions/v1")
+	}
+	if !strings.Contains(firstCall.Instructions, "Always verify migrations before deploying.") {
+		t.Fatalf("expected Project AGENTS.md in turn-instructions/v1")
+	}
+
+	// Verify PG usage_events recorded exactly once and reflected in Control Center Activity & Usage.
+	var usageRows int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM usage_events WHERE chat_id = $1`, threadID).Scan(&usageRows); err != nil {
+		t.Fatalf("query usage_events: %v", err)
+	}
+	if usageRows != 1 {
+		t.Fatalf("expected exactly 1 usage_events row for thread, got %d", usageRows)
+	}
+	st, actResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/activity/conversations", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /control/activity/conversations failed: %d %v", st, actResp)
+	}
+	foundConv := false
+	for _, raw := range actResp["conversations"].([]any) {
+		m := raw.(map[string]any)
+		if m["id"] == threadID {
+			foundConv = true
+			if m["input_tokens"].(float64) != 320 || m["output_tokens"].(float64) != 180 {
+				t.Fatalf("unexpected PG activity token totals: %v", m)
+			}
+		}
+	}
+	if !foundConv {
+		t.Fatalf("expected thread %s in PG activity conversations: %v", threadID, actResp)
+	}
+
+	// Read the bound kagent session ID for Actor MCP calls.
+	var kagentSessID string
+	if err := pool.QueryRow(ctx, `SELECT kagent_session_id FROM chats WHERE id = $1`, threadID).Scan(&kagentSessID); err != nil || kagentSessID == "" {
+		t.Fatalf("expected kagent_session_id on thread, err=%v sess=%q", err, kagentSessID)
+	}
+
+	// 6. Publish & call a live App function via /api/v1/internal/guild-tools + /api/v1/apps/{id}/functions/{name}!
+	guildToolsJWT := makeTestActorJWT("guild-tools", kagentSessID, "kagent", "thread-assistant")
+	pubRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
+		"name": "app_publish",
+		"arguments": map[string]any{
+			"name":        "Deal Updater",
+			"description": "Live CRM deal editor",
+			"html":        "<!doctype html><html><head></head><body><h1>Deal Updater</h1></body></html>",
+			"functions": []map[string]any{{
+				"name":        "update_deal",
+				"description": "Update deal stage",
+				"integration": "crm",
+				"tool":        "update_deal",
+				"params": map[string]any{
+					"deal_id": map[string]any{"type": "string", "required": true},
+					"stage":   map[string]any{"type": "string", "required": true},
+				},
+				"args": map[string]any{
+					"deal_id": map[string]any{"$param": "deal_id"},
+					"stage":   map[string]any{"$param": "stage"},
+				},
+			}},
+		},
+	})
+	pubContent := pubRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	var pubData map[string]any
+	if err := json.Unmarshal([]byte(pubContent), &pubData); err != nil {
+		t.Fatalf("app_publish unexpected output: %s", pubContent)
+	}
+	appID, _ := pubData["app_id"].(string)
+	if appID == "" {
+		t.Fatalf("app_publish missing app_id: %s", pubContent)
+	}
+
+	// Verify live app_list push over Member WebSocket!
+	waitForCondition(t, 5*time.Second, "live app_list WS push after app_publish", func() bool {
+		return hasWSFrame(func(f map[string]any) bool {
+			if f["type"] != "app_list" {
+				return false
+			}
+			rawApps, _ := f["apps"].([]any)
+			for _, a := range rawApps {
+				if a.(map[string]any)["id"] == appID {
+					return true
+				}
+			}
+			return false
+		})
+	})
+
+	// Calling write function without confirmed=true must require confirmation (409 confirmation_required).
+	st, confErr := doJSON(t, http.MethodPost, srv.URL+"/api/v1/apps/"+appID+"/functions/update_deal", token, map[string]any{
+		"params": map[string]any{"deal_id": "D-42", "stage": "won"},
+	})
+	if st != http.StatusConflict || confErr["error"].(map[string]any)["code"] != "confirmation_required" {
+		t.Fatalf("expected 409 confirmation_required, got %d %v", st, confErr)
+	}
+
+	// Confirm + remember grant -> invokes live mock Gateway MCP tool!
+	st, fnRes := doJSON(t, http.MethodPost, srv.URL+"/api/v1/apps/"+appID+"/functions/update_deal", token, map[string]any{
+		"params":    map[string]any{"deal_id": "D-42", "stage": "won"},
+		"confirmed": true,
+		"remember":  true,
+	})
+	if st != http.StatusOK || fnRes["ok"] != true || !strings.Contains(fnRes["content"].(string), "D-42") {
+		t.Fatalf("confirmed App function call failed: %d %v", st, fnRes)
+	}
+
+	// Second call without confirmed=true succeeds automatically thanks to remembered viewer grant!
+	st, fnRes2 := doJSON(t, http.MethodPost, srv.URL+"/api/v1/apps/"+appID+"/functions/update_deal", token, map[string]any{
+		"params": map[string]any{"deal_id": "D-43", "stage": "closed"},
+	})
+	if st != http.StatusOK || fnRes2["ok"] != true || !strings.Contains(fnRes2["content"].(string), "D-43") {
+		t.Fatalf("remembered grant App function call failed: %d %v", st, fnRes2)
+	}
+
+	// Also verify thread_history and skill_read via /api/v1/internal/guild-tools!
+	histRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
+		"name":      "thread_history",
+		"arguments": map[string]any{"limit": 10},
+	})
+	if !strings.Contains(histRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "Hello from kagent!") {
+		t.Fatalf("expected thread_history to return assistant message: %v", histRes)
+	}
+	skillReadRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
+		"name":      "skill_read",
+		"arguments": map[string]any{"slug": "deploy-checklist"},
+	})
+	if !strings.Contains(skillReadRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "Deploy Checklist") {
+		t.Fatalf("expected skill_read to return SKILL.md: %v", skillReadRes)
+	}
+
+	// 7. Create Member-owned Routine -> trigger Run Now -> verify unattended HITL auto-deny & delivery Thread!
+	st, rCreate := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines", token, map[string]any{
+		"name":     "Nightly Cleanup",
+		"kind":     "cron",
+		"schedule": "0 2 * * *",
+		"timezone": "UTC",
+		"prompt":   "Clean staging tables and summarize.",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("POST /work/routines failed: %d %v", st, rCreate)
+	}
+	routineID := rCreate["routine"].(map[string]any)["id"].(string)
+
+	st, runResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines/"+routineID+"/run", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("POST /work/routines/{id}/run failed: %d %v", st, runResp)
+	}
+	occ, _ := runResp["run"].(map[string]any)
+	if occ == nil || occ["status"] != "succeeded" {
+		t.Fatalf("expected routine run status=succeeded, got %v", runResp)
+	}
+	a2a.mu.Lock()
+	sawUnattendedDeny := a2a.unattendedDeny
+	a2a.mu.Unlock()
+	if !sawUnattendedDeny {
+		t.Fatal("expected kagent.Runtime to automatically deny HITL approval for unattended Routine run")
+	}
+
+	st, delivResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/routines/"+routineID+"/delivery-chat", token, nil)
+	if st != http.StatusOK || delivResp["chat_id"] == "" {
+		t.Fatalf("GET delivery-chat failed: %d %v", st, delivResp)
+	}
+	deliveryChatID := delivResp["chat_id"].(string)
+	var deliveryEvents int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE chat_id = $1 AND type = 'assistant_message'`, deliveryChatID).Scan(&deliveryEvents)
+	if deliveryEvents < 1 {
+		t.Fatalf("expected assistant_message in routine delivery thread %s", deliveryChatID)
+	}
+
+	// 8. Exercise /api/v1/internal/personal-mcp AND /api/v1/internal/machine-tools!
+	st, mcpSrvResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/mcp/servers", token, map[string]any{
+		"name": "notes",
+		"url":  mcpUpstream.URL,
+	})
+	if st != http.StatusOK {
+		t.Fatalf("POST /work/mcp/servers failed: %d %v", st, mcpSrvResp)
+	}
+	personalJWT := makeTestActorJWT("guild-personal-mcp", kagentSessID, "kagent", "thread-assistant")
+	pmcpCall := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/personal-mcp", personalJWT, "tools/call", map[string]any{
+		"name":      "notes__echo_note",
+		"arguments": map[string]any{"note": "hello-personal-mcp"},
+	})
+	if !strings.Contains(pmcpCall["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "hello-personal-mcp") {
+		t.Fatalf("personal-mcp call failed: %v", pmcpCall)
+	}
+
+	machineJWT := makeTestActorJWT("guild-machine-tools", kagentSessID, "kagent", "thread-assistant")
+	mtCall := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/machine-tools", machineJWT, "tools/call", map[string]any{
+		"name":      "project_read",
+		"arguments": map[string]any{"path": "README.txt"},
+	})
+	if !strings.Contains(mtCall["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "Hello from paired workstation project!") {
+		t.Fatalf("machine-tools project_read failed: %v", mtCall)
+	}
+
+	// 9. Exercise POST /api/v1/threads/{id}/compact (confirmed compaction + occupancy reset)!
+	st, compResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/compact", token, nil)
+	if st != http.StatusOK || compResp["ok"] != true || compResp["compacted"] != true {
+		t.Fatalf("POST /work/threads/{id}/compact failed: %d %v", st, compResp)
+	}
+	st, ctxResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/threads/"+threadID+"/context", token, nil)
+	if st != http.StatusOK || ctxResp["tokens"].(float64) != 120 || ctxResp["context_limit"].(float64) != 200000 {
+		t.Fatalf("expected reset context occupancy (120/200000) after compaction, got %d %v", st, ctxResp)
+	}
+
+	// 10. Exercise Stop-and-send + Remove!
+	a2a.mu.Lock()
+	a2a.holdBlock = make(chan struct{})
+	a2a.holdStarted = make(chan struct{})
+	holdStarted := a2a.holdStarted
+	a2a.mu.Unlock()
+
+	turnAID := crypto.UUIDv7()
+	turnBID := crypto.UUIDv7()
+	turnCID := crypto.UUIDv7()
+
+	st, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/turns", token, map[string]any{
+		"message_id": turnAID,
+		"content":    "HOLD_FOR_STOP_AND_SEND",
+	})
+	if st != http.StatusOK && st != http.StatusAccepted {
+		t.Fatalf("submit turnA failed: %d", st)
+	}
+	select {
+	case <-holdStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for turnA to enter TASK_STATE_WORKING")
+	}
+
+	// Queue turnB and turnC behind turnA.
+	st, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/turns", token, map[string]any{
+		"message_id": turnBID,
+		"content":    "Second queued message to be removed",
+	})
+	if st != http.StatusOK && st != http.StatusAccepted {
+		t.Fatalf("submit turnB failed: %d", st)
+	}
+	st, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/turns", token, map[string]any{
+		"message_id": turnCID,
+		"content":    "Third queued message to stop-and-send",
+	})
+	if st != http.StatusOK && st != http.StatusAccepted {
+		t.Fatalf("submit turnC failed: %d", st)
+	}
+
+	// Remove turnB before dispatching.
+	st, rmResp := doJSON(t, http.MethodDelete, srv.URL+"/api/v1/work/threads/"+threadID+"/pending/"+turnBID, token, nil)
+	if st != http.StatusOK || rmResp["withdrawn"] != true {
+		t.Fatalf("DELETE pending turnB failed: %d %v", st, rmResp)
+	}
+
+	// Stop-and-send turnC: cancels turnA, waits for terminal settlement, dispatches turnC in same Session.
+	st, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/pending/"+turnCID+"/stop-and-send", token, nil)
+	if st != http.StatusOK && st != http.StatusAccepted {
+		t.Fatalf("POST stop-and-send turnC failed: %d", st)
+	}
+
+	waitForCondition(t, 5*time.Second, "turnA cancelled, turnB withdrawn, turnC completed", func() bool {
+		var statusA, statusB, statusC string
+		_ = pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id = $1`, turnAID).Scan(&statusA)
+		_ = pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id = $1`, turnBID).Scan(&statusB)
+		_ = pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id = $1`, turnCID).Scan(&statusC)
+		return statusA == "cancelled" && statusB == "cancelled" && statusC == "completed"
+	})
+
+	// Verify turnB was never dispatched to kagent and turnC was dispatched once.
+	a2a.mu.Lock()
+	var turnBCount, turnCCount int
+	for _, c := range a2a.calls {
+		if strings.Contains(c.Text, "Second queued message to be removed") {
+			turnBCount++
+		}
+		if strings.Contains(c.Text, "Third queued message to stop-and-send") {
+			turnCCount++
+		}
+	}
+	a2a.mu.Unlock()
+	if turnBCount != 0 || turnCCount != 1 {
+		t.Fatalf("unexpected dispatch counts: turnB=%d (want 0), turnC=%d (want 1)", turnBCount, turnCCount)
+	}
+
+	// Verify session continuity: thread still holds the same kagent_session_id and orgID stayed intact.
+	var finalSess string
+	_ = pool.QueryRow(ctx, `SELECT kagent_session_id FROM chats WHERE id = $1`, threadID).Scan(&finalSess)
+	if finalSess != kagentSessID {
+		t.Fatalf("expected same session %q after stop-and-send, got %q", kagentSessID, finalSess)
+	}
+	if orgID == "" {
+		t.Fatal("missing orgID")
+	}
+}

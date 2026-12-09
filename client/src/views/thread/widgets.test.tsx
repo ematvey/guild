@@ -39,23 +39,33 @@ describe("ApprovalCard", () => {
 
 it("renders free text, one choice, and multiple choices on an Agent question card", () => {
   const question: NonNullable<RenderBlock["question"]> = {
-    type: "question_request", request_id: "request-1", asked_by: "researcher",
+    type: "question_request",
+    request_id: "request-1",
+    asked_by: "researcher",
     questions: [
       { question: "Title?", choices: [], multiple: false },
       { question: "Format?", choices: ["Brief", "Detailed"], multiple: false },
       { question: "Topics?", choices: ["Security", "Reliability"], multiple: true },
     ],
   };
-  const pending = renderToStaticMarkup(<QuestionCard question={question} chatId="chat-1" onDismiss={async () => undefined} />);
+  const pending = renderToStaticMarkup(
+    <QuestionCard question={question} chatId="chat-1" onDismiss={async () => undefined} />,
+  );
   expect(pending).toContain("Questions for you");
   expect(pending).toContain(">Dismiss<");
   expect(pending).not.toContain("<details");
   expect(pending).toContain("<textarea");
   expect(pending).toContain('type="radio"');
   expect(pending).toContain('type="checkbox"');
-  const settled = renderToStaticMarkup(<QuestionCard question={{
-    ...question, answers: [["Release"], [], ["Security", "Reliability"]],
-  }} chatId="chat-1" />);
+  const settled = renderToStaticMarkup(
+    <QuestionCard
+      question={{
+        ...question,
+        answers: [["Release"], [], ["Security", "Reliability"]],
+      }}
+      chatId="chat-1"
+    />,
+  );
   expect(settled).toContain("Answered");
   expect(settled).toContain("Release");
   expect(settled).toContain("Skipped");

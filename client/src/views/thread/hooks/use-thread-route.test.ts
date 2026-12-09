@@ -95,7 +95,10 @@ describe("canonicalRoute", () => {
   const ctx = (role = "admin", hasEngine = true) => ({ role, hasEngine });
   const fix = (path: string, role = "admin", hasEngine = true) => {
     const route = parseChatRoute(path.split("?")[0]!, path.includes("?") ? path.slice(path.indexOf("?")) : "");
-    const patch = canonicalRoute(route, { ...ctx(role, hasEngine), pathname: withoutControlPrefix(path.split("?")[0]!) });
+    const patch = canonicalRoute(route, {
+      ...ctx(role, hasEngine),
+      pathname: withoutControlPrefix(path.split("?")[0]!),
+    });
     return patch === null ? null : routePath(applyRoutePatch(route, patch));
   };
 
@@ -247,7 +250,6 @@ describe("work and Control Center addresses", () => {
     expect(routePath(parseChatRoute("/thread/c1"))).toBe("/thread/c1");
   });
 });
-
 
 it("round-trips Work Projects, search and the chat history filter", () => {
   const projects = parseChatRoute("/projects", "?search=1&history=tasks");

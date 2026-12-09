@@ -14,7 +14,7 @@ export type PreparedCommand = {
   prompt: string;
   attachmentIds: string[];
   projectId?: string | null;
-  sendMode?: "queue" | "steer";
+  sendMode?: "queue" | "stop_and_send";
   kagentAgentUid?: string;
   /** Legacy fields remain on the saved payload of an already prepared send. */
   skillsIndex?: string;
@@ -33,7 +33,7 @@ export type OutgoingCommand = {
   createProjectId: string | null;
   projectFolder?: string;
   prepareLocally: boolean;
-  sendMode?: "queue" | "steer";
+  sendMode?: "queue" | "stop_and_send";
   kagentAgentUid?: string;
   attachments: DraftAttachment[];
   uploaded: Map<string, MessageAttachmentMeta>;

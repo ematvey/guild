@@ -91,3 +91,58 @@ func TestNotifyHubAndBarrier(t *testing.T) {
 		t.Fatalf("unexpected notifications: %v", got)
 	}
 }
+
+func TestNotifyHubDynamicSubscribeRaceFree(t *testing.T) {
+	pool, connStr := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	hub := db.NewNotifyHub(ctx, connStr, nil)
+	defer hub.Close()
+
+	if err := hub.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	var mu sync.Mutex
+	received := make(map[string]int)
+
+	// Concurrently register several non-default dynamic channels while notifications arrive.
+	var wg sync.WaitGroup
+	channels := []string{"guild_dyn_a", "guild_dyn_b", "guild_dyn_c", "guild_dyn_d"}
+	for _, ch := range channels {
+		ch := ch
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hub.Subscribe(ch, func(channel, _ string) {
+				mu.Lock()
+				received[channel]++
+				mu.Unlock()
+			})
+		}()
+	}
+	wg.Wait()
+
+	// Barrier guarantees the listen loop has executed LISTEN for all dynamic channels.
+	if err := hub.Barrier(ctx); err != nil {
+		t.Fatalf("post-subscribe Barrier: %v", err)
+	}
+
+	for _, ch := range channels {
+		if err := db.Notify(ctx, pool, ch, "ping"); err != nil {
+			t.Fatalf("Notify(%s): %v", ch, err)
+		}
+	}
+	if err := hub.Barrier(ctx); err != nil {
+		t.Fatalf("post-notify Barrier: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, ch := range channels {
+		if received[ch] != 1 {
+			t.Fatalf("expected 1 notification on %s, got %d (all=%v)", ch, received[ch], received)
+		}
+	}
+}

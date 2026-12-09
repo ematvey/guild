@@ -112,9 +112,11 @@ export function ThreadHeader({
                 <button
                   type="button"
                   onClick={onOpenDevices}
-                  title={machineOnline === false
-                    ? `${machineLabel} is offline. Tools can run once it reconnects. Open Devices.`
-                    : `Open Devices for ${machineLabel}`}
+                  title={
+                    machineOnline === false
+                      ? `${machineLabel} is offline. Tools can run once it reconnects. Open Devices.`
+                      : `Open Devices for ${machineLabel}`
+                  }
                   className="flex min-w-0 max-w-[30%] items-center gap-1.5 rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
                 >
                   {machineOnline !== undefined && (
@@ -127,7 +129,11 @@ export function ThreadHeader({
                   <FadeTitle text={machineLabel} />
                 </button>
               )}
-              {machineLabel && <span aria-hidden="true" className="shrink-0 text-muted-foreground">/</span>}
+              {machineLabel && (
+                <span aria-hidden="true" className="shrink-0 text-muted-foreground">
+                  /
+                </span>
+              )}
               <a
                 href={`/project/${encodeURIComponent(project.id)}`}
                 title={project.name}

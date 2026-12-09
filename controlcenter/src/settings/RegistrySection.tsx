@@ -5,9 +5,19 @@
 
 import { useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { REGISTRY_KINDS, registryDetailCodec, type RegistryKind, type SectionDetailProps } from "../../../client/src/views/settings/section-nav";
+import {
+  REGISTRY_KINDS,
+  registryDetailCodec,
+  type RegistryKind,
+  type SectionDetailProps,
+} from "../../../client/src/views/settings/section-nav";
 import { useCachedGet } from "../../../client/src/views/settings/use-cached-api";
-import { registryItemPath, registryItemsPath, reviewRegistryItem, SETTINGS_PATHS } from "../../../client/src/lib/api/settings";
+import {
+  registryItemPath,
+  registryItemsPath,
+  reviewRegistryItem,
+  SETTINGS_PATHS,
+} from "../../../client/src/lib/api/settings";
 import { ArrowUpRight, Package } from "lucide-react";
 import { toast } from "sonner";
 import { formatVersion } from "../../../client/src/views/skills/version";

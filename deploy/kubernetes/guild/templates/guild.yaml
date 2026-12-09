@@ -42,12 +42,30 @@ spec:
             - secretRef:
                 name: {{ .Values.secretName | quote }}
           env:
+            {{- with .Values.orgName }}
+            - name: GUILD_ORG_NAME
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.publicOrigin }}
             {{- if not (regexMatch "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$" .) }}
             {{- fail "publicOrigin must be an HTTPS origin without a path" }}
             {{- end }}
             - name: GUILD_API_URL
               value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.oidc }}
+            {{- with .rolesClaim }}
+            - name: GUILD_OIDC_ROLES_CLAIM
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .adminRole }}
+            - name: GUILD_OIDC_ADMIN_ROLE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .groupsClaim }}
+            - name: GUILD_OIDC_GROUPS_CLAIM
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- if .Values.managedAgent.enabled }}
             - name: GUILD_KAGENT_MANAGED_AGENT
@@ -67,6 +85,10 @@ spec:
               value: {{ printf "%s-machine-tools" .Release.Name | quote }}
             - name: GUILD_KAGENT_MANAGED_MACHINE_WRITE_TOOLS
               value: {{ printf "%s-machine-tools-write" .Release.Name | quote }}
+            - name: GUILD_KAGENT_MANAGED_GUILD_TOOLS
+              value: {{ printf "%s-guild-tools" .Release.Name | quote }}
+            - name: GUILD_KAGENT_PERSONAL_MCP
+              value: {{ printf "%s-personal-mcp" .Release.Name | quote }}
             - name: GUILD_KAGENT_MANAGED_FILES_POLICY
               value: {{ printf "%s-hosted-files" .Release.Name | quote }}
             - name: GUILD_KAGENT_MANAGED_FILES_ORIGIN
@@ -148,10 +170,9 @@ spec:
             matchExpressions:
               - key: app
                 operator: In
-                values: [postgres, clickhouse, guild-objects, agentgateway]
+                values: [postgres, guild-objects, agentgateway]
       ports:
         - {port: 5432, protocol: TCP}
-        - {port: 8123, protocol: TCP}
         - {port: 9000, protocol: TCP}
         - {port: 4000, protocol: TCP}
     {{- with .Values.telemetry.collector }}

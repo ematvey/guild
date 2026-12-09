@@ -82,7 +82,6 @@ describe("skillRow", () => {
   });
 });
 
-
 describe("filterSkills (the search box's client-side filter)", () => {
   it("matches slug, description and owner label, case-insensitively", () => {
     expect(filterSkills(fixtures, "code").map((s) => s.slug)).toEqual(["code-review"]);

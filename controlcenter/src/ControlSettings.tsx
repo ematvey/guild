@@ -50,6 +50,7 @@ import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
 import TeamsSection from "./settings/TeamsSection";
 import RegistrySection from "./settings/RegistrySection";
+import WorkspaceSection from "./settings/WorkspaceSection";
 import type { ChatRoute } from "../../client/src/views/thread/route";
 import type { PushRoute } from "../../client/src/views/thread/hooks/use-thread-route";
 
@@ -108,6 +109,8 @@ function SettingsBody({
   onUsageChange: (usage: ChatRoute["usage"]) => void;
 }) {
   switch (section) {
+    case "workspace":
+      return <WorkspaceSection />;
     case "usage":
       return (
         <UsageSection detail={detail} onDetailChange={onDetailChange} usage={usage} onUsageChange={onUsageChange} />
@@ -1190,9 +1193,7 @@ function AssistantDetails({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="default">
-                        Default (Visible)
-                      </SelectItem>
+                      <SelectItem value="default">Default (Visible)</SelectItem>
                       <SelectItem value="true">Visible in Work</SelectItem>
                       <SelectItem value="false">Hidden from Work</SelectItem>
                     </SelectContent>
@@ -1411,7 +1412,8 @@ function AssistantDetails({
                 )}
                 {promptTab === "identity" && (
                   <p className="text-xs text-muted-foreground">
-                    Guild authenticates requests at the shared Agent Gateway with the member&apos;s signed OIDC ID token.
+                    Guild authenticates requests at the shared Agent Gateway with the member&apos;s signed OIDC ID
+                    token.
                   </p>
                 )}
                 {activePromptContent !== null ? (

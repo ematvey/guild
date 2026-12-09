@@ -4,11 +4,7 @@ import { useState } from "react";
 
 import { cn } from "../lib/utils";
 
-export function Avatar({ src, alt = "", className }: {
-  src?: string | null;
-  alt?: string;
-  className?: string;
-}) {
+export function Avatar({ src, alt = "", className }: { src?: string | null; alt?: string; className?: string }) {
   const url = src?.trim();
   const [failedUrl, setFailedUrl] = useState<string>();
   if (!url || failedUrl === url) return null;

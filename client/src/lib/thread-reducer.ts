@@ -8,7 +8,14 @@
 //! Boundary: visible blocks only. Sockets, transport and composer state
 //! stay in the component; this is a plain module, not a store.
 
-import type { MessageAttachmentMeta, QueuedInput, StreamEvent, ThreadEvent, ThreadEventRow, ThreadState } from "./thread-events";
+import type {
+  MessageAttachmentMeta,
+  QueuedInput,
+  StreamEvent,
+  ThreadEvent,
+  ThreadEventRow,
+  ThreadState,
+} from "./thread-events";
 
 // ---------- block shapes ----------
 
@@ -90,6 +97,7 @@ export interface CompactionBlock {
   summary: string;
   model?: string | null;
   keepLast?: number | null;
+  reason?: string;
 }
 
 /// Widget payload persisted on tool/result events (spec C.2). Loose: the
@@ -202,10 +210,10 @@ export interface RenderBlock {
   /// rendered as a queued chip above the composer, not a transcript bubble,
   /// until the inbox places it (the server clears the flag at placement).
   queued?: boolean;
-  /// Requested placement for the same chip: "steer" | "queue".
-  queuedMode?: "steer" | "queue";
+  /// Requested placement for the same chip: "queue" | "stop_and_send".
+  queuedMode?: "queue" | "stop_and_send";
   /// What a queued chip waits to deliver: a member's message (the only kind
-  /// the member can steer or withdraw), a posted turn, or a child's result.
+  /// the member can stop-and-send or remove), a posted turn, or a child's result.
   queuedKind?: QueuedInput["kind"];
   /// kind === "reasoning": the accumulated thinking text.
   reasoningText?: string;
@@ -242,16 +250,16 @@ export interface PendingSend {
   /// Sent while the chat was generating: the optimistic block renders as a
   /// queued chip from the start (the durable echo keeps the flag).
   queued?: boolean;
-  queuedMode?: "steer" | "queue";
+  queuedMode?: "queue" | "stop_and_send";
 }
 
 /** The queued-chip fields a user_message event carries (absent = delivered). */
 function queuedFieldsOf(ev: { queued?: boolean; mode?: string }): {
   queued?: boolean;
-  queuedMode?: "steer" | "queue";
+  queuedMode?: "queue" | "stop_and_send";
 } {
   if (!ev.queued) return {};
-  return { queued: true, queuedMode: ev.mode === "steer" ? "steer" : "queue" };
+  return { queued: true, queuedMode: ev.mode === "stop_and_send" ? "stop_and_send" : "queue" };
 }
 
 /** Stamps a message's attached files onto its last text block (or a text
@@ -619,7 +627,24 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
         kind: "compaction",
         text: "",
         key: nextKey(),
-        compaction: { summary: ev.summary, model: ev.model ?? undefined, keepLast: ev.keep_last ?? null },
+        compaction: {
+          summary: ev.summary,
+          model: ev.model ?? undefined,
+          keepLast: ev.keep_last ?? null,
+          reason: ev.reason,
+        },
+      });
+      break;
+    case "session_restored":
+      // Rendered inline with the same presentation as compaction events.
+      append(blocks, {
+        kind: "compaction",
+        text: "",
+        key: nextKey(),
+        compaction: {
+          summary: ev.summary || "Session was restored from transcript",
+          reason: "session_restored",
+        },
       });
       break;
     case "turn_error":
@@ -821,6 +846,8 @@ export interface ApplyResult {
   /// a null-vs-null comparison holds and the "Compacting thread…" line
   /// flashes on every first send.
   compacting: boolean;
+  /// True when the chat's active Session Harness advertises manual compaction.
+  compactionAvailable: boolean;
   /// Whether an authoritative sync has already built this view. A synced
   /// view renders immediately, even when it is empty — a repeat visit must
   /// not flash a skeleton over a known thread.
@@ -934,6 +961,9 @@ export function createThreadReducer(): ThreadReducer {
   /** Chats whose latest state reported a running compaction. */
   const serverCompacting = new Set<string>();
   const compactingOf = (cid: string): boolean => compactingChat === cid || serverCompacting.has(cid);
+  /** Chats whose active Session Harness advertises manual compaction. */
+  const compactionAvailableByChat = new Map<string, boolean>();
+  const compactionAvailableOf = (cid: string): boolean => compactionAvailableByChat.get(cid) === true;
   /** Optimistic send marker keyed by chat (settled by the durable echo). */
   const pendingByChat = new Map<string, Map<string, PendingSend>>();
   const pendingOf = (cid: string) => {
@@ -970,6 +1000,7 @@ export function createThreadReducer(): ThreadReducer {
     blocks: v.blocks,
     stale,
     compacting: current !== LOOSE && compactingOf(current),
+    compactionAvailable: current !== LOOSE && compactionAvailableOf(current),
     synced,
     hasMore: v.hasMore,
     oldestSeq: v.events[0]?.seq ?? -1,
@@ -1035,6 +1066,7 @@ export function createThreadReducer(): ThreadReducer {
         blocks: v.blocks,
         stale: false,
         compacting: chatId !== null && compactingOf(chatId),
+        compactionAvailable: chatId !== null && compactionAvailableOf(chatId),
         synced: v.synced,
         hasMore: v.hasMore,
         oldestSeq: v.events[0]?.seq ?? -1,
@@ -1140,6 +1172,9 @@ export function createThreadReducer(): ThreadReducer {
       // no summary or failed. A state captured before the request landed
       // cannot lower a fresh arm. Servers that omit the flag leave the
       // summary block as the only end signal.
+      if (state.compaction_available !== undefined) {
+        compactionAvailableByChat.set(cid, state.compaction_available);
+      }
       if (state.compacting !== undefined) {
         if (state.compacting) serverCompacting.add(cid);
         else serverCompacting.delete(cid);

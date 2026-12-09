@@ -44,13 +44,16 @@ export function serverBase(): string {
 
 /** Absolute URL for a server path ("/api/…"), base-aware. */
 export function clientApiPath(path: string): string {
-  if (import.meta.env.MODE === "test" || !path.startsWith("/api/v1/") || /^\/api\/v1\/(?:work|control)\//.test(path)) return path;
+  if (import.meta.env.MODE === "test" || !path.startsWith("/api/v1/") || /^\/api\/v1\/(?:work|control)\//.test(path))
+    return path;
   return import.meta.env.MODE === "control" ? `/api/v1/control/${path.slice("/api/v1/".length)}` : path;
 }
 
 export function guildSurfaceHeaders(path: string): Record<string, string> {
-  return import.meta.env.MODE !== "control" && import.meta.env.MODE !== "test" &&
-    path.startsWith("/api/v1/") && !path.startsWith("/api/v1/control/")
+  return import.meta.env.MODE !== "control" &&
+    import.meta.env.MODE !== "test" &&
+    path.startsWith("/api/v1/") &&
+    !path.startsWith("/api/v1/control/")
     ? { "x-guild-client-surface": "guild" }
     : {};
 }

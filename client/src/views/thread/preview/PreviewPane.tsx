@@ -8,7 +8,13 @@ import { Download, ExternalLink, FileText, Maximize2, Minimize2, X } from "lucid
 import { Button } from "@guild/ui/components/button";
 import { openExternal } from "../../../lib/open-external";
 import { HAS_SHELL } from "../../../lib/session";
-import { CAPTION_BUTTONS_INSET, TOP_ROW, TRAFFIC_LIGHTS_INSET, titleBarDrag, titleBarDragDeep } from "../../../lib/titlebar";
+import {
+  CAPTION_BUTTONS_INSET,
+  TOP_ROW,
+  TRAFFIC_LIGHTS_INSET,
+  titleBarDrag,
+  titleBarDragDeep,
+} from "../../../lib/titlebar";
 import type { PreviewRef } from "../route";
 import { usePreviewWidth } from "./use-preview-width";
 import { previewViewOf, usePreviewSource, type PreviewMeta } from "./use-preview-source";
@@ -81,9 +87,7 @@ function PreviewBody({ tab }: { tab: PreviewTab }) {
     // is a blank page. The browser build renders it, so the shell gets the
     // download and the browser instead.
     if (HAS_SHELL) {
-      return (
-        <PaneNote text="The desktop app cannot show PDFs in place. Use Download, or open it in a browser." />
-      );
+      return <PaneNote text="The desktop app cannot show PDFs in place. Use Download, or open it in a browser." />;
     }
     const src = source.link ?? source.url;
     return src === null ? (
@@ -146,7 +150,12 @@ function PreviewTabs({
                 : "border-transparent bg-secondary/50 text-muted-foreground hover:bg-secondary"
             }`}
           >
-            <button type="button" className="min-w-0 flex-1 truncate text-left" title={tab.meta?.filename} onClick={() => onSelect(tab.ref)}>
+            <button
+              type="button"
+              className="min-w-0 flex-1 truncate text-left"
+              title={tab.meta?.filename}
+              onClick={() => onSelect(tab.ref)}
+            >
               {tab.meta?.filename ?? "Preview"}
             </button>
             <button
@@ -171,8 +180,7 @@ export function PreviewPane(props: PreviewPaneProps) {
   // The address can name a file this session never opened — a deep link, a
   // reload, a link from a teammate. The pane shows it as a tab of its own
   // rather than rendering nothing.
-  const shown =
-    active !== null && !tabs.some((t) => sameRef(t.ref, active)) ? [...tabs, { ref: active }] : tabs;
+  const shown = active !== null && !tabs.some((t) => sameRef(t.ref, active)) ? [...tabs, { ref: active }] : tabs;
   const tab = shown.find((t) => sameRef(t.ref, active)) ?? shown[0];
   const source = usePreviewSource(tab?.ref ?? null, tab?.meta);
   const download = useCallback(() => {

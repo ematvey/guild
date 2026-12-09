@@ -1,5 +1,5 @@
 // Chat reads and writes: the sidebar lists, the thread turns (send, stop,
-// steer, withdraw, compact), attachments, and the chat's agent binding.
+// stop-and-send, withdraw, compact), attachments, and the chat's agent binding.
 
 import { HAS_ENGINE } from "../session";
 import { clientId, machineId } from "../machine-rpc";
@@ -108,7 +108,7 @@ export async function sendChatNoStream(
   attachmentIds: string[] = [],
   projectId?: string | null,
   messageId?: string,
-  sendMode?: "queue" | "steer",
+  sendMode?: "queue" | "stop_and_send",
   skillsIndex?: string,
   projectInstructions?: string,
   kagentAgentUid?: string,
@@ -165,13 +165,19 @@ export async function stopChat(chatId: string): Promise<boolean> {
   }
 }
 
-/** Promote the existing queued input; placement races preserve its identity. */
-export async function steerQueued(chatId: string, messageId: string): Promise<"steering" | "pending" | "placed"> {
+/** Promote an existing queued input to cancel the active turn and dispatch next. */
+export async function stopAndSendQueued(
+  chatId: string,
+  messageId: string,
+): Promise<"stopping_and_sending" | "pending" | "placed"> {
   try {
-    await request<unknown>("POST", `${thread(chatId)}/pending/${encodeURIComponent(messageId)}/steer`, undefined, {
-      headers: clientHeaders(),
-    });
-    return "steering";
+    await request<unknown>(
+      "POST",
+      `${thread(chatId)}/pending/${encodeURIComponent(messageId)}/stop-and-send`,
+      undefined,
+      { headers: clientHeaders() },
+    );
+    return "stopping_and_sending";
   } catch (e) {
     if (conflict(e)) return e.code === "not_admitted" ? "pending" : "placed";
     throw e;
@@ -193,21 +199,31 @@ export async function withdrawQueued(chatId: string, messageId: string): Promise
   }
 }
 
-/** Starts a manual compaction. True when the server started a task; its
- *  outcome reaches the view as the durable compaction event in the thread
- *  state. False when there was nothing to compact. */
-export async function compactChat(chatId: string): Promise<{ seq?: number } | null> {
-  const started = await request<{ task_id: number | null; seq?: number }>(
-    "POST",
-    `${thread(chatId)}/compact`,
-    undefined,
-    {
-      headers: clientHeaders(),
-    },
-  );
-  if (started.task_id === null) return null;
-  if (!Number.isSafeInteger(started.task_id) || started.task_id < 1) {
-    throw new ApiError("invalid_response", "Invalid compaction task response", 200);
+/** Starts a manual compaction. Returns `{ started: true, seq? }` when the
+ *  server accepted or ran compaction, or `{ started: false, confirmedNotNeeded: true }`
+ *  only when the server explicitly confirmed no compaction was needed. */
+export async function compactChat(
+  chatId: string,
+): Promise<{ started: true; seq?: number } | { started: false; confirmedNotNeeded: boolean }> {
+  const res = await request<{
+    task_id?: number | null;
+    seq?: number;
+    needed?: boolean;
+    compacted?: boolean;
+    status?: string;
+  }>("POST", `${thread(chatId)}/compact`, undefined, {
+    headers: clientHeaders(),
+  });
+  if (res.needed === false || res.status === "not_needed" || res.status === "no_op") {
+    return { started: false, confirmedNotNeeded: true };
   }
-  return typeof started.seq === "number" ? { seq: started.seq } : {};
+  if (res.task_id === null && res.compacted !== true && res.status !== "compacted") {
+    return { started: false, confirmedNotNeeded: true };
+  }
+  if (res.task_id !== undefined && res.task_id !== null) {
+    if (!Number.isSafeInteger(res.task_id) || res.task_id < 1) {
+      throw new ApiError("invalid_response", "Invalid compaction task response", 200);
+    }
+  }
+  return typeof res.seq === "number" ? { started: true, seq: res.seq } : { started: true };
 }

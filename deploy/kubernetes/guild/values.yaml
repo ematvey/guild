@@ -1,8 +1,13 @@
 image: ""
 secretName: guild-server
+orgName: ""
 remoteImages: auto
 # Canonical HTTPS origin when an external proxy serves this installation.
 publicOrigin: ""
+oidc:
+  rolesClaim: ""
+  adminRole: guild-admin
+  groupsClaim: groups
 titleModel: {}
 hostedFilesOrigin: ""
 telemetry:
@@ -24,7 +29,6 @@ data:
   enabled: true
   # Defaults to top-level secretName when empty.
   secretName: ""
-  clickhouseImage: clickhouse/clickhouse-server:26.9.13.15
   objectImage: rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
 # Optional list of Kubernetes NetworkPolicy egress rules for the configured IdP.
 oidcEgress: []

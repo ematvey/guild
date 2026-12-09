@@ -53,7 +53,7 @@ export function usePreviewSource(ref: PreviewRef | null, meta: PreviewMeta | und
     void (async () => {
       try {
         const res = await requestResponse("GET", path);
-        const contentType = meta?.contentType ?? (res.headers.get("content-type") ?? "");
+        const contentType = meta?.contentType ?? res.headers.get("content-type") ?? "";
         const disposition = res.headers.get("content-disposition") ?? "";
         // The server names the file in RFC 5987 form; the ASCII fallback is
         // the second choice.

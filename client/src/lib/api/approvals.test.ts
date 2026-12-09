@@ -12,7 +12,6 @@ describe("settings reads distinguish failures from defaults", () => {
     );
     await expect(transport.getApproval()).rejects.toThrow("503");
   });
-
 });
 
 describe("approval decisions", () => {

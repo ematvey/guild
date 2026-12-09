@@ -17,7 +17,7 @@
       }
     ],
     "queued": true,
-    "mode": "steer"
+    "mode": "stop_and_send"
   },
   {
     "type": "system_message",
@@ -112,11 +112,16 @@
     "tokens_before": 90000,
     "keep_last": 20,
     "model": "gpt-5",
+    "reason": "manual",
     "usage": {
       "tokens_in": 90000,
       "tokens_out": 800,
       "cost_usd": 0.12
     }
+  },
+  {
+    "type": "session_restored",
+    "summary": "Session was restored from transcript"
   },
   {
     "type": "approval_request",

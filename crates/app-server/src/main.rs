@@ -9,7 +9,7 @@
 //! - `daemon install [--linger]` / `status` / `uninstall`: manage the
 //!   headless host as a systemd user unit (Linux).
 //! - `login --url U --email E --password P`: login via the socket host.
-//! - `chat --model M "text"`: chat round-trip via the socket host.
+//! - `chat "text"`: chat round-trip via the socket host.
 
 use guild_app_server::{cli, jsonrpc_loop};
 

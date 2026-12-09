@@ -6,10 +6,7 @@ import {
   agentsRailTab,
   agentsRoutePath,
   agentsRouteTab,
-  fileBreadcrumbs,
   fileExtension,
-  joinPath,
-  parentPath,
   parseAgentsRoute,
   previewKindOf,
   type AgentsRoute,
@@ -47,9 +44,7 @@ const routes: AgentsRoute[] = [
 describe("trace and legacy addresses", () => {
   it("puts the trace view in the query, transcript being the bare URL", () => {
     expect(agentsRoutePath({ view: "run", runId: "r" })).toBe("/runs/r");
-    expect(
-      agentsRoutePath({ view: "run", runId: "r", traceView: "tree" }),
-    ).toBe("/runs/r?view=tree");
+    expect(agentsRoutePath({ view: "run", runId: "r", traceView: "tree" })).toBe("/runs/r?view=tree");
     expect(parseAgentsRoute("/traces/t?view=bogus")).toEqual({
       view: "trace",
       traceId: "t",
@@ -77,18 +72,12 @@ describe("agents route contract", () => {
     expect(agentsRailTab({ view: "trace", traceId: "t" })).toBe("activity");
     expect(agentsRailTab({ view: "chat", chatId: "c" })).toBe("activity");
     expect(agentsRailTab({ view: "directory" })).toBe("agents");
-    expect(agentsRailTab({ view: "agent", agentId: "a", tab: "settings" })).toBe(
-      "agents",
-    );
-    expect(
-      agentsRailTab({ view: "agent", agentId: "a", tab: "activity" }),
-    ).toBe("agents");
+    expect(agentsRailTab({ view: "agent", agentId: "a", tab: "settings" })).toBe("agents");
+    expect(agentsRailTab({ view: "agent", agentId: "a", tab: "activity" })).toBe("agents");
   });
 
   it("keeps the agent tab from the URL", () => {
-    expect(agentsRouteTab(parseAgentsRoute("/agents/a1/settings")!)).toBe(
-      "settings",
-    );
+    expect(agentsRouteTab(parseAgentsRoute("/agents/a1/settings")!)).toBe("settings");
     expect(agentsRouteTab({ view: "directory" })).toBeNull();
   });
 
@@ -118,37 +107,16 @@ describe("agents route contract", () => {
       agentId: "a/b",
       tab: "overview",
     });
-    expect(agentsRoutePath(route!)).toBe(
-      "/agents/a%2Fb",
-    );
+    expect(agentsRoutePath(route!)).toBe("/agents/a%2Fb");
   });
 
   it("keeps the canonical agent tab URL free of stale sub-page ids", () => {
-    expect(agentsRoutePath(agentTabRoute("a1", "threads"))).toBe(
-      "/agents/a1/threads",
-    );
+    expect(agentsRoutePath(agentTabRoute("a1", "threads"))).toBe("/agents/a1/threads");
     expect(agentsRoutePath(agentTabRoute("a1", "overview"))).toBe("/agents/a1");
   });
 });
 
 describe("file path helpers", () => {
-  it("builds breadcrumbs from the workspace root", () => {
-    expect(fileBreadcrumbs("notes/2026/today.md")).toEqual([
-      { label: "Workspace", path: "" },
-      { label: "notes", path: "notes" },
-      { label: "2026", path: "notes/2026" },
-      { label: "today.md", path: "notes/2026/today.md" },
-    ]);
-    expect(fileBreadcrumbs("")).toEqual([{ label: "Workspace", path: "" }]);
-  });
-
-  it("moves to the parent and joins children without a leading slash", () => {
-    expect(parentPath("notes/2026/today.md")).toBe("notes/2026");
-    expect(parentPath("today.md")).toBe("");
-    expect(joinPath("notes", "today.md")).toBe("notes/today.md");
-    expect(joinPath("", "today.md")).toBe("today.md");
-  });
-
   it("classifies preview kinds by extension", () => {
     expect(previewKindOf("notes.md")).toBe("text");
     expect(previewKindOf("photo.PNG")).toBe("image");

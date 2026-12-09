@@ -25,7 +25,12 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   // API routes and streams pass through untouched.
-  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/") || /^\/control(?:\/|$)/.test(url.pathname)) return;
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/api/") ||
+    /^\/control(?:\/|$)/.test(url.pathname)
+  )
+    return;
   event.respondWith(
     (async () => {
       try {

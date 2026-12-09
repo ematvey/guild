@@ -64,7 +64,9 @@ export function AgentSettings({
   const [name, setName] = useState(agent.name);
   const [description, setDescription] = useState(agent.description);
   const [toolsMode, setToolsMode] = useState<"selected" | "all">(agent.tools_mode ?? "selected");
-  const [integrations, setIntegrations] = useState<AgentIntegration[]>(agent.tools_mode === "all" ? [] : agent.integrations);
+  const [integrations, setIntegrations] = useState<AgentIntegration[]>(
+    agent.tools_mode === "all" ? [] : agent.integrations,
+  );
   const attachable = useAttachableIntegrations();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -112,9 +114,7 @@ export function AgentSettings({
           />
           Enable inbox
         </label>
-        <p className="mt-2 text-xs text-muted-foreground">
-          Opens a dedicated conversation for this agent.
-        </p>
+        <p className="mt-2 text-xs text-muted-foreground">Opens a dedicated conversation for this agent.</p>
         {assistantEnabled && (
           <>
             {!agent.is_personal && (
@@ -361,9 +361,9 @@ export function AgentActions({ agent, manage, onDeleted }: { agent: Agent; manag
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {agent.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              The agent stops now and disappears from the directory. Its threads and runs stay recoverable
-              during the organization&apos;s grace period (30 days by default); after that they are purged. Download an
-              export first if you need the definitions and run history.
+              The agent stops now and disappears from the directory. Its threads and runs stay recoverable during the
+              organization&apos;s grace period (30 days by default); after that they are purged. Download an export
+              first if you need the definitions and run history.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

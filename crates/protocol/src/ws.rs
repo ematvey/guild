@@ -74,8 +74,8 @@ pub enum QueuedInputKind {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum QueuedInputMode {
-    Steer,
     Queue,
+    StopAndSend,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -179,6 +179,10 @@ pub enum WsServerMsg {
         /// servers that do not report it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compacting: Option<bool>,
+        /// True when the chat's active Session Harness advertises a recognized
+        /// manual compaction command.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compaction_available: Option<bool>,
         /// The chat's inputs waiting for the agent, in placement order. A
         /// row reaches `events` only once its input is taken. Absent from
         /// servers that do not report it.
@@ -362,6 +366,8 @@ pub enum WsServerMsg {
     ContextUsage {
         chat_id: Uuid,
         tokens: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_limit: Option<i64>,
         usage_model: Option<String>,
         usage_model_alias: Option<String>,
     },

@@ -83,7 +83,9 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
       <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Set up a device</DialogTitle>
-          <DialogDescription>Pair the desktop app to run project tasks and work with files on this computer.</DialogDescription>
+          <DialogDescription>
+            Pair the desktop app to run project tasks and work with files on this computer.
+          </DialogDescription>
         </DialogHeader>
         <div className="min-w-0 space-y-4 text-left">
           <section className="space-y-2 rounded-xl border border-border bg-card p-3 sm:p-4">
@@ -130,8 +132,8 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
             <div className="space-y-2 rounded-lg border border-border bg-muted/60 p-3 text-base text-foreground">
               <h2 className="font-semibold">First install on macOS</h2>
               <p className="text-muted-foreground">
-                Gatekeeper may report Guild as "damaged" because the app is not notarized.
-                After copying Guild to Applications, run this command in Terminal.
+                Gatekeeper may report Guild as "damaged" because the app is not notarized. After copying Guild to
+                Applications, run this command in Terminal.
               </p>
               <code className="block whitespace-pre-wrap break-words rounded-md bg-background px-2 py-1 font-mono text-base">
                 xattr -dr com.apple.quarantine /Applications/Guild.app

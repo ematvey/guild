@@ -72,40 +72,28 @@ export interface TeamOption {
 }
 
 export async function listMyTeams(): Promise<TeamOption[]> {
-  const body = await request<{ teams: TeamOption[] }>(
-    "GET",
-    "/api/v1/skills/teams",
-  );
+  const body = await request<{ teams: TeamOption[] }>("GET", "/api/v1/skills/teams");
   return body.teams;
 }
 
 export async function createAgent(input: CreateAgentInput): Promise<Agent> {
-  return (await request<{ agent: Agent }>("POST", "/api/v1/agents", input))
-    .agent;
+  return (await request<{ agent: Agent }>("POST", "/api/v1/agents", input)).agent;
 }
 
-export async function updateAgent(
-  id: string,
-  input: UpdateAgentInput,
-): Promise<Agent> {
+export async function updateAgent(id: string, input: UpdateAgentInput): Promise<Agent> {
   return (await request<{ agent: Agent }>("PATCH", agentBase(id), input)).agent;
 }
 
 export async function archiveAgent(id: string): Promise<Agent> {
-  return (await request<{ agent: Agent }>("POST", `${agentBase(id)}/archive`))
-    .agent;
+  return (await request<{ agent: Agent }>("POST", `${agentBase(id)}/archive`)).agent;
 }
 
 export async function restoreAgent(id: string): Promise<Agent> {
-  return (await request<{ agent: Agent }>("POST", `${agentBase(id)}/restore`))
-    .agent;
+  return (await request<{ agent: Agent }>("POST", `${agentBase(id)}/restore`)).agent;
 }
 
 export async function exportAgent(id: string): Promise<unknown> {
-  const body = await request<{ export: unknown }>(
-    "GET",
-    `${agentBase(id)}/export`,
-  );
+  const body = await request<{ export: unknown }>("GET", `${agentBase(id)}/export`);
   return body.export;
 }
 
@@ -114,9 +102,7 @@ export async function deleteAgent(id: string): Promise<void> {
 }
 
 export async function listAgentThreads(id: string): Promise<AgentThread[]> {
-  return (
-    await request<{ threads: AgentThread[] }>("GET", `${agentBase(id)}/threads`)
-  ).threads;
+  return (await request<{ threads: AgentThread[] }>("GET", `${agentBase(id)}/threads`)).threads;
 }
 
 export type ChildThreadAction = "cancel" | "close";
@@ -126,17 +112,8 @@ export type ChildThreadActionResult =
   | { ok: false; unavailable: true }
   | { ok: false; unavailable: false; error: string };
 
-export async function createAgentThread(
-  id: string,
-  title?: string,
-): Promise<AgentThread> {
-  return (
-    await request<{ thread: AgentThread }>(
-      "POST",
-      `${agentBase(id)}/threads`,
-      title ? { title } : {},
-    )
-  ).thread;
+export async function createAgentThread(id: string, title?: string): Promise<AgentThread> {
+  return (await request<{ thread: AgentThread }>("POST", `${agentBase(id)}/threads`, title ? { title } : {})).thread;
 }
 
 /** Sends one message into an agent thread. The server may stream SSE; this
@@ -149,7 +126,7 @@ export async function sendAgentTurn(
     message: string;
     attachment_ids?: string[];
     user_message_id?: string;
-    send_mode?: "queue" | "steer";
+    send_mode?: "queue" | "stop_and_send";
   },
 ): Promise<void> {
   const res = await requestResponse("POST", `${agentBase(id)}/turns`, {
@@ -170,13 +147,10 @@ export async function sendAgentTurn(
 }
 
 export async function listAgentRuns(id: string): Promise<AgentRun[]> {
-  return (await request<{ runs: AgentRun[] }>("GET", `${agentBase(id)}/runs`))
-    .runs;
+  return (await request<{ runs: AgentRun[] }>("GET", `${agentBase(id)}/runs`)).runs;
 }
 
-export async function getRun(
-  runId: string,
-): Promise<{ run: AgentRun; thread: RunThread | null }> {
+export async function getRun(runId: string): Promise<{ run: AgentRun; thread: RunThread | null }> {
   const body = await request<{ run: AgentRun; thread?: RunThread | null }>(
     "GET",
     `/api/v1/runs/${encodeURIComponent(runId)}`,
@@ -185,12 +159,7 @@ export async function getRun(
 }
 
 export async function listRoutines(id: string): Promise<AgentRoutine[]> {
-  return (
-    await request<{ routines: AgentRoutine[] }>(
-      "GET",
-      `${agentBase(id)}/routines`,
-    )
-  ).routines;
+  return (await request<{ routines: AgentRoutine[] }>("GET", `${agentBase(id)}/routines`)).routines;
 }
 
 /** The updated routine comes back over the member socket. */
@@ -199,41 +168,86 @@ export async function updateRoutine(
   routineId: string,
   changes: Partial<Pick<AgentRoutine, "delivery" | "enabled">>,
 ): Promise<void> {
-  await request(
-    "PATCH",
-    `${agentBase(id)}/routines/${encodeURIComponent(routineId)}`,
-    changes,
-  );
+  await request("PATCH", `${agentBase(id)}/routines/${encodeURIComponent(routineId)}`, changes);
 }
 
 export function runRoutine(id: string, routineId: string): Promise<{ run: AgentRun; chat_id: string | null }> {
-  return request(
-    "POST",
-    `${agentBase(id)}/routines/${encodeURIComponent(routineId)}/run`,
-  );
+  return request("POST", `${agentBase(id)}/routines/${encodeURIComponent(routineId)}/run`);
 }
 
 export function migrateRoutine(id: string, routineId: string): Promise<{ routine: AgentRoutine }> {
-  return request(
-    "POST",
-    `${agentBase(id)}/routines/${encodeURIComponent(routineId)}/migrate`,
-  );
+  return request("POST", `${agentBase(id)}/routines/${encodeURIComponent(routineId)}/migrate`);
 }
 
 export function getScheduledTaskDeliveryChat(agentId: string, taskId: string): Promise<{ chat_id: string | null }> {
   return request("GET", `${agentBase(agentId)}/routines/${encodeURIComponent(taskId)}/delivery-chat`);
 }
 
-export async function listRoutineRuns(
-  id: string,
+export async function listRoutineRuns(id: string, routineId: string): Promise<AgentRun[]> {
+  return (await request<{ runs: AgentRun[] }>("GET", `${agentBase(id)}/routines/${encodeURIComponent(routineId)}/runs`))
+    .runs;
+}
+
+// ---- Member-owned Routines (`/api/v1/routines*`) ----
+
+export interface MemberRoutineInput {
+  name: string;
+  schedule: string;
+  timezone: string;
+  prompt: string;
+  delivery?: "thread" | "new_chat";
+  enabled?: boolean;
+}
+
+export async function listMemberRoutines(): Promise<AgentRoutine[]> {
+  const res = await request<{ routines: AgentRoutine[] }>("GET", "/api/v1/routines");
+  return res.routines ?? [];
+}
+
+export async function createMemberRoutine(input: MemberRoutineInput): Promise<AgentRoutine> {
+  const res = await request<{ routine?: AgentRoutine } & Partial<AgentRoutine>>("POST", "/api/v1/routines", input);
+  return (res.routine ?? res) as AgentRoutine;
+}
+
+export async function updateMemberRoutine(
   routineId: string,
-): Promise<AgentRun[]> {
-  return (
-    await request<{ runs: AgentRun[] }>(
-      "GET",
-      `${agentBase(id)}/routines/${encodeURIComponent(routineId)}/runs`,
-    )
-  ).runs;
+  changes: Partial<MemberRoutineInput>,
+): Promise<AgentRoutine> {
+  const res = await request<{ routine?: AgentRoutine } & Partial<AgentRoutine>>(
+    "PATCH",
+    `/api/v1/routines/${encodeURIComponent(routineId)}`,
+    changes,
+  );
+  return (res.routine ?? res) as AgentRoutine;
+}
+
+export async function pauseMemberRoutine(routineId: string): Promise<AgentRoutine> {
+  const res = await request<{ routine?: AgentRoutine } & Partial<AgentRoutine>>(
+    "POST",
+    `/api/v1/routines/${encodeURIComponent(routineId)}/pause`,
+  );
+  return (res.routine ?? res) as AgentRoutine;
+}
+
+export async function resumeMemberRoutine(routineId: string): Promise<AgentRoutine> {
+  const res = await request<{ routine?: AgentRoutine } & Partial<AgentRoutine>>(
+    "POST",
+    `/api/v1/routines/${encodeURIComponent(routineId)}/resume`,
+  );
+  return (res.routine ?? res) as AgentRoutine;
+}
+
+export function runMemberRoutine(routineId: string): Promise<{ run?: AgentRun; chat_id: string | null }> {
+  return request("POST", `/api/v1/routines/${encodeURIComponent(routineId)}/run`);
+}
+
+export async function deleteMemberRoutine(routineId: string): Promise<void> {
+  await request("DELETE", `/api/v1/routines/${encodeURIComponent(routineId)}`);
+}
+
+export async function listMemberRoutineRuns(routineId: string): Promise<AgentRun[]> {
+  const res = await request<{ runs: AgentRun[] }>("GET", `/api/v1/routines/${encodeURIComponent(routineId)}/runs`);
+  return res.runs ?? [];
 }
 
 /** A conversation read over HTTP includes optional analytics, defaulted to zero. */
@@ -270,7 +284,6 @@ export interface ActivityQuery {
   limit?: number;
   offset?: number;
 }
-
 
 function activityQuery(filters: ActivityQuery): string {
   const query = new URLSearchParams();

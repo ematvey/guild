@@ -31,7 +31,13 @@ import { MD_CLASS, mdComponents } from "../../../client/src/views/markdown";
 import { diffLines, type DiffLine } from "../../../client/src/views/skills/skill-diff";
 import { FileTree } from "../../../client/src/views/skills/FileTree";
 import { buildFileTree, filePathError, isMarkdownPath } from "../../../client/src/views/skills/skill-files";
-import { myTeams, skillsDetail, skillsSave, skillsSource, type EditorTeam } from "../../../client/src/views/skills/skills-api";
+import {
+  myTeams,
+  skillsDetail,
+  skillsSave,
+  skillsSource,
+  type EditorTeam,
+} from "../../../client/src/views/skills/skills-api";
 
 /** Create publishes a fresh v1; edit publishes the next version of a
  *  fixed slug. */

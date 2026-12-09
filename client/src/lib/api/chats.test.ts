@@ -1,6 +1,6 @@
 // Chat write contracts: the URL, the method and the body the server sees.
 // These are the calls a UI bug would break silently (a null result, a
-// missing project, a lost steer), so each test asserts the wire.
+// missing project, a lost stop-and-send), so each test asserts the wire.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -71,18 +71,18 @@ describe("chat writes", () => {
     expect(await stopChat("c1")).toBe(false);
   });
 
-  it("steers a queued message", async () => {
-    const calls = setup(() => json({ status: "steering" }));
-    const { steerQueued } = await import("./chats");
-    expect(await steerQueued("c1", "m1")).toBe("steering");
-    expect(calls[0].url).toBe("/api/v1/threads/c1/pending/m1/steer");
+  it("promotes a queued message with stop-and-send", async () => {
+    const calls = setup(() => json({ status: "stopping_and_sending" }));
+    const { stopAndSendQueued } = await import("./chats");
+    expect(await stopAndSendQueued("c1", "m1")).toBe("stopping_and_sending");
+    expect(calls[0].url).toBe("/api/v1/threads/c1/pending/m1/stop-and-send");
     expect(calls[0].init.method).toBe("POST");
   });
 
-  it("reads a refused steer from the error envelope's code", async () => {
+  it("reads a refused stop-and-send from the error envelope's code", async () => {
     const calls = setup(() => json({ error: { code: "not_admitted", message: "not yet admitted" } }, 409));
-    const { steerQueued } = await import("./chats");
-    expect(await steerQueued("c1", "m1")).toBe("pending");
+    const { stopAndSendQueued } = await import("./chats");
+    expect(await stopAndSendQueued("c1", "m1")).toBe("pending");
     expect((calls[0].init.headers as Record<string, string>)["x-guild-client-id"]).toBeTruthy();
     expect((calls[0].init.headers as Record<string, string>).authorization).toBe("Bearer tok");
   });
