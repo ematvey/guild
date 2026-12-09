@@ -27,7 +27,11 @@ ModelConfig that routes through the shared Gateway.
 The shim maps the Agent instructions, model, directory skills, and compatible
 MCP bindings. It skips remote MCP bindings that require approval, declare a
 tool allowlist, or use legacy SSE transport. Prime supports ordinary streamed
-turns.
+turns. In `--mode a2a`, Prime keeps the A2A Task `WORKING` while spawned RLM
+subagents are active and settles only after they finish; the shim forwards
+`CancelTask` (including on early stream cancellation) so active subagents stop
+when a Task is cancelled. Set `RLM_MAX_DEPTH=0` in `Harness.spec.env` to
+disable in-container subagents instead.
 
 Set `KAGENT_LIFECYCLE_MCP` on the Harness using the [same event mapping as
 ADK](../adk/README.md#optional-adk-harness-with-lifecycle-hooks). Attach the

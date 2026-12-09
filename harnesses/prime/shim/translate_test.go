@@ -123,6 +123,29 @@ func TestTranslateCoversKagentConfig(t *testing.T) {
 	}
 }
 
+func TestApplySettingsSyncsRLMMaxDepth(t *testing.T) {
+	dir := t.TempDir()
+	p := &plan{provider: "kagent", model: "test-model", mcp: map[string]any{}}
+
+	t.Setenv("RLM_MAX_DEPTH", "0")
+	if err := p.applySettings(dir); err != nil {
+		t.Fatalf("applySettings with RLM_MAX_DEPTH=0: %v", err)
+	}
+	settings := readJSON(t, filepath.Join(dir, "settings.json"))
+	if got, ok := settings["rlmMaxDepth"].(float64); !ok || got != 0 {
+		t.Fatalf("rlmMaxDepth = %#v, want 0", settings["rlmMaxDepth"])
+	}
+
+	t.Setenv("RLM_MAX_DEPTH", "")
+	if err := p.applySettings(dir); err != nil {
+		t.Fatalf("applySettings with RLM_MAX_DEPTH unset: %v", err)
+	}
+	settings = readJSON(t, filepath.Join(dir, "settings.json"))
+	if _, exists := settings["rlmMaxDepth"]; exists {
+		t.Fatalf("stale rlmMaxDepth not cleared: %#v", settings["rlmMaxDepth"])
+	}
+}
+
 func readJSON(t *testing.T, path string) map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(path)
