@@ -164,6 +164,8 @@ Verify dependencies from production entry points before removing modules. Run th
 
 ## Release decision
 
+See the [Go server implementation plan](guild-0.8-implementation-plan.md) for the ordered implementation milestones, compatibility requirements, and release gates.
+
 Support both fresh installations and in-place upgrades. The operator chooses a low-activity window for an in-place cutover. A drained queue is not a cutover prerequisite. Rehearse the upgrade with representative existing state, including schedules, identity eligibility, and saved remote-image policy.
 
 Ship the transition as a minor release. The target from the 0.7 line is `0.8.0`, using the normal master release workflow and a stable release PR titled `Release 0.8.0`.
