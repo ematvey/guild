@@ -110,6 +110,12 @@ Real context compaction remains required. The standard A2A API has cancellation 
 
 Each queued message offers **Remove** and **Stop and send**. Ordinary queued messages are processed in submission order. Remove withdraws the selected message while it is still pending. Stop and send follows the [G11 cancellation and submission contract](#g11-decision). The Thread must keep the message visible as a queued item or as a journaled message throughout admission. Implementation is pending.
 
+## G13 decision
+
+Use a placeholder in the AgentTemplate system prompt for instructions composed dynamically by Guild. At runtime Guild automatically discovers and injects applicable Skills using the pre-experiment behavior. It also includes the Project's `AGENTS.md` when the Thread is bound to a Project. The composed instructions apply only to the current Turn. Verify that two concurrent Threads on different Projects receive their own instructions and that a Thread without a Project receives no Project instructions. See the [runtime ADR](../adr/0003-kagent-hosted-runtime.md#decision).
+
+Implementation is pending. Skill install-on-use, publishing, and legacy Agent workspace browsing remain open.
+
 ## Release decision
 
 The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.
