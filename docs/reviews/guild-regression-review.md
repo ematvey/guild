@@ -88,6 +88,12 @@ Refactor Routines as Member-owned scheduled work with delivery linked to a Guild
 
 The refactor is pending. Verify that Members can manage Routines independently of legacy Guild Agents, that results reach the configured Thread, and that a missing execution target produces the expected error. Retain the consistency check for concurrent Routine migration, edit, and deletion. See [runtime and scheduling ownership](../adr/0003-kagent-hosted-runtime.md).
 
+## G09 decision
+
+Routine runs are unattended. An action that policy permits can proceed. An action the judge denies or the runtime would send to a Member for approval is automatically denied. Return the denial to the runtime as the action outcome. A Routine never waits for a Member decision or creates a Member approval request. Implementation is pending.
+
+Run visibility, failure notices, retries, and automatic pause after repeated failures remain open.
+
 ## Release decision
 
 The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.
