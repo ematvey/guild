@@ -24,7 +24,7 @@ Reply inline by ID. Short answers are enough. For any gap, choose **restore in G
 12. **Q12 · Coordinator and delegation (G10), decided.** [Retire Guild-managed background workers and the coordinator, preserve their history during migration, and mark it for future cleanup](guild-regression-review.md#g10-decision).
 13. **Q13 · Cost and quotas (G17).** [Guild drops ClickHouse and reads PostgreSQL token aggregates in its existing Usage UI for now. Agent Gateway owns spend accounting and enforcement](guild-regression-review.md#g17-decision). Which limits must be enforced per org, Team, Member or model, and what should the user see when a limit is reached?
 14. **Q14 · Connectors and client compatibility (G18).** [Keep the Guild LLM proxy for existing callers](guild-regression-review.md#g18-decision). Retire the separate Guild integration HTTP script API. Agents automatically receive access to permitted tools from ready personal MCP connections through Agent Gateway. Members manage connections themselves. Where should connection management live? What should happen to the legacy CLI model flag?
-15. **Q15 · Operator configuration (G19).** Where should operators manage Agent models and tools, workspace identity and branding, telemetry and settings still exposed by legacy APIs? Which settings must be editable by org admins without deployment access?
+15. **Q15 · Operator configuration (G19).** [Guild manages product settings, kagent and Agent Gateway own runtime configuration, and telemetry is always on](guild-regression-review.md#g19-decision). Should workspace name and logo editing be available to org admins in Control Center or managed through deployment settings?
 16. **Q16 · Acceptance and rollback.** Who signs off and what evidence is required? After scheduled or external actions have executed under kagent, what is the expected rollback behavior for schedules, pending work, history and any side effects?
 
 ## Reply template
@@ -37,7 +37,7 @@ Q07 Legacy Agents and pending work:
 Q09 Skills, files, Projects and client floor:
 Q13 Budget dimensions and limit feedback:
 Q14 Connectors and client compatibility:
-Q15 Configuration ownership:
+Q15 Workspace name and logo editing:
 Q16 Acceptance and rollback:
 Other gap decisions by G-ID:
 ```

@@ -144,6 +144,12 @@ Keep the Guild LLM proxy available for existing users during this release. Prese
 
 Retire the Guild integration HTTP script API entirely, including its discovery and direct execution routes. A Member manages their own personal MCP connections. Once a connection is ready, its permitted tools are available automatically to that Member’s Agent through one member-filtered personal MCP endpoint on Agent Gateway. Each upstream connection keeps its own credentials and permissions, and tool names identify the source. Agents can discover and use those tools. Connection creation, authorization, configuration, and revocation are Member actions. The placement of the connection management UI and the CLI model flag remain open.
 
+## G19 decision
+
+Keep Guild product settings in Control Center, including the configured Agent for new Threads and the configured Agent for Routines. kagent and Agent Gateway own runtime configuration such as model routing, provider credentials, and connector policies. Show Agent settings in Guild only when changing them updates the runtime behavior they describe.
+
+Guild telemetry is always on. Remove the admin telemetry toggle. The final placement of workspace name and logo editing remains open. Implementation is pending.
+
 ## Release decision
 
 The first decisions are whether this is an in-place upgrade or a fresh installation, which existing data and clients must survive, and whether Apps and Generated UI are required at launch. In an in-place upgrade, schedule shutdown, identity eligibility and remote-image policy deserve explicit acceptance checks even if other legacy capabilities are retired. No source review can establish how many deployed Apps, Routines, users or external clients are affected. That requires an installation inventory and a representative rehearsal.
