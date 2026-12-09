@@ -72,6 +72,9 @@ type UserMessageAppender func(ctx context.Context, chatID, eventID, eventType st
 // UsageRecorderTx persists an execution's usage_events row inside a settlement transaction.
 type UsageRecorderTx func(ctx context.Context, tx pgx.Tx, in threads.UsageEventInput) (bool, error)
 
+// TurnCommandLookup reads a TurnCommand by (commandID, chatID).
+type TurnCommandLookup func(ctx context.Context, commandID, chatID string) (*threads.TurnCommand, error)
+
 // AppFunctionApprovalInfo describes the approval classification of an app_call_function invocation.
 type AppFunctionApprovalInfo struct {
 	ReadOnlyAutoAllow bool
@@ -128,6 +131,7 @@ type Runtime struct {
 	persistRetryBackoff   time.Duration
 	userMessageAppender   UserMessageAppender
 	usageRecorderTx       UsageRecorderTx
+	turnCommandLookup     TurnCommandLookup
 }
 
 // RuntimeOption configures optional collaborators on Runtime.
@@ -147,6 +151,9 @@ func WithUserMessageAppender(fn UserMessageAppender) RuntimeOption {
 }
 func WithUsageRecorderTx(fn UsageRecorderTx) RuntimeOption {
 	return func(r *Runtime) { r.usageRecorderTx = fn }
+}
+func WithTurnCommandLookup(fn TurnCommandLookup) RuntimeOption {
+	return func(r *Runtime) { r.turnCommandLookup = fn }
 }
 
 // WithAppApprovalClassifier configures the classifier used on app_call_function HITL pauses.
@@ -1885,13 +1892,29 @@ func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bo
 		return
 	}
 	taskID := *cmd.KagentTaskID
-	backoff := r.pollBackoff
-	if backoff <= 0 {
-		backoff = 100 * time.Millisecond
+	initialBackoff := r.pollBackoff
+	if initialBackoff <= 0 {
+		initialBackoff = 100 * time.Millisecond
+	}
+	pollBackoff := initialBackoff
+	errBackoff := initialBackoff
+	lookup := r.turnCommandLookup
+	if lookup == nil {
+		lookup = r.store.GetTurnCommand
 	}
 	for r.ctx.Err() == nil {
-		cur, err := r.store.GetTurnCommand(r.ctx, cmd.ID, cmd.ChatID)
-		if err != nil || cur == nil || cur.Status != "running" {
+		cur, err := lookup(r.ctx, cmd.ID, cmd.ChatID)
+		if err != nil {
+			if r.ctx.Err() != nil {
+				return
+			}
+			r.logger.Warn("follow task command lookup failed; retrying",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+			r.sleep(errBackoff)
+			errBackoff = min(errBackoff*2, 2*time.Second)
+			continue
+		}
+		if cur == nil || cur.Status != "running" {
 			return
 		}
 		var curPayload threads.TurnPayload
@@ -1900,8 +1923,8 @@ func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bo
 
 		task, err := r.client.GetTask(r.ctx, cmd.KagentTarget, taskID, bearer, r.traceparentFor(cmd.ID))
 		if err != nil {
-			r.sleep(backoff)
-			backoff = min(backoff*2, 2*time.Second)
+			r.sleep(errBackoff)
+			errBackoff = min(errBackoff*2, 2*time.Second)
 			continue
 		}
 		r.recordOccupancyFromMetadata(r.ctx, cmd.ChatID, task.Metadata)
@@ -1913,7 +1936,16 @@ func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bo
 			if !u.Known {
 				u = usage
 			}
-			_ = r.settle(cmd, task, u)
+			if serr := r.settle(cmd, task, u); serr != nil {
+				if r.ctx.Err() != nil {
+					return
+				}
+				r.logger.Warn("follow task settlement failed; retrying",
+					"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", serr)
+				r.sleep(errBackoff)
+				errBackoff = min(errBackoff*2, 2*time.Second)
+				continue
+			}
 			return
 		}
 		if curPayload.KagentStopRequested {
@@ -1923,11 +1955,26 @@ func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bo
 				if !u.Known {
 					u = usage
 				}
-				_ = r.settle(cmd, stopped, u)
+				if serr := r.settle(cmd, stopped, u); serr != nil {
+					if r.ctx.Err() != nil {
+						return
+					}
+					r.logger.Warn("follow task settlement failed; retrying",
+						"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", serr)
+					r.sleep(errBackoff)
+					errBackoff = min(errBackoff*2, 2*time.Second)
+					continue
+				}
 				return
 			}
-			r.sleep(backoff)
-			backoff = min(backoff*2, 2*time.Second)
+			if cerr != nil {
+				r.sleep(errBackoff)
+				errBackoff = min(errBackoff*2, 2*time.Second)
+				continue
+			}
+			errBackoff = initialBackoff
+			r.sleep(pollBackoff)
+			pollBackoff = min(pollBackoff*2, 2*time.Second)
 			continue
 		}
 		if IsInputRequiredState(task.Status.State) {
@@ -1951,8 +1998,9 @@ func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bo
 			}
 			return
 		}
-		r.sleep(backoff)
-		backoff = min(backoff*2, 2*time.Second)
+		errBackoff = initialBackoff
+		r.sleep(pollBackoff)
+		pollBackoff = min(pollBackoff*2, 2*time.Second)
 	}
 }
 

@@ -5133,3 +5133,212 @@ func TestHTTPK8sClientReloadsRotatedToken(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestFollowTaskRetriesTransientCommandLookupFailure(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	const (
+		sessionID  = "sess-follow-lookup-retry-1"
+		reply1Text = "First turn recovered after lookup failure."
+		reply2Text = "Second queued turn completed."
+	)
+	msg1 := crypto.UUIDv7()
+	msg2 := crypto.UUIDv7()
+	task1ID := "task-follow-1-" + msg1[:8]
+	task2ID := "task-follow-2-" + msg2[:8]
+
+	var (
+		completeTurn1 atomic.Bool
+		getTaskCalls  atomic.Int32
+		turn2Sent     atomic.Int32
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		switch req.Method {
+		case "SendStreamingMessage":
+			var p struct {
+				Message kagent.A2AMessage `json:"message"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			w.Header().Set("Content-Type", "text/event-stream")
+			if p.Message.MessageID == msg1 {
+				// Emit working status and drop the stream so followTaskOwned takes over.
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        task1ID,
+						ContextID: sessionID,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+					},
+				})
+				return
+			}
+			turn2Sent.Add(1)
+			if p.Message.ContextID != sessionID {
+				t.Errorf("expected queued follow-up in session %q, got %q", sessionID, p.Message.ContextID)
+			}
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        task2ID,
+					ContextID: sessionID,
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+					Artifacts: []kagent.A2AArtifact{{
+						ArtifactID: "a2",
+						Parts:      []kagent.A2APart{{Text: reply2Text}},
+					}},
+				},
+			})
+
+		case "GetTask":
+			var p struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			getTaskCalls.Add(1)
+			taskObj := &kagent.A2ATask{
+				ID:        p.ID,
+				ContextID: sessionID,
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+			}
+			if p.ID == task1ID && completeTurn1.Load() {
+				taskObj = &kagent.A2ATask{
+					ID:        task1ID,
+					ContextID: sessionID,
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+					Artifacts: []kagent.A2AArtifact{{
+						ArtifactID: "a1",
+						Parts:      []kagent.A2APart{{Text: reply1Text}},
+					}},
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result":  taskObj,
+			})
+
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	var lookupAttempts atomic.Int32
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithOrgSettings(env.orgStore),
+		kagent.WithTurnCommandLookup(func(ctx context.Context, commandID, chatID string) (*threads.TurnCommand, error) {
+			if commandID == msg1 && lookupAttempts.Add(1) <= 2 {
+				return nil, errors.New("simulated transient postgres lookup failure")
+			}
+			return env.store.GetTurnCommand(ctx, commandID, chatID)
+		}),
+	)
+	defer rt.Close()
+
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msg1,
+		Content:   "first turn whose stream drops",
+	}); err != nil {
+		t.Fatalf("Submit 1: %v", err)
+	}
+
+	// Wait until followTaskOwned has hit both injected transient DB lookup failures.
+	waitUntil(t, 5*time.Second, "2 transient command lookup failures in followTaskOwned", func() bool {
+		return lookupAttempts.Load() >= 2
+	})
+
+	// Queue a follow-up Turn on the same Thread while Turn 1 is still running.
+	cmd2, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msg2,
+		Content:   "queued follow-up turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit 2: %v", err)
+	}
+	if cmd2.Status != "pending" {
+		t.Fatalf("expected follow-up command to queue as pending while turn 1 runs, got %q", cmd2.Status)
+	}
+
+	// Allow upstream Task 1 to report TASK_STATE_COMPLETED on subsequent GetTask polls.
+	completeTurn1.Store(true)
+
+	waitUntil(t, 5*time.Second, "turn 1 completes after transient command lookup retries", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msg1, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	waitUntil(t, 5*time.Second, "queued turn 2 is admitted and completes", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msg2, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	if got := lookupAttempts.Load(); got < 3 {
+		t.Fatalf("expected at least 3 command lookup attempts (2 failures + recovery), got %d", got)
+	}
+	if got := getTaskCalls.Load(); got < 1 {
+		t.Fatalf("expected followTaskOwned to poll GetTask after lookup recovery, got %d", got)
+	}
+	if got := turn2Sent.Load(); got != 1 {
+		t.Fatalf("expected queued turn 2 to be dispatched once, got %d", got)
+	}
+
+	rows, err := pool.Query(ctx,
+		`SELECT payload::text FROM thread_events
+		 WHERE chat_id = $1::uuid AND type = 'assistant_message'
+		 ORDER BY seq ASC`,
+		chat.ID,
+	)
+	if err != nil {
+		t.Fatalf("query assistant_message events: %v", err)
+	}
+	defer rows.Close()
+
+	var payloads []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			t.Fatalf("scan payload: %v", err)
+		}
+		payloads = append(payloads, p)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate assistant_message events: %v", err)
+	}
+	if len(payloads) != 2 {
+		t.Fatalf("expected 2 assistant_message events, got %d: %v", len(payloads), payloads)
+	}
+	if !strings.Contains(payloads[0], reply1Text) {
+		t.Fatalf("expected first assistant_message to contain %q, got %s", reply1Text, payloads[0])
+	}
+	if !strings.Contains(payloads[1], reply2Text) {
+		t.Fatalf("expected second assistant_message to contain %q, got %s", reply2Text, payloads[1])
+	}
+
+	var generating bool
+	if err := pool.QueryRow(ctx, `SELECT generating FROM chats WHERE id = $1::uuid`, chat.ID).Scan(&generating); err != nil {
+		t.Fatalf("query chats.generating: %v", err)
+	}
+	if generating {
+		t.Fatal("expected chats.generating to be false after both turns complete")
+	}
+}

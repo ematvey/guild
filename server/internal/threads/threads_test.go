@@ -273,6 +273,212 @@ func TestSessionRestoredAndHistoryAccess(t *testing.T) {
 	}
 }
 
+func TestThreadHistoryLegacyPiCursorPagination(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	legacyChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(legacy): %v", err)
+	}
+	if _, err := f.store.Pool().Exec(ctx, `INSERT INTO conversations (id, record) VALUES (9101, '{}')`); err != nil {
+		t.Fatalf("insert legacy conversation: %v", err)
+	}
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO chat_conversations (chat_id, conversation_id) VALUES ($1, 9101)`,
+		legacyChat.ID,
+	); err != nil {
+		t.Fatalf("insert legacy chat_conversations: %v", err)
+	}
+	for _, entry := range []struct {
+		id     int64
+		kind   string
+		record string
+	}{
+		{1, "pi.user", `{"text":"Alpha topic kickoff"}`},
+		{2, "pi.assistant", `{"text":"Unrelated summary one"}`},
+		{3, "pi.user", `{"text":"Alpha topic follow-up"}`},
+		{4, "pi.assistant", `{"text":"Unrelated summary two","meta":"alpha"}`},
+		{5, "pi.user", `{"text":"Alpha topic conclusion"}`},
+	} {
+		if _, err := f.store.Pool().Exec(ctx,
+			`INSERT INTO entries (id, conversation_id, commit_seq, kind, record) VALUES ($1, 9101, $1, $2, $3)`,
+			entry.id, entry.kind, entry.record,
+		); err != nil {
+			t.Fatalf("insert legacy entry %d: %v", entry.id, err)
+		}
+	}
+
+	assertSeqs := func(label string, res *threads.HistoryResult, wantSeqs []int64, wantNext *int64) {
+		t.Helper()
+		if len(res.Events) != len(wantSeqs) {
+			t.Fatalf("%s: got %d events (%+v), want %d (%v)", label, len(res.Events), res.Events, len(wantSeqs), wantSeqs)
+		}
+		for i, want := range wantSeqs {
+			if res.Events[i].Seq != want {
+				t.Fatalf("%s: event[%d].Seq = %d, want %d (events=%+v)", label, i, res.Events[i].Seq, want, res.Events)
+			}
+		}
+		if wantNext == nil {
+			if res.NextBeforeSeq != nil {
+				t.Fatalf("%s: NextBeforeSeq = %d, want nil", label, *res.NextBeforeSeq)
+			}
+			return
+		}
+		if res.NextBeforeSeq == nil || *res.NextBeforeSeq != *wantNext {
+			t.Fatalf("%s: NextBeforeSeq = %v, want %d", label, res.NextBeforeSeq, *wantNext)
+		}
+	}
+
+	// 1. Paginate all legacy entries with Limit: 2 across 3 pages.
+	page1, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{Limit: 2})
+	if err != nil {
+		t.Fatalf("legacy page 1: %v", err)
+	}
+	wantNext4 := int64(4)
+	assertSeqs("legacy page 1", page1, []int64{5, 4}, &wantNext4)
+	if page1.Events[0].Type != "user_message" || page1.Events[1].Type != "assistant_message" {
+		t.Fatalf("legacy page 1 types: %+v", page1.Events)
+	}
+
+	page2, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{
+		BeforeSeq: page1.NextBeforeSeq,
+		Limit:     2,
+	})
+	if err != nil {
+		t.Fatalf("legacy page 2: %v", err)
+	}
+	wantNext2 := int64(2)
+	assertSeqs("legacy page 2", page2, []int64{3, 2}, &wantNext2)
+
+	page3, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{
+		BeforeSeq: page2.NextBeforeSeq,
+		Limit:     2,
+	})
+	if err != nil {
+		t.Fatalf("legacy page 3: %v", err)
+	}
+	assertSeqs("legacy page 3", page3, []int64{1}, nil)
+
+	// 2. Role filter + cursor pagination.
+	rolePage1, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{
+		Role:  "user",
+		Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("legacy role page 1: %v", err)
+	}
+	wantNext3 := int64(3)
+	assertSeqs("legacy role page 1", rolePage1, []int64{5, 3}, &wantNext3)
+
+	rolePage2, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{
+		Role:      "user",
+		BeforeSeq: rolePage1.NextBeforeSeq,
+		Limit:     2,
+	})
+	if err != nil {
+		t.Fatalf("legacy role page 2: %v", err)
+	}
+	assertSeqs("legacy role page 2", rolePage2, []int64{1}, nil)
+
+	// 3. Text filter + cursor pagination (including skipping JSON metadata-only hits and deep matches).
+	textPage1, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{
+		Text:  "alpha",
+		Limit: 1,
+	})
+	if err != nil {
+		t.Fatalf("legacy text page 1: %v", err)
+	}
+	wantNext5 := int64(5)
+	assertSeqs("legacy text page 1", textPage1, []int64{5}, &wantNext5)
+
+	textPage2, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{
+		Text:      "alpha",
+		BeforeSeq: textPage1.NextBeforeSeq,
+		Limit:     1,
+	})
+	if err != nil {
+		t.Fatalf("legacy text page 2: %v", err)
+	}
+	assertSeqs("legacy text page 2", textPage2, []int64{3}, &wantNext3)
+
+	textPage3, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{
+		Text:      "alpha",
+		BeforeSeq: textPage2.NextBeforeSeq,
+		Limit:     1,
+	})
+	if err != nil {
+		t.Fatalf("legacy text page 3: %v", err)
+	}
+	assertSeqs("legacy text page 3", textPage3, []int64{1}, nil)
+
+	deepText, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{
+		Text:  "kickoff",
+		Limit: 1,
+	})
+	if err != nil {
+		t.Fatalf("legacy deep text filter: %v", err)
+	}
+	assertSeqs("legacy deep text filter", deepText, []int64{1}, nil)
+
+	// 4. Modern Thread with thread_events AND a chat_conversations row must never fall back to legacy entries
+	// when paginating past its oldest thread_events seq (even when legacy entry IDs are < that seq).
+	modernChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(modern): %v", err)
+	}
+	if _, err := f.store.Pool().Exec(ctx, `INSERT INTO conversations (id, record) VALUES (9102, '{}')`); err != nil {
+		t.Fatalf("insert modern conversation: %v", err)
+	}
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO chat_conversations (chat_id, conversation_id) VALUES ($1, 9102)`,
+		modernChat.ID,
+	); err != nil {
+		t.Fatalf("insert modern chat_conversations: %v", err)
+	}
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO entries (id, conversation_id, commit_seq, kind, record) VALUES (6, 9102, 1, 'pi.user', '{"text":"Old legacy row 6"}'), (7, 9102, 2, 'pi.assistant', '{"text":"Old legacy row 7"}')`,
+	); err != nil {
+		t.Fatalf("insert modern legacy entries: %v", err)
+	}
+	// Advance thread_events.seq past 7 on an unrelated chat so modernEv.Seq > legacy entry IDs (6, 7).
+	noiseChat, err := f.store.CreateChat(ctx, f.orgID, f.bob.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(noise): %v", err)
+	}
+	for i := 0; i < 8; i++ {
+		if _, _, err := f.store.AppendEvent(ctx, noiseChat.ID, crypto.UUIDv7(), "user_message", map[string]any{
+			"type": "user_message", "content": "sequence bump", "attachments": []any{},
+		}); err != nil {
+			t.Fatalf("AppendEvent(noise %d): %v", i, err)
+		}
+	}
+	modernEv, _, err := f.store.AppendEvent(ctx, modernChat.ID, crypto.UUIDv7(), "user_message", map[string]any{
+		"type": "user_message", "content": "Modern thread message", "attachments": []any{},
+	})
+	if err != nil {
+		t.Fatalf("AppendEvent(modern): %v", err)
+	}
+	if modernEv.Seq <= 7 {
+		t.Fatalf("expected modernEv.Seq > 7 so legacy IDs 6,7 would match id < BeforeSeq, got %d", modernEv.Seq)
+	}
+
+	modernPage1, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, modernChat.ID, threads.HistoryOptions{Limit: 10})
+	if err != nil {
+		t.Fatalf("modern page 1: %v", err)
+	}
+	assertSeqs("modern page 1", modernPage1, []int64{modernEv.Seq}, nil)
+
+	modernPastOldest, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, modernChat.ID, threads.HistoryOptions{
+		BeforeSeq: &modernEv.Seq,
+		Limit:     10,
+	})
+	if err != nil {
+		t.Fatalf("modern past oldest: %v", err)
+	}
+	assertSeqs("modern past oldest", modernPastOldest, []int64{}, nil)
+}
+
 // TestContextOccupancyValidationAndNotify verifies G16:
 // valid active session updates & notifies; stale session ID and missing/zero limit are ignored;
 // ClearContextOccupancy resets and notifies null.

@@ -508,26 +508,52 @@ func (sc *Scheduler) recoverExpiredClaims(ctx context.Context, now time.Time) ([
 
 // ClaimDueForRoutine attempts to durably claim one specific scheduled fire instant for routineID.
 // Returns (occ, true, nil) if this caller won the claim, or (nil, false, nil) if another worker
-// already claimed it or the routine is paused/inactive/native-managed.
+// already claimed it, the schedule changed, the instant is not due yet, or the routine is
+// paused/inactive/native-managed.
 func (sc *Scheduler) ClaimDueForRoutine(ctx context.Context, routineID string, scheduledFor time.Time) (*Occurrence, bool, error) {
+	return sc.claimDueForRoutineAt(ctx, routineID, scheduledFor, sc.now())
+}
+
+func (sc *Scheduler) claimDueForRoutineAt(ctx context.Context, routineID string, scheduledFor, now time.Time) (*Occurrence, bool, error) {
 	scheduledFor = scheduledFor.UTC().Truncate(time.Second)
+	now = now.UTC()
 	occKey := ScheduledOccurrenceKey(routineID, scheduledFor)
 	occID := crypto.UUIDv7()
-	leaseUntil := sc.now().Add(sc.leaseDuration)
+	leaseUntil := now.Add(sc.leaseDuration)
 
 	var claimed *Occurrence
 	err := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
-		r, err := scanRoutine(tx.QueryRow(ctx,
-			fmt.Sprintf(`SELECT %s FROM agent_routines WHERE id = $1::uuid FOR UPDATE`, routineSelectColumns),
+		var (
+			enabled             bool
+			kind                string
+			kagentScheduleID    *string
+			consecutiveFailures int
+			lockedNextRun       *time.Time
+			schedule            string
+			timezone            string
+		)
+		err := tx.QueryRow(ctx,
+			`SELECT enabled, kind, kagent_schedule_id::text, consecutive_failures,
+			        next_run_at, COALESCE(schedule, ''), timezone
+			 FROM agent_routines
+			 WHERE id = $1::uuid
+			 FOR UPDATE`,
 			routineID,
-		))
+		).Scan(&enabled, &kind, &kagentScheduleID, &consecutiveFailures, &lockedNextRun, &schedule, &timezone)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if !r.Enabled || r.KagentScheduleID != nil || r.ConsecutiveFailures >= AutoPauseFailureThreshold {
+		if !enabled || kind != "cron" || kagentScheduleID != nil || consecutiveFailures >= AutoPauseFailureThreshold {
+			return nil
+		}
+		if lockedNextRun == nil {
+			return nil
+		}
+		lockedDue := lockedNextRun.UTC()
+		if !lockedDue.Truncate(time.Second).Equal(scheduledFor) || lockedDue.After(now) {
 			return nil
 		}
 
@@ -546,7 +572,7 @@ func (sc *Scheduler) ClaimDueForRoutine(ctx context.Context, routineID string, s
 			return err
 		}
 
-		nextRun, err := NextFireTime(r.Schedule, r.Timezone, scheduledFor)
+		nextRun, err := NextFireTime(schedule, timezone, scheduledFor)
 		if err != nil {
 			return err
 		}
@@ -604,7 +630,7 @@ func (sc *Scheduler) claimDueOccurrences(ctx context.Context, now time.Time) ([]
 
 	var jobs []claimedJob
 	for _, cand := range candidates {
-		occ, won, err := sc.ClaimDueForRoutine(ctx, cand.id, cand.due)
+		occ, won, err := sc.claimDueForRoutineAt(ctx, cand.id, cand.due, now)
 		if err != nil {
 			sc.logger.Warn("failed to claim routine occurrence", "routine_id", cand.id, "err", err)
 			continue

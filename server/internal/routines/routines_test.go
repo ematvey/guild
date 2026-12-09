@@ -1654,3 +1654,157 @@ func TestRoutineSchedulerRecoversAndReconcilesRunningOccurrences(t *testing.T) {
 		}
 	})
 }
+
+func TestClaimDueForRoutineRevalidatesLockedScheduleAndDueTime(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	baseTime := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	origDue := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	notYetDue := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+	newDue := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	afterNewDue := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return baseTime })
+
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Schedule Update Race",
+		Schedule: "0 10 * * *",
+		Timezone: "UTC",
+		Prompt:   "Send update",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+	if created.NextRunAt == nil {
+		t.Fatalf("expected initial next_run_at")
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, *created.NextRunAt); err != nil || !parsed.Equal(origDue) {
+		t.Fatalf("expected initial next_run_at=%s, got %q (err=%v)", origDue.Format(time.RFC3339), *created.NextRunAt, err)
+	}
+
+	var clockMu sync.Mutex
+	curNow := origDue
+	setClock := func(ts time.Time) {
+		clockMu.Lock()
+		curNow = ts
+		clockMu.Unlock()
+	}
+	getClock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+
+	sc := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             &recordingRunner{},
+		DefaultKagentAgent: "kagent/guild-assistant",
+		Now:                getClock,
+	})
+
+	countOccurrences := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM routine_occurrences WHERE routine_id = $1::uuid`,
+			created.ID,
+		).Scan(&n); err != nil {
+			t.Fatalf("count routine_occurrences: %v", err)
+		}
+		return n
+	}
+
+	assertNextRunAt := func(want time.Time) {
+		t.Helper()
+		cur, err := store.GetByID(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("get routine: %v", err)
+		}
+		if cur.NextRunAt == nil {
+			t.Fatalf("expected next_run_at=%s, got nil", want.Format(time.RFC3339))
+		}
+		got, err := time.Parse(time.RFC3339Nano, *cur.NextRunAt)
+		if err != nil {
+			t.Fatalf("parse next_run_at %q: %v", *cur.NextRunAt, err)
+		}
+		if !got.Equal(want) {
+			t.Fatalf("expected next_run_at=%s, got %s", want.Format(time.RFC3339), got.Format(time.RFC3339))
+		}
+	}
+
+	// 1. Member updates schedule and timezone (07:00 America/New_York in EST == 12:00Z)
+	// before the worker acquires the Routine row lock for the previously selected 10:00Z candidate.
+	newSched := "0 7 * * *"
+	newTZ := "America/New_York"
+	updated, err := store.Update(ctx, orgID, userID, created.ID, routines.UpdateInput{
+		Schedule: &newSched,
+		Timezone: &newTZ,
+	})
+	if err != nil {
+		t.Fatalf("update routine schedule/timezone: %v", err)
+	}
+	if updated.NextRunAt == nil {
+		t.Fatalf("expected updated next_run_at")
+	}
+	assertNextRunAt(newDue)
+
+	occ, won, err := sc.ClaimDueForRoutine(ctx, created.ID, origDue)
+	if err != nil {
+		t.Fatalf("claim stale candidate: %v", err)
+	}
+	if won || occ != nil {
+		t.Fatalf("expected stale candidate claim rejected, got won=%v occ=%+v", won, occ)
+	}
+	if got := countOccurrences(); got != 0 {
+		t.Fatalf("expected 0 occurrences after stale candidate rejection, got %d", got)
+	}
+	assertNextRunAt(newDue)
+
+	// 2. With next_run_at=12:00Z and scheduler clock at 11:00Z (not yet due), claim must be rejected.
+	setClock(notYetDue)
+	occ, won, err = sc.ClaimDueForRoutine(ctx, created.ID, newDue)
+	if err != nil {
+		t.Fatalf("claim not-yet-due candidate: %v", err)
+	}
+	if won || occ != nil {
+		t.Fatalf("expected not-yet-due claim rejected, got won=%v occ=%+v", won, occ)
+	}
+	if got := countOccurrences(); got != 0 {
+		t.Fatalf("expected 0 occurrences before due time, got %d", got)
+	}
+	assertNextRunAt(newDue)
+
+	// 3. Advance scheduler clock to 12:00Z: stale 10:00Z candidate still rejected, 12:00Z succeeds
+	// and advances next_run_at to the following day's 12:00Z.
+	setClock(newDue)
+	occ, won, err = sc.ClaimDueForRoutine(ctx, created.ID, origDue)
+	if err != nil {
+		t.Fatalf("claim stale candidate at newDue: %v", err)
+	}
+	if won || occ != nil {
+		t.Fatalf("expected stale candidate still rejected at newDue, got won=%v occ=%+v", won, occ)
+	}
+	if got := countOccurrences(); got != 0 {
+		t.Fatalf("expected 0 occurrences after second stale rejection, got %d", got)
+	}
+	assertNextRunAt(newDue)
+
+	occ, won, err = sc.ClaimDueForRoutine(ctx, created.ID, newDue)
+	if err != nil {
+		t.Fatalf("claim due candidate: %v", err)
+	}
+	if !won || occ == nil {
+		t.Fatalf("expected claim to succeed at due time, got won=%v occ=%+v", won, occ)
+	}
+	gotSched, err := time.Parse(time.RFC3339Nano, occ.ScheduledFor)
+	if err != nil || !gotSched.Equal(newDue) {
+		t.Fatalf("expected occurrence scheduled_for=%s, got %q (err=%v)", newDue.Format(time.RFC3339), occ.ScheduledFor, err)
+	}
+	if got := countOccurrences(); got != 1 {
+		t.Fatalf("expected 1 occurrence after valid claim, got %d", got)
+	}
+	assertNextRunAt(afterNewDue)
+}

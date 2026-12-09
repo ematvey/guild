@@ -176,8 +176,8 @@ func (s *Store) ThreadHistory(ctx context.Context, orgID, userID, chatID string,
 	}
 
 	// Fallback to readable legacy Pi durable entries when thread_events has no rows.
-	if len(events) == 0 && opts.BeforeSeq == nil {
-		legacy, legacyMore, lerr := s.legacyPiHistory(ctx, targetID, opts.Role, textFilter, limit)
+	if len(events) == 0 {
+		legacy, legacyMore, lerr := s.legacyPiHistory(ctx, targetID, opts.Role, textFilter, opts.BeforeSeq, limit)
 		if lerr == nil && len(legacy) > 0 {
 			var next *int64
 			if legacyMore {
@@ -314,9 +314,15 @@ func (s *Store) sameOwner(ctx context.Context, orgID, userID, ownChatID, targetC
 }
 
 // legacyPiHistory reads historical imported Pi durable entries when a chat has no thread_events.
-func (s *Store) legacyPiHistory(ctx context.Context, chatID, role, textFilter string, limit int) ([]HistoryEvent, bool, error) {
+func (s *Store) legacyPiHistory(ctx context.Context, chatID, role, textFilter string, beforeSeq *int64, limit int) ([]HistoryEvent, bool, error) {
 	var convID int64
-	err := s.pool.QueryRow(ctx, `SELECT conversation_id FROM chat_conversations WHERE chat_id = $1`, chatID).Scan(&convID)
+	err := s.pool.QueryRow(ctx,
+		`SELECT conversation_id
+		 FROM chat_conversations
+		 WHERE chat_id = $1
+		   AND NOT EXISTS (SELECT 1 FROM thread_events te WHERE te.chat_id = $1)`,
+		chatID,
+	).Scan(&convID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -329,12 +335,44 @@ func (s *Store) legacyPiHistory(ctx context.Context, chatID, role, textFilter st
 	} else if role == "assistant" {
 		kinds = []string{"pi.assistant"}
 	}
-	rows, err := s.pool.Query(ctx,
-		`SELECT id, kind, record FROM entries
-		 WHERE conversation_id = $1 AND kind = ANY($2::text[])
-		 ORDER BY id DESC LIMIT $3`,
-		convID, kinds, limit*2+1,
-	)
+
+	var rows pgx.Rows
+	if textFilter != "" {
+		likePattern := "%" + escapeLike(strings.ToLower(textFilter)) + "%"
+		if beforeSeq != nil {
+			rows, err = s.pool.Query(ctx,
+				`SELECT id, kind, record FROM entries
+				 WHERE conversation_id = $1 AND kind = ANY($2::text[]) AND id < $3
+				   AND lower(record) LIKE $4 ESCAPE '\'
+				 ORDER BY id DESC`,
+				convID, kinds, *beforeSeq, likePattern,
+			)
+		} else {
+			rows, err = s.pool.Query(ctx,
+				`SELECT id, kind, record FROM entries
+				 WHERE conversation_id = $1 AND kind = ANY($2::text[])
+				   AND lower(record) LIKE $3 ESCAPE '\'
+				 ORDER BY id DESC`,
+				convID, kinds, likePattern,
+			)
+		}
+	} else {
+		if beforeSeq != nil {
+			rows, err = s.pool.Query(ctx,
+				`SELECT id, kind, record FROM entries
+				 WHERE conversation_id = $1 AND kind = ANY($2::text[]) AND id < $3
+				 ORDER BY id DESC LIMIT $4`,
+				convID, kinds, *beforeSeq, limit+1,
+			)
+		} else {
+			rows, err = s.pool.Query(ctx,
+				`SELECT id, kind, record FROM entries
+				 WHERE conversation_id = $1 AND kind = ANY($2::text[])
+				 ORDER BY id DESC LIMIT $3`,
+				convID, kinds, limit+1,
+			)
+		}
+	}
 	if err != nil {
 		return nil, false, err
 	}
