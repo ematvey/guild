@@ -416,18 +416,18 @@ func TestActivityConversationsFromPGAndRetiredCoordinator(t *testing.T) {
 		t.Fatalf("expected 1 matching conversation, got %+v", listResp)
 	}
 	conv := listResp.Conversations[0]
-	if conv.InputTokens != 800 || conv.OutputTokens != 400 || conv.RunCount != 1 || conv.Messages != 2 {
+	if conv.InputTokens != 800 || conv.OutputTokens != 400 || conv.Runs != 1 || conv.Messages != 2 {
 		t.Fatalf("unexpected PG conversation totals: %+v", conv)
 	}
 
-	// 2. Conversation detail returns events + PG totals.
+	// 2. Conversation detail returns events + normalized event type + metadata.
 	rec = doReq(alice, http.MethodGet, "/api/v1/activity/conversations/"+chatID)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("detail conversation: %d %s", rec.Code, rec.Body.String())
 	}
 	var detail analytics.ConversationDetail
 	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
-	if detail.Conversation.InputTokens != 800 || detail.Conversation.OutputTokens != 400 || len(detail.Events) != 2 || len(detail.Items) != 2 {
+	if detail.Conversation.Runs != 1 || detail.Conversation.Messages != 2 || len(detail.Events) != 2 || len(detail.Items) != 2 {
 		t.Fatalf("unexpected detail: %+v", detail)
 	}
 
@@ -697,5 +697,154 @@ func TestAgentThreadsListCreateAndTurns(t *testing.T) {
 	submitter.mu.Unlock()
 	if gotCount != 3 {
 		t.Fatalf("expected 3 submitted turns, got %d", gotCount)
+	}
+}
+
+func TestAgentRowMatchesProtocolContract(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	ownerID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	editorID := crypto.UUIDv7()
+	readerID := crypto.UUIDv7()
+	teamID := crypto.UUIDv7()
+	sharedAgentID := crypto.UUIDv7()
+	archivedAgentID := crypto.UUIDv7()
+	deletedAgentID := crypto.UUIDv7()
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Contract Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES ($1, $2, 'owner@example.com', 'hash', 'Owner User', 'member')`, ownerID, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES ($1, $2, 'admin@example.com', 'hash', 'Admin User', 'admin')`, adminID, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES ($1, $2, 'editor@example.com', 'hash', 'Editor User', 'member')`, editorID, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES ($1, $2, 'reader@example.com', 'hash', 'Reader User', 'member')`, readerID, orgID)
+	mustExec(`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Core')`, teamID, orgID)
+	mustExec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, teamID, readerID)
+	mustExec(`INSERT INTO agents (id, org_id, owner_user_id, name, description, model, tools, tools_mode, generative_ui, visibility, is_personal, status, resources)
+		VALUES ($1, $2, $3, 'Shared Agent', 'Team agent', 'claude-sonnet-4', '["thread_history"]'::jsonb, 'selected', true, 'private', false, 'active', '{}'::jsonb)`,
+		sharedAgentID, orgID, ownerID)
+	mustExec(`INSERT INTO agents (id, org_id, owner_user_id, name, description, model, tools, tools_mode, generative_ui, visibility, is_personal, status, resources)
+		VALUES ($1, $2, $3, 'Archived Agent', 'Old', 'claude-sonnet-4', '[]'::jsonb, 'selected', false, 'org', false, 'archived', '{}'::jsonb)`,
+		archivedAgentID, orgID, ownerID)
+	mustExec(`INSERT INTO agents (id, org_id, owner_user_id, name, description, model, tools, tools_mode, generative_ui, visibility, is_personal, status, resources)
+		VALUES ($1, $2, $3, 'Deleted Agent', 'Gone', 'claude-sonnet-4', '[]'::jsonb, 'selected', false, 'org', false, 'deleted', '{}'::jsonb)`,
+		deletedAgentID, orgID, ownerID)
+	mustExec(`INSERT INTO agent_access (agent_id, team_id, level) VALUES ($1, $2, 'read')`, sharedAgentID, teamID)
+	mustExec(`INSERT INTO agent_access (agent_id, user_id, level) VALUES ($1, $2, 'edit')`, sharedAgentID, editorID)
+
+	store := analytics.NewStore(pool)
+
+	// Admin with includeArchived=true sees active + archived, never deleted.
+	rows, err := store.ListAgents(ctx, orgID, adminID, true, true, "")
+	if err != nil {
+		t.Fatalf("ListAgents(admin): %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 agents (active + archived, excluding deleted), got %d", len(rows))
+	}
+
+	// Verify exact JSON serialization has non-null team_ids, tools, owner metadata, and can_manage.
+	byViewer := []struct {
+		name      string
+		viewerID  string
+		isAdmin   bool
+		wantEdit  bool
+	}{
+		{"admin", adminID, true, true},
+		{"owner", ownerID, false, true},
+		{"editor", editorID, false, true},
+		{"team-reader", readerID, false, false},
+	}
+	for _, tc := range byViewer {
+		a, err := store.GetAgent(ctx, orgID, tc.viewerID, tc.isAdmin, sharedAgentID)
+		if err != nil {
+			t.Fatalf("GetAgent(%s): %v", tc.name, err)
+		}
+		if a.CanManage != tc.wantEdit {
+			t.Errorf("%s: can_manage=%v, want %v", tc.name, a.CanManage, tc.wantEdit)
+		}
+		if a.OwnerLabel == nil || *a.OwnerLabel != "Owner User" {
+			t.Errorf("%s: owner_label=%v, want Owner User", tc.name, a.OwnerLabel)
+		}
+		if a.OwnerEmail == nil || *a.OwnerEmail != "owner@example.com" {
+			t.Errorf("%s: owner_email=%v, want owner@example.com", tc.name, a.OwnerEmail)
+		}
+		if len(a.TeamIDs) != 1 || a.TeamIDs[0] != teamID {
+			t.Errorf("%s: team_ids=%v, want [%s]", tc.name, a.TeamIDs, teamID)
+		}
+		if len(a.Tools) != 1 || a.Tools[0] != "thread_history" {
+			t.Errorf("%s: tools=%v, want [thread_history]", tc.name, a.Tools)
+		}
+		raw, err := json.Marshal(a)
+		if err != nil {
+			t.Fatalf("marshal agent: %v", err)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		for _, required := range []string{
+			"id", "org_id", "owner_user_id", "owner_label", "owner_email", "owner_avatar_url",
+			"name", "description", "model", "model_alias", "tools", "tools_mode",
+			"generative_ui", "visibility", "resources", "status", "is_personal",
+			"can_manage", "team_ids", "deleted_at", "purge_after", "created_at", "updated_at",
+		} {
+			if _, ok := m[required]; !ok {
+				t.Errorf("%s: JSON missing required protocol field %q", tc.name, required)
+			}
+		}
+	}
+}
+
+func TestConversationDetailNormalizesLegacyEventType(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Legacy Org')`, orgID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES ($1, $2, 'alice@example.com', 'hash', 'Alice', 'admin')`, userID, orgID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, 'Legacy Chat')`, chatID, orgID, userID); err != nil {
+		t.Fatal(err)
+	}
+	// Insert a legacy payload without an embedded "type" key.
+	if _, err := pool.Exec(ctx, `INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2, 'user_message', '{"content":"Hello legacy","attachments":[]}'::jsonb)`,
+		crypto.UUIDv7(), chatID); err != nil {
+		t.Fatal(err)
+	}
+
+	store := analytics.NewStore(pool)
+	detail, err := store.GetConversationDetail(ctx, orgID, userID, true, chatID, nil, 50)
+	if err != nil {
+		t.Fatalf("GetConversationDetail: %v", err)
+	}
+	if len(detail.Events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(detail.Events))
+	}
+	raw, _ := json.Marshal(detail.Events[0])
+	var row map[string]any
+	_ = json.Unmarshal(raw, &row)
+	if _, hasTopType := row["type"]; hasTopType {
+		t.Fatalf("ThreadEventRow JSON must not include top-level 'type' field: %s", string(raw))
+	}
+	evMap, _ := row["event"].(map[string]any)
+	if evMap["type"] != "user_message" {
+		t.Fatalf("expected normalized event.type='user_message', got %v (%s)", evMap["type"], string(raw))
 	}
 }

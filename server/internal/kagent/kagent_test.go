@@ -3438,7 +3438,6 @@ func TestAuthoritativeLiveReplacementPushesAdvancingThreadState(t *testing.T) {
 		return c != nil && c.Status == "completed"
 	})
 
-	items, _, _, _, _, _ := aliceSink.Drain()
 	type step struct {
 		kind     string
 		text     string
@@ -3446,28 +3445,32 @@ func TestAuthoritativeLiveReplacementPushesAdvancingThreadState(t *testing.T) {
 		seq      int64
 	}
 	var trace []step
-	for _, it := range items {
-		switch it.Frame.Type {
-		case "live_frame":
-			var ev hub.StreamEvent
-			_ = json.Unmarshal(it.Frame.Event, &ev)
-			trace = append(trace, step{kind: ev.Type, text: ev.Content})
-		case "thread_state":
-			var seq int64
-			if it.Frame.Seq != nil {
-				seq = *it.Frame.Seq
+	waitUntil(t, 5*time.Second, "live replacement frames including done", func() bool {
+		items, _, _, _, _, _ := aliceSink.Drain()
+		for _, it := range items {
+			switch it.Frame.Type {
+			case "live_frame":
+				var ev hub.StreamEvent
+				_ = json.Unmarshal(it.Frame.Event, &ev)
+				trace = append(trace, step{kind: ev.Type, text: ev.Content})
+			case "thread_state":
+				var seq int64
+				if it.Frame.Seq != nil {
+					seq = *it.Frame.Seq
+				}
+				txt := ""
+				if it.Frame.Text != nil {
+					txt = *it.Frame.Text
+				}
+				thk := ""
+				if it.Frame.Thinking != nil {
+					thk = *it.Frame.Thinking
+				}
+				trace = append(trace, step{kind: "thread_state", text: txt, thinking: thk, seq: seq})
 			}
-			txt := ""
-			if it.Frame.Text != nil {
-				txt = *it.Frame.Text
-			}
-			thk := ""
-			if it.Frame.Thinking != nil {
-				thk = *it.Frame.Thinking
-			}
-			trace = append(trace, step{kind: "thread_state", text: txt, thinking: thk, seq: seq})
 		}
-	}
+		return len(trace) > 0 && trace[len(trace)-1].kind == "done"
+	})
 
 	// Verify exact ordered sequence:
 	// 0: delta("stale draft")

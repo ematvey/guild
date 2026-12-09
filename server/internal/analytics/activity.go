@@ -34,10 +34,29 @@ type ConversationThread struct {
 	ParentTitle    *string `json:"parent_title"`
 }
 
-// ActivityConversationRow is one conversation row with PostgreSQL-computed usage and run totals.
+// ConversationRow is one conversation header matching protocol/rest.schema.json#/$defs/ConversationRow.
+type ConversationRow struct {
+	ID             string              `json:"id"`
+	Internal       bool                `json:"internal,omitempty"`
+	Title          *string             `json:"title"`
+	Owner          ConversationOwner   `json:"owner"`
+	Agent          *ConversationAgent  `json:"agent"`
+	Thread         *ConversationThread `json:"thread"`
+	CreatedAt      string              `json:"created_at"`
+	LastActivityAt string              `json:"last_activity_at"`
+	Messages       int                 `json:"messages"`
+	Runs           int                 `json:"runs"`
+	OpenRuns       int                 `json:"open_runs"`
+	FailedRuns     int                 `json:"failed_runs"`
+	Archived       bool                `json:"archived"`
+	Deleted        bool                `json:"deleted"`
+}
+
+// ActivityConversationRow is one conversation row with PostgreSQL-computed usage and run totals,
+// matching protocol/rest.schema.json#/$defs/ActivityConversationRow.
 type ActivityConversationRow struct {
 	ID              string              `json:"id"`
-	Internal        bool                `json:"internal"`
+	Internal        bool                `json:"internal,omitempty"`
 	Title           *string             `json:"title"`
 	Owner           ConversationOwner   `json:"owner"`
 	Agent           *ConversationAgent  `json:"agent"`
@@ -45,19 +64,41 @@ type ActivityConversationRow struct {
 	CreatedAt       string              `json:"created_at"`
 	LastActivityAt  string              `json:"last_activity_at"`
 	Messages        int                 `json:"messages"`
-	RunCount        int                 `json:"run_count"`
+	RunCount        int                 `json:"-"`
 	Runs            int                 `json:"runs"`
 	OpenRuns        int                 `json:"open_runs"`
 	FailedRuns      int                 `json:"failed_runs"`
-	InputTokens     int64               `json:"input_tokens"`
-	OutputTokens    int64               `json:"output_tokens"`
-	ReasoningTokens int64               `json:"reasoning_tokens"`
-	CachedTokens    int64               `json:"cached_tokens"`
-	UnknownCount    int64               `json:"unknown_count"`
+	InputTokens     int64               `json:"tokens_in"`
+	OutputTokens    int64               `json:"tokens_out"`
+	ReasoningTokens int64               `json:"-"`
+	CachedTokens    int64               `json:"-"`
+	UnknownCount    int64               `json:"-"`
 	Calls           int64               `json:"calls"`
-	CostUSD         *float64            `json:"cost_usd"`
+	Errors          int64               `json:"errors"`
+	ToolCalls       int64               `json:"tool_calls"`
+	CostUSD         float64             `json:"cost_usd"`
 	Archived        bool                `json:"archived"`
 	Deleted         bool                `json:"deleted"`
+}
+
+// ToConversationRow strips list-only usage totals for ConversationSnapshot.
+func (c ActivityConversationRow) ToConversationRow() ConversationRow {
+	return ConversationRow{
+		ID:             c.ID,
+		Internal:       c.Internal,
+		Title:          c.Title,
+		Owner:          c.Owner,
+		Agent:          c.Agent,
+		Thread:         c.Thread,
+		CreatedAt:      c.CreatedAt,
+		LastActivityAt: c.LastActivityAt,
+		Messages:       c.Messages,
+		Runs:           c.Runs,
+		OpenRuns:       c.OpenRuns,
+		FailedRuns:     c.FailedRuns,
+		Archived:       c.Archived,
+		Deleted:        c.Deleted,
+	}
 }
 
 // RelatedThread is a child or related conversation shown in conversation detail.
@@ -67,12 +108,12 @@ type RelatedThread struct {
 	Internal bool    `json:"internal"`
 }
 
-// ThreadEventRow is one durable event from thread_events.
+// ThreadEventRow is one durable event from thread_events matching protocol/rest.schema.json#/$defs/ThreadEventRow.
 type ThreadEventRow struct {
 	ID        string          `json:"id"`
 	ChatID    string          `json:"chat_id"`
 	Seq       int64           `json:"seq"`
-	Type      string          `json:"type"`
+	Type      string          `json:"-"`
 	Event     json.RawMessage `json:"event"`
 	CreatedAt string          `json:"created_at"`
 }
@@ -100,9 +141,9 @@ type ConversationFilters struct {
 	Offset            int
 }
 
-// ConversationDetail is returned by GET /api/v1/activity/conversations/{id}.
+// ConversationDetail is returned by GET /api/v1/activity/conversations/{id} matching ConversationSnapshot.
 type ConversationDetail struct {
-	Conversation   ActivityConversationRow   `json:"conversation"`
+	Conversation   ConversationRow           `json:"conversation"`
 	RelatedThreads []RelatedThread           `json:"related_threads"`
 	Items          []ConversationMessageItem `json:"items"`
 	Events         []ThreadEventRow          `json:"events"`
@@ -150,6 +191,7 @@ func scanConversationRow(row pgx.Row) (*ActivityConversationRow, error) {
 		return nil, err
 	}
 	c.RunCount = c.Runs
+	c.Errors = int64(c.FailedRuns)
 	c.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
 	c.LastActivityAt = lastActivity.UTC().Format(time.RFC3339Nano)
 	if agentID != nil {
@@ -365,7 +407,9 @@ func (s *Store) GetConversationDetail(ctx context.Context, orgID, viewerID strin
 	}
 
 	evRows, err := s.pool.Query(ctx,
-		`SELECT e.id::text, e.chat_id::text, e.seq, e.type, e.payload, e.created_at
+		`SELECT e.id::text, e.chat_id::text, e.seq, e.type,
+		        CASE WHEN jsonb_typeof(e.payload) = 'object' THEN jsonb_build_object('type', e.type) || e.payload ELSE e.payload END,
+		        e.created_at
 		 FROM thread_events e
 		 WHERE e.chat_id = $1::uuid
 		   AND ($2::bigint IS NULL OR e.seq < $2::bigint)
@@ -437,7 +481,7 @@ func (s *Store) GetConversationDetail(ctx context.Context, orgID, viewerID strin
 	}
 
 	return &ConversationDetail{
-		Conversation:   *conv,
+		Conversation:   conv.ToConversationRow(),
 		RelatedThreads: related,
 		Items:          items,
 		Events:         events,

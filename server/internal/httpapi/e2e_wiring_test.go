@@ -1054,7 +1054,7 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 		m := raw.(map[string]any)
 		if m["id"] == threadID {
 			foundConv = true
-			if m["input_tokens"].(float64) != 320 || m["output_tokens"].(float64) != 180 {
+			if m["tokens_in"].(float64) != 320 || m["tokens_out"].(float64) != 180 {
 				t.Fatalf("unexpected PG activity token totals: %v", m)
 			}
 		}
@@ -1670,10 +1670,10 @@ func TestHubAndAdapterReviewFixesE2E(t *testing.T) {
 				r, _ := raw.(map[string]any)
 				if r["id"] == routineID {
 					for _, reqKey := range []string{
-						"id", "agent_id", "owner_user_id", "delivery_chat_id", "name",
-						"prompt", "schedule", "timezone", "delivery", "enabled", "paused",
+						"id", "agent_id", "owner_user_id", "delivery_chat_id", "created_by_user_id", "name",
+						"kind", "prompt", "schedule", "timezone", "run_at", "context", "delivery", "enabled",
 						"consecutive_failures", "last_failure_at", "auto_paused_at",
-						"next_run_at", "last_run_at", "created_at", "updated_at",
+						"next_run_at", "last_run", "created_at", "updated_at",
 					} {
 						if _, ok := r[reqKey]; !ok {
 							t.Errorf("routine_list row missing required key %q: %v", reqKey, r)
@@ -1703,7 +1703,7 @@ func TestHubAndAdapterReviewFixesE2E(t *testing.T) {
 			list, _ := f["routines"].([]any)
 			for _, raw := range list {
 				r, _ := raw.(map[string]any)
-				if r["id"] == routineID && r["paused"] == true && r["enabled"] == false {
+				if r["id"] == routineID && r["enabled"] == false {
 					return true
 				}
 			}

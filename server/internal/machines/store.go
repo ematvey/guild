@@ -58,6 +58,49 @@ type MachineRow struct {
 	Online              bool    `json:"online"`
 }
 
+// MachineInfo is the wire representation matching protocol/rest.schema.json#/$defs/MachineInfo.
+type MachineInfo struct {
+	MachineID        string `json:"machine_id"`
+	Name             string `json:"name"`
+	OS               string `json:"os,omitempty"`
+	OSVersion        string `json:"os_version,omitempty"`
+	AppVersion       string `json:"app_version,omitempty"`
+	LastIP           string `json:"last_ip,omitempty"`
+	FirstConnectedAt string `json:"first_connected_at"`
+	LastConnectedAt  string `json:"last_connected_at"`
+	LastSeenAt       string `json:"last_seen_at"`
+	Connected        bool   `json:"connected"`
+}
+
+// ToInfo projects a durable MachineRow into the wire MachineInfo contract.
+func (r MachineRow) ToInfo() MachineInfo {
+	name := r.MachineID
+	if r.Label != nil && strings.TrimSpace(*r.Label) != "" {
+		name = *r.Label
+	}
+	info := MachineInfo{
+		MachineID:        r.MachineID,
+		Name:             name,
+		FirstConnectedAt: r.FirstConnectedAt,
+		LastConnectedAt:  r.LastConnectedAt,
+		LastSeenAt:       r.LastSeenAt,
+		Connected:        r.Online,
+	}
+	if r.OS != nil && *r.OS != "" {
+		info.OS = *r.OS
+	}
+	if r.OSVersion != nil && *r.OSVersion != "" {
+		info.OSVersion = *r.OSVersion
+	}
+	if r.AppVersion != nil && *r.AppVersion != "" {
+		info.AppVersion = *r.AppVersion
+	}
+	if r.LastIP != nil && *r.LastIP != "" {
+		info.LastIP = *r.LastIP
+	}
+	return info
+}
+
 // UpsertInput carries metadata reported when registering or reconnecting a Machine.
 type UpsertInput struct {
 	OrgID               string

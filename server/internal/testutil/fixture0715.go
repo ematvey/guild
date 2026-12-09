@@ -112,14 +112,15 @@ func Seed0715Fixture(t *testing.T, pool *pgxpool.Pool, objStore s3.Store) *Fixtu
 
 	for i := 0; i < fx.ThreadEventCount; i++ {
 		evID := crypto.UUIDv7()
+		turn := i/2 + 1
 		if i%2 == 0 {
 			mustExec(`INSERT INTO thread_events (id, chat_id, type, payload)
 				VALUES ($1, $2, 'user_message', $3::jsonb)`,
-				evID, fx.ChatID, fmt.Sprintf(`{"content":"Question turn %d"}`, i/2+1))
+				evID, fx.ChatID, fmt.Sprintf(`{"type":"user_message","content":"Question turn %d","attachments":[]}`, turn))
 		} else {
 			mustExec(`INSERT INTO thread_events (id, chat_id, type, payload)
 				VALUES ($1, $2, 'assistant_message', $3::jsonb)`,
-				evID, fx.ChatID, fmt.Sprintf(`{"blocks":[{"type":"text","text":"Answer turn %d"}]}`, i/2+1))
+				evID, fx.ChatID, fmt.Sprintf(`{"type":"assistant_message","turn":%d,"step":0,"blocks":[{"type":"text","text":"Answer turn %d"}],"usage":{"tokens_in":0,"tokens_out":0,"cost_usd":0},"model":"gpt-4o"}`, turn, turn))
 		}
 	}
 

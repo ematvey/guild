@@ -68,7 +68,7 @@ type AgentTurnSubmitter interface {
 	SubmitAgentTurn(ctx context.Context, req AgentTurnRequest) (*AgentTurnReceipt, error)
 }
 
-// RunRow represents one historical or active row in agent_runs.
+// RunRow represents one historical or active row in agent_runs matching protocol/rest.schema.json#/$defs/AgentRun.
 type RunRow struct {
 	ID              string  `json:"id"`
 	AgentID         string  `json:"agent_id"`
@@ -89,6 +89,8 @@ type RunRow struct {
 	StartedAt       *string `json:"started_at"`
 	FinishedAt      *string `json:"finished_at"`
 	CreatedAt       string  `json:"created_at"`
+	AgentName       *string `json:"agent_name"`
+	RoutineName     *string `json:"routine_name"`
 }
 
 // RunFilters filters GET /api/v1/runs and GET /api/v1/activity.
@@ -104,22 +106,31 @@ type RunFilters struct {
 	Limit     int
 }
 
-// AgentRow represents one legacy or managed Guild Agent row from agents.
+// AgentRow represents one legacy or managed Guild Agent row matching protocol/rest.schema.json#/$defs/Agent.
 type AgentRow struct {
-	ID           string          `json:"id"`
-	OrgID        string          `json:"org_id"`
-	OwnerUserID  string          `json:"owner_user_id"`
-	Name         string          `json:"name"`
-	Description  string          `json:"description"`
-	Model        string          `json:"model"`
-	ToolsMode    string          `json:"tools_mode"`
-	GenerativeUI bool            `json:"generative_ui"`
-	Visibility   string          `json:"visibility"`
-	IsPersonal   bool            `json:"is_personal"`
-	Status       string          `json:"status"`
-	Resources    json.RawMessage `json:"resources"`
-	CreatedAt    string          `json:"created_at"`
-	UpdatedAt    string          `json:"updated_at"`
+	ID             string          `json:"id"`
+	OrgID          string          `json:"org_id"`
+	OwnerUserID    string          `json:"owner_user_id"`
+	OwnerLabel     *string         `json:"owner_label"`
+	OwnerEmail     *string         `json:"owner_email"`
+	OwnerAvatarURL *string         `json:"owner_avatar_url"`
+	Name           string          `json:"name"`
+	Description    string          `json:"description"`
+	Model          string          `json:"model"`
+	ModelAlias     *string         `json:"model_alias"`
+	Tools          []string        `json:"tools"`
+	ToolsMode      string          `json:"tools_mode"`
+	GenerativeUI   bool            `json:"generative_ui"`
+	Visibility     string          `json:"visibility"`
+	Resources      json.RawMessage `json:"resources"`
+	Status         string          `json:"status"`
+	IsPersonal     bool            `json:"is_personal"`
+	CanManage      bool            `json:"can_manage"`
+	TeamIDs        []string        `json:"team_ids"`
+	DeletedAt      *string         `json:"deleted_at"`
+	PurgeAfter     *string         `json:"purge_after"`
+	CreatedAt      string          `json:"created_at"`
+	UpdatedAt      string          `json:"updated_at"`
 }
 
 // CoordinationOutcome is one preserved historical row from agent_coordination_inputs.
@@ -161,7 +172,8 @@ const runSelectColumns = `
 	r.id::text, r.agent_id::text, r.user_id::text, r.thread_id::text,
 	r.routine_id::text, r.parent_run_id::text, r.delegate_agent_id::text,
 	r.depth, r.trigger, r.status, r.summary, r.error_code, r.error_message,
-	r.error_step, r.tokens, r.internal, r.started_at, r.finished_at, r.created_at
+	r.error_step, r.tokens, r.internal, r.started_at, r.finished_at, r.created_at,
+	a.name AS agent_name, rt.name AS routine_name
 `
 
 func scanRun(row pgx.Row) (*RunRow, error) {
@@ -173,6 +185,7 @@ func scanRun(row pgx.Row) (*RunRow, error) {
 		&r.RoutineID, &r.ParentRunID, &r.DelegateAgentID,
 		&r.Depth, &r.Trigger, &r.Status, &r.Summary, &r.ErrorCode, &r.ErrorMessage,
 		&r.ErrorStep, &r.Tokens, &r.Internal, &startedAt, &finishedAt, &createdAt,
+		&r.AgentName, &r.RoutineName,
 	)
 	if err != nil {
 		return nil, err
@@ -229,6 +242,7 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilters) ([]RunRow, error) {
 		fmt.Sprintf(`SELECT %s
 		 FROM agent_runs r
 		 JOIN agents a ON a.id = r.agent_id
+		 LEFT JOIN agent_routines rt ON rt.id = r.routine_id
 		 WHERE %s
 		 ORDER BY r.created_at DESC, r.id DESC
 		 LIMIT $%d`, runSelectColumns, strings.Join(where, " AND "), len(args)),
@@ -255,6 +269,7 @@ func (s *Store) GetRun(ctx context.Context, orgID, viewerID string, isAdmin bool
 		fmt.Sprintf(`SELECT %s
 		 FROM agent_runs r
 		 JOIN agents a ON a.id = r.agent_id
+		 LEFT JOIN agent_routines rt ON rt.id = r.routine_id
 		 WHERE r.id = $1::uuid AND a.org_id = $2::uuid`, runSelectColumns),
 		runID, orgID,
 	))
@@ -303,6 +318,7 @@ func (s *Store) ListChildRuns(ctx context.Context, orgID, viewerID string, isAdm
 		fmt.Sprintf(`SELECT %s
 		 FROM agent_runs r
 		 JOIN agents a ON a.id = r.agent_id
+		 LEFT JOIN agent_routines rt ON rt.id = r.routine_id
 		 WHERE a.org_id = $1::uuid AND r.parent_run_id = $2::uuid%s
 		 ORDER BY r.created_at ASC, r.id ASC`, runSelectColumns, extra),
 		args...,
@@ -322,22 +338,78 @@ func (s *Store) ListChildRuns(ctx context.Context, orgID, viewerID string, isAdm
 	return out, rows.Err()
 }
 
-const agentSelectColumns = `
-	a.id::text, a.org_id::text, a.owner_user_id::text, a.name, a.description,
-	a.model, a.tools_mode, a.generative_ui, a.visibility, a.is_personal,
-	a.status, a.resources, a.created_at, a.updated_at
-`
+func agentSelectColumns(viewerParam, isAdminParam string) string {
+	return fmt.Sprintf(`
+		a.id::text, a.org_id::text, a.owner_user_id::text,
+		COALESCE(NULLIF(u.display_name, ''), u.email) AS owner_label,
+		u.email AS owner_email,
+		u.avatar_url AS owner_avatar_url,
+		a.name, a.description, a.model,
+		a.tools, a.tools_mode, a.generative_ui, a.visibility, a.resources,
+		a.status, a.is_personal,
+		(
+		  %s::bool
+		  OR a.owner_user_id = %s::uuid
+		  OR EXISTS (
+		    SELECT 1 FROM agent_access aa
+		    WHERE aa.agent_id = a.id AND aa.level = 'edit' AND (
+		      aa.user_id = %s::uuid
+		      OR EXISTS (
+		        SELECT 1 FROM team_members tm
+		        WHERE tm.team_id = aa.team_id AND tm.user_id = %s::uuid
+		      )
+		    )
+		  )
+		) AS can_manage,
+		COALESCE(
+		  ARRAY(
+		    SELECT aa.team_id::text
+		    FROM agent_access aa
+		    WHERE aa.agent_id = a.id AND aa.team_id IS NOT NULL
+		    ORDER BY aa.team_id
+		  ),
+		  ARRAY[]::text[]
+		) AS team_ids,
+		a.deleted_at, a.purge_after, a.created_at, a.updated_at
+	`, isAdminParam, viewerParam, viewerParam, viewerParam)
+}
 
 func scanAgent(row pgx.Row) (*AgentRow, error) {
 	var a AgentRow
+	var toolsRaw json.RawMessage
+	var deletedAt, purgeAfter *time.Time
 	var createdAt, updatedAt time.Time
 	err := row.Scan(
-		&a.ID, &a.OrgID, &a.OwnerUserID, &a.Name, &a.Description,
-		&a.Model, &a.ToolsMode, &a.GenerativeUI, &a.Visibility, &a.IsPersonal,
-		&a.Status, &a.Resources, &createdAt, &updatedAt,
+		&a.ID, &a.OrgID, &a.OwnerUserID,
+		&a.OwnerLabel, &a.OwnerEmail, &a.OwnerAvatarURL,
+		&a.Name, &a.Description, &a.Model,
+		&toolsRaw, &a.ToolsMode, &a.GenerativeUI, &a.Visibility, &a.Resources,
+		&a.Status, &a.IsPersonal, &a.CanManage, &a.TeamIDs,
+		&deletedAt, &purgeAfter, &createdAt, &updatedAt,
 	)
 	if err != nil {
 		return nil, err
+	}
+	a.Tools = make([]string, 0)
+	if len(toolsRaw) > 0 {
+		var parsed []string
+		if json.Unmarshal(toolsRaw, &parsed) == nil && parsed != nil {
+			a.Tools = parsed
+		}
+	}
+	if a.TeamIDs == nil {
+		a.TeamIDs = make([]string, 0)
+	}
+	if len(a.Resources) == 0 {
+		a.Resources = json.RawMessage("{}")
+	}
+	if deletedAt != nil {
+		s := deletedAt.UTC().Format(time.RFC3339Nano)
+		a.DeletedAt = &s
+	}
+	if purgeAfter != nil {
+		s := purgeAfter.UTC().Format(time.RFC3339Nano)
+		a.PurgeAfter = &s
 	}
 	a.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
 	a.UpdatedAt = updatedAt.UTC().Format(time.RFC3339Nano)
@@ -371,10 +443,13 @@ func (s *Store) ListAgents(ctx context.Context, orgID, viewerID string, isAdmin 
 		where = append(where, fmt.Sprintf("a.status = $%d", len(args)))
 	} else if !includeArchived {
 		where = append(where, "a.status = 'active'")
+	} else {
+		where = append(where, "a.status <> 'deleted'")
 	}
 
 	rows, err := s.pool.Query(ctx,
-		fmt.Sprintf(`SELECT %s FROM agents a WHERE %s ORDER BY a.created_at DESC`, agentSelectColumns, strings.Join(where, " AND ")),
+		fmt.Sprintf(`SELECT %s FROM agents a LEFT JOIN users u ON u.id = a.owner_user_id WHERE %s ORDER BY a.created_at DESC`,
+			agentSelectColumns("$2", "$3"), strings.Join(where, " AND ")),
 		args...,
 	)
 	if err != nil {
@@ -396,6 +471,7 @@ func (s *Store) ListAgents(ctx context.Context, orgID, viewerID string, isAdmin 
 func (s *Store) GetAgent(ctx context.Context, orgID, viewerID string, isAdmin bool, agentID string) (*AgentRow, error) {
 	a, err := scanAgent(s.pool.QueryRow(ctx,
 		fmt.Sprintf(`SELECT %s FROM agents a
+		 LEFT JOIN users u ON u.id = a.owner_user_id
 		 WHERE a.id = $1::uuid AND a.org_id = $2::uuid
 		   AND (
 		     $4::bool
@@ -412,7 +488,7 @@ func (s *Store) GetAgent(ctx context.Context, orgID, viewerID string, isAdmin bo
 		         )
 		       )
 		     )
-		   )`, agentSelectColumns),
+		   )`, agentSelectColumns("$3", "$4")),
 		agentID, orgID, viewerID, isAdmin,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {

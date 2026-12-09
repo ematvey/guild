@@ -714,24 +714,78 @@ type wireMachineInfo struct {
 }
 
 type wireRoutine struct {
-	ID                  string  `json:"id"`
-	AgentID             *string `json:"agent_id"`
-	OwnerUserID         string  `json:"owner_user_id"`
-	DeliveryChatID      *string `json:"delivery_chat_id"`
-	Name                string  `json:"name"`
-	Prompt              string  `json:"prompt"`
-	Schedule            string  `json:"schedule"`
-	Timezone            string  `json:"timezone"`
-	Delivery            string  `json:"delivery"`
-	Enabled             bool    `json:"enabled"`
-	Paused              bool    `json:"paused"`
-	ConsecutiveFailures int     `json:"consecutive_failures"`
-	LastFailureAt       *string `json:"last_failure_at"`
-	AutoPausedAt        *string `json:"auto_paused_at"`
-	NextRunAt           *string `json:"next_run_at"`
-	LastRunAt           *string `json:"last_run_at"`
-	CreatedAt           string  `json:"created_at"`
-	UpdatedAt           string  `json:"updated_at"`
+	ID                  string            `json:"id"`
+	AgentID             string            `json:"agent_id"`
+	OwnerUserID         *string           `json:"owner_user_id,omitempty"`
+	DeliveryChatID      *string           `json:"delivery_chat_id,omitempty"`
+	CreatedByUserID     *string           `json:"created_by_user_id"`
+	Name                string            `json:"name"`
+	Kind                string            `json:"kind"`
+	Schedule            *string           `json:"schedule"`
+	Timezone            string            `json:"timezone"`
+	RunAt               *string           `json:"run_at"`
+	Prompt              string            `json:"prompt"`
+	Context             string            `json:"context"`
+	Delivery            string            `json:"delivery"`
+	Enabled             bool              `json:"enabled"`
+	ConsecutiveFailures int               `json:"consecutive_failures"`
+	LastFailureAt       *string           `json:"last_failure_at"`
+	AutoPausedAt        *string           `json:"auto_paused_at"`
+	NextRunAt           *string           `json:"next_run_at"`
+	CreatedAt           string            `json:"created_at"`
+	UpdatedAt           string            `json:"updated_at"`
+	LastRun             *analytics.RunRow `json:"last_run"`
+}
+
+func toWireRoutine(r routines.Routine) wireRoutine {
+	agentID := ""
+	if r.AgentID != nil {
+		agentID = *r.AgentID
+	}
+	var ownerPtr *string
+	if r.OwnerUserID != "" {
+		o := r.OwnerUserID
+		ownerPtr = &o
+	}
+	kind := r.Kind
+	if kind != "once" {
+		kind = "cron"
+	}
+	var schedPtr *string
+	var runAtPtr *string
+	if kind == "cron" && r.Schedule != "" {
+		s := r.Schedule
+		schedPtr = &s
+	} else if kind == "once" {
+		runAtPtr = r.NextRunAt
+	}
+	delivery := r.Delivery
+	if delivery != "new_chat" {
+		delivery = "thread"
+	}
+	return wireRoutine{
+		ID:                  r.ID,
+		AgentID:             agentID,
+		OwnerUserID:         ownerPtr,
+		DeliveryChatID:      r.DeliveryChatID,
+		CreatedByUserID:     ownerPtr,
+		Name:                r.Name,
+		Kind:                kind,
+		Schedule:            schedPtr,
+		Timezone:            r.Timezone,
+		RunAt:               runAtPtr,
+		Prompt:              r.Prompt,
+		Context:             "isolated",
+		Delivery:            delivery,
+		Enabled:             r.Enabled && !r.Paused,
+		ConsecutiveFailures: r.ConsecutiveFailures,
+		LastFailureAt:       r.LastFailureAt,
+		AutoPausedAt:        r.AutoPausedAt,
+		NextRunAt:           r.NextRunAt,
+		CreatedAt:           r.CreatedAt,
+		UpdatedAt:           r.UpdatedAt,
+		LastRun:             nil,
+	}
 }
 
 type wireActivityConversationRow struct {
@@ -758,7 +812,7 @@ type wireActivityConversationRow struct {
 }
 
 type wireConversationSnapshot struct {
-	Conversation   wireActivityConversationRow         `json:"conversation"`
+	Conversation   analytics.ConversationRow           `json:"conversation"`
 	RelatedThreads []analytics.RelatedThread           `json:"related_threads"`
 	Items          []analytics.ConversationMessageItem `json:"items"`
 	Events         []analytics.ThreadEventRow          `json:"events"`
@@ -826,10 +880,6 @@ type wireChatTree struct {
 }
 
 func toWireActivityConversationRow(r analytics.ActivityConversationRow) wireActivityConversationRow {
-	cost := 0.0
-	if r.CostUSD != nil {
-		cost = *r.CostUSD
-	}
 	return wireActivityConversationRow{
 		Internal:       r.Internal,
 		ID:             r.ID,
@@ -847,10 +897,10 @@ func toWireActivityConversationRow(r analytics.ActivityConversationRow) wireActi
 		Deleted:        r.Deleted,
 		TokensIn:       r.InputTokens,
 		TokensOut:      r.OutputTokens,
-		CostUSD:        cost,
-		Errors:         0,
+		CostUSD:        r.CostUSD,
+		Errors:         r.Errors,
 		Calls:          r.Calls,
-		ToolCalls:      0,
+		ToolCalls:      r.ToolCalls,
 	}
 }
 
@@ -1005,7 +1055,7 @@ func buildSnapshotProviders(
 					isAdmin = u.Role == "admin"
 				}
 			}
-			rows, err := analyticsStore.ListAgents(ctx, orgID, userID, isAdmin, false, "")
+			rows, err := analyticsStore.ListAgents(ctx, orgID, userID, isAdmin, true, "")
 			if err != nil {
 				return nil, err
 			}
@@ -1015,18 +1065,21 @@ func buildSnapshotProviders(
 			if routinesStore == nil {
 				return json.RawMessage("[]"), nil
 			}
+			var rows []routines.Routine
+			var err error
 			if agentID != "" {
-				rows, err := routinesStore.ListForAgent(ctx, orgID, userID, agentID)
-				if err != nil {
-					return nil, err
-				}
-				return json.Marshal(rows)
+				rows, err = routinesStore.ListForAgent(ctx, orgID, userID, agentID)
+			} else {
+				rows, err = routinesStore.List(ctx, orgID, userID)
 			}
-			rows, err := routinesStore.List(ctx, orgID, userID)
 			if err != nil {
 				return nil, err
 			}
-			return json.Marshal(rows)
+			out := make([]wireRoutine, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, toWireRoutine(r))
+			}
+			return json.Marshal(out)
 		},
 		MemberRoutines: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
 			if routinesStore == nil {
@@ -1036,57 +1089,9 @@ func buildSnapshotProviders(
 			if err != nil {
 				return nil, err
 			}
-			lastRunByID := make(map[string]string, len(rows))
-			if pool != nil && len(rows) > 0 {
-				ids := make([]string, 0, len(rows))
-				for _, r := range rows {
-					ids = append(ids, r.ID)
-				}
-				qRows, err := pool.Query(ctx,
-					`SELECT routine_id::text, MAX(COALESCE(settled_at, created_at))
-					 FROM routine_occurrences
-					 WHERE routine_id = ANY($1::uuid[])
-					 GROUP BY routine_id`,
-					ids,
-				)
-				if err == nil {
-					for qRows.Next() {
-						var rid string
-						var ts *time.Time
-						if qRows.Scan(&rid, &ts) == nil && ts != nil {
-							lastRunByID[rid] = ts.UTC().Format(time.RFC3339Nano)
-						}
-					}
-					qRows.Close()
-				}
-			}
 			out := make([]wireRoutine, 0, len(rows))
 			for _, r := range rows {
-				var lastRun *string
-				if ts, ok := lastRunByID[r.ID]; ok {
-					v := ts
-					lastRun = &v
-				}
-				out = append(out, wireRoutine{
-					ID:                  r.ID,
-					AgentID:             r.AgentID,
-					OwnerUserID:         r.OwnerUserID,
-					DeliveryChatID:      r.DeliveryChatID,
-					Name:                r.Name,
-					Prompt:              r.Prompt,
-					Schedule:            r.Schedule,
-					Timezone:            r.Timezone,
-					Delivery:            r.Delivery,
-					Enabled:             r.Enabled,
-					Paused:              r.Paused,
-					ConsecutiveFailures: r.ConsecutiveFailures,
-					LastFailureAt:       r.LastFailureAt,
-					AutoPausedAt:        r.AutoPausedAt,
-					NextRunAt:           r.NextRunAt,
-					LastRunAt:           lastRun,
-					CreatedAt:           r.CreatedAt,
-					UpdatedAt:           r.UpdatedAt,
-				})
+				out = append(out, toWireRoutine(r))
 			}
 			return json.Marshal(out)
 		},
@@ -1368,7 +1373,7 @@ func buildSnapshotProviders(
 				return nil, nil
 			}
 			snap := wireConversationSnapshot{
-				Conversation:   toWireActivityConversationRow(detail.Conversation),
+				Conversation:   detail.Conversation,
 				RelatedThreads: detail.RelatedThreads,
 				Items:          detail.Items,
 				Events:         detail.Events,

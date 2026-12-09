@@ -46,8 +46,8 @@ func errInternal(msg string) *APIError { return &APIError{http.StatusInternalSer
 // ProjectRow is a Member-owned Project joined with its Machine's durable label.
 type ProjectRow struct {
 	ID           string  `json:"id"`
-	OrgID        string  `json:"org_id"`
-	UserID       string  `json:"user_id"`
+	OrgID        string  `json:"-"`
+	UserID       string  `json:"-"`
 	Name         string  `json:"name"`
 	Folder       string  `json:"folder"`
 	MachineID    string  `json:"machine_id"`

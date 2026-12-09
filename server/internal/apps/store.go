@@ -170,6 +170,14 @@ func scanAppRow(row pgx.Row) (AppRow, error) {
 	if r.Functions == nil {
 		r.Functions = []AppFunction{}
 	}
+	for i := range r.Functions {
+		if r.Functions[i].Args == nil {
+			r.Functions[i].Args = map[string]any{}
+		}
+		if r.Functions[i].Params == nil {
+			r.Functions[i].Params = map[string]AppParam{}
+		}
+	}
 	return r, nil
 }
 

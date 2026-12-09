@@ -94,7 +94,11 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 		}
 		return rows[i].LastSeenAt > rows[j].LastSeenAt
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"machines": rows})
+	out := make([]MachineInfo, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.ToInfo())
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
 }
 
 func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +143,7 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if h.hub != nil {
 		out.Row.Online = h.hub.IsMachineOnline(out.Row.MachineID)
 	}
-	writeJSON(w, http.StatusOK, out.Row)
+	writeJSON(w, http.StatusOK, out.Row.ToInfo())
 }
 
 func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +165,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 	if h.hub != nil {
 		row.Online = h.hub.IsMachineOnline(row.MachineID)
 	}
-	writeJSON(w, http.StatusOK, row)
+	writeJSON(w, http.StatusOK, row.ToInfo())
 }
 
 func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
@@ -198,7 +202,7 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if h.hub != nil {
 		updated.Online = h.hub.IsMachineOnline(updated.MachineID)
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, updated.ToInfo())
 }
 
 func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
