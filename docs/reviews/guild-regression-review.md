@@ -142,7 +142,7 @@ Guild persists reported input and output token counts in PostgreSQL. For this re
 
 Keep the Guild LLM proxy available for existing users during this release. Preserve the OpenAI-compatible model listing and chat completions routes and the Anthropic-compatible messages route. A future release may migrate callers to Agent Gateway. Preserve the client-facing contract while respecting the [G17 accounting decision](#g17-decision). Implementation is pending.
 
-The separate Guild integration HTTP script API, personal MCP management compatibility, and the CLI model flag remain open.
+Retire the Guild integration HTTP script API entirely, including its discovery and direct execution routes. Personal MCP management compatibility and the CLI model flag remain open.
 
 ## Release decision
 
