@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"time"
 
-	"guild.dev/server/internal/config"
-	"guild.dev/server/internal/crypto"
-	"guild.dev/server/internal/db"
-	"guild.dev/server/internal/httpapi"
-	"guild.dev/server/internal/s3"
-	"guild.dev/server/internal/telemetry"
+	"guild.dev/server/pkg/config"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/httpapi"
+	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/telemetry"
 )
 
 var (

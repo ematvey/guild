@@ -64,7 +64,7 @@
     {
       "id": "registry-item",
       "definition": "A skill or integration entry in the org catalog, with its versions.",
-      "canonical": "server/internal/skills/store.go",
+      "canonical": "server/pkg/skills/store.go",
       "types": [
         "RegistryItemRow",
         "VersionRow"

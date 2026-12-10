@@ -130,7 +130,7 @@ active Task and dispatches the selected command next.
 
 `protocol/*.schema.json` is the contract. The TypeScript types are hand-written
 from it in `packages/wire`, the Rust types in `client/crates/protocol/src`, and
-the Go types in `server/internal/hub/`. Nothing generates one side from another.
+the Go types in `server/pkg/hub/`. Nothing generates one side from another.
 
 ## Desktop release
 

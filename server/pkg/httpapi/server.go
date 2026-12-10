@@ -1,0 +1,917 @@
+package httpapi
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/access"
+	"guild.dev/server/pkg/analytics"
+	"guild.dev/server/pkg/apps"
+	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/config"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/hub"
+	"guild.dev/server/pkg/kagent"
+	"guild.dev/server/pkg/machines"
+	"guild.dev/server/pkg/mcp"
+	"guild.dev/server/pkg/mcptools"
+	"guild.dev/server/pkg/org"
+	"guild.dev/server/pkg/projects"
+	"guild.dev/server/pkg/push"
+	"guild.dev/server/pkg/releases"
+	"guild.dev/server/pkg/routines"
+	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/skills"
+	"guild.dev/server/pkg/telemetry"
+	"guild.dev/server/pkg/threads"
+	"guild.dev/server/pkg/web"
+)
+
+const defaultMaxBodyBytes = 2 * 1024 * 1024
+
+// BuildInfo carries build-time version metadata exposed by /api/v1/health.
+type BuildInfo struct {
+	Version string
+	Commit  string
+}
+
+// AppOption customizes optional collaborators during NewApp wiring (production or tests).
+type AppOption func(*appOptions)
+
+type appOptions struct {
+	notifyHub    *db.NotifyHub
+	kagentClient *kagent.Client
+	k8sManager   kagent.K8sManager
+	actorAuth    threads.ActorAuthenticator
+	appInvoker   apps.ToolInvoker
+	mcpPolicy    *mcp.URLPolicy
+	pushSender   push.Sender
+	pushGrace    *time.Duration
+	execPolicy           *machines.ExecPolicy
+	telemetry            *telemetry.Emitter
+	pollInterval         time.Duration
+	routineRunTimeout    time.Duration
+	wsRevalidateInterval time.Duration
+}
+
+// WithNotifyHub injects an existing PostgreSQL LISTEN/NOTIFY hub.
+func WithNotifyHub(nh *db.NotifyHub) AppOption {
+	return func(o *appOptions) { o.notifyHub = nh }
+}
+
+// WithKagentClient overrides the default A2A kagent client constructed from cfg.Kagent.URL.
+func WithKagentClient(c *kagent.Client) AppOption {
+	return func(o *appOptions) { o.kagentClient = c }
+}
+
+// WithK8sManager overrides the in-cluster Kubernetes CRD manager used for Harness/Agent inspection.
+func WithK8sManager(m kagent.K8sManager) AppOption {
+	return func(o *appOptions) { o.k8sManager = m }
+}
+
+// WithActorAuthenticator overrides Actor JWT verification across internal MCP and hosted-files routes.
+func WithActorAuthenticator(a threads.ActorAuthenticator) AppOption {
+	return func(o *appOptions) { o.actorAuth = a }
+}
+
+// WithAppToolInvoker overrides the Gateway MCP ToolInvoker used by Apps data functions.
+func WithAppToolInvoker(inv apps.ToolInvoker) AppOption {
+	return func(o *appOptions) { o.appInvoker = inv }
+}
+
+// WithMCPURLPolicy overrides the SSRF URL policy for personal MCP and Gateway calls.
+func WithMCPURLPolicy(p mcp.URLPolicy) AppOption {
+	return func(o *appOptions) { o.mcpPolicy = &p }
+}
+
+// WithPushSender overrides the Web Push HTTP sender (useful for tests).
+func WithPushSender(s push.Sender) AppOption {
+	return func(o *appOptions) { o.pushSender = s }
+}
+
+// WithPushGrace overrides the turn-end read grace period before delivering Web Push notifications.
+func WithPushGrace(d time.Duration) AppOption {
+	return func(o *appOptions) { o.pushGrace = &d }
+}
+
+// WithExecPolicy overrides the loaded static exec policy ruleset.
+func WithExecPolicy(p *machines.ExecPolicy) AppOption {
+	return func(o *appOptions) { o.execPolicy = p }
+}
+
+// WithTelemetryEmitter attaches an OTLP trace emitter drained on App.Close.
+func WithTelemetryEmitter(e *telemetry.Emitter) AppOption {
+	return func(o *appOptions) { o.telemetry = e }
+}
+
+// WithRoutinePollInterval overrides the Routine scheduler poll interval.
+func WithRoutinePollInterval(d time.Duration) AppOption {
+	return func(o *appOptions) { o.pollInterval = d }
+}
+
+// WithRoutineRunTimeout overrides the per-occurrence Routine execution deadline.
+func WithRoutineRunTimeout(d time.Duration) AppOption {
+	return func(o *appOptions) { o.routineRunTimeout = d }
+}
+
+// WithWSRevalidateInterval overrides the WebSocket session revalidation interval.
+func WithWSRevalidateInterval(d time.Duration) AppOption {
+	return func(o *appOptions) { o.wsRevalidateInterval = d }
+}
+
+// App bundles the wired HTTP handler and all Guild domain services.
+type App struct {
+	Config            *config.Config
+	Build             BuildInfo
+	Pool              *pgxpool.Pool
+	Objects           s3.Store
+	NotifyHub         *db.NotifyHub
+	Telemetry         *telemetry.Emitter
+	Auth              *auth.Handler
+	Org               *org.Handler
+	OrgStore          *org.Store
+	Access            *access.Handler
+	AccessStore       *access.Store
+	Projects          *projects.Handler
+	ProjectsStore     *projects.Store
+	Machines          *machines.Handler
+	MachinesStore     *machines.Store
+	MachinesMCP       *machines.MCPHandler
+	Dispatcher        *machines.Dispatcher
+	Approvals         *machines.ApprovalStore
+	Threads           *threads.Handler
+	ThreadsStore      *threads.Store
+	KagentClient      *kagent.Client
+	KagentRuntime     *kagent.Runtime
+	KagentRegistry    *kagent.RegistryHandler
+	LiveHub           *hub.LiveHub
+	Tickets           *hub.TicketStore
+	Feed              *hub.FeedForwarder
+	Hub               *hub.Handler
+	Apps              *apps.Handler
+	AppsService       *apps.Service
+	Skills            *skills.Handler
+	SkillsService     *skills.Service
+	MCP               *mcp.Handler
+	MCPAggregator     *mcp.Aggregator
+	MCPTools          *mcptools.Handler
+	Routines          *routines.Handler
+	RoutinesStore     *routines.Store
+	RoutinesScheduler *routines.Scheduler
+	Analytics         *analytics.Handler
+	AnalyticsStore    *analytics.Store
+	Push              *push.Handler
+	PushNotifier      *push.Notifier
+	Releases          *releases.Handler
+	Mux               *http.ServeMux
+
+	handler      http.Handler
+	logger       *slog.Logger
+	ownsNotify   bool
+	bgMu         sync.Mutex
+	bgStarted    bool
+	bgCancel     context.CancelFunc
+	bgWG         sync.WaitGroup
+}
+
+// NewApp wires all 22 Guild packages into one complete HTTP handler and service graph.
+func NewApp(
+	cfg *config.Config,
+	build BuildInfo,
+	pool *pgxpool.Pool,
+	objects s3.Store,
+	masterKey []byte,
+	logger *slog.Logger,
+	opts ...AppOption,
+) *App {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if build.Version == "" {
+		build.Version = "dev"
+	}
+	if build.Commit == "" {
+		build.Commit = "unknown"
+	}
+
+	var opt appOptions
+	for _, fn := range opts {
+		if fn != nil {
+			fn(&opt)
+		}
+	}
+
+	// 1. Auth (Keycloak SSO, RBAC/Group sync, IdpRecheck, sessions, pairing, API keys, read-only admin).
+	authStore := auth.NewStore(pool)
+	recheck := auth.NewIDPRecheck(authStore, cfg, masterKey, logger)
+	authHandler := auth.NewHandler(authStore, recheck, cfg, masterKey, logger)
+
+	// 2. Org (branding name/logo, remote_images, Thread/Routine kagent targets, org events).
+	orgStore := org.NewStore(pool, cfg)
+	orgHandler := org.NewHandler(
+		orgStore,
+		objects,
+		authHandler.RequireUser,
+		authHandler.RequireAdmin,
+		func(ctx context.Context) (string, bool) {
+			u := auth.UserFromContext(ctx)
+			if u == nil {
+				return "", false
+			}
+			return u.OrgID, true
+		},
+	)
+
+	// 3. Access (resource access lists & Keycloak-synced subjects).
+	accessStore := access.NewStore(pool)
+	accessHandler := access.NewHandler(
+		accessStore,
+		authHandler.RequireUser,
+		func(ctx context.Context) (access.Caller, bool) {
+			u := auth.UserFromContext(ctx)
+			if u == nil {
+				return access.Caller{}, false
+			}
+			return access.Caller{
+				OrgID:   u.OrgID,
+				UserID:  u.ID,
+				IsAdmin: u.Role == "admin",
+			}, true
+		},
+	)
+
+	// 4. WebSocket Hub (Tickets, LiveHub) — constructed early so presence & Machine dispatch wire cleanly.
+	tickets := hub.NewTicketStore()
+	liveHub := hub.NewLiveHub()
+
+	// 5. Projects (Member-owned Projects CRUD + AGENTS.md reader).
+	projectsStore := projects.NewStore(pool)
+	projectsHandler := projects.NewHandler(
+		projectsStore,
+		authHandler.RequireUser,
+		func(ctx context.Context) (projects.Caller, bool) {
+			u := auth.UserFromContext(ctx)
+			if u == nil {
+				return projects.Caller{}, false
+			}
+			return projects.Caller{
+				OrgID:   u.OrgID,
+				UserID:  u.ID,
+				IsAdmin: u.Role == "admin",
+			}, true
+		},
+	)
+
+	// 6. Machines (registry, exec policy, exact-call ApprovalStore, Dispatcher wired to LiveHub).
+	machinesStore := machines.NewStore(pool)
+	approvalsStore := machines.NewApprovalStore(pool)
+	execPol := opt.execPolicy
+	if execPol == nil {
+		execPol = loadExecPolicy(cfg, logger)
+	}
+	machineAdapter := &hubMachineAdapter{liveHub: liveHub, machinesStore: machinesStore}
+	toolTimeout := time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
+	if toolTimeout <= 0 {
+		toolTimeout = 30 * time.Second
+	}
+	dispatcher := machines.NewDispatcher(machineAdapter, toolTimeout)
+	machineAdapter.setDispatcher(dispatcher)
+	liveHub.OnToolResult = func(res hub.ToolResultPayload) {
+		dispatcher.Resolve(machines.MachineInboundResult{
+			RequestID: res.CallID,
+			OK:        !res.IsError,
+			IsError:   res.IsError,
+			Content:   res.Content,
+		})
+	}
+	liveHub.OnMachineDisconnected = func(machineID, connID string) {
+		dispatcher.FailConnection(machineID, connID)
+	}
+	machinesHandler := machines.NewHandler(
+		machinesStore,
+		machineAdapter,
+		dispatcher,
+		&sessionRevokerAdapter{pool: pool},
+		authHandler.RequireUser,
+		func(ctx context.Context) (machines.Caller, bool) {
+			u := auth.UserFromContext(ctx)
+			if u == nil {
+				return machines.Caller{}, false
+			}
+			return machines.Caller{
+				OrgID:   u.OrgID,
+				UserID:  u.ID,
+				IsAdmin: u.Role == "admin",
+			}, true
+		},
+	)
+
+	// 7. Personal MCP & shared MCP HTTP client (SSRF guard, OAuth, member-filtered aggregator).
+	mcpPolicy := mcp.URLPolicy{
+		AllowedHosts: cfg.MCPAllowedHosts,
+		AllowPrivate: cfg.MCPAllowPrivate,
+	}
+	if opt.mcpPolicy != nil {
+		mcpPolicy = *opt.mcpPolicy
+	}
+	mcpStore := mcp.NewStore(pool, masterKey)
+	mcpClient := mcp.NewClient(mcpPolicy)
+
+	// 8. Apps (CRUD, signed iframe page, live data functions wired to Gateway MCP invoker, OpenUI prompt).
+	appsStore := apps.NewStore(pool)
+	appInvoker := opt.appInvoker
+	if appInvoker == nil {
+		gatewayURL := cfg.MCPGatewayURL
+		if gatewayURL == "" && cfg.Kagent.ManagedAgent != nil {
+			gatewayURL = cfg.Kagent.ManagedAgent.OrganizationMCPURL
+		}
+		if gatewayURL != "" {
+			appInvoker = &apps.GatewayToolInvoker{
+				EndpointURL: gatewayURL,
+				Client:      mcpClient,
+				HeaderProvider: func(ctx context.Context, viewer apps.Viewer) (map[string]string, error) {
+					if cfg.OIDC == nil || viewer.UserID == "" {
+						return nil, nil
+					}
+					u, err := authStore.GetUser(ctx, viewer.UserID)
+					if err != nil || u == nil || u.IdentityType != "oidc" {
+						return nil, nil
+					}
+					adm, err := recheck.AdmissionIDToken(ctx, u)
+					if err != nil || adm == nil || adm.Token == "" {
+						return nil, nil
+					}
+					return map[string]string{"Authorization": "Bearer " + adm.Token}, nil
+				},
+			}
+		}
+	}
+	appsSvc := apps.NewService(appsStore, accessStore, appInvoker, cfg.JWTSecret)
+	appsHandler := apps.NewHandler(appsSvc)
+
+	// 9. Skills (CRUD, S3 bundles, PG skill_read_events read_stats, skills.sync_v1 fan-out to paired Machines).
+	skillsStore := skills.NewStore(pool)
+	var skillsSvc *skills.Service
+	skillsSvc = skills.NewService(
+		skillsStore,
+		objects,
+		skills.WithSelfBaseURL(cfg.SelfBaseURL),
+		skills.WithOnInstallChange(func(orgID, userID string) {
+			go func() {
+				syncCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				payload, err := skillsSvc.SyncPayload(syncCtx, orgID, userID)
+				if err != nil {
+					logger.Warn("skills sync payload build failed", "org_id", orgID, "user_id", userID, "err", err)
+					return
+				}
+				rows, err := machinesStore.ListForUser(syncCtx, orgID, userID)
+				if err != nil {
+					return
+				}
+				for _, m := range rows {
+					if !liveHub.MachineOnline(m.MachineID) {
+						continue
+					}
+					if _, err := liveHub.MachineRequestForUser(syncCtx, m.MachineID, orgID, userID, "skills.sync_v1", payload, 8*time.Second); err != nil {
+						logger.Debug("skills.sync_v1 push failed", "machine_id", m.MachineID, "err", err)
+					}
+				}
+			}()
+		}),
+	)
+	skillsHandler := skills.NewHandler(skillsSvc)
+
+	// 10. Threads store (atomic queue/transcript state, attachments, hosted-files, context occupancy).
+	threadsStore := threads.NewStore(pool, liveHub)
+
+	// 11. Web Push (VAPID, subscriptions, turn-end grace-period notifier hooked to kagent.Runtime).
+	pushStore := push.NewStore(pool)
+	pushSenderFn := func(ctx context.Context) (push.Sender, error) {
+		if opt.pushSender != nil {
+			return opt.pushSender, nil
+		}
+		keys, err := push.LoadOrCreateVAPIDKeys(ctx, pool)
+		if err != nil {
+			return nil, err
+		}
+		return &push.HTTPSender{
+			Keys:    keys,
+			Subject: push.Subject(cfg.APIURL),
+		}, nil
+	}
+	var pushOpts []push.NotifierOption
+	pushOpts = append(pushOpts, push.WithLogger(logger))
+	if opt.pushGrace != nil {
+		pushOpts = append(pushOpts, push.WithGrace(*opt.pushGrace))
+	}
+	pushNotifier := push.NewNotifier(pushStore, threadsStore, pushSenderFn, pushOpts...)
+	pushHandler := push.NewHandler(pool, pushStore, pushNotifier)
+
+	// 12. kagent (A2A client, optional K8s CRD manager, Runtime orchestrator, InstructionAssembler).
+	kagentClient := opt.kagentClient
+	if kagentClient == nil {
+		kagentClient = kagent.NewClient(cfg.Kagent.URL, nil)
+	}
+	actorAuth := opt.actorAuth
+	if actorAuth == nil {
+		actorAuth = kagentClient
+	}
+	k8sMgr := opt.k8sManager
+	if k8sMgr == nil {
+		if inCluster, err := kagent.NewInClusterK8sClient(); err == nil {
+			k8sMgr = inCluster
+		}
+	}
+	assembler := &turnInstructionAssembler{
+		skillsSvc:     skillsSvc,
+		projectsStore: projectsStore,
+		machineReader: dispatcher,
+		logger:        logger,
+	}
+	kagentRuntime := kagent.NewRuntime(
+		cfg,
+		threadsStore,
+		objects,
+		kagentClient,
+		kagent.WithK8sManager(k8sMgr),
+		kagent.WithOrgSettings(orgStore),
+		kagent.WithInstructionAssembler(assembler),
+		kagent.WithStreamSink(liveHub),
+		kagent.WithExecPolicy(execPol),
+		kagent.WithAppApprovalClassifier(func(ctx context.Context, orgID, userID, appID, fnName string) (kagent.AppFunctionApprovalInfo, error) {
+			role := "member"
+			email := ""
+			if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+				role = u.Role
+				email = u.Email
+			}
+			pol, err := appsSvc.InspectActorFunctionApproval(ctx, apps.Viewer{
+				OrgID:  orgID,
+				UserID: userID,
+				Role:   role,
+				Email:  email,
+			}, appID, fnName)
+			if err != nil {
+				return kagent.AppFunctionApprovalInfo{}, err
+			}
+			return kagent.AppFunctionApprovalInfo{
+				ReadOnlyAutoAllow: pol.ReadOnlyAutoAllow,
+				AlwaysAsk:         pol.AlwaysAsk,
+			}, nil
+		}),
+		kagent.WithTelemetryEmitter(opt.telemetry),
+		kagent.WithTurnEndedHook(func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
+			pushNotifier.TurnEnded(ctx, push.TurnEndedEvent{
+				OrgID:  orgID,
+				UserID: userID,
+				ChatID: chatID,
+				Title:  title,
+				Failed: failed,
+			})
+		}),
+		kagent.WithAdmissionToken(func(ctx context.Context, _, userID string) (string, error) {
+			if cfg.OIDC == nil || userID == "" {
+				return "", nil
+			}
+			u, err := authStore.GetUser(ctx, userID)
+			if err != nil || u == nil || u.IdentityType != "oidc" {
+				return "", nil
+			}
+			adm, err := recheck.AdmissionIDToken(ctx, u)
+			if err != nil || adm == nil {
+				return "", nil
+			}
+			return adm.Token, nil
+		}),
+		kagent.WithLogger(logger),
+	)
+	kagentRegistrySvc := kagent.NewRegistryService(
+		cfg,
+		k8sMgr,
+		orgStore,
+		kagent.WithOpenUIPrompt(apps.OpenUIPrompt()),
+		kagent.WithMCPToolLister(mcpCatalogLister{client: mcpClient}),
+		kagent.WithGatewayTokenProvider(func(ctx context.Context) string {
+			if cfg.OIDC == nil {
+				return ""
+			}
+			u := auth.UserFromContext(ctx)
+			if u == nil || u.IdentityType != "oidc" {
+				return ""
+			}
+			adm, err := recheck.AdmissionIDToken(ctx, u)
+			if err != nil || adm == nil {
+				return ""
+			}
+			return adm.Token
+		}),
+	)
+	kagentRegistryHandler := kagent.NewRegistryHandler(kagentRegistrySvc, orgStore)
+
+	// 13. Threads HTTP handler wired to kagent.Runtime + Actor authenticator.
+	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, kagentRuntime, actorAuth)
+
+	// 14. Paired-Machine Actor MCP endpoints (/api/v1/internal/machine-tools & -write).
+	machinesMCP := machines.NewMCPHandler(machines.MCPConfig{
+		Pool:            pool,
+		Resolver:        &machineActorResolver{auth: actorAuth},
+		Dispatcher:      dispatcher,
+		Approvals:       approvalsStore,
+		Policy:          execPol,
+		AllowShellTools: cfg.AllowShellTools,
+	})
+
+	// 15. Personal MCP Aggregator (/api/v1/internal/personal-mcp) wired to Actor resolver.
+	personalMCPAudience := "guild-personal-mcp"
+	if cfg.Kagent.ManagedAgent != nil && cfg.Kagent.ManagedAgent.PersonalMCP != "" {
+		personalMCPAudience = cfg.Kagent.ManagedAgent.PersonalMCP
+	}
+	personalMCPResolver := mcp.ActorResolverFunc(func(r *http.Request) (*mcp.ActorIdentity, error) {
+		scope, err := resolveActorSessionScope(r.Context(), pool, actorAuth, personalMCPAudience, r.Header.Get("Authorization"))
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.ActorIdentity{
+			OrgID:  scope.OrgID,
+			UserID: scope.UserID,
+			ChatID: scope.ChatID,
+			Role:   scope.Role,
+		}, nil
+	})
+	mcpAgg := mcp.NewAggregator(mcpStore, mcpClient, mcpPolicy, personalMCPResolver)
+	mcpHandler := mcp.NewHandler(mcpStore, mcpClient, mcpPolicy, cfg.APIURL).WithAggregator(mcpAgg)
+
+	// 16. Built-in Guild Actor MCP tools (/api/v1/internal/guild-tools).
+	guildToolsAudience := "guild-tools"
+	if cfg.Kagent.ManagedAgent != nil && cfg.Kagent.ManagedAgent.GuildTools != "" {
+		guildToolsAudience = cfg.Kagent.ManagedAgent.GuildTools
+	}
+	guildToolsResolver := mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
+		scope, err := resolveActorSessionScope(r.Context(), pool, actorAuth, guildToolsAudience, r.Header.Get("Authorization"))
+		if err != nil {
+			return nil, err
+		}
+		return &mcptools.ActorIdentity{
+			OrgID:  scope.OrgID,
+			UserID: scope.UserID,
+			ChatID: scope.ChatID,
+			Role:   scope.Role,
+			Email:  scope.Email,
+			Label:  scope.Label,
+		}, nil
+	})
+	mcpToolsHandler := mcptools.NewHandler(mcptools.Deps{
+		Resolver:     guildToolsResolver,
+		History:      &threadHistoryAdapter{store: threadsStore},
+		Apps:         appsSvc,
+		Skills:       skillsSvc,
+		AppApprovals: &appApprovalAdapter{pool: pool},
+	})
+
+	// 17. Routines (Member-owned CRUD + durable Scheduler wired to kagent.Runtime with Unattended=true).
+	routinesStore := routines.NewStore(pool)
+	mcpToolsHandler.WithRoutines(routinesStore)
+	routinesScheduler := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              routinesStore,
+		Runner:             &routineTaskRunner{pool: pool, threads: threadsStore, runtime: kagentRuntime},
+		DefaultKagentAgent: cfg.Kagent.PersonalAgent,
+		PollInterval:       opt.pollInterval,
+		RunTimeout:         opt.routineRunTimeout,
+		Logger:             logger,
+	})
+	routinesHandler := routines.NewHandler(
+		routinesStore,
+		routinesScheduler,
+		authHandler.RequireUser,
+		func(ctx context.Context) (routines.Caller, bool) {
+			u := auth.UserFromContext(ctx)
+			if u == nil {
+				return routines.Caller{}, false
+			}
+			return routines.Caller{
+				OrgID:   u.OrgID,
+				UserID:  u.ID,
+				IsAdmin: u.Role == "admin",
+			}, true
+		},
+	)
+
+	// 18. Analytics (PG-only Usage, PG-only Activity Conversations, Runs, Agent Threads, read-only legacy Agents & Coordinator).
+	analyticsStore := analytics.NewStore(pool)
+	agentThreadsBridge := &agentThreadsAdapter{threads: threadsStore, runtime: kagentRuntime}
+	analyticsHandler := analytics.NewHandler(
+		analyticsStore,
+		nil,
+		authHandler.RequireUser,
+		func(ctx context.Context) (analytics.Caller, bool) {
+			u := auth.UserFromContext(ctx)
+			if u == nil {
+				return analytics.Caller{}, false
+			}
+			return analytics.Caller{
+				OrgID:   u.OrgID,
+				UserID:  u.ID,
+				IsAdmin: u.Role == "admin",
+			}, true
+		},
+	).WithAgentThreads(agentThreadsBridge, agentThreadsBridge)
+
+	// 19. Desktop Releases (GitHub updater manifest & downloads).
+	releasesSvc := releases.NewService(releases.Config{
+		Repository:    cfg.ReleaseRepository,
+		ServerVersion: build.Version,
+		ServerCommit:  build.Commit,
+		Logger:        logger,
+	})
+	releasesHandler := releases.NewHandler(releasesSvc, authHandler.RequireUser)
+
+	// 20. LiveHub FeedForwarder wired to NotifyHub with all real domain snapshot providers.
+	liveHub.ChatOwnerLookup = func(ctx context.Context, chatID string) (string, string, bool) {
+		sess, err := threadsStore.GetSessionByChatID(ctx, chatID)
+		if err != nil || sess == nil {
+			return "", "", false
+		}
+		return sess.OrgID, sess.UserID, true
+	}
+	liveHub.CanViewChat = func(ctx context.Context, orgID, userID, role, chatID string) bool {
+		sess, err := threadsStore.GetSessionByChatID(ctx, chatID)
+		if err != nil || sess == nil || sess.OrgID != orgID {
+			return false
+		}
+		return sess.UserID == userID || role == "admin"
+	}
+	providers := buildSnapshotProviders(
+		pool,
+		build,
+		authStore,
+		orgStore,
+		projectsStore,
+		machinesStore,
+		appsSvc,
+		skillsStore,
+		routinesStore,
+		analyticsStore,
+		liveHub,
+		kagentRuntime,
+	)
+	feed := hub.NewFeedForwarder(liveHub, threadsStore, opt.notifyHub, providers, logger)
+	hubOpts := []hub.HandlerOption{
+		hub.WithMachineRegistry(&hubMachineRegistryAdapter{store: machinesStore, liveHub: liveHub}),
+		hub.WithSessionValidator(&hubSessionValidatorAdapter{authStore: authStore, recheck: recheck}),
+		hub.WithControlSurfaceCheck(func(r *http.Request) bool {
+			return SurfaceFromContext(r.Context()) == SurfaceControl
+		}),
+	}
+	if opt.wsRevalidateInterval > 0 {
+		hubOpts = append(hubOpts, hub.WithRevalidateInterval(opt.wsRevalidateInterval))
+	}
+	hubHandler := hub.NewHandler(liveHub, tickets, feed, threadsStore, logger, hubOpts...)
+
+	// 21. Mount every API route on apiMux.
+	apiMux := http.NewServeMux()
+	apiMux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		if pool != nil {
+			if err := db.HealthCheck(r.Context(), pool); err != nil {
+				WriteError(w, http.StatusServiceUnavailable, "db_unavailable", "database health check failed")
+				return
+			}
+		}
+		WriteJSON(w, http.StatusOK, map[string]string{
+			"status":  "ok",
+			"version": build.Version,
+			"commit":  build.Commit,
+		})
+	})
+
+	authHandler.RegisterRoutes(apiMux)
+	orgHandler.RegisterRoutes(apiMux)
+	kagentRegistryHandler.RegisterRoutes(apiMux, authHandler.RequireAdmin, func(ctx context.Context) (string, bool) {
+		u := auth.UserFromContext(ctx)
+		if u == nil {
+			return "", false
+		}
+		return u.OrgID, true
+	})
+	accessHandler.RegisterRoutes(apiMux)
+	projectsHandler.RegisterRoutes(apiMux)
+	machinesHandler.RegisterRoutes(apiMux)
+	machinesMCP.RegisterRoutes(apiMux)
+	threadsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
+	hubHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
+	appsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
+	skillsHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin)
+	mcpHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
+	mcpToolsHandler.RegisterRoutes(apiMux)
+	routinesHandler.RegisterRoutes(apiMux)
+	analyticsHandler.RegisterRoutes(apiMux)
+	pushHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
+	releasesHandler.RegisterRoutes(apiMux)
+
+	// Unmatched /api/* paths return the uniform JSON not-found envelope.
+	apiMux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		WriteError(w, http.StatusNotFound, "not_found", "no such route")
+	})
+
+	// 22. Telemetry Faro proxy + Work/Control SPA static web handler.
+	faroHandler := telemetry.FaroHandler(cfg.FaroURL, nil)
+	spaHandler := web.NewHandler(cfg.WebDistDir, cfg.ControlDistDir)
+
+	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/faro/collect" {
+			faroHandler.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			apiMux.ServeHTTP(w, r)
+			return
+		}
+		spaHandler.ServeHTTP(w, r)
+	})
+
+	chain := recoveryMiddleware(logger,
+		corsMiddleware(
+			bodyLimitMiddleware(
+				surfaceMiddleware(root, authHandler.RequireAdmin),
+			),
+		),
+	)
+
+	return &App{
+		Config:            cfg,
+		Build:             build,
+		Pool:              pool,
+		Objects:           objects,
+		NotifyHub:         opt.notifyHub,
+		Telemetry:         opt.telemetry,
+		Auth:              authHandler,
+		Org:               orgHandler,
+		OrgStore:          orgStore,
+		Access:            accessHandler,
+		AccessStore:       accessStore,
+		Projects:          projectsHandler,
+		ProjectsStore:     projectsStore,
+		Machines:          machinesHandler,
+		MachinesStore:     machinesStore,
+		MachinesMCP:       machinesMCP,
+		Dispatcher:        dispatcher,
+		Approvals:         approvalsStore,
+		Threads:           threadsHandler,
+		ThreadsStore:      threadsStore,
+		KagentClient:      kagentClient,
+		KagentRuntime:     kagentRuntime,
+		KagentRegistry:    kagentRegistryHandler,
+		LiveHub:           liveHub,
+		Tickets:           tickets,
+		Feed:              feed,
+		Hub:               hubHandler,
+		Apps:              appsHandler,
+		AppsService:       appsSvc,
+		Skills:            skillsHandler,
+		SkillsService:     skillsSvc,
+		MCP:               mcpHandler,
+		MCPAggregator:     mcpAgg,
+		MCPTools:          mcpToolsHandler,
+		Routines:          routinesHandler,
+		RoutinesStore:     routinesStore,
+		RoutinesScheduler: routinesScheduler,
+		Analytics:         analyticsHandler,
+		AnalyticsStore:    analyticsStore,
+		Push:              pushHandler,
+		PushNotifier:      pushNotifier,
+		Releases:          releasesHandler,
+		Mux:               apiMux,
+		handler:           chain,
+		logger:            logger,
+	}
+}
+
+// Start activates background live feeds (PG LISTEN/NOTIFY), recovers in-flight kagent commands,
+// and starts the durable Routine scheduler loop.
+func (a *App) Start(ctx context.Context) error {
+	a.bgMu.Lock()
+	if a.bgStarted {
+		a.bgMu.Unlock()
+		return nil
+	}
+	bgCtx, cancel := context.WithCancel(ctx)
+	a.bgCancel = cancel
+	a.bgStarted = true
+	a.bgMu.Unlock()
+
+	if a.NotifyHub != nil {
+		waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
+		if err := a.NotifyHub.WaitReady(waitCtx); err != nil {
+			a.logger.Warn("notify hub not ready before startup timeout", "err", err)
+		}
+		waitCancel()
+		if a.Feed != nil {
+			a.Feed.Start()
+		}
+	}
+
+	if a.KagentRuntime != nil {
+		if err := a.KagentRuntime.Recover(ctx); err != nil {
+			a.logger.Warn("kagent startup recovery returned warning", "err", err)
+		}
+	}
+
+	if a.RoutinesScheduler != nil {
+		a.bgWG.Add(1)
+		go func() {
+			defer a.bgWG.Done()
+			a.RoutinesScheduler.Start(bgCtx)
+		}()
+	}
+
+	return nil
+}
+
+// Close gracefully stops background loops, unsubscribes live feeds, waits for kagent observers,
+// and drains telemetry.
+func (a *App) Close(ctx context.Context) {
+	a.bgMu.Lock()
+	cancel := a.bgCancel
+	a.bgCancel = nil
+	a.bgStarted = false
+	a.bgMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if a.Feed != nil {
+		a.Feed.Close()
+	}
+	if a.KagentRuntime != nil {
+		a.KagentRuntime.Close()
+	}
+	a.bgWG.Wait()
+	if a.ownsNotify && a.NotifyHub != nil {
+		a.NotifyHub.Close()
+	}
+	if a.Telemetry != nil {
+		a.Telemetry.Drain(ctx)
+	}
+}
+
+// ServeHTTP dispatches HTTP requests through the configured middleware and router.
+func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.handler.ServeHTTP(w, r)
+}
+
+func bodyLimitMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Upload and internal MCP routes enforce their own specific body limits.
+		if r.Body != nil &&
+			!strings.HasSuffix(r.URL.Path, "/logo") &&
+			!strings.Contains(r.URL.Path, "/attachments") &&
+			!strings.Contains(r.URL.Path, "/hosted-files") &&
+			!strings.Contains(r.URL.Path, "/registry/") &&
+			!strings.HasPrefix(r.URL.Path, "/api/v1/internal/") &&
+			r.URL.Path != "/faro/collect" {
+			r.Body = http.MaxBytesReader(w, r.Body, defaultMaxBodyBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				logger.Error("http handler panic", "panic", rec, "path", r.URL.Path, "stack", string(debug.Stack()))
+				WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+type mcpCatalogLister struct {
+	client *mcp.Client
+}
+
+func (l mcpCatalogLister) ListCatalogTools(ctx context.Context, endpointURL string, headers map[string]string) ([]kagent.CatalogTool, error) {
+	if l.client == nil {
+		return nil, nil
+	}
+	_, tools, err := l.client.ListTools(ctx, endpointURL, headers)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]kagent.CatalogTool, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, kagent.CatalogTool{
+			Name:        t.Name,
+			Description: t.Description,
+		})
+	}
+	return out, nil
+}

@@ -42,6 +42,7 @@ Repository layout:
 - `packages/` — Shared TypeScript libraries (`ui`, `wire`)
 - `harnesses/` — kagent Harness overlays and shims
 - `protocol/` — JSON Schema wire contracts and fixtures
+- `tests/` — Standalone integration, protocol contract (`tests/integration/`), and Chromium browser E2E (`tests/e2e/`, run via `scripts/e2e-browser.sh`) suites
 
 [API and CLI examples](docs/api.md) · [Domain model](docs/domain/README.md) · [Desktop builds](docs/clients.md) · [Harness authoring](docs/harnesses.md)
 

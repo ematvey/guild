@@ -57,8 +57,8 @@ feature lands once in the Work frontend (`client/`) and Go server (`server/`),
 and desktop and web both get it.
 
 **SRS-5 — Executors are a dispatch shape, not architectures.**
-Tool execution routes through one kagent/MCP dispatch contract (`server/internal/machines/`,
-`server/internal/kagent/`, `server/internal/mcptools/`) without forking the
+Tool execution routes through one kagent/MCP dispatch contract (`server/pkg/machines/`,
+`server/pkg/kagent/`, `server/pkg/mcptools/`) without forking the
 agent loop. Hosted execution runs in the kagent/Substrate Actor; paired-Machine
 execution dispatches through `/api/v1/internal/machine-tools` with static
 exec-policy and exact-call approval gates enforced before dispatch.
@@ -68,7 +68,7 @@ exec-policy and exact-call approval gates enforced before dispatch.
 **SRS-6 — Two executors.**
 Tool execution targets either `server` (hosted kagent/Substrate Actor and
 configured MCP servers through Agent Gateway) or `machine` (a paired Member
-Machine via `server/internal/machines/`). One Thread may invoke tools on both
+Machine via `server/pkg/machines/`). One Thread may invoke tools on both
 during a single Turn.
 
 **SRS-7 — Machine executor.**
@@ -80,7 +80,7 @@ the result over the same socket. A paired Machine is reachable only through a
 Project binding owned by the Thread's Member.
 
 - Every write, edit, and shell command claims a single-use exact-call approval
-  receipt captured at Turn admission (`server/internal/machines/approvals.go`).
+  receipt captured at Turn admission (`server/pkg/machines/approvals.go`).
 - Machine liveness is watched while suspended: socket loss resolves the call
   with an explicit error, and a connection change resolves as "outcome unknown"
   rather than silently re-running side-effecting tools.
@@ -155,7 +155,7 @@ The backend performs bundle hashing (sha256 over bundle bytes) and provenance
 sidecar writes for publish/install/uninstall. Desktop updater artifacts carry
 minisign signatures verified against the client's baked public key. The Go
 server checks GitHub metadata and serves only verified releases matching its
-embedded build version and commit (`server/internal/releases/`). Guild
+embedded build version and commit (`server/pkg/releases/`). Guild
 metadata lives in manifests and sidecars, never inside `SKILL.md`.
 
 **SRS-17 — Auth store.**
@@ -198,11 +198,11 @@ or `POST /api/v1/control/ws/ticket`); non-admin requests to `/api/v1/control/*`
 (outside `/auth/*` and `/health`) or Control Center WebSockets receive
 `403 Forbidden`.
 raw tokens never appear in the upgrade query string. Ticket state is in-memory
-(`server/internal/hub/tickets.go`). Session expiry mid-connection sends
+(`server/pkg/hub/tickets.go`). Session expiry mid-connection sends
 `auth_required` and closes.
 
 **SRS-22 — Sanity cap.**
-At most 32 sockets per user (`server/internal/hub/live.go`,
+At most 32 sockets per user (`server/pkg/hub/live.go`,
 `MAX_SOCKETS_PER_USER`); over-limit upgrades are rejected with an explicit
 error.
 
@@ -228,7 +228,7 @@ the last applied view.
 **SRS-25 — Log-then-broadcast.**
 A command (send, approval, project change) is written to the durable
 PostgreSQL log first; the commit fires PostgreSQL `NOTIFY` (such as
-`guild_thread_committed`), and the hub feed (`server/internal/hub/feed.go`)
+`guild_thread_committed`), and the hub feed (`server/pkg/hub/feed.go`)
 re-captures and broadcasts authorized frames to every socket of the Member.
 PostgreSQL is the source of truth; the socket is fan-out only.
 
@@ -254,14 +254,14 @@ Live tables (defined by embedded, checksummed migrations in
 
 **SRS-27 — PostgreSQL holds usage and analytics.**
 `usage_events` persists kagent-reported Task input and output token counts
-once per execution in PostgreSQL (`server/internal/analytics/`), preserving
+once per execution in PostgreSQL (`server/pkg/analytics/`), preserving
 unknown readings as unknown rather than zero. Usage dashboards
 (`/api/v1/usage*`), Activity conversation totals (`/api/v1/activity/conversations*`),
 and Skill `read_stats` query PostgreSQL directly. Agent Gateway remains
 authoritative for provider spend and quotas.
 
 **SRS-28 — Object storage holds the bytes.**
-S3-compatible object storage (such as RustFS via `server/internal/s3/`) stores
+S3-compatible object storage (such as RustFS via `server/pkg/s3/`) stores
 registry Skill bundles (`registry/{org}/{kind}/{slug}/{version}/{sha256}.tar.gz`),
 Thread attachments, and tool artifacts. Clients never hold object-store
 credentials; downloads go through member-authenticated HTTP endpoints or
@@ -277,7 +277,7 @@ without duplicating execution.
 ## 7. WS protocol
 
 Per `protocol/socket.schema.json`, `client/crates/protocol/src/ws.rs`,
-`packages/wire/`, and `server/internal/hub/`.
+`packages/wire/`, and `server/pkg/hub/`.
 JSON text frames, internally tagged by `type` (snake_case).
 
 **SRS-30 — Frames.**
@@ -323,7 +323,7 @@ rather than re-executing.
 **SRS-33 — Route families.**
 Guild HTTP API routes live under `/api/v1` (with `/api/v1/work` compatibility
 and `/api/v1/control` Control Center contract), registered in
-`server/internal/httpapi/server.go`:
+`server/pkg/httpapi/server.go`:
 
 - Health: `GET /api/v1/health`.
 - Auth and identity (Keycloak OIDC SSO): `/api/v1/auth/oidc/{status,login,callback}`,
@@ -384,7 +384,7 @@ connection (`chat.delta`, `chat.done` — mapped in
 
 ## 10. Tool artifacts
 
-Per `server/internal/threads/`.
+Per `server/pkg/threads/`.
 
 **SRS-35 — Tool results stay inline.**
 A tool outcome becomes a `ThreadEvent::ToolResult` with bounded content. Full
@@ -445,18 +445,18 @@ Hindsight owns private and published remembered context behind Agent Gateway.
 
 ## 12. MCP and tool governance
 
-Per `server/internal/mcp/`, `server/internal/mcptools/`, and
-`server/internal/machines/`.
+Per `server/pkg/mcp/`, `server/pkg/mcptools/`, and
+`server/pkg/machines/`.
 
 **SRS-43 — Organization and personal MCP separation.**
 Organization MCP endpoints run behind Agent Gateway and authenticate Actor
 calls with Substrate Actor JWTs and optional RFC 8693 token exchange. Member
-personal MCP connections are managed in Guild (`server/internal/mcp/`) and
+personal MCP connections are managed in Guild (`server/pkg/mcp/`) and
 exposed to hosted Turns through one member-filtered Gateway route
 (`/api/v1/internal/personal-mcp`).
 
 **SRS-44 — App data functions.**
-Published Apps (`server/internal/apps/`) declare typed, bounded data
+Published Apps (`server/pkg/apps/`) declare typed, bounded data
 functions targeting supported Gateway MCP tools. Functions execute under the
 viewer's own reach, enforce per-Member rate limits and response size caps,
 and require version-scoped viewer confirmation for `write`-class,
@@ -484,7 +484,7 @@ where live display applies.
 **SRS-48 — Org scoping on every store call.**
 Every store query scopes to the caller's `org_id` (and `user_id` where
 Member-owned), and every HTTP handler resolves the caller through the
-session/API-key middleware first (`server/internal/auth/`); a foreign Thread,
+session/API-key middleware first (`server/pkg/auth/`); a foreign Thread,
 Project, Machine, App, Routine, or attachment returns 404/403, never a data
 leak.
 
@@ -500,7 +500,7 @@ paired-Machine tool execution is confined to the bound Project root with
 symlink escape checks; shell execution (`project_exec`) requires
 `GUILD_ALLOW_SHELL_TOOLS=1`, passes the static rules parsed at server startup
 from `server/assets/exec_policy_base.rules`
-(`server/internal/machines/execpolicy.go`), and claims an exact-call approval.
+(`server/pkg/machines/execpolicy.go`), and claims an exact-call approval.
 
 **SRS-51 — Token and ticket hygiene.**
 Session tokens are opaque, sha256-hashed at rest, 30-day sliding expiry, and
@@ -518,7 +518,7 @@ errors rather than crashing the server.
 
 **SRS-53 — One HTTP error envelope.**
 Every `/api/v1` error returns `{"error": {"code", "message"}}` with an
-accurate HTTP status (`server/internal/httpapi/`); JSON-RPC uses standard
+accurate HTTP status (`server/pkg/httpapi/`); JSON-RPC uses standard
 error codes with protocol errors distinguishable from tool errors.
 
 **SRS-54 — Idempotent admission and replay safety.**

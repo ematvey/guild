@@ -19,5 +19,5 @@ if [[ "${GUILD_SKIP_WEB_BUILD:-0}" != "1" ]]; then
 fi
 
 echo "==> Running full Chromium E2E browser test suite..."
-cd "$ROOT/server"
-GUILD_BROWSER_E2E=1 go test -v -count=1 -timeout 10m ./internal/httpapi -run TestFullAppBrowserSmoke
+cd "$ROOT/tests"
+GUILD_BROWSER_E2E=1 go test -v -count=1 -timeout 10m ./e2e/...

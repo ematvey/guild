@@ -193,7 +193,7 @@ For a published preview, create its pending pin before the Helm upgrade.
 The Go server (`server/`, `Dockerfile.server`) builds both SPAs in the `webui`
 stage and serves them from `/app/client/dist` (`GUILD_WEB_DIST`) and
 `/app/controlcenter/dist` (`GUILD_CONTROL_DIST`) inside the image
-(`server/internal/web/`):
+(`server/pkg/web/`):
 
 - **A local `vite build` (or any edit under `client/` or `controlcenter/`) does
   NOT change what the cluster serves.** The running pod serves whatever was

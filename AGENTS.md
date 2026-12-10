@@ -35,10 +35,10 @@ only what the repo cannot tell you.
   New display state gets a frame variant in `protocol/socket.schema.json`
   (the contract) with a fixture in `protocol/fixtures/socket.ServerFrame.json`,
   the matching variant in `client/crates/protocol/src/ws.rs`, `packages/wire/src/types.ts`,
-  and `server/internal/hub/`, its tag in `SERVER_TAG_NAMES`
+  and `server/pkg/hub/`, its tag in `SERVER_TAG_NAMES`
   (`packages/wire/src/parse.ts`), a PostgreSQL `NOTIFY` channel, a feed handler,
   and its place in the sync gate's deferred-frame classification in
-  `server/internal/hub/` (held during a `sync` bracket or not).
+  `server/pkg/hub/` (held during a `sync` bracket or not).
   The client applies the frame; it never re-fetches.
 - **The server pushes all operational, status and chat state; clients never
   poll for it.** Machine online/offline, run status, unread, approvals,
@@ -134,7 +134,7 @@ only what the repo cannot tell you.
 ## Traps
 
 - **Wire types are hand-written**: `packages/wire` on the TypeScript side,
-  `client/crates/protocol/src` on the Rust side, and Go types in `server/internal/hub/`,
+  `client/crates/protocol/src` on the Rust side, and Go types in `server/pkg/hub/`,
   all from `protocol/*.schema.json`. Nothing generates TypeScript or Go from Rust.
   A shipped shape leaves only through its `protocol/deprecations.json` cooldown
   (see `docs/clients.md` §4).
