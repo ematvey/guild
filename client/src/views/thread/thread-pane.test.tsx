@@ -88,3 +88,17 @@ describe("ThreadPane turn folding", () => {
 it("leaves memory out of the message footer", () => {
   expect(render(false)).not.toContain("Remember privately");
 });
+
+it("wraps markdown tables inside a horizontal scroll container with cell-code wrapping", () => {
+  const tableBlocks: RenderBlock[] = [
+    {
+      kind: "text",
+      key: "t-md",
+      text: "| Family | Target | Verified |\n| --- | --- | --- |\n| `clickhouse-{au,ca,eu,ru,us}` | `analytics.example.com` | yes |",
+    },
+  ];
+  const html = render(false, { blocks: tableBlocks });
+  expect(html).toContain('class="my-2 w-full max-w-full overflow-x-auto"><table>');
+  expect(html).toContain("[&amp;_td_code]:[overflow-wrap:anywhere]");
+  expect(html).not.toContain("[&amp;_table]:block");
+});

@@ -969,9 +969,7 @@ function ThreadView(props: ThreadProps) {
                   of its own; the preview pane carries the minimum width. It is
                   the positioning box for the composer, so the card stays under
                   the chat and not under the pane. */}
-              <div
-                className={`guild-chat-surface relative flex min-h-0 min-w-0 flex-1 flex-col bg-background ${!isMobile && !sidebarState.collapsed ? "[--chat-column-width:58rem]" : ""}`}
-              >
+              <div className="guild-chat-surface relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
                 <ThreadHeader
                   onOpenDrawer={openDrawerFromContent}
                   chatId={viewChatId}

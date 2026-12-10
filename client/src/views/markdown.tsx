@@ -66,6 +66,14 @@ export const mdComponents: Components = {
       className="my-2 max-h-[28rem] max-w-full rounded-lg border border-border object-contain"
     />
   ),
+  // Keep <table> as a native table inside a scroll wrapper so columns share
+  // the container width and wrap properly, while genuinely wide tables still
+  // scroll horizontally inside the chat column.
+  table: ({ node: _node, children, ...rest }) => (
+    <div className="my-2 w-full max-w-full overflow-x-auto">
+      <table {...rest}>{children}</table>
+    </div>
+  ),
 };
 
 /// Markdown body class shared by text blocks, tool-card excerpts and the
@@ -79,12 +87,11 @@ export const MD_CLASS =
 // child; non-markdown blocks carry WRAP_ANYWHERE explicitly.
 export const WRAP_ANYWHERE = "[overflow-wrap:anywhere]";
 
-/// GFM tables: block-level so wide tables scroll horizontally inside the
-/// chat column instead of squishing; cell padding keeps adjacent columns
-/// visually separated.
-/// MD_CLASS sets `overflow-wrap:anywhere`, which drops every cell's minimum
-/// width to one character and lets the auto layout crush short columns into
-/// vertical letters; tables take `break-word` instead, so a column never
-/// gets narrower than its longest word.
+/// GFM tables: native table layout inside mdComponents' horizontal-scroll
+/// wrapper so columns share the chat column width and wrap cleanly.
+/// MD_CLASS sets `overflow-wrap:anywhere`, which lets auto table layout crush
+/// short prose columns into vertical letters; cells use `break-word` for prose
+/// while inline code and links inside cells use `anywhere` so long identifiers
+/// and hostnames wrap instead of blowing out column widths.
 export const MD_TABLE_CLASS =
-  "[&_table]:my-2 [&_table]:block [&_table]:w-full [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:[overflow-wrap:break-word] [&_table]:text-base [&_th]:border-b-2 [&_th]:border-border [&_th]:px-3 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_td]:border-t [&_td]:border-border [&_td]:px-3 [&_td]:py-1.5 [&_td]:align-top [&_tbody_tr:nth-child(even)]:bg-muted/40";
+  "[&_table]:w-full [&_table]:border-collapse [&_table]:text-base [&_table]:[overflow-wrap:break-word] [&_th]:border-b-2 [&_th]:border-border [&_th]:px-3 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_th_code]:[overflow-wrap:anywhere] [&_td]:border-t [&_td]:border-border [&_td]:px-3 [&_td]:py-1.5 [&_td]:align-top [&_td_code]:[overflow-wrap:anywhere] [&_td_a]:[overflow-wrap:anywhere] [&_tbody_tr:nth-child(even)]:bg-muted/40";
