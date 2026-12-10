@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
@@ -225,6 +226,11 @@ func (p *plan) applySettings(agentDir string) error {
 	if thinking := cmpOr(p.thinking, os.Getenv("PRIME_THINKING")); thinking != "" {
 		settings["defaultThinkingLevel"] = thinking
 	}
+	if depth, ok := envNonNegativeInt("RLM_MAX_DEPTH"); ok {
+		settings["rlmMaxDepth"] = depth
+	} else {
+		delete(settings, "rlmMaxDepth")
+	}
 	settings["mcpServers"] = p.mcp
 	return writeJSON(path, settings)
 }
@@ -273,10 +279,21 @@ func cmpOr(a, b string) string {
 
 func envInt(key string, fallback int) int {
 	if raw := os.Getenv(key); raw != "" {
-		var value int
-		if _, err := fmt.Sscanf(raw, "%d", &value); err == nil && value > 0 {
+		if value, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && value > 0 {
 			return value
 		}
 	}
 	return fallback
+}
+
+func envNonNegativeInt(key string) (int, bool) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return 0, false
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		return 0, false
+	}
+	return value, true
 }

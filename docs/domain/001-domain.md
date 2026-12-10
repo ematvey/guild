@@ -9,12 +9,14 @@ A Member signs in through Keycloak OIDC and submits a message to a Thread. The G
 ```mermaid
 flowchart LR
   M[Member] --> T[Guild Thread]
-  T -->|admission| K[kagent Task and Session]
-  K --> G[Agent Gateway]
+  M -->|OAuth connect & direct MCP| GG[Guild Gateway]
+  T -->|admission| AG[Agent Gateway]
+  AG --> K[kagent Task and Session]
   K --> S[Substrate Actor]
+  S -->|models & curated tools| GG
+  S -->|memory| H[Hindsight memory]
   K -->|updates| T
   T --> PG[PostgreSQL]
-  T --> H[Hindsight memory]
   T -->|Thread events and Run| C[Clients]
 ```
 
@@ -24,9 +26,9 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Org | The tenant that owns Guild records, workspace settings, and member access | Created automatically on first SSO sign-in using `GUILD_ORG_NAME`. Model routing, spend, and provider credentials belong to Agent Gateway and kagent | Tenant isolation and attribution |
-| Member | One person in an Org, authenticated through Keycloak OIDC | Role (`admin` or `member`) is synced from Keycloak's configured admin role (`guild-admin` by default). Revoking a member's credentials revokes all Guild sessions and keys at once (see 002) | Every action and every token is attributed to someone |
-| Team | A group of Members synced from Keycloak OIDC `groups` claims | Membership follows Keycloak on sign-in and token refresh. Used for sharing grants, Skill ownership, and usage attribution | Sharing and usage reporting at a group level |
+| Org | The tenant that owns Guild records, workspace settings, and member access | Created automatically on first SSO sign-in using `GUILD_ORG_NAME`. Integration records, model aliases, and spend policies remain scoped to their Org | Tenant isolation and attribution |
+| Member | One person in an Org, authenticated through Keycloak OIDC | Role (`admin` or `member`) is synced read-only from Keycloak's configured admin role (`guild-admin` by default). Revoking a member's credentials revokes all Guild sessions and keys at once (see 002) | Every action and every token is attributed to someone |
+| Team | A group of Members synced read-only from Keycloak OIDC `groups` claims | Membership follows Keycloak on sign-in and token refresh and is not edited locally in Guild. Used for Integration audiences, required personal connections, sharing grants, App access simulation, Skill ownership, and usage attribution | Sharing, tool provisioning, and usage reporting at a group level |
 | Agent | A kagent Agent registered in the cluster (Guild-managed or external) and its Guild metadata record | Control Center configures the default kagent Agent for new Threads and the separate kagent Agent for Routines. Guild edits only Guild-provisioned Agents and AgentTemplates | Consistent hosted execution across Threads and Routines |
 | Memory bank | A Hindsight collection used for durable remembered context | Private banks are scoped to the Org, Agent, and Member. Explicitly published banks are scoped to the Org and Agent | Context that outlives one Thread |
 | Thread | One conversation for a Member | Binds to a kagent Agent and Session, and optionally to a paired-Machine Project. The Member owns writes. Guild projects events from its kagent Session and retains durable transcript history in PostgreSQL | Privacy, history and live display |
@@ -35,8 +37,8 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 | Turn | One piece of Agent work on a Thread | Guild links a hosted Turn to a kagent Task, assembles per-Turn system instructions, and observes it through completion or interruption | Work attributed to an Agent and Member |
 | Task | kagent execution for a hosted Turn | Owns model and tool progress, approvals, context occupancy reporting, and terminal output | Execution and durability |
 | Run | Guild representation of a Turn or Routine execution | Records the trigger, Member, status, token usage, and terminal summary in PostgreSQL. Guild projects a terminal outcome once | Activity and history |
-| Tool call | An invocation and its result | Executes through a configured MCP server, Guild Actor tool, or paired Machine. Paired-Machine write, edit, and shell tools apply static policy and exact-call approval where required | Work outside the model |
-| Executor | Where the action runs | Hosted execution uses the kagent Actor or a configured MCP server through Agent Gateway. A paired Machine is scoped to its Member and Project | Execution placement |
+| Tool call | An invocation and its result | Executes through Guild Gateway (curated org or per-user OAuth MCP), Guild Actor tools, or paired Machine. Paired-Machine write, edit, and shell tools apply static policy and exact-call approval where required | Work outside the model |
+| Executor | Where the action runs | Hosted execution uses the kagent Actor or a configured MCP server through Guild Gateway. A paired Machine is scoped to its Member and Project | Execution placement |
 | Approval | A decision required before a pending tool call can proceed | Interactive Threads record the Member’s decision and forward it to the active Task. Exact-call receipts authorize one gated dispatch. Unattended Routine runs auto-deny | Human control of tool actions |
 | Machine | One paired desktop host that can run tools | Belongs to one Member and is identified by a hardware fingerprint. It is online only while it holds its live socket slot. A tool call on an offline Machine fails explicitly | The Member's own files and environment |
 | Project | A named folder on one Machine | Belongs to one Member. One live Project per (Machine, folder). Archiving frees the folder. A Machine with bound Projects cannot be removed | Gives a Thread its working directory and `AGENTS.md` instructions |
@@ -44,19 +46,20 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 | Occurrence | Guild record of one Routine execution | Links the Routine to its projected Run, scheduled time, and delivery outcome | Delivery and execution history |
 | Notice | One item in a Member's inbox: a routine failure, routine pause, or agent notice | Per Member, with a read marker | Tells a person what happened without them asking |
 | Attachment | A file carried by a message or staged by an Agent | Guild stores the object in S3-compatible storage and checks Thread access when serving it | File sharing through conversations |
-| App | A published HTML view with named data functions | Owned by the Member the publishing Thread acts for. Data functions run through Agent Gateway under the viewer's reach and confirmation grants | Live interactive views that outlast a Thread |
+| App | A published HTML view with named safe (`read`-class) data functions | Owned by the Member the publishing Thread acts for. Data functions execute only safe read-only tools through Guild Gateway under the viewer's reach with no confirmations | Live interactive views that outlast a Thread |
 | Skill | A versioned English instruction bundle (`SKILL.md` and supporting files) | Published content-addressed by sha256 in the Org registry, discovered per Turn, tracked in PostgreSQL, and synced to paired Machines | Reusable procedures with provenance |
 
 ## Configuration ownership
 
 | Part | Owner |
 | --- | --- |
-| Identity, admin roles (`guild-admin`), and group membership (`groups` → Teams) | Keycloak OIDC |
+| Identity, active status, admin roles (`guild-admin`), and group membership (`groups` → Teams) | Keycloak OIDC (projected read-only into Guild and Guild Gateway) |
 | OIDC issuer, client credentials, claim mapping, and application origin | Deployment configuration |
-| Threads, Turn queue, Routines and durable schedules, Projects, Machines, Apps, Skills, Usage/Activity totals, and live client state | Guild (`guild-server` + PostgreSQL + S3 object storage) |
-| Agent instructions, ModelConfig, Harnesses, and hosted tool bindings | kagent deployment resources |
-| Model upstreams, provider credentials, spend, quotas, and MCP routes | Agent Gateway |
-| Private and published memory | Hindsight, with scope chosen by Guild |
+| Threads, Turn queue, Routines and durable schedules, Projects, Machines, Apps, Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) |
+| Hosted LLM routing, provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & Substrate Actor MCP dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
+| kagent A2A/gRPC admission and Hindsight MCP lifecycle gate | Agent Gateway |
+| Agent instructions, ModelConfig, Harnesses, execution Sessions and Tasks | kagent and Substrate |
+| Private and published memory | Hindsight, with scope chosen by admission and actor identity |
 
 ## Glossary
 

@@ -47,6 +47,78 @@ type primePendingTurn struct {
 	span   trace.SpanContext
 }
 
+type primeActiveTask struct {
+	mu         sync.Mutex
+	primeID    a2a.TaskID
+	canceled   bool
+	cancelSent bool
+	settled    bool
+	ready      chan struct{}
+	readyOnce  sync.Once
+}
+
+func newPrimeActiveTask() *primeActiveTask {
+	return &primeActiveTask{ready: make(chan struct{})}
+}
+
+func (a *primeActiveTask) setPrimeID(id a2a.TaskID) (shouldCancel bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.primeID != "" {
+		return false
+	}
+	a.primeID = id
+	a.readyOnce.Do(func() { close(a.ready) })
+	if a.canceled && !a.cancelSent && !a.settled {
+		a.cancelSent = true
+		return true
+	}
+	return false
+}
+
+func (a *primeActiveTask) finish(terminal bool) (cancelID a2a.TaskID) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.settled = true
+	a.readyOnce.Do(func() { close(a.ready) })
+	if !terminal && a.primeID != "" && !a.cancelSent {
+		a.cancelSent = true
+		return a.primeID
+	}
+	return ""
+}
+
+func (a *primeActiveTask) requestCancel(ctx context.Context) a2a.TaskID {
+	a.mu.Lock()
+	a.canceled = true
+	if a.settled || a.cancelSent {
+		a.mu.Unlock()
+		return ""
+	}
+	if a.primeID != "" {
+		a.cancelSent = true
+		id := a.primeID
+		a.mu.Unlock()
+		return id
+	}
+	ready := a.ready
+	a.mu.Unlock()
+
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		return ""
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.settled || a.cancelSent || a.primeID == "" {
+		return ""
+	}
+	a.cancelSent = true
+	return a.primeID
+}
+
 type primeExecutor struct {
 	url               string
 	token             string
@@ -54,6 +126,7 @@ type primeExecutor struct {
 	tasks             *taskstore.Store
 	lifecycle         *mcp.LifecycleActions
 	pendingTurns      sync.Map
+	activeTasks       sync.Map
 	modelProxy        *modelContextProxy
 	logger            *slog.Logger
 	captureBytes      int
@@ -155,6 +228,17 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 			return
 		}
 		defer client.Destroy()
+		active := newPrimeActiveTask()
+		p.activeTasks.Store(ec.TaskID, active)
+		var terminal bool
+		defer func() {
+			p.activeTasks.Delete(ec.TaskID)
+			if primeID := active.finish(terminal); primeID != "" {
+				if err := p.cancelPrime(context.WithoutCancel(ctx), primeID); err != nil && p.logger != nil {
+					p.logger.Warn("cancel prime-agent task after incomplete stream", "task_id", primeID, "error", err)
+				}
+			}
+		}()
 		message := *ec.Message
 		message.TaskID = ""
 		message.ContextID = ec.ContextID
@@ -171,6 +255,16 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 				}
 				yield(nil, fmt.Errorf("prime-agent stream: %w", err))
 				return
+			}
+			if primeID := primeTaskID(event); primeID != "" && active.setPrimeID(primeID) {
+				go func(id a2a.TaskID) {
+					if err := p.cancelPrime(context.WithoutCancel(ctx), id); err != nil && p.logger != nil {
+						p.logger.Warn("cancel prime-agent task", "task_id", id, "error", err)
+					}
+				}(primeID)
+			}
+			if isTerminalEvent(event) {
+				terminal = true
 			}
 			switch value := event.(type) {
 			case *a2a.TaskArtifactUpdateEvent:
@@ -259,8 +353,70 @@ func (p *primeExecutor) emitCompactionFailure(ec *a2asrv.ExecutorContext, err er
 	_ = yield(status, nil)
 }
 
-func (p *primeExecutor) Cancel(context.Context, *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
-	return func(func(a2a.Event, error) bool) {}
+func (p *primeExecutor) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		if ec != nil {
+			if raw, ok := p.activeTasks.Load(ec.TaskID); ok {
+				active := raw.(*primeActiveTask)
+				if primeID := active.requestCancel(ctx); primeID != "" {
+					if err := p.cancelPrime(ctx, primeID); err != nil && p.logger != nil {
+						p.logger.WarnContext(ctx, "cancel prime-agent task failed", "task_id", primeID, "error", err)
+					}
+				}
+			}
+		}
+		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCanceled, nil), nil)
+	}
+}
+
+func (p *primeExecutor) cancelPrime(ctx context.Context, primeID a2a.TaskID) error {
+	cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	client, err := p.dial(cancelCtx)
+	if err != nil {
+		return fmt.Errorf("dial prime-agent: %w", err)
+	}
+	defer client.Destroy()
+	cancelCtx = a2aclient.AttachServiceParams(cancelCtx, a2aclient.ServiceParams{
+		"authorization": {"Bearer " + p.token},
+	})
+	_, err = client.CancelTask(cancelCtx, &a2a.CancelTaskRequest{ID: primeID})
+	return err
+}
+
+func primeTaskID(event a2a.Event) a2a.TaskID {
+	switch e := event.(type) {
+	case *a2a.Task:
+		return e.ID
+	case *a2a.TaskStatusUpdateEvent:
+		return e.TaskID
+	case *a2a.TaskArtifactUpdateEvent:
+		return e.TaskID
+	case *a2a.Message:
+		return e.TaskID
+	default:
+		return ""
+	}
+}
+
+func isTerminalState(state a2a.TaskState) bool {
+	switch state {
+	case a2a.TaskStateCompleted, a2a.TaskStateFailed, a2a.TaskStateCanceled, a2a.TaskStateRejected:
+		return true
+	default:
+		return false
+	}
+}
+
+func isTerminalEvent(event a2a.Event) bool {
+	switch e := event.(type) {
+	case *a2a.Task:
+		return isTerminalState(e.Status.State)
+	case *a2a.TaskStatusUpdateEvent:
+		return isTerminalState(e.Status.State)
+	default:
+		return false
+	}
 }
 
 // Cleanup runs after the task store commits the terminal task state and before

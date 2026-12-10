@@ -6,20 +6,22 @@ Capabilities cover hosted model routing, paired-Machine Project tools, Guild Act
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Provider and Gateway route | An upstream model service and routing policy | Owned and configured by Agent Gateway, including provider credentials, spend tracking, and quota enforcement | Centralized model governance without secrets in Guild |
-| ModelConfig | A kagent model resource | Links an `AgentTemplate` to an Agent Gateway model route | Selects the model for hosted Turns and Routines |
-| Usage event | Token counts attributed to work | Projected from kagent Task usage (`https://kagent.dev/extensions/usage/v1`) and aggregated in PostgreSQL | Usage and Activity reporting |
-| Tool | One capability an Agent can call | Built-in runtime tools, paired-Machine Project tools, Guild Actor tools, organization MCP tools, or Member personal MCP tools | Everything an Agent does outside the model |
-| Personal MCP connection | A Member-configured remote MCP server | Stored per Member with AES-256-GCM encrypted credentials in PostgreSQL; exposed to hosted Turns through one member-filtered Gateway route | Member-owned tools under strict isolation |
+| Provider and Guild Gateway route | An upstream model service and routing policy | Owned and configured by Guild Gateway (`cmd/guild-gateway`, separate pod set), including encrypted provider credentials, Org model aliases, spend tracking, and quota enforcement | Centralized model governance isolated from Guild Server |
+| ModelConfig | A kagent model resource | Links an `AgentTemplate` to Guild Gateway's LLM endpoint | Selects the model for hosted Turns and Routines |
+| Usage event | Token counts and spend attributed to work | Recorded authoritatively in PostgreSQL by Guild Gateway per Org, Member, Team, and model and projected for Guild Usage & Activity reporting | Spend enforcement, usage, and Activity reporting |
+| Tool | One capability an Agent can call | Built-in runtime tools, paired-Machine Project tools, Guild Actor tools, organization MCP tools, or Member personal OAuth MCP tools | Everything an Agent does outside the model |
+| Integration | A third-party service configured in Guild Gateway (org-shared or per-user OAuth MCP) | Off until an admin enables it; carries an IdP-Team audience, optional per-Team required-connection policy, and per-tool curation; secrets and Member OAuth tokens are encrypted inside Guild Gateway | Org and personal data sources, under Org control |
 | Skill | A versioned English instruction bundle (`SKILL.md` and supporting files) | Published content-addressed by sha256 in the Org registry, discovered per Turn, tracked in PostgreSQL `read_stats`, and synced to paired Machines | Reusable procedures with provenance |
 | Generated UI | Interactive components in an `openui` fenced block | OpenUI fence grammar and component guidance inject automatically per Turn via `{{GUILD_INSTRUCTIONS}}` when enabled | Rich structured replies and interactive forms |
-| App | A published HTML view with named live data functions | Owned by the Member the publishing Thread acts for; functions execute via Agent Gateway under viewer reach and version-scoped grants | Live views of org data that outlast a Thread |
-| Data function | One named Gateway tool call declared by an App | Fixed tool and argument template with typed, bounded parameters; runs under the viewer's own reach with confirmation for writes | Safe, auditable live data access from sandboxed pages |
-| Registry item | A reviewed Org catalog entry (such as a `skill`) | Unique per `(Org, kind, slug)`; approval covers one version and sha256 | Reviewed catalog for installable bundles |
+| App | A published HTML view with named safe (`read`-class) live data functions | Owned by the Member the publishing Thread acts for; functions execute only safe read-only tools via Guild Gateway under viewer reach with no confirmations; displays per-Member readiness and owner per-Team simulation | Live views of org data that outlast a Thread |
+| Data function | One named safe (`read`-class, non-`always_ask`) Gateway tool call declared by an App | Fixed tool and argument template with typed, bounded parameters; runs under the viewer's own reach and personal connection with no confirmation dialogs | Safe, non-destructive, auditable live data access from sandboxed pages |
+| Registry item | A reviewed Org catalog entry (such as a `skill` or `integration`) | Unique per `(Org, kind, slug)`; approval covers one version and sha256 | Reviewed catalog for installable bundles |
 
-## Models and Agent Gateway
+## Models and Guild Gateway
 
-Agent Gateway owns all LLM proxying, provider credentials, model routing, spend accounting, and quota enforcement. Guild does not proxy raw LLM APIs or expose a Member model picker. Each kagent `AgentTemplate` references a `ModelConfig` targeting an Agent Gateway route. Guild persists kagent-reported Task token counts in PostgreSQL to power `/api/v1/usage*` and `/api/v1/activity/conversations*`, keeping unknown token counts distinct from zero.
+Guild Gateway (`cmd/guild-gateway`) runs as a semi-independent Go process and separate pod set within the Guild deployment. It owns the **Hosted LLM Gateway** (OpenAI-compatible `/v1/models`, `/v1/chat/completions`, `/v1/responses` and Anthropic-compatible `/v1/messages`), upstream provider API keys, Org model aliases, streaming, spend limits, and authoritative PostgreSQL usage and cost accounting. kagent Agents (via `ModelConfig`), Guild title/judge helpers, and external OIDC/API-key clients route model traffic through Guild Gateway. Guild's Usage UI reads those PostgreSQL aggregates, keeping unknown token counts distinct from zero.
+
+Agent Gateway stays slim for kagent A2A/gRPC admission and Hindsight MCP lifecycle gating; Guild Gateway owns model routing, spend accounting, and Integration tool provisioning.
 
 ## Paired-Machine Project Tools
 
@@ -41,15 +43,30 @@ Hosted Agents call Guild-owned capabilities through `/api/v1/internal/guild-tool
 - **App authoring and execution:** `list_apps`, `read_app`, `publish_app`, `set_app_access`, and `call_app` manage Apps visible to the active Member. Publishing pushes live `app_list` frames over the member WebSocket.
 - **Skills:** Discover, read (`read_skill`), install, and publish (`push_skill`) Org Skills on behalf of the active Member.
 
-## Organization and Personal MCP Connections
+## Integrations and Tool Gateway (`cmd/guild-gateway`)
 
-Organization MCP endpoints run behind Agent Gateway and authenticate Actor calls using Substrate Actor JWTs and optional RFC 8693 token exchange (`GUILD_CORPORATE_MCP_AUDIENCE`).
+Guild Gateway (`cmd/guild-gateway`) is the single Tool Gateway and Integrations runtime for both hosted kagent Agents (via its Substrate Actor MCP listener, verifying `ActorJWT` directly via kagent `ResolveAgentIdentity` + `kagent_identity.session_owner`) and external MCP clients such as IDEs and CLIs (via its direct OIDC MCP listener, authenticated against the Org's Keycloak OIDC realm). Guild Gateway uses its own encryption key (`GATEWAY_MASTER_KEY_HEX`) and database role so Guild Server never holds connector secrets, provider API keys, or Member OAuth refresh tokens.
 
-Members manage their own personal MCP connections in Guild Settings (`/api/v1/mcp/servers`, `/api/v1/mcp/oauth/start`, `/api/v1/mcp/oauth/complete`, `/api/v1/mcp/probe`, `/api/v1/mcp/servers/:id/tools`):
+An Integration uses a built-in manifest, an imported MCP catalog definition (including vendor remote and self-hosted containerized entries from `obot-platform/mcp-catalog`, explicitly excluding third-party vendor-hosted cloud proxies), or an approved registry bundle naming an MCP server. Guild Gateway discovers its Tools live, enforces SSRF validation on upstream URLs, and tracks each Tool's class (`read`, `write`, or `admin`).
 
-- Connections support static headers or OAuth browser authorization with dynamic client registration and automatic token refresh.
-- Server URLs pass SSRF validation (`GUILD_MCP_ALLOWED_HOSTS` / private-IP guard), and credentials are encrypted at rest with AES-256-GCM in PostgreSQL.
-- Hosted Turns reach the active Member's enabled personal MCP servers through one member-filtered Agent Gateway route (`/api/v1/internal/personal-mcp`, Actor JWT audience `guild-personal-mcp`). Guild verifies the Actor's active Session and owning Member, namespaces tools by connection, injects only that Member's credentials, and enforces revocation immediately.
+An Integration row is one instance of a kind (`kind`, instance `name` slug, admin `label`). One kind runs any number of instances (such as five regional analytics clusters), each with its own URL, credentials, Tool curation, Keycloak-Team audience, and grants.
+
+Control Center hosts the **Admin Integrations UI** backed by Guild Gateway:
+
+- Admins browse the catalog, configure Integration instances (shared org credentials, OAuth 2.1 Dynamic Client Registration, or Static OAuth client credentials), test connections, and inspect `integration.tool_called` audit logs.
+- Admins curate every discovered Tool (enabled/disabled, `read`/`write`/`admin` class, and approval rule) and bind Integrations to **Keycloak Teams** (audience + ceiling) and **Team-required personal connection lists** (which per-user OAuth Integrations each Team is expected to connect).
+- Control Center displays an **Effective Member-to-Tool Access view** showing which Members have access to which Tools based on their projected Keycloak Teams and Roles, Integration audiences, tool curation, and personal OAuth connection state.
+
+The slugs `catalog`, `connect`, and `sources` are reserved addresses of the Control Center Integrations page.
+
+Work hosts the **Member Connections & Onboarding UI** focused on every Member connecting their own accounts for the per-user OAuth Integrations dictated for their Keycloak Team(s):
+
+- A first-run **Onboarding screen** presents the Integrations required for the Member's Team(s) with one-click OAuth 2.1 (PKCE, DCR, or Static OAuth) connection controls.
+- A dedicated **Connections** section in Work lists all Integrations available to the Member's Teams, clearly separates required vs optional connections, and carries a live **notification counter badge** (pushed over the member WebSocket via `member_connections`) reminding the Member how many required Team Integrations are unconnected or need re-authorization.
+- Browser OAuth callbacks land directly on Guild Gateway (`/oauth/mcp/callback`), which validates state/PKCE, stores encrypted refresh/access tokens in its isolated vault, probes live tool discovery, and notifies Guild Server to push updated connection status and badge counts to the Member's sockets.
+- Connected personal Integrations are available automatically to that Member's hosted Turns (through Guild Gateway's Actor MCP endpoint) and to that Member's direct OIDC MCP clients (through Guild Gateway's direct OIDC MCP endpoint), strictly scoped to that Member. Non-human (`bot`) Actors never receive personal OAuth Integrations.
+
+Each Integration namespaces its Tools as `<slug>_<tool>` and propagates runtime trace context so connector spans join the Task trace.
 
 ## Skills
 
@@ -86,19 +103,23 @@ A block behaves as a single-turn dialog: once a subsequent Member message appear
 
 An App is an HTML bundle with declared live data functions published by an Agent through `/api/v1/internal/guild-tools` (`publish_app`, `read_app`, `list_apps`, `set_app_access`, `call_app`). Every publish creates a new version and pushes `app_list` live over the member WebSocket.
 
+- **Safe tools only (no confirmations):** `publish_app` checks every data function against the publisher's reach and validates that every referenced tool is **safe** (`read`-class and not curated `always_ask`). Any `write`-class, `admin`-class, or confirmation-gated tool is refused at publish and at runtime; Apps never display confirmation dialogs or store standing App grants.
+- **Member access visibility:** The Apps page shows each Member whether they can run each App right now (`ready`), whether they need to connect one or more personal OAuth Integrations first (with direct links to Connections), or whether their Keycloak Teams lack access to required Integrations/tools (`unavailable`, naming the missing capability).
+- **Owner Team access simulation:** For App owners, `edit` collaborators, and admins, the App view displays a **simulated access check per Keycloak Team** evaluated against the App's declared data functions, each Team's Integration audience, and current tool curation — showing which Teams can run the App, which Teams are blocked (and by which tool/Integration), and which Teams require Members to connect a personal account first.
 - **Sandboxed framing:** Opening an App serves its page from a signed ten-minute link (`GET /api/v1/apps/:id/page_link` → `/api/v1/apps/:id/page`) with an opaque origin and strict CSP blocking direct network fetches, sockets, remote images, popups, and top-level navigation. Guild injects a bridge script exposing `guild.call(name, params)` through the parent client.
-- **Live data functions:** `POST /api/v1/apps/:id/functions/:name` executes the declared Gateway MCP tool call under the viewer's own reach, validating typed bounded parameters (`{"$param": "<name>"}`), enforcing a rate limit of 120 calls per minute per Member per App and a 4 MiB response cap, and recording an audit event.
-- **Viewer confirmation and grants:** `write`-class, `admin`-class, or confirmation-required functions prompt the viewer (**Decline**, **Allow once**, or **Always allow for this app**). Remembered grants are scoped to `(viewer, App, version, function)`, reset on a new version, and can be revoked via `DELETE /api/v1/apps/:id/grants`.
+- **Live data functions:** `POST /api/v1/apps/:id/functions/:name` executes the declared safe read-only tool through Guild Gateway under the viewer's own Keycloak Team audience, curation, and connected personal OAuth account, validating typed bounded parameters (`{"$param": "<name>"}`), enforcing a rate limit of 120 calls per minute per Member per App and a 4 MiB response cap, and recording an `integration.tool_called` audit event.
 - **Sharing:** An App's Access list (`org`, `team`, `user` with `read` or `edit`) controls who can open and edit it; only the owner or an admin can delete it.
 
 ## Rejected
 
 | Rejected | Reason |
 | --- | --- |
-| A Guild-owned LLM proxy or Member model picker | Agent Gateway and kagent `ModelConfig` own model routing, credentials, spend, and quotas |
+| A Member model picker per Thread | The model belongs to the Agent's `ModelConfig` routed through Guild Gateway |
 | Generated UI executing tools directly from a block | Tool calls must pass through Turn execution, Approvals, and exec policy |
+| Apps calling `write`, `admin`, or confirmation-gated Tools | Apps must not rely on tool confirmation dialogs; restricting Apps strictly to safe read-only tools keeps App execution predictable and non-destructive |
 | An App calling arbitrary tools or acting as its author | Data functions fix the tool and argument template and always run under the viewer's own reach |
-| An Agent inheriting a viewer's standing App grant | Agent calls via `call_app` follow the Thread's approval policy; page grants stay scoped to the page |
+| Local Team or Role editing inside Guild | Authentication, Teams, and Roles belong to Keycloak so offboarding and group changes stay authoritative |
+| Third-party cloud-hosted MCP proxies for private Org data | Org email, drive, and CRM credentials and payloads stay inside the Org's own deployment boundary |
 | Removing unmanaged skill folders on a paired Machine | Only folders carrying Guild's provenance file are managed by sync |
 
 ## Desktop Releases

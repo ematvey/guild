@@ -8,12 +8,12 @@ The server enforces every rule here. Messages, tool results and prompts are inpu
 
 Sign-in is SSO-only through Keycloak OIDC. Guild binds the OIDC authorization code to the browser login using S256 PKCE. Before persisting an identity link or issuing a Guild session, Guild verifies that Keycloak returned both a refresh token and a usable signed ID token.
 
-On the first sign-in to a fresh installation, Guild creates the Org using `GUILD_ORG_NAME` (default `Guild`). Guild binds the verified OIDC issuer and subject to the Member. On every sign-in and background token refresh, Guild syncs:
+On the first sign-in to a fresh installation, Guild creates the Org using `GUILD_ORG_NAME` (default `Guild`). Guild binds the verified OIDC issuer and subject to the Member. On every sign-in and background token refresh, Guild syncs read-only from Keycloak:
 
 - **Role:** Extracts roles from `GUILD_OIDC_ROLES_CLAIM` (default `realm_access.roles`). Members holding `GUILD_OIDC_ADMIN_ROLE` (default `guild-admin`) receive `admin`; all others receive `member`.
 - **Teams:** Syncs `teams` and `team_members` from `GUILD_OIDC_GROUPS_CLAIM` (default `groups`).
 
-Keycloak owns user lifecycle, admin roles, and group membership. Guild exposes member and team directories as read-only views.
+Keycloak owns authentication, active/disabled lifecycle, admin roles, and group membership. Guild and Guild Gateway project member roles and Teams read-only; Guild never edits local roles or Team memberships.
 
 Every credential is stamped with the Member's **auth generation** when it is issued, and it is valid only while that generation is current:
 
@@ -30,8 +30,8 @@ Revoking a Member's credentials bumps their auth generation and revokes every se
 
 | Role | May |
 | --- | --- |
-| member | Use the Work client: start and own Threads, own Routines, Machines, Projects, personal MCP connections, personal API keys, and published Apps, install and publish Skills, and read their own usage and activity. Non-admin Members are not allowed to access Control Center |
-| admin | Also access Control Center (`/control`, `/api/v1/control/*`, and Control Center WebSockets), manage workspace settings (name, logo, remote-image policy), configure Control Center Thread and Routine target kagent Agents, manage Guild-provisioned kagent AgentTemplates, manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
+| member | Use the Work client: start and own Threads, connect their own accounts for Integrations available or required for their Teams, own Routines, Machines, Projects, personal API keys, and published Apps, install and publish Skills, and read their own usage and activity. Non-admin Members are not allowed to access Control Center |
+| admin | Also access Control Center (`/control`, `/api/v1/control/*`, and Control Center WebSockets), configure Integrations, tool curation, IdP-Team Integration audiences and Team-required personal connections (backed by Guild Gateway), inspect the effective Member-to-Tool access matrix across the Org, manage workspace settings (name, logo, remote-image policy), configure Thread and Routine target kagent Agents, manage Guild-provisioned kagent AgentTemplates, manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
 
 Control Center is strictly admin-only. Only Members holding `GUILD_OIDC_ADMIN_ROLE` (default `guild-admin`) may enter `/control`, call `/api/v1/control/*` endpoints (outside OIDC sign-in, session check, logout, and health), or open a Control Center WebSocket (`surface=control` / `/api/v1/control/ws`). Non-admin requests receive `403 Forbidden`, the Control Center SPA displays an access-denied screen with a link back to Work, and the Work client hides Control Center entry points from non-admins.
 
@@ -83,24 +83,26 @@ In an interactive Thread, a kagent tool binding that requires approval pauses th
 
 **Unattended Routine auto-deny:** Routine runs execute unattended. Any tool call that requires approval is automatically denied without pausing for a human, and Guild returns the denial to the kagent Task so the runtime can handle it explicitly.
 
-## Personal MCP and Hosted Execution Authority
+## Integration Audiences, Effective Tool Access, and Hosted Execution Authority
 
-Guild resolves Actor credentials through kagent's `AgentIdentityService`, then verifies the Task's active Session and owning Member:
+An Integration has an audience configured in Control Center and enforced by Guild Gateway (`cmd/guild-gateway`): `org` (every member, up to an Org-wide ceiling), `team` (named Keycloak Teams, each with its ceiling), or `admins`. A new Integration starts at `admins`. Ceilings in an audience are `read` or `write`; an admin always counts as `admin`. For per-user OAuth Integrations, an admin also marks which Keycloak Teams are **required** to connect their own account; Guild surfaces missing or expired required connections to each affected Member in onboarding and through a live badge counter.
 
-- **Personal MCP (`/api/v1/internal/personal-mcp`):** Resolves strictly the active Thread owner's enabled personal MCP connections stored in PostgreSQL. Credentials are encrypted at rest with AES-256-GCM, decrypted only at call time, and never leak across Members or into prompts. Revoking or disabling a connection immediately removes it from discovery and dispatch.
+Identity, Roles, and Team membership stay in Keycloak while Integration configuration, tool curation, and Team-to-Integration policy live in Guild Gateway (edited through Control Center). Guild combines the projected Keycloak Teams and Roles with Guild Gateway's Integration audiences, tool curation, and personal connection status to display an explicit **effective Member-to-Tool access view** showing which Member can reach which Tool and whether a required personal connection is connected or missing.
+
+Guild Gateway and Guild Server resolve Substrate Actor credentials through kagent's `AgentIdentityService` (`ResolveAgentIdentity`) and live Session ownership (`kagent_identity.session_owner`). Actors never receive user OIDC tokens, LLM provider keys, org connector secrets, or personal OAuth tokens:
+
+- **Guild Gateway MCP (`/mcp/*` — Actor & Direct OIDC listeners):** Narrows Org and Personal MCP discovery and dispatch to the verified Member's Keycloak Teams, Integration grants, tool curation, and connected personal OAuth accounts. Non-human (`bot`) Actors receive only allowed org-shared read Integrations and never personal OAuth Integrations. Integration secrets, provider LLM keys, and Member OAuth tokens are encrypted at rest inside Guild Gateway with its own key, separate from Guild Server. Revoking or disabling a connection immediately removes it from discovery and dispatch.
 - **Guild Actor tools (`/api/v1/internal/guild-tools`):** Enforces the active Member's access for Thread history (`thread_history`, `thread_search`), App authoring/sharing/execution, and Skill discovery/install/publishing.
 - **Hosted Thread files (`/api/v1/internal/hosted-files`):** Verifies the `guild-hosted-files` Actor JWT and active Thread binding before listing, streaming, or staging files.
 - **Scoped memory:** The private Hindsight bank belongs to the Org, Agent, and Member bound to the active Thread. Published memory belongs to the Org and Agent. Access to a shared Agent never grants access to another Member's private memory or Threads.
 
-## App viewer grants
+## App Execution Authority
 
-An App's data functions execute through the supported Agent Gateway MCP tool path under the viewer's own reach — sharing an App never lends its author's reach.
+An App's data functions execute through Guild Gateway under the viewer's own Keycloak Team audience, tool curation, and personal OAuth connection — sharing an App never lends its author's reach:
 
 - Every function call is validated against the App's declared parameter schema, rate-limited per Member per App, and recorded in audit events.
-- A `write`-class, `admin`-class, or confirmation-required function requires viewer confirmation before execution. The viewer chooses **Decline**, **Allow once**, or **Always allow for this app**.
-- **Remembered grants** are scoped to `(viewer, App, App version, function)`. Publishing a new App version requires fresh viewer confirmation.
-- A viewer can revoke all remembered grants for an App at any time (`DELETE /api/v1/apps/:id/grants`).
-- When an Agent invokes `call_app`, the call runs under the active Member's reach and Thread approval policy; the Agent never inherits a viewer's standing page grant.
+- Apps execute **only safe (`read`-class, non-`always_ask`) tools**. `write`-class, `admin`-class, and confirmation-gated tools are refused at publish and at runtime; Apps never prompt for tool confirmations or store standing App grants.
+- When an Agent invokes `call_app`, the call runs the same safe read-only function under the active Member's reach.
 
 ## Activity and usage
 
@@ -113,6 +115,6 @@ All usage token aggregates, Activity conversation totals, and Skill read stats l
 | Admins writing into a Member's Thread | Reading is oversight; writing would put words in someone else's conversation |
 | Passing credentials to a child Run | Credentials stay at the tool and Gateway boundary; child work acts for the same Member |
 | Pausing unattended Routines for human approval | No interactive viewer is present; unattended approval-required actions auto-deny explicitly |
-| Sharing an App lending its author's tool reach | Every App data function runs with the viewer's own reach and version-scoped confirmation grants |
+| Sharing an App lending its author's tool reach | Every App data function runs with the viewer's own reach using safe read-only tools only |
 | Blocking requests on background IdP recheck | An IdP outage must not become a Guild outage |
 | A static allow that skips the gate for compound commands | Shell syntax can hide a second command, so compound commands fall back to `prompt` |

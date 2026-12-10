@@ -76,10 +76,12 @@ when hooks are enabled. Lifecycle actions stay outside the model's tool catalog.
 | `successfulTurn` | `turn_id`, `input_text`, and `output_text` | Any successful MCP tool result |
 
 `successfulTurn` runs in `Cleanup` after the kagent task store commits the
-completed task state and before task settlement permits Actor suspension. The
-endpoint relies on the shared Actor-to-principal resolver to establish the
-Session owner, check the Agent's `lifecycle.agent.dev/events` annotation, and
-verify that `turn_id` completed in the Session. The client supplies no owner,
-Session, or bank selector. Lifecycle MCP calls carry the active invocation
-trace and keep request and response text out of lifecycle spans. Normal turns
-continue when the endpoint is unavailable.
+completed task state and before task settlement permits Actor suspension. ADK
+executes bound subagents synchronously inside the parent A2A Task, cancels them
+with the Task, and runs upstream subagent cleanup in `Cleanup` before
+settlement. The endpoint relies on the shared Actor-to-principal resolver to
+establish the Session owner, check the Agent's `lifecycle.agent.dev/events`
+annotation, and verify that `turn_id` completed in the Session. The client
+supplies no owner, Session, or bank selector. Lifecycle MCP calls carry the
+active invocation trace and keep request and response text out of lifecycle
+spans. Normal turns continue when the endpoint is unavailable.
