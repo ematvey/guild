@@ -35,16 +35,16 @@ var (
 	reControlAdminBypass   = regexp.MustCompile(`^/(?:auth/(?:logout|refresh|me|oidc/(?:status|login|callback))|health|ws|org/logo|orgs/[^/]+/logo|updates/latest\.json|mcp/oauth/callback)$`)
 	reControlSignedPage    = regexp.MustCompile(`^/apps/[^/]+/page$`)
 	reControlSignedPreview = regexp.MustCompile(`^/(?:attachments|tool_artifacts)/[^/]+$`)
-	reSharedCommon       = regexp.MustCompile(`^/(?:orgs/[^/]+/logo$|org/logo$|org$|access(?:/|$)|apps(?:/|$)|health$|updates/latest\.json$)`)
-	reWorkOnly       = regexp.MustCompile(`^/(?:threads|attachments|tool_artifacts|api-keys|projects|machines|sidebar|releases|push|me|preview_link|mcp|routines|ws)(?:/|$)`)
-	reWorkAuth       = regexp.MustCompile(`^/auth/(?:pair|pairing-tokens)(?:/|$)`)
-	reControlOnly    = regexp.MustCompile(`^/(?:admin|activity|usage|api-keys|mcp|registry|events|org|runs|agents|skills|ws)(?:/|$)`)
-	reControlRead    = regexp.MustCompile(`^/(?:threads|attachments|tool_artifacts|preview_link)(?:/|$)`)
-	reSkillsPath       = regexp.MustCompile(`^/skills(?:/|$)`)
-	reWorkSkillDeny    = regexp.MustCompile(`^/skills/(?:activity|teams)$`)
-	reWorkSkillWrite   = regexp.MustCompile(`/(?:install|pin)$`)
-	reWorkAgentThreads = regexp.MustCompile(`^/agents/[^/]+/threads$`)
-	reWorkAgentTurns   = regexp.MustCompile(`^/agents/[^/]+/turns$`)
+	reSharedCommon         = regexp.MustCompile(`^/(?:orgs/[^/]+/logo$|org/logo$|org$|access(?:/|$)|apps(?:/|$)|health$|updates/latest\.json$)`)
+	reWorkOnly             = regexp.MustCompile(`^/(?:threads|attachments|tool_artifacts|api-keys|projects|machines|sidebar|releases|push|me|preview_link|mcp|routines|connections|ws)(?:/|$)`)
+	reWorkAuth             = regexp.MustCompile(`^/auth/(?:pair|pairing-tokens)(?:/|$)`)
+	reControlOnly          = regexp.MustCompile(`^/(?:admin|activity|usage|api-keys|mcp|registry|events|org|runs|agents|skills|gateway|ws)(?:/|$)`)
+	reControlRead          = regexp.MustCompile(`^/(?:threads|attachments|tool_artifacts|preview_link)(?:/|$)`)
+	reSkillsPath           = regexp.MustCompile(`^/skills(?:/|$)`)
+	reWorkSkillDeny        = regexp.MustCompile(`^/skills/(?:activity|teams)$`)
+	reWorkSkillWrite       = regexp.MustCompile(`/(?:install|pin)$`)
+	reWorkAgentThreads     = regexp.MustCompile(`^/agents/[^/]+/threads$`)
+	reWorkAgentTurns       = regexp.MustCompile(`^/agents/[^/]+/turns$`)
 )
 
 func allowWorkRoute(method, suffix string) bool {
@@ -136,7 +136,7 @@ func surfaceMiddleware(next http.Handler, requireAdmin func(http.Handler) http.H
 }
 
 var allowedCORSOrigins = map[string]struct{}{
-	"tauri://localhost":     {},
+	"tauri://localhost":       {},
 	"http://tauri.localhost":  {},
 	"https://tauri.localhost": {},
 	"http://localhost:1420":   {},

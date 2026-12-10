@@ -157,14 +157,13 @@ func registerGatewayAPIRoutes(
 	}
 
 	// Admin Control Center Integrations, Catalog, Access Matrix, Audit, & LLM Gateway routes.
-	apiMux.Handle("/api/v1/control/gateway/", requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// surfaceMiddleware rewrites /api/v1/control/gateway/* -> /api/v1/gateway/* after admin check.
+	apiMux.Handle("/api/v1/gateway/", requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if gwClient == nil {
 			notConfigured(w)
 			return
 		}
-		suffix := strings.TrimPrefix(r.URL.Path, "/api/v1/control/gateway")
-		targetPath := "/api/v1/gateway" + suffix
-		gwClient.ProxyRequest(w, r, targetPath, callerFromContext(r.Context(), pool))
+		gwClient.ProxyRequest(w, r, r.URL.Path, callerFromContext(r.Context(), pool))
 	})))
 
 	// Member Connections & Onboarding routes.

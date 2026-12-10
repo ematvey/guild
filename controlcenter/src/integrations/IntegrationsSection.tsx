@@ -130,27 +130,37 @@ export function IntegrationsSection({
             </Button>
           </div>
         }
+        tabs={
+          <div role="tablist" aria-label="Integrations sections" className="-mb-1.5 mt-3 flex flex-wrap gap-1">
+            {(
+              [
+                { id: "installed", label: `Installed (${integrations?.length ?? 0})` },
+                { id: "catalog", label: "Catalog" },
+                { id: "access", label: "Member access matrix" },
+                { id: "audit", label: "Audit log" },
+              ] as const
+            ).map((t) => {
+              const selected = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => onDetailChange(t.id === "installed" ? null : t.id)}
+                  className={`border-b-2 px-2.5 py-1.5 text-sm font-medium transition-colors ${
+                    selected
+                      ? "border-foreground text-foreground"
+                      : "border-transparent text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+        }
       />
-
-      <nav aria-label="Integrations sections" className="flex flex-wrap gap-1 border-b border-border pb-2">
-        {(
-          [
-            { id: "installed", label: `Installed (${integrations?.length ?? 0})` },
-            { id: "catalog", label: "Catalog" },
-            { id: "access", label: "Member access matrix" },
-            { id: "audit", label: "Audit log" },
-          ] as const
-        ).map((t) => (
-          <Button
-            key={t.id}
-            variant={activeTab === t.id ? "secondary" : "ghost"}
-            size="sm"
-            onClick={() => onDetailChange(t.id === "installed" ? null : t.id)}
-          >
-            {t.label}
-          </Button>
-        ))}
-      </nav>
 
       {error && (
         <div

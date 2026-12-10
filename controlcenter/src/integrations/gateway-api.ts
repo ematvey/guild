@@ -144,7 +144,7 @@ export interface OrgTeamRow {
   member_count?: number;
 }
 
-const BASE = "/api/v1/control/gateway";
+const BASE = "/api/v1/gateway";
 
 export const listCatalog = (q = "", category = "") => {
   const params = new URLSearchParams();
@@ -176,7 +176,7 @@ export const listAudit = (slug = "", limit = 100) =>
     slug ? `${BASE}/integrations/${encodeURIComponent(slug)}/audit?limit=${limit}` : `${BASE}/audit?limit=${limit}`,
   );
 
-export const listOrgTeams = () => request<{ teams: OrgTeamRow[] }>("GET", "/api/v1/teams");
+export const listOrgTeams = () => request<{ teams: OrgTeamRow[] }>("GET", "/api/v1/admin/teams");
 
 export const listLLMProviders = () => request<{ providers: LLMProviderRow[] }>("GET", `${BASE}/llm/providers`);
 

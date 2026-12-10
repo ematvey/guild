@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, ExternalLink, KeyRound, Plug, RefreshCw, Unplug } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertCircle, ExternalLink, KeyRound, Plug, RefreshCw, Unplug } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
@@ -16,30 +15,46 @@ import {
 } from "./connections-api";
 import { applyMemberConnections, useMemberConnections } from "./connections-store";
 
-function StatusBadge({ conn }: { conn: MemberConnection }) {
-  switch (conn.status) {
-    case "connected":
-      return (
-        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-          <CheckCircle2 className="size-3" /> Connected
-        </span>
-      );
-    case "org_managed":
-      return <Badge variant="secondary">Org-managed</Badge>;
-    case "expired":
-      return <Badge variant="destructive">Expired · Reconnect</Badge>;
-    case "error":
-      return <Badge variant="destructive">Error</Badge>;
-    default:
-      return (
-        <Badge variant={conn.required ? "destructive" : "outline"}>
-          {conn.required ? "Required · Not connected" : "Not connected"}
-        </Badge>
-      );
+function IntegrationIcon({ conn }: { conn: MemberConnection }) {
+  const [imgErr, setImgErr] = useState(false);
+  if (conn.icon_url && !imgErr) {
+    return (
+      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-background">
+        <img src={conn.icon_url} alt="" className="size-5 object-contain" onError={() => setImgErr(true)} />
+      </span>
+    );
   }
+  const initial = (conn.label || conn.integration || "?").slice(0, 1).toUpperCase();
+  return (
+    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-xs font-semibold text-muted-foreground">
+      {initial}
+    </span>
+  );
 }
 
-function ConnectionCard({ conn, onChanged }: { conn: MemberConnection; onChanged: () => Promise<void> }) {
+function StatusIndicator({ conn }: { conn: MemberConnection }) {
+  const cfg =
+    conn.status === "connected"
+      ? { dot: "bg-emerald-500", text: "Connected", tone: "text-emerald-700 dark:text-emerald-400" }
+      : conn.status === "org_managed"
+        ? { dot: "bg-emerald-500/70", text: "Org-managed", tone: "text-muted-foreground" }
+        : conn.status === "expired"
+          ? { dot: "bg-destructive", text: "Expired", tone: "text-destructive" }
+          : conn.status === "error"
+            ? { dot: "bg-destructive", text: "Error", tone: "text-destructive" }
+            : conn.required
+              ? { dot: "bg-amber-500", text: "Required", tone: "text-amber-700 dark:text-amber-400" }
+              : { dot: "bg-muted-foreground/40", text: "Not connected", tone: "text-muted-foreground" };
+
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1.5 text-xs ${cfg.tone}`}>
+      <span className={`size-1.5 rounded-full ${cfg.dot}`} aria-hidden="true" />
+      <span>{cfg.text}</span>
+    </span>
+  );
+}
+
+function ConnectionRow({ conn, onChanged }: { conn: MemberConnection; onChanged: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [showManual, setShowManual] = useState(false);
   const [token, setToken] = useState("");
@@ -89,63 +104,72 @@ function ConnectionCard({ conn, onChanged }: { conn: MemberConnection; onChanged
     }
   };
 
+  const metaParts = [
+    `${conn.tool_count} ${conn.tool_count === 1 ? "tool" : "tools"}`,
+    conn.ceiling,
+    conn.account_label ? conn.account_label : null,
+    conn.required && conn.required_teams?.length ? `for ${conn.required_teams.join(", ")}` : null,
+  ].filter(Boolean);
+
   return (
-    <div className="space-y-3 rounded-lg border border-border bg-card p-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <li className="py-3">
+      <div className="flex items-start gap-3">
+        <IntegrationIcon conn={conn} />
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-sm text-foreground">{conn.label}</span>
-            <StatusBadge conn={conn} />
-            {conn.required && conn.required_teams && conn.required_teams.length > 0 && (
-              <span className="text-xs text-muted-foreground">Required for {conn.required_teams.join(", ")}</span>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="truncate text-sm font-medium text-foreground">{conn.label}</span>
+              <StatusIndicator conn={conn} />
+            </div>
+            {conn.mode === "per_user_oauth" && (
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {conn.oauth_configured && (
+                  <Button
+                    size="sm"
+                    variant={conn.status === "connected" ? "outline" : "default"}
+                    className="h-7 px-2.5 text-xs"
+                    disabled={busy}
+                    onClick={() => void startOAuth()}
+                  >
+                    <ExternalLink className="size-3" />
+                    {conn.status === "connected" ? "Reconnect" : "Connect"}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-muted-foreground"
+                  disabled={busy}
+                  onClick={() => setShowManual((v) => !v)}
+                >
+                  <KeyRound className="size-3" /> Token
+                </Button>
+                {conn.status === "connected" && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                    disabled={busy}
+                    onClick={() => void disconnect()}
+                  >
+                    <Unplug className="size-3" /> Disconnect
+                  </Button>
+                )}
+              </div>
             )}
           </div>
           {conn.description && <p className="text-xs text-muted-foreground">{conn.description}</p>}
-          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-            <span>{conn.tool_count} tools</span>
-            <span>Access: {conn.ceiling}</span>
-            {conn.account_label && <span>Account: {conn.account_label}</span>}
-          </div>
+          <p className="text-xs text-muted-foreground/80">{metaParts.join(" · ")}</p>
           {conn.last_error && (
             <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
               <AlertCircle className="size-3.5 shrink-0" /> {conn.last_error}
             </p>
           )}
         </div>
-
-        {conn.mode === "per_user_oauth" && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {conn.oauth_configured && (
-              <Button
-                size="sm"
-                variant={conn.status === "connected" ? "outline" : "default"}
-                disabled={busy}
-                onClick={() => void startOAuth()}
-              >
-                <ExternalLink className="size-3.5" />
-                {conn.status === "connected" ? "Reconnect" : "Connect"}
-              </Button>
-            )}
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setShowManual((v) => !v)}>
-              <KeyRound className="size-3.5" /> Token
-            </Button>
-            {conn.status === "connected" && (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="text-destructive"
-                disabled={busy}
-                onClick={() => void disconnect()}
-              >
-                <Unplug className="size-3.5" /> Disconnect
-              </Button>
-            )}
-          </div>
-        )}
       </div>
 
       {showManual && (
-        <div className="grid gap-2 border-t border-border pt-3 sm:grid-cols-3">
+        <div className="mt-3 ml-11 grid gap-2 sm:grid-cols-3">
           <Input
             type="password"
             value={token}
@@ -158,17 +182,18 @@ function ConnectionCard({ conn, onChanged }: { conn: MemberConnection; onChanged
             placeholder="Account label (optional)"
           />
           <Button size="sm" disabled={busy} onClick={() => void saveToken()}>
-            Save personal token
+            Save token
           </Button>
         </div>
       )}
-    </div>
+    </li>
   );
 }
 
 export function ConnectionsPage() {
   const { requiredMissingCount, connections, loaded } = useMemberConnections();
   const [refreshing, setRefreshing] = useState(false);
+  const [query, setQuery] = useState("");
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -196,80 +221,101 @@ export function ConnectionsPage() {
     }
   }, [refresh]);
 
-  const required = connections.filter((c) => c.mode === "per_user_oauth" && c.required);
-  const optional = connections.filter((c) => c.mode === "per_user_oauth" && !c.required);
-  const shared = connections.filter((c) => c.mode === "shared");
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return connections;
+    return connections.filter((c) => `${c.label} ${c.integration} ${c.description ?? ""}`.toLowerCase().includes(q));
+  }, [connections, query]);
+
+  const groups = useMemo(
+    () =>
+      [
+        {
+          label: "Required for your teams",
+          items: filtered.filter((c) => c.mode === "per_user_oauth" && c.required),
+        },
+        {
+          label: "Personal integrations",
+          items: filtered.filter((c) => c.mode === "per_user_oauth" && !c.required),
+        },
+        {
+          label: "Shared by your organization",
+          items: filtered.filter((c) => c.mode === "shared"),
+        },
+      ].filter((g) => g.items.length > 0),
+    [filtered],
+  );
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="work-page-content space-y-6 py-6">
-        <PageHeader
-          variant="work"
-          title="Connections"
-          description="Connect your personal accounts for the integrations assigned to your Keycloak teams. Your tokens stay encrypted in Guild Gateway and are used only on your behalf."
-          actions={
-            <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={refreshing}>
-              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh
-            </Button>
-          }
-        />
+    <div className="flex min-h-0 flex-1 flex-col">
+      <PageHeader
+        variant="work"
+        title="Connections"
+        actions={
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Refresh connections"
+            title="Refresh connections"
+            onClick={() => void refresh()}
+            disabled={refreshing}
+          >
+            <RefreshCw className={refreshing ? "animate-spin" : undefined} />
+          </Button>
+        }
+      />
 
-        {requiredMissingCount > 0 && (
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
-            <div className="flex items-center gap-2">
+      <div className="work-page-content space-y-2 pb-2">
+        <p className="text-sm text-muted-foreground">
+          Connect your personal accounts for tools assigned to your teams. Tokens stay encrypted in Guild Gateway.
+        </p>
+        {connections.length > 3 && (
+          <Input
+            className="w-full sm:w-[280px]"
+            type="search"
+            aria-label="Search connections"
+            placeholder="Search connections"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div className="work-page-content space-y-6 pb-8 pt-2">
+          {requiredMissingCount > 0 && (
+            <div className="flex items-center gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
               <AlertCircle className="size-4 shrink-0" />
               <span>
-                You have <strong>{requiredMissingCount}</strong> required team{" "}
-                {requiredMissingCount === 1 ? "integration" : "integrations"} waiting to be connected.
+                <strong>{requiredMissingCount}</strong> required team{" "}
+                {requiredMissingCount === 1 ? "integration needs" : "integrations need"} your personal account.
               </span>
             </div>
-          </div>
-        )}
+          )}
 
-        {!loaded && connections.length === 0 ? (
-          <SkeletonRows rows={4} />
-        ) : connections.length === 0 ? (
-          <EmptyState
-            icon={Plug}
-            title="No integrations assigned yet"
-            hint="Your organization admin configures available integrations and team requirements in the Control Center."
-          />
-        ) : (
-          <div className="space-y-6">
-            {required.length > 0 && (
-              <section className="space-y-3">
-                <h2 className="text-sm font-medium text-foreground">Required for your teams</h2>
-                <div className="space-y-2.5">
-                  {required.map((c) => (
-                    <ConnectionCard key={c.integration} conn={c} onChanged={refresh} />
+          {!loaded && connections.length === 0 ? (
+            <SkeletonRows rows={4} />
+          ) : connections.length === 0 ? (
+            <EmptyState
+              icon={Plug}
+              title="No integrations assigned yet"
+              hint="Your workspace administrator configures integrations and team requirements in the Control Center."
+            />
+          ) : groups.length === 0 ? (
+            <EmptyState icon={Plug} title="No matching connections" />
+          ) : (
+            groups.map(({ label, items }) => (
+              <section key={label} className="space-y-2">
+                <h2 className="text-sm font-semibold text-foreground">{label}</h2>
+                <ul className="divide-y divide-border border-y border-border">
+                  {items.map((conn) => (
+                    <ConnectionRow key={conn.integration} conn={conn} onChanged={refresh} />
                   ))}
-                </div>
+                </ul>
               </section>
-            )}
-
-            {optional.length > 0 && (
-              <section className="space-y-3">
-                <h2 className="text-sm font-medium text-foreground">Optional personal integrations</h2>
-                <div className="space-y-2.5">
-                  {optional.map((c) => (
-                    <ConnectionCard key={c.integration} conn={c} onChanged={refresh} />
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {shared.length > 0 && (
-              <section className="space-y-3">
-                <h2 className="text-sm font-medium text-foreground">Organization-managed integrations</h2>
-                <div className="space-y-2.5">
-                  {shared.map((c) => (
-                    <ConnectionCard key={c.integration} conn={c} onChanged={refresh} />
-                  ))}
-                </div>
-              </section>
-            )}
-          </div>
-        )}
+            ))
+          )}
+        </div>
       </div>
     </div>
   );
