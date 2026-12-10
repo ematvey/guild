@@ -354,6 +354,7 @@ func (s *RegistryService) registryNamespace() string {
 type managedMachineBinding struct {
 	server          string
 	names           []string
+	legacyNames     []string
 	requireApproval bool
 }
 
@@ -377,8 +378,18 @@ func guildMachineBindings(managed *config.ManagedAgentConfig) []managedMachineBi
 		writeNames[i] = t.Name
 	}
 	return []managedMachineBinding{
-		{server: readSrv, names: readNames, requireApproval: false},
-		{server: writeSrv, names: writeNames, requireApproval: true},
+		{
+			server:          readSrv,
+			names:           readNames,
+			legacyNames:     []string{"project_read_text"},
+			requireApproval: false,
+		},
+		{
+			server:          writeSrv,
+			names:           writeNames,
+			legacyNames:     []string{"project_write_text", "project_execute"},
+			requireApproval: true,
+		},
 	}
 }
 
@@ -1784,7 +1795,7 @@ func (s *RegistryService) ConfigureTools(ctx context.Context, orgID, uid, server
 			for _, t := range m.MCP.Tools {
 				known := false
 				for _, b := range machine {
-					if b.server == m.MCP.Server.Name && containsString(b.names, t) {
+					if b.server == m.MCP.Server.Name && (containsString(b.names, t) || containsString(b.legacyNames, t)) {
 						known = true
 						break
 					}

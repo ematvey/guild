@@ -88,6 +88,7 @@ type mockA2AServer struct {
 	holdStarted     chan struct{}
 	unattendedDeny  bool
 	actorBySession  map[string]struct{ Namespace, Name string }
+	cancelChans     map[string]chan struct{}
 }
 
 func newMockA2AServer() *mockA2AServer {
@@ -95,6 +96,7 @@ func newMockA2AServer() *mockA2AServer {
 		tasks:          make(map[string]*kagent.A2ATask),
 		canceledTasks:  make(map[string]bool),
 		actorBySession: make(map[string]struct{ Namespace, Name string }),
+		cancelChans:    make(map[string]chan struct{}),
 	}
 	m.srv = httptest.NewServer(http.HandlerFunc(m.handle))
 	return m
@@ -245,16 +247,36 @@ func (m *mockA2AServer) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Handle HITL resume after unattended auto-deny.
+		// Handle HITL resume (approval or ask_user).
 		if hitl, ok := msg.Metadata[kagent.ExtHITL].(map[string]any); ok {
+			replyText := "Routine completed after unattended denial."
 			if hitl["type"] == "tool_approval_response" {
 				if approvals, ok := hitl["approvals"].([]any); ok && len(approvals) > 0 {
 					if first, ok := approvals[0].(map[string]any); ok {
-						if approved, ok := first["approved"].(bool); ok && !approved {
-							m.unattendedDeny = true
+						if approved, ok := first["approved"].(bool); ok {
+							if !approved {
+								m.unattendedDeny = true
+								if strings.HasPrefix(msg.TaskID, "task-browser-approval-") {
+									replyText = "Browser approval denied."
+								}
+							} else if strings.HasPrefix(msg.TaskID, "task-browser-approval-") {
+								replyText = "Browser approval granted: ticket ENG-42 updated."
+							}
 						}
 					}
 				}
+			} else if hitl["type"] == "ask_user_response" && strings.HasPrefix(msg.TaskID, "task-browser-question-") {
+				chosen := "unknown"
+				if answers, ok := hitl["answers"].([]any); ok && len(answers) > 0 {
+					if first, ok := answers[0].(map[string]any); ok {
+						if arr, ok := first["answer"].([]any); ok && len(arr) > 0 {
+							if s, ok := arr[0].(string); ok {
+								chosen = s
+							}
+						}
+					}
+				}
+				replyText = "Browser question answered: " + chosen
 			}
 			tid := msg.TaskID
 			if tid == "" {
@@ -267,7 +289,7 @@ func (m *mockA2AServer) handle(w http.ResponseWriter, r *http.Request) {
 				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
 				Artifacts: []kagent.A2AArtifact{{
 					ArtifactID: "art-hitl-done",
-					Parts:      []kagent.A2APart{{Text: "Routine completed after unattended denial."}},
+					Parts:      []kagent.A2APart{{Text: replyText}},
 				}},
 				Metadata: map[string]any{
 					kagent.ExtUsage: map[string]any{
@@ -280,6 +302,119 @@ func (m *mockA2AServer) handle(w http.ResponseWriter, r *http.Request) {
 			m.tasks[tid] = task
 			m.mu.Unlock()
 			streamSSE(w, kagent.A2AUpdate{Task: task})
+			return
+		}
+
+		// Interactive browser E2E HITL approval pause.
+		if strings.Contains(text, "TRIGGER_BROWSER_APPROVAL") {
+			m.taskSeq++
+			tid := fmt.Sprintf("task-browser-approval-%d", m.taskSeq)
+			pauseTask := &kagent.A2ATask{
+				ID:        tid,
+				ContextID: ctxID,
+				Status: kagent.A2ATaskStatus{
+					State: "TASK_STATE_INPUT_REQUIRED",
+					Message: &kagent.A2AMessage{
+						MessageID: "browser-approve-msg-" + tid,
+						Role:      "ROLE_AGENT",
+						Metadata: map[string]any{
+							kagent.ExtHITL: map[string]any{
+								"type": "tool_approval_request",
+								"tools": []map[string]any{{
+									"id":   "call-browser-approve-1",
+									"name": "update_ticket",
+									"args": map[string]any{"ticket_id": "ENG-42", "status": "closed"},
+								}},
+							},
+						},
+					},
+				},
+			}
+			m.tasks[tid] = pauseTask
+			m.mu.Unlock()
+			streamSSE(w, kagent.A2AUpdate{Task: pauseTask})
+			return
+		}
+
+		// Interactive browser E2E HITL ask_user question pause.
+		if strings.Contains(text, "TRIGGER_BROWSER_QUESTION") {
+			m.taskSeq++
+			tid := fmt.Sprintf("task-browser-question-%d", m.taskSeq)
+			pauseTask := &kagent.A2ATask{
+				ID:        tid,
+				ContextID: ctxID,
+				Status: kagent.A2ATaskStatus{
+					State: "TASK_STATE_INPUT_REQUIRED",
+					Message: &kagent.A2AMessage{
+						MessageID: "browser-question-msg-" + tid,
+						Role:      "ROLE_AGENT",
+						Metadata: map[string]any{
+							kagent.ExtHITL: map[string]any{
+								"type": "ask_user_request",
+								"id":   "q-browser-1",
+								"questions": []map[string]any{{
+									"question": "Which environment should I deploy?",
+									"choices":  []string{"Staging", "Sandbox"},
+									"multiple": false,
+								}},
+							},
+						},
+					},
+				},
+			}
+			m.tasks[tid] = pauseTask
+			m.mu.Unlock()
+			streamSSE(w, kagent.A2AUpdate{Task: pauseTask})
+			return
+		}
+
+		// Interactive browser E2E streaming turn that holds until CancelTask arrives.
+		if strings.Contains(text, "TRIGGER_BROWSER_HOLD") {
+			m.taskSeq++
+			tid := fmt.Sprintf("task-browser-hold-%d", m.taskSeq)
+			cancelCh := make(chan struct{})
+			m.cancelChans[tid] = cancelCh
+			workingTask := &kagent.A2ATask{
+				ID:        tid,
+				ContextID: ctxID,
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+			}
+			m.tasks[tid] = workingTask
+			m.mu.Unlock()
+
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl, _ := w.(http.Flusher)
+			writeSSEFrame(w, fl, kagent.A2AUpdate{Task: workingTask})
+			writeSSEFrame(w, fl, kagent.A2AUpdate{
+				ArtifactUpdate: &kagent.A2AArtifactUpdate{
+					TaskID:    tid,
+					ContextID: ctxID,
+					Append:    true,
+					Artifact: kagent.A2AArtifact{
+						ArtifactID: "stream-hold-1",
+						Parts:      []kagent.A2APart{{Text: "Working on long browser task..."}},
+					},
+				},
+			})
+			select {
+			case <-cancelCh:
+			case <-r.Context().Done():
+			case <-time.After(15 * time.Second):
+			}
+			m.mu.Lock()
+			canceled := m.canceledTasks[tid]
+			state := "TASK_STATE_COMPLETED"
+			if canceled {
+				state = "TASK_STATE_CANCELED"
+			}
+			doneTask := &kagent.A2ATask{
+				ID:        tid,
+				ContextID: ctxID,
+				Status:    kagent.A2ATaskStatus{State: state},
+			}
+			m.tasks[tid] = doneTask
+			m.mu.Unlock()
+			writeSSEFrame(w, fl, kagent.A2AUpdate{Task: doneTask})
 			return
 		}
 
@@ -429,6 +564,13 @@ func (m *mockA2AServer) handle(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(rpc.Params, &p)
 		m.mu.Lock()
 		m.canceledTasks[p.ID] = true
+		if ch, ok := m.cancelChans[p.ID]; ok {
+			select {
+			case <-ch:
+			default:
+				close(ch)
+			}
+		}
 		if m.holdBlock != nil {
 			select {
 			case <-m.holdBlock:

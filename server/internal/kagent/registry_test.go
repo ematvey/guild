@@ -1223,7 +1223,7 @@ func TestAdvertisedMachineToolBindingsAndCatalog(t *testing.T) {
 		t.Fatalf("unexpected updated write binding: %+v", b)
 	}
 
-	// 4. Retired machine tool names are rejected with 400 Bad Request.
+	// 4. Retired machine tool names are rejected with 400 Bad Request when requested directly.
 	for _, retired := range []string{"project_read_text", "project_write_text", "project_execute"} {
 		if code, _ := h.doJSON(admin, http.MethodPut, "/api/v1/org/assistant-registry/"+workerUID+"/tools", map[string]any{
 			"server": kagent.GuildToolsCatalogServer,
@@ -1231,6 +1231,56 @@ func TestAdvertisedMachineToolBindingsAndCatalog(t *testing.T) {
 		}); code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for retired tool %q, got %d", retired, code)
 		}
+	}
+
+	// 5. Legacy AgentTemplate bindings containing retired Guild machine tool names can be
+	// migrated cleanly via ConfigureTools, while unknown custom bindings are still blocked.
+	tmpl = h.k8s.templates["guild-managed-machine-worker"]
+	tmpl.Spec.Tools = []kagent.K8sToolBinding{
+		{
+			MCP: &kagent.K8sMCPToolBinding{
+				Server: &kagent.K8sMCPServerRef{Kind: "RemoteMCPServer", Name: "guild-machine-tools"},
+				Tools:  []string{"project_status", "project_read_text"},
+			},
+		},
+		{
+			MCP: &kagent.K8sMCPToolBinding{
+				Server:          &kagent.K8sMCPServerRef{Kind: "RemoteMCPServer", Name: "guild-machine-tools-write"},
+				Tools:           []string{"project_write_text", "project_execute"},
+				RequireApproval: true,
+			},
+		},
+	}
+	code, raw = h.doJSON(admin, http.MethodPut, "/api/v1/org/assistant-registry/"+workerUID+"/tools", map[string]any{
+		"server": kagent.GuildToolsCatalogServer,
+		"tools":  []string{"project_status", "project_read", "project_write", "project_edit", "project_exec"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("expected legacy machine tool bindings to migrate cleanly, got %d %s", code, raw)
+	}
+	var migrated kagent.AssistantDetails
+	if err := json.Unmarshal(raw, &migrated); err != nil {
+		t.Fatalf("decode migrated details: %v", err)
+	}
+	if strings.Join(migrated.GuildTools, ",") != "project_status,project_read,project_write,project_edit,project_exec" {
+		t.Fatalf("unexpected migrated GuildTools: %+v", migrated.GuildTools)
+	}
+
+	// Custom operator-added machine tool name must still be protected.
+	tmpl = h.k8s.templates["guild-managed-machine-worker"]
+	tmpl.Spec.Tools = []kagent.K8sToolBinding{
+		{
+			MCP: &kagent.K8sMCPToolBinding{
+				Server: &kagent.K8sMCPServerRef{Kind: "RemoteMCPServer", Name: "guild-machine-tools"},
+				Tools:  []string{"project_status", "custom_operator_tool"},
+			},
+		},
+	}
+	if code, raw = h.doJSON(admin, http.MethodPut, "/api/v1/org/assistant-registry/"+workerUID+"/tools", map[string]any{
+		"server": kagent.GuildToolsCatalogServer,
+		"tools":  []string{"project_status", "project_read"},
+	}); code != http.StatusBadRequest || !strings.Contains(string(raw), "additional machine bindings") {
+		t.Fatalf("expected 400 additional machine bindings for custom tool, got %d %s", code, raw)
 	}
 }
 

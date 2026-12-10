@@ -828,5 +828,30 @@ func TestProtocolSchemaContracts(t *testing.T) {
 			t.Fatalf("admin /api/v1/control/ws dial failed: %v", err)
 		}
 		conn.Close()
+
+		// Signed Control Center iframe page URLs (/apps/{id}/page?sig=...) work without Authorization
+		// header when minted by an admin via page_link, while unsigned /apps/{id}/page stays blocked.
+		if st := doStatus(http.MethodGet, "/api/v1/control/apps/"+fx.AppID+"/page", "", nil); st != http.StatusUnauthorized {
+			t.Errorf("unsigned GET /api/v1/control/apps/{id}/page = %d, want 401", st)
+		}
+		pageLinkReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/control/apps/"+fx.AppID+"/page_link", nil)
+		pageLinkReq.Header.Set("Authorization", "Bearer "+token)
+		pageLinkResp, err := http.DefaultClient.Do(pageLinkReq)
+		if err != nil || pageLinkResp.StatusCode != http.StatusOK {
+			t.Fatalf("admin GET /api/v1/control/apps/{id}/page_link failed: err=%v resp=%v", err, pageLinkResp)
+		}
+		var pl struct {
+			Path string `json:"path"`
+		}
+		_ = json.NewDecoder(pageLinkResp.Body).Decode(&pl)
+		pageLinkResp.Body.Close()
+		if pl.Path == "" {
+			t.Fatalf("expected non-empty signed page_link path")
+		}
+		// Rewrite Work/base /api/v1/apps/... path to /api/v1/control/apps/... as Control Center AppFrame does.
+		ctrlPageURL := strings.Replace(pl.Path, "/api/v1/apps/", "/api/v1/control/apps/", 1)
+		if st := doStatus(http.MethodGet, ctrlPageURL, "", nil); st != http.StatusOK {
+			t.Errorf("signed GET %s = %d, want 200", ctrlPageURL, st)
+		}
 	})
 }
