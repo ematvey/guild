@@ -1076,6 +1076,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		// Open publish review dialog ("Review & publish") and confirm "Approve & publish".
 		s.ab("find", "role", "button", "click", "--name", "Review & publish")
 		s.waitForText("Approve & publish", 8*time.Second)
+		time.Sleep(300 * time.Millisecond)
 		s.ab("find", "role", "button", "click", "--name", "Approve & publish")
 		s.waitForURLContains("/skills/browser-e2e-skill", 10*time.Second)
 		s.waitForText("Initial version steps.", 8*time.Second)

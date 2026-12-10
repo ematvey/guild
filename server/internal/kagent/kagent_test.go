@@ -7831,3 +7831,146 @@ func TestSettleRetriesToolActivityPersistenceBeforeCompleting(t *testing.T) {
 		}
 	}
 }
+
+// TestCompactThreadPersistsConfirmedCompactionWithRetryAndNoResend verifies Finding #82:
+// when DB persistence fails after the Harness confirms compaction, Compact does not return
+// compacted:true or cache premature success; subsequent Compact calls do not resend the
+// compaction command; and background retry commits the compaction event + occupancy clear
+// once PostgreSQL recovers.
+func TestCompactThreadPersistsConfirmedCompactionWithRetryAndNoResend(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	const (
+		sessionID     = "sess-compact-retry-1"
+		compactTaskID = "task-compact-retry-1"
+	)
+	if _, err := pool.Exec(ctx,
+		`UPDATE chats
+		 SET kagent_agent = 'kagent/default',
+		     kagent_session_id = $2,
+		     context_occupied_tokens = 95000,
+		     context_limit_tokens = 100000,
+		     context_session_id = $2,
+		     context_updated_at = now()
+		 WHERE id = $1::uuid`,
+		chat.ID, sessionID,
+	); err != nil {
+		t.Fatalf("seed chat session + occupancy: %v", err)
+	}
+
+	var harnessCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "SendStreamingMessage" {
+			return
+		}
+		harnessCalls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        compactTaskID,
+				ContextID: sessionID,
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				Metadata: map[string]any{
+					kagent.ExtManualCompaction: map[string]any{
+						"compacted":     true,
+						"before_tokens": 95000,
+						"after_tokens":  12000,
+						"summary":       "Compacted earlier history cleanly.",
+					},
+					kagent.ExtContextOccupancy: map[string]any{
+						"occupied_tokens": 12000,
+						"context_limit":   100000,
+						"session_id":      sessionID,
+						"model":           "gpt-5",
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	var persistAttempts atomic.Int32
+	var outage atomic.Bool
+	outage.Store(true)
+
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithK8sManager(&fakeK8s{compactionByAgent: map[string]string{"kagent/default": "/compact"}}),
+		kagent.WithPersistRetryBackoff(10*time.Millisecond),
+		kagent.WithSettlementRetryBackoff(20*time.Millisecond),
+		kagent.WithCompactionPersister(func(ctx context.Context, chatID, evID string, ev map[string]any, occ *kagent.ContextOccupancyReport) error {
+			persistAttempts.Add(1)
+			if outage.Load() {
+				return errors.New("simulated transient DB outage persisting compaction")
+			}
+			if _, _, err := env.store.AppendEvent(ctx, chatID, evID, "compaction", ev); err != nil {
+				return err
+			}
+			if err := env.store.ClearContextOccupancy(ctx, chatID); err != nil {
+				return err
+			}
+			if occ != nil {
+				if _, err := env.store.UpdateContextOccupancy(ctx, chatID, occ.SessionID, occ.OccupiedTokens, occ.ContextLimit, occ.Model); err != nil {
+					return err
+				}
+			}
+			return nil
+		}),
+	)
+	defer rt.Close()
+
+	// 1. Initial Compact during DB outage must fail (not acknowledge compacted:true) and must not cache success.
+	res, err := rt.Compact(ctx, env.orgID, env.userID, chat.ID)
+	if err == nil || res != nil {
+		t.Fatalf("expected Compact to fail during DB outage, got res=%+v err=%v", res, err)
+	}
+	if _, statusErr := rt.CompactionStatus(ctx, chat.ID, compactTaskID); statusErr == nil {
+		t.Fatal("CompactionStatus must not cache unpersisted compaction")
+	}
+
+	// 2. Retrying Compact while outage persists must NOT resend the compaction command to the Harness.
+	if res2, err2 := rt.Compact(ctx, env.orgID, env.userID, chat.ID); err2 == nil || res2 != nil {
+		t.Fatalf("expected second Compact during outage to still fail, got res=%+v err=%v", res2, err2)
+	}
+	if got := harnessCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 Harness compaction call (no resend while pending), got %d", got)
+	}
+
+	// 3. End DB outage: background retry must commit the compaction event, update occupancy, and cache status.
+	outage.Store(false)
+
+	evID := threads.KagentEventID("compaction:" + chat.ID + ":" + compactTaskID)
+	waitUntil(t, 5*time.Second, "compaction event and status persisted by background retry", func() bool {
+		st, err := rt.CompactionStatus(ctx, chat.ID, compactTaskID)
+		return err == nil && st != nil && st.Compacted
+	})
+
+	var evCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE id = $1::uuid AND type = 'compaction'`, evID).Scan(&evCount); err != nil {
+		t.Fatalf("count compaction event: %v", err)
+	}
+	if evCount != 1 {
+		t.Fatalf("expected exactly 1 compaction event, got %d", evCount)
+	}
+	var occupied int
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(context_occupied_tokens, -1) FROM chats WHERE id = $1::uuid`, chat.ID).Scan(&occupied); err != nil {
+		t.Fatalf("read updated occupancy: %v", err)
+	}
+	if occupied != 12000 {
+		t.Fatalf("expected post-compaction occupancy 12000, got %d", occupied)
+	}
+	if got := harnessCalls.Load(); got != 1 {
+		t.Fatalf("expected still only 1 Harness compaction call after recovery, got %d", got)
+	}
+}

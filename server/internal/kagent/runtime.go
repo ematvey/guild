@@ -107,6 +107,25 @@ type ApprovalDecisionLookup func(ctx context.Context, chatID, callID string) (*t
 // ApprovalRequestChecker checks whether an approval_request exists for (chatID, callID).
 type ApprovalRequestChecker func(ctx context.Context, chatID, callID string) (bool, error)
 
+// CompactionPersister persists a confirmed compaction's event, occupancy update, and notification (test hook).
+type CompactionPersister func(ctx context.Context, chatID, evID string, ev map[string]any, occ *ContextOccupancyReport) error
+
+type pendingCompaction struct {
+	mu               sync.Mutex
+	orgID            string
+	chatID           string
+	taskID           string
+	evID             string
+	event            map[string]any
+	updatedOccupancy *ContextOccupancyReport
+	res              *threads.CompactionResult
+	eventPersisted   bool
+	occupancyCleared bool
+	occupancyUpdated bool
+	notified         bool
+	retrying         bool
+}
+
 // AppFunctionApprovalInfo describes the approval classification of an app_call_function invocation.
 type AppFunctionApprovalInfo struct {
 	ReadOnlyAutoAllow bool
@@ -160,29 +179,31 @@ type Runtime struct {
 	cancelingMu sync.Mutex
 	canceling   map[string]struct{}
 
-	compactMu       sync.RWMutex
-	compactionCache map[string]*threads.CompactionResult
+	compactMu          sync.RWMutex
+	compactionCache    map[string]*threads.CompactionResult
+	pendingCompactions map[string]*pendingCompaction
 
 	// Optional test tuning hooks.
-	admissionAbsentWindow   time.Duration
-	pollBackoff             time.Duration
-	persistRetryBackoff     time.Duration
-	settlementRetryBackoff  time.Duration
-	cancelWaitTimeout       time.Duration
-	userMessageAppender     UserMessageAppender
-	usageRecorderTx         UsageRecorderTx
-	turnCommandLookup       TurnCommandLookup
-	nextKagentAdmitter      NextKagentAdmitter
-	taskLinker              TaskLinker
-	commandTaskOnlyLinker   CommandTaskOnlyLinker
-	sessionReplacer         SessionReplacer
-	sessionRestoredRecorder SessionRestoredRecorder
-	commandFinisher         CommandFinisher
+	admissionAbsentWindow     time.Duration
+	pollBackoff               time.Duration
+	persistRetryBackoff       time.Duration
+	settlementRetryBackoff    time.Duration
+	cancelWaitTimeout         time.Duration
+	userMessageAppender       UserMessageAppender
+	usageRecorderTx           UsageRecorderTx
+	turnCommandLookup         TurnCommandLookup
+	nextKagentAdmitter        NextKagentAdmitter
+	taskLinker                TaskLinker
+	commandTaskOnlyLinker     CommandTaskOnlyLinker
+	sessionReplacer           SessionReplacer
+	sessionRestoredRecorder   SessionRestoredRecorder
+	commandFinisher           CommandFinisher
 	pauseEventAppender        PauseEventAppender
 	toolActivityEventAppender PauseEventAppender
 	approvalPolicyLookup      ApprovalPolicyLookup
 	approvalDecisionLookup    ApprovalDecisionLookup
 	approvalRequestChecker    ApprovalRequestChecker
+	compactionPersister       CompactionPersister
 }
 
 // RuntimeOption configures optional collaborators on Runtime.
@@ -243,6 +264,9 @@ func WithApprovalDecisionLookup(fn ApprovalDecisionLookup) RuntimeOption {
 func WithApprovalRequestChecker(fn ApprovalRequestChecker) RuntimeOption {
 	return func(r *Runtime) { r.approvalRequestChecker = fn }
 }
+func WithCompactionPersister(fn CompactionPersister) RuntimeOption {
+	return func(r *Runtime) { r.compactionPersister = fn }
+}
 
 // WithAppApprovalClassifier configures the classifier used on app_call_function HITL pauses.
 func WithAppApprovalClassifier(fn AppApprovalClassifier) RuntimeOption {
@@ -273,7 +297,8 @@ func NewRuntime(
 		resuming:              make(map[string]struct{}),
 		draining:              make(map[string]bool),
 		canceling:             make(map[string]struct{}),
-		compactionCache:       make(map[string]*threads.CompactionResult),
+		compactionCache:        make(map[string]*threads.CompactionResult),
+		pendingCompactions:     make(map[string]*pendingCompaction),
 		admissionAbsentWindow:  30 * time.Second,
 		pollBackoff:            100 * time.Millisecond,
 		persistRetryBackoff:    50 * time.Millisecond,
@@ -3754,6 +3779,15 @@ func (r *Runtime) compactionCommandForChat(ctx context.Context, chatID string) (
 // extension metadata, and persists a durable compaction event + clears occupancy ONLY when
 // `compacted == true` is confirmed (G11, G16).
 func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*threads.CompactionResult, error) {
+	// If a previously confirmed compaction for this Thread is still awaiting durable
+	// persistence, finish persisting it instead of resending the compaction command.
+	r.compactMu.RLock()
+	existingPending := r.pendingCompactions[chatID]
+	r.compactMu.RUnlock()
+	if existingPending != nil && existingPending.orgID == orgID {
+		return r.completePendingCompaction(ctx, existingPending)
+	}
+
 	sess, err := r.store.GetSession(ctx, orgID, chatID)
 	if err != nil {
 		return nil, err
@@ -3862,24 +3896,28 @@ func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*t
 		if taskID == "" {
 			evID = threads.KagentEventID("compaction:" + chatID + ":" + msg.MessageID)
 		}
-		_, _, _ = r.store.AppendEvent(ctx, chatID, evID, "compaction", ev)
-
-		// Clear occupancy on confirmed compaction, then apply updated occupancy if reported.
-		_ = r.store.ClearContextOccupancy(ctx, chatID)
-		if updatedOccupancy != nil {
-			_, _ = r.store.UpdateContextOccupancy(ctx, chatID, updatedOccupancy.SessionID, updatedOccupancy.OccupiedTokens, updatedOccupancy.ContextLimit, updatedOccupancy.Model)
+		pending := &pendingCompaction{
+			orgID:            orgID,
+			chatID:           chatID,
+			taskID:           taskID,
+			evID:             evID,
+			event:            ev,
+			updatedOccupancy: updatedOccupancy,
+			res:              res,
 		}
-		_ = db.Notify(ctx, r.store.Pool(), "guild_compaction", chatID)
-	} else {
-		res.OK = false
-		res.Compacted = false
-		if outcome != nil && outcome.Reason != "" {
-			res.Reason = outcome.Reason
-		} else {
-			res.Reason = "harness did not confirm compaction"
-		}
+		r.compactMu.Lock()
+		r.pendingCompactions[chatID] = pending
+		r.compactMu.Unlock()
+		return r.completePendingCompaction(ctx, pending)
 	}
 
+	res.OK = false
+	res.Compacted = false
+	if outcome != nil && outcome.Reason != "" {
+		res.Reason = outcome.Reason
+	} else {
+		res.Reason = "harness did not confirm compaction"
+	}
 	if wm, err := r.store.Watermark(ctx); err == nil {
 		res.Seq = wm
 	}
@@ -3889,6 +3927,170 @@ func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*t
 		r.compactMu.Unlock()
 	}
 	return res, nil
+}
+
+func (r *Runtime) persistConfirmedCompaction(ctx context.Context, p *pendingCompaction) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if r.compactionPersister != nil {
+		if err := r.compactionPersister(ctx, p.chatID, p.evID, p.event, p.updatedOccupancy); err != nil {
+			return err
+		}
+		p.eventPersisted = true
+		p.occupancyCleared = true
+		p.occupancyUpdated = true
+		p.notified = true
+		return nil
+	}
+	if !p.eventPersisted {
+		if _, _, err := r.store.AppendEvent(ctx, p.chatID, p.evID, "compaction", p.event); err != nil {
+			return fmt.Errorf("persist compaction event: %w", err)
+		}
+		p.eventPersisted = true
+	}
+	if !p.occupancyCleared {
+		if err := r.store.ClearContextOccupancy(ctx, p.chatID); err != nil {
+			return fmt.Errorf("clear context occupancy: %w", err)
+		}
+		p.occupancyCleared = true
+	}
+	if p.updatedOccupancy != nil && !p.occupancyUpdated {
+		if _, err := r.store.UpdateContextOccupancy(
+			ctx,
+			p.chatID,
+			p.updatedOccupancy.SessionID,
+			p.updatedOccupancy.OccupiedTokens,
+			p.updatedOccupancy.ContextLimit,
+			p.updatedOccupancy.Model,
+		); err != nil {
+			return fmt.Errorf("update context occupancy: %w", err)
+		}
+		p.occupancyUpdated = true
+	}
+	if !p.notified {
+		if err := db.Notify(ctx, r.store.Pool(), "guild_compaction", p.chatID); err != nil {
+			return fmt.Errorf("notify guild_compaction: %w", err)
+		}
+		p.notified = true
+	}
+	return nil
+}
+
+func (r *Runtime) finalizeConfirmedCompaction(ctx context.Context, p *pendingCompaction) *threads.CompactionResult {
+	resCopy := *p.res
+	if wm, err := r.store.Watermark(ctx); err == nil {
+		resCopy.Seq = wm
+	}
+	r.compactMu.Lock()
+	if r.pendingCompactions[p.chatID] == p {
+		delete(r.pendingCompactions, p.chatID)
+	}
+	if p.taskID != "" {
+		r.compactionCache[p.chatID+":"+p.taskID] = &resCopy
+	}
+	r.compactMu.Unlock()
+	return &resCopy
+}
+
+func (r *Runtime) completePendingCompaction(ctx context.Context, p *pendingCompaction) (*threads.CompactionResult, error) {
+	const maxPersistAttempts = 3
+	backoff := r.persistRetryBackoff
+	if backoff <= 0 {
+		backoff = 50 * time.Millisecond
+	}
+	var lastErr error
+	for attempt := 0; attempt < maxPersistAttempts; attempt++ {
+		if attempt > 0 {
+			if !sleepContext(ctx, backoff) {
+				lastErr = ctx.Err()
+				break
+			}
+			backoff *= 2
+		}
+		lastErr = r.persistConfirmedCompaction(ctx, p)
+		if lastErr == nil {
+			return r.finalizeConfirmedCompaction(ctx, p), nil
+		}
+		r.logger.Warn("persist confirmed compaction attempt failed",
+			"chat_id", p.chatID, "task_id", p.taskID, "attempt", attempt+1, "err", lastErr)
+		if isNonRetryablePGError(lastErr) {
+			break
+		}
+	}
+	if !isNonRetryablePGError(lastErr) {
+		r.ensureCompactionRetry(p)
+	} else {
+		r.compactMu.Lock()
+		if r.pendingCompactions[p.chatID] == p {
+			delete(r.pendingCompactions, p.chatID)
+		}
+		r.compactMu.Unlock()
+	}
+	return nil, threads.ErrInternal("compaction confirmed by harness, but failed to persist result: " + lastErr.Error())
+}
+
+func (r *Runtime) ensureCompactionRetry(p *pendingCompaction) {
+	p.mu.Lock()
+	if p.retrying {
+		p.mu.Unlock()
+		return
+	}
+	p.retrying = true
+	p.mu.Unlock()
+
+	r.spawn(func() {
+		defer func() {
+			p.mu.Lock()
+			p.retrying = false
+			p.mu.Unlock()
+		}()
+		backoff := r.retryBackoffBase()
+		for {
+			if r.ctx.Err() != nil {
+				return
+			}
+			r.compactMu.RLock()
+			stillPending := r.pendingCompactions[p.chatID] == p
+			r.compactMu.RUnlock()
+			if !stillPending {
+				return
+			}
+			r.sleep(backoff)
+			if r.ctx.Err() != nil {
+				return
+			}
+			err := r.persistConfirmedCompaction(r.ctx, p)
+			if err == nil {
+				r.finalizeConfirmedCompaction(r.ctx, p)
+				return
+			}
+			r.logger.Warn("background confirmed compaction persistence retry failed",
+				"chat_id", p.chatID, "task_id", p.taskID, "err", err)
+			if isNonRetryablePGError(err) {
+				r.compactMu.Lock()
+				if r.pendingCompactions[p.chatID] == p {
+					delete(r.pendingCompactions, p.chatID)
+				}
+				r.compactMu.Unlock()
+				return
+			}
+			backoff = min(backoff*2, 2*time.Second)
+		}
+	})
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // CompactionStatus looks up a previously executed compaction result by (chatID, taskID).
