@@ -298,7 +298,7 @@ export function ThreadPane({
             style={{ paddingBottom: scroll.composerH + 48 }}
           >
             {hasMore && (
-              <div className="flex justify-center">
+              <div data-earlier-loader className="flex justify-center">
                 <Button
                   variant="ghost"
                   size="sm"

@@ -10,6 +10,7 @@ import { EARLIER_PAGE_SIZE } from "../mentions";
 import type { NavigationEvent } from "../navigation";
 import { pendingAfterFrame } from "../status";
 import { createThreadViewStore } from "../thread-view-store";
+import { captureEarlierAnchor, nearTopThreshold, type EarlierAnchor } from "./use-scroll-pin";
 
 /** How long a first visit waits for the chat's tree facts after its state
  *  is in. The sync bracket sends the tree first, so this only bounds a
@@ -29,10 +30,11 @@ export function useThreadStore(chatId: string | null) {
   const view = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const loadingEarlierRef = useRef(false);
-  /** Scroll geometry captured before a prepend; the layout effect in the
-   *  view restores the reader's position (the prepended blocks would
+  const [prependVersion, setPrependVersion] = useState(0);
+  /** Scroll geometry captured right before a prepend; the layout effect in
+   *  the view restores the reader's position (the prepended blocks would
    *  otherwise push the view down by their height). */
-  const earlierAnchor = useRef<{ height: number; top: number } | null>(null);
+  const earlierAnchor = useRef<EarlierAnchor | null>(null);
   // The context ring's revision: the displayed chat's newest applied seq.
   // Every chat's tree facts the socket pushed: the sync bracket of each
   // opened chat, then every change to its title, run status, parent or
@@ -215,23 +217,53 @@ export function useThreadStore(chatId: string | null) {
 
   /** Loads the page before the displayed view's oldest loaded event. */
   const earlierController = useRef<AbortController | null>(null);
+  const continueEarlierRaf = useRef<number>(0);
+  const cancelEarlierLoad = useCallback(() => {
+    if (continueEarlierRaf.current) {
+      cancelAnimationFrame(continueEarlierRaf.current);
+      continueEarlierRaf.current = 0;
+    }
+    if (earlierController.current) {
+      earlierController.current.abort();
+      earlierController.current = null;
+    }
+    loadingEarlierRef.current = false;
+    setLoadingEarlier(false);
+    earlierAnchor.current = null;
+  }, []);
   const loadEarlier = useCallback(async () => {
     const before = store.getSnapshot();
     const cid = before.displayedChatId;
     if (!cid || before.pendingChatId !== null || loadingEarlierRef.current || !before.hasMore) return;
     if (before.oldestSeq < 0) return;
-    const el = pane.current;
-    const anchor = el ? { height: el.scrollHeight, top: el.scrollTop } : null;
+    if (continueEarlierRaf.current) {
+      cancelAnimationFrame(continueEarlierRaf.current);
+      continueEarlierRaf.current = 0;
+    }
     loadingEarlierRef.current = true;
     setLoadingEarlier(true);
     const controller = new AbortController();
     earlierController.current = controller;
+    let shouldContinue = false;
     try {
       const page = await fetchThreadEventsPage(cid, before.oldestSeq, EARLIER_PAGE_SIZE, controller.signal);
       const now = store.getSnapshot();
-      if (cid !== now.displayedChatId || now.pendingChatId !== null || controller.signal.aborted) return;
-      earlierAnchor.current = anchor;
-      store.mutate((r) => r.prependEvents(cid, page.events, page.has_more));
+      if (
+        cid !== now.displayedChatId ||
+        now.pendingChatId !== null ||
+        now.oldestSeq !== before.oldestSeq ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+      // Capture the scroll anchor right before committing the prepend, not
+      // before the network request: the reader keeps scrolling while the
+      // page is in flight.
+      const el = pane.current;
+      earlierAnchor.current = el ? captureEarlierAnchor(el, cid) : null;
+      const after = store.mutate((r) => r.prependEvents(cid, page.events, page.has_more));
+      setPrependVersion((v) => v + 1);
+      shouldContinue = page.has_more && page.events.length > 0 && after.oldestSeq < before.oldestSeq;
     } catch {
       if (!controller.signal.aborted) toast.error("Could not load earlier messages");
     } finally {
@@ -241,9 +273,23 @@ export function useThreadStore(chatId: string | null) {
         setLoadingEarlier(false);
       }
     }
+    if (shouldContinue) {
+      // A page of collapsed tool calls can add zero visible height, leaving
+      // the reader still in the top zone with no scroll event to trigger the
+      // next page. Re-check once layout settles.
+      continueEarlierRaf.current = requestAnimationFrame(() => {
+        continueEarlierRaf.current = 0;
+        const el = pane.current;
+        if (!el) return;
+        const snap = store.getSnapshot();
+        if (snap.displayedChatId !== cid || snap.pendingChatId !== null || !snap.hasMore) return;
+        if (el.scrollTop < nearTopThreshold(el)) void loadEarlier();
+      });
+    }
   }, [store]);
   useEffect(
     () => () => {
+      if (continueEarlierRaf.current) cancelAnimationFrame(continueEarlierRaf.current);
       earlierController.current?.abort();
       clearTreeTimer();
       clearStateTimer();
@@ -259,6 +305,7 @@ export function useThreadStore(chatId: string | null) {
     loadSeq.current++;
     const nav = store.navigation();
     if (cid === nav.displayedChatId && nav.pendingChatId === null) return;
+    cancelEarlierLoad();
     // Navigation never touches the turn state: `busy` derives from the open
     // chat id, so the target's own frame decides and the old chat's turn
     // cannot leak into it.
@@ -279,6 +326,7 @@ export function useThreadStore(chatId: string | null) {
     store,
     view,
     loadingEarlier,
+    prependVersion,
     earlierAnchor,
     onThreadStateApplied,
     childTree,

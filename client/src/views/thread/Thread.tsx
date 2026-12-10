@@ -168,6 +168,7 @@ function ThreadView(props: ThreadProps) {
   const {
     view,
     loadingEarlier,
+    prependVersion,
     earlierAnchor,
     childTree,
     stopping,
@@ -562,6 +563,7 @@ function ThreadView(props: ThreadProps) {
     setAtBottom,
     scrollRestoreRef,
     earlierAnchor,
+    prependVersion,
     displayedChatId,
     blocks,
     repinKeys: [subagentNodes, compacting, busy, hasMore],

@@ -6,14 +6,71 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { RenderBlock } from "../../../lib/thread-reducer";
 
+/** Distance from the top of the scroll pane where older history starts
+ *  prefetching so the reader does not hit the top edge mid-gesture. */
+const MIN_TOP_LOAD_PX = 400;
+
+export function nearTopThreshold(el: Pick<HTMLElement, "clientHeight">): number {
+  return Math.max(MIN_TOP_LOAD_PX, Math.round(el.clientHeight * 0.5));
+}
+
+export interface EarlierAnchor {
+  chatId?: string | null;
+  height: number;
+  top: number;
+  /** Top-most visible transcript children captured right before a prepend.
+   *  Holding several lets restoration fall through if the first child remounts
+   *  (e.g. a WorkedForBlock whose key changes when earlier work merges in). */
+  entries?: { node: Element; offsetTop: number }[];
+}
+
+/** Captures the pane's visual reading position immediately before prepending
+ *  older blocks. Prefer DOM element offsets so height changes below the
+ *  viewport never shift the reader; scrollHeight delta remains the fallback. */
+export function captureEarlierAnchor(el: HTMLDivElement, chatId?: string | null): EarlierAnchor {
+  const paneTop = el.getBoundingClientRect().top;
+  const content = el.firstElementChild;
+  const entries: { node: Element; offsetTop: number }[] = [];
+  if (content) {
+    for (const child of Array.from(content.children)) {
+      if (child.hasAttribute("data-earlier-loader")) continue;
+      const rect = child.getBoundingClientRect();
+      if (rect.height === 0 && rect.top === 0 && rect.bottom === 0) continue;
+      if (rect.bottom > paneTop) {
+        entries.push({ node: child, offsetTop: rect.top - paneTop });
+        if (entries.length >= 4) break;
+      }
+    }
+  }
+  return { chatId, height: el.scrollHeight, top: el.scrollTop, entries };
+}
+
+function restoreEarlierAnchor(el: HTMLDivElement, anchor: EarlierAnchor): void {
+  if (anchor.entries && anchor.entries.length > 0) {
+    const paneTop = el.getBoundingClientRect().top;
+    for (const entry of anchor.entries) {
+      if (!entry.node.isConnected) continue;
+      const delta = entry.node.getBoundingClientRect().top - paneTop - entry.offsetTop;
+      if (delta !== 0) el.scrollTop += delta;
+      return;
+    }
+  }
+  const delta = el.scrollHeight - anchor.height;
+  el.scrollTop = anchor.top + delta;
+}
+
 export function useScrollPin(input: {
   pane: RefObject<HTMLDivElement | null>;
   stick: RefObject<boolean>;
   setAtBottom: (atBottom: boolean) => void;
   /** Set by a swap: the reading position the displayed chat returns to. */
   scrollRestoreRef: RefObject<{ chatId: string | null; top: number; atBottom: boolean } | null>;
-  /** Set before an older page is prepended: the geometry to hold. */
-  earlierAnchor: RefObject<{ height: number; top: number } | null>;
+  /** Set right before an older page is prepended: the geometry to hold. */
+  earlierAnchor: RefObject<EarlierAnchor | null>;
+  /** Monotonic counter bumped on every older-page prepend, so the anchor
+   *  effect still runs when the final page carries no new blocks and only
+   *  unmounts the "Load earlier messages" button. */
+  prependVersion?: number;
   displayedChatId: string | null;
   blocks: RenderBlock[];
   /** State-only height changes with no block change (the subagent tree,
@@ -22,8 +79,18 @@ export function useScrollPin(input: {
   /** The reader scrolled near the top of the loaded window. */
   onNearTop: () => void;
 }) {
-  const { pane, stick, setAtBottom, scrollRestoreRef, earlierAnchor, displayedChatId, blocks, repinKeys, onNearTop } =
-    input;
+  const {
+    pane,
+    stick,
+    setAtBottom,
+    scrollRestoreRef,
+    earlierAnchor,
+    prependVersion = 0,
+    displayedChatId,
+    blocks,
+    repinKeys,
+    onNearTop,
+  } = input;
   // The composer floats over the chat content; the scroll pane needs its
   // live height as bottom padding — a fixed guess breaks as soon as the
   // composer stack grows (queued chips, attachments, a taller textarea).
@@ -36,7 +103,11 @@ export function useScrollPin(input: {
   // The content column is observed together with the pane: any change in
   // either height re-pins the bottom while the reader is at the bottom.
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
+  const contentElRef = useRef<HTMLDivElement | null>(null);
+  contentElRef.current = contentEl;
+  const lastObservedContentH = useRef<number | null>(null);
   const anchorGuard = useRef(false);
+  const anchorGuardRafs = useRef<[number, number]>([0, 0]);
   useEffect(() => {
     if (!composerEl) return;
     const ro = new ResizeObserver(() => setComposerH(composerEl.offsetHeight));
@@ -44,6 +115,14 @@ export function useScrollPin(input: {
     setComposerH(composerEl.offsetHeight);
     return () => ro.disconnect();
   }, [composerEl]);
+
+  useEffect(
+    () => () => {
+      if (anchorGuardRafs.current[0]) cancelAnimationFrame(anchorGuardRafs.current[0]);
+      if (anchorGuardRafs.current[1]) cancelAnimationFrame(anchorGuardRafs.current[1]);
+    },
+    [],
+  );
 
   // Restore the visible chat's saved reading position once per swap. A chat
   // that was at the bottom (or was never opened) pins to the bottom; one
@@ -54,6 +133,7 @@ export function useScrollPin(input: {
     const el = pane.current;
     if (!el) return;
     scrollRestoreRef.current = null;
+    earlierAnchor.current = null;
     if (restore.atBottom) {
       stick.current = true;
       setAtBottom(true);
@@ -63,23 +143,36 @@ export function useScrollPin(input: {
       setAtBottom(false);
       el.scrollTop = restore.top;
     }
-  }, [displayedChatId, blocks, scrollRestoreRef]);
+    if (contentElRef.current) lastObservedContentH.current = contentElRef.current.offsetHeight;
+  }, [displayedChatId, blocks, scrollRestoreRef, earlierAnchor]);
 
   // Scroll anchor for the older-page prepend: keep the reader on the same
-  // content after blocks are inserted above the viewport. The guard keeps
-  // the observer's bottom pin from running over this restore in the same
-  // frame.
+  // content after blocks are inserted above the viewport (or the loader row
+  // unmounts). The guard holds across two animation frames because
+  // ResizeObserver runs after the first rAF in the same rendering frame.
   useLayoutEffect(() => {
     const anchor = earlierAnchor.current;
+    if (!anchor) return;
+    if (anchor.chatId !== undefined && anchor.chatId !== displayedChatId) {
+      earlierAnchor.current = null;
+      return;
+    }
     const el = pane.current;
-    if (!anchor || !el) return;
+    if (!el) return;
     earlierAnchor.current = null;
-    el.scrollTop = el.scrollHeight - anchor.height + anchor.top;
+    restoreEarlierAnchor(el, anchor);
+    if (contentElRef.current) lastObservedContentH.current = contentElRef.current.offsetHeight;
     anchorGuard.current = true;
-    requestAnimationFrame(() => {
-      anchorGuard.current = false;
+    if (anchorGuardRafs.current[0]) cancelAnimationFrame(anchorGuardRafs.current[0]);
+    if (anchorGuardRafs.current[1]) cancelAnimationFrame(anchorGuardRafs.current[1]);
+    anchorGuardRafs.current[0] = requestAnimationFrame(() => {
+      anchorGuardRafs.current[0] = 0;
+      anchorGuardRafs.current[1] = requestAnimationFrame(() => {
+        anchorGuardRafs.current[1] = 0;
+        anchorGuard.current = false;
+      });
     });
-  }, [blocks]);
+  }, [blocks, prependVersion, displayedChatId, earlierAnchor]);
 
   // State-only height changes have no block change to trigger the observer.
   // Re-pin them explicitly; the observer covers the rest.
@@ -99,9 +192,16 @@ export function useScrollPin(input: {
   useEffect(() => {
     const paneEl = pane.current;
     if (!paneEl || !contentEl) return;
+    lastObservedContentH.current = contentEl.offsetHeight;
+    let lastPaneH = paneEl.clientHeight;
     let raf = 0;
     const pin = () => {
-      if (!stick.current || anchorGuard.current) return;
+      const nextContentH = contentEl.offsetHeight;
+      const nextPaneH = paneEl.clientHeight;
+      const changed = nextContentH !== lastObservedContentH.current || nextPaneH !== lastPaneH;
+      lastObservedContentH.current = nextContentH;
+      lastPaneH = nextPaneH;
+      if (!changed || !stick.current || anchorGuard.current) return;
       if (raf) cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         raf = 0;
@@ -125,7 +225,7 @@ export function useScrollPin(input: {
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
     stick.current = near;
     setAtBottom(near);
-    if (el.scrollTop < 120) onNearTop();
+    if (!anchorGuard.current && el.scrollTop < nearTopThreshold(el)) onNearTop();
   }, [pane, stick, setAtBottom, onNearTop]);
 
   const scrollToBottom = useCallback(() => {

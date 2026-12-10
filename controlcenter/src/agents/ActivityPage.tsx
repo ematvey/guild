@@ -30,7 +30,11 @@ import { count } from "../../../client/src/lib/format";
 import { money, time } from "../../../client/src/views/agents/activity-format";
 import { eventsToBlocks } from "../../../client/src/lib/thread-reducer";
 import { ThreadPane } from "../../../client/src/views/thread/thread-pane";
-import { useScrollPin } from "../../../client/src/views/thread/hooks/use-scroll-pin";
+import {
+  captureEarlierAnchor,
+  type EarlierAnchor,
+  useScrollPin,
+} from "../../../client/src/views/thread/hooks/use-scroll-pin";
 
 import { PreviewPane } from "../../../client/src/views/thread/preview/PreviewPane";
 import { PreviewProvider } from "../../../client/src/views/thread/preview/PreviewContext";
@@ -221,6 +225,7 @@ export function ConversationPage({
   const [snapshot, setSnapshot] = useState<{ detail: ConversationSnapshot | null; socket: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [prependVersion, setPrependVersion] = useState(0);
   const [atBottom, setAtBottom] = useState(true);
   const pane = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -229,7 +234,7 @@ export function ConversationPage({
     top: 0,
     atBottom: true,
   });
-  const anchor = useRef<{ height: number; top: number } | null>(null);
+  const anchor = useRef<EarlierAnchor | null>(null);
   const detail = snapshot?.detail;
   const blocks = useMemo(() => eventsToBlocks(detail?.events ?? []), [detail?.events]);
   const scroll = useScrollPin({
@@ -238,6 +243,7 @@ export function ConversationPage({
     setAtBottom,
     scrollRestoreRef: restore,
     earlierAnchor: anchor,
+    prependVersion,
     displayedChatId: chatId,
     blocks,
     repinKeys: [detail?.has_more],
@@ -286,7 +292,7 @@ export function ConversationPage({
     void getConversation(chatId, { before: first, limit: ACTIVITY_CONVERSATION_PAGE })
       .then((page) => {
         const el = pane.current;
-        if (el) anchor.current = { height: el.scrollHeight, top: el.scrollTop };
+        if (el) anchor.current = captureEarlierAnchor(el, chatId);
         setSnapshot((current) => {
           const existing = current?.detail;
           if (!existing || existing.events[0]?.seq !== first) return current;
@@ -295,6 +301,7 @@ export function ConversationPage({
             detail: { ...existing, events: [...page.events, ...existing.events], has_more: page.has_more },
           };
         });
+        setPrependVersion((v) => v + 1);
       })
       .catch(() => {})
       .finally(() => setLoadingEarlier(false));
