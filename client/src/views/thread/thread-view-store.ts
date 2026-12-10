@@ -5,6 +5,7 @@
 // copied into React state, so blocks, the older-page cursor, the compaction
 // line and the loading flag cannot disagree about which chat they describe.
 import { createThreadReducer, type RenderBlock, type ThreadReducer } from "../../lib/thread-reducer";
+import type { TurnPhase } from "../../lib/thread-events";
 import {
   initialNavigation,
   transitionNavigation,
@@ -34,6 +35,10 @@ export interface ThreadViewSnapshot {
   compacting: boolean;
   /** True when the displayed chat's active Session Harness supports manual compaction. */
   compactionAvailable: boolean;
+  /** Runtime execution phase reported by the server for an active Turn. */
+  phase: TurnPhase | null;
+  /** Wall-clock timestamp (ms) when `phase` was entered. */
+  phaseStartedAt: number | null;
 }
 
 export interface ThreadViewStore {
@@ -63,6 +68,8 @@ const SNAPSHOT_KEYS: (keyof ThreadViewSnapshot)[] = [
   "oldestSeq",
   "compacting",
   "compactionAvailable",
+  "phase",
+  "phaseStartedAt",
 ];
 
 export function createThreadViewStore(
@@ -94,6 +101,8 @@ export function createThreadViewStore(
       oldestSeq: view.oldestSeq,
       compacting: view.compacting,
       compactionAvailable: view.compactionAvailable,
+      phase: view.phase,
+      phaseStartedAt: view.phaseStartedAt,
     };
   };
   let snapshot = compute();

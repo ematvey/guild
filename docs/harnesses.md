@@ -8,8 +8,8 @@ Use an installed stock Harness if it provides the required capabilities. For a c
 
 | Example | How to build | What it demonstrates |
 | --- | --- | --- |
-| [ADK overlay](../harnesses/adk/README.md) | `./harnesses/adk/build.sh /path/to/kagent-checkout "$image"` | Extending the stock Go ADK image at the pinned kagent revision with Guild A2A extensions (dynamic per-Turn system instructions, manual compaction, context occupancy) plus lifecycle hooks and provider reasoning summaries. The script runs A2A, model, and lifecycle tests and builds the image. |
-| [Prime BYO](../harnesses/prime/README.md) | `docker build -f harnesses/prime/Dockerfile -t "$image" harnesses` | Wrapping an existing Agent with a kagent-facing Go shim that implements Guild A2A extensions, model request/response proxying, and lifecycle hooks. The image pins the kagent source and validates the Prime release archive. |
+| [ADK overlay](../harnesses/adk/README.md) | `./harnesses/adk/build.sh /path/to/kagent-checkout "$image"` | Extending the stock Go ADK image at the pinned kagent revision with Guild A2A extensions (dynamic per-Turn system instructions, manual compaction, context occupancy, streaming thinking) plus lifecycle hooks and runtime turn phase updates. The script runs A2A, model, and lifecycle tests and builds the image. |
+| [Prime BYO](../harnesses/prime/README.md) | `docker build -f harnesses/prime/Dockerfile -t "$image" harnesses` | Wrapping an existing Agent with a kagent-facing Go shim that implements Guild A2A extensions (dynamic instructions, manual compaction, context occupancy), model request/response proxying, runtime turn phase updates, and lifecycle hooks (`guild.dev/thinking: "false"` because `prime-agent` does not emit thinking over A2A). The image pins the kagent source and validates the Prime release archive. |
 
 Set `image` to a name in a registry reachable by the Substrate Workers. Publish for the Worker architecture, record the registry digest, and pin the workload to it. For BYO, start with the [Prime Harness manifest](../harnesses/prime/example.yaml) and set the workload image, command, WorkerPool, and snapshot location for your installation. Create or update an Agent that references the Harness and an AgentTemplate with a valid ModelConfig. Verify that its compiled revision is ready and send a real Turn through Guild on a fresh Session. [kagent Harness reference](https://kagent.dev/docs/kagent/latest/agents/agent-harness/)
 
@@ -31,7 +31,8 @@ Set `image` to a name in a registry reachable by the Substrate Workers. Publish 
 | **Dynamic Guild instructions and history** | Support `https://guild.dev/extensions/turn-instructions/v1` and the `{{GUILD_INSTRUCTIONS}}` AgentTemplate placeholder for per-Turn system instructions, plus Guild history tool bindings where configured. | Guild supplies per-Turn automatic Skills and Project instructions through the system-instruction extension without mutating shared AgentTemplate state. [Wire contract](#dynamic-per-turn-system-instructions) · [Runtime decision](adr/0003-kagent-hosted-runtime.md#decision) |
 | **Generated UI and Apps** | Preserve OpenUI fences in streamed text and final replies. Use the Agent instructions and the Guild App tool bindings when supplied. | Guild renders OpenUI and manages App publication and permissions. |
 | **Lifecycle actions and memory** | An image that implements hooks advertises `lifecycle.agent.dev/hooks: v1` and identifies its EgressPolicy with `lifecycle.agent.dev/egress-policy`. Configure `KAGENT_LIFECYCLE_MCP` for first-prompt recall or successful-turn retention. | Guild attaches the configured egress grant to managed Agents. Uses Actor identity and persists the completed Task before successful-turn retention. [ADK mapping and contract](../harnesses/adk/README.md) · [Scoped memory](adr/0008-scoped-hindsight-memory.md) |
-| **Tool activity and public reasoning summaries** | Emit structured tool activity and explicitly public summaries where supported. | Guild projects activity and summaries separately from the assistant answer. [Task projection](adr/0004-thread-history-and-a2a-projection.md) |
+| **Tool activity and streaming thinking** | Emit structured tool activity; Harnesses that stream model thinking set `metadata.labels["guild.dev/thinking"]: "true"`, declare `https://guild.dev/extensions/thinking/v1`, and tag thinking parts with that URI (non-emitting Harnesses set `"false"`). | Guild projects tool activity and pre-tool commentary into collapsible work steps and streams thinking separately from visible answers when `guild.dev/thinking: "true"` is declared. [Wire contract](#streaming-thinking) · [Task projection](adr/0004-thread-history-and-a2a-projection.md) |
+| **Runtime turn phases** | Emit `TaskStatusUpdateEvent` metadata `"guild.dev/phase": "recalling_memory"` while running first-prompt memory recall and `"working"` once model execution begins. | Guild pushes live phase updates to the Thread UI (`starting` is silent for 5 s then shows `"Waiting for the agent to start"`, `recalling_memory`, `working`). [Wire contract](#runtime-turn-phases) |
 | **Task token usage** | Send kagent's `https://kagent.dev/extensions/usage/v1` metadata with Task-lifetime totals if supported. | Guild reads the reported totals for usage accounting. Use the separate context occupancy extension for the context meter. [kagent usage extension](https://kagent.dev/docs/kagent/latest/reference/a2a-metadata/) |
 | **Correlated tracing** | Propagate the incoming trace context through model, tool, and lifecycle calls. Follow deployment settings for payload capture. | Guild connects the Member Run to runtime spans. [Telemetry contract](adr/0010-distributed-execution-telemetry.md) |
 | **Automatic compaction** | For the ADK-based `kagent` harness, configure `spec.kagent.compaction` to compact by invocation count or token threshold. Other runtime types own their own automatic compaction. | The harness manages the Session's model context. Guild retains the Thread transcript. [kagent context management](https://kagent.dev/docs/kagent/latest/agents/context-management/) |
@@ -135,10 +136,37 @@ Not compacted or failed:
   - `occupied_tokens` is the **last completed LLM request's** input + output tokens (including reasoning output tokens when reported separately). It represents current prompt occupancy, not cumulative Task-lifetime totals (which remain under `https://kagent.dev/extensions/usage/v1`).
   - `context_limit` is omitted (or `0`) when the model context window is not configured. Guild renders the context meter only when `occupied_tokens >= 0` and `context_limit > 0`.
 
+### Streaming thinking
+
+- **Harness Kubernetes label:** `metadata.labels["guild.dev/thinking"]` (`"true"` when the Harness emits thinking parts; `"false"` for non-emitting Harnesses).
+- **Extension URI & Part metadata key:** `https://guild.dev/extensions/thinking/v1`
+- **Outbound Part metadata:** Emitted on each streaming and finalized thinking `Part` in an A2A `Artifact`:
+
+```json
+{
+  "text": "Inspecting configuration before editing.",
+  "metadata": {
+    "https://guild.dev/extensions/thinking/v1": {
+      "kind": "thinking"
+    }
+  }
+}
+```
+
+- **Runtime rules:**
+  - Emit incremental thinking chunks as streaming `TaskArtifactUpdateEvent` updates so Guild can forward `thinking_delta` live frames immediately.
+  - Exclude thinking parts from outbound follow-up prompt history when providers reject assistant reasoning content on replay.
+  - Guild activates the extension via `A2A-Extensions` and projects thinking parts only when the Harness declares `guild.dev/thinking: "true"` (and suppresses thinking parts from answers on non-emitting Harnesses).
+
+### Runtime turn phases
+
+- **`TaskStatusUpdateEvent.Metadata` key:** `guild.dev/phase`
+- **Values:** `"recalling_memory"` (while a first-prompt lifecycle recall hook runs) and `"working"` (when model execution starts). Any `TaskStateWorking` update without an explicit phase key also advances the phase to `"working"`.
+
 ## Reference implementations and verification status
 
-- **ADK overlay (`harnesses/adk/`):** Implements all three Guild extensions in `kagent-v1-adk.patch` (`go/adk/pkg/a2a/guild_extensions.go`, `go/adk/pkg/a2a/executor.go`, `go/adk/pkg/agent/agent.go`, `go/adk/cmd/main.go`) alongside the standalone stdlib contract package in `harnesses/adk/guildext/`. Unit and end-to-end ADK runner tests verify placeholder substitution and stripping, concurrent Session isolation, real ADK `EventCompaction` persistence and subsequent-turn prompt reduction, negative compaction outcomes, and last-request-only occupancy tracking.
-- **Prime BYO shim (`harnesses/prime/shim/`):** Implements all three Guild extensions in `guild_extensions.go`, `model_context.go`, `model_trace.go`, `translate.go`, `lifecycle.go`, and `main.go` across OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages. Unit and mock-backend A2A tests verify per-Turn system prompt rewriting without mutating user messages, `/compact` forwarding and strict outcome verification, and last-request occupancy extraction for streaming and non-streaming responses.
+- **ADK overlay (`harnesses/adk/`):** Implements all four Guild extensions (`turn-instructions/v1`, `manual-compaction/v1`, `context-occupancy/v1`, `thinking/v1`) and runtime phase reporting (`guild.dev/phase`) in `kagent-v1-adk.patch` (`go/adk/pkg/a2a/guild_extensions.go`, `go/adk/pkg/a2a/metadata.go`, `go/adk/pkg/a2a/executor.go`, `go/adk/pkg/a2a/lifecycle_hooks.go`, `go/adk/pkg/models/openai_adk.go`, `go/adk/pkg/models/openai_responses.go`, `go/adk/pkg/models/anthropic_adk.go`, `go/adk/pkg/agent/agent.go`, `go/adk/cmd/main.go`) alongside the standalone stdlib contract package in `harnesses/adk/guildext/`. Unit and end-to-end ADK runner tests verify placeholder substitution and stripping, concurrent Session isolation, real ADK `EventCompaction` persistence and subsequent-turn prompt reduction, negative compaction outcomes, last-request-only occupancy tracking, and streaming thinking deltas across OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages.
+- **Prime BYO shim (`harnesses/prime/shim/`):** Implements `turn-instructions/v1`, `manual-compaction/v1`, `context-occupancy/v1`, and runtime phase reporting (`guild.dev/phase`) in `guild_extensions.go`, `model_context.go`, `model_trace.go`, `translate.go`, `lifecycle.go`, and `main.go` across OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages. Prime is explicitly marked non-emitting for thinking (`guild.dev/thinking: "false"` in `harnesses/prime/example.yaml`) because `prime-agent` v0.10.7 does not expose thinking over its A2A endpoint. Unit and mock-backend A2A tests verify per-Turn system prompt rewriting without mutating user messages, `/compact` forwarding and strict outcome verification, and last-request occupancy extraction for streaming and non-streaming responses.
 
 ## Verify through Guild
 

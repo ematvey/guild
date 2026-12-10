@@ -191,6 +191,8 @@ function ThreadView(props: ThreadProps) {
     compacting,
     compactionAvailable,
     hasMore,
+    phase,
+    phaseStartedAt,
   } = view;
   // What the screen shows: the old thread while a swap is pending, the cold
   // deep-link target while its skeleton is up, and the route chat otherwise.
@@ -566,7 +568,7 @@ function ThreadView(props: ThreadProps) {
     prependVersion,
     displayedChatId,
     blocks,
-    repinKeys: [subagentNodes, compacting, busy, hasMore],
+    repinKeys: [subagentNodes, compacting, busy, hasMore, phase],
     onNearTop: loadEarlierNearTop,
   });
   // A first send on the scratch surface, from the click until the server
@@ -1021,6 +1023,8 @@ function ThreadView(props: ThreadProps) {
                       onLoadEarlier={loadEarlierNearTop}
                       compacting={compacting}
                       busy={busy}
+                      phase={phase}
+                      phaseStartedAt={phaseStartedAt}
                       blocked={!!listedChat?.blocked}
                       stopping={stopping}
                       subagentNodes={subagentNodes}

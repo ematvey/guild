@@ -385,3 +385,13 @@ func TestPrimeExecutorManualCompactionForwardingAndReset(t *testing.T) {
 		t.Fatalf("expected compacted=false on mismatch, got %#v", badRes)
 	}
 }
+
+func TestPrimeDoesNotAdvertiseThinkingExtension(t *testing.T) {
+	for _, hasProxy := range []bool{false, true} {
+		for _, ext := range primeGuildExtensions(hasProxy) {
+			if ext.URI == "https://guild.dev/extensions/thinking/v1" {
+				t.Fatalf("prime harness must not advertise thinking extension (hasProxy=%v)", hasProxy)
+			}
+		}
+	}
+}

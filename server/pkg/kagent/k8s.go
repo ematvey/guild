@@ -628,3 +628,48 @@ func (c *HTTPK8sClient) CompactionCommand(ctx context.Context, agentTarget strin
 	}
 	return strings.TrimSpace(harness.Metadata.Annotations[AnnotationCompactionCommand]), nil
 }
+
+// ThinkingEnabled reports whether the Harness referenced by agentTarget declares
+// guild.dev/thinking: "true" (as a label or annotation).
+func (c *HTTPK8sClient) ThinkingEnabled(ctx context.Context, agentTarget string) (bool, error) {
+	enabled, _, err := ResolveThinkingEnabled(ctx, c, agentTarget)
+	return enabled, err
+}
+
+// ResolveThinkingEnabled inspects the Harness referenced by agentTarget for
+// guild.dev/thinking: "true" on metadata.labels (or metadata.annotations).
+// known is true when a Harness CRD was actually resolved from Kubernetes.
+func ResolveThinkingEnabled(ctx context.Context, k8s K8sManager, agentTarget string) (enabled bool, known bool, err error) {
+	if k8s == nil {
+		return true, false, nil
+	}
+	ns, name := splitTarget(agentTarget)
+	if ns == "" || name == "" {
+		return false, false, nil
+	}
+	agent, err := k8s.GetAgent(ctx, ns, name)
+	if err != nil {
+		return false, false, err
+	}
+	if agent == nil || agent.Spec.HarnessRef == nil || strings.TrimSpace(agent.Spec.HarnessRef.Name) == "" {
+		return false, false, nil
+	}
+	harness, err := k8s.GetHarness(ctx, ns, strings.TrimSpace(agent.Spec.HarnessRef.Name))
+	if err != nil {
+		return false, false, err
+	}
+	if harness == nil {
+		return false, false, nil
+	}
+	if harness.Metadata.Labels != nil {
+		if v, ok := harness.Metadata.Labels[LabelThinking]; ok {
+			return strings.EqualFold(strings.TrimSpace(v), "true"), true, nil
+		}
+	}
+	if harness.Metadata.Annotations != nil {
+		if v, ok := harness.Metadata.Annotations[LabelThinking]; ok {
+			return strings.EqualFold(strings.TrimSpace(v), "true"), true, nil
+		}
+	}
+	return false, true, nil
+}

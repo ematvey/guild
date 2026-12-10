@@ -47,9 +47,10 @@ type InstructionAssembler interface {
 	AssembleTurnInstructions(ctx context.Context, in TurnInstructionInput) (string, error)
 }
 
-// StreamSink receives live streaming deltas, tool activity, buffer resets, and completion during active Turn execution.
+// StreamSink receives live streaming deltas, phase updates, tool activity, buffer resets, and completion during active Turn execution.
 type StreamSink interface {
 	OnLiveDelta(chatID, commandID, kind, content string)
+	OnLivePhase(chatID, commandID, phase string)
 	OnLiveToolStarted(chatID, commandID, callID, name, arguments, executor string)
 	OnLiveToolCompleted(chatID, commandID, callID, name, content string, isError bool)
 	OnLiveReset(chatID, commandID string)
@@ -327,14 +328,43 @@ func (r *Runtime) LiveBuffers(chatID string) threads.LiveBuffers {
 
 func (r *Runtime) setLiveBuffers(chatID, text, thinking string) {
 	r.liveMu.Lock()
-	r.liveBuffers[chatID] = threads.LiveBuffers{Text: text, Thinking: thinking}
+	buf := r.liveBuffers[chatID]
+	buf.Text = text
+	buf.Thinking = thinking
+	r.liveBuffers[chatID] = buf
 	r.liveMu.Unlock()
+}
+
+func (r *Runtime) setLivePhase(chatID, commandID, phase string) {
+	r.liveMu.Lock()
+	buf := r.liveBuffers[chatID]
+	changed := buf.Phase != phase
+	buf.Phase = phase
+	r.liveBuffers[chatID] = buf
+	r.liveMu.Unlock()
+	if changed && phase != "" && r.streamSink != nil {
+		r.streamSink.OnLivePhase(chatID, commandID, phase)
+	}
 }
 
 func (r *Runtime) clearLiveBuffers(chatID string) {
 	r.liveMu.Lock()
 	delete(r.liveBuffers, chatID)
 	r.liveMu.Unlock()
+}
+
+func (r *Runtime) thinkingAllowed(ctx context.Context, target string) bool {
+	if r.k8s == nil {
+		return true
+	}
+	enabled, known, err := ResolveThinkingEnabled(ctx, r.k8s, target)
+	if err != nil {
+		return false
+	}
+	if !known {
+		return true
+	}
+	return enabled
 }
 
 // ResolveThreadTarget returns the effective kagent "namespace/name" target for chatID:
@@ -1275,6 +1305,10 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	allAttachments, _ := r.store.ListAttachments(ctx, cmd.OrgID, cmd.ChatID)
 	chips, inlineText, mediaParts := r.buildTurnAttachments(ctx, cmd.OrgID, cmd.Payload.AttachmentIDs, allAttachments)
 
+	// Establish initial runtime phase before persisting user_message so the
+	// first thread_state snapshot already reflects the active turn phase.
+	r.setLivePhase(cmd.ChatID, cmd.ID, PhaseStarting)
+
 	// Persist user_message event idempotently under command.ID before dispatching upstream.
 	userPayload := map[string]any{
 		"type":        "user_message",
@@ -1294,9 +1328,13 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	// Fire asynchronous Thread title generation on first message.
 	r.spawn(func() { r.maybeNameThread(cmd) })
 
+	thinkingAllowed := r.thinkingAllowed(ctx, target)
 	// Assemble per-Turn dynamic system instructions (G03 + G13) without mutating AgentTemplate.
 	metadata := make(map[string]any)
 	var extensions []string
+	if thinkingAllowed {
+		extensions = append(extensions, ExtThinking)
+	}
 	if r.assembler != nil {
 		if instr, err := r.assembler.AssembleTurnInstructions(ctx, TurnInstructionInput{
 			OrgID:          cmd.OrgID,
@@ -1339,7 +1377,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
 	traceparent := r.traceparentFor(cmd.ID)
-	acc := newStreamAccumulator()
+	acc := newStreamAccumulator(thinkingAllowed, r.committedArtifactsSnapshot(cmd.ID))
 	linkage := newStreamLinkage(r, cmd, target, bearer, traceparent, sessionID, preserveChatBinding)
 	defer linkage.stopBackgroundRetry()
 
@@ -1356,7 +1394,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	if !preserveChatBinding && errors.Is(streamErr, ErrSessionNotFound) && sessionID != "" {
 		linkage.resetForFreshSession()
 		msg.ContextID = ""
-		acc = newStreamAccumulator()
+		acc = newStreamAccumulator(thinkingAllowed, r.committedArtifactsSnapshot(cmd.ID))
 		streamErr = r.client.SendStreamingMessage(ctx, target, msg, bearer, traceparent, handleUpdate)
 	}
 
@@ -1417,6 +1455,8 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 type streamAccumulator struct {
 	order                []string
 	artifacts            map[string]A2AArtifact
+	committed            map[string]struct{}
+	thinkingAllowed      bool
 	finalTask            *A2ATask
 	receivedTerminalTask bool
 	latestUsage          TaskUsage
@@ -1424,9 +1464,15 @@ type streamAccumulator struct {
 	liveThink            string
 }
 
-func newStreamAccumulator() *streamAccumulator {
+func newStreamAccumulator(thinkingAllowed bool, committed map[string]struct{}) *streamAccumulator {
+	c := make(map[string]struct{}, len(committed))
+	for k := range committed {
+		c[k] = struct{}{}
+	}
 	return &streamAccumulator{
-		artifacts: make(map[string]A2AArtifact),
+		artifacts:       make(map[string]A2AArtifact),
+		committed:       c,
+		thinkingAllowed: thinkingAllowed,
 	}
 }
 
@@ -1450,7 +1496,7 @@ func mergeMetadata(dst, src map[string]any) map[string]any {
 		out = make(map[string]any, len(src))
 	}
 	for k, v := range src {
-		if k == "kagent.dev/a2a/reasoning-summary" {
+		if k == "kagent.dev/a2a/reasoning-summary" || k == ExtThinking {
 			if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
 				continue
 			}
@@ -1560,7 +1606,7 @@ func (a *streamAccumulator) orderedArtifacts() []A2AArtifact {
 }
 
 func artifactHasContent(art A2AArtifact) bool {
-	if AnswerText(art.Parts) != "" || ReasoningSummary(art) != "" {
+	if AnswerText(art.Parts) != "" || ThinkingText(art) != "" {
 		return true
 	}
 	return len(art.Parts) > 0
@@ -1572,8 +1618,8 @@ func artifactIsRicher(candidate, existing A2AArtifact) bool {
 	if existText == "" && candText != "" {
 		return true
 	}
-	candThink := ReasoningSummary(candidate)
-	existThink := ReasoningSummary(existing)
+	candThink := ThinkingText(candidate)
+	existThink := ThinkingText(existing)
 	if existThink == "" && candThink != "" && existText == "" {
 		return true
 	}
@@ -1620,6 +1666,9 @@ func (a *streamAccumulator) liveTextAndThinking() (string, string) {
 	var textParts []string
 	var thinkParts []string
 	for _, id := range a.order {
+		if _, done := a.committed[id]; done {
+			continue
+		}
 		art, ok := a.artifacts[id]
 		if !ok {
 			continue
@@ -1627,8 +1676,10 @@ func (a *streamAccumulator) liveTextAndThinking() (string, string) {
 		if t := AnswerText(art.Parts); t != "" {
 			textParts = append(textParts, t)
 		}
-		if rs := ReasoningSummary(art); rs != "" {
-			thinkParts = append(thinkParts, rs)
+		if a.thinkingAllowed {
+			if th := ThinkingText(art); th != "" {
+				thinkParts = append(thinkParts, th)
+			}
 		}
 	}
 	return strings.Join(textParts, ""), strings.Join(thinkParts, "\n")
@@ -1697,21 +1748,67 @@ func (r *Runtime) finalizeTerminalTask(
 }
 
 type commandStreamState struct {
-	turn           int
-	startedTools   map[string]struct{}
-	completedTools map[string]struct{}
+	turn               int
+	startedTools       map[string]struct{}
+	completedTools     map[string]struct{}
+	committedArtifacts map[string]struct{}
+	lastStepText       string
 }
 
 func (r *Runtime) getCommandStateLocked(commandID string) *commandStreamState {
 	st := r.cmdStates[commandID]
 	if st == nil {
 		st = &commandStreamState{
-			startedTools:   make(map[string]struct{}),
-			completedTools: make(map[string]struct{}),
+			startedTools:       make(map[string]struct{}),
+			completedTools:     make(map[string]struct{}),
+			committedArtifacts: make(map[string]struct{}),
 		}
 		r.cmdStates[commandID] = st
 	}
 	return st
+}
+
+func (r *Runtime) markArtifactCommitted(commandID, artifactID, stepText string) {
+	r.cmdStateMu.Lock()
+	st := r.getCommandStateLocked(commandID)
+	st.committedArtifacts[artifactID] = struct{}{}
+	if strings.TrimSpace(stepText) != "" {
+		st.lastStepText = stepText
+	}
+	r.cmdStateMu.Unlock()
+}
+
+func (r *Runtime) isArtifactCommitted(commandID, artifactID string) bool {
+	r.cmdStateMu.Lock()
+	defer r.cmdStateMu.Unlock()
+	if st := r.cmdStates[commandID]; st != nil {
+		_, ok := st.committedArtifacts[artifactID]
+		return ok
+	}
+	return false
+}
+
+func (r *Runtime) committedArtifactsSnapshot(commandID string) map[string]struct{} {
+	r.cmdStateMu.Lock()
+	defer r.cmdStateMu.Unlock()
+	st := r.cmdStates[commandID]
+	if st == nil || len(st.committedArtifacts) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(st.committedArtifacts))
+	for k := range st.committedArtifacts {
+		out[k] = struct{}{}
+	}
+	return out
+}
+
+func (r *Runtime) lastCommittedStepText(commandID string) string {
+	r.cmdStateMu.Lock()
+	defer r.cmdStateMu.Unlock()
+	if st := r.cmdStates[commandID]; st != nil {
+		return st.lastStepText
+	}
+	return ""
 }
 
 func (r *Runtime) commandTurn(ctx context.Context, cmd *threads.KagentCommand) int {
@@ -2009,6 +2106,97 @@ func (r *Runtime) syncLiveOutput(ctx context.Context, cmd *threads.KagentCommand
 	}
 }
 
+func hasFunctionCall(commandID string, parts []A2APart) bool {
+	for _, item := range extractToolActivity(commandID, parts) {
+		if item.Kind == "function_call" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runtime) persistStepArtifact(
+	ctx context.Context,
+	cmd *threads.KagentCommand,
+	artID string,
+	thinking, text string,
+) error {
+	if thinking == "" && text == "" {
+		return nil
+	}
+	blocks := make([]map[string]any, 0, 2)
+	if thinking != "" {
+		blocks = append(blocks, map[string]any{
+			"type": "reasoning",
+			"text": thinking,
+		})
+	}
+	if text != "" {
+		blocks = append(blocks, map[string]any{
+			"type": "text",
+			"text": text,
+		})
+	}
+	turn := r.commandTurn(ctx, cmd)
+	eventID := threads.KagentEventID("step:" + cmd.ID + ":" + artID)
+	payload := map[string]any{
+		"type":   "assistant_message",
+		"turn":   turn,
+		"step":   1,
+		"blocks": blocks,
+		"usage": map[string]any{
+			"tokens_in":  0,
+			"tokens_out": 0,
+			"cost_usd":   0,
+		},
+		"model": "",
+	}
+	if _, _, err := r.appendToolActivityEvent(ctx, cmd.ChatID, eventID, "assistant_message", payload); err != nil {
+		r.logger.Warn("persist step assistant_message failed", "chat_id", cmd.ChatID, "artifact_id", artID, "err", err)
+		return err
+	}
+	r.markArtifactCommitted(cmd.ID, artID, text)
+	return nil
+}
+
+// commitPendingStepArtifacts persists any uncommitted commentary text and
+// thinking accumulated before a tool call as durable assistant_message step
+// events so chronological order is preserved and settled turns fold commentary.
+func (r *Runtime) commitPendingStepArtifacts(
+	ctx context.Context,
+	cmd *threads.KagentCommand,
+	acc *streamAccumulator,
+	upToArtifactID string,
+) {
+	if acc == nil || len(acc.order) == 0 {
+		return
+	}
+	committedAny := false
+	for _, id := range acc.order {
+		if _, done := acc.committed[id]; !done {
+			if art, ok := acc.artifacts[id]; ok {
+				var think string
+				if acc.thinkingAllowed {
+					think = ThinkingText(art)
+				}
+				text := AnswerText(art.Parts)
+				if think != "" || text != "" {
+					if err := r.persistStepArtifact(ctx, cmd, id, think, text); err == nil {
+						acc.committed[id] = struct{}{}
+						committedAny = true
+					}
+				}
+			}
+		}
+		if upToArtifactID != "" && id == upToArtifactID {
+			break
+		}
+	}
+	if committedAny {
+		r.syncLiveOutput(ctx, cmd, acc)
+	}
+}
+
 func (r *Runtime) observeUpdate(
 	ctx context.Context,
 	cmd *threads.KagentCommand,
@@ -2017,16 +2205,35 @@ func (r *Runtime) observeUpdate(
 ) {
 	if update.ArtifactUpdate != nil {
 		acc.applyArtifactUpdate(update.ArtifactUpdate)
-		r.syncLiveOutput(ctx, cmd, acc)
+		artID := update.ArtifactUpdate.Artifact.ArtifactID
+		if artID == "" {
+			artID = "stream-artifact"
+		}
+		if artifactHasContent(update.ArtifactUpdate.Artifact) {
+			r.setLivePhase(cmd.ChatID, cmd.ID, PhaseWorking)
+		}
+		if hasFunctionCall(cmd.ID, update.ArtifactUpdate.Artifact.Parts) {
+			r.commitPendingStepArtifacts(ctx, cmd, acc, artID)
+		} else {
+			r.syncLiveOutput(ctx, cmd, acc)
+		}
 		r.projectToolActivity(ctx, cmd, update.ArtifactUpdate.Artifact.Parts)
 		r.recordOccupancyFromMetadata(ctx, cmd.ChatID, update.ArtifactUpdate.Artifact.Metadata)
 	}
 	if update.StatusUpdate != nil {
+		if IsTerminalState(update.StatusUpdate.Status.State) || IsInputRequiredState(update.StatusUpdate.Status.State) {
+			r.setLivePhase(cmd.ChatID, cmd.ID, "")
+		} else if phase := ParseTurnPhase(update.StatusUpdate.Status.State, update.StatusUpdate.Metadata); phase != "" {
+			r.setLivePhase(cmd.ChatID, cmd.ID, phase)
+		}
 		r.recordOccupancyFromMetadata(ctx, cmd.ChatID, update.StatusUpdate.Metadata)
 		if u := ParseTaskUsage(update.StatusUpdate.Metadata); u.Known {
 			acc.latestUsage = u
 		}
 		if parts := messageActivity(update.StatusUpdate.Status.Message); len(parts) > 0 {
+			if hasFunctionCall(cmd.ID, parts) {
+				r.commitPendingStepArtifacts(ctx, cmd, acc, "")
+			}
 			r.projectToolActivity(ctx, cmd, parts)
 		}
 		if IsTerminalState(update.StatusUpdate.Status.State) || IsInputRequiredState(update.StatusUpdate.Status.State) {
@@ -2054,6 +2261,11 @@ func (r *Runtime) observeUpdate(
 	}
 	if update.Task != nil {
 		t := cloneTask(update.Task)
+		if IsTerminalState(t.Status.State) || IsInputRequiredState(t.Status.State) {
+			r.setLivePhase(cmd.ChatID, cmd.ID, "")
+		} else if phase := ParseTurnPhase(t.Status.State, t.Metadata); phase != "" {
+			r.setLivePhase(cmd.ChatID, cmd.ID, phase)
+		}
 		r.recordOccupancyFromMetadata(ctx, cmd.ChatID, t.Metadata)
 		for _, art := range t.Artifacts {
 			r.recordOccupancyFromMetadata(ctx, cmd.ChatID, art.Metadata)
@@ -2063,7 +2275,22 @@ func (r *Runtime) observeUpdate(
 		}
 		if len(t.Artifacts) > 0 {
 			acc.syncFromTask(t)
-			r.syncLiveOutput(ctx, cmd, acc)
+			if !IsTerminalState(t.Status.State) {
+				lastToolArtID := ""
+				for i, art := range t.Artifacts {
+					if hasFunctionCall(cmd.ID, art.Parts) {
+						lastToolArtID = art.ArtifactID
+						if lastToolArtID == "" {
+							lastToolArtID = fmt.Sprintf("task-artifact-%d", i)
+						}
+					}
+				}
+				if lastToolArtID != "" {
+					r.commitPendingStepArtifacts(ctx, cmd, acc, lastToolArtID)
+				} else {
+					r.syncLiveOutput(ctx, cmd, acc)
+				}
+			}
 		} else if len(acc.artifacts) > 0 {
 			t.Artifacts = acc.mergedArtifacts(t.Artifacts)
 		}
@@ -2568,7 +2795,9 @@ func (r *Runtime) resumeAfterHITL(ctx context.Context, cmd *threads.KagentComman
 		cmd.KagentTaskID = &tid
 	}
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
-	acc := newStreamAccumulator()
+	thinkingAllowed := r.thinkingAllowed(ctx, cmd.KagentTarget)
+	r.setLivePhase(cmd.ChatID, cmd.ID, PhaseWorking)
+	acc := newStreamAccumulator(thinkingAllowed, r.committedArtifactsSnapshot(cmd.ID))
 	err := r.client.SendStreamingMessage(ctx, cmd.KagentTarget, msg, bearer, r.traceparentFor(cmd.ID), func(update A2AUpdate) error {
 		r.observeUpdate(ctx, cmd, update, acc)
 		return nil
@@ -2757,6 +2986,9 @@ func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bo
 		r.recordOccupancyFromMetadata(r.ctx, cmd.ChatID, task.Metadata)
 		for _, art := range task.Artifacts {
 			r.recordOccupancyFromMetadata(r.ctx, cmd.ChatID, art.Metadata)
+		}
+		if phase := ParseTurnPhase(task.Status.State, task.Metadata); phase != "" {
+			r.setLivePhase(cmd.ChatID, cmd.ID, phase)
 		}
 		if IsTerminalState(task.Status.State) {
 			u := ParseTaskUsage(task.Metadata)
@@ -3366,19 +3598,72 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 		}
 	}
 
-	// Collect assistant text and reasoning from Task artifacts (or terminal status message).
+	// Collect assistant text and reasoning from Task artifacts (or terminal status message),
+	// keeping pre-tool commentary/thinking as separate step events ordered before tools.
+	thinkingAllowed := r.thinkingAllowed(ctx, cmd.KagentTarget)
+	type pendingStep struct {
+		artID    string
+		thinking string
+		text     string
+	}
+	var preToolSteps []pendingStep
 	var answerParts []string
 	var reasoningParts []string
+	var toolParts []A2APart
 	if task != nil {
-		for _, art := range task.Artifacts {
-			if t := AnswerText(art.Parts); t != "" {
-				answerParts = append(answerParts, t)
-			}
-			if rs := ReasoningSummary(art); rs != "" {
-				reasoningParts = append(reasoningParts, rs)
+		toolParts = taskActivity(task)
+		lastToolArtIdx := -1
+		for i, art := range task.Artifacts {
+			if len(extractToolActivity(cmd.ID, art.Parts)) > 0 {
+				lastToolArtIdx = i
 			}
 		}
-		if len(answerParts) == 0 && task.Status.Message != nil {
+		// When tools lived in task.History/status rather than task.Artifacts and
+		// live streaming didn't already commit step artifacts (e.g., cold crash
+		// recovery), treat all text-bearing artifacts before the final text
+		// artifact as commentary steps.
+		lastTextArtIdx := -1
+		if lastToolArtIdx < 0 && len(extractToolActivity(cmd.ID, toolParts)) > 0 && len(r.committedArtifactsSnapshot(cmd.ID)) == 0 {
+			textArtCount := 0
+			for i, art := range task.Artifacts {
+				if AnswerText(art.Parts) != "" {
+					textArtCount++
+					lastTextArtIdx = i
+				}
+			}
+			if textArtCount <= 1 {
+				lastTextArtIdx = -1
+			}
+		}
+		for i, art := range task.Artifacts {
+			artID := art.ArtifactID
+			if artID == "" {
+				artID = fmt.Sprintf("task-artifact-%d", i)
+			}
+			if r.isArtifactCommitted(cmd.ID, artID) {
+				continue
+			}
+			t := AnswerText(art.Parts)
+			var th string
+			if thinkingAllowed {
+				th = ThinkingText(art)
+			}
+			isPreTool := (lastToolArtIdx >= 0 && i <= lastToolArtIdx) ||
+				(lastTextArtIdx >= 0 && i < lastTextArtIdx)
+			if isPreTool {
+				if th != "" || t != "" {
+					preToolSteps = append(preToolSteps, pendingStep{artID: artID, thinking: th, text: t})
+				}
+				continue
+			}
+			if t != "" {
+				answerParts = append(answerParts, t)
+			}
+			if th != "" {
+				reasoningParts = append(reasoningParts, th)
+			}
+		}
+		if len(answerParts) == 0 && len(preToolSteps) == 0 && len(r.committedArtifactsSnapshot(cmd.ID)) == 0 && task.Status.Message != nil {
 			if t := AnswerText(task.Status.Message.Parts); t != "" {
 				answerParts = append(answerParts, t)
 			}
@@ -3400,19 +3685,27 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 		return nil
 	}
 
-	var toolParts []A2APart
-	if task != nil {
-		toolParts = taskActivity(task)
-	}
 	turn := r.commandTurn(ctx, cmd)
 
 	finalText := strings.Join(answerParts, "")
+	summaryText := finalText
+	if summaryText == "" {
+		for i := len(preToolSteps) - 1; i >= 0; i-- {
+			if strings.TrimSpace(preToolSteps[i].text) != "" {
+				summaryText = preToolSteps[i].text
+				break
+			}
+		}
+	}
+	if summaryText == "" {
+		summaryText = r.lastCommittedStepText(cmd.ID)
+	}
 	outcome := hostedRunOutcome{
 		Status: runStatus,
 		Tokens: totalRunTokens(usage),
 	}
 	if runStatus == "succeeded" {
-		outcome.Summary = truncateRunSummary(finalText, 500)
+		outcome.Summary = truncateRunSummary(summaryText, 500)
 	} else if runStatus == "failed" && errMsg != "" {
 		msgCopy := errMsg
 		outcome.ErrorMessage = &msgCopy
@@ -3458,6 +3751,19 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 			}
 			retryBackoff *= 2
 		}
+		var stepErr error
+		for _, st := range preToolSteps {
+			if err := r.persistStepArtifact(ctx, cmd, st.artID, st.thinking, st.text); err != nil {
+				stepErr = err
+				break
+			}
+		}
+		if stepErr != nil {
+			persistErr = fmt.Errorf("persist pre-tool commentary step: %w", stepErr)
+			r.logger.Warn("persist terminal settlement step commentary failed",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "attempt", attempt+1, "err", stepErr)
+			continue
+		}
 		if len(toolParts) > 0 {
 			if toolErr := r.projectToolActivity(ctx, cmd, toolParts); toolErr != nil {
 				persistErr = fmt.Errorf("project tool activity: %w", toolErr)
@@ -3491,7 +3797,7 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 		return nil
 	}
 
-	r.recordTurnSpan(ctx, cmd, task, finalText, errMsg, runStatus, failed)
+	r.recordTurnSpan(ctx, cmd, task, summaryText, errMsg, runStatus, failed)
 
 	r.clearLiveBuffers(cmd.ChatID)
 	r.clearCommandState(cmd.ID)

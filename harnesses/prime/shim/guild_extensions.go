@@ -33,6 +33,12 @@ const (
 	// occupancy snapshot on outbound Artifact and terminal Task/Status metadata.
 	ContextOccupancyExtensionURI = "https://guild.dev/extensions/context-occupancy/v1"
 
+	// TurnPhaseMetadataKey carries fine-grained runtime turn phase on A2A
+	// TaskStatusUpdateEvent metadata (e.g. "recalling_memory", "working").
+	TurnPhaseMetadataKey     = "guild.dev/phase"
+	TurnPhaseRecallingMemory = "recalling_memory"
+	TurnPhaseWorking         = "working"
+
 	// GuildInstructionsPlaceholder is the AgentTemplate system prompt token
 	// replaced per Turn with dynamic Guild instructions.
 	GuildInstructionsPlaceholder = "{{GUILD_INSTRUCTIONS}}"

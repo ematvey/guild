@@ -10,8 +10,10 @@ kagent controller compiles and starts the Harness.
 
 ## Guild A2A extensions
 
-The overlay implements and advertises all three optional Guild A2A extensions
-(see [Guild Harness authoring](../../docs/harnesses.md#guild-a2a-extension-wire-contracts)):
+The overlay implements and advertises all four optional Guild A2A extensions
+(see [Guild Harness authoring](../../docs/harnesses.md#guild-a2a-extension-wire-contracts))
+and emits runtime turn phase updates (`guild.dev/phase` for `recalling_memory`
+and `working` around `firstPrompt` recall):
 
 - **Dynamic per-Turn instructions** (`https://guild.dev/extensions/turn-instructions/v1`):
   replaces `{{GUILD_INSTRUCTIONS}}` in the AgentTemplate instruction per Turn
@@ -29,6 +31,11 @@ The overlay implements and advertises all three optional Guild A2A extensions
   context limit alongside the last completed LLM request's `occupied_tokens` and
   public `session_id` on Artifact and terminal Task metadata (updated after
   compaction).
+- **Streaming thinking** (`https://guild.dev/extensions/thinking/v1`):
+  set `metadata.labels["guild.dev/thinking"]: "true"` on the Harness to enable
+  live thinking projection in Guild. Streams model thinking deltas and finalized
+  thinking parts tagged with `https://guild.dev/extensions/thinking/v1` across
+  OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini.
 
 The standalone contract package in `harnesses/adk/guildext/` can be tested
 independently with `cd harnesses/adk/guildext && go test -v ./...`.

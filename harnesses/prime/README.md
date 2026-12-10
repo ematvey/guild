@@ -44,6 +44,13 @@ turns and implements the Guild A2A extensions
   streaming and non-streaming provider responses and reports `session_id`,
   `occupied_tokens`, `context_limit` (from `GUILD_MODEL_CONTEXT_WINDOW` or
   explicit `PRIME_CONTEXT_WINDOW`), and `model`.
+- **Runtime turn phases** (`guild.dev/phase`):
+  emits `recalling_memory` before first-prompt memory recall and `working` once
+  recall completes.
+- **Thinking (`guild.dev/thinking: "false"`):**
+  `prime-agent` v0.10.7 does not emit thinking parts over its A2A endpoint, so
+  the Prime shim does not advertise `https://guild.dev/extensions/thinking/v1`
+  and [example.yaml](example.yaml) labels the Harness `guild.dev/thinking: "false"`.
 
 Set `KAGENT_LIFECYCLE_MCP` on the Harness using the [same event mapping as
 ADK](../adk/README.md#optional-adk-harness-with-lifecycle-hooks). Attach the

@@ -37,8 +37,9 @@ Guild sends each admitted message once through the shared Agent Gateway using th
 
 Guild observes the Task stream over A2A SSE and reconciles against the kagent Task snapshot on reconnects and server restarts:
 
-- Live text artifacts are assembled by artifact ID; text before the final tool round projects as commentary alongside tool activity, and text after the last tool round becomes the final answer.
-- Explicit public reasoning summaries project separately through the live thinking stream and durable reasoning blocks.
+- Live runtime phase transitions (`starting`, `recalling_memory`, `working`) stream from Task admission and A2A `TaskStatusUpdateEvent` metadata (`guild.dev/phase`) into `live_frame` and `thread_state`.
+- Live text artifacts are assembled by artifact ID; pre-tool commentary and thinking persist as separate durable step `assistant_message` events ordered before each tool round so only the post-tool answer becomes the final visible reply.
+- Harnesses labeled `guild.dev/thinking: "true"` and implementing `https://guild.dev/extensions/thinking/v1` emit streaming thinking parts that project separately through live `thinking_delta` frames and durable `reasoning` blocks; Harnesses without that label suppress thinking projection.
 - Context occupancy metadata (`https://guild.dev/extensions/context-occupancy/v1`) reports the active Session's last-request `occupied_tokens` and `context_limit`, driving the Thread context meter and clearing on compaction or Session replacement.
 - Reported Task token usage (`https://kagent.dev/extensions/usage/v1`) persists directly in PostgreSQL for Usage and Activity reporting.
 - If Guild loses an admission response, startup recovery searches kagent Task history for the exact Member message ID under the same principal and reattaches rather than resending the model request.

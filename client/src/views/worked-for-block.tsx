@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from "react";
 import { formatDuration } from "../lib/format";
 import { Frame } from "./frame";
+import type { TurnPhase } from "../lib/thread-events";
 import type { RenderBlock } from "../lib/thread-reducer";
 
 export type ViewEntry =
@@ -176,5 +177,66 @@ export const WorkedForBlock = memo(function WorkedForBlock({
     <Frame className="mt-0! mb-2.5! pt-2! pb-0" title={<span className={active ? "animate-pulse" : ""}>{label}</span>}>
       <div className="flex flex-col">{children}</div>
     </Frame>
+  );
+});
+
+/** Threshold before an admitted Turn still in the "starting" phase shows the
+ *  delayed start notice. Short starts stay quiet ("starting..." is never shown). */
+export const START_WAIT_DELAY_MS = 5_000;
+
+/** Runtime phase label shown when the Turn is active and no trailing work run
+ *  (thinking/tools) owns the live indicator yet. Returns null when nothing
+ *  should be shown (e.g. phase unreported, or starting within the first 5s). */
+export function workPhaseLabel(
+  phase: TurnPhase | null | undefined,
+  stopping: boolean,
+  nowMs: number,
+  turnStart?: string,
+  phaseStartedAt?: number | null,
+): string | null {
+  if (stopping) return "Agent is stopping";
+  if (!phase) return null;
+  const parsedTurnStart = turnStart ? Date.parse(turnStart) : Number.NaN;
+  const startMs = !Number.isNaN(parsedTurnStart) ? parsedTurnStart : (phaseStartedAt ?? Number.NaN);
+  if (phase === "starting") {
+    if (Number.isNaN(startMs) || nowMs - startMs <= START_WAIT_DELAY_MS) return null;
+    return "Waiting for the agent to start";
+  }
+  if (phase === "recalling_memory") return "Recalling memory";
+  const secs = !Number.isNaN(startMs) ? Math.max(0, Math.floor((nowMs - startMs) / 1000)) : null;
+  return secs !== null ? `Agent is working ${formatDuration(secs)}` : "Agent is working";
+}
+
+/** Non-collapsible live runtime phase row rendered at the bottom of an active
+ *  Turn before the first work block arrives (or between intermediate text and
+ *  the next step). Driven strictly by server-reported runtime phases. */
+export const LivePhaseRow = memo(function LivePhaseRow({
+  phase,
+  stopping,
+  turnStart,
+  phaseStartedAt,
+}: {
+  phase: TurnPhase | null | undefined;
+  stopping: boolean;
+  turnStart?: string;
+  phaseStartedAt?: number | null;
+}) {
+  const [nowMs, setNowMs] = useState(Date.now);
+  useEffect(() => {
+    if ((!phase && !stopping) || stopping) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [phase, stopping]);
+  const label = workPhaseLabel(phase, stopping, nowMs, turnStart, phaseStartedAt);
+  if (label === null) return null;
+  return (
+    <div
+      role="status"
+      data-live-phase={phase ?? "stopping"}
+      className="mt-0! mb-2.5! flex w-full items-center gap-2 pt-2! py-1 text-sm text-muted-foreground"
+    >
+      <span className="animate-pulse">{label}</span>
+    </div>
   );
 });

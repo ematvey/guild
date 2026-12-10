@@ -951,20 +951,31 @@ func TestStreamedArtifactsPreservedOnTerminalStatusUpdate(t *testing.T) {
 	}
 	wantToolCallID := threads.KagentEventID("tool:" + m1 + ":call-1")
 	wantToolEventID := threads.KagentEventID("tool_call:" + wantToolCallID)
+	wantStepEventID := threads.KagentEventID("step:" + m1 + ":art-main")
 	var m1Event map[string]any
+	var stepEvent map[string]any
+	var stepSeq, toolSeq int64
 	var toolEventRaw string
 	for _, ev := range events {
 		if ev.ID == threads.KagentEventID("result:"+m1) {
 			_ = json.Unmarshal(ev.Event, &m1Event)
 		}
+		if ev.ID == wantStepEventID {
+			_ = json.Unmarshal(ev.Event, &stepEvent)
+			stepSeq = ev.Seq
+		}
 		if ev.ID == wantToolEventID {
 			toolEventRaw = string(ev.Event)
+			toolSeq = ev.Seq
 		}
 	}
-	if m1Event == nil {
-		t.Fatalf("expected persisted assistant_message for %s, got events=%+v", m1, events)
+	if m1Event == nil || stepEvent == nil {
+		t.Fatalf("expected persisted step and result assistant_messages for %s, got events=%+v", m1, events)
 	}
-	rawEv, _ := json.Marshal(m1Event)
+	if stepSeq >= toolSeq {
+		t.Fatalf("expected pre-tool step event seq (%d) before tool_call seq (%d)", stepSeq, toolSeq)
+	}
+	rawEv, _ := json.Marshal(stepEvent)
 	if !strings.Contains(string(rawEv), "Hello from streamed deltas!") || strings.Contains(string(rawEv), "stale draft") {
 		t.Fatalf("expected replaced+appended streamed text without stale draft, got %s", rawEv)
 	}
@@ -997,8 +1008,8 @@ func TestStreamedArtifactsPreservedOnTerminalStatusUpdate(t *testing.T) {
 	if startedCount != 1 {
 		t.Fatalf("expected exactly 1 live tool_started for art-tool call-1, got %d", startedCount)
 	}
-	if resetCount != 1 {
-		t.Fatalf("expected exactly 1 live reset for stale draft replacement, got %d", resetCount)
+	if resetCount != 2 {
+		t.Fatalf("expected 2 live resets (stale draft replacement + pre-tool step commit), got %d", resetCount)
 	}
 
 	// Mode 2: GetTask enriches terminal artifacts cleanly.
@@ -2551,6 +2562,14 @@ func (s *recordingStreamSink) OnLiveDelta(chatID, commandID, kind, content strin
 	s.mu.Unlock()
 }
 
+func (s *recordingStreamSink) OnLivePhase(chatID, commandID, phase string) {
+	s.mu.Lock()
+	s.events = append(s.events, recordedStreamEvent{
+		kind: "phase", chatID: chatID, commandID: commandID, content: phase,
+	})
+	s.mu.Unlock()
+}
+
 func (s *recordingStreamSink) OnLiveToolStarted(chatID, commandID, callID, name, arguments, executor string) {
 	s.mu.Lock()
 	s.events = append(s.events, recordedStreamEvent{
@@ -3474,7 +3493,11 @@ func TestAuthoritativeLiveReplacementPushesAdvancingThreadState(t *testing.T) {
 			case "live_frame":
 				var ev hub.StreamEvent
 				_ = json.Unmarshal(it.Frame.Event, &ev)
-				trace = append(trace, step{kind: ev.Type, text: ev.Content})
+				content := ev.Content
+				if ev.Type == "phase" {
+					content = ev.Phase
+				}
+				trace = append(trace, step{kind: ev.Type, text: content})
 			case "thread_state":
 				var seq int64
 				if it.Frame.Seq != nil {
@@ -3495,33 +3518,41 @@ func TestAuthoritativeLiveReplacementPushesAdvancingThreadState(t *testing.T) {
 	})
 
 	// Verify exact ordered sequence:
-	// 0: delta("stale draft")
-	// 1: thread_state(seq > initialSeq, text == "Hello ")
-	// 2: delta("from streamed deltas!")
-	// 3: thinking_delta("First thought")
-	// 4: thread_state(seq > step1.seq, text == "Hello from streamed deltas!", thinking == "Revised thought")
-	// 5: done
-	if len(trace) != 6 {
-		t.Fatalf("expected 6 ordered frames (delta, reset, delta, thinking_delta, reset, done), got %d: %+v", len(trace), trace)
+	// 0: phase("starting")
+	// 1: phase("working")
+	// 2: delta("stale draft")
+	// 3: thread_state(seq > initialSeq, text == "Hello ")
+	// 4: delta("from streamed deltas!")
+	// 5: thinking_delta("First thought")
+	// 6: thread_state(seq > step3.seq, text == "Hello from streamed deltas!", thinking == "Revised thought")
+	// 7: done
+	if len(trace) != 8 {
+		t.Fatalf("expected 8 ordered frames (phase, phase, delta, reset, delta, thinking_delta, reset, done), got %d: %+v", len(trace), trace)
 	}
-	if trace[0].kind != "delta" || trace[0].text != "stale draft" {
+	if trace[0].kind != "phase" || trace[0].text != kagent.PhaseStarting {
 		t.Fatalf("step 0 mismatch: %+v", trace[0])
 	}
-	if trace[1].kind != "thread_state" || trace[1].seq <= initialSeq || trace[1].text != "Hello " {
-		t.Fatalf("step 1 (text reset) mismatch (initialSeq=%d): %+v", initialSeq, trace[1])
+	if trace[1].kind != "phase" || trace[1].text != kagent.PhaseWorking {
+		t.Fatalf("step 1 mismatch: %+v", trace[1])
 	}
-	if trace[2].kind != "delta" || trace[2].text != "from streamed deltas!" {
+	if trace[2].kind != "delta" || trace[2].text != "stale draft" {
 		t.Fatalf("step 2 mismatch: %+v", trace[2])
 	}
-	if trace[3].kind != "thinking_delta" || trace[3].text != "First thought" {
-		t.Fatalf("step 3 mismatch: %+v", trace[3])
+	if trace[3].kind != "thread_state" || trace[3].seq <= initialSeq || trace[3].text != "Hello " {
+		t.Fatalf("step 3 (text reset) mismatch (initialSeq=%d): %+v", initialSeq, trace[3])
 	}
-	if trace[4].kind != "thread_state" || trace[4].seq <= trace[1].seq ||
-		trace[4].text != "Hello from streamed deltas!" || trace[4].thinking != "Revised thought" {
-		t.Fatalf("step 4 (thinking reset) mismatch: %+v", trace[4])
+	if trace[4].kind != "delta" || trace[4].text != "from streamed deltas!" {
+		t.Fatalf("step 4 mismatch: %+v", trace[4])
 	}
-	if trace[5].kind != "done" {
+	if trace[5].kind != "thinking_delta" || trace[5].text != "First thought" {
 		t.Fatalf("step 5 mismatch: %+v", trace[5])
+	}
+	if trace[6].kind != "thread_state" || trace[6].seq <= trace[3].seq ||
+		trace[6].text != "Hello from streamed deltas!" || trace[6].thinking != "Revised thought" {
+		t.Fatalf("step 6 (thinking reset) mismatch: %+v", trace[6])
+	}
+	if trace[7].kind != "done" {
+		t.Fatalf("step 7 mismatch: %+v", trace[7])
 	}
 }
 
@@ -8012,5 +8043,391 @@ func TestCompactThreadPersistsConfirmedCompactionWithRetryAndNoResend(t *testing
 	}
 	if got := harnessCalls.Load(); got != 1 {
 		t.Fatalf("expected still only 1 Harness compaction call after recovery, got %d", got)
+	}
+}
+
+type thinkingFakeK8s struct {
+	fakeK8s
+	harnesses map[string]*kagent.K8sHarnessCRD
+}
+
+func (f *thinkingFakeK8s) GetAgent(_ context.Context, ns, name string) (*kagent.K8sAgentCRD, error) {
+	ag := &kagent.K8sAgentCRD{
+		Metadata: kagent.K8sObjectMeta{Name: name, Namespace: ns},
+	}
+	ag.Spec.HarnessRef = &struct {
+		Name string `json:"name"`
+	}{Name: name + "-harness"}
+	return ag, nil
+}
+
+func (f *thinkingFakeK8s) GetHarness(_ context.Context, _, name string) (*kagent.K8sHarnessCRD, error) {
+	return f.harnesses[name], nil
+}
+
+// TestThinkingExtensionGatingAndStreamingDeltas verifies that:
+// 1. Harnesses labeled guild.dev/thinking="true" stream ExtThinking parts as
+//    thinking_delta live frames and persist reasoning blocks without leaking
+//    into visible AnswerText.
+// 2. Harnesses labeled guild.dev/thinking="false" (or unlabeled) suppress
+//    thinking deltas and durable reasoning blocks while keeping AnswerText intact.
+func TestThinkingExtensionGatingAndStreamingDeltas(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+
+	var sawExtHeader atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if strings.Contains(r.Header.Get("A2A-Extensions"), kagent.ExtThinking) {
+			sawExtHeader.Store(true)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		taskID := "task-think-" + crypto.UUIDv7()
+		sessID := "sess-think-" + crypto.UUIDv7()
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{ID: taskID, ContextID: sessID, Status: kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"}},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID: taskID, ContextID: sessID, Append: false,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "art-think",
+					Parts: []kagent.A2APart{{
+						Text:     "Step one. ",
+						Metadata: map[string]any{kagent.ExtThinking: map[string]any{"kind": "thinking"}},
+					}},
+				},
+			},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID: taskID, ContextID: sessID, Append: true,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "art-think",
+					Parts: []kagent.A2APart{{
+						Text:     "Step two.",
+						Metadata: map[string]any{kagent.ExtThinking: map[string]any{"kind": "thinking"}},
+					}},
+				},
+			},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID: taskID, ContextID: sessID, Append: true, LastChunk: true,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "art-think",
+					Parts:      []kagent.A2APart{{Text: "Final answer."}},
+				},
+			},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			StatusUpdate: &kagent.A2AStatusUpdate{
+				TaskID: taskID, ContextID: sessID, Final: true,
+				Status: kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	fk8s := &thinkingFakeK8s{
+		harnesses: map[string]*kagent.K8sHarnessCRD{
+			"enabled-agent-harness": {
+				Metadata: kagent.K8sObjectMeta{
+					Name:   "enabled-agent-harness",
+					Labels: map[string]string{kagent.LabelThinking: "true"},
+				},
+			},
+			"disabled-agent-harness": {
+				Metadata: kagent.K8sObjectMeta{
+					Name:   "disabled-agent-harness",
+					Labels: map[string]string{kagent.LabelThinking: "false"},
+				},
+			},
+		},
+	}
+
+	sink := &recordingStreamSink{}
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithK8sManager(fk8s),
+		kagent.WithStreamSink(sink),
+	)
+	defer rt.Close()
+
+	// 1. Enabled Harness: thinking deltas stream and reasoning block persists.
+	chatOn, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat on: %v", err)
+	}
+	mOn := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chatOn.ID, threads.SubmitTurnRequest{
+		MessageID: mOn, Content: "think please", KagentAgent: "kagent/enabled-agent",
+	}); err != nil {
+		t.Fatalf("Submit enabled: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "enabled settled", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mOn, chatOn.ID)
+		return c != nil && c.Status == "completed"
+	})
+	if !sawExtHeader.Load() {
+		t.Fatal("expected A2A-Extensions header to include ExtThinking")
+	}
+	var thinkDeltas []string
+	var textDeltas []string
+	for _, ev := range sink.snapshot() {
+		if ev.chatID != chatOn.ID {
+			continue
+		}
+		if ev.kind == "thinking_delta" {
+			thinkDeltas = append(thinkDeltas, ev.content)
+		}
+		if ev.kind == "delta" {
+			textDeltas = append(textDeltas, ev.content)
+		}
+	}
+	if strings.Join(thinkDeltas, "") != "Step one. Step two." || len(thinkDeltas) != 2 {
+		t.Fatalf("expected 2 streamed thinking_deltas totaling 'Step one. Step two.', got %#v", thinkDeltas)
+	}
+	if strings.Join(textDeltas, "") != "Final answer." {
+		t.Fatalf("expected only visible answer in text deltas, got %#v", textDeltas)
+	}
+	eventsOn, _ := env.store.ListEvents(ctx, env.orgID, chatOn.ID)
+	var foundReasoning, foundFinal bool
+	for _, ev := range eventsOn {
+		if ev.ID == threads.KagentEventID("result:"+mOn) {
+			var decoded struct {
+				Blocks []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"blocks"`
+			}
+			_ = json.Unmarshal(ev.Event, &decoded)
+			for _, b := range decoded.Blocks {
+				if b.Type == "reasoning" && b.Text == "Step one. Step two." {
+					foundReasoning = true
+				}
+				if b.Type == "text" && b.Text == "Final answer." {
+					foundFinal = true
+				}
+			}
+		}
+	}
+	if !foundReasoning || !foundFinal {
+		t.Fatalf("expected durable reasoning + answer blocks on enabled harness, got events=%+v", eventsOn)
+	}
+
+	// 2. Disabled Harness (guild.dev/thinking="false"): no thinking_delta and no reasoning block, answer intact.
+	chatOff, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat off: %v", err)
+	}
+	mOff := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chatOff.ID, threads.SubmitTurnRequest{
+		MessageID: mOff, Content: "no think", KagentAgent: "kagent/disabled-agent",
+	}); err != nil {
+		t.Fatalf("Submit disabled: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "disabled settled", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, mOff, chatOff.ID)
+		return c != nil && c.Status == "completed"
+	})
+	for _, ev := range sink.snapshot() {
+		if ev.chatID == chatOff.ID && ev.kind == "thinking_delta" {
+			t.Fatalf("did not expect thinking_delta for disabled harness, got %+v", ev)
+		}
+	}
+	eventsOff, _ := env.store.ListEvents(ctx, env.orgID, chatOff.ID)
+	for _, ev := range eventsOff {
+		if ev.ID == threads.KagentEventID("result:"+mOff) {
+			var decoded struct {
+				Blocks []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"blocks"`
+			}
+			_ = json.Unmarshal(ev.Event, &decoded)
+			hasAnswer := false
+			for _, b := range decoded.Blocks {
+				if b.Type == "reasoning" || strings.Contains(b.Text, "Step one.") {
+					t.Fatalf("expected thinking suppressed on disabled harness, got %s", string(ev.Event))
+				}
+				if b.Type == "text" && b.Text == "Final answer." {
+					hasAnswer = true
+				}
+			}
+			if !hasAnswer {
+				t.Fatalf("expected answer preserved on disabled harness, got %s", string(ev.Event))
+			}
+		}
+	}
+}
+
+// TestPreToolCommentaryPersistsSeparatelyFromFinalAnswerAndPhases verifies:
+// 1. Runtime phases transition starting -> recalling_memory -> working -> cleared.
+// 2. Pre-tool thinking + commentary text persists as its own durable assistant_message
+//    event BEFORE tool_call/tool_result (same turn), and the terminal result event
+//    contains ONLY the final post-tool answer (so the client folds intermediate text).
+func TestPreToolCommentaryPersistsSeparatelyFromFinalAnswerAndPhases(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		taskID := "task-steps-1"
+		sessID := "sess-steps-1"
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{ID: taskID, ContextID: sessID, Status: kagent.A2ATaskStatus{State: "TASK_STATE_SUBMITTED"}},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			StatusUpdate: &kagent.A2AStatusUpdate{
+				TaskID: taskID, ContextID: sessID,
+				Status:   kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+				Metadata: map[string]any{kagent.MetadataTurnPhase: kagent.PhaseRecallingMemory},
+			},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			StatusUpdate: &kagent.A2AStatusUpdate{
+				TaskID: taskID, ContextID: sessID,
+				Status: kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+			},
+		})
+		// Step 1: thinking + commentary text before tool call.
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID: taskID, ContextID: sessID,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "art-step-1",
+					Parts: []kagent.A2APart{
+						{Text: "Need to inspect config.", Metadata: map[string]any{kagent.ExtThinking: true}},
+						{Text: "Let me check the config file."},
+					},
+				},
+			},
+		})
+		// Step 1 tool call + result.
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID: taskID, ContextID: sessID,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "art-tool-1",
+					Parts: []kagent.A2APart{{
+						Data:     map[string]any{"id": "c-1", "name": "project_read", "args": map[string]any{"path": "app.yaml"}},
+						Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_call"},
+					}},
+				},
+			},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID: taskID, ContextID: sessID,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "art-res-1",
+					Parts: []kagent.A2APart{{
+						Data:     map[string]any{"id": "c-1", "name": "project_read", "response": "port: 8080"},
+						Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_response"},
+					}},
+				},
+			},
+		})
+		// Step 2: post-tool thinking + final answer.
+		writeSSE(w, kagent.A2AUpdate{
+			ArtifactUpdate: &kagent.A2AArtifactUpdate{
+				TaskID: taskID, ContextID: sessID, LastChunk: true,
+				Artifact: kagent.A2AArtifact{
+					ArtifactID: "art-final",
+					Parts: []kagent.A2APart{
+						{Text: "Port is 8080.", Metadata: map[string]any{kagent.ExtThinking: true}},
+						{Text: "The server listens on port 8080."},
+					},
+				},
+			},
+		})
+		writeSSE(w, kagent.A2AUpdate{
+			StatusUpdate: &kagent.A2AStatusUpdate{
+				TaskID: taskID, ContextID: sessID, Final: true,
+				Status: kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	sink := &recordingStreamSink{}
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithStreamSink(sink),
+	)
+	defer rt.Close()
+
+	m1 := crypto.UUIDv7()
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: m1, Content: "what port?",
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "steps turn completed", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, m1, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	// 1. Verify phase sequence: starting -> recalling_memory -> working, and cleared after completion.
+	var phases []string
+	for _, ev := range sink.snapshot() {
+		if ev.kind == "phase" {
+			phases = append(phases, ev.content)
+		}
+	}
+	wantPhases := []string{kagent.PhaseStarting, kagent.PhaseRecallingMemory, kagent.PhaseWorking}
+	if strings.Join(phases, ",") != strings.Join(wantPhases, ",") {
+		t.Fatalf("phases = %v, want %v", phases, wantPhases)
+	}
+	if buf := rt.LiveBuffers(chat.ID); buf.Phase != "" || buf.Text != "" || buf.Thinking != "" {
+		t.Fatalf("expected live buffers cleared after completion, got %+v", buf)
+	}
+
+	// 2. Verify durable event order & separation:
+	//    user_message < step(art-step-1 commentary+thinking) < tool_call < tool_result < result(final answer ONLY)
+	events, err := env.store.ListEvents(ctx, env.orgID, chat.ID)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	wantStepID := threads.KagentEventID("step:" + m1 + ":art-step-1")
+	wantCallID := threads.KagentEventID("tool_call:" + threads.KagentEventID("tool:"+m1+":c-1"))
+	wantResID := threads.KagentEventID("tool_result:" + threads.KagentEventID("tool:"+m1+":c-1"))
+	wantFinalID := threads.KagentEventID("result:" + m1)
+
+	seqByID := make(map[string]int64)
+	rawByID := make(map[string]string)
+	for _, ev := range events {
+		seqByID[ev.ID] = ev.Seq
+		rawByID[ev.ID] = string(ev.Event)
+	}
+	for _, id := range []string{m1, wantStepID, wantCallID, wantResID, wantFinalID} {
+		if seqByID[id] == 0 {
+			t.Fatalf("missing expected durable event %s in %+v", id, events)
+		}
+	}
+	if !(seqByID[m1] < seqByID[wantStepID] && seqByID[wantStepID] < seqByID[wantCallID] &&
+		seqByID[wantCallID] < seqByID[wantResID] && seqByID[wantResID] < seqByID[wantFinalID]) {
+		t.Fatalf("unexpected durable event order: user=%d step=%d call=%d result=%d final=%d",
+			seqByID[m1], seqByID[wantStepID], seqByID[wantCallID], seqByID[wantResID], seqByID[wantFinalID])
+	}
+	if !strings.Contains(rawByID[wantStepID], "Let me check the config file.") ||
+		!strings.Contains(rawByID[wantStepID], "Need to inspect config.") {
+		t.Fatalf("unexpected pre-tool step event: %s", rawByID[wantStepID])
+	}
+	if !strings.Contains(rawByID[wantFinalID], "The server listens on port 8080.") ||
+		strings.Contains(rawByID[wantFinalID], "Let me check the config file.") {
+		t.Fatalf("terminal event must contain only final post-tool answer, got: %s", rawByID[wantFinalID])
 	}
 }

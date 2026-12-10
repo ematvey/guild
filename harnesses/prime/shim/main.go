@@ -130,7 +130,14 @@ func (p *primeExecutor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext)
 				priorOccupied = prev.OccupiedTokens
 			}
 		}
-		activeTurn := p.beginLifecycle(ctx, ec, input, turnInstructions, isCompaction)
+		activeTurn, ok := p.beginLifecycle(ctx, ec, input, turnInstructions, isCompaction, func(phase string) bool {
+			status := a2a.NewStatusUpdateEvent(ec, a2a.TaskStateWorking, nil)
+			status.Metadata = map[string]any{TurnPhaseMetadataKey: phase}
+			return yield(status, nil)
+		})
+		if !ok {
+			return
+		}
 		if p.modelProxy != nil {
 			defer func() {
 				if turn := p.modelProxy.turn.Swap(nil); turn != nil {

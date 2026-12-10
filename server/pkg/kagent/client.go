@@ -25,6 +25,7 @@ const (
 	ExtTurnInstructions = "https://guild.dev/extensions/turn-instructions/v1"
 	ExtManualCompaction = "https://guild.dev/extensions/manual-compaction/v1"
 	ExtContextOccupancy = "https://guild.dev/extensions/context-occupancy/v1"
+	ExtThinking         = "https://guild.dev/extensions/thinking/v1"
 
 	// kagent A2A extension URIs.
 	ExtHITL  = "https://kagent.dev/extensions/hitl/v1"
@@ -32,6 +33,15 @@ const (
 
 	// Harness annotation advertising verified headless compaction syntax (G11).
 	AnnotationCompactionCommand = "guild.dev/compaction-command"
+	// Harness label/annotation advertising streamed thinking emission.
+	LabelThinking = "guild.dev/thinking"
+	// Status update metadata key carrying fine-grained runtime turn phase.
+	MetadataTurnPhase = "guild.dev/phase"
+
+	// Runtime turn execution phases pushed to Work clients.
+	PhaseStarting        = "starting"
+	PhaseRecallingMemory = "recalling_memory"
+	PhaseWorking         = "working"
 )
 
 // A2APart is one part of an A2A Message or Artifact.
@@ -93,6 +103,7 @@ type A2AArtifactUpdate struct {
 	ContextID string      `json:"contextId"`
 	Artifact  A2AArtifact `json:"artifact"`
 	Append    bool        `json:"append,omitempty"`
+	LastChunk bool        `json:"lastChunk,omitempty"`
 }
 
 // A2AUpdate is one event frame emitted by SendStreamingMessage or SubscribeToTask.
@@ -118,18 +129,89 @@ func IsInputRequiredState(state string) bool {
 	return state == "TASK_STATE_INPUT_REQUIRED" || state == "input-required" || state == "input_required"
 }
 
+// IsThinkingPart reports whether an A2A Part carries model thinking / reasoning
+// rather than visible assistant answer text.
+func IsThinkingPart(p A2APart) bool {
+	if p.Metadata == nil {
+		return false
+	}
+	if raw, ok := p.Metadata[ExtThinking]; ok && raw != nil {
+		if b, isBool := raw.(bool); isBool {
+			return b
+		}
+		return true
+	}
+	if thought, ok := p.Metadata["kagent.dev/a2a/thought"].(bool); ok && thought {
+		return true
+	}
+	return false
+}
+
 // AnswerText concatenates non-thought text parts.
 func AnswerText(parts []A2APart) string {
 	var b strings.Builder
 	for _, p := range parts {
-		if p.Metadata != nil {
-			if thought, ok := p.Metadata["kagent.dev/a2a/thought"].(bool); ok && thought {
-				continue
-			}
+		if IsThinkingPart(p) {
+			continue
 		}
 		b.WriteString(p.Text)
 	}
 	return b.String()
+}
+
+// ThinkingText extracts streamed or finalized thinking text from an Artifact.
+// It prefers explicit thinking parts (tagged with ExtThinking or
+// kagent.dev/a2a/thought), falling back to artifact-level ExtThinking metadata
+// and kagent.dev/a2a/reasoning-summary.
+func ThinkingText(artifact A2AArtifact) string {
+	var b strings.Builder
+	for _, p := range artifact.Parts {
+		if IsThinkingPart(p) && p.Text != "" {
+			b.WriteString(p.Text)
+		}
+	}
+	if b.Len() > 0 {
+		return b.String()
+	}
+	if artifact.Metadata != nil {
+		if raw, ok := artifact.Metadata[ExtThinking]; ok && raw != nil {
+			switch v := raw.(type) {
+			case string:
+				if s := strings.TrimSpace(v); s != "" {
+					return s
+				}
+			case map[string]any:
+				if s, ok := v["text"].(string); ok && strings.TrimSpace(s) != "" {
+					return s
+				}
+			}
+		}
+	}
+	return ReasoningSummary(artifact)
+}
+
+// ParseTurnPhase resolves the Member-facing runtime turn phase from an A2A
+// Task state and optional status/task metadata.
+func ParseTurnPhase(state string, metadata map[string]any) string {
+	if IsTerminalState(state) || IsInputRequiredState(state) {
+		return ""
+	}
+	if metadata != nil {
+		if raw, ok := metadata[MetadataTurnPhase].(string); ok {
+			switch strings.TrimSpace(raw) {
+			case PhaseStarting, PhaseRecallingMemory, PhaseWorking:
+				return strings.TrimSpace(raw)
+			}
+		}
+	}
+	switch state {
+	case "TASK_STATE_SUBMITTED", "submitted":
+		return PhaseStarting
+	case "TASK_STATE_WORKING", "working":
+		return PhaseWorking
+	default:
+		return ""
+	}
 }
 
 // ReasoningSummary extracts an explicitly published public reasoning summary from artifact metadata.
@@ -503,7 +585,7 @@ func (c *Client) rpcRequest(
 	}
 	req.Header.Set("A2A-Version", "1.0")
 	req.Header.Set("A2A-Extensions", strings.Join([]string{
-		ExtHITL, ExtUsage, ExtTurnInstructions, ExtManualCompaction, ExtContextOccupancy,
+		ExtHITL, ExtUsage, ExtTurnInstructions, ExtManualCompaction, ExtContextOccupancy, ExtThinking,
 	}, ", "))
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)

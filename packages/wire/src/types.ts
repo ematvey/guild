@@ -41,10 +41,14 @@ export type Uuid = string;
 /** How clients treat a remote image in agent content. */
 export type RemoteImagesPolicy = "auto" | "click" | "never";
 
-/** The 11 stream event variants. `live_frame.event` carries one. */
+/** Runtime execution phase of an active Turn. */
+export type TurnPhase = "starting" | "recalling_memory" | "working";
+
+/** The 12 stream event variants. `live_frame.event` carries one. */
 export type StreamEvent =
   | { type: "delta"; content: string }
   | { type: "thinking_delta"; content: string }
+  | { type: "phase"; phase: TurnPhase }
   | { type: "idle" }
   | {
       type: "done";
@@ -138,6 +142,7 @@ export type ServerFrame =
       text: string;
       thinking: string;
       generating: boolean;
+      phase?: TurnPhase;
       project_id?: Uuid;
       project_name?: string;
       project_machine_label?: string;

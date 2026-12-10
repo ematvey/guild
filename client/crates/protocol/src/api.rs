@@ -501,6 +501,10 @@ pub enum StreamEvent {
     ThinkingDelta {
         content: String,
     },
+    /// Runtime execution phase update for an active Turn.
+    Phase {
+        phase: String,
+    },
 }
 
 /// Who runs a tool call.

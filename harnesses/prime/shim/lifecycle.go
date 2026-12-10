@@ -74,22 +74,28 @@ func (p *primeExecutor) firstPrompt(ctx context.Context, ec *a2asrv.ExecutorCont
 	return true
 }
 
-func (p *primeExecutor) beginLifecycle(ctx context.Context, ec *a2asrv.ExecutorContext, input, turnInstructions string, isCompaction bool) *modelTurn {
+func (p *primeExecutor) beginLifecycle(ctx context.Context, ec *a2asrv.ExecutorContext, input, turnInstructions string, isCompaction bool, emitPhase func(string) bool) (*modelTurn, bool) {
 	if p.modelProxy == nil {
-		return nil
+		return nil, true
 	}
 	current := &modelTurn{
 		span:             trace.SpanContextFromContext(ctx),
 		turnInstructions: turnInstructions,
 	}
 	if !isCompaction && input != "" && p.lifecycle != nil && p.lifecycle.FirstPrompt != nil && p.firstPrompt(ctx, ec) {
+		if emitPhase != nil && !emitPhase(TurnPhaseRecallingMemory) {
+			return nil, false
+		}
 		result, err := p.lifecycle.FirstPrompt.Call(ctx, map[string]any{"query": input})
 		if err != nil {
 			p.logger.WarnContext(ctx, "first-prompt lifecycle action failed")
 		} else {
 			current.quoted = quotedFacts(result.StructuredContent)
 		}
+		if emitPhase != nil && !emitPhase(TurnPhaseWorking) {
+			return nil, false
+		}
 	}
 	p.modelProxy.turn.Store(current)
-	return current
+	return current, true
 }

@@ -251,3 +251,26 @@ func TestSessionOccupancyTrackerLastCallAndConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestThinkingAndTurnPhaseContract(t *testing.T) {
+	if ThinkingExtensionURI != "https://guild.dev/extensions/thinking/v1" {
+		t.Fatalf("ThinkingExtensionURI = %q", ThinkingExtensionURI)
+	}
+	if ThinkingLabel != "guild.dev/thinking" {
+		t.Fatalf("ThinkingLabel = %q", ThinkingLabel)
+	}
+	if TurnPhaseMetadataKey != "guild.dev/phase" ||
+		TurnPhaseRecallingMemory != "recalling_memory" ||
+		TurnPhaseWorking != "working" {
+		t.Fatalf("unexpected phase constants: key=%q recall=%q work=%q",
+			TurnPhaseMetadataKey, TurnPhaseRecallingMemory, TurnPhaseWorking)
+	}
+	meta := ThinkingPartMetadata("")
+	if meta["kind"] != "thinking" {
+		t.Fatalf("ThinkingPartMetadata(\"\") = %#v, want kind=thinking", meta)
+	}
+	summaryMeta := ThinkingPartMetadata("summary")
+	if summaryMeta["kind"] != "summary" {
+		t.Fatalf("ThinkingPartMetadata(\"summary\") = %#v, want kind=summary", summaryMeta)
+	}
+}

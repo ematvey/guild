@@ -109,7 +109,7 @@ index 28fa2b5..5633433 100644
  	// Default to JSONRPC when no interface is explicitly configured.
  	if len(card.SupportedInterfaces) == 0 {
 diff --git a/go/adk/pkg/a2a/executor.go b/go/adk/pkg/a2a/executor.go
-index 03b4c84..8134a24 100644
+index 03b4c84..673db39 100644
 --- a/go/adk/pkg/a2a/executor.go
 +++ b/go/adk/pkg/a2a/executor.go
 @@ -8,6 +8,7 @@ import (
@@ -204,12 +204,18 @@ index 03b4c84..8134a24 100644
  	builtin := adka2a.NewExecutor(adka2a.ExecutorConfig{
  		RunnerConfig:       runnerConfig,
  		RunConfig:          runConfig,
-@@ -107,6 +150,14 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
+@@ -107,6 +150,20 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
  					position = time.Now()
  				}
  				apia2a.SetTimelinePosition(processed.Artifact, position)
 +				if summary, ok := event.CustomMetadata[models.PublicReasoningSummaryKey].(string); ok && summary != "" {
 +					processed.Artifact.SetMeta(models.PublicReasoningSummaryKey, summary)
++					if processed.Artifact.Metadata[ThinkingExtensionURI] == nil {
++						processed.Artifact.SetMeta(ThinkingExtensionURI, map[string]any{
++							"kind": "summary",
++							"text": summary,
++						})
++					}
 +				}
 +				if !event.Partial && (event.UsageMetadata != nil || event.Actions.Compaction != nil) {
 +					if occ, ok := guildTurnFrom(ctx).currentOccupancy(); ok {
@@ -219,7 +225,7 @@ index 03b4c84..8134a24 100644
  			}
  			return transformStructuredOutput(output, rootName, event, processed)
  		},
-@@ -115,6 +166,7 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
+@@ -115,6 +172,7 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
  		// stored task.
  		AfterExecuteCallback: func(ctx adka2a.ExecutorContext, finalEvent *a2atype.TaskStatusUpdateEvent, _ error) error {
  			turnUsageFrom(ctx).stampEvent(finalEvent)
@@ -227,7 +233,7 @@ index 03b4c84..8134a24 100644
  			return nil
  		},
  		OutputMode: adka2a.OutputArtifactPerEvent,
-@@ -127,7 +179,11 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
+@@ -127,7 +185,11 @@ func NewKAgentExecutor(cfg KAgentExecutorConfig) (*KAgentExecutor, error) {
  		logger:                  logger,
  		structuredOutputEnabled: output != nil,
  		flush:                   cfg.Flush,
@@ -239,7 +245,7 @@ index 03b4c84..8134a24 100644
  	}, nil
  }
  
-@@ -305,6 +361,20 @@ func (e *KAgentExecutor) Execute(ctx context.Context, reqCtx *a2asrv.ExecutorCon
+@@ -305,6 +367,27 @@ func (e *KAgentExecutor) Execute(ctx context.Context, reqCtx *a2asrv.ExecutorCon
  			return
  		}
  
@@ -256,11 +262,18 @@ index 03b4c84..8134a24 100644
 +		ctx = withGuildTurn(ctx, guildTurn)
 +		defer e.runningGuildTurns.track(reqCtx.TaskID, guildTurn)()
 +
-+		ctx = e.beginLifecycleTurn(ctx, reqCtx, userID, resumed)
++		ctx, ok := e.beginLifecycleTurn(ctx, reqCtx, userID, resumed, func(phase string) bool {
++			status := a2atype.NewStatusUpdateEvent(reqCtx, a2atype.TaskStateWorking, nil)
++			status.Metadata = map[string]any{TurnPhaseMetadataKey: phase}
++			return yield(status, nil)
++		})
++		if !ok {
++			return
++		}
  		hitlActivated := HitlActivated(ctx)
  		if hitlActivated && IsHITLResponse(reqCtx.Message) {
  			// a2a-go appends the inbound decision before invoking the executor. The
-@@ -475,6 +545,7 @@ func (e *KAgentExecutor) Cancel(ctx context.Context, reqCtx *a2asrv.ExecutorCont
+@@ -475,6 +558,7 @@ func (e *KAgentExecutor) Cancel(ctx context.Context, reqCtx *a2asrv.ExecutorCont
  		for event, err := range e.builtin.Cancel(ctx, reqCtx) {
  			if status, ok := event.(*a2atype.TaskStatusUpdateEvent); ok && status.Status.State == a2atype.TaskStateCanceled {
  				usage.stampEvent(status)
@@ -268,7 +281,7 @@ index 03b4c84..8134a24 100644
  			}
  			stampStatusMessageTimeline(event)
  			canonicalizeADKEvent(event)
-@@ -485,11 +556,13 @@ func (e *KAgentExecutor) Cancel(ctx context.Context, reqCtx *a2asrv.ExecutorCont
+@@ -485,11 +569,13 @@ func (e *KAgentExecutor) Cancel(ctx context.Context, reqCtx *a2asrv.ExecutorCont
  	}
  }
  
@@ -285,10 +298,10 @@ index 03b4c84..8134a24 100644
  // extractSessionName extracts session name from the first text part of a message.
 diff --git a/go/adk/pkg/a2a/guild_extensions.go b/go/adk/pkg/a2a/guild_extensions.go
 new file mode 100644
-index 0000000..1ea636a
+index 0000000..7636ec9
 --- /dev/null
 +++ b/go/adk/pkg/a2a/guild_extensions.go
-@@ -0,0 +1,809 @@
+@@ -0,0 +1,826 @@
 +package a2a
 +
 +import (
@@ -326,6 +339,16 @@ index 0000000..1ea636a
 +	// occupancy snapshot on outbound Artifact and terminal Task/Status metadata.
 +	ContextOccupancyExtensionURI = "https://guild.dev/extensions/context-occupancy/v1"
 +
++	// ThinkingExtensionURI carries streamed and finalized model thinking parts
++	// on outbound A2A Artifacts and declares support on the AgentCard.
++	ThinkingExtensionURI = "https://guild.dev/extensions/thinking/v1"
++
++	// TurnPhaseMetadataKey carries fine-grained runtime turn phase on A2A
++	// TaskStatusUpdateEvent metadata (e.g. "recalling_memory", "working").
++	TurnPhaseMetadataKey     = "guild.dev/phase"
++	TurnPhaseRecallingMemory = "recalling_memory"
++	TurnPhaseWorking         = "working"
++
 +	// GuildInstructionsPlaceholder is the AgentTemplate system prompt token
 +	// replaced per Turn with dynamic Guild instructions.
 +	GuildInstructionsPlaceholder = "{{GUILD_INSTRUCTIONS}}"
@@ -354,6 +377,11 @@ index 0000000..1ea636a
 +		Description: "Latest single-request session context occupancy",
 +		Required:    false,
 +	}
++	thinkingAgentExtension = a2atype.AgentExtension{
++		URI:         ThinkingExtensionURI,
++		Description: "Streamed model thinking and reasoning deltas",
++		Required:    false,
++	}
 +)
 +
 +// EnsureGuildExtensions declares the optional Guild A2A extensions on card.
@@ -361,6 +389,7 @@ index 0000000..1ea636a
 +	ensureExtension(card, turnInstructionsAgentExtension)
 +	ensureExtension(card, manualCompactionAgentExtension)
 +	ensureExtension(card, contextOccupancyAgentExtension)
++	ensureExtension(card, thinkingAgentExtension)
 +}
 +
 +// GuildExtensionActivationInterceptor echoes activated Guild extensions when
@@ -378,6 +407,7 @@ index 0000000..1ea636a
 +		&turnInstructionsAgentExtension,
 +		&manualCompactionAgentExtension,
 +		&contextOccupancyAgentExtension,
++		&thinkingAgentExtension,
 +	} {
 +		if extensionRequested(callCtx, ext.URI) {
 +			callCtx.Extensions().Activate(ext)
@@ -1100,10 +1130,10 @@ index 0000000..1ea636a
 +}
 diff --git a/go/adk/pkg/a2a/guild_extensions_test.go b/go/adk/pkg/a2a/guild_extensions_test.go
 new file mode 100644
-index 0000000..467c9f8
+index 0000000..6bbefc9
 --- /dev/null
 +++ b/go/adk/pkg/a2a/guild_extensions_test.go
-@@ -0,0 +1,588 @@
+@@ -0,0 +1,607 @@
 +package a2a
 +
 +import (
@@ -1678,10 +1708,15 @@ index 0000000..467c9f8
 +	card := &a2atype.AgentCard{Name: "guild-adk"}
 +	EnsureGuildExtensions(card)
 +	EnsureGuildExtensions(card)
-+	if len(card.Capabilities.Extensions) != 3 {
-+		t.Fatalf("expected 3 Guild extensions, got %d: %#v", len(card.Capabilities.Extensions), card.Capabilities.Extensions)
++	if len(card.Capabilities.Extensions) != 4 {
++		t.Fatalf("expected 4 Guild extensions, got %d: %#v", len(card.Capabilities.Extensions), card.Capabilities.Extensions)
 +	}
-+	for _, uri := range []string{TurnInstructionsExtensionURI, ManualCompactionExtensionURI, ContextOccupancyExtensionURI} {
++	for _, uri := range []string{
++		TurnInstructionsExtensionURI,
++		ManualCompactionExtensionURI,
++		ContextOccupancyExtensionURI,
++		ThinkingExtensionURI,
++	} {
 +		if !declaresExtension(card.Capabilities.Extensions, uri) {
 +			t.Fatalf("missing Guild extension %s", uri)
 +		}
@@ -1692,12 +1727,26 @@ index 0000000..467c9f8
 +		}
 +	}
 +}
++
++func TestCanonicalizeThoughtPartStampsThinkingExtension(t *testing.T) {
++	part := a2atype.NewTextPart("step 1")
++	part.Metadata = map[string]any{"adk_thought": true}
++	canonicalizeADKPart(part)
++	if part.Metadata[ThinkingExtensionURI] == nil {
++		t.Fatalf("expected %s metadata stamped on thought part, got %#v", ThinkingExtensionURI, part.Metadata)
++	}
++	answer := a2atype.NewTextPart("final")
++	canonicalizeADKPart(answer)
++	if answer.Metadata[ThinkingExtensionURI] != nil {
++		t.Fatalf("did not expect thinking metadata on answer part, got %#v", answer.Metadata)
++	}
++}
 diff --git a/go/adk/pkg/a2a/lifecycle_hooks.go b/go/adk/pkg/a2a/lifecycle_hooks.go
 new file mode 100644
-index 0000000..f255988
+index 0000000..a195e43
 --- /dev/null
 +++ b/go/adk/pkg/a2a/lifecycle_hooks.go
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,220 @@
 +package a2a
 +
 +import (
@@ -1785,13 +1834,19 @@ index 0000000..f255988
 +	return boundedHookText(strings.TrimSpace(strings.Join(texts, "\n")))
 +}
 +
-+func (e *KAgentExecutor) beginLifecycleTurn(ctx context.Context, req *a2asrv.ExecutorContext, userID string, resumed bool) context.Context {
++func (e *KAgentExecutor) beginLifecycleTurn(
++	ctx context.Context,
++	req *a2asrv.ExecutorContext,
++	userID string,
++	resumed bool,
++	emitPhase func(string) bool,
++) (context.Context, bool) {
 +	if e.lifecycleMCP == nil {
-+		return ctx
++		return ctx, true
 +	}
 +	input := lifecycleUserText(req, resumed)
 +	if input == "" {
-+		return ctx
++		return ctx, true
 +	}
 +	turn := &lifecycleHookTurn{
 +		id:    string(req.TaskID),
@@ -1811,15 +1866,21 @@ index 0000000..f255988
 +			}
 +		}
 +		if first {
++			if emitPhase != nil && !emitPhase(TurnPhaseRecallingMemory) {
++				return ctx, false
++			}
 +			result, err := e.lifecycleMCP.FirstPrompt.Call(ctx, map[string]any{"query": input})
 +			if err != nil {
 +				e.logger.WarnContext(ctx, "first-prompt lifecycle action failed")
 +			} else {
 +				turn.memory = recalledFacts(result.StructuredContent)
 +			}
++			if emitPhase != nil && !emitPhase(TurnPhaseWorking) {
++				return ctx, false
++			}
 +		}
 +	}
-+	return context.WithValue(ctx, lifecycleHookTurnKey{}, turn)
++	return context.WithValue(ctx, lifecycleHookTurnKey{}, turn), true
 +}
 +
 +func newLifecycleHookPlugin(rootName string) (*plugin.Plugin, error) {
@@ -1969,6 +2030,24 @@ index 0000000..f4bd028
 +		t.Fatal("failed task was not removed from pending lifecycle turns")
 +	}
 +}
+diff --git a/go/adk/pkg/a2a/metadata.go b/go/adk/pkg/a2a/metadata.go
+index e91ed29..b19a3cb 100644
+--- a/go/adk/pkg/a2a/metadata.go
++++ b/go/adk/pkg/a2a/metadata.go
+@@ -62,6 +62,13 @@ func canonicalizeADKPart(part *a2atype.Part) {
+ 	copyADKMetadata(metadata, adka2a.ToA2AMetaKey(A2ADataPartMetadataTypeKey), apia2a.PartTypeMetadataKey)
+ 	// Without this, dropping ADK's keys would turn a reasoning summary into answer text.
+ 	copyADKMetadata(metadata, adka2a.ToA2AMetaKey("thought"), apia2a.ThoughtMetadataKey)
++	if metadata != nil {
++		if thought, ok := metadata[apia2a.ThoughtMetadataKey].(bool); ok && thought {
++			if _, exists := metadata[ThinkingExtensionURI]; !exists {
++				metadata[ThinkingExtensionURI] = map[string]any{"kind": "thinking"}
++			}
++		}
++	}
+ 	canonicalizeADKMetadata(metadata)
+ }
+ 
 diff --git a/go/adk/pkg/agent/agent.go b/go/adk/pkg/agent/agent.go
 index b5363b6..b1842b2 100644
 --- a/go/adk/pkg/agent/agent.go
@@ -2222,8 +2301,131 @@ index 0000000..cfc6948
 +		}
 +	}
 +}
+diff --git a/go/adk/pkg/models/anthropic_adk.go b/go/adk/pkg/models/anthropic_adk.go
+index 85234d3..03a6c23 100644
+--- a/go/adk/pkg/models/anthropic_adk.go
++++ b/go/adk/pkg/models/anthropic_adk.go
+@@ -209,7 +209,7 @@ func genaiContentsToAnthropicMessages(contents []*genai.Content, config *genai.G
+ 		}
+ 
+ 		for _, part := range content.Parts {
+-			if part == nil {
++			if part == nil || part.Thought {
+ 				continue
+ 			}
+ 			if part.Text != "" {
+@@ -331,6 +331,7 @@ func runAnthropicStreaming(ctx context.Context, m *AnthropicModel, params anthro
+ 	defer stream.Close()
+ 
+ 	var aggregatedText strings.Builder
++	var aggregatedThinking strings.Builder
+ 	toolUseBlocks := make(map[int]struct {
+ 		id        string
+ 		name      string
+@@ -362,6 +363,17 @@ func runAnthropicStreaming(ctx context.Context, m *AnthropicModel, params anthro
+ 			idx := int(e.Index)
+ 			delta := e.Delta
+ 			switch delta.Type {
++			case "thinking_delta":
++				if thinkingDelta, ok := delta.AsAny().(anthropic.ThinkingDelta); ok && thinkingDelta.Thinking != "" {
++					aggregatedThinking.WriteString(thinkingDelta.Thinking)
++					if !yield(&model.LLMResponse{
++						Partial:      true,
++						TurnComplete: false,
++						Content:      &genai.Content{Role: string(genai.RoleModel), Parts: []*genai.Part{{Text: thinkingDelta.Thinking, Thought: true}}},
++					}, nil) {
++						return
++					}
++				}
+ 			case "text_delta":
+ 				if textDelta, ok := delta.AsAny().(anthropic.TextDelta); ok {
+ 					aggregatedText.WriteString(textDelta.Text)
+@@ -396,7 +408,10 @@ func runAnthropicStreaming(ctx context.Context, m *AnthropicModel, params anthro
+ 	}
+ 
+ 	// Build final response
+-	finalParts := make([]*genai.Part, 0, 1+len(toolUseBlocks))
++	finalParts := make([]*genai.Part, 0, 2+len(toolUseBlocks))
++	if thought := aggregatedThinking.String(); thought != "" {
++		finalParts = append(finalParts, &genai.Part{Text: thought, Thought: true})
++	}
+ 	aggregatedTextValue := aggregatedText.String()
+ 	if aggregatedTextValue != "" {
+ 		finalParts = append(finalParts, &genai.Part{Text: aggregatedTextValue})
+@@ -434,6 +449,10 @@ func runAnthropicNonStreaming(ctx context.Context, m *AnthropicModel, params ant
+ 	parts := make([]*genai.Part, 0, len(message.Content))
+ 	for _, block := range message.Content {
+ 		switch block.Type {
++		case "thinking":
++			if thinkingBlock, ok := block.AsAny().(anthropic.ThinkingBlock); ok && thinkingBlock.Thinking != "" {
++				parts = append(parts, &genai.Part{Text: thinkingBlock.Thinking, Thought: true})
++			}
+ 		case "text":
+ 			if textBlock, ok := block.AsAny().(anthropic.TextBlock); ok {
+ 				parts = append(parts, &genai.Part{Text: textBlock.Text})
+diff --git a/go/adk/pkg/models/anthropic_adk_test.go b/go/adk/pkg/models/anthropic_adk_test.go
+index bcbd78e..cc34ce9 100644
+--- a/go/adk/pkg/models/anthropic_adk_test.go
++++ b/go/adk/pkg/models/anthropic_adk_test.go
+@@ -319,3 +319,56 @@ func TestAnthropicModelGenerateContentSendsStructuredOutputWithTools(t *testing.
+ 		t.Fatalf("tools = %#v, want one tool", body["tools"])
+ 	}
+ }
++
++func TestAnthropicModelStreamsThinkingDeltasAsThoughtParts(t *testing.T) {
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		w.Header().Set("Content-Type", "text/event-stream")
++		_, _ = w.Write([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n"))
++		_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Analyzing \"}}\n\n"))
++		_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"prompt.\"}}\n\n"))
++		_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n"))
++		_, _ = w.Write([]byte("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n"))
++		_, _ = w.Write([]byte("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
++	}))
++	defer server.Close()
++
++	llm, err := newAnthropicModelFromConfig(context.Background(), &AnthropicConfig{
++		Model:   "claude-sonnet-4-5",
++		BaseUrl: server.URL,
++	}, "test-key")
++	if err != nil {
++		t.Fatalf("NewAnthropicModel: %v", err)
++	}
++	var thoughts, answers []string
++	var final *model.LLMResponse
++	for resp, genErr := range llm.GenerateContent(context.Background(), &model.LLMRequest{
++		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hi"}}}},
++	}, true) {
++		if genErr != nil {
++			t.Fatalf("GenerateContent: %v", genErr)
++		}
++		if resp.Partial {
++			if resp.Content.Parts[0].Thought {
++				thoughts = append(thoughts, resp.Content.Parts[0].Text)
++			} else {
++				answers = append(answers, resp.Content.Parts[0].Text)
++			}
++		} else {
++			final = resp
++		}
++	}
++	if got := strings.Join(thoughts, ""); got != "Analyzing prompt." {
++		t.Fatalf("thoughts = %#v", thoughts)
++	}
++	if got := strings.Join(answers, ""); got != "Done." {
++		t.Fatalf("answers = %#v", answers)
++	}
++	if final == nil || len(final.Content.Parts) != 2 || !final.Content.Parts[0].Thought || final.Content.Parts[0].Text != "Analyzing prompt." || final.Content.Parts[1].Text != "Done." {
++		t.Fatalf("final = %#v", final)
++	}
++	msgs, _ := genaiContentsToAnthropicMessages([]*genai.Content{{Role: "model", Parts: final.Content.Parts}}, nil)
++	rawMsgs, _ := json.Marshal(msgs)
++	if strings.Contains(string(rawMsgs), "Analyzing prompt.") {
++		t.Fatalf("thought part leaked into outbound Anthropic messages: %s", string(rawMsgs))
++	}
++}
 diff --git a/go/adk/pkg/models/openai_adk.go b/go/adk/pkg/models/openai_adk.go
-index ed26210..01dc134 100644
+index ed26210..8661858 100644
 --- a/go/adk/pkg/models/openai_adk.go
 +++ b/go/adk/pkg/models/openai_adk.go
 @@ -8,6 +8,7 @@ import (
@@ -2243,7 +2445,16 @@ index ed26210..01dc134 100644
  	"google.golang.org/adk/v2/model"
  	"google.golang.org/genai"
  )
-@@ -378,6 +381,47 @@ func genaiToolsToOpenAITools(tools []*genai.Tool) []openai.ChatCompletionToolUni
+@@ -261,7 +264,7 @@ func genaiContentsToOpenAIMessages(contents []*genai.Content, config *genai.Gene
+ 		var imageParts []openai.ChatCompletionContentPartImageImageURLParam
+ 
+ 		for _, part := range content.Parts {
+-			if part == nil {
++			if part == nil || part.Thought {
+ 				continue
+ 			}
+ 			if part.Text != "" {
+@@ -378,6 +381,55 @@ func genaiToolsToOpenAITools(tools []*genai.Tool) []openai.ChatCompletionToolUni
  	return out
  }
  
@@ -2258,11 +2469,7 @@ index ed26210..01dc134 100644
 +	return nil
 +}
 +
-+func appendProviderReasoning(buf *strings.Builder, fields map[string]respjson.Field) {
-+	remaining := providerReasoningTraceLimit - buf.Len()
-+	if remaining <= 0 {
-+		return
-+	}
++func extractProviderReasoning(fields map[string]respjson.Field) string {
 +	for _, key := range []string{"reasoning_content", "reasoning"} {
 +		field, ok := fields[key]
 +		if !ok {
@@ -2270,16 +2477,28 @@ index ed26210..01dc134 100644
 +		}
 +		var text string
 +		if json.Unmarshal([]byte(field.Raw()), &text) == nil && text != "" {
-+			for i, r := range text {
-+				if i+len(string(r)) > remaining {
-+					text = text[:i]
-+					break
-+				}
-+			}
-+			buf.WriteString(text)
-+			return
++			return text
 +		}
 +	}
++	return ""
++}
++
++func appendProviderReasoning(buf *strings.Builder, fields map[string]respjson.Field) {
++	remaining := providerReasoningTraceLimit - buf.Len()
++	if remaining <= 0 {
++		return
++	}
++	text := extractProviderReasoning(fields)
++	if text == "" {
++		return
++	}
++	for i, r := range text {
++		if i+len(string(r)) > remaining {
++			text = text[:i]
++			break
++		}
++	}
++	buf.WriteString(text)
 +}
 +
 +func recordProviderReasoning(span trace.Span, text string) {
@@ -2291,12 +2510,12 @@ index ed26210..01dc134 100644
  func runStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatCompletionNewParams, yield func(*model.LLMResponse, error) bool) {
  	params.StreamOptions = openai.ChatCompletionStreamOptionsParam{
  		IncludeUsage: param.NewOpt(true),
-@@ -385,23 +429,26 @@ func runStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatComplet
+@@ -385,23 +437,36 @@ func runStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatComplet
  	stream := m.Client.Chat.Completions.NewStreaming(ctx, params, openAIPassthroughOpts(ctx, m)...)
  	defer stream.Close()
  
 -	var aggregatedText strings.Builder
-+	var aggregatedText, reasoning strings.Builder
++	var aggregatedText, aggregatedReasoning, traceReasoning strings.Builder
 +	span := providerReasoningSpan(ctx)
 +
  	toolCallsAcc := make(map[int64]map[string]any)
@@ -2318,23 +2537,45 @@ index ed26210..01dc134 100644
  		choice := chunk.Choices[0]
  		delta := choice.Delta
 +		if span != nil {
-+			appendProviderReasoning(&reasoning, delta.JSON.ExtraFields)
++			appendProviderReasoning(&traceReasoning, delta.JSON.ExtraFields)
++		}
++		if deltaReasoning := extractProviderReasoning(delta.JSON.ExtraFields); deltaReasoning != "" {
++			aggregatedReasoning.WriteString(deltaReasoning)
++			if !yield(&model.LLMResponse{
++				Partial:      true,
++				TurnComplete: false,
++				Content:      &genai.Content{Role: string(genai.RoleModel), Parts: []*genai.Part{{Text: deltaReasoning, Thought: true}}},
++			}, nil) {
++				return
++			}
 +		}
  		if delta.Content != "" {
  			aggregatedText.WriteString(delta.Content)
  			if !yield(&model.LLMResponse{
-@@ -436,6 +483,10 @@ func runStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatComplet
+@@ -436,6 +501,10 @@ func runStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatComplet
  		}
  	}
  
 +	if span != nil {
-+		recordProviderReasoning(span, reasoning.String())
++		recordProviderReasoning(span, traceReasoning.String())
 +	}
 +
  	if err := stream.Err(); err != nil {
  		if ctx.Err() == context.Canceled {
  			return
-@@ -472,19 +523,11 @@ func runStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatComplet
+@@ -451,7 +520,10 @@ func runStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatComplet
+ 		indices = append(indices, k)
+ 	}
+ 	slices.Sort(indices)
+-	finalParts := make([]*genai.Part, 0, 1+nToolCalls)
++	finalParts := make([]*genai.Part, 0, 2+nToolCalls)
++	if thought := aggregatedReasoning.String(); thought != "" {
++		finalParts = append(finalParts, &genai.Part{Text: thought, Thought: true})
++	}
+ 	text := aggregatedText.String()
+ 	if text != "" {
+ 		finalParts = append(finalParts, &genai.Part{Text: text})
+@@ -472,19 +544,11 @@ func runStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatComplet
  		}
  	}
  
@@ -2355,7 +2596,7 @@ index ed26210..01dc134 100644
  		Content:       &genai.Content{Role: string(genai.RoleModel), Parts: finalParts},
  	}
  	_ = yield(resp, nil)
-@@ -500,6 +543,11 @@ func runNonStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatComp
+@@ -500,6 +564,11 @@ func runNonStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatComp
  		yield(&model.LLMResponse{ErrorCode: "API_ERROR", ErrorMessage: "No choices in response"}, nil)
  		return
  	}
@@ -2367,7 +2608,27 @@ index ed26210..01dc134 100644
  	resp := chatCompletionToLLMResponse(completion)
  	yield(resp, nil)
  }
-@@ -532,23 +580,30 @@ func chatCompletionToLLMResponse(completion *openai.ChatCompletion) *model.LLMRe
+@@ -507,12 +576,19 @@ func runNonStreaming(ctx context.Context, m *OpenAIModel, params openai.ChatComp
+ func chatCompletionToLLMResponse(completion *openai.ChatCompletion) *model.LLMResponse {
+ 	choice := completion.Choices[0]
+ 	msg := choice.Message
++	reasoningText := extractProviderReasoning(msg.JSON.ExtraFields)
+ 	nParts := 0
++	if reasoningText != "" {
++		nParts++
++	}
+ 	if msg.Content != "" {
+ 		nParts++
+ 	}
+ 	nParts += len(msg.ToolCalls)
+ 	parts := make([]*genai.Part, 0, nParts)
++	if reasoningText != "" {
++		parts = append(parts, &genai.Part{Text: reasoningText, Thought: true})
++	}
+ 	if msg.Content != "" {
+ 		parts = append(parts, &genai.Part{Text: msg.Content})
+ 	}
+@@ -532,23 +608,30 @@ func chatCompletionToLLMResponse(completion *openai.ChatCompletion) *model.LLMRe
  			parts = append(parts, p)
  		}
  	}
@@ -2408,10 +2669,10 @@ index ed26210..01dc134 100644
  func dataURL(mimeType string, data []byte) string {
  	return fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(data))
 diff --git a/go/adk/pkg/models/openai_adk_test.go b/go/adk/pkg/models/openai_adk_test.go
-index fc2fb29..f7ba350 100644
+index fc2fb29..5869b34 100644
 --- a/go/adk/pkg/models/openai_adk_test.go
 +++ b/go/adk/pkg/models/openai_adk_test.go
-@@ -543,3 +543,47 @@ func TestApplyOpenAIConfigPreservesInt64(t *testing.T) {
+@@ -543,3 +543,94 @@ func TestApplyOpenAIConfigPreservesInt64(t *testing.T) {
  		require.Equal(t, int64(math.MaxInt64), params.MaxCompletionTokens.Value)
  	}
  }
@@ -2459,8 +2720,55 @@ index fc2fb29..f7ba350 100644
 +		})
 +	}
 +}
++
++func TestOpenAIModelStreamsReasoningDeltasAsThoughtParts(t *testing.T) {
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		w.Header().Set("Content-Type", "text/event-stream")
++		_, _ = io.WriteString(w, "data: "+`{"choices":[{"index":0,"delta":{"reasoning_content":"First "}}]}`+"\n\n")
++		_, _ = io.WriteString(w, "data: "+`{"choices":[{"index":0,"delta":{"reasoning_content":"step."}}]}`+"\n\n")
++		_, _ = io.WriteString(w, "data: "+`{"choices":[{"index":0,"delta":{"content":"Answer."},"finish_reason":"stop"}]}`+"\n\n")
++		_, _ = io.WriteString(w, "data: [DONE]\n\n")
++	}))
++	defer server.Close()
++
++	llm := &OpenAIModel{
++		Config: &OpenAIConfig{Model: "fixture-model"},
++		Client: openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client())),
++		Logger: slog.New(slog.DiscardHandler),
++	}
++	var thoughts, answers []string
++	var final *model.LLMResponse
++	for resp, err := range llm.GenerateContent(context.Background(), &model.LLMRequest{
++		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "question"}}}},
++	}, true) {
++		require.NoError(t, err)
++		if resp.Partial {
++			if resp.Content.Parts[0].Thought {
++				thoughts = append(thoughts, resp.Content.Parts[0].Text)
++			} else {
++				answers = append(answers, resp.Content.Parts[0].Text)
++			}
++		} else {
++			final = resp
++		}
++	}
++	require.Equal(t, []string{"First ", "step."}, thoughts)
++	require.Equal(t, []string{"Answer."}, answers)
++	require.NotNil(t, final)
++	require.Len(t, final.Content.Parts, 2)
++	require.True(t, final.Content.Parts[0].Thought)
++	require.Equal(t, "First step.", final.Content.Parts[0].Text)
++	require.False(t, final.Content.Parts[1].Thought)
++	require.Equal(t, "Answer.", final.Content.Parts[1].Text)
++
++	// Thought parts must be excluded when building subsequent outbound messages.
++	msgs, _ := genaiContentsToOpenAIMessages([]*genai.Content{{Role: "model", Parts: final.Content.Parts}}, nil)
++	rawMsgs, _ := json.Marshal(msgs)
++	require.Contains(t, string(rawMsgs), "Answer.")
++	require.NotContains(t, string(rawMsgs), "First step.")
++}
 diff --git a/go/adk/pkg/models/openai_responses.go b/go/adk/pkg/models/openai_responses.go
-index eb076f3..0673f23 100644
+index eb076f3..7a3f0ab 100644
 --- a/go/adk/pkg/models/openai_responses.go
 +++ b/go/adk/pkg/models/openai_responses.go
 @@ -14,10 +14,13 @@ import (
@@ -2496,7 +2804,26 @@ index eb076f3..0673f23 100644
  	}
  }
  
-@@ -302,6 +311,43 @@ func genaiToolsToResponsesTools(tools []*genai.Tool) []responses.ToolUnionParam
+@@ -88,6 +97,9 @@ func applyOpenAIResponsesConfig(params *responses.ResponseNewParams, cfg *OpenAI
+ 		params.Reasoning = shared.ReasoningParam{
+ 			Effort: shared.ReasoningEffort(*cfg.ReasoningEffort),
+ 		}
++		if strings.TrimSpace(*cfg.ReasoningEffort) != "" && strings.ToLower(strings.TrimSpace(*cfg.ReasoningEffort)) != "none" {
++			params.Reasoning.Summary = shared.ReasoningSummaryAuto
++		}
+ 	}
+ }
+ 
+@@ -124,7 +136,7 @@ func genaiContentsToResponsesInput(contents []*genai.Content, config *genai.Gene
+ 		hasFile := false
+ 
+ 		for _, part := range content.Parts {
+-			if part == nil {
++			if part == nil || part.Thought {
+ 				continue
+ 			}
+ 			if part.Text != "" {
+@@ -302,6 +314,64 @@ func genaiToolsToResponsesTools(tools []*genai.Tool) []responses.ToolUnionParam
  	return out
  }
  
@@ -2537,26 +2864,104 @@ index eb076f3..0673f23 100644
 +	return map[string]any{PublicReasoningSummaryKey: strings.Join(summaries, "\n\n")}
 +}
 +
++func responseThinkingText(output []responses.ResponseOutputItemUnion) string {
++	var parts []string
++	for _, outputItem := range output {
++		item, ok := outputItem.AsAny().(responses.ResponseReasoningItem)
++		if !ok {
++			continue
++		}
++		for _, content := range item.Content {
++			if text := strings.TrimSpace(content.Text); text != "" {
++				parts = append(parts, text)
++			}
++		}
++		for _, summary := range item.Summary {
++			if text := strings.TrimSpace(summary.Text); summary.Type == "summary_text" && text != "" {
++				parts = append(parts, text)
++			}
++		}
++	}
++	return strings.Join(parts, "\n\n")
++}
++
  func runResponsesNonStreaming(
  	ctx context.Context,
  	m *OpenAIModel,
-@@ -330,6 +376,7 @@ func runResponsesStreaming(
+@@ -327,14 +397,47 @@ func runResponsesStreaming(
+ 	defer stream.Close()
+ 
+ 	var aggregatedText strings.Builder
++	var aggregatedThinking strings.Builder
  	toolCalls := make(map[string]*genai.Part) // call_id -> part
  	var toolCallOrder []string
  	var usage *genai.GenerateContentResponseUsageMetadata
 +	var summary map[string]any
++	var completedThinking string
  	var finishReason = genai.FinishReasonStop
  
  	for stream.Next() {
-@@ -367,6 +414,7 @@ func runResponsesStreaming(
+ 		event := stream.Current()
+ 		switch v := event.AsAny().(type) {
++		case responses.ResponseReasoningSummaryTextDeltaEvent:
++			if v.Delta == "" {
++				continue
++			}
++			aggregatedThinking.WriteString(v.Delta)
++			if !yield(&model.LLMResponse{
++				Partial:      true,
++				TurnComplete: false,
++				Content: &genai.Content{
++					Role:  string(genai.RoleModel),
++					Parts: []*genai.Part{{Text: v.Delta, Thought: true}},
++				},
++			}, nil) {
++				return
++			}
++		case responses.ResponseReasoningTextDeltaEvent:
++			if v.Delta == "" {
++				continue
++			}
++			aggregatedThinking.WriteString(v.Delta)
++			if !yield(&model.LLMResponse{
++				Partial:      true,
++				TurnComplete: false,
++				Content: &genai.Content{
++					Role:  string(genai.RoleModel),
++					Parts: []*genai.Part{{Text: v.Delta, Thought: true}},
++				},
++			}, nil) {
++				return
++			}
+ 		case responses.ResponseTextDeltaEvent:
+ 			if v.Delta == "" {
+ 				continue
+@@ -367,6 +470,8 @@ func runResponsesStreaming(
  			}
  		case responses.ResponseCompletedEvent:
  			usage = responsesUsageToGenai(v.Response.Usage)
 +			summary = responseSummaryMetadata(v.Response.Output)
++			completedThinking = responseThinkingText(v.Response.Output)
  			finishReason = responsesStatusToFinishReason(v.Response.Status)
  		case responses.ResponseIncompleteEvent:
  			usage = responsesUsageToGenai(v.Response.Usage)
-@@ -391,11 +439,12 @@ func runResponsesStreaming(
+@@ -382,7 +487,14 @@ func runResponsesStreaming(
+ 		return
+ 	}
+ 
+-	finalParts := make([]*genai.Part, 0, 1+len(toolCallOrder))
++	finalParts := make([]*genai.Part, 0, 2+len(toolCallOrder))
++	thoughtText := aggregatedThinking.String()
++	if thoughtText == "" {
++		thoughtText = completedThinking
++	}
++	if thoughtText != "" {
++		finalParts = append(finalParts, &genai.Part{Text: thoughtText, Thought: true})
++	}
+ 	if text := aggregatedText.String(); text != "" {
+ 		finalParts = append(finalParts, &genai.Part{Text: text})
+ 	}
+@@ -391,17 +503,21 @@ func runResponsesStreaming(
  	}
  
  	out := &model.LLMResponse{
@@ -2574,7 +2979,17 @@ index eb076f3..0673f23 100644
  	}
  	_ = yield(out, nil)
  }
-@@ -424,11 +473,12 @@ func responseToLLMResponse(resp *responses.Response) *model.LLMResponse {
+ 
+ func responseToLLMResponse(resp *responses.Response) *model.LLMResponse {
+-	parts := make([]*genai.Part, 0, len(resp.Output))
++	parts := make([]*genai.Part, 0, len(resp.Output)+1)
++	if thoughtText := responseThinkingText(resp.Output); thoughtText != "" {
++		parts = append(parts, &genai.Part{Text: thoughtText, Thought: true})
++	}
+ 	for _, item := range resp.Output {
+ 		switch v := item.AsAny().(type) {
+ 		case responses.ResponseOutputMessage:
+@@ -424,11 +540,12 @@ func responseToLLMResponse(resp *responses.Response) *model.LLMResponse {
  	}
  
  	return &model.LLMResponse{
@@ -2593,7 +3008,7 @@ index eb076f3..0673f23 100644
  }
  
 diff --git a/go/adk/pkg/models/openai_responses_test.go b/go/adk/pkg/models/openai_responses_test.go
-index dd392cb..f7a78ed 100644
+index dd392cb..7b650a5 100644
 --- a/go/adk/pkg/models/openai_responses_test.go
 +++ b/go/adk/pkg/models/openai_responses_test.go
 @@ -15,6 +15,8 @@ import (
@@ -2605,17 +3020,51 @@ index dd392cb..f7a78ed 100644
  	"google.golang.org/adk/v2/model"
  	"google.golang.org/genai"
  )
-@@ -253,7 +255,7 @@ func TestOpenAIModel_GenerateContent_ResponsesStreaming(t *testing.T) {
+@@ -251,9 +253,11 @@ func TestOpenAIModel_GenerateContent_ResponsesStreaming(t *testing.T) {
+ 				flusher.Flush()
+ 			}
  		}
- 		write(`{"type":"response.output_text.delta","content_index":0,"delta":"hel","item_id":"msg_1","output_index":0,"sequence_number":1,"logprobs":[]}`)
- 		write(`{"type":"response.output_text.delta","content_index":0,"delta":"lo","item_id":"msg_1","output_index":0,"sequence_number":2,"logprobs":[]}`)
+-		write(`{"type":"response.output_text.delta","content_index":0,"delta":"hel","item_id":"msg_1","output_index":0,"sequence_number":1,"logprobs":[]}`)
+-		write(`{"type":"response.output_text.delta","content_index":0,"delta":"lo","item_id":"msg_1","output_index":0,"sequence_number":2,"logprobs":[]}`)
 -		write(`{"type":"response.completed","sequence_number":3,"response":{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-4o","output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}}}`)
-+		write(`{"type":"response.completed","sequence_number":3,"response":{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-4o","output":[{"type":"reasoning","id":"rs_fixture","summary":[{"type":"summary_text","text":"Checked a source"}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}}}`)
++		write(`{"type":"response.reasoning_summary_text.delta","delta":"Checked ","item_id":"rs_fixture","output_index":0,"summary_index":0,"sequence_number":1}`)
++		write(`{"type":"response.reasoning_summary_text.delta","delta":"a source","item_id":"rs_fixture","output_index":0,"summary_index":0,"sequence_number":2}`)
++		write(`{"type":"response.output_text.delta","content_index":0,"delta":"hel","item_id":"msg_1","output_index":1,"sequence_number":3,"logprobs":[]}`)
++		write(`{"type":"response.output_text.delta","content_index":0,"delta":"lo","item_id":"msg_1","output_index":1,"sequence_number":4,"logprobs":[]}`)
++		write(`{"type":"response.completed","sequence_number":5,"response":{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-4o","output":[{"type":"reasoning","id":"rs_fixture","summary":[{"type":"summary_text","text":"Checked a source"}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}}}`)
  		_, _ = io.WriteString(w, "data: [DONE]\n\n")
  	}))
  	defer srv.Close()
-@@ -289,6 +291,10 @@ func TestOpenAIModel_GenerateContent_ResponsesStreaming(t *testing.T) {
- 	if final == nil || final.Content.Parts[0].Text != "hello" {
+@@ -270,6 +274,7 @@ func TestOpenAIModel_GenerateContent_ResponsesStreaming(t *testing.T) {
+ 	}
+ 
+ 	var partials []string
++	var thinkPartials []string
+ 	var final *model.LLMResponse
+ 	for resp, err := range m.GenerateContent(context.Background(), &model.LLMRequest{
+ 		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hi"}}}},
+@@ -278,17 +283,28 @@ func TestOpenAIModel_GenerateContent_ResponsesStreaming(t *testing.T) {
+ 			t.Fatalf("GenerateContent error: %v", err)
+ 		}
+ 		if resp.Partial {
+-			partials = append(partials, resp.Content.Parts[0].Text)
++			if resp.Content.Parts[0].Thought {
++				thinkPartials = append(thinkPartials, resp.Content.Parts[0].Text)
++			} else {
++				partials = append(partials, resp.Content.Parts[0].Text)
++			}
+ 		} else {
+ 			final = resp
+ 		}
+ 	}
++	if strings.Join(thinkPartials, "") != "Checked a source" {
++		t.Fatalf("thinkPartials = %#v", thinkPartials)
++	}
+ 	if strings.Join(partials, "") != "hello" {
+ 		t.Fatalf("partials = %#v", partials)
+ 	}
+-	if final == nil || final.Content.Parts[0].Text != "hello" {
++	if final == nil || len(final.Content.Parts) != 2 || !final.Content.Parts[0].Thought || final.Content.Parts[0].Text != "Checked a source" || final.Content.Parts[1].Text != "hello" {
  		t.Fatalf("final = %#v", final)
  	}
 +	if final.CustomMetadata[PublicReasoningSummaryKey] != "Checked a source" {
@@ -2625,16 +3074,16 @@ index dd392cb..f7a78ed 100644
  }
  
  func TestGenaiContentsToResponsesInput_Image(t *testing.T) {
-@@ -571,3 +577,58 @@ func TestNewAzureOpenAIModel_ResponsesPath(t *testing.T) {
+@@ -571,3 +587,72 @@ func TestNewAzureOpenAIModel_ResponsesPath(t *testing.T) {
  	require.Equal(t, "/openai/v1/responses", gotPath)
  	require.Empty(t, gotQuery)
  }
 +
-+func TestResponsesPreservesOnlyPublicReasoningSummary(t *testing.T) {
++func TestResponsesPreservesThinkingAsThoughtPartsAndSummaryMetadata(t *testing.T) {
 +	raw := []byte(`{"status":"completed","output":[
 +		{"type":"reasoning","id":"rs_fixture",
 +			"summary":[{"type":"summary_text","text":"Checked two sources"}],
-+			"content":[{"type":"reasoning_text","text":"private fixture text"}],
++			"content":[{"type":"reasoning_text","text":"reasoning step"}],
 +			"encrypted_content":"opaque fixture text"},
 +		{"type":"message","id":"msg_fixture","role":"assistant","status":"completed",
 +			"content":[{"type":"output_text","text":"The answer","annotations":[]}]}
@@ -2644,12 +3093,26 @@ index dd392cb..f7a78ed 100644
 +		t.Fatal(err)
 +	}
 +	result := responseToLLMResponse(&response)
-+	if len(result.Content.Parts) != 1 || result.Content.Parts[0].Text != "The answer" {
-+		t.Fatalf("answer parts = %#v", result.Content.Parts)
++	if len(result.Content.Parts) != 2 || !result.Content.Parts[0].Thought ||
++		!strings.Contains(result.Content.Parts[0].Text, "reasoning step") ||
++		!strings.Contains(result.Content.Parts[0].Text, "Checked two sources") ||
++		result.Content.Parts[1].Thought || result.Content.Parts[1].Text != "The answer" {
++		t.Fatalf("parts = %#v", result.Content.Parts)
 +	}
 +	if len(result.CustomMetadata) != 1 || result.CustomMetadata[PublicReasoningSummaryKey] != "Checked two sources" {
 +		t.Fatalf("summary metadata = %#v", result.CustomMetadata)
 +	}
++
++	// Ensure thought parts are never re-sent as assistant message text on subsequent turns.
++	input, _, err := genaiContentsToResponsesInput([]*genai.Content{{
++		Role:  string(genai.RoleModel),
++		Parts: result.Content.Parts,
++	}}, nil)
++	require.NoError(t, err)
++	rawInput, _ := json.Marshal(input)
++	require.Contains(t, string(rawInput), "The answer")
++	require.NotContains(t, string(rawInput), "reasoning step")
++	require.NotContains(t, string(rawInput), "Checked two sources")
 +}
 +
 +func TestPublicReasoningSummarySpanFollowsContentCapture(t *testing.T) {

@@ -36,6 +36,7 @@ type ServerFrame struct {
 	Events              []threads.ThreadEventRow `json:"events,omitempty"`
 	Text                *string                  `json:"text,omitempty"`
 	Thinking            *string                  `json:"thinking,omitempty"`
+	Phase               string                   `json:"phase,omitempty"`
 	ProjectID           *string                  `json:"project_id,omitempty"`
 	ProjectName         *string                  `json:"project_name,omitempty"`
 	ProjectMachineLabel *string                  `json:"project_machine_label,omitempty"`
@@ -230,6 +231,7 @@ func (f *ServerFrame) UnmarshalJSON(data []byte) error {
 type StreamEvent struct {
 	Type           string          `json:"type"`
 	Content        string          `json:"content,omitempty"`
+	Phase          string          `json:"phase,omitempty"`
 	MessageID      string          `json:"message_id,omitempty"`
 	CostUSD        *float64        `json:"cost_usd,omitempty"`
 	TokensIn       *int64          `json:"tokens_in,omitempty"`
@@ -438,6 +440,7 @@ func ThreadStateFrame(c *threads.ThreadStateCapture) ServerFrame {
 		Text:                &txt,
 		Thinking:            &think,
 		Generating:          &gen,
+		Phase:               c.Phase,
 		ProjectID:           c.ProjectID,
 		ProjectName:         c.ProjectName,
 		ProjectMachineLabel: c.ProjectMachineLabel,

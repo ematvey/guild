@@ -27,9 +27,24 @@ const (
 	// occupancy snapshot on outbound Artifact and terminal Task/Status metadata.
 	ContextOccupancyExtensionURI = "https://guild.dev/extensions/context-occupancy/v1"
 
+	// ThinkingExtensionURI carries streamed and finalized model thinking parts
+	// on outbound A2A Artifacts and declares support on the AgentCard.
+	ThinkingExtensionURI = "https://guild.dev/extensions/thinking/v1"
+
 	// CompactionCommandAnnotation is the Kubernetes Harness annotation naming the
 	// verified headless compaction command (for example, "/compact").
 	CompactionCommandAnnotation = "guild.dev/compaction-command"
+
+	// ThinkingLabel is the Kubernetes Harness label/annotation advertising
+	// streamed thinking support ("true" / "false").
+	ThinkingLabel = "guild.dev/thinking"
+
+	// TurnPhaseMetadataKey carries fine-grained runtime turn phase on A2A
+	// TaskStatusUpdateEvent metadata.
+	TurnPhaseMetadataKey     = "guild.dev/phase"
+	TurnPhaseStarting        = "starting"
+	TurnPhaseRecallingMemory = "recalling_memory"
+	TurnPhaseWorking         = "working"
 
 	// GuildInstructionsPlaceholder is the AgentTemplate system prompt token
 	// replaced per Turn with dynamic Guild instructions.
@@ -252,6 +267,15 @@ func ContextOccupancyMetadata(occ ContextOccupancy) map[string]any {
 		out["model"] = occ.Model
 	}
 	return out
+}
+
+// ThinkingPartMetadata returns the A2A Part metadata value marking a part as
+// streamed or finalized model thinking under ThinkingExtensionURI.
+func ThinkingPartMetadata(kind string) map[string]any {
+	if strings.TrimSpace(kind) == "" {
+		kind = "thinking"
+	}
+	return map[string]any{"kind": strings.TrimSpace(kind)}
 }
 
 // ParsePositiveInt parses a positive decimal integer from an environment value,

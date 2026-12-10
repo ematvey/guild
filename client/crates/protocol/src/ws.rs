@@ -159,6 +159,8 @@ pub enum WsServerMsg {
         text: String,
         thinking: String,
         generating: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phase: Option<String>,
         /// The chat's project, for the sidebar's grouping. Defaults keep old
         /// senders deserializable.
         #[serde(default, skip_serializing_if = "Option::is_none")]

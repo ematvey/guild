@@ -122,6 +122,7 @@
     "text": "hello",
     "thinking": "",
     "generating": true,
+    "phase": "working",
     "project_id": "018f0b7c-0000-7000-8000-000000000002",
     "project_name": "Guild",
     "project_machine_label": "laptop",

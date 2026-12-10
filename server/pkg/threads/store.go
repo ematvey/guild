@@ -1278,6 +1278,10 @@ func (s *Store) CaptureThreadState(
 		return nil, err
 	}
 
+	phase := ""
+	if generating {
+		phase = buffers.Phase
+	}
 	return &ThreadStateCapture{
 		ChatID:              chatID,
 		Seq:                 watermark,
@@ -1285,6 +1289,7 @@ func (s *Store) CaptureThreadState(
 		Text:                buffers.Text,
 		Thinking:            buffers.Thinking,
 		Generating:          generating,
+		Phase:               phase,
 		ProjectID:           projectID,
 		ProjectName:         projectName,
 		ProjectMachineLabel: projectMachineLabel,

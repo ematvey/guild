@@ -7,10 +7,11 @@ import { ArrowDown, CornerUpLeft, Loader2 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { FrameToggleContext } from "../frame";
-import { WorkedForBlock, viewEntries } from "../worked-for-block";
+import { LivePhaseRow, WorkedForBlock, viewEntries } from "../worked-for-block";
 import { RunningSubagents } from "../agents/RunningSubagents";
 import { SubagentClosedRecord, SubagentResultRecord, SubagentSpawnRecord } from "../agents/subagent-blocks";
 import type { ChatSubagentNode } from "../../lib/api/chats";
+import type { TurnPhase } from "../../lib/thread-events";
 import type { RenderBlock } from "../../lib/thread-reducer";
 import {
   ThreadSkeleton,
@@ -122,6 +123,8 @@ export function ThreadPane({
   onLoadEarlier,
   compacting,
   busy,
+  phase = null,
+  phaseStartedAt = null,
   blocked = false,
   stopping,
   subagentNodes,
@@ -141,6 +144,8 @@ export function ThreadPane({
   onLoadEarlier: () => void;
   compacting: boolean;
   busy: boolean;
+  phase?: TurnPhase | null;
+  phaseStartedAt?: number | null;
   blocked?: boolean;
   stopping: Record<string, true>;
   subagentNodes: ChatSubagentNode[];
@@ -154,6 +159,15 @@ export function ThreadPane({
   const displayEntries = useDisplayEntries(blocks, busy);
   const isStopping = !!(viewChatId && stopping[viewChatId]);
   const working = busy && !blocked;
+  const hasActiveWorkTail =
+    working && displayEntries.length > 0 && displayEntries[displayEntries.length - 1]?.kind === "work";
+  const activeTurnStart = useMemo(() => {
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      const b = blocks[i]!;
+      if (b.kind === "user" && !b.queued) return b.ts;
+    }
+    return undefined;
+  }, [blocks]);
 
   // The transcript is the expensive subtree: every keystroke in the
   // composer re-renders the view, and a long thread holds thousands of
@@ -313,6 +327,14 @@ export function ThreadPane({
               </div>
             )}
             {transcriptEntries}
+            {(working || isStopping) && !hasActiveWorkTail && (
+              <LivePhaseRow
+                phase={phase}
+                stopping={isStopping}
+                turnStart={activeTurnStart}
+                phaseStartedAt={phaseStartedAt}
+              />
+            )}
             {/* The running part of the chat's thread subtree; the nodes
                 arrive on the member socket. */}
             <RunningSubagents nodes={subagentNodes} onOpen={onOpenChildChat} />

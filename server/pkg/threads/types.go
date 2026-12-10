@@ -100,6 +100,7 @@ type QueuedInput struct {
 type LiveBuffers struct {
 	Text     string
 	Thinking string
+	Phase    string
 }
 
 // ThreadStateCapture is the atomic snapshot projected into a ThreadState WebSocket frame.
@@ -110,6 +111,7 @@ type ThreadStateCapture struct {
 	Text                string           `json:"text"`
 	Thinking            string           `json:"thinking"`
 	Generating          bool             `json:"generating"`
+	Phase               string           `json:"phase,omitempty"`
 	ProjectID           *string          `json:"project_id,omitempty"`
 	ProjectName         *string          `json:"project_name,omitempty"`
 	ProjectMachineLabel *string          `json:"project_machine_label,omitempty"`

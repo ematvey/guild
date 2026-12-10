@@ -1353,4 +1353,28 @@ describe("queued inputs come from the server queue", () => {
     expect(disabled.compactionAvailable).toBe(false);
     expect(r.view("c2").compactionAvailable).toBe(false);
   });
+
+  it("tracks runtime phase from thread_state and live_frame and clears on done/idle", () => {
+    const r = createThreadReducer();
+    r.open("c1");
+    const s1 = r.applyState({ ...state("c1", 1, []), generating: true, phase: "starting" });
+    expect(s1.phase).toBe("starting");
+    expect(s1.phaseStartedAt).not.toBeNull();
+
+    const p1 = r.applyFrame({ type: "phase", phase: "recalling_memory" });
+    expect(p1.phase).toBe("recalling_memory");
+
+    const p2 = r.applyFrame({ type: "thinking_delta", content: "hmm" });
+    expect(p2.phase).toBe("working");
+
+    const done = r.applyFrame({
+      type: "done",
+      message_id: "018f0b7c-0000-7000-8000-000000000071",
+      cost_usd: 0,
+      tokens_in: 0,
+      tokens_out: 0,
+    });
+    expect(done.phase).toBeNull();
+    expect(done.phaseStartedAt).toBeNull();
+  });
 });

@@ -69,7 +69,9 @@
     "StreamToolStarted": { "$ref": "#/$defs/StreamToolStarted" },
     "StreamToolCompleted": { "$ref": "#/$defs/StreamToolCompleted" },
     "StreamApprovalRequested": { "$ref": "#/$defs/StreamApprovalRequested" },
-    "StreamApprovalResolved": { "$ref": "#/$defs/StreamApprovalResolved" }
+    "StreamApprovalResolved": { "$ref": "#/$defs/StreamApprovalResolved" },
+    "TurnPhase": { "$ref": "#/$defs/TurnPhase" },
+    "StreamPhase": { "$ref": "#/$defs/StreamPhase" }
   },
   "additionalProperties": false,
   "$defs": {
@@ -292,6 +294,10 @@
         "text": { "type": "string" },
         "thinking": { "type": "string" },
         "generating": { "type": "boolean" },
+        "phase": {
+          "$ref": "#/$defs/TurnPhase",
+          "description": "Runtime execution phase for an active Turn. Absent when idle or unreported."
+        },
         "project_id": { "$ref": "#/$defs/Uuid" },
         "project_name": { "type": "string" },
         "project_machine_label": { "type": "string" },
@@ -763,8 +769,22 @@
         { "$ref": "#/$defs/StreamToolCompleted" },
         { "$ref": "#/$defs/StreamApprovalRequested" },
         { "$ref": "#/$defs/StreamApprovalResolved" },
-        { "$ref": "#/$defs/StreamThinkingDelta" }
+        { "$ref": "#/$defs/StreamThinkingDelta" },
+        { "$ref": "#/$defs/StreamPhase" }
       ]
+    },
+    "TurnPhase": {
+      "type": "string",
+      "enum": ["starting", "recalling_memory", "working"]
+    },
+    "StreamPhase": {
+      "type": "object",
+      "required": ["type", "phase"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "phase" },
+        "phase": { "$ref": "#/$defs/TurnPhase" }
+      }
     },
     "StreamDelta": {
       "type": "object",

@@ -4,6 +4,7 @@
 import { createRef } from "react";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { TurnPhase } from "../../lib/thread-events";
 import type { RenderBlock } from "../../lib/thread-reducer";
 import { ThreadPane } from "./thread-pane";
 
@@ -34,7 +35,10 @@ const blocks: RenderBlock[] = [
   { kind: "text", text: "final message", key: "x3", ts: "2026-10-15T12:00:06.000Z" },
 ];
 
-function render(busy: boolean, opts?: { blocks?: RenderBlock[]; hasMore?: boolean }): string {
+function render(
+  busy: boolean,
+  opts?: { blocks?: RenderBlock[]; hasMore?: boolean; phase?: TurnPhase | null; phaseStartedAt?: number | null },
+): string {
   return renderToStaticMarkup(
     <ThreadPane
       blocks={opts?.blocks ?? blocks}
@@ -46,6 +50,8 @@ function render(busy: boolean, opts?: { blocks?: RenderBlock[]; hasMore?: boolea
       onLoadEarlier={() => {}}
       compacting={false}
       busy={busy}
+      phase={opts?.phase ?? null}
+      phaseStartedAt={opts?.phaseStartedAt ?? null}
       stopping={{}}
       subagentNodes={[]}
       originLink={null}
@@ -87,6 +93,32 @@ describe("ThreadPane turn folding", () => {
 
 it("leaves memory out of the message footer", () => {
   expect(render(false)).not.toContain("Remember privately");
+});
+
+describe("ThreadPane runtime phase row", () => {
+  const userOnly: RenderBlock[] = [blocks[0]!];
+
+  it("shows nothing while starting is under 5s and shows delayed start notice over 5s", () => {
+    const freshUser: RenderBlock[] = [{ ...blocks[0]!, ts: new Date().toISOString() }];
+    const freshHtml = render(true, { blocks: freshUser, phase: "starting" });
+    expect(freshHtml).not.toContain("Starting");
+    expect(freshHtml).not.toContain("Waiting for the agent to start");
+
+    const staleHtml = render(true, { blocks: userOnly, phase: "starting" });
+    expect(staleHtml).toContain("Waiting for the agent to start");
+  });
+
+  it("shows runtime working phase before any work block arrives", () => {
+    const html = render(true, { blocks: userOnly, phase: "working" });
+    expect(html).toContain("Agent is working");
+  });
+
+  it("does not duplicate LivePhaseRow when a trailing WorkedForBlock is already active", () => {
+    const withTool: RenderBlock[] = [blocks[0]!, blocks[2]!];
+    const html = render(true, { blocks: withTool, phase: "working" });
+    expect(html).not.toContain("data-live-phase");
+    expect(html).toContain("Agent is working");
+  });
 });
 
 it("wraps markdown tables inside a horizontal scroll container with cell-code wrapping", () => {

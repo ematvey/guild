@@ -561,6 +561,24 @@ func (h *LiveHub) OnLiveDelta(chatID, commandID, kind, content string) {
 	h.broadcastStreamFrame(chatID, frame)
 }
 
+// OnLivePhase pushes a streaming live_frame phase update to authorized sockets viewing chatID.
+// Implements kagent.StreamSink.
+func (h *LiveHub) OnLivePhase(chatID, commandID, phase string) {
+	if phase == "" {
+		return
+	}
+	evBytes, _ := json.Marshal(StreamEvent{Type: "phase", Phase: phase})
+	frame := ServerFrame{
+		Type:           "live_frame",
+		ChatID:         chatID,
+		GenerationID:   commandID,
+		Seq:            Int64Ptr(0),
+		Event:          evBytes,
+		hasNullMachine: true,
+	}
+	h.broadcastStreamFrame(chatID, frame)
+}
+
 type streamToolStartedEvent struct {
 	Type      string `json:"type"`
 	CallID    string `json:"call_id"`

@@ -15,6 +15,7 @@ import type {
   ThreadEvent,
   ThreadEventRow,
   ThreadState,
+  TurnPhase,
 } from "./thread-events";
 
 // ---------- block shapes ----------
@@ -857,6 +858,11 @@ export interface ApplyResult {
   /// Oldest loaded event seq (-1 = nothing loaded): the cursor for the
   /// next older-page fetch.
   oldestSeq: number;
+  /// Runtime execution phase reported by the server for the active Turn.
+  phase: TurnPhase | null;
+  /// Wall-clock timestamp (ms) when `phase` was entered locally (fallback when
+  /// the active turn has no user message stamp).
+  phaseStartedAt: number | null;
 }
 
 /// One chat's visible-thread state. `watermark` is the last applied
@@ -882,6 +888,10 @@ interface ChatView {
   /// Compaction block keys present when /compact was sent: a sync adding a
   /// new one is the success signal.
   compactKeys: string[];
+  /// Runtime execution phase reported by the server for an active Turn.
+  phase: TurnPhase | null;
+  /// Wall-clock timestamp (ms) when `phase` was entered.
+  phaseStartedAt: number | null;
 }
 
 export interface ThreadReducer {
@@ -985,6 +995,8 @@ export function createThreadReducer(): ThreadReducer {
     toolsByCall: new Map(),
     approvalsByCall: new Map(),
     compactKeys: [],
+    phase: null,
+    phaseStartedAt: null,
   });
 
   const viewOf = (cid: string): ChatView => {
@@ -1004,6 +1016,8 @@ export function createThreadReducer(): ThreadReducer {
     synced,
     hasMore: v.hasMore,
     oldestSeq: v.events[0]?.seq ?? -1,
+    phase: v.phase,
+    phaseStartedAt: v.phaseStartedAt,
   });
 
   /** Re-derives a view from its loaded event window, carrying the stream
@@ -1070,6 +1084,8 @@ export function createThreadReducer(): ThreadReducer {
         synced: v.synced,
         hasMore: v.hasMore,
         oldestSeq: v.events[0]?.seq ?? -1,
+        phase: v.phase,
+        phaseStartedAt: v.phaseStartedAt,
       };
     },
 
@@ -1184,6 +1200,15 @@ export function createThreadReducer(): ThreadReducer {
         }
         if (compactingChat === cid && (state.compacting || compactPosted)) compactingChat = null;
       }
+      if (!state.generating) {
+        v.phase = null;
+        v.phaseStartedAt = null;
+      } else if (state.phase !== undefined) {
+        if (v.phase !== state.phase) {
+          v.phase = state.phase;
+          v.phaseStartedAt = Date.now();
+        }
+      }
       return result(v);
     },
 
@@ -1214,10 +1239,24 @@ export function createThreadReducer(): ThreadReducer {
     applyFrame(frame) {
       const v = viewOf(current);
       switch (frame.type) {
+        case "phase":
+          if (v.phase !== frame.phase) {
+            v.phase = frame.phase;
+            v.phaseStartedAt = Date.now();
+          }
+          break;
         case "thinking_delta":
+          if (v.phase === "starting" || v.phase === "recalling_memory") {
+            v.phase = "working";
+            v.phaseStartedAt = Date.now();
+          }
           v.blocks = upsertThinking(v.blocks, frame.content ?? "", false);
           break;
         case "delta": {
+          if (v.phase === "starting" || v.phase === "recalling_memory") {
+            v.phase = "working";
+            v.phaseStartedAt = Date.now();
+          }
           const last = v.blocks[v.blocks.length - 1];
           if (last?.kind === "text" && last.key === `unpersisted-${current}`) {
             v.blocks = [...v.blocks.slice(0, -1), { ...last, text: last.text + (frame.content ?? "") }];
@@ -1292,6 +1331,12 @@ export function createThreadReducer(): ThreadReducer {
         case "approval_resolved":
           v.blocks = resolveApproval(v.blocks, frame.call_id ?? "", !!frame.approved, frame.reason);
           break;
+        case "done":
+        case "idle":
+        case "error":
+          v.phase = null;
+          v.phaseStartedAt = null;
+          break;
       }
       return result(v);
     },
@@ -1354,6 +1399,8 @@ export function createThreadReducer(): ThreadReducer {
     failSend(chatId, key, errorText) {
       const v = viewOf(chatId ?? LOOSE);
       pendingOf(chatId ?? LOOSE).delete(key);
+      v.phase = null;
+      v.phaseStartedAt = null;
       v.blocks = [...v.blocks.filter((b) => b.key !== key), { kind: "error", text: errorText, key: liveKey() }];
       return result(v);
     },
