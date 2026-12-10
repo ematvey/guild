@@ -40,12 +40,25 @@ function assert(ok, message) {
 }
 
 export function versions(read) {
-  const cargo = read("client/Cargo.toml").match(/\[workspace.package\][\s\S]*?^version = "([^"]+)"/m)?.[1];
-  const values = [cargo, JSON.parse(read("client/src-tauri/tauri.conf.json")).version];
-  for (const member of MEMBERS) values.push(JSON.parse(read(`${member}/package.json`)).version);
+  let cargoToml;
+  let desktopPrefix = "client";
+  let cargoLockPath = "client/Cargo.lock";
+  let members = MEMBERS;
+  try {
+    cargoToml = read("client/Cargo.toml");
+  } catch {
+    // Support reading pre-restructure base commits (develop/master) before client/ moved from root/apps/desktop.
+    cargoToml = read("Cargo.toml");
+    desktopPrefix = "apps/desktop";
+    cargoLockPath = "Cargo.lock";
+    members = ["apps/desktop", "packages/ui"];
+  }
+  const cargo = cargoToml.match(/\[workspace.package\][\s\S]*?^version = "([^"]+)"/m)?.[1];
+  const values = [cargo, JSON.parse(read(`${desktopPrefix}/src-tauri/tauri.conf.json`)).version];
+  for (const member of members) values.push(JSON.parse(read(`${member}/package.json`)).version);
   const lock = JSON.parse(read("package-lock.json"));
-  for (const member of MEMBERS) values.push(lock.packages[member].version);
-  const packages = read("client/Cargo.lock").split("[[package]]").slice(1);
+  for (const member of members) values.push(lock.packages[member].version);
+  const packages = read(cargoLockPath).split("[[package]]").slice(1);
   for (const name of ["guild-app-server", "guild-core", "guild-desktop", "protocol"]) {
     values.push(packages.find((p) => p.includes(`name = "${name}"\n`))?.match(/^version = "([^"]+)"/m)?.[1]);
   }
@@ -610,7 +623,7 @@ async function main() {
   switch (command) {
     case "check-policy": {
       const [base, head, master, branch] = args;
-      const read = (ref) => (file) => run("git", ["show", `${ref}:${file}`]);
+      const read = (ref) => (file) => run("git", ["show", `${ref}:${file}`], { stdio: ["ignore", "pipe", "pipe"] });
       checkPolicy({
         before: read(base),
         after: read(head),

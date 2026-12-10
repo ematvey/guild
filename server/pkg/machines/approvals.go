@@ -141,8 +141,7 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 		  AND decision.seq > req.seq
 		 JOIN chats c ON c.id = req.chat_id
 		 JOIN projects p
-		   ON p.id = c.project_id
-		  AND p.id = $4::uuid
+		   ON p.id = $4::uuid
 		  AND p.org_id = c.org_id
 		  AND p.user_id = c.user_id
 		  AND p.machine_id = $8::text

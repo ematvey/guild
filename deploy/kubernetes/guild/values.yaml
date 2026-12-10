@@ -4,6 +4,8 @@ orgName: ""
 remoteImages: auto
 # Canonical HTTPS origin when an external proxy serves this installation.
 publicOrigin: ""
+# Public GitHub repository serving signed desktop client releases (owner/repo).
+releaseRepository: ""
 oidc:
   rolesClaim: ""
   adminRole: guild-admin

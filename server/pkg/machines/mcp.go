@@ -383,8 +383,29 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 		          false
 		        ) AS write_bound
 		 FROM chats c
+		 LEFT JOIN LATERAL (
+		   SELECT tc2.id, tc2.kagent_task_id, tc2.payload, tc2.position
+		   FROM turn_commands tc2
+		   WHERE tc2.chat_id = c.id
+		     AND tc2.org_id = c.org_id
+		     AND tc2.user_id = c.user_id
+		     AND tc2.status IN ('running', 'submitted')
+		   ORDER BY tc2.position DESC
+		   LIMIT 1
+		 ) tc ON true
 		 JOIN projects p
-		   ON p.id = c.project_id
+		   ON p.id = COALESCE(
+		        CASE
+		          WHEN jsonb_typeof(tc.payload->'machine_binding') = 'object'
+		            AND COALESCE(tc.payload->'machine_binding'->>'project_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+		            THEN (tc.payload->'machine_binding'->>'project_id')::uuid
+		          WHEN jsonb_typeof(tc.payload->'machine_binding') = 'array'
+		            AND COALESCE(tc.payload->'machine_binding'->>0, '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+		            THEN (tc.payload->'machine_binding'->>0)::uuid
+		          ELSE NULL
+		        END,
+		        c.project_id
+		      )
 		  AND p.org_id = c.org_id
 		  AND p.user_id = c.user_id
 		  AND p.archived_at IS NULL
@@ -392,11 +413,6 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 		   ON m.machine_id = p.machine_id
 		  AND m.org_id = p.org_id
 		  AND m.user_id = p.user_id
-		 LEFT JOIN turn_commands tc
-		   ON tc.chat_id = c.id
-		  AND tc.org_id = c.org_id
-		  AND tc.user_id = c.user_id
-		  AND tc.status IN ('running', 'submitted')
 		 WHERE c.kagent_session_id = $1
 		   AND (c.kagent_agent = $2 OR c.kagent_agent = $3)
 		   AND c.archived_at IS NULL
@@ -421,8 +437,25 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 			          false
 			        ) AS write_bound
 			 FROM chats c
+			 JOIN turn_commands tc
+			   ON tc.chat_id = c.id
+			  AND tc.org_id = c.org_id
+			  AND tc.user_id = c.user_id
+			  AND tc.status = 'running'
+			  AND tc.invocation_id LIKE 'kagent:%'
 			 JOIN projects p
-			   ON p.id = c.project_id
+			   ON p.id = COALESCE(
+			        CASE
+			          WHEN jsonb_typeof(tc.payload->'machine_binding') = 'object'
+			            AND COALESCE(tc.payload->'machine_binding'->>'project_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+			            THEN (tc.payload->'machine_binding'->>'project_id')::uuid
+			          WHEN jsonb_typeof(tc.payload->'machine_binding') = 'array'
+			            AND COALESCE(tc.payload->'machine_binding'->>0, '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+			            THEN (tc.payload->'machine_binding'->>0)::uuid
+			          ELSE NULL
+			        END,
+			        c.project_id
+			      )
 			  AND p.org_id = c.org_id
 			  AND p.user_id = c.user_id
 			  AND p.archived_at IS NULL
@@ -430,12 +463,6 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 			   ON m.machine_id = p.machine_id
 			  AND m.org_id = p.org_id
 			  AND m.user_id = p.user_id
-			 JOIN turn_commands tc
-			   ON tc.chat_id = c.id
-			  AND tc.org_id = c.org_id
-			  AND tc.user_id = c.user_id
-			  AND tc.status = 'running'
-			  AND tc.invocation_id LIKE 'kagent:%'
 			 WHERE c.archived_at IS NULL
 			   AND c.deleted_at IS NULL
 			   AND COALESCE((tc.payload->>'force_kagent_target')::boolean, false)

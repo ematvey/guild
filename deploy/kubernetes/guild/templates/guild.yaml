@@ -109,6 +109,10 @@ spec:
             {{- end }}
             - name: GUILD_REMOTE_IMAGES
               value: {{ .Values.remoteImages | quote }}
+            {{- with .Values.releaseRepository }}
+            - name: GUILD_RELEASE_REPOSITORY
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.telemetry.collector }}
             - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
               value: {{ printf "http://%s:4318/v1/traces" . | quote }}
@@ -197,6 +201,13 @@ spec:
       ports:
         - port: {{ .Values.managedAgent.gateway.port }}
           protocol: TCP
+    {{- end }}
+    {{- if .Values.releaseRepository }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - {port: 443, protocol: TCP}
     {{- end }}
     {{- if .Values.managedAgent.enabled }}
     {{- with .Values.managedAgent.apiEgress }}

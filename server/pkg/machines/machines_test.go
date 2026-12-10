@@ -1652,3 +1652,98 @@ func TestMachineToolsMCPCommandScopedRoutineSession(t *testing.T) {
 		t.Fatalf("expected completed command-scoped Routine session to fail closed, got (%q, err=%v)", text, isErr)
 	}
 }
+
+func TestMCPToolsResolveAdmittedCommandProjectOverChatProject(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	machineID := "workstation-admitted"
+	projectA := crypto.UUIDv7()
+	projectB := crypto.UUIDv7()
+	folderA := "/home/user/workspace/project-a"
+	folderB := "/home/user/workspace/project-b"
+	chatID := crypto.UUIDv7()
+	sessionID := crypto.UUIDv7()
+	cmdID := crypto.UUIDv7()
+	taskID := "task-admitted-override"
+
+	mustExec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("exec %q: %v", sql, err)
+		}
+	}
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Admitted Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', 'x', 'member')`, userID, orgID)
+	mustExec(`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, 'WORKSTATION-A')`, machineID, orgID, userID)
+	mustExec(`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Project A', $4, $5)`, projectA, orgID, userID, folderA, machineID)
+	mustExec(`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Project B', $4, $5)`, projectB, orgID, userID, folderB, machineID)
+	// Chat row still points at Project A while the active admitted command is bound to Project B.
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title, project_id, kagent_agent, kagent_session_id) VALUES ($1, $2, $3, 'Override Chat', $4, 'kagent/guild-managed', $5)`,
+		chatID, orgID, userID, projectA, sessionID)
+
+	payloadB, _ := json.Marshal(map[string]any{
+		"kagent_target": "kagent/guild-managed",
+		"project_id":    projectB,
+		"machine_binding": map[string]string{
+			"project_id":  projectB,
+			"machine_id":  machineID,
+			"folder_path": folderB,
+		},
+	})
+	mustExec(`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, kagent_task_id)
+		VALUES ($1, $2, $3, $4, '{}'::jsonb, $5::jsonb, 'running', $6, $7)`,
+		cmdID, orgID, userID, chatID, string(payloadB), "kagent:"+taskID, taskID)
+
+	dispatchedCh := make(chan machines.MachineOutboundFrame, 8)
+	transport := &fakeMachineTransport{
+		online:       map[string]bool{machineID: true},
+		files:        map[string][]byte{"readme.txt": []byte("from project B")},
+		dispatchedCh: dispatchedCh,
+	}
+	disp := machines.NewDispatcher(transport, 5*time.Second)
+	transport.disp = disp
+
+	actorResolver := &staticActorResolver{
+		actor: &machines.ActorIdentity{
+			SessionID:      sessionID,
+			AgentNamespace: "kagent",
+			AgentName:      "guild-managed",
+		},
+	}
+	mcpHandler := machines.NewMCPHandler(machines.MCPConfig{
+		Pool:            pool,
+		Resolver:        actorResolver,
+		Dispatcher:      disp,
+		AllowShellTools: true,
+	})
+	mux := http.NewServeMux()
+	mcpHandler.RegisterRoutes(mux)
+
+	// 1. project_read must target Project B (admitted binding), NOT chats.project_id (Project A).
+	text, isErr := callMCPTool(t, mux, "/api/v1/internal/machine-tools", "project_read", map[string]any{"path": "readme.txt"})
+	if isErr || !strings.Contains(text, "from project B") {
+		t.Fatalf("expected project_read on admitted Project B to succeed, got (%q, err=%v)", text, isErr)
+	}
+	f1 := <-dispatchedCh
+	if f1.Workdir != folderB {
+		t.Fatalf("expected project_read workdir=%q (admitted Project B), got %q", folderB, f1.Workdir)
+	}
+
+	// 2. project_write with exact approval for Project B must also target Project B and pass write_bound.
+	writeArgs := map[string]any{"path": "notes.txt", "content": "written to B"}
+	recordExactApproval(t, ctx, pool, chatID, projectB, machineID, folderB, taskID, "project_write", writeArgs)
+	text, isErr = callMCPTool(t, mux, "/api/v1/internal/machine-tools-write", "project_write", writeArgs)
+	if isErr {
+		t.Fatalf("expected project_write on admitted Project B to succeed, got %q", text)
+	}
+	f2 := <-dispatchedCh
+	if f2.Workdir != folderB {
+		t.Fatalf("expected project_write workdir=%q (admitted Project B), got %q", folderB, f2.Workdir)
+	}
+}
