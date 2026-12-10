@@ -87,8 +87,10 @@ spec:
               value: {{ printf "%s-machine-tools-write" .Release.Name | quote }}
             - name: GUILD_KAGENT_MANAGED_GUILD_TOOLS
               value: {{ printf "%s-guild-tools" .Release.Name | quote }}
+            {{- if not .Values.gateway.enabled }}
             - name: GUILD_KAGENT_PERSONAL_MCP
               value: {{ printf "%s-personal-mcp" .Release.Name | quote }}
+            {{- end }}
             - name: GUILD_KAGENT_MANAGED_FILES_POLICY
               value: {{ printf "%s-hosted-files" .Release.Name | quote }}
             - name: GUILD_KAGENT_MANAGED_FILES_ORIGIN

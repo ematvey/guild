@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -379,6 +380,23 @@ func (s *Server) handleActorMCP(w http.ResponseWriter, r *http.Request) {
 		s.mcp.ServeMCP(w, r, caller, "", "actor_mcp")
 		return
 	}
+	// Verified actor headers proxied from AgentGateway's actor-mcp listener after actor-identity-resolver extAuth.
+	// NEVER trust X-Verified-* headers unless X-Guild-Gateway-Key is valid.
+	if strings.TrimSpace(r.Header.Get("X-Verified-Principal-Kind")) != "" {
+		if !s.validInternalKey(r) {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "internal gateway key required")
+			return
+		}
+		if r.Header.Get("X-Guild-User-ID") == "" && r.Header.Get("X-Guild-Org-ID") == "" {
+			caller := s.resolveVerifiedActor(r)
+			if caller == nil || caller.OrgID == "" {
+				writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid actor credentials")
+				return
+			}
+			s.mcp.ServeMCP(w, r, caller, "", "actor_mcp")
+			return
+		}
+	}
 	// Fallback when proxied through an internal verified gateway hop.
 	caller, err := s.resolveCaller(r)
 	if err != nil || caller == nil || caller.OrgID == "" {
@@ -386,6 +404,99 @@ func (s *Server) handleActorMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mcp.ServeMCP(w, r, caller, "", "actor_mcp")
+}
+
+func (s *Server) resolveVerifiedActor(r *http.Request) *CallerIdentity {
+	kind := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Verified-Principal-Kind")))
+	sub := strings.TrimSpace(r.Header.Get("X-Verified-Subject"))
+	email := strings.TrimSpace(r.Header.Get("X-Verified-Email"))
+	if email == "" {
+		email = strings.TrimSpace(r.Header.Get("X-Verified-Workspace-Account"))
+	}
+	headerRoles := parseCommaHeader(r.Header.Get("X-Verified-Roles"))
+	orgID := s.defaultOrgID(r.Context())
+
+	if kind == "human" && (sub != "" || email != "") {
+		var userID, dbOrgID, dbRole, dbEmail string
+		var dbRoles []string
+		err := s.store.Pool().QueryRow(r.Context(), `
+			SELECT id::text, org_id::text, COALESCE(role, ''), COALESCE(email, ''), COALESCE(oidc_roles, '{}')
+			FROM users
+			WHERE ($1 <> '' AND oidc_subject = $1) OR ($2 <> '' AND lower(email) = lower($2))
+			LIMIT 1
+		`, sub, email).Scan(&userID, &dbOrgID, &dbRole, &dbEmail, &dbRoles)
+		if err == nil {
+			if dbOrgID != "" {
+				orgID = dbOrgID
+			}
+			if dbEmail != "" {
+				email = dbEmail
+			}
+		}
+		roles := mergeUniqueStrings(headerRoles, dbRoles)
+		adminRole := s.cfg.OIDCAdminRole
+		if adminRole == "" {
+			adminRole = "guild-admin"
+		}
+		role := "member"
+		if dbRole == "admin" {
+			role = "admin"
+		} else {
+			for _, rl := range roles {
+				if rl == adminRole {
+					role = "admin"
+					break
+				}
+			}
+		}
+		var teams []string
+		if userID != "" && orgID != "" {
+			teams, _ = s.store.MemberTeams(r.Context(), orgID, userID)
+		}
+		return &CallerIdentity{
+			OrgID:  orgID,
+			UserID: userID,
+			Email:  email,
+			Role:   role,
+			Teams:  teams,
+			Roles:  roles,
+			IsBot:  false,
+		}
+	}
+
+	return &CallerIdentity{
+		OrgID: orgID,
+		Role:  "bot",
+		Roles: headerRoles,
+		IsBot: true,
+	}
+}
+
+func parseCommaHeader(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	return mergeUniqueStrings(strings.Split(raw, ","))
+}
+
+func mergeUniqueStrings(lists ...[]string) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, list := range lists {
+		for _, item := range list {
+			v := strings.TrimSpace(item)
+			if v == "" {
+				continue
+			}
+			if _, ok := seen[v]; ok {
+				continue
+			}
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // --- Member Connections handlers ---

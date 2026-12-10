@@ -1257,3 +1257,237 @@ func TestMigration0162IdempotentAndLossless(t *testing.T) {
 		t.Fatalf("expected legacy oauth_client_secret copied to __member__, got %q", oaSec)
 	}
 }
+
+func TestActorMCPVerifiedHeaders(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	// Give Alice a DB oidc_role so we also verify merging DB oidc_roles + X-Verified-Roles.
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = $1 WHERE id = $2`,
+		[]string{"mcp:crm:personal"}, org.aliceID); err != nil {
+		t.Fatalf("update alice oidc_roles: %v", err)
+	}
+
+	sharedBasicMCP, basicCalls := startMockUpstreamMCP(t, "Authorization", "Bearer shared-basic-token")
+	sharedExtMCP, extCalls := startMockUpstreamMCP(t, "Authorization", "Bearer shared-ext-token")
+	personalMCP, personalCalls := startMockUpstreamMCP(t, "Authorization", "Bearer alice-personal-token")
+
+	// Seed a multi-connection integration ("crm"):
+	// - basic: org-wide read, allow_autonomous=true
+	// - extended: role-gated write (mcp:crm:extended), allow_autonomous=false
+	// - member_auth (personal_token): role-gated write (mcp:crm:personal)
+	p100, p200 := 100, 200
+	enabledTrue := true
+	_, err = store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "crm",
+		Kind:    "custom",
+		Label:   "CRM",
+		URL:     sharedBasicMCP.URL,
+		Enabled: true,
+		MemberAuth: &gateway.MemberAuthInput{
+			Enabled:      true,
+			Method:       "personal_token",
+			URLOverride:  personalMCP.URL,
+			Ceiling:      "write",
+			AudienceMode: "roles",
+			AllowedRoles: []string{"mcp:crm:personal"},
+		},
+		SharedConnections: []gateway.UpsertSharedConnectionInput{
+			{
+				Name:            "basic",
+				Label:           "Basic Read",
+				Priority:        &p100,
+				Enabled:         &enabledTrue,
+				Ceiling:         "read",
+				AudienceMode:    "org",
+				AllowAutonomous: true,
+				Secrets:         map[string]string{"Authorization": "Bearer shared-basic-token"},
+			},
+			{
+				Name:            "extended",
+				Label:           "Extended Write",
+				Priority:        &p200,
+				Enabled:         &enabledTrue,
+				URLOverride:     sharedExtMCP.URL,
+				Ceiling:         "write",
+				AudienceMode:    "roles",
+				AllowedRoles:    []string{"mcp:crm:extended"},
+				AllowAutonomous: false,
+				Secrets:         map[string]string{"Authorization": "Bearer shared-ext-token"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("upsert crm: %v", err)
+	}
+	if err := store.UpdateProbeResult(ctx, org.orgID, "crm", "ok", "", []gateway.DiscoveredTool{
+		{Name: "list_items", Description: "List items", Class: "read"},
+		{Name: "delete_item", Description: "Delete item", Class: "write"},
+	}); err != nil {
+		t.Fatalf("update probe result: %v", err)
+	}
+	if err := store.UpsertMemberConnection(ctx, org.orgID, org.aliceID, "crm", "connected", "alice@crm", "", nil, map[string]string{
+		"Authorization": "Bearer alice-personal-token",
+	}); err != nil {
+		t.Fatalf("upsert alice personal conn: %v", err)
+	}
+
+	const internalKey = "test-actor-internal-key"
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:   internalKey,
+		PublicOrigin:  "https://guild.example.com",
+		DefaultOrgID:  org.orgID,
+		OIDCAdminRole: "guild-admin",
+		URLPolicy:     mcp.URLPolicy{AllowPrivate: true},
+		StateSecret:   "test-state-secret",
+	})
+	gwSrv := httptest.NewServer(gw)
+	t.Cleanup(gwSrv.Close)
+
+	doActorMCP := func(headers map[string]string, method string, params any) (int, map[string]any) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/internal/actor-mcp", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("actor-mcp %s: %v", method, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Spoofed X-Verified-* headers without X-Guild-Gateway-Key MUST be rejected (401).
+	status, _ := doActorMCP(map[string]string{
+		"X-Verified-Principal-Kind": "human",
+		"X-Verified-Email":          "alice@example.com",
+		"X-Verified-Roles":          "guild-admin,mcp:crm:personal",
+	}, "tools/list", map[string]any{})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when X-Guild-Gateway-Key is missing, got %d", status)
+	}
+
+	// Spoofed X-Verified-* headers with wrong X-Guild-Gateway-Key MUST be rejected (401).
+	status, _ = doActorMCP(map[string]string{
+		"X-Guild-Gateway-Key":       "wrong-key",
+		"X-Verified-Principal-Kind": "human",
+		"X-Verified-Email":          "alice@example.com",
+	}, "tools/list", map[string]any{})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when X-Guild-Gateway-Key is wrong, got %d", status)
+	}
+
+	// 2. Human caller via X-Verified-* headers resolves user + merged roles + personal connection.
+	aliceHeaders := map[string]string{
+		"X-Guild-Gateway-Key":       internalKey,
+		"X-Verified-Principal-Kind": "human",
+		"X-Verified-Email":          "alice@example.com",
+		"X-Verified-Roles":          "mcp:crm:extended, mcp:crm:extended",
+	}
+	status, toolsOut := doActorMCP(aliceHeaders, "tools/list", map[string]any{})
+	if status != http.StatusOK {
+		t.Fatalf("alice tools/list expected 200, got %d: %+v", status, toolsOut)
+	}
+	toolsList := toolsOut["result"].(map[string]any)["tools"].([]any)
+	foundRead, foundWrite := false, false
+	for _, raw := range toolsList {
+		name := raw.(map[string]any)["name"].(string)
+		if name == "crm_list_items" {
+			foundRead = true
+		}
+		if name == "crm_delete_item" {
+			foundWrite = true
+		}
+	}
+	if !foundRead || !foundWrite {
+		t.Fatalf("expected alice to see both crm_list_items and crm_delete_item, got %+v", toolsList)
+	}
+
+	// Alice invoking crm_delete_item routes via her connected personal connection (Priority #0, using merged DB role mcp:crm:personal).
+	status, callOut := doActorMCP(aliceHeaders, "tools/call", map[string]any{
+		"name":      "crm_delete_item",
+		"arguments": map[string]any{},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("alice tools/call status=%d out=%+v", status, callOut)
+	}
+	if _, hasErr := callOut["error"]; hasErr {
+		t.Fatalf("alice tools/call error: %+v", callOut)
+	}
+	if personalCalls.Load() != 1 {
+		t.Fatalf("expected 1 personalMCP call for alice, got %d (ext=%d basic=%d)", personalCalls.Load(), extCalls.Load(), basicCalls.Load())
+	}
+
+	// Bob (no personal connection, no DB roles) using X-Verified-Workspace-Account + X-Verified-Roles: mcp:crm:extended hits extended shared connection.
+	bobHeaders := map[string]string{
+		"X-Guild-Gateway-Key":          internalKey,
+		"X-Verified-Principal-Kind":    "human",
+		"X-Verified-Workspace-Account": "bob@example.com",
+		"X-Verified-Roles":             "mcp:crm:extended",
+	}
+	status, bobCall := doActorMCP(bobHeaders, "tools/call", map[string]any{
+		"name":      "crm_delete_item",
+		"arguments": map[string]any{},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("bob tools/call status=%d out=%+v", status, bobCall)
+	}
+	if _, hasErr := bobCall["error"]; hasErr || extCalls.Load() != 1 {
+		t.Fatalf("expected bob with X-Verified-Roles=mcp:crm:extended to hit extendedMCP (extCalls=%d), got %+v", extCalls.Load(), bobCall)
+	}
+
+	// 3. Bot caller (X-Verified-Principal-Kind: bot) gets IsBot=true:
+	//    sees ONLY allow_autonomous=true shared connections (basic read), never extended or personal.
+	botHeaders := map[string]string{
+		"X-Guild-Gateway-Key":       internalKey,
+		"X-Verified-Principal-Kind": "bot",
+		"X-Verified-Email":          "alice@example.com",
+		"X-Verified-Roles":          "mcp:crm:extended,mcp:crm:personal,guild-admin",
+	}
+	status, botToolsOut := doActorMCP(botHeaders, "tools/list", map[string]any{})
+	if status != http.StatusOK {
+		t.Fatalf("bot tools/list expected 200, got %d: %+v", status, botToolsOut)
+	}
+	botTools := botToolsOut["result"].(map[string]any)["tools"].([]any)
+	if len(botTools) != 1 || botTools[0].(map[string]any)["name"] != "crm_list_items" {
+		t.Fatalf("expected bot to see ONLY [crm_list_items], got %+v", botTools)
+	}
+	// Bot can call read tool via basic autonomous shared connection...
+	status, botRead := doActorMCP(botHeaders, "tools/call", map[string]any{
+		"name":      "crm_list_items",
+		"arguments": map[string]any{},
+	})
+	if status != http.StatusOK || botRead["error"] != nil || basicCalls.Load() != 1 {
+		t.Fatalf("expected bot read to hit basicMCP (basicCalls=%d), got status=%d out=%+v", basicCalls.Load(), status, botRead)
+	}
+	// ...and MUST be denied write tool (never touches extended or Alice's personal connection).
+	status, botWrite := doActorMCP(botHeaders, "tools/call", map[string]any{
+		"name":      "crm_delete_item",
+		"arguments": map[string]any{},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("bot tools/call status=%d out=%+v", status, botWrite)
+	}
+	if _, hasErr := botWrite["error"]; !hasErr {
+		t.Fatalf("expected bot write call to be rejected, got %+v", botWrite)
+	}
+	if personalCalls.Load() != 1 || extCalls.Load() != 1 {
+		t.Fatalf("bot must never invoke personal (%d) or non-autonomous extended (%d) upstream", personalCalls.Load(), extCalls.Load())
+	}
+}
