@@ -306,6 +306,46 @@ func PublishHostedFilesTx(ctx context.Context, tx pgx.Tx, chatID, commandID, eve
 	return err
 }
 
+type queryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func validateThreadAttachments(ctx context.Context, q queryRower, orgID, chatID string, attachmentIDs []string) error {
+	if len(attachmentIDs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(attachmentIDs))
+	unique := make([]string, 0, len(attachmentIDs))
+	for _, raw := range attachmentIDs {
+		if !crypto.IsUUID(raw) {
+			return ErrBadRequest("invalid attachment_id")
+		}
+		id := strings.ToLower(raw)
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	var count int
+	if err := q.QueryRow(ctx,
+		`SELECT COUNT(*) FROM attachments WHERE org_id = $1 AND chat_id = $2 AND id = ANY($3::uuid[])`,
+		orgID, chatID, unique,
+	).Scan(&count); err != nil {
+		return err
+	}
+	if count != len(unique) {
+		return ErrNotFound("no such attachment")
+	}
+	return nil
+}
+
+// ValidateThreadAttachments checks that every requested attachment UUID exists
+// on (orgID, chatID). Duplicate IDs are deduplicated before verifying the count.
+func (s *Store) ValidateThreadAttachments(ctx context.Context, orgID, chatID string, attachmentIDs []string) error {
+	return validateThreadAttachments(ctx, s.pool, orgID, chatID, attachmentIDs)
+}
+
 // ListAttachments returns all current and earlier attachments on a Thread (G14).
 func (s *Store) ListAttachments(ctx context.Context, orgID, chatID string) ([]AttachmentRow, error) {
 	rows, err := s.pool.Query(ctx,

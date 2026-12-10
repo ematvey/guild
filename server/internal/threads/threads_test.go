@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -2022,5 +2023,231 @@ func TestSubmitTurnRejectsAgentOverrideAndStripsUnattended(t *testing.T) {
 	}
 	if rt.submitCalls != 2 || rt.lastReq.Unattended || rt.lastReq.KagentAgent != "" || rt.lastReq.Content != "hello" {
 		t.Fatalf("unexpected normal submit state: calls=%d req=%+v", rt.submitCalls, rt.lastReq)
+	}
+}
+
+// TestQueuedAttachmentsScopedToThread verifies Finding #71:
+//   - Submitting a turn/queued turn with another Member's or another Thread's
+//     attachment UUID (or missing/malformed ID) is rejected before command
+//     acceptance at both the Store and HTTP entry points.
+//   - Even if a queued turn_commands row already holds a foreign attachment UUID
+//     in PostgreSQL, CaptureThreadState does NOT leak another Thread's metadata.
+//   - Valid attachments belonging to the same Thread (single and duplicate IDs)
+//     continue to work normally.
+func TestQueuedAttachmentsScopedToThread(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	aliceChat1, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat aliceChat1: %v", err)
+	}
+	aliceChat2, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat aliceChat2: %v", err)
+	}
+	bobChat, err := f.store.CreateChat(ctx, f.orgID, f.bob.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat bobChat: %v", err)
+	}
+
+	aliceAttID := crypto.UUIDv7()
+	aliceAtt, err := f.store.CreateUserAttachment(
+		ctx, aliceAttID, f.orgID, aliceChat1.ID, f.alice.ID,
+		"alice-notes.txt", "text/plain", 128,
+		threads.AttachmentObjectKey(f.orgID, aliceAttID, "alice-notes.txt"),
+	)
+	if err != nil {
+		t.Fatalf("CreateUserAttachment alice: %v", err)
+	}
+
+	aliceOtherAttID := crypto.UUIDv7()
+	if _, err := f.store.CreateUserAttachment(
+		ctx, aliceOtherAttID, f.orgID, aliceChat2.ID, f.alice.ID,
+		"alice-other-thread.txt", "text/plain", 64,
+		threads.AttachmentObjectKey(f.orgID, aliceOtherAttID, "alice-other-thread.txt"),
+	); err != nil {
+		t.Fatalf("CreateUserAttachment aliceChat2: %v", err)
+	}
+
+	bobAttID := crypto.UUIDv7()
+	if _, err := f.store.CreateUserAttachment(
+		ctx, bobAttID, f.orgID, bobChat.ID, f.bob.ID,
+		"bob-secret-payroll.pdf", "application/pdf", 98765,
+		threads.AttachmentObjectKey(f.orgID, bobAttID, "bob-secret-payroll.pdf"),
+	); err != nil {
+		t.Fatalf("CreateUserAttachment bob: %v", err)
+	}
+
+	assertAPIStatus := func(t *testing.T, err error, wantStatus int) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("expected error with status %d, got nil", wantStatus)
+		}
+		var apiErr *threads.APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("expected *threads.APIError(%d), got %T: %v", wantStatus, err, err)
+		}
+		if apiErr.HTTPStatus() != wantStatus {
+			t.Fatalf("expected status %d, got %d (%s)", wantStatus, apiErr.HTTPStatus(), apiErr.Message)
+		}
+	}
+
+	// 1. Store-level rejection in AcceptTurnCommand before inserting any row.
+	rejectCases := []struct {
+		name       string
+		ids        []string
+		wantStatus int
+	}{
+		{"other_member_attachment", []string{bobAttID}, http.StatusNotFound},
+		{"same_member_other_thread", []string{aliceOtherAttID}, http.StatusNotFound},
+		{"mix_own_and_foreign", []string{aliceAtt.ID, bobAttID}, http.StatusNotFound},
+		{"missing_uuid", []string{crypto.UUIDv7()}, http.StatusNotFound},
+		{"malformed_uuid", []string{"not-a-uuid"}, http.StatusBadRequest},
+	}
+	for _, tc := range rejectCases {
+		t.Run("store_"+tc.name, func(t *testing.T) {
+			cmdID := crypto.UUIDv7()
+			req := threads.SubmitTurnRequest{MessageID: cmdID, Content: "probe", AttachmentIDs: tc.ids}
+			_, err := f.store.AcceptTurnCommand(ctx, cmdID, f.orgID, f.alice.ID, aliceChat1.ID, req, threads.TurnPayload{
+				UserMessage:   "probe",
+				AttachmentIDs: tc.ids,
+				KagentTarget:  "kagent/guild-assistant",
+			}, false)
+			assertAPIStatus(t, err, tc.wantStatus)
+
+			stored, getErr := f.store.GetTurnCommand(ctx, cmdID, aliceChat1.ID)
+			if getErr != nil {
+				t.Fatalf("GetTurnCommand: %v", getErr)
+			}
+			if stored != nil {
+				t.Fatalf("expected rejected turn command not to be persisted, got %+v", stored)
+			}
+		})
+	}
+
+	// 2. HTTP-level rejection before TurnRuntime.Submit is invoked.
+	rt := &stubTurnRuntime{}
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, rt, nil)
+	mux := http.NewServeMux()
+	requireAlice := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireAlice)
+
+	for _, tc := range rejectCases {
+		t.Run("http_"+tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{
+				"content":        "probe",
+				"attachment_ids": tc.ids,
+			})
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/threads/"+aliceChat1.ID+"/turns", bytes.NewReader(body)))
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("expected HTTP %d, got %d body=%s", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+			if rt.submitCalls != 0 {
+				t.Fatalf("expected TurnRuntime.Submit not called on rejected attachment, got %d calls", rt.submitCalls)
+			}
+		})
+	}
+
+	// 3. Valid attachments belonging to the same Thread work (single and duplicate IDs).
+	validCases := []struct {
+		name     string
+		ids      []string
+		wantLen  int
+	}{
+		{"single", []string{aliceAtt.ID}, 1},
+		{"duplicate_ids", []string{aliceAtt.ID, strings.ToUpper(aliceAtt.ID)}, 2},
+	}
+	for _, tc := range validCases {
+		t.Run("valid_"+tc.name, func(t *testing.T) {
+			// HTTP accepts valid attachments.
+			prevCalls := rt.submitCalls
+			body, _ := json.Marshal(map[string]any{
+				"content":        "valid turn",
+				"attachment_ids": tc.ids,
+			})
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/threads/"+aliceChat1.ID+"/turns", bytes.NewReader(body)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("HTTP valid attachment expected 200, got %d body=%s", rec.Code, rec.Body.String())
+			}
+			if rt.submitCalls != prevCalls+1 {
+				t.Fatalf("expected TurnRuntime.Submit called once, got delta=%d", rt.submitCalls-prevCalls)
+			}
+
+			// Store accepts valid attachments and CaptureThreadState returns their metadata.
+			cmdID := crypto.UUIDv7()
+			req := threads.SubmitTurnRequest{MessageID: cmdID, Content: "queued valid", AttachmentIDs: tc.ids}
+			if _, err := f.store.AcceptTurnCommand(ctx, cmdID, f.orgID, f.alice.ID, aliceChat1.ID, req, threads.TurnPayload{
+				UserMessage:   "queued valid",
+				AttachmentIDs: tc.ids,
+				KagentTarget:  "kagent/guild-assistant",
+			}, false); err != nil {
+				t.Fatalf("AcceptTurnCommand valid (%s): %v", tc.name, err)
+			}
+
+			snap, err := f.store.CaptureThreadState(ctx, f.orgID, aliceChat1.ID, f.alice, threads.LiveBuffers{}, false)
+			if err != nil {
+				t.Fatalf("CaptureThreadState: %v", err)
+			}
+			var found *threads.QueuedInput
+			for i := range snap.Queue {
+				if snap.Queue[i].ID == cmdID {
+					found = &snap.Queue[i]
+					break
+				}
+			}
+			if found == nil {
+				t.Fatalf("expected queued command %s in snapshot queue", cmdID)
+			}
+			if len(found.Attachments) != tc.wantLen {
+				t.Fatalf("expected %d attachments in snapshot, got %+v", tc.wantLen, found.Attachments)
+			}
+			for _, a := range found.Attachments {
+				if a.ID != aliceAtt.ID || a.Filename != "alice-notes.txt" || a.ContentType != "text/plain" || a.SizeBytes != 128 {
+					t.Fatalf("unexpected attachment metadata: %+v", a)
+				}
+			}
+		})
+	}
+
+	// 4. Defense-in-depth: even if a queued turn_commands row in PostgreSQL already
+	// contains a foreign attachment UUID, CaptureThreadState must NOT disclose its metadata.
+	poisonCmdID := crypto.UUIDv7()
+	poisonPayload, _ := json.Marshal(threads.TurnPayload{
+		UserMessage:   "legacy poisoned row",
+		AttachmentIDs: []string{aliceAtt.ID, bobAttID, aliceOtherAttID},
+		KagentTarget:  "kagent/guild-assistant",
+		SendMode:      "queue",
+	})
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, stop_and_send)
+		 VALUES ($1, $2, $3, $4, '{}'::jsonb, $5::jsonb, false)`,
+		poisonCmdID, f.orgID, f.alice.ID, aliceChat1.ID, string(poisonPayload),
+	); err != nil {
+		t.Fatalf("insert poisoned turn_command: %v", err)
+	}
+
+	snap, err := f.store.CaptureThreadState(ctx, f.orgID, aliceChat1.ID, f.alice, threads.LiveBuffers{}, false)
+	if err != nil {
+		t.Fatalf("CaptureThreadState poisoned: %v", err)
+	}
+	var poisoned *threads.QueuedInput
+	for i := range snap.Queue {
+		if snap.Queue[i].ID == poisonCmdID {
+			poisoned = &snap.Queue[i]
+			break
+		}
+	}
+	if poisoned == nil {
+		t.Fatalf("expected poisoned command %s in snapshot queue", poisonCmdID)
+	}
+	if len(poisoned.Attachments) != 1 || poisoned.Attachments[0].ID != aliceAtt.ID {
+		t.Fatalf("expected only aliceChat1 attachment in snapshot (no foreign leak), got %+v", poisoned.Attachments)
 	}
 }

@@ -517,13 +517,21 @@ func (s *Store) Update(ctx context.Context, orgID, userID, routineID string, pat
 		}
 
 		resetFailures := !cur.Enabled && enabled
+		timingChanged := schedule != cur.Schedule || tz != cur.Timezone
 		var nextRun *time.Time
 		if enabled && cur.KagentScheduleID == nil {
-			nt, err := NextFireTime(schedule, tz, s.now())
-			if err != nil {
-				return err
+			if !resetFailures && !timingChanged && cur.NextRunAt != nil {
+				if parsed, err := time.Parse(time.RFC3339Nano, *cur.NextRunAt); err == nil {
+					nextRun = &parsed
+				}
 			}
-			nextRun = &nt
+			if nextRun == nil {
+				nt, err := NextFireTime(schedule, tz, s.now())
+				if err != nil {
+					return err
+				}
+				nextRun = &nt
+			}
 		}
 
 		r, err := scanRoutine(tx.QueryRow(ctx,

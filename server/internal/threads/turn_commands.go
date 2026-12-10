@@ -45,6 +45,9 @@ func (s *Store) AcceptTurnCommand(
 		if archivedAt != nil {
 			return ErrConflict("chat_archived", "thread is archived — unarchive it to send")
 		}
+		if err := validateThreadAttachments(ctx, tx, orgID, chatID, payload.AttachmentIDs); err != nil {
+			return err
+		}
 
 		if payload.ProjectID == nil {
 			payload.ProjectID = projID

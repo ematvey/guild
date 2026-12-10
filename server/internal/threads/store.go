@@ -1207,7 +1207,11 @@ func (s *Store) CaptureThreadState(
 		var p TurnPayload
 		_ = json.Unmarshal(payloadBytes, &p)
 		rawQueue = append(rawQueue, rawQ{id: id, payload: p, stopAndSend: stopAndSend})
-		allAttachmentIDs = append(allAttachmentIDs, p.AttachmentIDs...)
+		for _, aid := range p.AttachmentIDs {
+			if crypto.IsUUID(aid) {
+				allAttachmentIDs = append(allAttachmentIDs, strings.ToLower(aid))
+			}
+		}
 	}
 	qRows.Close()
 	if err := qRows.Err(); err != nil {
@@ -1218,8 +1222,8 @@ func (s *Store) CaptureThreadState(
 	if len(allAttachmentIDs) > 0 {
 		aRows, err := tx.Query(ctx,
 			`SELECT id::text, filename, content_type, size_bytes
-			 FROM attachments WHERE org_id = $1 AND id = ANY($2::uuid[])`,
-			orgID, allAttachmentIDs,
+			 FROM attachments WHERE org_id = $1 AND chat_id = $2 AND id = ANY($3::uuid[])`,
+			orgID, chatID, allAttachmentIDs,
 		)
 		if err != nil {
 			return nil, err
@@ -1234,6 +1238,9 @@ func (s *Store) CaptureThreadState(
 			attMap[a.ID] = a
 		}
 		aRows.Close()
+		if err := aRows.Err(); err != nil {
+			return nil, err
+		}
 	}
 
 	for _, rq := range rawQueue {
@@ -1243,7 +1250,7 @@ func (s *Store) CaptureThreadState(
 		}
 		atts := make([]MessageAttachment, 0, len(rq.payload.AttachmentIDs))
 		for _, aid := range rq.payload.AttachmentIDs {
-			if a, ok := attMap[aid]; ok {
+			if a, ok := attMap[strings.ToLower(aid)]; ok {
 				atts = append(atts, a)
 			}
 		}

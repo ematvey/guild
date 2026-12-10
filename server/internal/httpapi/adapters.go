@@ -439,21 +439,113 @@ func (a *turnInstructionAssembler) AssembleTurnInstructions(ctx context.Context,
 	return strings.Join(sections, "\n\n"), nil
 }
 
-const routineStopGrace = 15 * time.Second
+const (
+	routineStopGrace       = 15 * time.Second
+	routinePollInterval    = 40 * time.Millisecond
+	routineMaxErrorBackoff = 2 * time.Second
+)
 
 // routineTaskRunner executes unattended Routine occurrences via kagent.Runtime.
 type routineTaskRunner struct {
 	pool    *pgxpool.Pool
 	threads *threads.Store
 	runtime *kagent.Runtime
+	logger  *slog.Logger
+
+	// Optional overrides for unit tests; zero values use defaults and concrete stores.
+	pollInterval    time.Duration
+	maxErrorBackoff time.Duration
+	stopGrace       time.Duration
+	submitFn        func(ctx context.Context, orgID, userID, chatID string, req threads.SubmitTurnRequest) (*threads.TurnCommand, error)
+	getCommandFn    func(ctx context.Context, commandID, chatID string) (*threads.TurnCommand, error)
+	withdrawFn      func(ctx context.Context, chatID, commandID string) error
+	stopFn          func(ctx context.Context, orgID, userID, chatID string) error
+}
+
+func (r *routineTaskRunner) log() *slog.Logger {
+	if r.logger != nil {
+		return r.logger
+	}
+	return slog.Default()
+}
+
+func (r *routineTaskRunner) submitTurn(ctx context.Context, orgID, userID, chatID string, req threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
+	if r.submitFn != nil {
+		return r.submitFn(ctx, orgID, userID, chatID, req)
+	}
+	return r.runtime.Submit(ctx, orgID, userID, chatID, req)
+}
+
+func (r *routineTaskRunner) getTurnCommand(ctx context.Context, commandID, chatID string) (*threads.TurnCommand, error) {
+	if r.getCommandFn != nil {
+		return r.getCommandFn(ctx, commandID, chatID)
+	}
+	return r.threads.GetTurnCommand(ctx, commandID, chatID)
+}
+
+func (r *routineTaskRunner) withdrawPending(ctx context.Context, chatID, commandID string) error {
+	if r.withdrawFn != nil {
+		return r.withdrawFn(ctx, chatID, commandID)
+	}
+	return r.threads.WithdrawPending(ctx, chatID, commandID)
+}
+
+func (r *routineTaskRunner) stopTurn(ctx context.Context, orgID, userID, chatID string) error {
+	if r.stopFn != nil {
+		return r.stopFn(ctx, orgID, userID, chatID)
+	}
+	return r.runtime.Stop(ctx, orgID, userID, chatID)
+}
+
+func isRoutineNotFoundErr(err error) bool {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true
+	}
+	var apiErr *threads.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound
+}
+
+func nextRoutineBackoff(current, base, max time.Duration) time.Duration {
+	if base <= 0 {
+		base = routinePollInterval
+	}
+	if max < base {
+		max = base
+	}
+	if current <= 0 {
+		return base
+	}
+	next := current * 2
+	if next > max || next < current {
+		return max
+	}
+	return next
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
 }
 
 func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
-	if r.runtime == nil || r.threads == nil {
+	if (r.runtime == nil && (r.submitFn == nil || r.stopFn == nil)) ||
+		(r.threads == nil && (r.getCommandFn == nil || r.withdrawFn == nil)) {
 		return routines.TaskResult{}, errors.New("kagent runtime is not configured")
 	}
 	if req.DeliveryChatID == "" {
 		return routines.TaskResult{}, errors.New("routine delivery thread is missing")
+	}
+	if err := ctx.Err(); err != nil {
+		return routines.TaskResult{}, err
 	}
 	// Bind brand-new delivery Threads to the Routine target kagent Agent when unset.
 	if req.KagentAgent != "" && r.pool != nil {
@@ -468,7 +560,7 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 		messageID = crypto.UUIDv7()
 	}
 
-	cmd, err := r.runtime.Submit(ctx, req.OrgID, req.UserID, req.DeliveryChatID, threads.SubmitTurnRequest{
+	cmd, err := r.submitTurn(ctx, req.OrgID, req.UserID, req.DeliveryChatID, threads.SubmitTurnRequest{
 		MessageID:   messageID,
 		Content:     req.Prompt,
 		Unattended:  true,
@@ -478,9 +570,17 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 		return routines.TaskResult{}, err
 	}
 
-	resultFor := func(qCtx context.Context) routines.TaskResult {
-		var taskID string
-		if r.pool != nil {
+	var lastTaskID string
+	if cmd.KagentTaskID != nil && *cmd.KagentTaskID != "" {
+		lastTaskID = *cmd.KagentTaskID
+	}
+
+	resultFor := func(qCtx context.Context, cur *threads.TurnCommand) routines.TaskResult {
+		taskID := lastTaskID
+		if cur != nil && cur.KagentTaskID != nil && *cur.KagentTaskID != "" {
+			taskID = *cur.KagentTaskID
+		}
+		if taskID == "" && r.pool != nil {
 			_ = r.pool.QueryRow(qCtx,
 				`SELECT COALESCE(kagent_task_id, '') FROM turn_commands WHERE id = $1::uuid`,
 				cmd.ID,
@@ -492,85 +592,161 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 		}
 	}
 
-	ticker := time.NewTicker(40 * time.Millisecond)
-	defer ticker.Stop()
+	pollInterval := r.pollInterval
+	if pollInterval <= 0 {
+		pollInterval = routinePollInterval
+	}
+	maxBackoff := r.maxErrorBackoff
+	if maxBackoff <= 0 {
+		maxBackoff = routineMaxErrorBackoff
+	}
+	if maxBackoff < pollInterval {
+		maxBackoff = pollInterval
+	}
+	stopGrace := r.stopGrace
+	if stopGrace <= 0 {
+		stopGrace = routineStopGrace
+	}
+
+	terminalResult := func(qCtx context.Context, cur *threads.TurnCommand, cancelled bool) (routines.TaskResult, error, bool) {
+		switch cur.Status {
+		case "completed":
+			return resultFor(qCtx, cur), nil, true
+		case "failed":
+			return resultFor(qCtx, cur), fmt.Errorf("routine turn ended with status %s", cur.Status), true
+		case "cancelled", "removed":
+			if cancelled {
+				return resultFor(qCtx, cur), fmt.Errorf("routine turn cancelled after %w", ctx.Err()), true
+			}
+			return resultFor(qCtx, cur), fmt.Errorf("routine turn ended with status %s", cur.Status), true
+		default:
+			return routines.TaskResult{}, nil, false
+		}
+	}
+
+	var errBackoff time.Duration
+	var consecutiveReadErrs int
 
 	for {
 		if ctx.Err() != nil {
 			break
 		}
-		cur, err := r.threads.GetTurnCommand(ctx, cmd.ID, req.DeliveryChatID)
+		cur, err := r.getTurnCommand(ctx, cmd.ID, req.DeliveryChatID)
 		if err != nil {
 			if ctx.Err() != nil {
 				break
 			}
-			resCtx, resCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			res := resultFor(resCtx)
-			resCancel()
+			if isRoutineNotFoundErr(err) {
+				return routines.TaskResult{TaskID: lastTaskID, RunID: cmd.ID}, err
+			}
+			consecutiveReadErrs++
+			errBackoff = nextRoutineBackoff(errBackoff, pollInterval, maxBackoff)
+			r.log().Warn("routine turn status read failed; retrying",
+				"routine_id", req.RoutineID,
+				"occurrence_id", req.OccurrenceID,
+				"command_id", cmd.ID,
+				"chat_id", req.DeliveryChatID,
+				"attempt", consecutiveReadErrs,
+				"retry_in", errBackoff,
+				"err", err,
+			)
+			if !sleepContext(ctx, errBackoff) {
+				break
+			}
+			continue
+		}
+		consecutiveReadErrs = 0
+		errBackoff = 0
+		if cur == nil {
+			return routines.TaskResult{TaskID: lastTaskID, RunID: cmd.ID}, errors.New("routine turn command disappeared")
+		}
+		if cur.KagentTaskID != nil && *cur.KagentTaskID != "" {
+			lastTaskID = *cur.KagentTaskID
+		}
+		if res, err, done := terminalResult(ctx, cur, false); done {
 			return res, err
 		}
-		if cur == nil {
-			return routines.TaskResult{RunID: cmd.ID}, errors.New("routine turn command disappeared")
-		}
-		switch cur.Status {
-		case "completed":
-			return resultFor(ctx), nil
-		case "failed", "cancelled", "removed":
-			return resultFor(ctx), fmt.Errorf("routine turn ended with status %s", cur.Status)
-		}
 
-		select {
-		case <-ctx.Done():
-		case <-ticker.C:
+		if !sleepContext(ctx, pollInterval) {
+			break
 		}
 	}
 
 	// Execution context expired or was cancelled: stop the submitted Turn and await
 	// terminal settlement before returning so it never continues running unattended.
-	stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), routineStopGrace)
+	stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace)
 	defer stopCancel()
 
-	if cur, err := r.threads.GetTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID); err == nil && cur != nil {
-		switch cur.Status {
-		case "completed":
-			return resultFor(stopCtx), nil
-		case "failed":
-			return resultFor(stopCtx), fmt.Errorf("routine turn ended with status %s", cur.Status)
-		case "cancelled", "removed":
-			return resultFor(stopCtx), fmt.Errorf("routine turn cancelled after %w", ctx.Err())
-		case "pending":
-			_ = r.threads.WithdrawPending(stopCtx, req.DeliveryChatID, cmd.ID)
-		}
-	}
-	if cur, err := r.threads.GetTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID); err == nil && cur != nil && (cur.Status == "running" || cur.Status == "submitted") {
-		_ = r.runtime.Stop(stopCtx, req.OrgID, req.UserID, req.DeliveryChatID)
-	}
-
-	stopTicker := time.NewTicker(40 * time.Millisecond)
-	defer stopTicker.Stop()
+	var stopErrBackoff time.Duration
 	for {
-		cur, err := r.threads.GetTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID)
-		if err == nil && cur != nil {
+		cur, err := r.getTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID)
+		if err != nil {
+			if stopCtx.Err() == nil {
+				if isRoutineNotFoundErr(err) {
+					return routines.TaskResult{TaskID: lastTaskID, RunID: cmd.ID}, fmt.Errorf("routine turn disappeared after %w", ctx.Err())
+				}
+				stopErrBackoff = nextRoutineBackoff(stopErrBackoff, pollInterval, maxBackoff)
+				r.log().Warn("routine turn status read failed during stop settlement; retrying",
+					"routine_id", req.RoutineID,
+					"occurrence_id", req.OccurrenceID,
+					"command_id", cmd.ID,
+					"chat_id", req.DeliveryChatID,
+					"retry_in", stopErrBackoff,
+					"err", err,
+				)
+			}
+		} else {
+			stopErrBackoff = 0
+			if cur == nil {
+				return routines.TaskResult{TaskID: lastTaskID, RunID: cmd.ID}, fmt.Errorf("routine turn disappeared after %w", ctx.Err())
+			}
+			if cur.KagentTaskID != nil && *cur.KagentTaskID != "" {
+				lastTaskID = *cur.KagentTaskID
+			}
+			if res, err, done := terminalResult(stopCtx, cur, true); done {
+				return res, err
+			}
 			switch cur.Status {
-			case "completed":
-				return resultFor(stopCtx), nil
-			case "failed":
-				return resultFor(stopCtx), fmt.Errorf("routine turn ended with status %s", cur.Status)
-			case "cancelled", "removed":
-				return resultFor(stopCtx), fmt.Errorf("routine turn cancelled after %w", ctx.Err())
 			case "pending":
-				_ = r.threads.WithdrawPending(stopCtx, req.DeliveryChatID, cmd.ID)
+				_ = r.withdrawPending(stopCtx, req.DeliveryChatID, cmd.ID)
+				if after, aerr := r.getTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID); aerr == nil && after != nil {
+					if after.KagentTaskID != nil && *after.KagentTaskID != "" {
+						lastTaskID = *after.KagentTaskID
+					}
+					if res, err, done := terminalResult(stopCtx, after, true); done {
+						return res, err
+					}
+					if after.Status == "running" || after.Status == "submitted" {
+						_ = r.stopTurn(stopCtx, req.OrgID, req.UserID, req.DeliveryChatID)
+						if stopped, serr := r.getTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID); serr == nil && stopped != nil {
+							if res, err, done := terminalResult(stopCtx, stopped, true); done {
+								return res, err
+							}
+						}
+					}
+				}
 			case "running", "submitted":
-				_ = r.runtime.Stop(stopCtx, req.OrgID, req.UserID, req.DeliveryChatID)
+				_ = r.stopTurn(stopCtx, req.OrgID, req.UserID, req.DeliveryChatID)
+				if after, aerr := r.getTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID); aerr == nil && after != nil {
+					if after.KagentTaskID != nil && *after.KagentTaskID != "" {
+						lastTaskID = *after.KagentTaskID
+					}
+					if res, err, done := terminalResult(stopCtx, after, true); done {
+						return res, err
+					}
+				}
 			}
 		}
-		select {
-		case <-stopCtx.Done():
+
+		wait := pollInterval
+		if stopErrBackoff > 0 {
+			wait = stopErrBackoff
+		}
+		if !sleepContext(stopCtx, wait) {
 			resCtx, resCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			res := resultFor(resCtx)
+			res := resultFor(resCtx, nil)
 			resCancel()
 			return res, fmt.Errorf("routine turn did not settle after %w", ctx.Err())
-		case <-stopTicker.C:
 		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/internal/crypto"
 	"guild.dev/server/internal/db"
+	"guild.dev/server/internal/threads"
 )
 
 const (
@@ -1041,7 +1042,7 @@ func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrenc
 					r.Name, newFailures, errMsg,
 				)
 			}
-			payload, _ := json.Marshal(map[string]any{
+			payload, err := json.Marshal(map[string]any{
 				"type":                 "system_message",
 				"content":              noticeText,
 				"routine_id":           r.ID,
@@ -1049,13 +1050,12 @@ func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrenc
 				"consecutive_failures": newFailures,
 				"auto_paused":          autoPaused,
 			})
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2::uuid, 'system_message', $3::jsonb)`,
-				crypto.UUIDv7(), deliveryChatID, string(payload),
-			); err != nil {
+			if err != nil {
 				return err
 			}
-			_ = db.Notify(ctx, tx, NotifyChannelThreadCommitted, deliveryChatID)
+			if _, _, err := threads.AppendEventTx(ctx, tx, deliveryChatID, crypto.UUIDv7(), "system_message", payload); err != nil {
+				return err
+			}
 		}
 
 		action := "failed"

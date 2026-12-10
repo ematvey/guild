@@ -20,6 +20,7 @@ import (
 	"guild.dev/server/internal/org"
 	"guild.dev/server/internal/routines"
 	"guild.dev/server/internal/testutil"
+	"guild.dev/server/internal/threads"
 )
 
 type callerKey struct{}
@@ -1807,4 +1808,280 @@ func TestClaimDueForRoutineRevalidatesLockedScheduleAndDueTime(t *testing.T) {
 		t.Fatalf("expected 1 occurrence after valid claim, got %d", got)
 	}
 	assertNextRunAt(afterNewDue)
+}
+
+func TestUpdatePreservesDueNextRunAtOnNonTimingEdits(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	createTime := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	dueTime := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	editTime := time.Date(2026, 12, 1, 9, 0, 1, 0, time.UTC) // 1s past due, before next 5s scheduler tick
+	tickTime := time.Date(2026, 12, 1, 9, 0, 5, 0, time.UTC)
+
+	now := createTime
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return now })
+
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Morning Digest",
+		Schedule: "0 9 * * *",
+		Timezone: "UTC",
+		Prompt:   "Summarize overnight activity",
+		Delivery: "thread",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+
+	assertNextRunAt := func(r *routines.Routine, want *time.Time) {
+		t.Helper()
+		if want == nil {
+			if r.NextRunAt != nil {
+				t.Fatalf("expected next_run_at=nil, got %q", *r.NextRunAt)
+			}
+			return
+		}
+		if r.NextRunAt == nil {
+			t.Fatalf("expected next_run_at=%s, got nil", want.Format(time.RFC3339))
+		}
+		got, err := time.Parse(time.RFC3339Nano, *r.NextRunAt)
+		if err != nil {
+			t.Fatalf("parse next_run_at %q: %v", *r.NextRunAt, err)
+		}
+		if !got.Equal(*want) {
+			t.Fatalf("expected next_run_at=%s, got %s", want.Format(time.RFC3339), got.Format(time.RFC3339))
+		}
+	}
+	assertNextRunAt(created, &dueTime)
+
+	// Move clock 1 second past the 09:00 due time before the scheduler has claimed it.
+	now = editTime
+
+	// 1. Renaming only must preserve the stored due next_run_at (not push it to tomorrow).
+	newName := "Morning Digest (Renamed)"
+	updated, err := store.Update(ctx, orgID, userID, created.ID, routines.UpdateInput{
+		Name: &newName,
+	})
+	if err != nil {
+		t.Fatalf("rename routine: %v", err)
+	}
+	assertNextRunAt(updated, &dueTime)
+
+	// 2. Editing prompt, delivery mode, and delivery_chat_id must preserve next_run_at.
+	altChatID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, 'Alt Delivery')`,
+		altChatID, orgID, userID,
+	); err != nil {
+		t.Fatalf("insert alt chat: %v", err)
+	}
+	newPrompt := "Summarize overnight activity with action items"
+	newDelivery := "new_chat"
+	updated, err = store.Update(ctx, orgID, userID, created.ID, routines.UpdateInput{
+		Prompt:         &newPrompt,
+		Delivery:       &newDelivery,
+		DeliveryChatID: &altChatID,
+	})
+	if err != nil {
+		t.Fatalf("update prompt/delivery: %v", err)
+	}
+	assertNextRunAt(updated, &dueTime)
+
+	// 3. Full-form edit passing unchanged schedule, timezone, and enabled=true must also preserve next_run_at.
+	sameSched := "0 9 * * *"
+	sameTZ := "UTC"
+	stillEnabled := true
+	finalName := "Morning Digest Final"
+	updated, err = store.Update(ctx, orgID, userID, created.ID, routines.UpdateInput{
+		Name:     &finalName,
+		Schedule: &sameSched,
+		Timezone: &sameTZ,
+		Enabled:  &stillEnabled,
+	})
+	if err != nil {
+		t.Fatalf("full-form non-timing update: %v", err)
+	}
+	assertNextRunAt(updated, &dueTime)
+
+	// Verify the next scheduler tick still claims and runs the preserved 09:00 occurrence.
+	runner := &recordingRunner{}
+	sc := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/guild-assistant",
+	})
+	n, err := sc.Tick(ctx, tickTime)
+	if err != nil || n != 1 {
+		t.Fatalf("expected preserved due occurrence to be claimed, got n=%d err=%v", n, err)
+	}
+	sc.Wait()
+	if runner.count() != 1 {
+		t.Fatalf("expected 1 execution after tick, got %d", runner.count())
+	}
+
+	// 4. Editing schedule recomputes next_run_at strictly after now (09:00:01Z -> 10:00:00Z).
+	tenAM := "0 10 * * *"
+	wantTenAM := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	updated, err = store.Update(ctx, orgID, userID, created.ID, routines.UpdateInput{
+		Schedule: &tenAM,
+	})
+	if err != nil {
+		t.Fatalf("update schedule: %v", err)
+	}
+	assertNextRunAt(updated, &wantTenAM)
+
+	// 5. Editing timezone recomputes next_run_at (10:00 America/New_York in EST == 15:00Z).
+	nyTZ := "America/New_York"
+	wantTenAMNY := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	updated, err = store.Update(ctx, orgID, userID, created.ID, routines.UpdateInput{
+		Timezone: &nyTZ,
+	})
+	if err != nil {
+		t.Fatalf("update timezone: %v", err)
+	}
+	assertNextRunAt(updated, &wantTenAMNY)
+
+	// 6. Disabling clears next_run_at; re-enabling recomputes next_run_at from current clock.
+	disabled := false
+	updated, err = store.Update(ctx, orgID, userID, created.ID, routines.UpdateInput{
+		Enabled: &disabled,
+	})
+	if err != nil {
+		t.Fatalf("disable routine: %v", err)
+	}
+	assertNextRunAt(updated, nil)
+
+	reEnabled := true
+	updated, err = store.Update(ctx, orgID, userID, created.ID, routines.UpdateInput{
+		Enabled: &reEnabled,
+	})
+	if err != nil {
+		t.Fatalf("re-enable routine: %v", err)
+	}
+	assertNextRunAt(updated, &wantTenAMNY)
+
+	// 7. If an enabled routine somehow has next_run_at IS NULL, a non-timing edit repairs it.
+	if _, err := pool.Exec(ctx, `UPDATE agent_routines SET next_run_at = NULL WHERE id = $1::uuid`, created.ID); err != nil {
+		t.Fatalf("clear next_run_at: %v", err)
+	}
+	repairedName := "Morning Digest Repaired"
+	updated, err = store.Update(ctx, orgID, userID, created.ID, routines.UpdateInput{
+		Name: &repairedName,
+	})
+	if err != nil {
+		t.Fatalf("update with nil next_run_at: %v", err)
+	}
+	assertNextRunAt(updated, &wantTenAMNY)
+}
+
+func TestRoutineFailureNoticeAdvancesThreadWatermark(t *testing.T) {
+	pool, connStr, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	listenConn, err := pgx.Connect(ctx, connStr)
+	if err != nil {
+		t.Fatalf("connect listener: %v", err)
+	}
+	defer listenConn.Close(ctx)
+	if _, err := listenConn.Exec(ctx, "LISTEN guild_thread_committed"); err != nil {
+		t.Fatalf("LISTEN guild_thread_committed: %v", err)
+	}
+
+	baseTime := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return baseTime })
+
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Watermark Routine",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Check service health",
+		Delivery: "thread",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+	chatID := *created.DeliveryChatID
+
+	// Push chats.state_seq well ahead of the global thread_events sequence, as
+	// happens after queue/status updates such as FinishCommand in an open Thread.
+	const initialWatermark int64 = 10000
+	if _, err := pool.Exec(ctx, `UPDATE chats SET state_seq = $2 WHERE id = $1::uuid`, chatID, initialWatermark); err != nil {
+		t.Fatalf("advance chats.state_seq: %v", err)
+	}
+
+	runner := &recordingRunner{failErr: errors.New("upstream timeout")}
+	runner.failNext.Store(true)
+	sc := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/guild-assistant",
+	})
+	threadStore := threads.NewStore(pool, nil)
+
+	prevWatermark := initialWatermark
+	for attempt := 1; attempt <= routines.AutoPauseFailureThreshold; attempt++ {
+		if n, err := sc.Tick(ctx, baseTime.Add(time.Duration(attempt)*time.Hour)); err != nil || n != 1 {
+			t.Fatalf("tick %d: n=%d err=%v", attempt, n, err)
+		}
+		sc.Wait()
+
+		var curStateSeq int64
+		if err := pool.QueryRow(ctx, `SELECT state_seq FROM chats WHERE id = $1::uuid`, chatID).Scan(&curStateSeq); err != nil {
+			t.Fatalf("query chats.state_seq after failure %d: %v", attempt, err)
+		}
+		var maxEventSeq int64
+		if err := pool.QueryRow(ctx,
+			`SELECT COALESCE(MAX(seq), 0) FROM thread_events WHERE chat_id = $1::uuid AND type = 'system_message'`,
+			chatID,
+		).Scan(&maxEventSeq); err != nil {
+			t.Fatalf("query max event seq after failure %d: %v", attempt, err)
+		}
+		if maxEventSeq >= initialWatermark {
+			t.Fatalf("test precondition failed: expected thread_events.seq (%d) < initial state_seq (%d)", maxEventSeq, initialWatermark)
+		}
+		if curStateSeq <= prevWatermark {
+			t.Fatalf("failure %d: expected chats.state_seq strictly > %d, got %d (event seq=%d)",
+				attempt, prevWatermark, curStateSeq, maxEventSeq)
+		}
+
+		snap, err := threadStore.CaptureThreadState(ctx, orgID, chatID, nil, threads.LiveBuffers{}, false)
+		if err != nil {
+			t.Fatalf("CaptureThreadState after failure %d: %v", attempt, err)
+		}
+		if snap.Seq != curStateSeq || snap.Seq <= prevWatermark {
+			t.Fatalf("failure %d: expected snapshot seq=%d (> %d), got %d", attempt, curStateSeq, prevWatermark, snap.Seq)
+		}
+		if len(snap.Events) != attempt {
+			t.Fatalf("failure %d: expected %d system_message notices in snapshot, got %d", attempt, attempt, len(snap.Events))
+		}
+		var notice struct {
+			Type                string `json:"type"`
+			AutoPaused          bool   `json:"auto_paused"`
+			ConsecutiveFailures int    `json:"consecutive_failures"`
+		}
+		if err := json.Unmarshal(snap.Events[len(snap.Events)-1].Event, &notice); err != nil {
+			t.Fatalf("failure %d: unmarshal notice event: %v", attempt, err)
+		}
+		wantAutoPaused := attempt == routines.AutoPauseFailureThreshold
+		if notice.Type != "system_message" || notice.ConsecutiveFailures != attempt || notice.AutoPaused != wantAutoPaused {
+			t.Fatalf("failure %d: unexpected notice payload %+v (want auto_paused=%v failures=%d)",
+				attempt, notice, wantAutoPaused, attempt)
+		}
+
+		waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		notif, err := listenConn.WaitForNotification(waitCtx)
+		cancel()
+		if err != nil {
+			t.Fatalf("failure %d: expected guild_thread_committed notification: %v", attempt, err)
+		}
+		if notif.Payload != chatID {
+			t.Fatalf("failure %d: expected guild_thread_committed payload=%q, got %q", attempt, chatID, notif.Payload)
+		}
+
+		prevWatermark = curStateSeq
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"guild.dev/server/internal/config"
 	"guild.dev/server/internal/crypto"
 	"guild.dev/server/internal/db"
@@ -75,6 +76,24 @@ type UsageRecorderTx func(ctx context.Context, tx pgx.Tx, in threads.UsageEventI
 // TurnCommandLookup reads a TurnCommand by (commandID, chatID).
 type TurnCommandLookup func(ctx context.Context, commandID, chatID string) (*threads.TurnCommand, error)
 
+// NextKagentAdmitter atomically claims the next pending kagent command for chatID.
+type NextKagentAdmitter func(ctx context.Context, chatID string) (*threads.KagentCommand, error)
+
+// TaskLinker persists the Thread's kagent Agent, Session ID, and Turn command Task ID.
+type TaskLinker func(ctx context.Context, chatID, orgID, commandID, agent, sessionID, taskID string) error
+
+// CommandTaskOnlyLinker persists the kagent Task ID (and command-scoped Session ID) without changing chat binding.
+type CommandTaskOnlyLinker func(ctx context.Context, chatID, commandID, sessionID, taskID string) error
+
+// SessionReplacer replaces a Thread's bound kagent Session ID and clears stale context occupancy.
+type SessionReplacer func(ctx context.Context, chatID, agent, newSessionID string) error
+
+// SessionRestoredRecorder persists the durable session-restored compaction event for a replacement Session.
+type SessionRestoredRecorder func(ctx context.Context, chatID, newSessionID string) (*threads.ThreadEventRow, bool, error)
+
+// CommandFinisher marks a running Turn command terminal.
+type CommandFinisher func(ctx context.Context, chatID, orgID, userID, commandID, invocationID, terminalStatus string) (bool, error)
+
 // AppFunctionApprovalInfo describes the approval classification of an app_call_function invocation.
 type AppFunctionApprovalInfo struct {
 	ReadOnlyAutoAllow bool
@@ -122,16 +141,30 @@ type Runtime struct {
 	resumingMu sync.Mutex
 	resuming   map[string]struct{}
 
+	drainingMu sync.Mutex
+	draining   map[string]bool
+
+	cancelingMu sync.Mutex
+	canceling   map[string]struct{}
+
 	compactMu       sync.RWMutex
 	compactionCache map[string]*threads.CompactionResult
 
 	// Optional test tuning hooks.
-	admissionAbsentWindow time.Duration
-	pollBackoff           time.Duration
-	persistRetryBackoff   time.Duration
-	userMessageAppender   UserMessageAppender
-	usageRecorderTx       UsageRecorderTx
-	turnCommandLookup     TurnCommandLookup
+	admissionAbsentWindow   time.Duration
+	pollBackoff             time.Duration
+	persistRetryBackoff     time.Duration
+	settlementRetryBackoff  time.Duration
+	cancelWaitTimeout       time.Duration
+	userMessageAppender     UserMessageAppender
+	usageRecorderTx         UsageRecorderTx
+	turnCommandLookup       TurnCommandLookup
+	nextKagentAdmitter      NextKagentAdmitter
+	taskLinker              TaskLinker
+	commandTaskOnlyLinker   CommandTaskOnlyLinker
+	sessionReplacer         SessionReplacer
+	sessionRestoredRecorder SessionRestoredRecorder
+	commandFinisher         CommandFinisher
 }
 
 // RuntimeOption configures optional collaborators on Runtime.
@@ -146,6 +179,7 @@ func WithAdmissionToken(fn AdmissionTokenProvider) RuntimeOption { return func(r
 func WithTelemetryEmitter(e *telemetry.Emitter) RuntimeOption    { return func(r *Runtime) { r.emitter = e } }
 func WithLogger(l *slog.Logger) RuntimeOption                    { return func(r *Runtime) { r.logger = l } }
 func WithPersistRetryBackoff(d time.Duration) RuntimeOption      { return func(r *Runtime) { r.persistRetryBackoff = d } }
+func WithSettlementRetryBackoff(d time.Duration) RuntimeOption   { return func(r *Runtime) { r.settlementRetryBackoff = d } }
 func WithUserMessageAppender(fn UserMessageAppender) RuntimeOption {
 	return func(r *Runtime) { r.userMessageAppender = fn }
 }
@@ -154,6 +188,27 @@ func WithUsageRecorderTx(fn UsageRecorderTx) RuntimeOption {
 }
 func WithTurnCommandLookup(fn TurnCommandLookup) RuntimeOption {
 	return func(r *Runtime) { r.turnCommandLookup = fn }
+}
+func WithCancelWaitTimeout(d time.Duration) RuntimeOption {
+	return func(r *Runtime) { r.cancelWaitTimeout = d }
+}
+func WithNextKagentAdmitter(fn NextKagentAdmitter) RuntimeOption {
+	return func(r *Runtime) { r.nextKagentAdmitter = fn }
+}
+func WithTaskLinker(fn TaskLinker) RuntimeOption {
+	return func(r *Runtime) { r.taskLinker = fn }
+}
+func WithCommandTaskOnlyLinker(fn CommandTaskOnlyLinker) RuntimeOption {
+	return func(r *Runtime) { r.commandTaskOnlyLinker = fn }
+}
+func WithSessionReplacer(fn SessionReplacer) RuntimeOption {
+	return func(r *Runtime) { r.sessionReplacer = fn }
+}
+func WithSessionRestoredRecorder(fn SessionRestoredRecorder) RuntimeOption {
+	return func(r *Runtime) { r.sessionRestoredRecorder = fn }
+}
+func WithCommandFinisher(fn CommandFinisher) RuntimeOption {
+	return func(r *Runtime) { r.commandFinisher = fn }
 }
 
 // WithAppApprovalClassifier configures the classifier used on app_call_function HITL pauses.
@@ -183,10 +238,14 @@ func NewRuntime(
 		settling:              make(map[string]struct{}),
 		following:             make(map[string]struct{}),
 		resuming:              make(map[string]struct{}),
+		draining:              make(map[string]bool),
+		canceling:             make(map[string]struct{}),
 		compactionCache:       make(map[string]*threads.CompactionResult),
-		admissionAbsentWindow: 30 * time.Second,
-		pollBackoff:           100 * time.Millisecond,
-		persistRetryBackoff:   50 * time.Millisecond,
+		admissionAbsentWindow:  30 * time.Second,
+		pollBackoff:            100 * time.Millisecond,
+		persistRetryBackoff:    50 * time.Millisecond,
+		settlementRetryBackoff: 250 * time.Millisecond,
+		cancelWaitTimeout:      5 * time.Second,
 		usageRecorderTx:       threads.RecordUsageEventTx,
 	}
 	for _, opt := range opts {
@@ -382,60 +441,326 @@ func (r *Runtime) triggerCancelActive(ctx context.Context, chatID string) {
 	}
 }
 
+func cloneKagentCommand(cmd *threads.KagentCommand) *threads.KagentCommand {
+	if cmd == nil {
+		return nil
+	}
+	cp := *cmd
+	if cmd.KagentTaskID != nil {
+		tid := *cmd.KagentTaskID
+		cp.KagentTaskID = &tid
+	}
+	return &cp
+}
+
+func isNonRetryablePGError(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && len(pgErr.Code) >= 2 {
+		// Integrity constraint violations (23xxx) and data exceptions (22xxx) will not succeed on retry.
+		return strings.HasPrefix(pgErr.Code, "23") || strings.HasPrefix(pgErr.Code, "22")
+	}
+	return false
+}
+
+func (r *Runtime) retryBackoffBase() time.Duration {
+	if r.persistRetryBackoff > 0 {
+		return r.persistRetryBackoff
+	}
+	return 50 * time.Millisecond
+}
+
+func (r *Runtime) admitNextKagent(ctx context.Context, chatID string) (*threads.KagentCommand, error) {
+	if r.nextKagentAdmitter != nil {
+		return r.nextKagentAdmitter(ctx, chatID)
+	}
+	return r.store.AdmitNextKagent(ctx, chatID)
+}
+
+func (r *Runtime) linkTask(ctx context.Context, chatID, orgID, commandID, agent, sessionID, taskID string) error {
+	if r.taskLinker != nil {
+		return r.taskLinker(ctx, chatID, orgID, commandID, agent, sessionID, taskID)
+	}
+	return r.store.LinkTask(ctx, chatID, orgID, commandID, agent, sessionID, taskID)
+}
+
+func (r *Runtime) linkCommandTaskOnly(ctx context.Context, chatID, commandID, sessionID, taskID string) error {
+	if r.commandTaskOnlyLinker != nil {
+		return r.commandTaskOnlyLinker(ctx, chatID, commandID, sessionID, taskID)
+	}
+	return r.store.LinkCommandTaskOnly(ctx, chatID, commandID, sessionID, taskID)
+}
+
+func (r *Runtime) replaceKagentSession(ctx context.Context, chatID, agent, newSessionID string) error {
+	if r.sessionReplacer != nil {
+		return r.sessionReplacer(ctx, chatID, agent, newSessionID)
+	}
+	return r.store.ReplaceKagentSession(ctx, chatID, agent, newSessionID)
+}
+
+func (r *Runtime) recordSessionRestored(ctx context.Context, chatID, newSessionID string) (*threads.ThreadEventRow, bool, error) {
+	if r.sessionRestoredRecorder != nil {
+		return r.sessionRestoredRecorder(ctx, chatID, newSessionID)
+	}
+	return r.store.RecordSessionRestored(ctx, chatID, newSessionID)
+}
+
+func (r *Runtime) finishCommand(ctx context.Context, chatID, orgID, userID, commandID, invocationID, terminalStatus string) (bool, error) {
+	if r.commandFinisher != nil {
+		return r.commandFinisher(ctx, chatID, orgID, userID, commandID, invocationID, terminalStatus)
+	}
+	return r.store.FinishCommand(ctx, chatID, orgID, userID, commandID, invocationID, terminalStatus)
+}
+
+func (r *Runtime) claimCanceling(commandID string) bool {
+	if commandID == "" {
+		return true
+	}
+	r.cancelingMu.Lock()
+	defer r.cancelingMu.Unlock()
+	if _, exists := r.canceling[commandID]; exists {
+		return false
+	}
+	r.canceling[commandID] = struct{}{}
+	return true
+}
+
+func (r *Runtime) releaseCanceling(commandID string) {
+	if commandID == "" {
+		return
+	}
+	r.cancelingMu.Lock()
+	delete(r.canceling, commandID)
+	r.cancelingMu.Unlock()
+}
+
+func (r *Runtime) ensureCancelRetry(cmd *threads.KagentCommand, cancelSent bool) {
+	if cmd == nil || r.ctx.Err() != nil {
+		return
+	}
+	if !r.claimCanceling(cmd.ID) {
+		return
+	}
+	cp := cloneKagentCommand(cmd)
+	r.spawn(func() {
+		defer r.releaseCanceling(cp.ID)
+		r.cancelRetryLoop(cp, cancelSent)
+	})
+}
+
+func (r *Runtime) cancelRetryLoop(cmd *threads.KagentCommand, cancelSent bool) {
+	lookup := r.turnCommandLookup
+	if lookup == nil {
+		lookup = r.store.GetTurnCommand
+	}
+	initialBackoff := r.retryBackoffBase()
+	maxBackoff := max(initialBackoff, 2*time.Second)
+	backoff := initialBackoff
+
+	var knownTaskID string
+	if cmd.KagentTaskID != nil {
+		knownTaskID = *cmd.KagentTaskID
+	}
+
+	trySettle := func(taskID string, task *A2ATask) bool {
+		if task == nil || !IsTerminalState(task.Status.State) {
+			return false
+		}
+		tid := taskID
+		cmd.KagentTaskID = &tid
+		err := r.settle(cmd, task, ParseTaskUsage(task.Metadata))
+		if err == nil {
+			return true
+		}
+		if r.ctx.Err() == nil && !errors.Is(err, errSettleInProgress) {
+			r.logger.Warn("background cancel settlement failed; retrying",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "task_id", taskID, "err", err)
+		}
+		return false
+	}
+
+	for r.ctx.Err() == nil {
+		cur, err := lookup(r.ctx, cmd.ID, cmd.ChatID)
+		if err != nil {
+			if r.ctx.Err() != nil {
+				return
+			}
+			r.logger.Warn("background cancel command lookup failed; retrying",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+		} else {
+			if cur == nil || cur.Status != "running" {
+				return
+			}
+			if cur.KagentTaskID != nil && *cur.KagentTaskID != "" {
+				knownTaskID = *cur.KagentTaskID
+			}
+		}
+
+		if knownTaskID != "" && cmd.KagentTarget != "" {
+			bearer := r.bearerFor(r.ctx, cmd.OrgID, cmd.UserID)
+			if !cancelSent {
+				task, cerr := r.client.CancelTask(r.ctx, cmd.KagentTarget, knownTaskID, bearer, r.traceparentFor(cmd.ID))
+				if cerr != nil {
+					if r.ctx.Err() != nil {
+						return
+					}
+					r.logger.Warn("background cancel kagent task failed; retrying",
+						"chat_id", cmd.ChatID, "command_id", cmd.ID, "task_id", knownTaskID, "err", cerr)
+					if curTask, gerr := r.client.GetTask(r.ctx, cmd.KagentTarget, knownTaskID, bearer, r.traceparentFor(cmd.ID)); gerr == nil && curTask != nil && IsTerminalState(curTask.Status.State) {
+						if trySettle(knownTaskID, curTask) {
+							return
+						}
+					}
+					r.sleep(backoff)
+					backoff = min(backoff*2, maxBackoff)
+					continue
+				}
+				cancelSent = true
+				backoff = initialBackoff
+				if trySettle(knownTaskID, task) {
+					return
+				}
+			} else {
+				task, gerr := r.client.GetTask(r.ctx, cmd.KagentTarget, knownTaskID, bearer, r.traceparentFor(cmd.ID))
+				if gerr != nil {
+					if r.ctx.Err() != nil {
+						return
+					}
+					r.logger.Warn("background cancel GetTask failed; retrying",
+						"chat_id", cmd.ChatID, "command_id", cmd.ID, "task_id", knownTaskID, "err", gerr)
+					r.sleep(backoff)
+					backoff = min(backoff*2, maxBackoff)
+					continue
+				}
+				if trySettle(knownTaskID, task) {
+					return
+				}
+			}
+		}
+
+		r.sleep(backoff)
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
 func (r *Runtime) cancelAndAwaitSettlement(ctx context.Context, cmd *threads.KagentCommand) error {
+	lookup := r.turnCommandLookup
+	if lookup == nil {
+		lookup = r.store.GetTurnCommand
+	}
+
 	cancelSent := false
+	cancelBackoff := r.retryBackoffBase()
+	maxCancelBackoff := max(cancelBackoff, time.Second)
+	var nextCancelAt time.Time
+	var knownTaskID string
+	if cmd.KagentTaskID != nil {
+		knownTaskID = *cmd.KagentTaskID
+	}
+
+	trySettle := func(taskID string, task *A2ATask) bool {
+		if task == nil || !IsTerminalState(task.Status.State) {
+			return false
+		}
+		tid := taskID
+		cmd.KagentTaskID = &tid
+		return r.settle(cmd, task, ParseTaskUsage(task.Metadata)) == nil
+	}
+
 	tryCancel := func(taskID string) bool {
 		if taskID == "" || cmd.KagentTarget == "" {
 			return false
 		}
 		bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
 		task, err := r.client.CancelTask(ctx, cmd.KagentTarget, taskID, bearer, r.traceparentFor(cmd.ID))
-		cancelSent = true
-		if err == nil && task != nil && IsTerminalState(task.Status.State) {
-			tid := taskID
-			cmd.KagentTaskID = &tid
-			if serr := r.settle(cmd, task, ParseTaskUsage(task.Metadata)); serr != nil {
-				return false
+		if err != nil {
+			r.logger.Warn("cancel kagent task failed; will retry",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "task_id", taskID, "err", err)
+			nextCancelAt = time.Now().Add(cancelBackoff)
+			cancelBackoff = min(cancelBackoff*2, maxCancelBackoff)
+			if curTask, gerr := r.client.GetTask(ctx, cmd.KagentTarget, taskID, bearer, r.traceparentFor(cmd.ID)); gerr == nil && curTask != nil && IsTerminalState(curTask.Status.State) {
+				return trySettle(taskID, curTask)
 			}
-			return true
+			return false
 		}
-		return false
+		cancelSent = true
+		return trySettle(taskID, task)
 	}
 
-	if cmd.KagentTaskID != nil && *cmd.KagentTaskID != "" {
-		if tryCancel(*cmd.KagentTaskID) {
+	if knownTaskID != "" {
+		if tryCancel(knownTaskID) {
 			return nil
 		}
 	}
-	// Wait for LinkTask (if admission was still in flight) and terminal settlement.
-	deadline := time.NewTimer(5 * time.Second)
+
+	waitTimeout := r.cancelWaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = 5 * time.Second
+	}
+	// Wait for LinkTask (if admission was still in flight), cancellation retries, and terminal settlement.
+	deadline := time.NewTimer(waitTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		cur, err := r.store.GetTurnCommand(ctx, cmd.ID, cmd.ChatID)
-		if err != nil || cur == nil || cur.Status != "running" {
-			return nil
+		cur, err := lookup(ctx, cmd.ID, cmd.ChatID)
+		if err != nil {
+			if ctx.Err() != nil {
+				if r.ctx.Err() == nil {
+					if knownTaskID != "" {
+						tid := knownTaskID
+						cmd.KagentTaskID = &tid
+					}
+					r.ensureCancelRetry(cmd, cancelSent)
+				}
+				return ctx.Err()
+			}
+			r.logger.Warn("cancel await command lookup failed; retrying",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+		} else {
+			if cur == nil || cur.Status != "running" {
+				return nil
+			}
+			if cur.KagentTaskID != nil && *cur.KagentTaskID != "" {
+				knownTaskID = *cur.KagentTaskID
+				tid := knownTaskID
+				cmd.KagentTaskID = &tid
+			}
 		}
-		if cur.KagentTaskID != nil && *cur.KagentTaskID != "" && cmd.KagentTarget != "" {
+
+		if knownTaskID != "" && cmd.KagentTarget != "" {
 			if !cancelSent {
-				if tryCancel(*cur.KagentTaskID) {
-					return nil
+				if nextCancelAt.IsZero() || !time.Now().Before(nextCancelAt) {
+					if tryCancel(knownTaskID) {
+						return nil
+					}
 				}
 			} else {
 				bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
-				if task, err := r.client.GetTask(ctx, cmd.KagentTarget, *cur.KagentTaskID, bearer, r.traceparentFor(cmd.ID)); err == nil && task != nil && IsTerminalState(task.Status.State) {
-					cmd.KagentTaskID = cur.KagentTaskID
-					return r.settle(cmd, task, ParseTaskUsage(task.Metadata))
+				if task, gerr := r.client.GetTask(ctx, cmd.KagentTarget, knownTaskID, bearer, r.traceparentFor(cmd.ID)); gerr == nil && task != nil && IsTerminalState(task.Status.State) {
+					if trySettle(knownTaskID, task) {
+						return nil
+					}
 				}
 			}
 		}
 		select {
 		case <-ctx.Done():
+			if r.ctx.Err() == nil {
+				if knownTaskID != "" {
+					tid := knownTaskID
+					cmd.KagentTaskID = &tid
+				}
+				r.ensureCancelRetry(cmd, cancelSent)
+			}
 			return ctx.Err()
 		case <-r.ctx.Done():
 			return r.ctx.Err()
 		case <-deadline.C:
+			if knownTaskID != "" {
+				tid := knownTaskID
+				cmd.KagentTaskID = &tid
+			}
+			r.ensureCancelRetry(cmd, cancelSent)
 			return nil
 		case <-ticker.C:
 		}
@@ -451,34 +776,389 @@ func (r *Runtime) spawn(fn func()) {
 }
 
 func (r *Runtime) drainAsync(chatID string) {
-	if r.ctx.Err() != nil {
+	if chatID == "" || r.ctx.Err() != nil {
 		return
 	}
+	r.drainingMu.Lock()
+	if _, active := r.draining[chatID]; active {
+		r.draining[chatID] = true
+		r.drainingMu.Unlock()
+		return
+	}
+	r.draining[chatID] = false
+	r.drainingMu.Unlock()
 	r.spawn(func() {
 		r.drain(chatID)
 	})
 }
 
+func (r *Runtime) admitNextWithRetry(chatID string) (*threads.KagentCommand, bool) {
+	backoff := r.retryBackoffBase()
+	maxBackoff := max(backoff, 2*time.Second)
+	for r.ctx.Err() == nil {
+		cmd, err := r.admitNextKagent(r.ctx, chatID)
+		if err == nil {
+			return cmd, true
+		}
+		if r.ctx.Err() != nil {
+			return nil, false
+		}
+		r.logger.Warn("admit next kagent command failed; retrying",
+			"chat_id", chatID, "backoff", backoff, "err", err)
+		r.sleep(backoff)
+		backoff = min(backoff*2, maxBackoff)
+	}
+	return nil, false
+}
+
 func (r *Runtime) drain(chatID string) {
-	if r.ctx.Err() != nil {
+	for {
+		cmd, ok := r.admitNextWithRetry(chatID)
+		if !ok {
+			r.drainingMu.Lock()
+			delete(r.draining, chatID)
+			r.drainingMu.Unlock()
+			return
+		}
+		if cmd != nil {
+			r.drainingMu.Lock()
+			dirty := r.draining[chatID]
+			if !dirty {
+				delete(r.draining, chatID)
+				r.drainingMu.Unlock()
+				r.executeCommand(cmd)
+				return
+			}
+			r.draining[chatID] = false
+			r.drainingMu.Unlock()
+			r.spawn(func() {
+				r.executeCommand(cmd)
+			})
+			continue
+		}
+		r.drainingMu.Lock()
+		if r.draining[chatID] {
+			r.draining[chatID] = false
+			r.drainingMu.Unlock()
+			continue
+		}
+		delete(r.draining, chatID)
+		r.drainingMu.Unlock()
 		return
 	}
-	cmd, err := r.store.AdmitNextKagent(r.ctx, chatID)
-	if err != nil {
-		r.logger.Warn("admit next kagent command failed", "chat_id", chatID, "err", err)
+}
+
+type streamLinkage struct {
+	rt                  *Runtime
+	cmd                 *threads.KagentCommand
+	target              string
+	bearer              string
+	traceparent         string
+	originalSessionID   string
+	preserveChatBinding bool
+
+	persistMu sync.Mutex
+
+	mu                sync.Mutex
+	observedTaskID    string
+	observedContextID string
+	linkedTaskID      string
+	linkedContextID   string
+	sessionReplacedID string
+	sessionRestoredID string
+	titleSynced       bool
+	stopChecked       bool
+	retryCancel       context.CancelFunc
+	retryWg           sync.WaitGroup
+}
+
+func newStreamLinkage(
+	rt *Runtime,
+	cmd *threads.KagentCommand,
+	target, bearer, traceparent, originalSessionID string,
+	preserveChatBinding bool,
+) *streamLinkage {
+	return &streamLinkage{
+		rt:                  rt,
+		cmd:                 cmd,
+		target:              target,
+		bearer:              bearer,
+		traceparent:         traceparent,
+		originalSessionID:   originalSessionID,
+		preserveChatBinding: preserveChatBinding,
+	}
+}
+
+func (l *streamLinkage) hasPendingLocked() bool {
+	if !l.preserveChatBinding && l.observedContextID != "" && l.originalSessionID != "" && l.observedContextID != l.originalSessionID {
+		if l.sessionReplacedID != l.observedContextID || l.sessionRestoredID != l.observedContextID {
+			return true
+		}
+	}
+	if l.observedTaskID != "" && l.observedContextID != "" {
+		if l.linkedTaskID != l.observedTaskID || l.linkedContextID != l.observedContextID {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *streamLinkage) tryPersist(ctx context.Context) error {
+	l.persistMu.Lock()
+	defer l.persistMu.Unlock()
+
+	l.mu.Lock()
+	obsTask := l.observedTaskID
+	obsCtx := l.observedContextID
+	origSess := l.originalSessionID
+	replacedID := l.sessionReplacedID
+	restoredID := l.sessionRestoredID
+	linkedTask := l.linkedTaskID
+	linkedCtx := l.linkedContextID
+	titleSynced := l.titleSynced
+	stopChecked := l.stopChecked
+	l.mu.Unlock()
+
+	var firstErr error
+
+	// 1. Replacement Session persistence (when upstream moved to a different Session).
+	if !l.preserveChatBinding && obsCtx != "" && origSess != "" && obsCtx != origSess {
+		if replacedID != obsCtx {
+			if err := l.rt.replaceKagentSession(ctx, l.cmd.ChatID, l.target, obsCtx); err != nil {
+				if isNonRetryablePGError(err) {
+					l.rt.logger.Error("replace kagent session failed with non-retryable constraint error",
+						"chat_id", l.cmd.ChatID, "command_id", l.cmd.ID, "session_id", obsCtx, "err", err)
+					l.mu.Lock()
+					l.sessionReplacedID = obsCtx
+					l.mu.Unlock()
+					replacedID = obsCtx
+				} else {
+					l.rt.logger.Warn("replace kagent session failed; will retry",
+						"chat_id", l.cmd.ChatID, "command_id", l.cmd.ID, "session_id", obsCtx, "err", err)
+					firstErr = err
+				}
+			} else {
+				l.mu.Lock()
+				l.sessionReplacedID = obsCtx
+				l.mu.Unlock()
+				replacedID = obsCtx
+			}
+		}
+		if replacedID == obsCtx && restoredID != obsCtx {
+			if _, _, err := l.rt.recordSessionRestored(ctx, l.cmd.ChatID, obsCtx); err != nil {
+				if isNonRetryablePGError(err) {
+					l.rt.logger.Error("record session restored event failed with non-retryable constraint error",
+						"chat_id", l.cmd.ChatID, "command_id", l.cmd.ID, "session_id", obsCtx, "err", err)
+					l.mu.Lock()
+					l.sessionRestoredID = obsCtx
+					l.mu.Unlock()
+				} else {
+					l.rt.logger.Warn("record session restored event failed; will retry",
+						"chat_id", l.cmd.ChatID, "command_id", l.cmd.ID, "session_id", obsCtx, "err", err)
+					if firstErr == nil {
+						firstErr = err
+					}
+				}
+			} else {
+				l.mu.Lock()
+				l.sessionRestoredID = obsCtx
+				l.mu.Unlock()
+			}
+		}
+	}
+
+	// 2. Task & Session linkage persistence.
+	if obsTask != "" && obsCtx != "" && (linkedTask != obsTask || linkedCtx != obsCtx) {
+		var err error
+		if l.preserveChatBinding {
+			err = l.rt.linkCommandTaskOnly(ctx, l.cmd.ChatID, l.cmd.ID, obsCtx, obsTask)
+		} else {
+			err = l.rt.linkTask(ctx, l.cmd.ChatID, l.cmd.OrgID, l.cmd.ID, l.target, obsCtx, obsTask)
+		}
+		if err != nil {
+			if isNonRetryablePGError(err) {
+				l.rt.logger.Error("persist kagent task linkage failed with non-retryable constraint error",
+					"chat_id", l.cmd.ChatID, "command_id", l.cmd.ID, "task_id", obsTask, "session_id", obsCtx,
+					"preserve_chat_binding", l.preserveChatBinding, "err", err)
+				l.mu.Lock()
+				l.linkedTaskID = obsTask
+				l.linkedContextID = obsCtx
+				l.mu.Unlock()
+				linkedTask = obsTask
+			} else {
+				l.rt.logger.Warn("persist kagent task linkage failed; will retry",
+					"chat_id", l.cmd.ChatID, "command_id", l.cmd.ID, "task_id", obsTask, "session_id", obsCtx,
+					"preserve_chat_binding", l.preserveChatBinding, "err", err)
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		} else {
+			syncTitle := false
+			l.mu.Lock()
+			l.linkedTaskID = obsTask
+			l.linkedContextID = obsCtx
+			if l.originalSessionID == "" {
+				l.originalSessionID = obsCtx
+			}
+			if !l.preserveChatBinding && !titleSynced {
+				l.titleSynced = true
+				syncTitle = true
+			}
+			l.mu.Unlock()
+			linkedTask = obsTask
+			if syncTitle {
+				l.rt.SyncTitle(l.cmd.ChatID)
+			}
+		}
+	}
+
+	// 3. Once task linkage is durably persisted, check whether Stop was requested in flight.
+	if linkedTask != "" && !stopChecked {
+		if cur, cerr := l.rt.store.GetTurnCommand(ctx, l.cmd.ID, l.cmd.ChatID); cerr == nil {
+			l.mu.Lock()
+			l.stopChecked = true
+			l.mu.Unlock()
+			if cur != nil {
+				var cp threads.TurnPayload
+				if json.Unmarshal(cur.Payload, &cp) == nil && cp.KagentStopRequested {
+					task, cancelErr := l.rt.client.CancelTask(ctx, l.target, linkedTask, l.bearer, l.traceparent)
+					if cancelErr != nil || task == nil || !IsTerminalState(task.Status.State) {
+						cmdCopy := cloneKagentCommand(l.cmd)
+						tid := linkedTask
+						cmdCopy.KagentTaskID = &tid
+						l.rt.ensureCancelRetry(cmdCopy, cancelErr == nil)
+					}
+				}
+			}
+		}
+	}
+
+	return firstErr
+}
+
+func (l *streamLinkage) startBackgroundRetry(parentCtx context.Context) {
+	l.mu.Lock()
+	if l.retryCancel != nil || !l.hasPendingLocked() || parentCtx.Err() != nil {
+		l.mu.Unlock()
 		return
 	}
-	if cmd == nil {
+	retryCtx, cancel := context.WithCancel(parentCtx)
+	l.retryCancel = cancel
+	l.retryWg.Add(1)
+	l.mu.Unlock()
+
+	l.rt.spawn(func() {
+		defer l.retryWg.Done()
+		defer func() {
+			l.mu.Lock()
+			l.retryCancel = nil
+			l.mu.Unlock()
+			cancel()
+		}()
+		backoff := l.rt.retryBackoffBase()
+		maxBackoff := max(backoff, 2*time.Second)
+		for retryCtx.Err() == nil {
+			t := time.NewTimer(backoff)
+			select {
+			case <-retryCtx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			if retryCtx.Err() != nil {
+				return
+			}
+			if err := l.tryPersist(retryCtx); err == nil {
+				l.mu.Lock()
+				stillPending := l.hasPendingLocked()
+				l.mu.Unlock()
+				if !stillPending {
+					return
+				}
+			}
+			backoff = min(backoff*2, maxBackoff)
+		}
+	})
+}
+
+func (l *streamLinkage) stopBackgroundRetry() {
+	l.mu.Lock()
+	cancel := l.retryCancel
+	l.retryCancel = nil
+	l.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	l.retryWg.Wait()
+}
+
+func (l *streamLinkage) resetForFreshSession() {
+	l.stopBackgroundRetry()
+	l.mu.Lock()
+	l.observedTaskID = ""
+	l.observedContextID = ""
+	l.linkedTaskID = ""
+	l.linkedContextID = ""
+	l.stopChecked = false
+	l.mu.Unlock()
+}
+
+func (l *streamLinkage) onUpdate(ctx context.Context, taskID, ctxID string) {
+	l.mu.Lock()
+	if taskID != "" {
+		l.observedTaskID = taskID
+	}
+	if ctxID != "" {
+		l.observedContextID = ctxID
+	}
+	pending := l.hasPendingLocked()
+	l.mu.Unlock()
+
+	if !pending {
 		return
 	}
-	r.executeCommand(cmd)
+	if err := l.tryPersist(ctx); err != nil && ctx.Err() == nil {
+		l.startBackgroundRetry(ctx)
+	}
+}
+
+func (l *streamLinkage) ensurePersisted(ctx context.Context) (string, bool) {
+	l.stopBackgroundRetry()
+
+	backoff := l.rt.retryBackoffBase()
+	maxBackoff := max(backoff, 2*time.Second)
+	for ctx.Err() == nil {
+		l.mu.Lock()
+		pending := l.hasPendingLocked()
+		obsTask := l.observedTaskID
+		l.mu.Unlock()
+		if !pending {
+			return obsTask, true
+		}
+		if err := l.tryPersist(ctx); err == nil {
+			l.mu.Lock()
+			stillPending := l.hasPendingLocked()
+			obsTask = l.observedTaskID
+			l.mu.Unlock()
+			if !stillPending {
+				return obsTask, true
+			}
+		}
+		if ctx.Err() != nil {
+			return "", false
+		}
+		l.rt.sleep(backoff)
+		backoff = min(backoff*2, maxBackoff)
+	}
+	return "", false
 }
 
 func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	ctx := r.ctx
 	session, err := r.store.GetSession(ctx, cmd.OrgID, cmd.ChatID)
 	if err != nil {
-		_ = r.settle(cmd, nil, TaskUsage{})
+		r.settleWithRetry(cmd, nil, TaskUsage{}, "")
 		return
 	}
 	target := strings.TrimSpace(cmd.KagentTarget)
@@ -490,7 +1170,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 		target = strings.TrimSpace(*session.Agent)
 	}
 	if target == "" {
-		_ = r.settle(cmd, nil, TaskUsage{})
+		r.settleWithRetry(cmd, nil, TaskUsage{}, "")
 		return
 	}
 	cmd.KagentTarget = target
@@ -521,7 +1201,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 		}
 		r.logger.Error("persist user_message failed; aborting upstream dispatch",
 			"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
-		_ = r.settleFailed(cmd, "failed to persist user message before dispatch")
+		r.settleWithRetry(cmd, nil, TaskUsage{}, "failed to persist user message before dispatch")
 		return
 	}
 
@@ -574,63 +1254,24 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
 	traceparent := r.traceparentFor(cmd.ID)
 	acc := newStreamAccumulator()
+	linkage := newStreamLinkage(r, cmd, target, bearer, traceparent, sessionID, preserveChatBinding)
+	defer linkage.stopBackgroundRetry()
 
-	streamErr := r.client.SendStreamingMessage(ctx, target, msg, bearer, traceparent, func(update A2AUpdate) error {
+	handleUpdate := func(update A2AUpdate) error {
 		taskID, ctxID := extractUpdateIDs(update)
-		if !preserveChatBinding && ctxID != "" && sessionID != "" && ctxID != sessionID {
-			// Upstream moved to a replacement Session: record one durable restoration event (G05).
-			_ = r.store.ReplaceKagentSession(ctx, cmd.ChatID, target, ctxID)
-			_, _, _ = r.store.RecordSessionRestored(ctx, cmd.ChatID, ctxID)
-			sessionID = ctxID
-		}
-		if (cmd.KagentTaskID == nil || *cmd.KagentTaskID == "") && taskID != "" && ctxID != "" {
-			if preserveChatBinding {
-				_ = r.store.LinkCommandTaskOnly(ctx, cmd.ChatID, cmd.ID, ctxID, taskID)
-			} else {
-				_ = r.store.LinkTask(ctx, cmd.ChatID, cmd.OrgID, cmd.ID, target, ctxID, taskID)
-			}
-			tid := taskID
-			cmd.KagentTaskID = &tid
-			if sessionID == "" {
-				sessionID = ctxID
-			}
-			if !preserveChatBinding {
-				r.SyncTitle(cmd.ChatID)
-			}
-			if cur, cerr := r.store.GetTurnCommand(ctx, cmd.ID, cmd.ChatID); cerr == nil && cur != nil {
-				var cp threads.TurnPayload
-				if json.Unmarshal(cur.Payload, &cp) == nil && cp.KagentStopRequested {
-					_, _ = r.client.CancelTask(ctx, target, taskID, bearer, traceparent)
-				}
-			}
-		}
+		linkage.onUpdate(ctx, taskID, ctxID)
 		r.observeUpdate(ctx, cmd, update, acc)
 		return nil
-	})
+	}
+
+	streamErr := r.client.SendStreamingMessage(ctx, target, msg, bearer, traceparent, handleUpdate)
 
 	// If the upstream Session went missing (G05), create/re-send on a fresh Session and record restoration event.
 	if !preserveChatBinding && errors.Is(streamErr, ErrSessionNotFound) && sessionID != "" {
+		linkage.resetForFreshSession()
 		msg.ContextID = ""
 		acc = newStreamAccumulator()
-		streamErr = r.client.SendStreamingMessage(ctx, target, msg, bearer, traceparent, func(update A2AUpdate) error {
-			taskID, ctxID := extractUpdateIDs(update)
-			if !preserveChatBinding && ctxID != "" && ctxID != sessionID {
-				_ = r.store.ReplaceKagentSession(ctx, cmd.ChatID, target, ctxID)
-				_, _, _ = r.store.RecordSessionRestored(ctx, cmd.ChatID, ctxID)
-				sessionID = ctxID
-			}
-			if (cmd.KagentTaskID == nil || *cmd.KagentTaskID == "") && taskID != "" && ctxID != "" {
-				if preserveChatBinding {
-					_ = r.store.LinkCommandTaskOnly(ctx, cmd.ChatID, cmd.ID, ctxID, taskID)
-				} else {
-					_ = r.store.LinkTask(ctx, cmd.ChatID, cmd.OrgID, cmd.ID, target, ctxID, taskID)
-				}
-				tid := taskID
-				cmd.KagentTaskID = &tid
-			}
-			r.observeUpdate(ctx, cmd, update, acc)
-			return nil
-		})
+		streamErr = r.client.SendStreamingMessage(ctx, target, msg, bearer, traceparent, handleUpdate)
 	}
 
 	if streamErr != nil && ctx.Err() == nil {
@@ -638,6 +1279,15 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 	}
 	if ctx.Err() != nil {
 		return
+	}
+
+	linkedTaskID, ok := linkage.ensurePersisted(ctx)
+	if !ok {
+		return
+	}
+	if linkedTaskID != "" {
+		tid := linkedTaskID
+		cmd.KagentTaskID = &tid
 	}
 
 	// Check if Task paused for HITL (approval or ask_user).
@@ -648,7 +1298,7 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 
 	if acc.finalTask != nil && IsTerminalState(acc.finalTask.Status.State) {
 		settledTask, usage := r.finalizeTerminalTask(ctx, cmd, bearer, acc)
-		_ = r.settle(cmd, settledTask, usage)
+		r.settleWithRetry(cmd, settledTask, usage, "")
 		return
 	}
 
@@ -1779,7 +2429,7 @@ func (r *Runtime) resumeAfterHITL(ctx context.Context, cmd *threads.KagentComman
 	}
 	if acc.finalTask != nil && IsTerminalState(acc.finalTask.Status.State) {
 		settledTask, u := r.finalizeTerminalTask(ctx, cmd, bearer, acc)
-		_ = r.settle(cmd, settledTask, u)
+		r.settleWithRetry(cmd, settledTask, u, "")
 		return
 	}
 	if err != nil {
@@ -1888,7 +2538,9 @@ func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bo
 	defer release()
 
 	if cmd.KagentTaskID == nil || *cmd.KagentTaskID == "" {
-		_ = r.settle(cmd, nil, usage)
+		if err := r.settle(cmd, nil, usage); err != nil && r.ctx.Err() == nil {
+			r.settleWithRetryOwned(cmd, nil, usage, "")
+		}
 		return
 	}
 	taskID := *cmd.KagentTaskID
@@ -2016,10 +2668,27 @@ func (r *Runtime) recoverUncertainAdmission(cmd *threads.KagentCommand, sessionI
 		task, err := r.client.FindTask(r.ctx, cmd.KagentTarget, sessionID, cmd.ID, since, bearer, r.traceparentFor(cmd.ID))
 		if err == nil {
 			if task != nil {
+				var linkErr error
 				if preserveChatBinding {
-					_ = r.store.LinkCommandTaskOnly(r.ctx, cmd.ChatID, cmd.ID, task.ContextID, task.ID)
+					linkErr = r.linkCommandTaskOnly(r.ctx, cmd.ChatID, cmd.ID, task.ContextID, task.ID)
 				} else {
-					_ = r.store.LinkTask(r.ctx, cmd.ChatID, cmd.OrgID, cmd.ID, cmd.KagentTarget, task.ContextID, task.ID)
+					linkErr = r.linkTask(r.ctx, cmd.ChatID, cmd.OrgID, cmd.ID, cmd.KagentTarget, task.ContextID, task.ID)
+				}
+				if linkErr != nil {
+					if isNonRetryablePGError(linkErr) {
+						r.logger.Error("recover uncertain admission task linkage failed with non-retryable constraint error",
+							"chat_id", cmd.ChatID, "command_id", cmd.ID, "task_id", task.ID, "err", linkErr)
+					} else {
+						if r.ctx.Err() != nil {
+							return
+						}
+						r.logger.Warn("recover uncertain admission task linkage failed; retrying",
+							"chat_id", cmd.ChatID, "command_id", cmd.ID, "task_id", task.ID, "err", linkErr)
+						absentSince = time.Time{}
+						r.sleep(backoff)
+						backoff = min(backoff*2, 2*time.Second)
+						continue
+					}
 				}
 				tid := task.ID
 				cmd.KagentTaskID = &tid
@@ -2030,7 +2699,7 @@ func (r *Runtime) recoverUncertainAdmission(cmd *threads.KagentCommand, sessionI
 				absentSince = time.Now()
 			}
 			if time.Since(absentSince) >= r.admissionAbsentWindow {
-				_ = r.settle(cmd, nil, TaskUsage{})
+				r.settleWithRetry(cmd, nil, TaskUsage{}, "")
 				return
 			}
 		} else {
@@ -2461,6 +3130,53 @@ func (r *Runtime) persistUserMessage(ctx context.Context, cmd *threads.KagentCom
 	return lastErr
 }
 
+var errSettleInProgress = errors.New("settlement already in progress for command")
+
+// settleWithRetry attempts terminal settlement and, if persistence or FinishCommand
+// fails transiently, retains a retrying observer with bounded exponential backoff
+// until settlement succeeds (or another observer settles the command) or r.ctx closes.
+func (r *Runtime) settleWithRetry(cmd *threads.KagentCommand, task *A2ATask, usage TaskUsage, failureReason string) {
+	if err := r.settleWithFailure(cmd, task, usage, failureReason); err == nil {
+		return
+	} else if r.ctx.Err() != nil {
+		return
+	} else if !errors.Is(err, errSettleInProgress) {
+		r.logger.Warn("terminal settlement failed; retaining retry observer",
+			"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+	}
+	if !r.claimFollowing(cmd.ID) {
+		return
+	}
+	defer r.releaseFollowing(cmd.ID)
+	r.settleWithRetryOwned(cmd, task, usage, failureReason)
+}
+
+func (r *Runtime) settleWithRetryOwned(cmd *threads.KagentCommand, task *A2ATask, usage TaskUsage, failureReason string) {
+	backoff := r.settlementRetryBackoff
+	if backoff <= 0 {
+		backoff = 250 * time.Millisecond
+	}
+	maxBackoff := max(backoff, 2*time.Second)
+	for r.ctx.Err() == nil {
+		r.sleep(backoff)
+		if r.ctx.Err() != nil {
+			return
+		}
+		err := r.settleWithFailure(cmd, task, usage, failureReason)
+		if err == nil {
+			return
+		}
+		if r.ctx.Err() != nil {
+			return
+		}
+		if !errors.Is(err, errSettleInProgress) {
+			r.logger.Warn("terminal settlement retry failed; retrying",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+		}
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
 func (r *Runtime) settleFailed(cmd *threads.KagentCommand, reason string) error {
 	return r.settleWithFailure(cmd, nil, TaskUsage{}, reason)
 }
@@ -2477,7 +3193,7 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 	r.settlingMu.Lock()
 	if _, active := r.settling[cmd.ID]; active {
 		r.settlingMu.Unlock()
-		return nil
+		return errSettleInProgress
 	}
 	r.settling[cmd.ID] = struct{}{}
 	r.settlingMu.Unlock()
@@ -2628,7 +3344,7 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 		return persistErr
 	}
 
-	transitioned, err := r.store.FinishCommand(ctx, cmd.ChatID, cmd.OrgID, cmd.UserID, cmd.ID, cmd.InvocationID, terminalStatus)
+	transitioned, err := r.finishCommand(ctx, cmd.ChatID, cmd.OrgID, cmd.UserID, cmd.ID, cmd.InvocationID, terminalStatus)
 	if err != nil {
 		r.logger.Warn("finish turn command failed", "command_id", cmd.ID, "err", err)
 		return err
