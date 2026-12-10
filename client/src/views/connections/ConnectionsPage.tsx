@@ -37,7 +37,7 @@ function StatusIndicator({ conn }: { conn: MemberConnection }) {
     conn.status === "connected"
       ? { dot: "bg-emerald-500", text: "Connected", tone: "text-emerald-700 dark:text-emerald-400" }
       : conn.status === "org_managed"
-        ? { dot: "bg-emerald-500/70", text: "Org-managed", tone: "text-muted-foreground" }
+        ? { dot: "bg-emerald-500/70", text: "Shared", tone: "text-muted-foreground" }
         : conn.status === "expired"
           ? { dot: "bg-destructive", text: "Expired", tone: "text-destructive" }
           : conn.status === "error"
@@ -293,7 +293,7 @@ export function ConnectionsPage() {
 
       <div className="work-page-content space-y-2 pb-2">
         <p className="text-sm text-muted-foreground">
-          Connect your personal accounts for tools assigned to your teams. Tokens stay encrypted in Guild Gateway.
+          Connect your accounts so assistants and apps can work with your tools.
         </p>
         {connections.length > 3 && (
           <Input
@@ -324,8 +324,8 @@ export function ConnectionsPage() {
           ) : connections.length === 0 ? (
             <EmptyState
               icon={Plug}
-              title="No integrations assigned yet"
-              hint="Your workspace administrator configures integrations and team requirements in the Control Center."
+              title="No connections available yet"
+              hint="Your organization administrator sets up available tools and team connections."
             />
           ) : groups.length === 0 ? (
             <EmptyState icon={Plug} title="No matching connections" />

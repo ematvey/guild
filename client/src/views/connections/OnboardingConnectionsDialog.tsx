@@ -73,8 +73,8 @@ export function OnboardingConnectionsDialog({
             <Plug className="size-4 text-primary" /> Connect your team integrations
           </DialogTitle>
           <DialogDescription>
-            Your Keycloak teams require {requiredMissingCount} personal{" "}
-            {requiredMissingCount === 1 ? "account" : "accounts"} so agents and apps can act with your own permissions.
+            Connect {requiredMissingCount} required {requiredMissingCount === 1 ? "account" : "accounts"} for your team
+            so assistants and apps can act on your behalf.
           </DialogDescription>
         </DialogHeader>
 

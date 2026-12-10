@@ -72,13 +72,12 @@ function AccessStatusBadge({
 
 function TeamAccessSimulationPanel({ teams }: { teams: TeamAppSimulation[] }) {
   if (teams.length === 0) {
-    return <p className="text-sm text-muted-foreground">No Keycloak teams synced yet.</p>;
+    return <p className="text-sm text-muted-foreground">No teams available yet.</p>;
   }
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
-        Simulated check of which Keycloak teams can run this App’s safe read-only data functions based on current
-        Integration audiences and tool curation.
+        Preview of which teams can use this App based on current access settings and required personal connections.
       </p>
       <div className="divide-y divide-border rounded-lg border border-border bg-card">
         {teams.map((t) => (
