@@ -178,10 +178,11 @@ type Runtime struct {
 	sessionReplacer         SessionReplacer
 	sessionRestoredRecorder SessionRestoredRecorder
 	commandFinisher         CommandFinisher
-	pauseEventAppender      PauseEventAppender
-	approvalPolicyLookup    ApprovalPolicyLookup
-	approvalDecisionLookup  ApprovalDecisionLookup
-	approvalRequestChecker  ApprovalRequestChecker
+	pauseEventAppender        PauseEventAppender
+	toolActivityEventAppender PauseEventAppender
+	approvalPolicyLookup      ApprovalPolicyLookup
+	approvalDecisionLookup    ApprovalDecisionLookup
+	approvalRequestChecker    ApprovalRequestChecker
 }
 
 // RuntimeOption configures optional collaborators on Runtime.
@@ -229,6 +230,9 @@ func WithCommandFinisher(fn CommandFinisher) RuntimeOption {
 }
 func WithPauseEventAppender(fn PauseEventAppender) RuntimeOption {
 	return func(r *Runtime) { r.pauseEventAppender = fn }
+}
+func WithToolActivityEventAppender(fn PauseEventAppender) RuntimeOption {
+	return func(r *Runtime) { r.toolActivityEventAppender = fn }
 }
 func WithApprovalPolicyLookup(fn ApprovalPolicyLookup) RuntimeOption {
 	return func(r *Runtime) { r.approvalPolicyLookup = fn }
@@ -1873,12 +1877,20 @@ func extractToolActivity(commandID string, parts []A2APart) []structuredToolActi
 	return out
 }
 
-func (r *Runtime) projectToolActivity(ctx context.Context, cmd *threads.KagentCommand, parts []A2APart) {
+func (r *Runtime) appendToolActivityEvent(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error) {
+	if r.toolActivityEventAppender != nil {
+		return r.toolActivityEventAppender(ctx, chatID, eventID, eventType, payload)
+	}
+	return r.store.AppendEvent(ctx, chatID, eventID, eventType, payload)
+}
+
+func (r *Runtime) projectToolActivity(ctx context.Context, cmd *threads.KagentCommand, parts []A2APart) error {
 	items := extractToolActivity(cmd.ID, parts)
 	if len(items) == 0 {
-		return
+		return nil
 	}
 	turn := r.commandTurn(ctx, cmd)
+	var firstErr error
 	for _, item := range items {
 		switch item.Kind {
 		case "function_call":
@@ -1900,9 +1912,12 @@ func (r *Runtime) projectToolActivity(ctx context.Context, cmd *threads.KagentCo
 				},
 				"model": "",
 			}
-			_, inserted, err := r.store.AppendEvent(ctx, cmd.ChatID, eventID, "assistant_message", payload)
+			_, inserted, err := r.appendToolActivityEvent(ctx, cmd.ChatID, eventID, "assistant_message", payload)
 			if err != nil {
 				r.logger.Warn("persist tool_call event failed", "chat_id", cmd.ChatID, "call_id", item.ToolCallID, "err", err)
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			if inserted && r.markToolStarted(cmd.ID, item.ToolCallID) && r.streamSink != nil {
@@ -1920,9 +1935,12 @@ func (r *Runtime) projectToolActivity(ctx context.Context, cmd *threads.KagentCo
 				"content":  item.Content,
 				"is_error": item.IsError,
 			}
-			_, inserted, err := r.store.AppendEvent(ctx, cmd.ChatID, eventID, "tool_result", payload)
+			_, inserted, err := r.appendToolActivityEvent(ctx, cmd.ChatID, eventID, "tool_result", payload)
 			if err != nil {
 				r.logger.Warn("persist tool_result event failed", "chat_id", cmd.ChatID, "call_id", item.ToolCallID, "err", err)
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			if inserted && r.markToolCompleted(cmd.ID, item.ToolCallID) && r.streamSink != nil {
@@ -1930,6 +1948,7 @@ func (r *Runtime) projectToolActivity(ctx context.Context, cmd *threads.KagentCo
 			}
 		}
 	}
+	return firstErr
 }
 
 func (r *Runtime) syncLiveOutput(ctx context.Context, cmd *threads.KagentCommand, acc *streamAccumulator) {
@@ -2761,7 +2780,18 @@ func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bo
 			continue
 		}
 		if IsInputRequiredState(task.Status.State) {
-			r.projectToolActivity(r.ctx, cmd, taskActivity(task))
+			if toolErr := r.projectToolActivity(r.ctx, cmd, taskActivity(task)); toolErr != nil {
+				if r.ctx.Err() != nil {
+					return
+				}
+				if !isNonRetryablePGError(toolErr) {
+					r.logger.Warn("project tool activity before pause failed; retrying",
+						"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", toolErr)
+					r.sleep(errBackoff)
+					errBackoff = min(errBackoff*2, 2*time.Second)
+					continue
+				}
+			}
 			resumed, pauseErr := r.handlePauseWithRelease(r.ctx, cmd, task, release)
 			if pauseErr != nil {
 				if r.ctx.Err() != nil {
@@ -3434,8 +3464,9 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 		return nil
 	}
 
+	var toolParts []A2APart
 	if task != nil {
-		r.projectToolActivity(ctx, cmd, taskActivity(task))
+		toolParts = taskActivity(task)
 	}
 	turn := r.commandTurn(ctx, cmd)
 
@@ -3490,6 +3521,14 @@ func (r *Runtime) settleWithFailure(cmd *threads.KagentCommand, task *A2ATask, u
 				break
 			}
 			retryBackoff *= 2
+		}
+		if len(toolParts) > 0 {
+			if toolErr := r.projectToolActivity(ctx, cmd, toolParts); toolErr != nil {
+				persistErr = fmt.Errorf("project tool activity: %w", toolErr)
+				r.logger.Warn("persist terminal settlement tool activity failed",
+					"chat_id", cmd.ChatID, "command_id", cmd.ID, "attempt", attempt+1, "err", toolErr)
+				continue
+			}
 		}
 		persistErr = r.persistTerminalSettlement(
 			ctx, cmd, resultEventID, turn, reasoningParts, finalText, usage, usageIn, failed, interrupted, errMsg, outcome,

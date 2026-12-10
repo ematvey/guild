@@ -7622,3 +7622,212 @@ func TestHandlePauseRetriesTransientPersistenceFailures(t *testing.T) {
 		})
 	})
 }
+
+// TestSettleRetriesToolActivityPersistenceBeforeCompleting verifies Finding #81:
+// transient AppendEvent failures for tool_call/tool_result events prevent premature
+// terminal settlement and are retried by settleWithRetry until tool history is durably
+// committed before the final answer and command completion (and next queued turn drain).
+func TestSettleRetriesToolActivityPersistenceBeforeCompleting(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+
+	chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	const (
+		sessionID  = "sess-tool-settle-retry-1"
+		reply1Text = "Completed after persisting tool history."
+		reply2Text = "Turn 2 drained after tool history settlement."
+	)
+	msg1 := crypto.UUIDv7()
+	msg2 := crypto.UUIDv7()
+	task1ID := "task-tool-settle-1"
+	task2ID := "task-tool-settle-2"
+
+	turn1Started := make(chan struct{})
+	releaseTurn1 := make(chan struct{})
+	var turn1Once sync.Once
+	var toolAttempts atomic.Int32
+	var toolResultAttempts atomic.Int32
+	toolOutage := atomic.Bool{}
+	toolOutage.Store(true)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "SendStreamingMessage" {
+			return
+		}
+		var p struct {
+			Message kagent.A2AMessage `json:"message"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		w.Header().Set("Content-Type", "text/event-stream")
+
+		if p.Message.MessageID == msg1 {
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        task1ID,
+					ContextID: sessionID,
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+				},
+			})
+			turn1Once.Do(func() { close(turn1Started) })
+			select {
+			case <-releaseTurn1:
+			case <-r.Context().Done():
+				return
+			}
+			// Emit terminal Task containing both function_call + function_response + final answer.
+			writeSSE(w, kagent.A2AUpdate{
+				Task: &kagent.A2ATask{
+					ID:        task1ID,
+					ContextID: sessionID,
+					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+					History: []kagent.A2AMessage{
+						{
+							Role: "ROLE_AGENT",
+							Parts: []kagent.A2APart{
+								{
+									Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_call"},
+									Data: map[string]any{
+										"id":   "fc-1",
+										"name": "search_docs",
+										"args": map[string]any{"q": "billing"},
+									},
+								},
+								{
+									Metadata: map[string]any{"kagent.dev/a2a/part-type": "function_response"},
+									Data: map[string]any{
+										"id":       "fc-1",
+										"name":     "search_docs",
+										"response": map[string]any{"hits": 3},
+									},
+								},
+							},
+						},
+					},
+					Artifacts: []kagent.A2AArtifact{{
+						ArtifactID: "a1",
+						Parts:      []kagent.A2APart{{Text: reply1Text}},
+					}},
+				},
+			})
+			return
+		}
+
+		writeSSE(w, kagent.A2AUpdate{
+			Task: &kagent.A2ATask{
+				ID:        task2ID,
+				ContextID: sessionID,
+				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+				Artifacts: []kagent.A2AArtifact{{
+					ArtifactID: "a2",
+					Parts:      []kagent.A2APart{{Text: reply2Text}},
+				}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	rt := kagent.NewRuntime(
+		env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+		kagent.WithPersistRetryBackoff(10*time.Millisecond),
+		kagent.WithSettlementRetryBackoff(25*time.Millisecond),
+		kagent.WithToolActivityEventAppender(func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error) {
+			toolAttempts.Add(1)
+			if eventType == "tool_result" {
+				toolResultAttempts.Add(1)
+			}
+			if toolOutage.Load() {
+				return nil, false, errors.New("simulated transient DB outage persisting tool history")
+			}
+			return env.store.AppendEvent(ctx, chatID, eventID, eventType, payload)
+		}),
+	)
+	defer rt.Close()
+
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msg1, Content: "turn 1 with tool call and result",
+	}); err != nil {
+		t.Fatalf("Submit 1: %v", err)
+	}
+	select {
+	case <-turn1Started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for turn 1 to start")
+	}
+	if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msg2, Content: "queued turn 2",
+	}); err != nil {
+		t.Fatalf("Submit 2: %v", err)
+	}
+
+	close(releaseTurn1)
+
+	// Wait until more than settle's 3 bounded attempts have failed during the simulated outage,
+	// confirming settlement stays pending (neither final answer nor command completion committed).
+	waitUntil(t, 5*time.Second, "tool activity attempts exceed initial settle retries", func() bool {
+		return toolResultAttempts.Load() >= 5
+	})
+	cmd1, err := env.store.GetTurnCommand(ctx, msg1, chat.ID)
+	if err != nil {
+		t.Fatalf("GetTurnCommand 1: %v", err)
+	}
+	if cmd1 == nil || cmd1.Status != "running" {
+		t.Fatalf("expected msg1 to remain running while tool history fails to persist, got %+v", cmd1)
+	}
+	var prematureAnswer bool
+	if err := pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM thread_events WHERE id = $1::uuid)`,
+		threads.KagentEventID("result:"+msg1),
+	).Scan(&prematureAnswer); err != nil {
+		t.Fatalf("check premature answer: %v", err)
+	}
+	if prematureAnswer {
+		t.Fatal("final assistant answer must not commit while tool history persistence is failing")
+	}
+
+	// End simulated outage: background settlement retry must commit tool_call, tool_result,
+	// final answer, complete msg1, and drain queued msg2.
+	toolOutage.Store(false)
+
+	waitUntil(t, 5*time.Second, "turn 1 completed after tool history recovery", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msg1, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+	waitUntil(t, 5*time.Second, "queued turn 2 completed after recovery", func() bool {
+		c, _ := env.store.GetTurnCommand(ctx, msg2, chat.ID)
+		return c != nil && c.Status == "completed"
+	})
+
+	toolCallID := threads.KagentEventID("tool:" + msg1 + ":fc-1")
+	toolCallEventID := threads.KagentEventID("tool_call:" + toolCallID)
+	toolResultEventID := threads.KagentEventID("tool_result:" + toolCallID)
+	resultEventID := threads.KagentEventID("result:" + msg1)
+
+	for name, id := range map[string]string{
+		"tool_call":   toolCallEventID,
+		"tool_result": toolResultEventID,
+		"result":      resultEventID,
+	} {
+		var count int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE id = $1::uuid`, id).Scan(&count); err != nil {
+			t.Fatalf("count %s event: %v", name, err)
+		}
+		if count != 1 {
+			t.Fatalf("expected exactly 1 %s event (%s), got %d", name, id, count)
+		}
+	}
+}
