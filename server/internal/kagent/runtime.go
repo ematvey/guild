@@ -94,6 +94,19 @@ type SessionRestoredRecorder func(ctx context.Context, chatID, newSessionID stri
 // CommandFinisher marks a running Turn command terminal.
 type CommandFinisher func(ctx context.Context, chatID, orgID, userID, commandID, invocationID, terminalStatus string) (bool, error)
 
+// PauseEventAppender persists a pause-related thread event (question_request,
+// approval_request, or auto approval_decision) idempotently.
+type PauseEventAppender func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error)
+
+// ApprovalPolicyLookup resolves the effective approval policy for chatID.
+type ApprovalPolicyLookup func(ctx context.Context, chatID string) (*threads.EffectiveApprovalPolicy, error)
+
+// ApprovalDecisionLookup reads the latest approval_decision for (chatID, callID).
+type ApprovalDecisionLookup func(ctx context.Context, chatID, callID string) (*threads.ApprovalDecision, error)
+
+// ApprovalRequestChecker checks whether an approval_request exists for (chatID, callID).
+type ApprovalRequestChecker func(ctx context.Context, chatID, callID string) (bool, error)
+
 // AppFunctionApprovalInfo describes the approval classification of an app_call_function invocation.
 type AppFunctionApprovalInfo struct {
 	ReadOnlyAutoAllow bool
@@ -165,6 +178,10 @@ type Runtime struct {
 	sessionReplacer         SessionReplacer
 	sessionRestoredRecorder SessionRestoredRecorder
 	commandFinisher         CommandFinisher
+	pauseEventAppender      PauseEventAppender
+	approvalPolicyLookup    ApprovalPolicyLookup
+	approvalDecisionLookup  ApprovalDecisionLookup
+	approvalRequestChecker  ApprovalRequestChecker
 }
 
 // RuntimeOption configures optional collaborators on Runtime.
@@ -209,6 +226,18 @@ func WithSessionRestoredRecorder(fn SessionRestoredRecorder) RuntimeOption {
 }
 func WithCommandFinisher(fn CommandFinisher) RuntimeOption {
 	return func(r *Runtime) { r.commandFinisher = fn }
+}
+func WithPauseEventAppender(fn PauseEventAppender) RuntimeOption {
+	return func(r *Runtime) { r.pauseEventAppender = fn }
+}
+func WithApprovalPolicyLookup(fn ApprovalPolicyLookup) RuntimeOption {
+	return func(r *Runtime) { r.approvalPolicyLookup = fn }
+}
+func WithApprovalDecisionLookup(fn ApprovalDecisionLookup) RuntimeOption {
+	return func(r *Runtime) { r.approvalDecisionLookup = fn }
+}
+func WithApprovalRequestChecker(fn ApprovalRequestChecker) RuntimeOption {
+	return func(r *Runtime) { r.approvalRequestChecker = fn }
 }
 
 // WithAppApprovalClassifier configures the classifier used on app_call_function HITL pauses.
@@ -509,6 +538,34 @@ func (r *Runtime) finishCommand(ctx context.Context, chatID, orgID, userID, comm
 		return r.commandFinisher(ctx, chatID, orgID, userID, commandID, invocationID, terminalStatus)
 	}
 	return r.store.FinishCommand(ctx, chatID, orgID, userID, commandID, invocationID, terminalStatus)
+}
+
+func (r *Runtime) appendPauseEvent(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error) {
+	if r.pauseEventAppender != nil {
+		return r.pauseEventAppender(ctx, chatID, eventID, eventType, payload)
+	}
+	return r.store.AppendEvent(ctx, chatID, eventID, eventType, payload)
+}
+
+func (r *Runtime) approvalPolicyOf(ctx context.Context, chatID string) (*threads.EffectiveApprovalPolicy, error) {
+	if r.approvalPolicyLookup != nil {
+		return r.approvalPolicyLookup(ctx, chatID)
+	}
+	return r.store.ApprovalPolicyOf(ctx, chatID)
+}
+
+func (r *Runtime) latestApprovalDecision(ctx context.Context, chatID, callID string) (*threads.ApprovalDecision, error) {
+	if r.approvalDecisionLookup != nil {
+		return r.approvalDecisionLookup(ctx, chatID, callID)
+	}
+	return r.store.LatestApprovalDecision(ctx, chatID, callID)
+}
+
+func (r *Runtime) hasApprovalRequest(ctx context.Context, chatID, callID string) (bool, error) {
+	if r.approvalRequestChecker != nil {
+		return r.approvalRequestChecker(ctx, chatID, callID)
+	}
+	return r.store.HasApprovalRequest(ctx, chatID, callID)
 }
 
 func (r *Runtime) claimCanceling(commandID string) bool {
@@ -1292,7 +1349,26 @@ func (r *Runtime) executeCommand(cmd *threads.KagentCommand) {
 
 	// Check if Task paused for HITL (approval or ask_user).
 	if acc.finalTask != nil && IsInputRequiredState(acc.finalTask.Status.State) {
-		r.handlePause(ctx, cmd, acc.finalTask)
+		resumed, pauseErr := r.handlePause(ctx, cmd, acc.finalTask)
+		if pauseErr == nil || resumed || ctx.Err() != nil {
+			return
+		}
+		if isNonRetryablePGError(pauseErr) {
+			r.logger.Error("handle pause failed with non-retryable constraint error",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", pauseErr)
+			return
+		}
+		r.logger.Warn("handle pause failed; retaining retry observer",
+			"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", pauseErr)
+		r.sleep(r.retryBackoffBase())
+		if r.ctx.Err() != nil {
+			return
+		}
+		if cmd.KagentTaskID != nil && *cmd.KagentTaskID != "" {
+			r.followTask(cmd, true, acc.latestUsage)
+			return
+		}
+		r.recoverUncertainAdmission(cmd, sessionID, preserveChatBinding)
 		return
 	}
 
@@ -2072,7 +2148,7 @@ func (r *Runtime) resolveMachineApprovalBinding(ctx context.Context, cmd *thread
 	// Lock the resolved immutable tuple onto turn_commands.payload when absent so
 	// downstream approval claim verification checks the exact same Project tuple.
 	if crypto.IsUUID(cmd.ID) && crypto.IsUUID(cmd.ChatID) {
-		_, _ = pool.Exec(ctx,
+		if _, err := pool.Exec(ctx,
 			`UPDATE turn_commands
 			 SET payload = payload || jsonb_build_object(
 			       'machine_binding', jsonb_build_object(
@@ -2084,7 +2160,9 @@ func (r *Runtime) resolveMachineApprovalBinding(ctx context.Context, cmd *thread
 			 WHERE id = $1::uuid AND chat_id = $2::uuid
 			   AND (payload->'machine_binding' IS NULL OR payload->'machine_binding' = 'null'::jsonb)`,
 			cmd.ID, cmd.ChatID, b.ProjectID, b.MachineID, b.FolderPath,
-		)
+		); err != nil {
+			return nil, err
+		}
 	}
 	return &b, nil
 }
@@ -2113,7 +2191,11 @@ func (r *Runtime) classifyAppCall(ctx context.Context, cmd *threads.KagentComman
 	return info, true
 }
 
-func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, task *A2ATask) bool {
+func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, task *A2ATask) (bool, error) {
+	return r.handlePauseWithRelease(ctx, cmd, task, nil)
+}
+
+func (r *Runtime) handlePauseWithRelease(ctx context.Context, cmd *threads.KagentCommand, task *A2ATask, beforeResume func()) (bool, error) {
 	calls := ParseHITLApprovalCalls(task)
 	question := ParseHITLAskUser(task)
 	taskID := task.ID
@@ -2154,8 +2236,11 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 					},
 				},
 			}
+			if beforeResume != nil {
+				beforeResume()
+			}
 			r.resumeAfterHITL(ctx, cmd, denyMsg)
-			return true
+			return true, nil
 		}
 		if question != nil {
 			answers := make([]map[string]any, len(question.Questions))
@@ -2177,8 +2262,11 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 					},
 				},
 			}
+			if beforeResume != nil {
+				beforeResume()
+			}
 			r.resumeAfterHITL(ctx, cmd, denyQ)
-			return true
+			return true, nil
 		}
 	}
 
@@ -2193,12 +2281,14 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 		if question.AskedBy != "" {
 			payload["asked_by"] = question.AskedBy
 		}
-		_, _, _ = r.store.AppendEvent(ctx, cmd.ChatID, reqID, "question_request", payload)
-		return false
+		if _, _, err := r.appendPauseEvent(ctx, cmd.ChatID, reqID, "question_request", payload); err != nil {
+			return false, fmt.Errorf("persist question_request %s: %w", reqID, err)
+		}
+		return false, nil
 	}
 
 	if len(calls) == 0 {
-		return false
+		return false, nil
 	}
 
 	hasMachineWrite := false
@@ -2214,10 +2304,9 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 		var err error
 		machineBinding, err = r.resolveMachineApprovalBinding(ctx, cmd)
 		if err != nil {
-			r.logger.Warn("resolve machine approval binding failed; denying pause fail-closed",
-				"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+			return false, fmt.Errorf("resolve machine approval binding: %w", err)
 		}
-		if err != nil || machineBinding == nil {
+		if machineBinding == nil {
 			approvals := make([]map[string]any, 0, len(calls))
 			for _, c := range calls {
 				approvals = append(approvals, map[string]any{
@@ -2240,20 +2329,26 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 					},
 				},
 			}
+			if beforeResume != nil {
+				beforeResume()
+			}
 			r.resumeAfterHITL(ctx, cmd, denyMsg)
-			return true
+			return true, nil
 		}
 	}
 
-	policy, polErr := r.store.ApprovalPolicyOf(ctx, cmd.ChatID)
+	policy, polErr := r.approvalPolicyOf(ctx, cmd.ChatID)
 	if polErr != nil {
-		r.logger.Warn("resolve thread approval policy failed; defaulting to approve_for_me",
-			"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", polErr)
+		return false, fmt.Errorf("resolve thread approval policy: %w", polErr)
 	}
 
 	for _, call := range calls {
 		cid := fmt.Sprintf("kagent:%s:%s", taskID, call.ID)
-		if existingDec, _ := r.store.LatestApprovalDecision(ctx, cmd.ChatID, cid); existingDec != nil {
+		existingDec, err := r.latestApprovalDecision(ctx, cmd.ChatID, cid)
+		if err != nil {
+			return false, fmt.Errorf("lookup approval decision for %s: %w", cid, err)
+		}
+		if existingDec != nil {
 			// Already decided (by Member or earlier auto-policy); never override on retry/recovery.
 			continue
 		}
@@ -2264,7 +2359,10 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 			argsHash = crypto.SHA256HexString(canonicalArgs)
 		}
 
-		alreadyRequested, _ := r.store.HasApprovalRequest(ctx, cmd.ChatID, cid)
+		alreadyRequested, err := r.hasApprovalRequest(ctx, cmd.ChatID, cid)
+		if err != nil {
+			return false, fmt.Errorf("check approval request for %s: %w", cid, err)
+		}
 
 		var approved *bool
 		var reason string
@@ -2361,7 +2459,9 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 		if verdict != nil {
 			payload["judge"] = verdict
 		}
-		_, _, _ = r.store.AppendEvent(ctx, cmd.ChatID, threads.KagentEventID("approval:"+cid), "approval_request", payload)
+		if _, _, err := r.appendPauseEvent(ctx, cmd.ChatID, threads.KagentEventID("approval:"+cid), "approval_request", payload); err != nil {
+			return false, fmt.Errorf("persist approval_request %s: %w", cid, err)
+		}
 
 		if approved != nil {
 			decPayload := map[string]any{
@@ -2372,16 +2472,21 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 			if reason != "" {
 				decPayload["reason"] = reason
 			}
-			_, _, _ = r.store.AppendEvent(ctx, cmd.ChatID, threads.KagentEventID("approval-auto:"+cid), "approval_decision", decPayload)
+			if _, _, err := r.appendPauseEvent(ctx, cmd.ChatID, threads.KagentEventID("approval-auto:"+cid), "approval_decision", decPayload); err != nil {
+				return false, fmt.Errorf("persist auto approval_decision %s: %w", cid, err)
+			}
 		}
 	}
 
 	approvals := make([]map[string]any, 0, len(calls))
 	for _, call := range calls {
 		cid := fmt.Sprintf("kagent:%s:%s", taskID, call.ID)
-		dec, err := r.store.LatestApprovalDecision(ctx, cmd.ChatID, cid)
-		if err != nil || dec == nil {
-			return false
+		dec, err := r.latestApprovalDecision(ctx, cmd.ChatID, cid)
+		if err != nil {
+			return false, fmt.Errorf("reload approval decision for %s: %w", cid, err)
+		}
+		if dec == nil {
+			return false, nil
 		}
 		item := map[string]any{"id": call.ID, "approved": dec.Approved}
 		if !dec.Approved && dec.Reason != nil && *dec.Reason != "" {
@@ -2405,12 +2510,19 @@ func (r *Runtime) handlePause(ctx context.Context, cmd *threads.KagentCommand, t
 	}
 	if r.claimResuming(resumeMsg.MessageID) {
 		defer r.releaseResuming(resumeMsg.MessageID)
+		if beforeResume != nil {
+			beforeResume()
+		}
 		r.resumeAfterHITL(ctx, cmd, resumeMsg)
 	}
-	return true
+	return true, nil
 }
 
 func (r *Runtime) resumeAfterHITL(ctx context.Context, cmd *threads.KagentCommand, msg A2AMessage) {
+	if (cmd.KagentTaskID == nil || *cmd.KagentTaskID == "") && msg.TaskID != "" {
+		tid := msg.TaskID
+		cmd.KagentTaskID = &tid
+	}
 	bearer := r.bearerFor(ctx, cmd.OrgID, cmd.UserID)
 	acc := newStreamAccumulator()
 	err := r.client.SendStreamingMessage(ctx, cmd.KagentTarget, msg, bearer, r.traceparentFor(cmd.ID), func(update A2AUpdate) error {
@@ -2424,7 +2536,26 @@ func (r *Runtime) resumeAfterHITL(ctx context.Context, cmd *threads.KagentComman
 		return
 	}
 	if acc.finalTask != nil && IsInputRequiredState(acc.finalTask.Status.State) {
-		r.handlePause(ctx, cmd, acc.finalTask)
+		if (cmd.KagentTaskID == nil || *cmd.KagentTaskID == "") && acc.finalTask.ID != "" {
+			tid := acc.finalTask.ID
+			cmd.KagentTaskID = &tid
+		}
+		resumed, pauseErr := r.handlePause(ctx, cmd, acc.finalTask)
+		if pauseErr == nil || resumed || ctx.Err() != nil {
+			return
+		}
+		if isNonRetryablePGError(pauseErr) {
+			r.logger.Error("handle pause after HITL resume failed with non-retryable constraint error",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", pauseErr)
+			return
+		}
+		r.logger.Warn("handle pause after HITL resume failed; retaining retry observer",
+			"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", pauseErr)
+		r.sleep(r.retryBackoffBase())
+		if r.ctx.Err() != nil {
+			return
+		}
+		r.spawnFollowTask(cmd, true, acc.latestUsage)
 		return
 	}
 	if acc.finalTask != nil && IsTerminalState(acc.finalTask.Status.State) {
@@ -2631,19 +2762,51 @@ func (r *Runtime) followTaskOwned(cmd *threads.KagentCommand, recoverDecision bo
 		}
 		if IsInputRequiredState(task.Status.State) {
 			r.projectToolActivity(r.ctx, cmd, taskActivity(task))
-			release()
-			resumed := r.handlePause(r.ctx, cmd, task)
+			resumed, pauseErr := r.handlePauseWithRelease(r.ctx, cmd, task, release)
+			if pauseErr != nil {
+				if r.ctx.Err() != nil {
+					return
+				}
+				if isNonRetryablePGError(pauseErr) {
+					r.logger.Error("follow task handle pause failed with non-retryable constraint error",
+						"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", pauseErr)
+					return
+				}
+				r.logger.Warn("follow task handle pause failed; retrying",
+					"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", pauseErr)
+				r.sleep(errBackoff)
+				errBackoff = min(errBackoff*2, 2*time.Second)
+				continue
+			}
 			if !resumed && recoverDecision && !cmd.Payload.Unattended {
 				// If a question answer was already persisted, replay it immediately so paused
 				// Tasks resume automatically instead of staying wedged. Persisted approval
 				// decisions are collected and replayed directly by handlePause.
 				if q := ParseHITLAskUser(task); q != nil {
-					reqID := threads.KagentEventID("question:" + task.ID + ":" + q.ID)
+					qTaskID := task.ID
+					if qTaskID == "" {
+						qTaskID = taskID
+					}
+					reqID := threads.KagentEventID("question:" + qTaskID + ":" + q.ID)
 					answers, qerr := r.store.QuestionAnswer(r.ctx, cmd.ChatID, reqID)
 					if qerr != nil {
-						r.logger.Warn("lookup persisted question answer failed", "chat_id", cmd.ChatID, "request_id", reqID, "err", qerr)
-					} else if len(answers) == len(q.Questions) {
+						if r.ctx.Err() != nil {
+							return
+						}
+						if isNonRetryablePGError(qerr) {
+							r.logger.Error("lookup persisted question answer failed with non-retryable constraint error",
+								"chat_id", cmd.ChatID, "request_id", reqID, "err", qerr)
+							return
+						}
+						r.logger.Warn("lookup persisted question answer failed; retrying",
+							"chat_id", cmd.ChatID, "request_id", reqID, "err", qerr)
+						r.sleep(errBackoff)
+						errBackoff = min(errBackoff*2, 2*time.Second)
+						continue
+					}
+					if len(answers) == len(q.Questions) {
 						msg := buildQuestionResponseMessage(task, q, reqID, answers)
+						release()
 						r.resumePending(cmd, msg)
 					}
 				}

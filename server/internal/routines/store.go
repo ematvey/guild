@@ -43,6 +43,9 @@ func errConflict(code, msg string) *APIError {
 	return &APIError{http.StatusConflict, code, msg}
 }
 func errInternal(msg string) *APIError { return &APIError{http.StatusInternalServerError, "internal", msg} }
+func errUnavailable(msg string) *APIError {
+	return &APIError{http.StatusServiceUnavailable, "unavailable", msg}
+}
 
 // Routine represents a Member-owned recurring Routine stored in agent_routines.
 type Routine struct {

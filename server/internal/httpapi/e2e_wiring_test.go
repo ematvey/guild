@@ -1321,8 +1321,16 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 		t.Fatalf("POST /work/routines/{id}/run failed: %d %v", st, runResp)
 	}
 	occ, _ := runResp["run"].(map[string]any)
-	if occ == nil || occ["status"] != "succeeded" {
-		t.Fatalf("expected routine run status=succeeded, got %v", runResp)
+	if occ == nil || (occ["status"] != "running" && occ["status"] != "succeeded") {
+		t.Fatalf("expected routine run status=running|succeeded, got %v", runResp)
+	}
+	app.RoutinesScheduler.Wait()
+	st, listRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/routines/"+routineID+"/runs", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /work/routines/{id}/runs failed: %d %v", st, listRunsResp)
+	}
+	if runs, _ := listRunsResp["runs"].([]any); len(runs) == 0 || runs[0].(map[string]any)["status"] != "succeeded" {
+		t.Fatalf("expected settled routine run status=succeeded, got %v", listRunsResp)
 	}
 	a2a.mu.Lock()
 	sawUnattendedDeny := a2a.unattendedDeny
@@ -2119,6 +2127,7 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	if st != http.StatusOK {
 		t.Fatalf("run slow routine: %d %v", st, timeoutRunResp)
 	}
+	app.RoutinesScheduler.Wait()
 
 	// Upstream CancelTask must have been invoked and the Turn must already be settled!
 	a2a.mu.Lock()
@@ -2186,6 +2195,7 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	if st != http.StatusOK {
 		t.Fatalf("run fast routine: %d %v", st, fastRunResp)
 	}
+	app.RoutinesScheduler.Wait()
 
 	st, fastRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/routines/"+fastRoutineID+"/runs", aliceTok, nil)
 	if st != http.StatusOK {

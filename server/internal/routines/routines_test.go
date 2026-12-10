@@ -181,11 +181,25 @@ func TestRoutinesCRUDAndOneTimeRejection(t *testing.T) {
 		t.Fatalf("unexpected routine fields: %+v", r)
 	}
 
-	// Run Now forwards Unattended=true (G09).
+	// Run Now returns promptly with running receipt and forwards Unattended=true (G09).
 	rec = doReq(http.MethodPost, "/api/v1/routines/"+r.ID+"/run", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("run now: %d %s", rec.Code, rec.Body.String())
 	}
+	var runNowResp struct {
+		Run    routines.RoutineRun `json:"run"`
+		ChatID *string             `json:"chat_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &runNowResp); err != nil {
+		t.Fatalf("decode run now: %v", err)
+	}
+	if runNowResp.ChatID == nil || *runNowResp.ChatID != *r.DeliveryChatID {
+		t.Fatalf("expected run now chat_id=%q, got %v", *r.DeliveryChatID, runNowResp.ChatID)
+	}
+	if !crypto.IsUUID(runNowResp.Run.ID) || runNowResp.Run.OccurrenceID == "" {
+		t.Fatalf("expected valid run receipt ids, got %+v", runNowResp.Run)
+	}
+	sched.Wait()
 	if runner.count() != 1 {
 		t.Fatalf("expected 1 run, got %d", runner.count())
 	}
@@ -592,6 +606,7 @@ func TestDeliveryNewChatCreatesFreshThreadPerOccurrence(t *testing.T) {
 	if manualOcc.DeliveryChatID == nil || *manualOcc.DeliveryChatID == "" || *manualOcc.DeliveryChatID == initialChatID {
 		t.Fatalf("expected fresh DeliveryChatID on manual RunNow, got %v (initial=%q)", manualOcc.DeliveryChatID, initialChatID)
 	}
+	sc.Wait()
 
 	runner.mu.Lock()
 	reqs := append([]routines.TaskRequest(nil), runner.requests...)
@@ -1179,11 +1194,16 @@ func TestSchedulerReplacesArchivedAndDeletedDeliveryThreads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunNow after delete: %v", err)
 	}
-	if occ.Status != "succeeded" {
-		t.Fatalf("expected succeeded occurrence after delete replacement, got status=%s err=%v", occ.Status, occ.ErrorText)
+	if occ.Status != "running" {
+		t.Fatalf("expected running occurrence receipt from RunNow, got status=%s err=%v", occ.Status, occ.ErrorText)
 	}
+	sc.Wait()
 	if runner.count() != 2 {
 		t.Fatalf("expected 2 runs total, got %d", runner.count())
+	}
+	settledRuns, err := store.ListOccurrences(ctx, created.ID, 5, nil)
+	if err != nil || len(settledRuns) == 0 || settledRuns[0].ID != occ.ID || settledRuns[0].Status != "succeeded" {
+		t.Fatalf("expected settled succeeded occurrence after delete replacement, got err=%v runs=%+v", err, settledRuns)
 	}
 	deletedReplacementID := runner.last().DeliveryChatID
 	if deletedReplacementID == "" || deletedReplacementID == archivedReplacementID || deletedReplacementID == initialChatID {
@@ -2084,4 +2104,305 @@ func TestRoutineFailureNoticeAdvancesThreadWatermark(t *testing.T) {
 
 		prevWatermark = curStateSeq
 	}
+}
+
+type blockingRunner struct {
+	started chan routines.TaskRequest
+	release chan struct{}
+	exited  chan error
+
+	mu     sync.Mutex
+	runCtx context.Context
+}
+
+func newBlockingRunner() *blockingRunner {
+	return &blockingRunner{
+		started: make(chan routines.TaskRequest, 4),
+		release: make(chan struct{}),
+		exited:  make(chan error, 4),
+	}
+}
+
+func (b *blockingRunner) RunRoutineTask(ctx context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
+	b.mu.Lock()
+	b.runCtx = ctx
+	b.mu.Unlock()
+	b.started <- req
+	select {
+	case <-b.release:
+		b.exited <- nil
+		return routines.TaskResult{
+			TaskID:  "task-" + req.OccurrenceID,
+			Summary: "completed detached",
+		}, nil
+	case <-ctx.Done():
+		err := ctx.Err()
+		b.exited <- err
+		return routines.TaskResult{}, err
+	}
+}
+
+func TestRunNowDetachedFromRequestContextAndDrainedOnShutdown(t *testing.T) {
+	t.Run("http_prompt_receipt_and_survives_request_cancel", func(t *testing.T) {
+		pool, _, orgID, userID := setupRoutineEnv(t)
+		ctx := context.Background()
+
+		store := routines.NewStore(pool)
+		created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+			Name:     "Detached Manual Routine",
+			Schedule: "0 9 * * *",
+			Timezone: "UTC",
+			Prompt:   "Run detached",
+		})
+		if err != nil {
+			t.Fatalf("create routine: %v", err)
+		}
+
+		runner := newBlockingRunner()
+		sc := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:               pool,
+			Store:              store,
+			Runner:             runner,
+			DefaultKagentAgent: "kagent/guild-assistant",
+		})
+		defer sc.Close()
+
+		mux := http.NewServeMux()
+		h := routines.NewHandler(
+			store,
+			sc,
+			func(next http.Handler) http.Handler { return next },
+			func(ctx context.Context) (routines.Caller, bool) {
+				c, ok := ctx.Value(callerKey{}).(routines.Caller)
+				return c, ok
+			},
+		)
+		h.RegisterRoutes(mux)
+
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/routines/"+created.ID+"/run", nil)
+		req = req.WithContext(context.WithValue(reqCtx, callerKey{}, routines.Caller{OrgID: orgID, UserID: userID}))
+		rec := httptest.NewRecorder()
+
+		// POST /routines/{id}/run must return promptly while runner is still blocked.
+		doneHTTP := make(chan struct{})
+		go func() {
+			defer close(doneHTTP)
+			mux.ServeHTTP(rec, req)
+		}()
+
+		select {
+		case <-doneHTTP:
+		case <-time.After(3 * time.Second):
+			t.Fatal("POST /routines/{id}/run blocked waiting for task execution instead of returning promptly")
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 from POST /routines/{id}/run, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var resp struct {
+			Run    routines.RoutineRun `json:"run"`
+			ChatID *string             `json:"chat_id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode run now response: %v", err)
+		}
+		if resp.Run.Status != "running" {
+			t.Fatalf("expected running receipt status while task executes, got %q (%+v)", resp.Run.Status, resp.Run)
+		}
+		if resp.ChatID == nil || *resp.ChatID != *created.DeliveryChatID {
+			t.Fatalf("expected top-level chat_id=%q, got %v", *created.DeliveryChatID, resp.ChatID)
+		}
+		if resp.Run.ChatID == nil || *resp.Run.ChatID != *created.DeliveryChatID {
+			t.Fatalf("expected run.chat_id=%q, got %v", *created.DeliveryChatID, resp.Run.ChatID)
+		}
+		if !crypto.IsUUID(resp.Run.ID) || resp.Run.OccurrenceID != resp.Run.ID {
+			t.Fatalf("expected valid occurrence receipt id, got id=%q occurrence_id=%q", resp.Run.ID, resp.Run.OccurrenceID)
+		}
+
+		// Wait for the detached task to start, then cancel the initiating HTTP request context.
+		var startedReq routines.TaskRequest
+		select {
+		case startedReq = <-runner.started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for detached manual routine task to start")
+		}
+		if startedReq.OccurrenceID != resp.Run.OccurrenceID || startedReq.DeliveryChatID != *created.DeliveryChatID {
+			t.Fatalf("unexpected detached TaskRequest: %+v", startedReq)
+		}
+
+		cancelReq()
+
+		// Cancelling the HTTP request context must NOT cancel the executing task.
+		select {
+		case err := <-runner.exited:
+			t.Fatalf("detached manual task exited prematurely after request ctx cancel: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		runner.mu.Lock()
+		gotRunCtxErr := runner.runCtx.Err()
+		runner.mu.Unlock()
+		if gotRunCtxErr != nil {
+			t.Fatalf("expected task lifecycle context to remain active after request cancel, got %v", gotRunCtxErr)
+		}
+
+		// Allow the detached task to complete and confirm it settles to succeeded.
+		close(runner.release)
+		select {
+		case err := <-runner.exited:
+			if err != nil {
+				t.Fatalf("expected detached task to finish cleanly, got %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for detached task completion")
+		}
+		sc.Wait()
+
+		occs, err := store.ListOccurrences(ctx, created.ID, 5, nil)
+		if err != nil || len(occs) != 1 || occs[0].ID != resp.Run.OccurrenceID || occs[0].Status != "succeeded" {
+			t.Fatalf("expected settled succeeded occurrence, got err=%v occs=%+v", err, occs)
+		}
+	})
+
+	t.Run("start_context_cancel_drains_in_flight_manual_run", func(t *testing.T) {
+		pool, _, orgID, userID := setupRoutineEnv(t)
+		ctx := context.Background()
+
+		store := routines.NewStore(pool)
+		created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+			Name:     "Shutdown Drained Routine",
+			Schedule: "0 9 * * *",
+			Timezone: "UTC",
+			Prompt:   "Run until shutdown",
+		})
+		if err != nil {
+			t.Fatalf("create routine: %v", err)
+		}
+
+		runner := newBlockingRunner()
+		sc := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:               pool,
+			Store:              store,
+			Runner:             runner,
+			DefaultKagentAgent: "kagent/guild-assistant",
+			PollInterval:       time.Hour,
+		})
+
+		startCtx, cancelStart := context.WithCancel(context.Background())
+		startDone := make(chan struct{})
+		go func() {
+			defer close(startDone)
+			sc.Start(startCtx)
+		}()
+
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		occ, err := sc.RunNow(reqCtx, orgID, userID, created.ID)
+		if err != nil {
+			cancelStart()
+			t.Fatalf("RunNow: %v", err)
+		}
+		cancelReq()
+
+		if occ.Status != "running" || occ.DeliveryChatID == nil || *occ.DeliveryChatID != *created.DeliveryChatID {
+			cancelStart()
+			t.Fatalf("unexpected running occurrence receipt: %+v", occ)
+		}
+
+		select {
+		case <-runner.started:
+		case <-time.After(3 * time.Second):
+			cancelStart()
+			t.Fatal("timed out waiting for manual run to start")
+		}
+
+		// Cancelling Start's lifecycle context must cancel the detached run and wait for it to drain.
+		cancelStart()
+
+		select {
+		case err := <-runner.exited:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled on scheduler shutdown, got %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for detached run to observe scheduler shutdown")
+		}
+
+		select {
+		case <-startDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for Scheduler.Start to drain in-flight manual run")
+		}
+
+		occs, err := store.ListOccurrences(ctx, created.ID, 5, nil)
+		if err != nil || len(occs) != 1 || occs[0].ID != occ.ID || occs[0].Status != "failed" {
+			t.Fatalf("expected cancelled manual run to settle as failed, got err=%v occs=%+v", err, occs)
+		}
+
+		// Subsequent RunNow calls after shutdown must be rejected cleanly.
+		if _, err := sc.RunNow(context.Background(), orgID, userID, created.ID); err == nil {
+			t.Fatal("expected error from RunNow after scheduler shutdown")
+		}
+	})
+
+	t.Run("close_cancels_and_drains_without_start", func(t *testing.T) {
+		pool, _, orgID, userID := setupRoutineEnv(t)
+		ctx := context.Background()
+
+		store := routines.NewStore(pool)
+		created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+			Name:     "Close Drained Routine",
+			Schedule: "0 9 * * *",
+			Timezone: "UTC",
+			Prompt:   "Run until Close",
+		})
+		if err != nil {
+			t.Fatalf("create routine: %v", err)
+		}
+
+		runner := newBlockingRunner()
+		sc := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:               pool,
+			Store:              store,
+			Runner:             runner,
+			DefaultKagentAgent: "kagent/guild-assistant",
+		})
+
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		occ, err := sc.RunNow(reqCtx, orgID, userID, created.ID)
+		if err != nil {
+			t.Fatalf("RunNow: %v", err)
+		}
+		cancelReq()
+
+		select {
+		case <-runner.started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for manual run to start")
+		}
+
+		closeDone := make(chan struct{})
+		go func() {
+			defer close(closeDone)
+			sc.Close()
+		}()
+
+		select {
+		case err := <-runner.exited:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled on Close, got %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for manual run to cancel on Close")
+		}
+		select {
+		case <-closeDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for Close to drain in-flight manual run")
+		}
+
+		occs, err := store.ListOccurrences(ctx, created.ID, 5, nil)
+		if err != nil || len(occs) != 1 || occs[0].ID != occ.ID || occs[0].Status != "failed" {
+			t.Fatalf("expected failed occurrence after Close, got err=%v occs=%+v", err, occs)
+		}
+	})
 }

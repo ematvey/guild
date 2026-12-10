@@ -224,8 +224,8 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 		t.Fatalf("POST /routines/%s/run failed: %d %v", routineID, st, runResp1)
 	}
 	run1, _ := runResp1["run"].(map[string]any)
-	if run1 == nil || run1["status"] != "succeeded" {
-		t.Fatalf("expected first RunNow succeeded, got %v", runResp1)
+	if run1 == nil || (run1["status"] != "running" && run1["status"] != "succeeded") {
+		t.Fatalf("expected first RunNow accepted receipt, got %v", runResp1)
 	}
 	if chatID1, _ := runResp1["chat_id"].(string); chatID1 != personalChatID {
 		t.Fatalf("expected first RunNow chat_id=%q, got %v", personalChatID, runResp1["chat_id"])
@@ -233,6 +233,14 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	occID1, _ := run1["occurrence_id"].(string)
 	if !crypto.IsUUID(occID1) {
 		t.Fatalf("expected UUID occurrence_id on first RunNow, got %v", run1["occurrence_id"])
+	}
+	app.RoutinesScheduler.Wait()
+	st, runsResp1 := doJSON(t, http.MethodGet, srv.URL+"/api/v1/routines/"+routineID+"/runs", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /routines/%s/runs failed: %d %v", routineID, st, runsResp1)
+	}
+	if runsList, _ := runsResp1["runs"].([]any); len(runsList) == 0 || runsList[0].(map[string]any)["status"] != "succeeded" {
+		t.Fatalf("expected first RunNow settled succeeded, got %v", runsResp1)
 	}
 	var cmd1Status, cmd1ChatID, cmd1TaskID string
 	if err := pool.QueryRow(ctx,
@@ -363,8 +371,8 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 		t.Fatalf("second POST /routines/%s/run failed: %d %v", routineID, st, runResp2)
 	}
 	run2, _ := runResp2["run"].(map[string]any)
-	if run2 == nil || run2["status"] != "succeeded" {
-		t.Fatalf("expected second RunNow succeeded after archiving delivery thread, got %v", runResp2)
+	if run2 == nil || (run2["status"] != "running" && run2["status"] != "succeeded") {
+		t.Fatalf("expected second RunNow accepted receipt after archiving delivery thread, got %v", runResp2)
 	}
 	replacementChatID, _ := runResp2["chat_id"].(string)
 	if replacementChatID == "" || replacementChatID == personalChatID {
@@ -373,6 +381,14 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	occID2, _ := run2["occurrence_id"].(string)
 	if !crypto.IsUUID(occID2) {
 		t.Fatalf("expected UUID occurrence_id on second RunNow, got %v", run2["occurrence_id"])
+	}
+	app.RoutinesScheduler.Wait()
+	st, runsResp2 := doJSON(t, http.MethodGet, srv.URL+"/api/v1/routines/"+routineID+"/runs", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /routines/%s/runs after second run failed: %d %v", routineID, st, runsResp2)
+	}
+	if runsList, _ := runsResp2["runs"].([]any); len(runsList) == 0 || runsList[0].(map[string]any)["status"] != "succeeded" {
+		t.Fatalf("expected second RunNow settled succeeded, got %v", runsResp2)
 	}
 	var cmd2Status, cmd2ChatID string
 	if err := pool.QueryRow(ctx,
@@ -770,15 +786,24 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 	}
 	routineID := createdRoutine["routine"].(map[string]any)["id"].(string)
 
-	// Trigger the Routine synchronously; during execution the mock kagent handler probes
-	// /api/v1/internal/guild-tools and /api/v1/internal/personal-mcp using sess-routine-1.
+	// Trigger the Routine (returns prompt running receipt) and await detached completion;
+	// during execution the mock kagent handler probes /api/v1/internal/guild-tools and
+	// /api/v1/internal/personal-mcp using sess-routine-1.
 	st, runResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/routines/"+routineID+"/run", token, nil)
 	if st != http.StatusOK {
 		t.Fatalf("POST /routines/%s/run failed: %d %v", routineID, st, runResp)
 	}
 	runObj, _ := runResp["run"].(map[string]any)
-	if runObj == nil || runObj["status"] != "succeeded" {
-		t.Fatalf("expected Routine RunNow succeeded, got %v", runResp)
+	if runObj == nil || (runObj["status"] != "running" && runObj["status"] != "succeeded") {
+		t.Fatalf("expected Routine RunNow accepted receipt, got %v", runResp)
+	}
+	app.RoutinesScheduler.Wait()
+	st, runsListResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/routines/"+routineID+"/runs", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /routines/%s/runs failed: %d %v", routineID, st, runsListResp)
+	}
+	if runsList, _ := runsListResp["runs"].([]any); len(runsList) == 0 || runsList[0].(map[string]any)["status"] != "succeeded" {
+		t.Fatalf("expected Routine RunNow settled succeeded, got %v", runsListResp)
 	}
 
 	probeMu.Lock()

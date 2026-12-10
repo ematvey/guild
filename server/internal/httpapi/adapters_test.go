@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -11,7 +12,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"guild.dev/server/internal/crypto"
+	"guild.dev/server/internal/db"
+	"guild.dev/server/internal/machines"
 	"guild.dev/server/internal/routines"
+	"guild.dev/server/internal/testutil"
 	"guild.dev/server/internal/threads"
 )
 
@@ -374,4 +379,165 @@ func TestRoutineTaskRunnerContextCancellationExitsPromptly(t *testing.T) {
 			t.Fatal("RunRoutineTask hung when status reads kept failing during stop settlement")
 		}
 	})
+}
+
+func TestAppApprovalReceiptBoundToActiveTask(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+	appID := crypto.UUIDv7()
+	const fnName = "move_deal"
+
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		userID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, kagent_agent, kagent_session_id)
+		 VALUES ($1, $2, $3, 'App Approval Task Scope', 'kagent/guild-assistant', $4)`,
+		chatID, orgID, userID, crypto.UUIDv7(),
+	); err != nil {
+		t.Fatalf("insert chat: %v", err)
+	}
+
+	rawArgs := map[string]any{
+		"app_id":   appID,
+		"function": fnName,
+		"params": map[string]any{
+			"deal_id": "deal-101",
+			"stage":   "closed_won",
+		},
+	}
+	canonicalArgs, argsHash, err := machines.ArgsHash(rawArgs)
+	if err != nil {
+		t.Fatalf("ArgsHash: %v", err)
+	}
+
+	insertApproval := func(callID string, approved, expired bool) {
+		t.Helper()
+		reqJSON, err := json.Marshal(map[string]any{
+			"call_id":   callID,
+			"name":      "app_call_function",
+			"arguments": canonicalArgs,
+			"args_hash": argsHash,
+		})
+		if err != nil {
+			t.Fatalf("marshal approval_request: %v", err)
+		}
+		decJSON, err := json.Marshal(map[string]any{
+			"call_id":  callID,
+			"approved": approved,
+			"expired":  expired,
+		})
+		if err != nil {
+			t.Fatalf("marshal approval_decision: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2, 'approval_request', $3::jsonb)`,
+			crypto.UUIDv7(), chatID, string(reqJSON),
+		); err != nil {
+			t.Fatalf("insert approval_request: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2, 'approval_decision', $3::jsonb)`,
+			crypto.UUIDv7(), chatID, string(decJSON),
+		); err != nil {
+			t.Fatalf("insert approval_decision: %v", err)
+		}
+	}
+
+	insertTurnCommand := func(status string, taskID *string) string {
+		t.Helper()
+		cmdID := crypto.UUIDv7()
+		var invID *string
+		if taskID != nil && *taskID != "" {
+			v := "kagent:" + *taskID
+			invID = &v
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, kagent_task_id)
+			 VALUES ($1, $2, $3, $4, '{}'::jsonb, '{}'::jsonb, $5, $6, $7)`,
+			cmdID, orgID, userID, chatID, status, invID, taskID,
+		); err != nil {
+			t.Fatalf("insert turn_command (%s): %v", status, err)
+		}
+		return cmdID
+	}
+
+	adapter := &appApprovalAdapter{pool: pool}
+
+	// Seed an earlier cancelled Task whose approved receipt was never consumed before cancellation.
+	oldTaskID := "task-old"
+	insertTurnCommand("cancelled", &oldTaskID)
+	insertApproval("kagent:task-old:call-1", true, false)
+
+	// 1. With no active command on the Thread, claiming MUST fail closed.
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, chatID, appID, fnName, rawArgs); err == nil {
+		t.Fatal("expected ClaimAppCallApproval to fail closed when no active turn command exists")
+	}
+
+	// 2. With an active command that has no linked kagent_task_id (NULL or empty), claiming MUST fail closed.
+	unlinkedCmdID := insertTurnCommand("running", nil)
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, chatID, appID, fnName, rawArgs); err == nil {
+		t.Fatal("expected ClaimAppCallApproval to fail closed when active command has NULL kagent_task_id")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET kagent_task_id = '' WHERE id = $1::uuid`, unlinkedCmdID); err != nil {
+		t.Fatalf("set empty kagent_task_id: %v", err)
+	}
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, chatID, appID, fnName, rawArgs); err == nil {
+		t.Fatal("expected ClaimAppCallApproval to fail closed when active command has empty kagent_task_id")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET status = 'cancelled', kagent_task_id = NULL WHERE id = $1::uuid`, unlinkedCmdID); err != nil {
+		t.Fatalf("cancel unlinked command: %v", err)
+	}
+
+	// 3. Start a newer active Task (task-new). The unused approved receipt from task-old MUST NOT authorize it,
+	// nor may a prefix-colliding task (task-new-2) or an expired decision for task-new authorize it.
+	newTaskID := "task-new"
+	newCmdID := insertTurnCommand("running", &newTaskID)
+	insertApproval("kagent:task-new-2:call-prefix", true, false)
+	insertApproval("kagent:task-new:call-expired", true, true)
+	insertApproval("kagent:task-new:", true, false)
+
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, chatID, appID, fnName, rawArgs); err == nil {
+		t.Fatal("expected ClaimAppCallApproval to reject unused receipts from task-old, prefix-colliding tasks, expired decisions, and empty call IDs")
+	}
+
+	// 4. An unused approved receipt matching the active Task (kagent:task-new:call-2) MUST succeed once,
+	// and a second claim for the same receipt MUST fail closed (single-use).
+	insertApproval("kagent:task-new:call-2", true, false)
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, chatID, appID, fnName, rawArgs); err != nil {
+		t.Fatalf("expected ClaimAppCallApproval to claim matching active-task receipt, got err=%v", err)
+	}
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, chatID, appID, fnName, rawArgs); err == nil {
+		t.Fatal("expected second ClaimAppCallApproval for already-claimed receipt to fail closed")
+	}
+
+	// 5. Wildcard characters in kagent_task_id must be matched literally, never as LIKE patterns.
+	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET status = 'completed' WHERE id = $1::uuid`, newCmdID); err != nil {
+		t.Fatalf("complete newCmdID: %v", err)
+	}
+	wildTaskID := "task%_wild"
+	insertTurnCommand("running", &wildTaskID)
+	insertApproval("kagent:taskXXwild:call-spoof", true, false)
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, chatID, appID, fnName, rawArgs); err == nil {
+		t.Fatal("expected literal prefix match to reject LIKE-wildcard spoofed call_id")
+	}
+	insertApproval("kagent:task%_wild:call-exact", true, false)
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, chatID, appID, fnName, rawArgs); err != nil {
+		t.Fatalf("expected literal prefix match to accept exact wildcard-containing task ID, got err=%v", err)
+	}
 }

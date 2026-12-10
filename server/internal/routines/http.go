@@ -269,7 +269,7 @@ func (h *Handler) handleRunNow(w http.ResponseWriter, r *http.Request) {
 	var runResp any = occ
 	if occ != nil {
 		if rr, err := h.store.GetRunByOccurrence(r.Context(), occ.ID); err == nil && rr != nil {
-			if chatID != nil && *chatID != "" && (rr.ChatID == nil || *rr.ChatID == "") {
+			if chatID != nil && *chatID != "" {
 				rr.ChatID = chatID
 			}
 			runResp = rr

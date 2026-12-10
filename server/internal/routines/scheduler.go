@@ -83,6 +83,11 @@ type Scheduler struct {
 
 	sem chan struct{}
 	wg  sync.WaitGroup
+
+	lifeMu     sync.Mutex
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+	closed     bool
 }
 
 // NewScheduler creates a durable Routine Scheduler.
@@ -119,6 +124,7 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	return &Scheduler{
 		pool:               cfg.Pool,
 		store:              store,
@@ -132,25 +138,74 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 		logger:             logger,
 		now:                nowFn,
 		sem:                make(chan struct{}, maxConc),
+		lifeCtx:            lifeCtx,
+		lifeCancel:         lifeCancel,
 	}
 }
 
-// Start runs the periodic scheduler loop until ctx is cancelled, draining all
-// in-flight Routine workers before returning.
+func (sc *Scheduler) lifecycleCtx() context.Context {
+	sc.lifeMu.Lock()
+	defer sc.lifeMu.Unlock()
+	if sc.lifeCtx == nil {
+		sc.lifeCtx, sc.lifeCancel = context.WithCancel(context.Background())
+	}
+	return sc.lifeCtx
+}
+
+func (sc *Scheduler) isClosed() bool {
+	sc.lifeMu.Lock()
+	defer sc.lifeMu.Unlock()
+	return sc.closed
+}
+
+func (sc *Scheduler) cancelLifecycle() {
+	sc.lifeMu.Lock()
+	sc.closed = true
+	cancel := sc.lifeCancel
+	sc.lifeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// Start runs the periodic scheduler loop until ctx is cancelled or Close is called,
+// draining all in-flight Routine workers (scheduled and detached manual) before returning.
 func (sc *Scheduler) Start(ctx context.Context) {
-	defer sc.wg.Wait()
+	if ctx.Err() != nil {
+		sc.Close()
+		return
+	}
+	lifeCtx := sc.lifecycleCtx()
+	if sc.isClosed() {
+		sc.wg.Wait()
+		return
+	}
+	stopForward := context.AfterFunc(ctx, sc.cancelLifecycle)
+	defer func() {
+		stopForward()
+		sc.cancelLifecycle()
+		sc.wg.Wait()
+	}()
+
 	ticker := time.NewTicker(sc.pollInterval)
 	defer ticker.Stop()
 	for {
-		if _, err := sc.Tick(ctx, sc.now()); err != nil && ctx.Err() == nil {
+		if _, err := sc.Tick(lifeCtx, sc.now()); err != nil && lifeCtx.Err() == nil {
 			sc.logger.Warn("routine scheduler tick failed", "err", err)
 		}
 		select {
-		case <-ctx.Done():
+		case <-lifeCtx.Done():
 			return
 		case <-ticker.C:
 		}
 	}
+}
+
+// Close cancels the scheduler's lifecycle context and blocks until all in-flight
+// Routine workers (both scheduled and detached manual runs) have exited.
+func (sc *Scheduler) Close() {
+	sc.cancelLifecycle()
+	sc.wg.Wait()
 }
 
 // Wait blocks until all dispatched background Routine workers have finished.
@@ -159,9 +214,12 @@ func (sc *Scheduler) Wait() {
 }
 
 type claimedJob struct {
-	routine    Routine
-	occurrence Occurrence
-	scheduled  bool
+	routine        Routine
+	occurrence     Occurrence
+	scheduled      bool
+	alreadyRunning bool
+	deliveryChatID string
+	targetAgent    string
 }
 
 // Tick reconciles stranded running occurrences, recovers expired pre-dispatch occurrence
@@ -189,13 +247,35 @@ func (sc *Scheduler) Tick(ctx context.Context, now time.Time) (int, error) {
 	return len(jobs), dueErr
 }
 
-func (sc *Scheduler) dispatchJob(ctx context.Context, job claimedJob) {
+func (sc *Scheduler) dispatchJob(ctx context.Context, job claimedJob) bool {
+	sc.lifeMu.Lock()
+	if sc.closed {
+		sc.lifeMu.Unlock()
+		return false
+	}
 	sc.wg.Add(1)
+	sc.lifeMu.Unlock()
+
 	go func() {
 		defer sc.wg.Done()
 		select {
+		case <-ctx.Done():
+			if job.alreadyRunning {
+				sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer sCancel()
+				sc.settleFailure(sCtx, job.routine, job.occurrence, job.deliveryChatID, job.scheduled, TaskResult{}, "routine scheduler shutting down")
+			}
+			return
+		default:
+		}
+		select {
 		case sc.sem <- struct{}{}:
 		case <-ctx.Done():
+			if job.alreadyRunning {
+				sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer sCancel()
+				sc.settleFailure(sCtx, job.routine, job.occurrence, job.deliveryChatID, job.scheduled, TaskResult{}, "routine scheduler shutting down")
+			}
 			return
 		}
 		defer func() { <-sc.sem }()
@@ -204,6 +284,7 @@ func (sc *Scheduler) dispatchJob(ctx context.Context, job claimedJob) {
 		defer cancel()
 		sc.executeJob(runCtx, job)
 	}()
+	return true
 }
 
 // reconcileRunningOccurrences claims expired or unleased running occurrences and
@@ -652,13 +733,23 @@ func (sc *Scheduler) claimDueOccurrences(ctx context.Context, now time.Time) ([]
 	return jobs, nil
 }
 
-// RunNow creates a manual occurrence (occurrence_key="manual:<uuid>") for a Member-owned
-// Routine and executes it immediately through TaskRunner with Unattended=true.
+// RunNow validates a Member-owned Routine, ensures its delivery Thread, persists a
+// running manual occurrence (occurrence_key="manual:<uuid>") under ctx, and dispatches
+// unattended execution asynchronously under the scheduler's lifecycle context so client
+// disconnects or page reloads do not cancel the accepted run.
 func (sc *Scheduler) RunNow(ctx context.Context, orgID, userID, routineID string) (*Occurrence, error) {
+	if sc.isClosed() {
+		return nil, errUnavailable("routine scheduler is shutting down")
+	}
 	r, err := sc.store.Get(ctx, orgID, userID, routineID)
 	if err != nil {
 		return nil, err
 	}
+	deliveryChatID, err := sc.ensureDeliveryChat(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+
 	now := sc.now()
 	occID := crypto.UUIDv7()
 	occKey := ManualOccurrenceKey(occID)
@@ -667,20 +758,42 @@ func (sc *Scheduler) RunNow(ctx context.Context, orgID, userID, routineID string
 	occ, err := scanOccurrence(sc.pool.QueryRow(ctx,
 		fmt.Sprintf(`INSERT INTO routine_occurrences
 		   (id, routine_id, occurrence_key, scheduled_for, status, claimed_by, lease_until)
-		 VALUES ($1, $2, $3, $4, 'claimed', $5, $6)
+		 VALUES ($1, $2, $3, $4, 'running', $5, $6)
 		 RETURNING %s`, occurrenceSelectColumns),
 		occID, r.ID, occKey, now, sc.workerID, leaseUntil,
 	))
 	if err != nil {
 		return nil, err
 	}
-	runCtx, cancel := context.WithTimeout(ctx, sc.runTimeout)
-	defer cancel()
-	return sc.executeJob(runCtx, claimedJob{
-		routine:    *r,
-		occurrence: *occ,
-		scheduled:  false,
-	}), nil
+	chatIDCopy := deliveryChatID
+	occ.DeliveryChatID = &chatIDCopy
+
+	targetAgent, err := sc.store.ResolveRoutineKagentAgent(ctx, r.OrgID, sc.defaultKagentAgent)
+	if err != nil {
+		sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer sCancel()
+		return sc.settleFailure(sCtx, *r, *occ, deliveryChatID, false, TaskResult{}, err.Error()), nil
+	}
+	if sc.runner == nil {
+		sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer sCancel()
+		return sc.settleFailure(sCtx, *r, *occ, deliveryChatID, false, TaskResult{}, "routine task runner is not configured"), nil
+	}
+
+	job := claimedJob{
+		routine:        *r,
+		occurrence:     *occ,
+		scheduled:      false,
+		alreadyRunning: true,
+		deliveryChatID: deliveryChatID,
+		targetAgent:    targetAgent,
+	}
+	if !sc.dispatchJob(sc.lifecycleCtx(), job) {
+		sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer sCancel()
+		return sc.settleFailure(sCtx, *r, *occ, deliveryChatID, false, TaskResult{}, "routine scheduler is shutting down"), nil
+	}
+	return occ, nil
 }
 
 func (sc *Scheduler) notifyWorkspaceChats(ctx context.Context, orgID, userID string) {
@@ -692,21 +805,127 @@ func (sc *Scheduler) notifyWorkspaceChats(ctx context.Context, orgID, userID str
 	_ = db.Notify(ctx, sc.pool, NotifyChannelWorkspace, string(wsPayload))
 }
 
+// ensureDeliveryChat resolves or creates the active delivery Thread for one Routine execution.
+// For delivery="new_chat" it creates a fresh Member-owned Thread per occurrence;
+// for delivery="thread" it reuses r.DeliveryChatID when active or atomically creates and
+// persists a replacement Thread on agent_routines if missing, archived, or deleted.
+func (sc *Scheduler) ensureDeliveryChat(ctx context.Context, r *Routine) (string, error) {
+	if r.Delivery == "new_chat" {
+		cid := crypto.UUIDv7()
+		if _, err := sc.pool.Exec(ctx,
+			`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
+			cid, r.OrgID, r.OwnerUserID, r.Name,
+		); err != nil {
+			return "", fmt.Errorf("create delivery thread: %w", err)
+		}
+		sc.notifyWorkspaceChats(ctx, r.OrgID, r.OwnerUserID)
+		return cid, nil
+	}
+
+	deliveryChatID := ""
+	if r.DeliveryChatID != nil {
+		deliveryChatID = strings.TrimSpace(*r.DeliveryChatID)
+	}
+	needsReplacement := deliveryChatID == "" || !crypto.IsUUID(deliveryChatID)
+	if !needsReplacement {
+		var active bool
+		if err := sc.pool.QueryRow(ctx,
+			`SELECT EXISTS (
+			   SELECT 1 FROM chats
+			   WHERE id = $1::uuid AND org_id = $2::uuid AND user_id = $3::uuid
+			     AND deleted_at IS NULL AND archived_at IS NULL
+			 )`,
+			deliveryChatID, r.OrgID, r.OwnerUserID,
+		).Scan(&active); err != nil {
+			return "", fmt.Errorf("check delivery thread: %w", err)
+		}
+		needsReplacement = !active
+	}
+	if needsReplacement {
+		var replacedChatID string
+		var createdNewChat bool
+		if err := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
+			var currentChatID *string
+			if err := tx.QueryRow(ctx,
+				`SELECT delivery_chat_id::text FROM agent_routines WHERE id = $1::uuid FOR UPDATE`,
+				r.ID,
+			).Scan(&currentChatID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if currentChatID != nil {
+				curID := strings.TrimSpace(*currentChatID)
+				if crypto.IsUUID(curID) {
+					var curActive bool
+					if err := tx.QueryRow(ctx,
+						`SELECT EXISTS (
+						   SELECT 1 FROM chats
+						   WHERE id = $1::uuid AND org_id = $2::uuid AND user_id = $3::uuid
+						     AND deleted_at IS NULL AND archived_at IS NULL
+						 )`,
+						curID, r.OrgID, r.OwnerUserID,
+					).Scan(&curActive); err != nil {
+						return err
+					}
+					if curActive {
+						replacedChatID = curID
+						return nil
+					}
+				}
+			}
+			cid := crypto.UUIDv7()
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
+				cid, r.OrgID, r.OwnerUserID, r.Name,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`UPDATE agent_routines SET delivery_chat_id = $2, updated_at = now() WHERE id = $1::uuid`,
+				r.ID, cid,
+			); err != nil {
+				return err
+			}
+			replacedChatID = cid
+			createdNewChat = true
+			return notifyRoutinesTx(ctx, tx, r.OrgID, r.OwnerUserID, r.ID, "updated")
+		}); err != nil {
+			return "", fmt.Errorf("create delivery thread: %w", err)
+		}
+		deliveryChatID = replacedChatID
+		chatCopy := deliveryChatID
+		r.DeliveryChatID = &chatCopy
+		if createdNewChat {
+			sc.notifyWorkspaceChats(ctx, r.OrgID, r.OwnerUserID)
+		}
+	}
+	return deliveryChatID, nil
+}
+
 func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence {
 	r := job.routine
 	occ := job.occurrence
 
-	// Atomically transition claimed -> running owned by this worker with a live lease
-	// BEFORE creating a delivery thread or invoking TaskRunner so a lease stolen by another
-	// worker can never double-dispatch the same occurrence while still allowing crash recovery.
+	// Atomically verify ownership and transition claimed -> running (or refresh an
+	// already-running manual occurrence) with a live lease BEFORE creating a delivery
+	// thread or invoking TaskRunner so a lease stolen by another worker can never
+	// double-dispatch the same occurrence while still allowing crash recovery.
+	expectedStatus := "claimed"
+	if job.alreadyRunning {
+		expectedStatus = "running"
+	}
 	tag, err := sc.pool.Exec(ctx,
 		`UPDATE routine_occurrences
 		 SET status = 'running', lease_until = $3
-		 WHERE id = $1::uuid AND status = 'claimed' AND claimed_by = $2`,
-		occ.ID, sc.workerID, sc.now().Add(sc.leaseDuration),
+		 WHERE id = $1::uuid AND status = $4 AND claimed_by = $2`,
+		occ.ID, sc.workerID, sc.now().Add(sc.leaseDuration), expectedStatus,
 	)
 	if err != nil {
 		sc.logger.Warn("failed to mark routine occurrence running", "occurrence_id", occ.ID, "err", err)
+		if job.alreadyRunning && ctx.Err() != nil {
+			sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer sCancel()
+			return sc.settleFailure(sCtx, r, occ, job.deliveryChatID, job.scheduled, TaskResult{}, ctx.Err().Error())
+		}
 		return &occ
 	}
 	if tag.RowsAffected() == 0 {
@@ -753,108 +972,27 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	}
 
-	// Honor delivery mode: "new_chat" creates a fresh Member-owned Thread per occurrence;
-	// other modes ("thread") reuse the Routine's active delivery_chat_id (creating and
-	// persisting a replacement if missing, archived, or deleted).
-	deliveryChatID := ""
-	if r.Delivery == "new_chat" {
-		cid := crypto.UUIDv7()
-		if _, err := sc.pool.Exec(ctx,
-			`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
-			cid, r.OrgID, r.OwnerUserID, r.Name,
-		); err != nil {
+	deliveryChatID := job.deliveryChatID
+	if deliveryChatID == "" {
+		var err error
+		deliveryChatID, err = sc.ensureDeliveryChat(ctx, &r)
+		if err != nil {
 			sCtx, sCancel := settleCtx()
 			defer sCancel()
-			return sc.settleFailure(sCtx, r, occ, "", job.scheduled, TaskResult{}, fmt.Sprintf("create delivery thread: %v", err))
-		}
-		deliveryChatID = cid
-		sc.notifyWorkspaceChats(ctx, r.OrgID, r.OwnerUserID)
-	} else {
-		if r.DeliveryChatID != nil {
-			deliveryChatID = strings.TrimSpace(*r.DeliveryChatID)
-		}
-		needsReplacement := deliveryChatID == "" || !crypto.IsUUID(deliveryChatID)
-		if !needsReplacement {
-			var active bool
-			if err := sc.pool.QueryRow(ctx,
-				`SELECT EXISTS (
-				   SELECT 1 FROM chats
-				   WHERE id = $1::uuid AND org_id = $2::uuid AND user_id = $3::uuid
-				     AND deleted_at IS NULL AND archived_at IS NULL
-				 )`,
-				deliveryChatID, r.OrgID, r.OwnerUserID,
-			).Scan(&active); err != nil {
-				sCtx, sCancel := settleCtx()
-				defer sCancel()
-				return sc.settleFailure(sCtx, r, occ, "", job.scheduled, TaskResult{}, fmt.Sprintf("check delivery thread: %v", err))
-			}
-			needsReplacement = !active
-		}
-		if needsReplacement {
-			var replacedChatID string
-			var createdNewChat bool
-			if err := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
-				var currentChatID *string
-				if err := tx.QueryRow(ctx,
-					`SELECT delivery_chat_id::text FROM agent_routines WHERE id = $1::uuid FOR UPDATE`,
-					r.ID,
-				).Scan(&currentChatID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-				if currentChatID != nil {
-					curID := strings.TrimSpace(*currentChatID)
-					if crypto.IsUUID(curID) {
-						var curActive bool
-						if err := tx.QueryRow(ctx,
-							`SELECT EXISTS (
-							   SELECT 1 FROM chats
-							   WHERE id = $1::uuid AND org_id = $2::uuid AND user_id = $3::uuid
-							     AND deleted_at IS NULL AND archived_at IS NULL
-							 )`,
-							curID, r.OrgID, r.OwnerUserID,
-						).Scan(&curActive); err != nil {
-							return err
-						}
-						if curActive {
-							replacedChatID = curID
-							return nil
-						}
-					}
-				}
-				cid := crypto.UUIDv7()
-				if _, err := tx.Exec(ctx,
-					`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
-					cid, r.OrgID, r.OwnerUserID, r.Name,
-				); err != nil {
-					return err
-				}
-				if _, err := tx.Exec(ctx,
-					`UPDATE agent_routines SET delivery_chat_id = $2, updated_at = now() WHERE id = $1::uuid`,
-					r.ID, cid,
-				); err != nil {
-					return err
-				}
-				replacedChatID = cid
-				createdNewChat = true
-				return notifyRoutinesTx(ctx, tx, r.OrgID, r.OwnerUserID, r.ID, "updated")
-			}); err != nil {
-				sCtx, sCancel := settleCtx()
-				defer sCancel()
-				return sc.settleFailure(sCtx, r, occ, "", job.scheduled, TaskResult{}, fmt.Sprintf("create delivery thread: %v", err))
-			}
-			deliveryChatID = replacedChatID
-			if createdNewChat {
-				sc.notifyWorkspaceChats(ctx, r.OrgID, r.OwnerUserID)
-			}
+			return sc.settleFailure(sCtx, r, occ, "", job.scheduled, TaskResult{}, err.Error())
 		}
 	}
 
 	// Resolve target kagent Agent from Control Center org_kv (fallback GUILD_KAGENT_PERSONAL_AGENT).
-	targetAgent, err := sc.store.ResolveRoutineKagentAgent(ctx, r.OrgID, sc.defaultKagentAgent)
-	if err != nil {
-		sCtx, sCancel := settleCtx()
-		defer sCancel()
-		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, err.Error())
+	targetAgent := job.targetAgent
+	if targetAgent == "" {
+		var err error
+		targetAgent, err = sc.store.ResolveRoutineKagentAgent(ctx, r.OrgID, sc.defaultKagentAgent)
+		if err != nil {
+			sCtx, sCancel := settleCtx()
+			defer sCancel()
+			return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, err.Error())
+		}
 	}
 
 	if sc.runner == nil {

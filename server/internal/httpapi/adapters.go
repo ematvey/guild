@@ -792,7 +792,8 @@ func (a *agentThreadsAdapter) SubmitAgentTurn(ctx context.Context, req analytics
 }
 
 // appApprovalAdapter verifies and atomically consumes one unused Thread approval
-// decision for an Actor-initiated write/admin App function call (#31).
+// decision bound to the Thread's active Task for an Actor-initiated write/admin
+// App function call (#31).
 type appApprovalAdapter struct {
 	pool *pgxpool.Pool
 }
@@ -827,10 +828,16 @@ func (a *appApprovalAdapter) ClaimAppCallApproval(ctx context.Context, orgID, us
 		     OR ($5::text <> '' AND req.payload->>'args_hash' = $5::text)
 		   )
 		   AND decision.payload->>'approved' = 'true'
+		   AND COALESCE(decision.payload->>'expired', 'false') = 'false'
 		   AND EXISTS (
 		     SELECT 1 FROM turn_commands tc
 		     WHERE tc.chat_id = c.id
+		       AND tc.org_id = c.org_id
+		       AND tc.user_id = c.user_id
 		       AND tc.status IN ('running', 'submitted')
+		       AND COALESCE(tc.kagent_task_id, '') <> ''
+		       AND starts_with(COALESCE(req.payload->>'call_id', ''), 'kagent:' || tc.kagent_task_id || ':')
+		       AND length(COALESCE(req.payload->>'call_id', '')) > length('kagent:' || tc.kagent_task_id || ':')
 		   )
 		   AND NOT EXISTS (
 		     SELECT 1 FROM kagent_dispatch_approvals kda

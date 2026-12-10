@@ -6664,3 +6664,961 @@ func TestStopRetriesTransientCancelTaskFailureInLoopAndBackground(t *testing.T) 
 		})
 	})
 }
+
+// TestHandlePauseRetriesTransientPersistenceFailures verifies Finding #80:
+// transient PostgreSQL failures while persisting interactive question_request /
+// approval_request / auto approval_decision events (or reading approval policy /
+// decision / request state) during handlePause do NOT drop the observer. Both
+// the streamed execution paths (executeCommand, resumeAfterHITL) and
+// followTaskOwned retain a retrying observer until the pause event is durably
+// committed and pushed via guild_thread_committed, without duplicating events.
+func TestHandlePauseRetriesTransientPersistenceFailures(t *testing.T) {
+	env := setupKagentEnv(t)
+	ctx := context.Background()
+	pool := env.store.Pool()
+
+	startThreadNotifyCounter := func(t *testing.T, chatID string) (*atomic.Int32, func()) {
+		t.Helper()
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire listen conn: %v", err)
+		}
+		if _, err := conn.Exec(ctx, "LISTEN guild_thread_committed"); err != nil {
+			conn.Release()
+			t.Fatalf("LISTEN guild_thread_committed: %v", err)
+		}
+		var count atomic.Int32
+		listenCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				n, err := conn.Conn().WaitForNotification(listenCtx)
+				if err != nil {
+					return
+				}
+				if n.Channel == "guild_thread_committed" && n.Payload == chatID {
+					count.Add(1)
+				}
+			}
+		}()
+		stop := func() {
+			cancel()
+			<-done
+			_, _ = conn.Exec(context.Background(), "UNLISTEN guild_thread_committed")
+			conn.Release()
+		}
+		return &count, stop
+	}
+
+	t.Run("streamed_question_request_retries_until_committed", func(t *testing.T) {
+		chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		notifyCount, stopListen := startThreadNotifyCounter(t, chat.ID)
+		defer stopListen()
+
+		const (
+			sessionID  = "sess-pause-q-stream-1"
+			task1ID    = "task-pause-q-stream-1"
+			task2ID    = "task-pause-q-stream-2"
+			questionID = "q-stream-1"
+		)
+		msg1 := crypto.UUIDv7()
+		msg2 := crypto.UUIDv7()
+		reqID := threads.KagentEventID("question:" + task1ID + ":" + questionID)
+
+		pauseTask := &kagent.A2ATask{
+			ID:        task1ID,
+			ContextID: sessionID,
+			Status: kagent.A2ATaskStatus{
+				State: "TASK_STATE_INPUT_REQUIRED",
+				Message: &kagent.A2AMessage{
+					MessageID:  "pause-q-stream-1",
+					Role:       "ROLE_AGENT",
+					Extensions: []string{kagent.ExtHITL},
+					Metadata: map[string]any{
+						kagent.ExtHITL: map[string]any{
+							"type": "ask_user_request",
+							"id":   questionID,
+							"questions": []map[string]any{
+								{"question": "Proceed with deploy?", "choices": []string{"Yes", "No"}, "multiple": false},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		var (
+			answered     atomic.Bool
+			getTaskCalls atomic.Int32
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			var req struct {
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+
+			switch req.Method {
+			case "SendStreamingMessage":
+				var p struct {
+					Message kagent.A2AMessage `json:"message"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if hitl := kagent.HITLPayload(&p.Message); hitl != nil && hitl["type"] == "ask_user_response" {
+					answered.Store(true)
+					writeSSE(w, kagent.A2AUpdate{
+						Task: &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+							Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Question answered and completed."}}}},
+						},
+					})
+					return
+				}
+				if p.Message.MessageID == msg1 {
+					writeSSE(w, kagent.A2AUpdate{Task: pauseTask})
+					return
+				}
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        task2ID,
+						ContextID: sessionID,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{ArtifactID: "a2", Parts: []kagent.A2APart{{Text: "Queued turn 2 completed."}}}},
+					},
+				})
+
+			case "GetTask":
+				getTaskCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if answered.Load() {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      "1",
+						"result": &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+							Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Question answered and completed."}}}},
+						},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "1",
+					"result":  pauseTask,
+				})
+			}
+		}))
+		defer srv.Close()
+
+		var (
+			appendAttempts atomic.Int32
+			allowCommit    atomic.Bool
+		)
+		rt := kagent.NewRuntime(
+			env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+			kagent.WithPersistRetryBackoff(15*time.Millisecond),
+			kagent.WithPauseEventAppender(func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error) {
+				if eventType == "question_request" {
+					n := appendAttempts.Add(1)
+					if n <= 2 || !allowCommit.Load() {
+						return nil, false, errors.New("simulated transient postgres rejection on question_request")
+					}
+				}
+				return env.store.AppendEvent(ctx, chatID, eventID, eventType, payload)
+			}),
+		)
+		defer rt.Close()
+
+		if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: msg1, Content: "ask me a question",
+		}); err != nil {
+			t.Fatalf("Submit 1: %v", err)
+		}
+		if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: msg2, Content: "queued follow-up turn",
+		}); err != nil {
+			t.Fatalf("Submit 2: %v", err)
+		}
+
+		// Wait until both the streamed handlePause call and at least one followTaskOwned retry failed.
+		waitUntil(t, 5*time.Second, "at least 2 transient question_request insert failures", func() bool {
+			return appendAttempts.Load() >= 2 && getTaskCalls.Load() >= 1
+		})
+		// Ensure the user_message notification has arrived and question_request is still absent.
+		waitUntil(t, 5*time.Second, "user_message notification received", func() bool {
+			return notifyCount.Load() >= 1
+		})
+		var beforeCount int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'question_request'`, chat.ID).Scan(&beforeCount); err != nil {
+			t.Fatalf("count question_request before recovery: %v", err)
+		}
+		if beforeCount != 0 {
+			t.Fatalf("expected 0 question_request rows before recovery, got %d", beforeCount)
+		}
+
+		notifiesBeforeCommit := notifyCount.Load()
+		allowCommit.Store(true)
+
+		waitUntil(t, 5*time.Second, "question_request durably committed and notified", func() bool {
+			var exists bool
+			_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM thread_events WHERE id = $1::uuid AND type = 'question_request')`, reqID).Scan(&exists)
+			return exists && notifyCount.Load() > notifiesBeforeCommit
+		})
+
+		var qCount int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'question_request'`, chat.ID).Scan(&qCount); err != nil {
+			t.Fatalf("count question_request after recovery: %v", err)
+		}
+		if qCount != 1 {
+			t.Fatalf("expected exactly 1 question_request event, got %d", qCount)
+		}
+
+		// Member answers the recovered question; Turn 1 must finish and queued Turn 2 must drain.
+		if err := rt.AnswerQuestion(ctx, chat.ID, reqID, [][]string{{"Yes"}}); err != nil {
+			t.Fatalf("AnswerQuestion: %v", err)
+		}
+		waitUntil(t, 5*time.Second, "turn 1 completed after answering recovered question", func() bool {
+			c, _ := env.store.GetTurnCommand(ctx, msg1, chat.ID)
+			return c != nil && c.Status == "completed"
+		})
+		waitUntil(t, 5*time.Second, "queued turn 2 completed after turn 1", func() bool {
+			c, _ := env.store.GetTurnCommand(ctx, msg2, chat.ID)
+			return c != nil && c.Status == "completed"
+		})
+	})
+
+	t.Run("streamed_approval_request_retries_until_committed", func(t *testing.T) {
+		chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE chats SET approval = '{"default":"ask"}'::jsonb WHERE id = $1::uuid`, chat.ID); err != nil {
+			t.Fatalf("set ask policy: %v", err)
+		}
+		notifyCount, stopListen := startThreadNotifyCounter(t, chat.ID)
+		defer stopListen()
+
+		const (
+			sessionID  = "sess-pause-a-stream-1"
+			task1ID    = "task-pause-a-stream-1"
+			task2ID    = "task-pause-a-stream-2"
+			rawCallID  = "call-stream-1"
+			fullCallID = "kagent:" + task1ID + ":" + rawCallID
+		)
+		msg1 := crypto.UUIDv7()
+		msg2 := crypto.UUIDv7()
+		approvalEvID := threads.KagentEventID("approval:" + fullCallID)
+
+		pauseTask := &kagent.A2ATask{
+			ID:        task1ID,
+			ContextID: sessionID,
+			Status: kagent.A2ATaskStatus{
+				State: "TASK_STATE_INPUT_REQUIRED",
+				Message: &kagent.A2AMessage{
+					MessageID:  "pause-a-stream-1",
+					Role:       "ROLE_AGENT",
+					Extensions: []string{kagent.ExtHITL},
+					Metadata: map[string]any{
+						kagent.ExtHITL: map[string]any{
+							"type": "tool_approval_request",
+							"tools": []map[string]any{
+								{"id": rawCallID, "name": "github_create_issue", "args": map[string]any{"title": "Retry approval"}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		var approvedResumed atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			var req struct {
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+
+			switch req.Method {
+			case "SendStreamingMessage":
+				var p struct {
+					Message kagent.A2AMessage `json:"message"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if hitl := kagent.HITLPayload(&p.Message); hitl != nil && hitl["type"] == "tool_approval_response" {
+					approvedResumed.Store(true)
+					writeSSE(w, kagent.A2AUpdate{
+						Task: &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+							Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Issue created."}}}},
+						},
+					})
+					return
+				}
+				if p.Message.MessageID == msg1 {
+					writeSSE(w, kagent.A2AUpdate{Task: pauseTask})
+					return
+				}
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        task2ID,
+						ContextID: sessionID,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{ArtifactID: "a2", Parts: []kagent.A2APart{{Text: "Queued turn 2 completed."}}}},
+					},
+				})
+
+			case "GetTask":
+				w.Header().Set("Content-Type", "application/json")
+				if approvedResumed.Load() {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      "1",
+						"result": &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+							Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Issue created."}}}},
+						},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "1",
+					"result":  pauseTask,
+				})
+			}
+		}))
+		defer srv.Close()
+
+		var (
+			policyFails  atomic.Int32
+			hasReqFails  atomic.Int32
+			appendFails  atomic.Int32
+			allowCommit  atomic.Bool
+		)
+		rt := kagent.NewRuntime(
+			env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+			kagent.WithPersistRetryBackoff(15*time.Millisecond),
+			kagent.WithApprovalPolicyLookup(func(ctx context.Context, chatID string) (*threads.EffectiveApprovalPolicy, error) {
+				if policyFails.Add(1) == 1 {
+					return nil, errors.New("simulated transient ApprovalPolicyOf failure")
+				}
+				return env.store.ApprovalPolicyOf(ctx, chatID)
+			}),
+			kagent.WithApprovalRequestChecker(func(ctx context.Context, chatID, callID string) (bool, error) {
+				if hasReqFails.Add(1) == 1 {
+					return false, errors.New("simulated transient HasApprovalRequest failure")
+				}
+				return env.store.HasApprovalRequest(ctx, chatID, callID)
+			}),
+			kagent.WithPauseEventAppender(func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error) {
+				if eventType == "approval_request" {
+					if appendFails.Add(1) == 1 || !allowCommit.Load() {
+						return nil, false, errors.New("simulated transient approval_request insert failure")
+					}
+				}
+				return env.store.AppendEvent(ctx, chatID, eventID, eventType, payload)
+			}),
+		)
+		defer rt.Close()
+
+		if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: msg1, Content: "create an issue",
+		}); err != nil {
+			t.Fatalf("Submit 1: %v", err)
+		}
+		if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: msg2, Content: "queued turn after approval",
+		}); err != nil {
+			t.Fatalf("Submit 2: %v", err)
+		}
+
+		waitUntil(t, 5*time.Second, "policy, hasApprovalRequest, and append failures observed", func() bool {
+			return policyFails.Load() >= 1 && hasReqFails.Load() >= 1 && appendFails.Load() >= 1
+		})
+		waitUntil(t, 5*time.Second, "user_message notification received", func() bool {
+			return notifyCount.Load() >= 1
+		})
+
+		notifiesBeforeCommit := notifyCount.Load()
+		allowCommit.Store(true)
+
+		waitUntil(t, 5*time.Second, "approval_request durably committed and notified", func() bool {
+			var exists bool
+			_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM thread_events WHERE id = $1::uuid AND type = 'approval_request')`, approvalEvID).Scan(&exists)
+			return exists && notifyCount.Load() > notifiesBeforeCommit
+		})
+
+		var aCount int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'approval_request'`, chat.ID).Scan(&aCount); err != nil {
+			t.Fatalf("count approval_request: %v", err)
+		}
+		if aCount != 1 {
+			t.Fatalf("expected exactly 1 approval_request event, got %d", aCount)
+		}
+
+		// Approve the recovered request and verify Turn 1 + queued Turn 2 both complete.
+		if _, _, err := env.store.SettleApproval(ctx, chat.ID, fullCallID, func(generating bool) threads.ApprovalDecision {
+			return threads.ApprovalDecision{CallID: fullCallID, Approved: true}
+		}); err != nil {
+			t.Fatalf("SettleApproval: %v", err)
+		}
+		if err := rt.ResolveApproval(ctx, chat.ID, fullCallID); err != nil {
+			t.Fatalf("ResolveApproval: %v", err)
+		}
+		waitUntil(t, 5*time.Second, "turn 1 completed after approving recovered request", func() bool {
+			c, _ := env.store.GetTurnCommand(ctx, msg1, chat.ID)
+			return c != nil && c.Status == "completed"
+		})
+		waitUntil(t, 5*time.Second, "queued turn 2 completed after turn 1", func() bool {
+			c, _ := env.store.GetTurnCommand(ctx, msg2, chat.ID)
+			return c != nil && c.Status == "completed"
+		})
+	})
+
+	t.Run("follow_task_question_request_retries_until_committed", func(t *testing.T) {
+		chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		notifyCount, stopListen := startThreadNotifyCounter(t, chat.ID)
+		defer stopListen()
+
+		const (
+			sessionID  = "sess-pause-q-follow-1"
+			task1ID    = "task-pause-q-follow-1"
+			task2ID    = "task-pause-q-follow-2"
+			questionID = "q-follow-1"
+		)
+		msg1 := crypto.UUIDv7()
+		msg2 := crypto.UUIDv7()
+		reqID := threads.KagentEventID("question:" + task1ID + ":" + questionID)
+
+		pauseTask := &kagent.A2ATask{
+			ID:        task1ID,
+			ContextID: sessionID,
+			Status: kagent.A2ATaskStatus{
+				State: "TASK_STATE_INPUT_REQUIRED",
+				Message: &kagent.A2AMessage{
+					MessageID:  "pause-q-follow-1",
+					Role:       "ROLE_AGENT",
+					Extensions: []string{kagent.ExtHITL},
+					Metadata: map[string]any{
+						kagent.ExtHITL: map[string]any{
+							"type": "ask_user_request",
+							"id":   questionID,
+							"questions": []map[string]any{
+								{"question": "Pick region?", "choices": []string{"us", "eu"}, "multiple": false},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		var (
+			answered     atomic.Bool
+			getTaskCalls atomic.Int32
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			var req struct {
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+
+			switch req.Method {
+			case "SendStreamingMessage":
+				var p struct {
+					Message kagent.A2AMessage `json:"message"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if hitl := kagent.HITLPayload(&p.Message); hitl != nil && hitl["type"] == "ask_user_response" {
+					answered.Store(true)
+					writeSSE(w, kagent.A2AUpdate{
+						Task: &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+							Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Region selected."}}}},
+						},
+					})
+					return
+				}
+				if p.Message.MessageID == msg1 {
+					// Emit working and drop stream so followTaskOwned observes the INPUT_REQUIRED pause.
+					writeSSE(w, kagent.A2AUpdate{
+						Task: &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+						},
+					})
+					return
+				}
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        task2ID,
+						ContextID: sessionID,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{ArtifactID: "a2", Parts: []kagent.A2APart{{Text: "Queued turn 2 done."}}}},
+					},
+				})
+
+			case "GetTask":
+				getTaskCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if answered.Load() {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      "1",
+						"result": &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+							Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Region selected."}}}},
+						},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "1",
+					"result":  pauseTask,
+				})
+			}
+		}))
+		defer srv.Close()
+
+		var (
+			appendAttempts atomic.Int32
+			allowCommit    atomic.Bool
+		)
+		rt := kagent.NewRuntime(
+			env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+			kagent.WithPersistRetryBackoff(15*time.Millisecond),
+			kagent.WithPauseEventAppender(func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error) {
+				if eventType == "question_request" {
+					if appendAttempts.Add(1) <= 2 || !allowCommit.Load() {
+						return nil, false, errors.New("simulated transient followTaskOwned question_request failure")
+					}
+				}
+				return env.store.AppendEvent(ctx, chatID, eventID, eventType, payload)
+			}),
+		)
+		defer rt.Close()
+
+		if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: msg1, Content: "stream drops before question",
+		}); err != nil {
+			t.Fatalf("Submit 1: %v", err)
+		}
+		if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: msg2, Content: "queued turn after follow question",
+		}); err != nil {
+			t.Fatalf("Submit 2: %v", err)
+		}
+
+		waitUntil(t, 5*time.Second, "followTaskOwned hit 2 transient question_request failures", func() bool {
+			return appendAttempts.Load() >= 2 && getTaskCalls.Load() >= 2
+		})
+		waitUntil(t, 5*time.Second, "user_message notification received", func() bool {
+			return notifyCount.Load() >= 1
+		})
+
+		notifiesBeforeCommit := notifyCount.Load()
+		allowCommit.Store(true)
+
+		waitUntil(t, 5*time.Second, "followTaskOwned committed and notified question_request", func() bool {
+			var exists bool
+			_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM thread_events WHERE id = $1::uuid AND type = 'question_request')`, reqID).Scan(&exists)
+			return exists && notifyCount.Load() > notifiesBeforeCommit
+		})
+
+		if err := rt.AnswerQuestion(ctx, chat.ID, reqID, [][]string{{"eu"}}); err != nil {
+			t.Fatalf("AnswerQuestion: %v", err)
+		}
+		waitUntil(t, 5*time.Second, "turn 1 completed", func() bool {
+			c, _ := env.store.GetTurnCommand(ctx, msg1, chat.ID)
+			return c != nil && c.Status == "completed"
+		})
+		waitUntil(t, 5*time.Second, "queued turn 2 completed", func() bool {
+			c, _ := env.store.GetTurnCommand(ctx, msg2, chat.ID)
+			return c != nil && c.Status == "completed"
+		})
+	})
+
+	t.Run("follow_task_approval_request_and_partial_auto_decision_retries_idempotently", func(t *testing.T) {
+		chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE chats SET approval = '{"default":"full_access"}'::jsonb WHERE id = $1::uuid`, chat.ID); err != nil {
+			t.Fatalf("set full_access policy: %v", err)
+		}
+
+		const (
+			sessionID  = "sess-pause-a-follow-1"
+			task1ID    = "task-pause-a-follow-1"
+			task2ID    = "task-pause-a-follow-2"
+			rawCallID  = "call-follow-1"
+			fullCallID = "kagent:" + task1ID + ":" + rawCallID
+		)
+		msg1 := crypto.UUIDv7()
+		msg2 := crypto.UUIDv7()
+
+		pauseTask := &kagent.A2ATask{
+			ID:        task1ID,
+			ContextID: sessionID,
+			Status: kagent.A2ATaskStatus{
+				State: "TASK_STATE_INPUT_REQUIRED",
+				Message: &kagent.A2AMessage{
+					MessageID:  "pause-a-follow-1",
+					Role:       "ROLE_AGENT",
+					Extensions: []string{kagent.ExtHITL},
+					Metadata: map[string]any{
+						kagent.ExtHITL: map[string]any{
+							"type": "tool_approval_request",
+							"tools": []map[string]any{
+								{"id": rawCallID, "name": "github_create_issue", "args": map[string]any{"title": "Auto-approve retry"}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		var autoResumed atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			var req struct {
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+
+			switch req.Method {
+			case "SendStreamingMessage":
+				var p struct {
+					Message kagent.A2AMessage `json:"message"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if hitl := kagent.HITLPayload(&p.Message); hitl != nil && hitl["type"] == "tool_approval_response" {
+					autoResumed.Store(true)
+					writeSSE(w, kagent.A2AUpdate{
+						Task: &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+							Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Auto-approved after retry."}}}},
+						},
+					})
+					return
+				}
+				if p.Message.MessageID == msg1 {
+					// Emit working and drop stream so followTaskOwned observes the pause.
+					writeSSE(w, kagent.A2AUpdate{
+						Task: &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
+						},
+					})
+					return
+				}
+				writeSSE(w, kagent.A2AUpdate{
+					Task: &kagent.A2ATask{
+						ID:        task2ID,
+						ContextID: sessionID,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{ArtifactID: "a2", Parts: []kagent.A2APart{{Text: "Turn 2 completed."}}}},
+					},
+				})
+
+			case "GetTask":
+				w.Header().Set("Content-Type", "application/json")
+				if autoResumed.Load() {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      "1",
+						"result": &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+							Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Auto-approved after retry."}}}},
+						},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "1",
+					"result":  pauseTask,
+				})
+			}
+		}))
+		defer srv.Close()
+
+		var (
+			decisionLookupFails atomic.Int32
+			autoDecisionFails   atomic.Int32
+			approvalReqCalls    atomic.Int32
+		)
+		rt := kagent.NewRuntime(
+			env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+			kagent.WithPersistRetryBackoff(15*time.Millisecond),
+			kagent.WithApprovalDecisionLookup(func(ctx context.Context, chatID, callID string) (*threads.ApprovalDecision, error) {
+				if callID == fullCallID && decisionLookupFails.Add(1) == 1 {
+					return nil, errors.New("simulated transient LatestApprovalDecision failure")
+				}
+				return env.store.LatestApprovalDecision(ctx, chatID, callID)
+			}),
+			kagent.WithPauseEventAppender(func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error) {
+				if eventType == "approval_request" {
+					approvalReqCalls.Add(1)
+				}
+				if eventType == "approval_decision" && autoDecisionFails.Add(1) == 1 {
+					// Simulate partial persistence: approval_request succeeded, auto decision failed once.
+					return nil, false, errors.New("simulated transient auto approval_decision failure")
+				}
+				return env.store.AppendEvent(ctx, chatID, eventID, eventType, payload)
+			}),
+		)
+		defer rt.Close()
+
+		if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: msg1, Content: "auto approve via followTaskOwned",
+		}); err != nil {
+			t.Fatalf("Submit 1: %v", err)
+		}
+		if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: msg2, Content: "queued turn after auto approval",
+		}); err != nil {
+			t.Fatalf("Submit 2: %v", err)
+		}
+
+		waitUntil(t, 5*time.Second, "turn 1 auto-resumed and completed after partial persistence retry", func() bool {
+			c, _ := env.store.GetTurnCommand(ctx, msg1, chat.ID)
+			return c != nil && c.Status == "completed"
+		})
+		waitUntil(t, 5*time.Second, "queued turn 2 drained and completed", func() bool {
+			c, _ := env.store.GetTurnCommand(ctx, msg2, chat.ID)
+			return c != nil && c.Status == "completed"
+		})
+
+		if decisionLookupFails.Load() < 1 || autoDecisionFails.Load() < 1 || approvalReqCalls.Load() < 2 {
+			t.Fatalf("expected retries across decision lookup (%d), auto decision (%d), and idempotent approval_request (%d)",
+				decisionLookupFails.Load(), autoDecisionFails.Load(), approvalReqCalls.Load())
+		}
+
+		var reqCount, decCount int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'approval_request'`, chat.ID).Scan(&reqCount); err != nil {
+			t.Fatalf("count approval_request: %v", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'approval_decision'`, chat.ID).Scan(&decCount); err != nil {
+			t.Fatalf("count approval_decision: %v", err)
+		}
+		if reqCount != 1 || decCount != 1 {
+			t.Fatalf("expected idempotent retry with exactly 1 approval_request and 1 approval_decision, got req=%d dec=%d", reqCount, decCount)
+		}
+	})
+
+	t.Run("resume_after_hitl_second_pause_retries_until_committed", func(t *testing.T) {
+		chat, err := env.store.CreateChat(ctx, env.orgID, env.userID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+
+		const (
+			sessionID = "sess-pause-resume-2nd-1"
+			task1ID   = "task-pause-resume-2nd-1"
+			q1ID      = "q-first"
+			q2ID      = "q-second"
+		)
+		msg1 := crypto.UUIDv7()
+		req1ID := threads.KagentEventID("question:" + task1ID + ":" + q1ID)
+		req2ID := threads.KagentEventID("question:" + task1ID + ":" + q2ID)
+
+		pauseTask1 := &kagent.A2ATask{
+			ID:        task1ID,
+			ContextID: sessionID,
+			Status: kagent.A2ATaskStatus{
+				State: "TASK_STATE_INPUT_REQUIRED",
+				Message: &kagent.A2AMessage{
+					MessageID:  "pause-q1",
+					Role:       "ROLE_AGENT",
+					Extensions: []string{kagent.ExtHITL},
+					Metadata: map[string]any{
+						kagent.ExtHITL: map[string]any{
+							"type": "ask_user_request",
+							"id":   q1ID,
+							"questions": []map[string]any{
+								{"question": "First question?", "choices": []string{"A", "B"}, "multiple": false},
+							},
+						},
+					},
+				},
+			},
+		}
+		pauseTask2 := &kagent.A2ATask{
+			ID:        task1ID,
+			ContextID: sessionID,
+			Status: kagent.A2ATaskStatus{
+				State: "TASK_STATE_INPUT_REQUIRED",
+				Message: &kagent.A2AMessage{
+					MessageID:  "pause-q2",
+					Role:       "ROLE_AGENT",
+					Extensions: []string{kagent.ExtHITL},
+					Metadata: map[string]any{
+						kagent.ExtHITL: map[string]any{
+							"type": "ask_user_request",
+							"id":   q2ID,
+							"questions": []map[string]any{
+								{"question": "Second question?", "choices": []string{"C", "D"}, "multiple": false},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		var stage atomic.Int32 // 0=q1, 1=q2, 2=completed
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/sessions/") {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			var req struct {
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+
+			switch req.Method {
+			case "SendStreamingMessage":
+				var p struct {
+					Message kagent.A2AMessage `json:"message"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if hitl := kagent.HITLPayload(&p.Message); hitl != nil && hitl["type"] == "ask_user_response" {
+					if hitl["id"] == q1ID {
+						stage.Store(1)
+						writeSSE(w, kagent.A2AUpdate{Task: pauseTask2})
+						return
+					}
+					stage.Store(2)
+					writeSSE(w, kagent.A2AUpdate{
+						Task: &kagent.A2ATask{
+							ID:        task1ID,
+							ContextID: sessionID,
+							Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+							Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Both questions answered."}}}},
+						},
+					})
+					return
+				}
+				writeSSE(w, kagent.A2AUpdate{Task: pauseTask1})
+
+			case "GetTask":
+				w.Header().Set("Content-Type", "application/json")
+				var taskObj *kagent.A2ATask
+				switch stage.Load() {
+				case 0:
+					taskObj = pauseTask1
+				case 1:
+					taskObj = pauseTask2
+				default:
+					taskObj = &kagent.A2ATask{
+						ID:        task1ID,
+						ContextID: sessionID,
+						Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
+						Artifacts: []kagent.A2AArtifact{{ArtifactID: "a1", Parts: []kagent.A2APart{{Text: "Both questions answered."}}}},
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "1",
+					"result":  taskObj,
+				})
+			}
+		}))
+		defer srv.Close()
+
+		var q2Attempts atomic.Int32
+		rt := kagent.NewRuntime(
+			env.cfg, env.store, env.objs, kagent.NewClient(srv.URL, srv.Client()),
+			kagent.WithPersistRetryBackoff(15*time.Millisecond),
+			kagent.WithPauseEventAppender(func(ctx context.Context, chatID, eventID, eventType string, payload any) (*threads.ThreadEventRow, bool, error) {
+				if eventID == req2ID && q2Attempts.Add(1) <= 2 {
+					return nil, false, errors.New("simulated transient failure persisting second pause question_request")
+				}
+				return env.store.AppendEvent(ctx, chatID, eventID, eventType, payload)
+			}),
+		)
+		defer rt.Close()
+
+		if _, err := rt.Submit(ctx, env.orgID, env.userID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: msg1, Content: "two-step question turn",
+		}); err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+
+		waitUntil(t, 5*time.Second, "first question_request persisted", func() bool {
+			var exists bool
+			_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM thread_events WHERE id = $1::uuid)`, req1ID).Scan(&exists)
+			return exists
+		})
+		if err := rt.AnswerQuestion(ctx, chat.ID, req1ID, [][]string{{"A"}}); err != nil {
+			t.Fatalf("AnswerQuestion 1: %v", err)
+		}
+
+		waitUntil(t, 5*time.Second, "second question_request persisted after retries", func() bool {
+			var exists bool
+			_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM thread_events WHERE id = $1::uuid)`, req2ID).Scan(&exists)
+			return exists && q2Attempts.Load() >= 3
+		})
+		if err := rt.AnswerQuestion(ctx, chat.ID, req2ID, [][]string{{"C"}}); err != nil {
+			t.Fatalf("AnswerQuestion 2: %v", err)
+		}
+		waitUntil(t, 5*time.Second, "turn completed after both questions", func() bool {
+			c, _ := env.store.GetTurnCommand(ctx, msg1, chat.ID)
+			return c != nil && c.Status == "completed"
+		})
+	})
+}
