@@ -68,6 +68,7 @@ import {
 } from "../../client/src/views/thread/route";
 import { routePath, useThreadRoute } from "../../client/src/views/thread/hooks/use-thread-route";
 import { ControlSettings } from "./ControlSettings";
+import { IntegrationsSection } from "./integrations/IntegrationsSection";
 
 const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const APPS = { ...APPS_HOME, management: true } as const;
@@ -178,6 +179,10 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
     {
       label: "Agents",
       items: settings(["guild-agents", "kagent-registry", "managed-assistant"]),
+    },
+    {
+      label: "Configuration",
+      items: settings(["integrations", "llm-gateway"]),
     },
     { label: "Organization", items: settings(["workspace", "users", "teams"]) },
     {
@@ -362,7 +367,16 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
             {admin && route.apps?.management && (
               <AppsSurface route={route.apps} pushRoute={pushRoute} onOpenChat={openChat} />
             )}
+            {route.tab === "settings" && route.settingsSection === "integrations" && admin && (
+              <IntegrationsSection
+                detail={route.settingsDetail}
+                onDetailChange={(settingsDetail) =>
+                  pushRoute({ tab: "settings", settingsSection: "integrations", settingsDetail })
+                }
+              />
+            )}
             {route.tab === "settings" &&
+              route.settingsSection !== "integrations" &&
               SECTIONS.some((section) => section.id === route.settingsSection && (!section.admin || admin)) && (
                 <ControlSettings route={route} pushRoute={pushRoute} onAgentTitle={setAgentTitle} />
               )}
