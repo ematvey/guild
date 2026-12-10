@@ -124,7 +124,7 @@ func (m *OAuthManager) StartOAuth(
 	redirectURI := m.callbackURL(reqOrigin)
 	authEndpoint := strings.TrimSpace(oauthCfg.AuthorizationURL)
 	tokenEndpoint := strings.TrimSpace(oauthCfg.TokenURL)
-	resource := targetURL
+	resource := ""
 	scope := strings.Join(oauthCfg.Scopes, " ")
 	var regEndpoint string
 
@@ -142,9 +142,7 @@ func (m *OAuthManager) StartOAuth(
 		if tokenEndpoint == "" {
 			tokenEndpoint = meta.TokenEndpoint
 		}
-		if meta.Resource != "" {
-			resource = meta.Resource
-		}
+		resource = meta.Resource
 		if scope == "" {
 			scope = meta.Scope
 		}

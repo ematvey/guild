@@ -79,21 +79,27 @@ func DiscoverOAuth(ctx context.Context, rawURL string, client *Client, policy UR
 			break
 		}
 	}
-	if resMeta == nil {
-		return nil, errors.New("MCP server did not publish protected resource metadata")
-	}
-	advertisedRes, _ := resMeta["resource"].(string)
-	parsedRes, err := url.Parse(advertisedRes)
-	if err != nil || advertisedRes == "" || strings.TrimRight(parsedRes.String(), "/") != strings.TrimRight(resourceURL.String(), "/") {
-		return nil, errors.New("MCP server did not publish matching protected resource metadata")
-	}
-	rawServers, _ := resMeta["authorization_servers"].([]any)
-	if len(rawServers) == 0 {
-		return nil, errors.New("MCP server did not publish authorization servers")
-	}
-	issuerRaw, _ := rawServers[0].(string)
-	if issuerRaw == "" {
-		return nil, errors.New("invalid OAuth issuer")
+	var advertisedRes string
+	var issuerRaw string
+	if resMeta != nil {
+		advertisedRes, _ = resMeta["resource"].(string)
+		parsedRes, err := url.Parse(advertisedRes)
+		if err != nil || advertisedRes == "" || strings.TrimRight(parsedRes.String(), "/") != strings.TrimRight(resourceURL.String(), "/") {
+			return nil, errors.New("MCP server did not publish matching protected resource metadata")
+		}
+		rawServers, _ := resMeta["authorization_servers"].([]any)
+		if len(rawServers) == 0 {
+			return nil, errors.New("MCP server did not publish authorization servers")
+		}
+		issuerRaw, _ = rawServers[0].(string)
+		if issuerRaw == "" {
+			return nil, errors.New("invalid OAuth issuer")
+		}
+	} else {
+		// MCP 2025-03-26 fallback: servers such as Atlassian publish RFC 8414
+		// authorization server metadata directly at the resource origin without
+		// RFC 9728 protected-resource metadata.
+		issuerRaw = origin
 	}
 	issuerURL, err := ValidateOAuthURL(ctx, issuerRaw, policy)
 	if err != nil || issuerURL.RawQuery != "" {
@@ -117,7 +123,7 @@ func DiscoverOAuth(ctx context.Context, rawURL string, client *Client, policy UR
 		if err != nil || doc == nil {
 			continue
 		}
-		if docIssuer, _ := doc["issuer"].(string); docIssuer != issuerRaw {
+		if docIssuer, _ := doc["issuer"].(string); strings.TrimRight(docIssuer, "/") != strings.TrimRight(issuerRaw, "/") {
 			return nil, errors.New("OAuth metadata issuer does not match")
 		}
 		authEP, _ := doc["authorization_endpoint"].(string)
@@ -155,14 +161,16 @@ func DiscoverOAuth(ctx context.Context, rawURL string, client *Client, policy UR
 		scope := ""
 		if m := reAuthScope.FindStringSubmatch(statusErr.WWWAuth); len(m) == 2 {
 			scope = m[1]
-		} else if ss, ok := resMeta["scopes_supported"].([]any); ok {
-			var parts []string
-			for _, item := range ss {
-				if s, ok := item.(string); ok && s != "" {
-					parts = append(parts, s)
+		} else if resMeta != nil {
+			if ss, ok := resMeta["scopes_supported"].([]any); ok {
+				var parts []string
+				for _, item := range ss {
+					if s, ok := item.(string); ok && s != "" {
+						parts = append(parts, s)
+					}
 				}
+				scope = strings.Join(parts, " ")
 			}
-			scope = strings.Join(parts, " ")
 		}
 		return &OAuthMetadata{
 			Issuer:                issuerRaw,
@@ -172,6 +180,9 @@ func DiscoverOAuth(ctx context.Context, rawURL string, client *Client, policy UR
 			RegistrationEndpoint:  validRegEP,
 			Scope:                 scope,
 		}, nil
+	}
+	if resMeta == nil {
+		return nil, errors.New("MCP server did not publish OAuth protected resource or authorization server metadata")
 	}
 	return nil, errors.New("MCP authorization server did not publish OAuth metadata")
 }
