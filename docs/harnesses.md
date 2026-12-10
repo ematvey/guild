@@ -42,6 +42,8 @@ Set `image` to a name in a registry reachable by the Substrate Workers. Publish 
 
 Guild-compatible Harnesses declare these optional A2A extensions on their AgentCard (`required: false`) and activate them when requested via `A2A-Extensions`. Emission does not require explicit client activation.
 
+> **TODO:** `guild.dev` is a placeholder identifier namespace and not an owned domain. Migrate the `https://guild.dev/extensions/...` URIs, `guild.dev/*` Kubernetes annotations, and Go module paths to an owned namespace before public release.
+
 ### Dynamic per-Turn system instructions
 
 - **Extension URI & `Message.Metadata` key:** `https://guild.dev/extensions/turn-instructions/v1`

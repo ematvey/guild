@@ -20,6 +20,8 @@ import (
 
 const (
 	// Guild A2A extension URIs (docs/harnesses.md).
+	// TODO: replace the guild.dev namespace (not an owned domain) across A2A
+	// extension URIs, Kubernetes annotations, and Go module paths.
 	ExtTurnInstructions = "https://guild.dev/extensions/turn-instructions/v1"
 	ExtManualCompaction = "https://guild.dev/extensions/manual-compaction/v1"
 	ExtContextOccupancy = "https://guild.dev/extensions/context-occupancy/v1"
