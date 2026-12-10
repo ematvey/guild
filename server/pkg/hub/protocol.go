@@ -51,34 +51,36 @@ type ServerFrame struct {
 	Event        json.RawMessage `json:"event,omitempty"`
 
 	// Presence / workspace / domain lists
-	Online           *bool           `json:"online,omitempty"`
-	Nodes            json.RawMessage `json:"nodes,omitempty"`
-	Projects         json.RawMessage `json:"projects,omitempty"`
-	ArchivedProjects json.RawMessage `json:"archived_projects,omitempty"`
-	Machines         json.RawMessage `json:"machines,omitempty"`
-	LogoURL          *string         `json:"logo_url,omitempty"`
-	Telemetry        *bool           `json:"telemetry,omitempty"`
-	RemoteImages     *string         `json:"remote_images,omitempty"`
-	ServerVersion    *string         `json:"server_version,omitempty"`
-	WebBundle        *string         `json:"web_bundle,omitempty"`
-	AssistantOptions json.RawMessage `json:"assistant_options,omitempty"`
-	Agents           json.RawMessage `json:"agents,omitempty"`
-	Run              json.RawMessage `json:"run,omitempty"`
-	Steps            json.RawMessage `json:"steps,omitempty"`
-	Counts           json.RawMessage `json:"counts,omitempty"`
-	RunID            string          `json:"run_id,omitempty"`
-	Detail           json.RawMessage `json:"detail,omitempty"`
-	Query            json.RawMessage `json:"query,omitempty"`
-	Conversations    json.RawMessage `json:"conversations,omitempty"`
-	Total            *int            `json:"total,omitempty"`
-	AgentID          string          `json:"agent_id,omitempty"`
-	Threads          json.RawMessage `json:"threads,omitempty"`
-	Routines         json.RawMessage `json:"routines,omitempty"`
-	Items            json.RawMessage `json:"items,omitempty"`
-	Installs         json.RawMessage `json:"installs,omitempty"`
-	Apps             json.RawMessage `json:"apps,omitempty"`
-	Tree             json.RawMessage `json:"tree,omitempty"`
-	User             json.RawMessage `json:"user,omitempty"`
+	Online               *bool           `json:"online,omitempty"`
+	Nodes                json.RawMessage `json:"nodes,omitempty"`
+	Projects             json.RawMessage `json:"projects,omitempty"`
+	ArchivedProjects     json.RawMessage `json:"archived_projects,omitempty"`
+	Machines             json.RawMessage `json:"machines,omitempty"`
+	LogoURL              *string         `json:"logo_url,omitempty"`
+	Telemetry            *bool           `json:"telemetry,omitempty"`
+	RemoteImages         *string         `json:"remote_images,omitempty"`
+	ServerVersion        *string         `json:"server_version,omitempty"`
+	WebBundle            *string         `json:"web_bundle,omitempty"`
+	AssistantOptions     json.RawMessage `json:"assistant_options,omitempty"`
+	Agents               json.RawMessage `json:"agents,omitempty"`
+	Run                  json.RawMessage `json:"run,omitempty"`
+	Steps                json.RawMessage `json:"steps,omitempty"`
+	Counts               json.RawMessage `json:"counts,omitempty"`
+	RunID                string          `json:"run_id,omitempty"`
+	Detail               json.RawMessage `json:"detail,omitempty"`
+	Query                json.RawMessage `json:"query,omitempty"`
+	Conversations        json.RawMessage `json:"conversations,omitempty"`
+	Total                *int            `json:"total,omitempty"`
+	AgentID              string          `json:"agent_id,omitempty"`
+	Threads              json.RawMessage `json:"threads,omitempty"`
+	Routines             json.RawMessage `json:"routines,omitempty"`
+	Items                json.RawMessage `json:"items,omitempty"`
+	Installs             json.RawMessage `json:"installs,omitempty"`
+	Apps                 json.RawMessage `json:"apps,omitempty"`
+	RequiredMissingCount *int            `json:"required_missing_count,omitempty"`
+	Connections          json.RawMessage `json:"connections,omitempty"`
+	Tree                 json.RawMessage `json:"tree,omitempty"`
+	User                 json.RawMessage `json:"user,omitempty"`
 
 	// Context occupancy (G16)
 	Tokens          *int    `json:"tokens,omitempty"`
@@ -88,13 +90,13 @@ type ServerFrame struct {
 	UsageModelAlias *string `json:"usage_model_alias,omitempty"`
 
 	// Extra preserves any additional raw fields during fixture round-trip.
-	hasNullTokens   bool
-	hasNullMachine  bool
-	hasNullDetail   bool
-	hasNullPayload  bool
-	hasEmptyEvents  bool
-	hasEmptyChats   bool
-	hasEmptyConvs   bool
+	hasNullTokens  bool
+	hasNullMachine bool
+	hasNullDetail  bool
+	hasNullPayload bool
+	hasEmptyEvents bool
+	hasEmptyChats  bool
+	hasEmptyConvs  bool
 }
 
 // MarshalJSON encodes ServerFrame preserving protocol-required fields (including explicit nulls/empty arrays).
@@ -109,7 +111,7 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		f.Type != "thread_state" && f.Type != "context_usage" && f.Type != "live_frame" &&
 		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" &&
 		f.Type != "activity_run" && f.Type != "activity_list" && f.Type != "activity_conversation" &&
-		f.Type != "routine_list" && f.Type != "agent_list" {
+		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "member_connections" {
 		return raw, nil
 	}
 	var m map[string]json.RawMessage
@@ -177,6 +179,13 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 	case "agent_list":
 		if _, ok := m["agents"]; !ok {
 			m["agents"] = json.RawMessage("[]")
+		}
+	case "member_connections":
+		if _, ok := m["required_missing_count"]; !ok {
+			m["required_missing_count"] = json.RawMessage("0")
+		}
+		if _, ok := m["connections"]; !ok {
+			m["connections"] = json.RawMessage("[]")
 		}
 	}
 	if f.hasNullPayload {
@@ -360,6 +369,7 @@ var DeferredUntilSync = map[string]bool{
 	"routine_list":              false,
 	"skill_catalog":             false,
 	"app_list":                  false,
+	"member_connections":        false,
 	"chat_tree":                 true,
 	"chat_row":                  false,
 	"context_usage":             true,

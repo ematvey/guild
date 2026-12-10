@@ -2,7 +2,7 @@
 // route.
 import { AppsPage } from "../../apps/AppsPage";
 import type { AppsRoute } from "../../apps/apps-route";
-import { SURFACE_BASE } from "../route";
+import { CHAT_ROOT, SURFACE_BASE } from "../route";
 import type { PushRoute } from "../hooks/use-thread-route";
 
 export function AppsSurface({
@@ -22,6 +22,11 @@ export function AppsSurface({
         route={route}
         onOpenChat={onOpenChat}
         onCreateApp={onCreateApp}
+        onOpenConnections={
+          route.management
+            ? undefined
+            : () => pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, connectionsPage: true })
+        }
         navigate={(next, options) =>
           pushRoute(
             {

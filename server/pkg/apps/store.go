@@ -20,23 +20,43 @@ const (
 	VisibilityOrg     Visibility = "org"
 )
 
+// ToolCheckFailure names one tool blocking an App for a simulated Keycloak Team.
+type ToolCheckFailure struct {
+	Integration string `json:"integration"`
+	Tool        string `json:"tool"`
+	Reason      string `json:"reason"`
+}
+
+// TeamAppSimulation is one Keycloak Team's simulated ability to run an App's safe data functions.
+type TeamAppSimulation struct {
+	TeamID              string             `json:"team_id"`
+	TeamName            string             `json:"team_name"`
+	MemberCount         int                `json:"member_count"`
+	Status              string             `json:"status"` // "ready" | "requires_user_connection" | "blocked"
+	RequiredConnections []string           `json:"required_connections"`
+	BlockingTools       []ToolCheckFailure `json:"blocking_tools"`
+}
+
 // AppRow is the wire representation of an App (metadata + current version's functions).
 type AppRow struct {
-	ID          string        `json:"id"`
-	OrgID       string        `json:"org_id"`
-	OwnerUserID string        `json:"owner_user_id"`
-	OwnerLabel  string        `json:"owner_label"`
-	AgentID     *string       `json:"agent_id"`
-	AgentName   *string       `json:"agent_name"`
-	ChatID      *string       `json:"chat_id"`
-	Name        string        `json:"name"`
-	Description string        `json:"description"`
-	Visibility  Visibility    `json:"visibility"`
-	CanEdit     bool          `json:"can_edit"`
-	Version     int           `json:"version"`
-	Functions   []AppFunction `json:"functions"`
-	CreatedAt   string        `json:"created_at"`
-	UpdatedAt   string        `json:"updated_at"`
+	ID                 string        `json:"id"`
+	OrgID              string        `json:"org_id"`
+	OwnerUserID        string        `json:"owner_user_id"`
+	OwnerLabel         string        `json:"owner_label"`
+	AgentID            *string       `json:"agent_id"`
+	AgentName          *string       `json:"agent_name"`
+	ChatID             *string       `json:"chat_id"`
+	Name               string        `json:"name"`
+	Description        string        `json:"description"`
+	Visibility         Visibility    `json:"visibility"`
+	CanEdit            bool          `json:"can_edit"`
+	Version            int           `json:"version"`
+	Functions          []AppFunction `json:"functions"`
+	CreatedAt          string        `json:"created_at"`
+	UpdatedAt          string        `json:"updated_at"`
+	AccessStatus       string        `json:"access_status,omitempty"`
+	MissingConnections []string      `json:"missing_connections,omitempty"`
+	MissingTools       []string      `json:"missing_tools,omitempty"`
 }
 
 // PublishInput holds inputs for creating a new App or publishing a new version of an existing App.
@@ -71,10 +91,18 @@ func (e *APIError) HTTPStatus() int   { return e.Status }
 func (e *APIError) ErrorCode() string { return e.Code }
 func (e *APIError) Unwrap() error     { return e.Err }
 
-func errBadRequest(msg string) *APIError   { return &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: msg} }
-func errUnauthorized(msg string) *APIError { return &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: msg} }
-func errForbidden(msg string) *APIError    { return &APIError{Status: http.StatusForbidden, Code: "forbidden", Message: msg} }
-func errNotFound(msg string) *APIError     { return &APIError{Status: http.StatusNotFound, Code: "not_found", Message: msg} }
+func errBadRequest(msg string) *APIError {
+	return &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: msg}
+}
+func errUnauthorized(msg string) *APIError {
+	return &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: msg}
+}
+func errForbidden(msg string) *APIError {
+	return &APIError{Status: http.StatusForbidden, Code: "forbidden", Message: msg}
+}
+func errNotFound(msg string) *APIError {
+	return &APIError{Status: http.StatusNotFound, Code: "not_found", Message: msg}
+}
 func errConflict(code, msg string, details map[string]any) *APIError {
 	return &APIError{Status: http.StatusConflict, Code: code, Message: msg, Details: details}
 }

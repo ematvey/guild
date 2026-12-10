@@ -73,6 +73,7 @@ export interface ChatRoute {
   projectId: string | null;
   overlay: ChatOverlay;
   projectsPage?: boolean;
+  connectionsPage?: boolean;
   searchOpen?: boolean;
   historyFilter?: "chats" | "tasks";
   /** The skills page route, or null when the URL is not a skills one. */
@@ -353,12 +354,14 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
 
 export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
   const projectsPage = /^\/projects\/?$/.test(pathname);
-  const route = parseBaseChatRoute(projectsPage ? "/chats" : pathname, search);
+  const connectionsPage = /^\/connections\/?$/.test(pathname);
+  const route = parseBaseChatRoute(projectsPage || connectionsPage ? "/chats" : pathname, search);
   const query = new URLSearchParams(search);
   const filter = query.get("history");
   return {
     ...route,
     ...(projectsPage ? { projectsPage: true } : {}),
+    ...(connectionsPage ? { connectionsPage: true } : {}),
     ...(query.get("search") === "1" ? { searchOpen: true } : {}),
     ...(filter === "chats" || filter === "tasks" ? { historyFilter: filter } : {}),
   };
@@ -395,6 +398,7 @@ export function previewQuery(route: ChatRoute): string {
 
 export interface RoutePatch {
   projectsPage?: boolean;
+  connectionsPage?: boolean;
   searchOpen?: boolean;
   historyFilter?: ChatRoute["historyFilter"] | null;
   chatId?: string | null;
@@ -509,13 +513,19 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const previewFull = preview !== null && ("previewFull" in next ? !!next.previewFull : route.previewFull === true);
   const projectsPage =
     next.projectsPage ??
-    (route.projectsPage && !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null));
+    (route.projectsPage &&
+      !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null || next.connectionsPage === true));
+  const connectionsPage =
+    next.connectionsPage ??
+    (route.connectionsPage &&
+      !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null || next.projectsPage === true));
   const searchOpen = next.searchOpen ?? (route.searchOpen && Object.keys(next).every((key) => key === "historyFilter"));
   const historyFilter = "historyFilter" in next ? next.historyFilter : route.historyFilter;
   return {
     chatId,
     projectId,
     ...(projectsPage ? { projectsPage: true } : {}),
+    ...(connectionsPage ? { connectionsPage: true } : {}),
     ...(searchOpen ? { searchOpen: true } : {}),
     ...(historyFilter ? { historyFilter } : {}),
     overlay: ov,

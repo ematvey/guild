@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { appsRoutePath, parseAppsRoute } from "./apps-route";
-import { answerCall, pageResult, parsePageMessage, requestLine, sharedConfirm } from "./bridge";
-import type { ConfirmAnswer, ViewerFunction } from "./apps-api";
+import { answerCall, pageResult, parsePageMessage, requestLine } from "./bridge";
+import type { ViewerFunction } from "./apps-api";
 import { applyRoutePatch, parseChatRoute, SURFACE_BASE } from "../thread/route";
 import { routePath } from "../thread/hooks/use-thread-route";
+import { applyMemberConnections, resetMemberConnections } from "../connections/connections-store";
 
 const ID = "0192f3a1-7c2e-7a51-9d1e-3b5c7d9e1f20";
 
@@ -33,6 +34,34 @@ describe("apps route", () => {
   });
 });
 
+describe("connections route & store", () => {
+  it("round-trips /connections and clears when opening a chat", () => {
+    const route = parseChatRoute("/connections");
+    expect(route.connectionsPage).toBe(true);
+    expect(routePath(route)).toBe("/connections");
+    const inChat = applyRoutePatch(route, { chatId: "c1" });
+    expect(inChat.connectionsPage).toBeUndefined();
+  });
+
+  it("updates and resets member connections state", () => {
+    applyMemberConnections(2, [
+      {
+        integration: "github",
+        kind: "github",
+        label: "GitHub",
+        mode: "per_user_oauth",
+        required: true,
+        required_teams: ["engineering"],
+        status: "not_connected",
+        ceiling: "write",
+        tool_count: 5,
+        oauth_configured: true,
+      },
+    ]);
+    resetMemberConnections();
+  });
+});
+
 const fn = (over: Partial<ViewerFunction> = {}): ViewerFunction => ({
   name: "deals",
   description: "Deals",
@@ -50,7 +79,7 @@ const fn = (over: Partial<ViewerFunction> = {}): ViewerFunction => ({
 
 const call = (name: string, id = 1) => ({ guild: 1 as const, op: "call" as const, id, name, params: {} });
 
-describe("bridge", () => {
+describe("bridge (safe-tools-only)", () => {
   it("reads only well-formed page messages", () => {
     expect(parsePageMessage({ guild: 1, op: "hello" })).toEqual({ guild: 1, op: "hello" });
     expect(parsePageMessage({ guild: 1, op: "call", id: 3, name: "deals" })).toEqual(call("deals", 3));
@@ -63,81 +92,40 @@ describe("bridge", () => {
     expect(pageResult("1. First result", null).data).toBe("1. First result");
   });
 
-  const deps = (functions: ViewerFunction[], answer: ConfirmAnswer) => {
-    const seen = { asked: 0, calls: [] as [boolean, boolean][], granted: [] as string[] };
+  const deps = (functions: ViewerFunction[]) => {
+    const calls: string[] = [];
     return {
-      seen,
+      calls,
       deps: {
         functions,
-        confirm: async () => {
-          seen.asked += 1;
-          return answer;
-        },
-        call: async (_n: string, _p: unknown, confirmed: boolean, remember: boolean) => {
-          seen.calls.push([confirmed, remember]);
+        call: async (name: string) => {
+          calls.push(name);
           return { ok: true as const, content: '{"x":1}', meta: null };
         },
-        granted: (name: string) => seen.granted.push(name),
       },
     };
   };
 
-  it("calls a read function without asking", async () => {
-    const { seen, deps: d } = deps([fn()], "decline");
+  it("calls a safe read function directly without confirmation", async () => {
+    const { calls, deps: d } = deps([fn()]);
     expect(await answerCall(call("deals"), d)).toMatchObject({ ok: true, result: { data: { x: 1 } } });
-    expect(seen.asked).toBe(0);
-    expect(seen.calls).toEqual([[false, false]]);
+    expect(calls).toEqual(["deals"]);
   });
 
-  it("asks before a write-class function and stops when the viewer declines", async () => {
-    const { seen, deps: d } = deps([fn({ confirm: true, class: "write" })], "decline");
-    expect(await answerCall(call("deals"), d)).toMatchObject({ ok: false, error: "you declined this action" });
-    expect(seen.calls).toEqual([]);
-  });
-
-  it("allow once confirms the call; always also records the grant", async () => {
-    const once = deps([fn({ confirm: true })], "once");
-    await answerCall(call("deals"), once.deps);
-    expect(once.seen.calls).toEqual([[true, false]]);
-    expect(once.seen.granted).toEqual([]);
-    const always = deps([fn({ confirm: true })], "always");
-    await answerCall(call("deals"), always.deps);
-    expect(always.seen.calls).toEqual([[true, true]]);
-    expect(always.seen.granted).toEqual(["deals"]);
-  });
-
-  it("does not ask for a function the viewer already granted", async () => {
-    const { seen, deps: d } = deps([fn({ confirm: true, granted: true })], "decline");
-    expect(await answerCall(call("deals"), d)).toMatchObject({ ok: true });
-    expect(seen.asked).toBe(0);
-    expect(seen.calls).toEqual([[false, false]]);
+  it("refuses write or confirm-flagged functions without calling", async () => {
+    const { calls, deps: d } = deps([fn({ confirm: true, class: "write" })]);
+    expect(await answerCall(call("deals"), d)).toMatchObject({
+      ok: false,
+      error: "apps may only invoke safe read-only tools",
+    });
+    expect(calls).toEqual([]);
   });
 
   it("refuses unknown and unavailable functions without calling", async () => {
-    const { seen, deps: d } = deps([fn({ name: "off", available: false, reason: "no access" })], "always");
+    const { calls, deps: d } = deps([fn({ name: "off", available: false, reason: "no access" })]);
     expect(await answerCall(call("nope"), d)).toMatchObject({ ok: false });
     expect(await answerCall(call("off"), d)).toMatchObject({ ok: false, error: "no access" });
-    expect(seen.calls).toEqual([]);
-  });
-
-  it("concurrent calls of one function share one question", async () => {
-    const answers = new Map<string, (a: ConfirmAnswer) => void>();
-    const ask = sharedConfirm(
-      (f) =>
-        new Promise<ConfirmAnswer>((resolve) => {
-          answers.set(f.name, resolve);
-        }),
-    );
-    const a = ask(fn(), {});
-    const b = ask(fn(), {});
-    const other = ask(fn({ name: "other" }), {});
-    expect([...answers.keys()]).toEqual(["deals", "other"]);
-    answers.get("deals")!("once");
-    answers.get("other")!("decline");
-    expect(await Promise.all([a, b, other])).toEqual(["once", "once", "decline"]);
-    const again = ask(fn(), {});
-    answers.get("deals")!("always");
-    expect(await again).toBe("always");
+    expect(calls).toEqual([]);
   });
 
   it("shows a raw API function as its method and path", () => {

@@ -24,6 +24,7 @@ func NewHandler(svc *Service) *Handler {
 func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handler) http.Handler) {
 	mux.Handle("GET /api/v1/apps", requireUser(http.HandlerFunc(h.handleList)))
 	mux.Handle("GET /api/v1/apps/{id}", requireUser(http.HandlerFunc(h.handleGet)))
+	mux.Handle("GET /api/v1/apps/{id}/team-access", requireUser(http.HandlerFunc(h.handleTeamAccess)))
 	mux.Handle("GET /api/v1/apps/{id}/page_link", requireUser(http.HandlerFunc(h.handlePageLink)))
 	mux.HandleFunc("GET /api/v1/apps/{id}/page", h.handlePage)
 	mux.Handle("POST /api/v1/apps/{id}/functions/{name}", requireUser(http.HandlerFunc(h.handleCallFunction)))
@@ -70,6 +71,20 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+func (h *Handler) handleTeamAccess(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFromRequest(r)
+	if !ok {
+		writeError(w, errUnauthorized("authentication required"))
+		return
+	}
+	sims, err := h.svc.SimulateTeamAccess(r.Context(), v, r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"teams": sims})
 }
 
 func (h *Handler) handlePageLink(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,128 @@
+import { useState } from "react";
+import { ExternalLink, Plug } from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@guild/ui/components/badge";
+import { Button } from "@guild/ui/components/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@guild/ui/components/dialog";
+import { startConnectionOAuth } from "./connections-api";
+import { useMemberConnections } from "./connections-store";
+
+const DISMISS_KEY = "guild.onboarding.connections.dismissed";
+
+export function OnboardingConnectionsDialog({
+  onOpenConnections,
+  suppress,
+}: {
+  onOpenConnections: () => void;
+  suppress?: boolean;
+}) {
+  const { requiredMissingCount, connections, loaded } = useMemberConnections();
+  const [dismissed, setDismissed] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(DISMISS_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [busySlug, setBusySlug] = useState<string | null>(null);
+
+  const missing = connections.filter((c) => c.mode === "per_user_oauth" && c.required && c.status !== "connected");
+  const open = !suppress && loaded && !dismissed && requiredMissingCount > 0 && missing.length > 0;
+
+  const dismiss = () => {
+    setDismissed(true);
+    try {
+      window.sessionStorage.setItem(DISMISS_KEY, "1");
+    } catch {
+      // ignore storage failures
+    }
+  };
+
+  const connect = async (slug: string) => {
+    setBusySlug(slug);
+    try {
+      const { authorize_url } = await startConnectionOAuth(slug, "/connections");
+      window.location.assign(authorize_url);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+      setBusySlug(null);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && dismiss()}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Plug className="size-4 text-primary" /> Connect your team integrations
+          </DialogTitle>
+          <DialogDescription>
+            Your Keycloak teams require {requiredMissingCount} personal{" "}
+            {requiredMissingCount === 1 ? "account" : "accounts"} so agents and apps can act with your own permissions.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-2.5 py-2">
+          {missing.map((conn) => (
+            <div
+              key={conn.integration}
+              className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2.5"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium text-sm text-foreground">{conn.label}</span>
+                  <Badge variant="destructive">{conn.status === "expired" ? "Expired" : "Required"}</Badge>
+                </div>
+                {conn.required_teams && conn.required_teams.length > 0 && (
+                  <p className="text-xs text-muted-foreground">For teams: {conn.required_teams.join(", ")}</p>
+                )}
+              </div>
+              {conn.oauth_configured ? (
+                <Button
+                  size="sm"
+                  disabled={busySlug === conn.integration}
+                  onClick={() => void connect(conn.integration)}
+                >
+                  <ExternalLink className="size-3.5" /> Connect
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    dismiss();
+                    onOpenConnections();
+                  }}
+                >
+                  Open setup
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <DialogFooter>
+          <Button variant="ghost" onClick={dismiss}>
+            Remind me later
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              dismiss();
+              onOpenConnections();
+            }}
+          >
+            Manage all connections
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

@@ -489,11 +489,42 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 	}
 
 	seedJWT := makeTestActorJWT("guild-tools", seedSessID, agentNS, agentName)
+	// 0. Publishing write or always_ask tools into an App MUST be rejected (safe-tools-only invariant).
+	unsafePubRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", seedJWT, "tools/call", map[string]any{
+		"name": "app_publish",
+		"arguments": map[string]any{
+			"name":        "Unsafe CRM Deals",
+			"description": "Includes write and always_ask tools",
+			"html":        "<!doctype html><html><body><h1>CRM Deals</h1></body></html>",
+			"functions": []map[string]any{
+				{
+					"name":        "move_deal",
+					"description": "Move deal stage",
+					"integration": "crm",
+					"tool":        "move_deal",
+					"args":        map[string]any{"deal_id": "deal-1", "stage": "closed_won"},
+				},
+				{
+					"name":        "purge_deal",
+					"description": "Permanently purge a deal",
+					"integration": "crm",
+					"tool":        "purge_deal",
+					"args":        map[string]any{"deal_id": "deal-1"},
+				},
+			},
+		},
+	})
+	unsafePubContent := unsafePubRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(unsafePubContent, "safe read-only tools") {
+		t.Fatalf("expected app_publish with write/always_ask tools to be rejected, got: %s", unsafePubContent)
+	}
+
+	// Publish a safe read-only App.
 	pubRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", seedJWT, "tools/call", map[string]any{
 		"name": "app_publish",
 		"arguments": map[string]any{
 			"name":        "CRM Deals",
-			"description": "Manage CRM deals",
+			"description": "View CRM deals",
 			"html":        "<!doctype html><html><body><h1>CRM Deals</h1></body></html>",
 			"functions": []map[string]any{
 				{
@@ -502,32 +533,6 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 					"integration": "crm",
 					"tool":        "list_deals",
 					"args":        map[string]any{},
-				},
-				{
-					"name":        "move_deal",
-					"description": "Move deal stage",
-					"integration": "crm",
-					"tool":        "move_deal",
-					"params": map[string]any{
-						"deal_id": map[string]any{"type": "string", "required": true},
-						"stage":   map[string]any{"type": "string", "required": true},
-					},
-					"args": map[string]any{
-						"deal_id": map[string]any{"$param": "deal_id"},
-						"stage":   map[string]any{"$param": "stage"},
-					},
-				},
-				{
-					"name":        "purge_deal",
-					"description": "Permanently purge a deal",
-					"integration": "crm",
-					"tool":        "purge_deal",
-					"params": map[string]any{
-						"deal_id": map[string]any{"type": "string", "required": true},
-					},
-					"args": map[string]any{
-						"deal_id": map[string]any{"$param": "deal_id"},
-					},
 				},
 			},
 		},
@@ -596,178 +601,10 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 		t.Fatalf("expected ask + read-only list_deals to auto-approve and execute cleanly, got %+v", tsRead)
 	}
 	mcpMu.Lock()
-	if mcpCallCounts["crm_list_deals"] != 1 {
+	if mcpCallCounts["crm_list_deals"] != 1 || mcpCallCounts["crm_move_deal"] != 0 || mcpCallCounts["crm_purge_deal"] != 0 {
 		mcpMu.Unlock()
-		t.Fatalf("expected crm_list_deals count=1, got %d", mcpCallCounts["crm_list_deals"])
+		t.Fatalf("unexpected MCP call counts: %+v", mcpCallCounts)
 	}
 	mcpMu.Unlock()
-
-	// 2. ask Thread + write move_deal: waits for Member -> Member approves -> executes once, replay fails closed.
-	chatAskWrite := createThreadWithMode("Ask Write Deal", "ask")
-	kMu.Lock()
-	plansByText["SCENARIO_ASK_WRITE"] = turnPlan{
-		callID: "call-write-1",
-		toolArgs: map[string]any{
-			"app_id":   appID,
-			"function": "move_deal",
-			"params": map[string]any{
-				"deal_id": "deal-101",
-				"stage":   "closed_won",
-			},
-		},
-		verifyReplay: true,
-	}
-	kMu.Unlock()
-	msgWrite := submitTurn(chatAskWrite, "SCENARIO_ASK_WRITE")
-
-	var writeApprovalCallID string
-	waitForCondition(t, 5*time.Second, "approval_request persisted for ask+write", func() bool {
-		err := pool.QueryRow(ctx,
-			`SELECT payload->>'call_id' FROM thread_events
-			 WHERE chat_id = $1::uuid AND type = 'approval_request'
-			 ORDER BY seq DESC LIMIT 1`,
-			chatAskWrite,
-		).Scan(&writeApprovalCallID)
-		return err == nil && writeApprovalCallID != ""
-	})
-	// Confirm no auto-decision was recorded and task has NOT resumed before Member approves.
-	var writeDecCount int
-	if err := pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'approval_decision'`,
-		chatAskWrite,
-	).Scan(&writeDecCount); err != nil || writeDecCount != 0 {
-		t.Fatalf("expected 0 approval_decision events before Member click, got count=%d err=%v", writeDecCount, err)
-	}
-	kMu.Lock()
-	tsWrite := taskByText["SCENARIO_ASK_WRITE"]
-	resumedEarly := tsWrite != nil && tsWrite.resumed
-	kMu.Unlock()
-	if resumedEarly {
-		t.Fatalf("ask + write move_deal resumed before Member approval")
-	}
-
-	// Member approves via HTTP API.
-	st, approveResp := doJSON(t, http.MethodPost,
-		srv.URL+"/api/v1/threads/"+chatAskWrite+"/approvals/"+url.PathEscape(writeApprovalCallID),
-		token, map[string]any{"approved": true},
-	)
-	if st != http.StatusOK {
-		t.Fatalf("Member approve failed: %d %v", st, approveResp)
-	}
-	waitCommandStatus(msgWrite, "completed")
-
-	kMu.Lock()
-	tsWrite = taskByText["SCENARIO_ASK_WRITE"]
-	kMu.Unlock()
-	if tsWrite == nil || !tsWrite.resumed || !tsWrite.approved || tsWrite.guildIsError {
-		t.Fatalf("expected ask + write move_deal to succeed after Member approval, got %+v", tsWrite)
-	}
-	if !tsWrite.replayIsErr || !strings.Contains(tsWrite.replayBody, "approval_required") {
-		t.Fatalf("expected replay of claimed move_deal approval to fail closed with approval_required, got isErr=%v body=%s",
-			tsWrite.replayIsErr, tsWrite.replayBody)
-	}
-	mcpMu.Lock()
-	if mcpCallCounts["crm_move_deal"] != 1 {
-		mcpMu.Unlock()
-		t.Fatalf("expected crm_move_deal executed exactly once (replay blocked), got %d", mcpCallCounts["crm_move_deal"])
-	}
-	mcpMu.Unlock()
-
-	// 3. full_access Thread + write move_deal: auto-approved immediately with exact-call receipt.
-	chatFullWrite := createThreadWithMode("FullAccess Write Deal", "full_access")
-	kMu.Lock()
-	plansByText["SCENARIO_FULL_WRITE"] = turnPlan{
-		callID: "call-full-write-1",
-		toolArgs: map[string]any{
-			"app_id":   appID,
-			"function": "move_deal",
-			"params": map[string]any{
-				"deal_id": "deal-202",
-				"stage":   "proposal",
-			},
-		},
-	}
-	kMu.Unlock()
-	msgFullWrite := submitTurn(chatFullWrite, "SCENARIO_FULL_WRITE")
-	waitCommandStatus(msgFullWrite, "completed")
-
-	kMu.Lock()
-	tsFullWrite := taskByText["SCENARIO_FULL_WRITE"]
-	kMu.Unlock()
-	if tsFullWrite == nil || !tsFullWrite.resumed || !tsFullWrite.approved || tsFullWrite.guildIsError {
-		t.Fatalf("expected full_access + write move_deal to auto-approve and execute cleanly, got %+v", tsFullWrite)
-	}
-	mcpMu.Lock()
-	if mcpCallCounts["crm_move_deal"] != 2 {
-		mcpMu.Unlock()
-		t.Fatalf("expected crm_move_deal count=2 after full_access write, got %d", mcpCallCounts["crm_move_deal"])
-	}
-	mcpMu.Unlock()
-
-	// 4. full_access Thread + always_ask purge_deal: STILL waits for Member approval (NOT auto-approved).
-	chatFullAlwaysAsk := createThreadWithMode("FullAccess Purge Deal", "full_access")
-	kMu.Lock()
-	plansByText["SCENARIO_FULL_ALWAYS_ASK"] = turnPlan{
-		callID: "call-purge-1",
-		toolArgs: map[string]any{
-			"app_id":   appID,
-			"function": "purge_deal",
-			"params": map[string]any{
-				"deal_id": "deal-999",
-			},
-		},
-	}
-	kMu.Unlock()
-	msgPurge := submitTurn(chatFullAlwaysAsk, "SCENARIO_FULL_ALWAYS_ASK")
-
-	var purgeApprovalCallID string
-	waitForCondition(t, 5*time.Second, "approval_request persisted for full_access+always_ask", func() bool {
-		err := pool.QueryRow(ctx,
-			`SELECT payload->>'call_id' FROM thread_events
-			 WHERE chat_id = $1::uuid AND type = 'approval_request'
-			 ORDER BY seq DESC LIMIT 1`,
-			chatFullAlwaysAsk,
-		).Scan(&purgeApprovalCallID)
-		return err == nil && purgeApprovalCallID != ""
-	})
-
-	// Give the runtime a short beat to confirm it does NOT auto-approve always_ask under full_access.
-	time.Sleep(150 * time.Millisecond)
-	var purgeDecCount int
-	if err := pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'approval_decision'`,
-		chatFullAlwaysAsk,
-	).Scan(&purgeDecCount); err != nil || purgeDecCount != 0 {
-		t.Fatalf("always_ask function must NOT be auto-approved under full_access: decCount=%d err=%v", purgeDecCount, err)
-	}
-	kMu.Lock()
-	tsPurge := taskByText["SCENARIO_FULL_ALWAYS_ASK"]
-	purgeResumedEarly := tsPurge != nil && tsPurge.resumed
-	kMu.Unlock()
-	if purgeResumedEarly {
-		t.Fatalf("always_ask purge_deal resumed without Member approval under full_access")
-	}
-
-	// Member explicitly approves -> executes cleanly.
-	st, purgeApproveResp := doJSON(t, http.MethodPost,
-		srv.URL+"/api/v1/threads/"+chatFullAlwaysAsk+"/approvals/"+url.PathEscape(purgeApprovalCallID),
-		token, map[string]any{"approved": true},
-	)
-	if st != http.StatusOK {
-		t.Fatalf("Member approve purge_deal failed: %d %v", st, purgeApproveResp)
-	}
-	waitCommandStatus(msgPurge, "completed")
-
-	kMu.Lock()
-	tsPurge = taskByText["SCENARIO_FULL_ALWAYS_ASK"]
-	kMu.Unlock()
-	if tsPurge == nil || !tsPurge.resumed || !tsPurge.approved || tsPurge.guildIsError {
-		t.Fatalf("expected always_ask purge_deal to execute cleanly after Member approval, got %+v", tsPurge)
-	}
-	mcpMu.Lock()
-	if mcpCallCounts["crm_purge_deal"] != 1 {
-		mcpMu.Unlock()
-		t.Fatalf("expected crm_purge_deal count=1 after Member approval, got %d", mcpCallCounts["crm_purge_deal"])
-	}
-	mcpMu.Unlock()
+	_ = url.PathEscape
 }

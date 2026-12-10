@@ -24,11 +24,11 @@ import (
 )
 
 type seededUsers struct {
-	orgID   string
-	alice   *auth.User
-	bob     *auth.User
-	carol   *auth.User
-	teamID  string
+	orgID  string
+	alice  *auth.User
+	bob    *auth.User
+	carol  *auth.User
+	teamID string
 }
 
 func seedOrgAndUsers(t *testing.T, pool *pgxpool.Pool) seededUsers {
@@ -227,6 +227,29 @@ func TestAppsLifecycleGrantsReachAndNotifications(t *testing.T) {
 	aliceViewer := apps.Viewer{OrgID: u.orgID, UserID: u.alice.ID, Email: u.alice.Email, Role: u.alice.Role}
 
 	// 1. Publish App v1 with both a read function and a write function.
+	// 1. Publishing a write tool into an App MUST be rejected (safe-tools-only invariant).
+	if _, err := svc.Publish(ctx, aliceViewer, apps.PublishInput{
+		Name:        "Unsafe Pipeline",
+		Description: "Attempts write tool",
+		HTML:        "<!doctype html><html><body>Unsafe</body></html>",
+		Functions: []apps.AppFunction{
+			{
+				Name:        "move_deal",
+				Description: "Move deal to a new stage",
+				Integration: "crm",
+				Tool:        "crm_update_deal",
+				Args:        map[string]any{"deal_id": map[string]any{"$param": "deal_id"}, "stage": map[string]any{"$param": "stage"}},
+				Params: map[string]apps.AppParam{
+					"deal_id": {Type: "string", Required: true},
+					"stage":   {Type: "string", Enum: []any{"open", "won", "lost"}, Required: true},
+				},
+			},
+		},
+	}); err == nil || !strings.Contains(err.Error(), "safe read-only tools") {
+		t.Fatalf("expected publish with write tool to fail safe-tools-only check, got err=%v", err)
+	}
+
+	// Publish a safe read-only App v1.
 	pubFns := []apps.AppFunction{
 		{
 			Name:        "list_deals",
@@ -236,17 +259,6 @@ func TestAppsLifecycleGrantsReachAndNotifications(t *testing.T) {
 			Args:        map[string]any{"stage": map[string]any{"$param": "stage"}, "limit": 50},
 			Params: map[string]apps.AppParam{
 				"stage": {Type: "string", Enum: []any{"open", "won", "lost"}, Default: "open"},
-			},
-		},
-		{
-			Name:        "move_deal",
-			Description: "Move deal to a new stage",
-			Integration: "crm",
-			Tool:        "crm_update_deal",
-			Args:        map[string]any{"deal_id": map[string]any{"$param": "deal_id"}, "stage": map[string]any{"$param": "stage"}},
-			Params: map[string]apps.AppParam{
-				"deal_id": {Type: "string", Required: true},
-				"stage":   {Type: "string", Enum: []any{"open", "won", "lost"}, Required: true},
 			},
 		},
 	}
@@ -298,7 +310,7 @@ func TestAppsLifecycleGrantsReachAndNotifications(t *testing.T) {
 		return resp.StatusCode, raw, resp.Header
 	}
 
-	// 2. GET /api/v1/apps/{id} as Alice returns real viewer functions metadata (NOT empty!).
+	// 2. GET /api/v1/apps/{id} as Alice returns safe viewer functions + access_status="ready".
 	status, raw, _ := doReq(http.MethodGet, "/api/v1/apps/"+appRow.ID, "alice", nil)
 	if status != http.StatusOK {
 		t.Fatalf("GET app detail as alice: %d %s", status, string(raw))
@@ -307,14 +319,11 @@ func TestAppsLifecycleGrantsReachAndNotifications(t *testing.T) {
 	if err := json.Unmarshal(raw, &aliceDetail); err != nil {
 		t.Fatalf("unmarshal alice detail: %v", err)
 	}
-	if len(aliceDetail.Functions) != 2 {
-		t.Fatalf("expected 2 functions, got %d", len(aliceDetail.Functions))
+	if len(aliceDetail.Functions) != 1 {
+		t.Fatalf("expected 1 safe function, got %d", len(aliceDetail.Functions))
 	}
-	if !aliceDetail.Functions[0].Available || aliceDetail.Functions[0].Confirm {
-		t.Fatalf("expected list_deals available=true confirm=false, got %+v", aliceDetail.Functions[0])
-	}
-	if !aliceDetail.Functions[1].Available || !aliceDetail.Functions[1].Confirm || aliceDetail.Functions[1].Granted {
-		t.Fatalf("expected move_deal available=true confirm=true granted=false, got %+v", aliceDetail.Functions[1])
+	if !aliceDetail.Functions[0].Available || aliceDetail.Functions[0].Confirm || aliceDetail.AccessStatus != "ready" {
+		t.Fatalf("expected list_deals available=true confirm=false access_status=ready, got fn=%+v status=%q", aliceDetail.Functions[0], aliceDetail.AccessStatus)
 	}
 
 	// 3. Unauthorized viewer Carol gets 404 on detail, page_link, and function call.
@@ -333,7 +342,17 @@ func TestAppsLifecycleGrantsReachAndNotifications(t *testing.T) {
 		t.Fatalf("share app with team: %v", err)
 	}
 
-	// Bob now sees the App in GET /api/v1/apps and GET /api/v1/apps/{id}.
+	// Bob now sees the App in GET /api/v1/apps (with access_status="ready") and GET /api/v1/apps/{id}.
+	status, raw, _ = doReq(http.MethodGet, "/api/v1/apps", "bob", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET apps list as bob: %d %s", status, string(raw))
+	}
+	var bobList struct {
+		Apps []apps.AppRow `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &bobList); err != nil || len(bobList.Apps) != 1 || bobList.Apps[0].AccessStatus != "ready" {
+		t.Fatalf("expected bob list with access_status=ready, got %+v err=%v", bobList, err)
+	}
 	status, raw, _ = doReq(http.MethodGet, "/api/v1/apps/"+appRow.ID, "bob", nil)
 	if status != http.StatusOK {
 		t.Fatalf("GET app detail as bob after team share: %d %s", status, string(raw))
@@ -342,19 +361,16 @@ func TestAppsLifecycleGrantsReachAndNotifications(t *testing.T) {
 	if err := json.Unmarshal(raw, &bobDetail); err != nil {
 		t.Fatalf("unmarshal bob detail: %v", err)
 	}
-	// Viewer's OWN reach: Bob can reach list_deals, but NOT Alice's crm_update_deal!
 	if !bobDetail.Functions[0].Available {
 		t.Fatalf("expected bob to reach list_deals, got %+v", bobDetail.Functions[0])
 	}
-	if bobDetail.Functions[1].Available {
-		t.Fatalf("expected bob NOT to inherit alice's reach on move_deal, got %+v", bobDetail.Functions[1])
+	// Non-owner viewer Bob cannot call GET /api/v1/apps/{id}/team-access (403).
+	if st, _, _ := doReq(http.MethodGet, "/api/v1/apps/"+appRow.ID+"/team-access", "bob", nil); st != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-owner team-access simulation, got %d", st)
 	}
-	// Calling move_deal as Bob is denied (403) because Bob lacks reach.
-	if st, _, _ := doReq(http.MethodPost, "/api/v1/apps/"+appRow.ID+"/functions/move_deal", "bob", map[string]any{
-		"params":    map[string]any{"deal_id": "d-1", "stage": "won"},
-		"confirmed": true,
-	}); st != http.StatusForbidden {
-		t.Fatalf("expected 403 for bob lacking tool reach, got %d", st)
+	// Owner Alice can call GET /api/v1/apps/{id}/team-access (200).
+	if st, _, _ := doReq(http.MethodGet, "/api/v1/apps/"+appRow.ID+"/team-access", "alice", nil); st != http.StatusOK {
+		t.Fatalf("expected 200 for owner team-access simulation, got %d", st)
 	}
 
 	// 5. Signed HS256 page link + sandboxed iframe HTML page.
@@ -403,47 +419,21 @@ func TestAppsLifecycleGrantsReachAndNotifications(t *testing.T) {
 		t.Fatalf("expected 400 for invalid enum param, got %d", st)
 	}
 
-	// 7. Write function confirmation + remembered grant + version bump invalidation + revocation.
-	status, raw, _ = doReq(http.MethodPost, "/api/v1/apps/"+appRow.ID+"/functions/move_deal", "alice", map[string]any{
-		"params": map[string]any{"deal_id": "d-42", "stage": "won"},
-	})
-	if status != http.StatusConflict || !strings.Contains(string(raw), "confirmation_required") {
-		t.Fatalf("expected 409 confirmation_required on unconfirmed write, got %d: %s", status, string(raw))
-	}
-
-	// Confirm + remember records grant for v1 and executes write tool.
-	status, raw, _ = doReq(http.MethodPost, "/api/v1/apps/"+appRow.ID+"/functions/move_deal", "alice", map[string]any{
-		"params":    map[string]any{"deal_id": "d-42", "stage": "won"},
-		"confirmed": true,
-		"remember":  true,
-	})
-	if status != http.StatusOK {
-		t.Fatalf("expected 200 on confirmed write, got %d: %s", status, string(raw))
-	}
-
-	// Subsequent call WITHOUT confirmed=true reuses remembered grant!
-	status, raw, _ = doReq(http.MethodPost, "/api/v1/apps/"+appRow.ID+"/functions/move_deal", "alice", map[string]any{
-		"params": map[string]any{"deal_id": "d-43", "stage": "lost"},
-	})
-	if status != http.StatusOK {
-		t.Fatalf("expected 200 via remembered grant, got %d: %s", status, string(raw))
-	}
-	mu.Lock()
-	if *writeCalls != 2 {
-		t.Fatalf("expected 2 write calls executed, got %d", *writeCalls)
-	}
-	mu.Unlock()
-
-	// Verify audit events were persisted in PostgreSQL events table.
+	// Verify audit event was persisted in PostgreSQL events table and ZERO write calls occurred.
 	var auditCount int
 	if err := pool.QueryRow(ctx,
 		"SELECT COUNT(*) FROM events WHERE org_id = $1 AND kind = 'integration.tool_called' AND payload->>'via' = 'app'",
 		u.orgID,
-	).Scan(&auditCount); err != nil || auditCount < 3 {
-		t.Fatalf("expected >=3 app audit events, got %d (err=%v)", auditCount, err)
+	).Scan(&auditCount); err != nil || auditCount < 1 {
+		t.Fatalf("expected >=1 app audit event, got %d (err=%v)", auditCount, err)
 	}
+	mu.Lock()
+	if *writeCalls != 0 {
+		t.Fatalf("expected 0 write calls, got %d", *writeCalls)
+	}
+	mu.Unlock()
 
-	// Bump App to v2 -> invalidates remembered v1 grant!
+	// Bump App to v2 cleanly.
 	v2Row, err := svc.Update(ctx, aliceViewer, appRow.ID, apps.PublishInput{
 		Name:        "Pipeline Board v2",
 		Description: "Updated",
@@ -453,31 +443,8 @@ func TestAppsLifecycleGrantsReachAndNotifications(t *testing.T) {
 	if err != nil || v2Row.Version != 2 {
 		t.Fatalf("update app to v2: row=%+v err=%v", v2Row, err)
 	}
-	status, raw, _ = doReq(http.MethodPost, "/api/v1/apps/"+appRow.ID+"/functions/move_deal", "alice", map[string]any{
-		"params": map[string]any{"deal_id": "d-44", "stage": "won"},
-	})
-	if status != http.StatusConflict || !strings.Contains(string(raw), "confirmation_required") {
-		t.Fatalf("expected v2 version bump to invalidate remembered grant (409), got %d: %s", status, string(raw))
-	}
 
-	// Re-grant on v2, verify reuse, then revoke via DELETE /api/v1/apps/{id}/grants.
-	if st, r, _ := doReq(http.MethodPost, "/api/v1/apps/"+appRow.ID+"/functions/move_deal", "alice", map[string]any{
-		"params":    map[string]any{"deal_id": "d-44", "stage": "won"},
-		"confirmed": true,
-		"remember":  true,
-	}); st != http.StatusOK {
-		t.Fatalf("expected 200 confirming v2: %d %s", st, string(r))
-	}
-	if st, r, _ := doReq(http.MethodDelete, "/api/v1/apps/"+appRow.ID+"/grants", "alice", nil); st != http.StatusOK {
-		t.Fatalf("expected 200 clearing grants: %d %s", st, string(r))
-	}
-	if st, r, _ := doReq(http.MethodPost, "/api/v1/apps/"+appRow.ID+"/functions/move_deal", "alice", map[string]any{
-		"params": map[string]any{"deal_id": "d-45", "stage": "won"},
-	}); st != http.StatusConflict || !strings.Contains(string(r), "confirmation_required") {
-		t.Fatalf("expected 409 after grant revocation, got %d: %s", st, string(r))
-	}
-
-	// 8. Delete: Bob (read-only viewer) cannot delete; Alice (owner) deletes cleanly.
+	// 7. Delete: Bob (read-only viewer) cannot delete; Alice (owner) deletes cleanly.
 	if st, _, _ := doReq(http.MethodDelete, "/api/v1/apps/"+appRow.ID, "bob", nil); st != http.StatusNotFound {
 		t.Fatalf("expected 404 when non-owner deletes app, got %d", st)
 	}
@@ -547,9 +514,27 @@ func TestActorCallFunctionApprovalIsolation(t *testing.T) {
 	bobViewer := apps.Viewer{OrgID: u.orgID, UserID: u.bob.ID, Email: u.bob.Email, Role: u.bob.Role}
 	carolViewer := apps.Viewer{OrgID: u.orgID, UserID: u.carol.ID, Email: u.carol.Email, Role: u.carol.Role}
 
+	// Write & admin tools MUST be rejected at publish time (safe-tools-only invariant).
+	if _, err := svc.Publish(ctx, aliceViewer, apps.PublishInput{
+		Name:        "Unsafe Pipeline",
+		Description: "Includes write tool",
+		HTML:        "<!doctype html><html><body>Pipeline</body></html>",
+		Functions: []apps.AppFunction{
+			{
+				Name:        "move_deal",
+				Description: "Move deal stage",
+				Integration: "crm",
+				Tool:        "crm_update_deal",
+				Args:        map[string]any{"deal_id": "d-1", "stage": "won"},
+			},
+		},
+	}); err == nil || !strings.Contains(err.Error(), "safe read-only tools") {
+		t.Fatalf("expected publish of write tool to be rejected, got %v", err)
+	}
+
 	appRow, err := svc.Publish(ctx, aliceViewer, apps.PublishInput{
 		Name:        "Actor Guarded Pipeline",
-		Description: "App testing Actor approval isolation",
+		Description: "App testing safe read-only Actor invocation",
 		HTML:        "<!doctype html><html><body>Pipeline</body></html>",
 		Functions: []apps.AppFunction{
 			{
@@ -560,28 +545,6 @@ func TestActorCallFunctionApprovalIsolation(t *testing.T) {
 				Args:        map[string]any{"stage": map[string]any{"$param": "stage"}},
 				Params: map[string]apps.AppParam{
 					"stage": {Type: "string", Enum: []any{"open", "won", "lost"}, Default: "open"},
-				},
-			},
-			{
-				Name:        "move_deal",
-				Description: "Move deal stage",
-				Integration: "crm",
-				Tool:        "crm_update_deal",
-				Args:        map[string]any{"deal_id": map[string]any{"$param": "deal_id"}, "stage": map[string]any{"$param": "stage"}},
-				Params: map[string]apps.AppParam{
-					"deal_id": {Type: "string", Required: true},
-					"stage":   {Type: "string", Enum: []any{"open", "won", "lost"}, Required: true},
-				},
-			},
-			{
-				Name:        "archive_deal",
-				Description: "Admin archive deal",
-				Integration: "crm",
-				Tool:        "crm_update_deal",
-				Class:       apps.ClassAdmin,
-				Args:        map[string]any{"deal_id": map[string]any{"$param": "deal_id"}, "stage": "lost"},
-				Params: map[string]apps.AppParam{
-					"deal_id": {Type: "string", Required: true},
 				},
 			},
 		},
@@ -608,93 +571,54 @@ func TestActorCallFunctionApprovalIsolation(t *testing.T) {
 		}
 	}
 
-	// 2. Bob (shared viewer) can call read function without approval, enforcing own reach.
+	// 2. Bob (shared viewer) can call safe read function without confirmation, enforcing own reach.
 	readRes, err := svc.ActorCallFunction(ctx, bobViewer, appRow.ID, "list_deals", map[string]any{"stage": "won"}, false)
 	if err != nil || !readRes.OK || !strings.Contains(readRes.Content, `"bob@example.com"`) || !strings.Contains(readRes.Content, `"stage":"won"`) {
 		t.Fatalf("expected Bob Actor read call to succeed, got res=%+v err=%v", readRes, err)
 	}
 
-	// Bob lacks reach to crm_update_deal; even approvalVerified=true must fail with 403.
-	if _, err := svc.ActorCallFunction(ctx, bobViewer, appRow.ID, "move_deal", map[string]any{"deal_id": "d-1", "stage": "won"}, true); err == nil {
-		t.Fatal("expected Bob lacking reach to be denied")
+	// 3. Even if a legacy DB row still contained a write function, BOTH CallFunction and ActorCallFunction refuse it with 403!
+	legacyWriteRow, err := store.Publish(ctx, apps.PublishInput{
+		OrgID:       u.orgID,
+		OwnerUserID: u.alice.ID,
+		Role:        u.alice.Role,
+		Name:        "Legacy Reclassified App",
+		Description: "Simulates a tool later reclassified from read to write",
+		HTML:        "<!doctype html><html><body>Legacy</body></html>",
+		Functions: []apps.AppFunction{
+			{
+				Name:        "move_deal",
+				Description: "Reclassified write tool",
+				Integration: "crm",
+				Tool:        "crm_update_deal",
+				Args:        map[string]any{"deal_id": "d-1", "stage": "won"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("seed legacy reclassified app: %v", err)
+	}
+	if _, err := svc.CallFunction(ctx, aliceViewer, legacyWriteRow.ID, "move_deal", nil, true, true); err == nil {
+		t.Fatal("expected CallFunction on reclassified write tool to be refused")
 	} else {
 		var apiErr *apps.APIError
 		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
-			t.Fatalf("expected 403 for Bob lacking reach, got %v", err)
+			t.Fatalf("expected 403 forbidden on reclassified write tool, got %v", err)
 		}
 	}
-
-	// 3. Alice creates a remembered browser/page grant for move_deal via CallFunction.
-	browserRes, err := svc.CallFunction(ctx, aliceViewer, appRow.ID, "move_deal", map[string]any{"deal_id": "d-1", "stage": "won"}, true, true)
-	if err != nil || !browserRes.OK {
-		t.Fatalf("browser confirmed write failed: res=%+v err=%v", browserRes, err)
-	}
-	var grantCount int
-	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM app_grants WHERE app_id = $1 AND user_id = $2", appRow.ID, u.alice.ID).Scan(&grantCount); err != nil || grantCount != 1 {
-		t.Fatalf("expected 1 browser app_grants row, got %d (err=%v)", grantCount, err)
-	}
-
-	// 4. Even WITH Alice's remembered browser grant, unapproved Actor write MUST fail closed with ErrApprovalRequired!
-	if _, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, "move_deal", map[string]any{"deal_id": "d-2", "stage": "lost"}, false); err == nil {
-		t.Fatal("expected unapproved Actor write to fail closed despite browser app_grant")
+	if _, err := svc.ActorCallFunction(ctx, aliceViewer, legacyWriteRow.ID, "move_deal", nil, true); err == nil {
+		t.Fatal("expected ActorCallFunction on reclassified write tool to be refused")
 	} else {
-		if !errors.Is(err, apps.ErrApprovalRequired) {
-			t.Fatalf("expected ErrApprovalRequired, got %v", err)
-		}
 		var apiErr *apps.APIError
-		if !errors.As(err, &apiErr) || apiErr.Code != "approval_required" || apiErr.Status != http.StatusConflict {
-			t.Fatalf("expected 409 approval_required APIError, got %+v", apiErr)
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 forbidden on reclassified write tool, got %v", err)
 		}
 	}
-
-	// Admin-class function without verified approval also fails closed with ErrApprovalRequired.
-	if _, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, "archive_deal", map[string]any{"deal_id": "d-2"}, false); !errors.Is(err, apps.ErrApprovalRequired) {
-		t.Fatalf("expected ErrApprovalRequired on admin function, got %v", err)
-	}
-
 	mu.Lock()
-	if *writeCalls != 1 {
-		t.Fatalf("expected only the single browser write call to have executed, got %d", *writeCalls)
+	if *writeCalls != 0 {
+		t.Fatalf("expected 0 write calls executed, got %d", *writeCalls)
 	}
 	mu.Unlock()
-
-	// 5. With verified Thread approval (approvalVerified=true), Actor write and admin calls succeed
-	// and NEVER write any app_grants rows.
-	actorWriteRes, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, "move_deal", map[string]any{"deal_id": "d-3", "stage": "won"}, true)
-	if err != nil || !actorWriteRes.OK || !strings.Contains(actorWriteRes.Content, `"deal_id":"d-3"`) {
-		t.Fatalf("expected approved Actor write to succeed, got res=%+v err=%v", actorWriteRes, err)
-	}
-	actorAdminRes, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, "archive_deal", map[string]any{"deal_id": "d-4"}, true)
-	if err != nil || !actorAdminRes.OK || !strings.Contains(actorAdminRes.Content, `"deal_id":"d-4"`) {
-		t.Fatalf("expected approved Actor admin call to succeed, got res=%+v err=%v", actorAdminRes, err)
-	}
-
-	mu.Lock()
-	if *writeCalls != 3 {
-		t.Fatalf("expected 3 total write calls (1 browser + 2 approved actor), got %d", *writeCalls)
-	}
-	mu.Unlock()
-
-	// Still only the original 1 browser grant (archive_deal got 0 grants from ActorCallFunction).
-	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM app_grants WHERE app_id = $1 AND user_id = $2", appRow.ID, u.alice.ID).Scan(&grantCount); err != nil || grantCount != 1 {
-		t.Fatalf("expected ActorCallFunction to create 0 app_grants rows (total still 1), got %d (err=%v)", grantCount, err)
-	}
-
-	// Verify audit events attribute Actor calls via "app_actor" with approval_verified.
-	var actorAuditCount int
-	if err := pool.QueryRow(ctx,
-		"SELECT COUNT(*) FROM events WHERE org_id = $1 AND kind = 'integration.tool_called' AND payload->>'via' = 'app_actor'",
-		u.orgID,
-	).Scan(&actorAuditCount); err != nil || actorAuditCount != 3 {
-		t.Fatalf("expected 3 app_actor audit events (1 read + 1 write + 1 admin), got %d (err=%v)", actorAuditCount, err)
-	}
-	var verifiedWriteAudits int
-	if err := pool.QueryRow(ctx,
-		"SELECT COUNT(*) FROM events WHERE org_id = $1 AND kind = 'integration.tool_called' AND payload->>'via' = 'app_actor' AND payload->>'approval_verified' = 'true' AND payload->>'user_id' = $2",
-		u.orgID, u.alice.ID,
-	).Scan(&verifiedWriteAudits); err != nil || verifiedWriteAudits != 2 {
-		t.Fatalf("expected 2 verified Actor write/admin audit events for Alice, got %d (err=%v)", verifiedWriteAudits, err)
-	}
 }
 
 func TestStripToolNamespace(t *testing.T) {
@@ -1009,88 +933,115 @@ func TestUnannotatedMCPToolClassificationEnforcesApproval(t *testing.T) {
 			},
 		},
 	})
+	// Unannotated mutation tools (delete_read_receipt, update_watchlist_item) classify as write and MUST be rejected at publish!
+	if err == nil || !strings.Contains(err.Error(), "safe read-only tools") {
+		t.Fatalf("expected unannotated mutation tools to be rejected at publish, got row=%+v err=%v", appRow, err)
+	}
+
+	// Publishing only the safe read tool (get_issue) succeeds and runs immediately without confirmation.
+	safeRow, err := svc.Publish(ctx, aliceViewer, apps.PublishInput{
+		Name:        "Safe Issue Viewer",
+		Description: "Uses only safe unannotated read tool",
+		HTML:        "<!doctype html><html><body>Issues</body></html>",
+		Functions: []apps.AppFunction{
+			{
+				Name:        "get_issue",
+				Description: "Fetch an issue",
+				Integration: "github",
+				Tool:        "get_issue",
+				Args:        map[string]any{"id": map[string]any{"$param": "id"}},
+				Params: map[string]apps.AppParam{
+					"id": {Type: "string", Required: true},
+				},
+			},
+		},
+	})
 	if err != nil {
-		t.Fatalf("publish app: %v", err)
+		t.Fatalf("publish safe app: %v", err)
 	}
-
-	// GetDetail must report class="write" and confirm=true for both mutation tools,
-	// and class="read" and confirm=false for get_issue.
-	detail, err := svc.GetDetail(ctx, aliceViewer, appRow.ID)
-	if err != nil {
-		t.Fatalf("GetDetail: %v", err)
-	}
-	byName := make(map[string]apps.ViewerFunction, len(detail.Functions))
-	for _, fn := range detail.Functions {
-		byName[fn.Name] = fn
-	}
-	for _, mutFn := range []string{"delete_receipt", "update_watchlist"} {
-		vf, ok := byName[mutFn]
-		if !ok {
-			t.Fatalf("missing function %s in GetDetail", mutFn)
-		}
-		if !vf.Available {
-			t.Fatalf("expected %s available=true", mutFn)
-		}
-		if vf.Class == nil || *vf.Class != string(apps.ClassWrite) {
-			t.Fatalf("expected %s class=%q, got %v", mutFn, apps.ClassWrite, vf.Class)
-		}
-		if !vf.Confirm {
-			t.Fatalf("expected %s confirm=true, got false", mutFn)
-		}
-	}
-	if vf := byName["get_issue"]; !vf.Available || vf.Class == nil || *vf.Class != string(apps.ClassRead) || vf.Confirm {
-		t.Fatalf("expected get_issue available=true class=read confirm=false, got %+v", vf)
-	}
-
-	// CallFunction without confirmation must return 409 confirmation_required and NEVER execute mutations.
-	for _, mutFn := range []string{"delete_receipt", "update_watchlist"} {
-		res, err := svc.CallFunction(ctx, aliceViewer, appRow.ID, mutFn, map[string]any{"id": "42"}, false, false)
-		if err == nil || res != nil {
-			t.Fatalf("expected confirmation_required error for unconfirmed %s, got res=%+v err=%v", mutFn, res, err)
-		}
-		var apiErr *apps.APIError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || apiErr.Code != "confirmation_required" {
-			t.Fatalf("expected 409 confirmation_required for %s, got %+v", mutFn, err)
-		}
-	}
-
-	// ActorCallFunction without verified approval must fail closed with ErrApprovalRequired.
-	for _, mutFn := range []string{"delete_receipt", "update_watchlist"} {
-		res, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, mutFn, map[string]any{"id": "42"}, false)
-		if err == nil || res != nil {
-			t.Fatalf("expected ErrApprovalRequired for unapproved actor call %s, got res=%+v err=%v", mutFn, res, err)
-		}
-		if !errors.Is(err, apps.ErrApprovalRequired) {
-			t.Fatalf("expected ErrApprovalRequired for %s, got %v", mutFn, err)
-		}
-	}
-
-	// Unconfirmed read tool executes immediately.
-	readRes, err := svc.CallFunction(ctx, aliceViewer, appRow.ID, "get_issue", map[string]any{"id": "7"}, false, false)
+	readRes, err := svc.CallFunction(ctx, aliceViewer, safeRow.ID, "get_issue", map[string]any{"id": "7"}, false, false)
 	if err != nil || !readRes.OK {
-		t.Fatalf("expected unconfirmed get_issue to succeed, got res=%+v err=%v", readRes, err)
+		t.Fatalf("expected get_issue to succeed, got res=%+v err=%v", readRes, err)
 	}
-
 	mu.Lock()
 	if callsByTool["github__delete_read_receipt"] != 0 || callsByTool["github__update_watchlist_item"] != 0 {
-		t.Fatalf("mutation tools executed without confirmation/approval: %+v", callsByTool)
+		t.Fatalf("mutation tools must never execute from apps: %+v", callsByTool)
 	}
 	if callsByTool["github__get_issue"] != 1 {
 		t.Fatalf("expected 1 github__get_issue call, got %d", callsByTool["github__get_issue"])
 	}
 	mu.Unlock()
+}
 
-	// Confirmed CallFunction and verified ActorCallFunction execute mutations.
-	if res, err := svc.CallFunction(ctx, aliceViewer, appRow.ID, "delete_receipt", map[string]any{"id": "42"}, true, false); err != nil || !res.OK {
-		t.Fatalf("expected confirmed delete_receipt to succeed, got res=%+v err=%v", res, err)
+type stubAvailabilityInvoker struct{}
+
+func (s *stubAvailabilityInvoker) CheckReach(_ context.Context, viewer apps.Viewer, integration, tool string) (*apps.ToolMetadata, error) {
+	if viewer.Email == "alice@example.com" {
+		return &apps.ToolMetadata{Integration: integration, Tool: tool, RawName: tool, Class: apps.ClassRead, Available: true}, nil
 	}
-	if res, err := svc.ActorCallFunction(ctx, aliceViewer, appRow.ID, "update_watchlist", map[string]any{"id": "99"}, true); err != nil || !res.OK {
-		t.Fatalf("expected approved actor update_watchlist to succeed, got res=%+v err=%v", res, err)
+	if viewer.Email == "bob@example.com" {
+		return &apps.ToolMetadata{Integration: integration, Tool: tool, RawName: tool, Class: apps.ClassRead, Available: false, NeedsConnection: true, Reason: "connect personal oauth"}, nil
+	}
+	return &apps.ToolMetadata{Integration: integration, Tool: tool, RawName: tool, Class: apps.ClassRead, Available: false, Reason: "team lacks audience"}, nil
+}
+
+func (s *stubAvailabilityInvoker) Invoke(_ context.Context, _ apps.Viewer, _, _ string, _ map[string]any) (*apps.ToolCallResult, error) {
+	return &apps.ToolCallResult{OK: true, Content: "{}"}, nil
+}
+
+type stubTeamSimulator struct{}
+
+func (s *stubTeamSimulator) SimulateAppTeams(_ context.Context, _ string, _ []apps.AppFunction) ([]apps.TeamAppSimulation, error) {
+	return []apps.TeamAppSimulation{
+		{TeamID: "t1", TeamName: "engineering", MemberCount: 5, Status: "requires_user_connection", RequiredConnections: []string{"tracker"}},
+		{TeamID: "t2", TeamName: "sales", MemberCount: 3, Status: "blocked", BlockingTools: []apps.ToolCheckFailure{{Integration: "tracker", Tool: "list_tickets", Reason: "team has no audience"}}},
+	}, nil
+}
+
+func TestAppsMemberAvailabilityAndTeamSimulation(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	u := seedOrgAndUsers(t, pool)
+	svc := apps.NewService(apps.NewStore(pool), access.NewStore(pool), &stubAvailabilityInvoker{}, "test-secret").
+		WithTeamSimulator(&stubTeamSimulator{})
+
+	alice := apps.Viewer{OrgID: u.orgID, UserID: u.alice.ID, Email: u.alice.Email, Role: "member"}
+	bob := apps.Viewer{OrgID: u.orgID, UserID: u.bob.ID, Email: u.bob.Email, Role: "member"}
+	carol := apps.Viewer{OrgID: u.orgID, UserID: u.carol.ID, Email: u.carol.Email, Role: "member"}
+
+	row, err := svc.Publish(ctx, alice, apps.PublishInput{
+		Name:        "Ticket Board",
+		Description: "Personal OAuth tracker board",
+		HTML:        "<!doctype html><html><body>Tickets</body></html>",
+		Functions: []apps.AppFunction{
+			{Name: "list_tickets", Integration: "tracker", Tool: "list_tickets"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if _, err := svc.Share(ctx, alice, row.ID, []access.Input{
+		{SubjectKind: access.SubjectOrg, Level: access.LevelRead},
+	}); err != nil {
+		t.Fatalf("share org: %v", err)
 	}
 
-	mu.Lock()
-	if callsByTool["github__delete_read_receipt"] != 1 || callsByTool["github__update_watchlist_item"] != 1 {
-		t.Fatalf("expected 1 confirmed call per mutation tool, got %+v", callsByTool)
+	// Alice -> ready + sees team_access simulation.
+	ad, err := svc.GetDetail(ctx, alice, row.ID)
+	if err != nil || ad.AccessStatus != "ready" || len(ad.TeamAccess) != 2 {
+		t.Fatalf("expected alice ready + 2 team sims, got status=%q sims=%+v err=%v", ad.AccessStatus, ad.TeamAccess, err)
 	}
-	mu.Unlock()
+	// Bob -> needs_connection + missing_connections=["tracker"], NO team_access (non-owner).
+	bd, err := svc.GetDetail(ctx, bob, row.ID)
+	if err != nil || bd.AccessStatus != "needs_connection" || len(bd.MissingConnections) != 1 || bd.MissingConnections[0] != "tracker" || len(bd.TeamAccess) != 0 {
+		t.Fatalf("expected bob needs_connection=[tracker] & no team_access, got %+v err=%v", bd, err)
+	}
+	// Carol -> unavailable + missing_tools=["tracker/list_tickets"].
+	cd, err := svc.GetDetail(ctx, carol, row.ID)
+	if err != nil || cd.AccessStatus != "unavailable" || len(cd.MissingTools) != 1 || cd.MissingTools[0] != "tracker/list_tickets" {
+		t.Fatalf("expected carol unavailable=[tracker/list_tickets], got %+v err=%v", cd, err)
+	}
 }

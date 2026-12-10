@@ -119,6 +119,15 @@ spec:
             {{- end }}
             - name: GUILD_TRACE_PAYLOADS
               value: {{ ternary "1" "0" .Values.telemetry.captureContent | quote }}
+            {{- if .Values.gateway.enabled }}
+            - name: GUILD_GATEWAY_URL
+              value: "http://guild-gateway:8081"
+            - name: GUILD_GATEWAY_INTERNAL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.gateway.secretName | default "guild-gateway" | quote }}
+                  key: GUILD_GATEWAY_INTERNAL_KEY
+            {{- end }}
           ports:
             - containerPort: 8080
           readinessProbe:
@@ -174,11 +183,12 @@ spec:
             matchExpressions:
               - key: app
                 operator: In
-                values: [postgres, guild-objects, agentgateway]
+                values: [postgres, guild-objects, agentgateway, guild-gateway]
       ports:
         - {port: 5432, protocol: TCP}
         - {port: 9000, protocol: TCP}
         - {port: 4000, protocol: TCP}
+        - {port: 8081, protocol: TCP}
     {{- with .Values.telemetry.collector }}
     - to:
         - podSelector:

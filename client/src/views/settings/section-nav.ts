@@ -47,6 +47,8 @@ const SECTION_DETAILS = {
   "kagent-registry": rowDetailCodec,
   users: entityDetailCodec,
   teams: entityDetailCodec,
+  integrations: rowDetailCodec,
+  "llm-gateway": null,
   mcp: rowDetailCodec,
   about: null,
 } as const;
@@ -68,6 +70,8 @@ const ADMIN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set<SettingsSectionId
   "kagent-registry",
   "users",
   "teams",
+  "integrations",
+  "llm-gateway",
 ]);
 
 export function isAdminSection(id: SettingsSectionId): boolean {

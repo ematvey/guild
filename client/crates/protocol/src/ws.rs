@@ -335,6 +335,13 @@ pub enum WsServerMsg {
     AppList {
         apps: Vec<serde_json::Value>,
     },
+    /// The member's personal OAuth and org-managed integration connections
+    /// together with the required-missing onboarding counter. Daemons tag-peek
+    /// and ignore it.
+    MemberConnections {
+        required_missing_count: u64,
+        connections: Vec<serde_json::Value>,
+    },
     /// One chat's tree facts for its header: sent inside the chat's sync
     /// bracket and whenever its title, run status, parent or flags change.
     /// Daemons tag-peek and ignore it.

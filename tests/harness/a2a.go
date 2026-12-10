@@ -616,6 +616,20 @@ func NewMockMCPServer() (*httptest.Server, *int) {
 				"result": map[string]any{
 					"tools": []map[string]any{
 						{
+							"name":        "crm_list_deals",
+							"description": "List CRM deals by stage",
+							"inputSchema": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"stage": map[string]any{"type": "string"},
+								},
+							},
+							"annotations": map[string]any{
+								"guildClass":   "read",
+								"readOnlyHint": true,
+							},
+						},
+						{
 							"name":        "crm_update_deal",
 							"description": "Update a CRM deal status",
 							"inputSchema": map[string]any{

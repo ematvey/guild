@@ -48,9 +48,9 @@ describe("workPhaseLabel and LivePhaseRow", () => {
   it("hides starting phase during the first 5s and never shows 'Starting...'", () => {
     expect(workPhaseLabel("starting", false, startMs, startIso)).toBeNull();
     expect(workPhaseLabel("starting", false, startMs + START_WAIT_DELAY_MS, startIso)).toBeNull();
-    expect(renderToStaticMarkup(<LivePhaseRow phase="starting" stopping={false} turnStart={new Date().toISOString()} />)).toBe(
-      "",
-    );
+    expect(
+      renderToStaticMarkup(<LivePhaseRow phase="starting" stopping={false} turnStart={new Date().toISOString()} />),
+    ).toBe("");
   });
 
   it("shows 'Waiting for the agent to start' when starting exceeds 5s", () => {

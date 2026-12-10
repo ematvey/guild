@@ -1,0 +1,120 @@
+{{- if .Values.gateway.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: guild-gateway
+spec:
+  selector:
+    app: guild-gateway
+  ports:
+    - name: http
+      port: 8081
+      targetPort: 8081
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guild-gateway
+spec:
+  replicas: {{ .Values.gateway.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app: guild-gateway
+  template:
+    metadata:
+      labels:
+        app: guild-gateway
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: guild-gateway
+          image: {{ required "Set gateway.image when gateway.enabled is true" .Values.gateway.image | quote }}
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef:
+                name: {{ .Values.gateway.secretName | default "guild-gateway" | quote }}
+          env:
+            - name: GUILD_GATEWAY_BIND_ADDR
+              value: "0.0.0.0:8081"
+            {{- with .Values.publicOrigin }}
+            - name: GUILD_GATEWAY_PUBLIC_ORIGIN
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.gateway.oidcIssuer }}
+            - name: GUILD_OIDC_ISSUER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.gateway.oidcJwksUrl }}
+            - name: GUILD_OIDC_JWKS_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.oidc }}
+            {{- with .rolesClaim }}
+            - name: GUILD_OIDC_ROLES_CLAIM
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .adminRole }}
+            - name: GUILD_OIDC_ADMIN_ROLE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .groupsClaim }}
+            - name: GUILD_OIDC_GROUPS_CLAIM
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            - name: GUILD_MCP_ALLOW_PRIVATE
+              value: {{ ternary "1" "0" (ne .Values.gateway.allowPrivateMcp false) | quote }}
+            {{- with .Values.gateway.allowedHosts }}
+            - name: GUILD_MCP_ALLOWED_HOSTS
+              value: {{ . | quote }}
+            {{- end }}
+          ports:
+            - containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: guild-gateway-egress
+spec:
+  podSelector:
+    matchLabels:
+      app: guild-gateway
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - {port: 5432, protocol: TCP}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 80, protocol: TCP}
+    {{- with .Values.oidcEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with .Values.gateway.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

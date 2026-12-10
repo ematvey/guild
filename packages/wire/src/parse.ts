@@ -46,6 +46,7 @@ const SERVER_TAG_NAMES = [
   "routine_list",
   "skill_catalog",
   "app_list",
+  "member_connections",
   "chat_tree",
   "chat_row",
   "context_usage",

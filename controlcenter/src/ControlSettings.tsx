@@ -50,6 +50,8 @@ import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
 import TeamsSection from "./settings/TeamsSection";
 import WorkspaceSection from "./settings/WorkspaceSection";
+import { IntegrationsSection } from "./integrations/IntegrationsSection";
+import { LLMGatewaySection } from "./integrations/LLMGatewaySection";
 import type { ChatRoute } from "../../client/src/views/thread/route";
 import type { PushRoute } from "../../client/src/views/thread/hooks/use-thread-route";
 
@@ -130,6 +132,10 @@ function SettingsBody({
       return <UsersSection detail={detail} onDetailChange={onDetailChange} />;
     case "teams":
       return <TeamsSection detail={detail} onDetailChange={onDetailChange} />;
+    case "integrations":
+      return <IntegrationsSection detail={detail} onDetailChange={onDetailChange} />;
+    case "llm-gateway":
+      return <LLMGatewaySection />;
     default:
       return null;
   }

@@ -5,7 +5,20 @@ import { PageHeader } from "../../components/page-header";
 // App collections and details have separate URLs. The member socket supplies the collection.
 
 import { useEffect, useState } from "react";
-import { ChevronDown, Plus, Globe, LayoutGrid, MessageSquare, ShieldCheck, Trash2, Users } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  Globe,
+  LayoutGrid,
+  MessageSquare,
+  Plug,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  Users,
+} from "lucide-react";
+import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
@@ -16,18 +29,102 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
-import type { App } from "@guild/wire/rest";
+import type { App, TeamAppSimulation } from "@guild/wire/rest";
 import { useMemberProfile } from "../../lib/profile-store";
 import { CAPTION_BUTTONS_INSET } from "../../lib/titlebar";
 import { relativeTime } from "../../lib/relative-time";
 import { useApps } from "./apps-store";
 import { APPS_HOME, type AppsRoute } from "./apps-route";
-import { clearAppGrants, deleteApp, getAppDetail, type AppDetail } from "./apps-api";
+import { deleteApp, getAppDetail, type AppDetail } from "./apps-api";
 import { AppFrame } from "./AppFrame";
 import { AccessPanel } from "../access/AccessPanel";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 
 type Navigate = (next: AppsRoute, options?: { replace?: boolean }) => void;
+
+function AccessStatusBadge({
+  status,
+  missingConnections,
+}: {
+  status?: "ready" | "needs_connection" | "unavailable";
+  missingConnections?: string[];
+}) {
+  if (!status || status === "ready") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-2xs font-medium text-emerald-700 dark:text-emerald-400">
+        <CheckCircle2 className="size-3" /> Ready
+      </span>
+    );
+  }
+  if (status === "needs_connection") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-2xs font-medium text-amber-800 dark:text-amber-300">
+        <Plug className="size-3" /> Connect {missingConnections?.join(", ") || "account"}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground">
+      <AlertCircle className="size-3" /> Unavailable
+    </span>
+  );
+}
+
+function TeamAccessSimulationPanel({ teams }: { teams: TeamAppSimulation[] }) {
+  if (teams.length === 0) {
+    return <p className="text-sm text-muted-foreground">No Keycloak teams synced yet.</p>;
+  }
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-muted-foreground">
+        Simulated check of which Keycloak teams can run this App’s safe read-only data functions based on current
+        Integration audiences and tool curation.
+      </p>
+      <div className="divide-y divide-border rounded-lg border border-border bg-card">
+        {teams.map((t) => (
+          <div key={t.team_id} className="space-y-1.5 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-sm text-foreground">{t.team_name}</span>
+                <span className="text-muted-foreground">
+                  {t.member_count} {t.member_count === 1 ? "member" : "members"}
+                </span>
+              </div>
+              {t.status === "ready" ? (
+                <Badge variant="secondary" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                  Ready
+                </Badge>
+              ) : t.status === "requires_user_connection" ? (
+                <Badge variant="secondary" className="bg-amber-500/10 text-amber-800 dark:text-amber-300">
+                  Needs personal connection
+                </Badge>
+              ) : (
+                <Badge variant="destructive">Blocked</Badge>
+              )}
+            </div>
+            {t.required_connections.length > 0 && (
+              <div className="text-muted-foreground">
+                Members must connect: <span className="font-mono">{t.required_connections.join(", ")}</span>
+              </div>
+            )}
+            {t.blocking_tools.length > 0 && (
+              <ul className="space-y-0.5 text-destructive">
+                {t.blocking_tools.map((b) => (
+                  <li key={`${b.integration}:${b.tool}`}>
+                    <code className="font-mono">
+                      {b.integration}/{b.tool}
+                    </code>
+                    : {b.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onClick: () => void }) {
   return (
@@ -44,9 +141,12 @@ function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onCli
           <LayoutGrid className="size-4" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5">
+          <span className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-sm font-medium">{app.name}</span>
             {app.visibility === "org" && <Globe aria-label="Shared with the org" className="size-3 shrink-0" />}
+            {app.access_status && (
+              <AccessStatusBadge status={app.access_status} missingConnections={app.missing_connections} />
+            )}
           </span>
           <span className="block truncate text-xs text-muted-foreground">
             {app.description !== "" ? app.description : `by ${app.owner_label}`}
@@ -80,21 +180,25 @@ function AppHeader({
   detail,
   canShare,
   canDelete,
+  canSimulateTeams,
   onBack,
   onOpenChat,
+  onOpenConnections,
   onDeleted,
-  onGrantsCleared,
   onEditAccess,
+  onOpenTeamSim,
 }: {
   app: App;
   detail: AppDetail | null;
   canShare: boolean;
   canDelete: boolean;
+  canSimulateTeams: boolean;
   onBack: () => void;
   onOpenChat: ((chatId: string) => void) | null;
+  onOpenConnections?: () => void;
   onDeleted: () => void;
-  onGrantsCleared: () => void;
   onEditAccess: () => void;
+  onOpenTeamSim: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,8 +213,8 @@ function AppHeader({
       setBusy(false);
     }
   };
-  const unavailable = (detail?.functions ?? []).filter((fn) => !fn.available);
-  const asks = (detail?.functions ?? []).some((fn) => fn.available && fn.confirm);
+  const unavailable = (detail?.functions ?? []).filter((fn) => !fn.available && !fn.needs_connection);
+  const missingConnections = detail?.missing_connections ?? app.missing_connections ?? [];
   const work = import.meta.env.MODE !== "control";
   const metadata = (
     <span
@@ -123,7 +227,7 @@ function AppHeader({
       {relativeTime(app.updated_at)}
     </span>
   );
-  const hasActions = canShare || canDelete || asks || (onOpenChat !== null && app.chat_id !== null);
+  const hasActions = canShare || canDelete || canSimulateTeams || (onOpenChat !== null && app.chat_id !== null);
   const actions = (work || hasActions) && (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -150,16 +254,9 @@ function AppHeader({
             <MessageSquare className="size-4" /> Open the chat that built it
           </DropdownMenuItem>
         )}
-        {asks && (
-          <DropdownMenuItem
-            onSelect={() =>
-              void act(async () => {
-                await clearAppGrants(app.id);
-                onGrantsCleared();
-              })
-            }
-          >
-            <ShieldCheck className="size-4" /> Ask again before data access
+        {canSimulateTeams && (
+          <DropdownMenuItem onSelect={() => onOpenTeamSim()}>
+            <ShieldCheck className="size-4" /> Team access simulation
           </DropdownMenuItem>
         )}
         {canShare && (
@@ -213,8 +310,23 @@ function AppHeader({
           {error}
         </p>
       )}
+      {missingConnections.length > 0 && (
+        <div
+          className={`mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 ${work ? "work-page-content mb-2" : ""}`}
+        >
+          <span>
+            Connect your personal account for <strong>{missingConnections.join(", ")}</strong> to load live data in this
+            app.
+          </span>
+          {onOpenConnections && (
+            <Button size="sm" variant="outline" onClick={onOpenConnections}>
+              <Plug className="size-3.5" /> Open Connections
+            </Button>
+          )}
+        </div>
+      )}
       {unavailable.length > 0 && (
-        <p className={`mt-2 text-xs text-muted-foreground ${work ? "work-page-content" : ""}`}>
+        <p className={`mt-2 text-xs text-muted-foreground ${work ? "work-page-content pb-2" : ""}`}>
           Some data is not available to you:{" "}
           {unavailable.map((fn) => `${fn.name} (${fn.reason ?? "no access"})`).join(", ")}.
         </p>
@@ -229,18 +341,17 @@ function OpenApp({
   me,
   navigate,
   onOpenChat,
+  onOpenConnections,
 }: {
   app: App;
   management: boolean;
   me: { id: string; role: string } | null;
   navigate: Navigate;
   onOpenChat: ((chatId: string) => void) | null;
+  onOpenConnections?: () => void;
 }) {
   const [detail, setDetail] = useState<AppDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Bumped when the viewer clears their grants: the detail re-reads and the
-  // frame starts over, so its next calls ask again.
-  const [epoch, setEpoch] = useState(0);
   useEffect(() => {
     let dead = false;
     setError(null);
@@ -255,12 +366,14 @@ function OpenApp({
     return () => {
       dead = true;
     };
-  }, [app.id, app.version, epoch]);
+  }, [app.id, app.version]);
   const isOwner = me !== null && app.owner_user_id === me.id;
   const admin = me?.role === "admin";
   const canDelete = isOwner || (management && admin);
   const canShare = isOwner || (app.can_edit && (!admin || management));
+  const canSimulateTeams = isOwner || app.can_edit || Boolean(admin);
   const [accessOpen, setAccessOpen] = useState(false);
+  const [teamSimOpen, setTeamSimOpen] = useState(false);
   const current = detail !== null && detail.app.id === app.id ? detail : null;
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -269,11 +382,13 @@ function OpenApp({
         detail={current}
         canShare={canShare}
         canDelete={canDelete}
+        canSimulateTeams={canSimulateTeams}
         onBack={() => navigate(APPS_HOME)}
         onOpenChat={onOpenChat}
+        onOpenConnections={onOpenConnections}
         onDeleted={() => navigate(APPS_HOME, { replace: true })}
-        onGrantsCleared={() => setEpoch((n) => n + 1)}
         onEditAccess={() => setAccessOpen(true)}
+        onOpenTeamSim={() => setTeamSimOpen(true)}
       />
       <Dialog open={accessOpen} onOpenChange={setAccessOpen}>
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" aria-describedby={undefined}>
@@ -281,6 +396,20 @@ function OpenApp({
             <DialogTitle>Sharing</DialogTitle>
           </DialogHeader>
           <AccessPanel kind="app" id={app.id} />
+          {current?.team_access && current.team_access.length > 0 && (
+            <div className="border-t border-border pt-4">
+              <h3 className="mb-2 text-sm font-medium text-foreground">Simulated team access</h3>
+              <TeamAccessSimulationPanel teams={current.team_access} />
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={teamSimOpen} onOpenChange={setTeamSimOpen}>
+        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" aria-describedby={undefined}>
+          <DialogHeader>
+            <DialogTitle>Team access simulation</DialogTitle>
+          </DialogHeader>
+          <TeamAccessSimulationPanel teams={current?.team_access ?? []} />
         </DialogContent>
       </Dialog>
       <div className="min-h-0 flex-1">
@@ -291,11 +420,7 @@ function OpenApp({
         ) : current === null ? (
           <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Opening…</div>
         ) : (
-          <AppFrame
-            key={epoch}
-            app={{ id: app.id, name: app.name, version: current.app.version }}
-            functions={current.functions}
-          />
+          <AppFrame app={{ id: app.id, name: app.name, version: current.app.version }} functions={current.functions} />
         )}
       </div>
     </div>
@@ -307,11 +432,13 @@ export function AppsPage({
   navigate,
   onOpenChat,
   onCreateApp,
+  onOpenConnections,
 }: {
   route: AppsRoute;
   navigate: Navigate;
   onOpenChat: ((chatId: string) => void) | null;
   onCreateApp?: () => void;
+  onOpenConnections?: () => void;
 }) {
   const apps = useApps();
   const [query, setQuery] = useState("");
@@ -329,6 +456,7 @@ export function AppsPage({
         me={me}
         navigate={navigate}
         onOpenChat={onOpenChat}
+        onOpenConnections={onOpenConnections}
       />
     ) : missing ? (
       <div className="flex h-full items-center justify-center p-6">

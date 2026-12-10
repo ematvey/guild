@@ -11,6 +11,7 @@ import type {
   AgentThread,
   ChatTree,
   EventRow,
+  MemberConnection,
   SkillCatalogItem,
   SkillInstall,
   UserInfo,
@@ -87,6 +88,8 @@ export interface SocketHandlers {
   onSkillCatalog?: (items: SkillCatalogItem[], installs: SkillInstall[]) => void;
   /** The Apps the member sees: on connect and on every App change. */
   onAppList?: (apps: App[]) => void;
+  /** The member's personal OAuth and org-managed integration connections. */
+  onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** One chat's tree facts for its header. */
   onChatTree?: (tree: ChatTree) => void;
   /** The workspace's identity (name, logo, telemetry switch, served web
@@ -223,6 +226,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "app_list":
       handlers.onAppList?.(message.apps);
+      return;
+    case "member_connections":
+      handlers.onMemberConnections?.(message.required_missing_count, message.connections);
       return;
     case "chat_tree":
       handlers.onChatTree?.(message.tree);

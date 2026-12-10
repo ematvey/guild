@@ -45,6 +45,9 @@ import { SkillsPage } from "./surfaces/skills-page";
 import { AgentRoutinesPage } from "../agents/AgentRoutines";
 import { AppsSurface } from "./surfaces/apps-page";
 import { APPS_HOME } from "../apps/apps-route";
+import { ConnectionsPage } from "../connections/ConnectionsPage";
+import { OnboardingConnectionsDialog } from "../connections/OnboardingConnectionsDialog";
+import { useMemberConnections } from "../connections/connections-store";
 import { routePath, useThreadRoute } from "./hooks/use-thread-route";
 import { useChatData } from "./hooks/use-chat-data";
 import { useThreadStore } from "./hooks/use-thread-store";
@@ -721,6 +724,10 @@ function ThreadView(props: ThreadProps) {
         </Button>
       </div>
     </RoutePage>
+  ) : route.connectionsPage ? (
+    <RoutePage title="Connections" onOpenDrawer={openDrawerFromContent}>
+      <ConnectionsPage />
+    </RoutePage>
   ) : projectsDestination ? (
     <RoutePage title="Projects" onOpenDrawer={openDrawerFromContent}>
       {renderSidebar("projects")}
@@ -815,19 +822,28 @@ function ThreadView(props: ThreadProps) {
     if (isMobile) setOpen(false);
     pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, projectsPage: true });
   };
+  const openConnections = () => {
+    if (isMobile) setOpen(false);
+    pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, connectionsPage: true });
+  };
+  const { requiredMissingCount } = useMemberConnections();
   const workNavigation = (
     <WorkNavigation
       active={
-        projectsDestination
-          ? "projects"
-          : route.agents?.view === "agent" && route.agents.personalRoutines
-            ? "routines"
-            : railTab
+        route.connectionsPage
+          ? "connections"
+          : projectsDestination
+            ? "projects"
+            : route.agents?.view === "agent" && route.agents.personalRoutines
+              ? "routines"
+              : railTab
       }
       onNewChat={newChat}
       showNewChatShortcut={!isMobile}
       onSearch={openSearch}
       onProjects={openProjects}
+      onConnections={openConnections}
+      requiredConnectionsCount={requiredMissingCount}
       onTabChange={isMobile ? mobileSwitchTab : switchTab}
       onOpenRoutines={openRoutines}
     />
@@ -1139,6 +1155,10 @@ function ThreadView(props: ThreadProps) {
         machines={machines}
         projects={projects}
         pushRoute={pushRoute}
+      />
+      <OnboardingConnectionsDialog
+        onOpenConnections={openConnections}
+        suppress={route.connectionsPage === true || route.overlay !== null}
       />
     </div>
   );

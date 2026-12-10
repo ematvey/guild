@@ -29,7 +29,9 @@ func errMethodNotAllowed(msg string) *APIError {
 	return &APIError{http.StatusMethodNotAllowed, "method_not_allowed", msg}
 }
 func errGone(code, msg string) *APIError { return &APIError{http.StatusGone, code, msg} }
-func errInternal(msg string) *APIError   { return &APIError{http.StatusInternalServerError, "internal", msg} }
+func errInternal(msg string) *APIError {
+	return &APIError{http.StatusInternalServerError, "internal", msg}
+}
 
 // UsageScope determines whether usage queries read the whole Org (UserID == "")
 // or only one Member's rows.
@@ -80,6 +82,7 @@ type UsageWindowTotals struct {
 	CachedTokens    int64
 	UnknownCount    int64
 	Requests        int64
+	CostUSD         *float64
 }
 
 // UsageSummary is returned by GET /api/v1/usage/summary.
@@ -217,7 +220,8 @@ func (s *Store) UsageBreakdown(ctx context.Context, scope UsageScope, groupBy st
 		       COALESCE(SUM(ue.reasoning_tokens) FILTER (WHERE ue.token_known), 0)::bigint AS reasoning_tokens,
 		       COALESCE(SUM(ue.cached_tokens) FILTER (WHERE ue.token_known), 0)::bigint AS cached_tokens,
 		       COUNT(*) FILTER (WHERE NOT ue.token_known)::bigint AS unknown_count,
-		       COUNT(*)::bigint AS requests
+		       COUNT(*)::bigint AS requests,
+		       CASE WHEN COUNT(ue.cost_usd) > 0 THEN SUM(ue.cost_usd)::double precision ELSE NULL END AS cost_usd
 		FROM usage_events ue
 		%s
 		WHERE %s
@@ -239,7 +243,7 @@ func (s *Store) UsageBreakdown(ctx context.Context, scope UsageScope, groupBy st
 		if err := rows.Scan(
 			&r.Group, &r.GroupID,
 			&r.InputTokens, &r.OutputTokens, &r.ReasoningTokens, &r.CachedTokens,
-			&r.UnknownCount, &r.Requests,
+			&r.UnknownCount, &r.Requests, &r.CostUSD,
 		); err != nil {
 			return nil, err
 		}
@@ -285,7 +289,8 @@ func (s *Store) UsageSeries(ctx context.Context, scope UsageScope, bucket, group
 		       COALESCE(SUM(ue.reasoning_tokens) FILTER (WHERE ue.token_known), 0)::bigint AS reasoning_tokens,
 		       COALESCE(SUM(ue.cached_tokens) FILTER (WHERE ue.token_known), 0)::bigint AS cached_tokens,
 		       COUNT(*) FILTER (WHERE NOT ue.token_known)::bigint AS unknown_count,
-		       COUNT(*)::bigint AS requests
+		       COUNT(*)::bigint AS requests,
+		       CASE WHEN COUNT(ue.cost_usd) > 0 THEN SUM(ue.cost_usd)::double precision ELSE NULL END AS cost_usd
 		FROM usage_events ue
 		%s
 		WHERE %s
@@ -306,7 +311,7 @@ func (s *Store) UsageSeries(ctx context.Context, scope UsageScope, bucket, group
 		if err := rows.Scan(
 			&bucketTS, &r.Group,
 			&r.InputTokens, &r.OutputTokens, &r.ReasoningTokens, &r.CachedTokens,
-			&r.UnknownCount, &r.Requests,
+			&r.UnknownCount, &r.Requests, &r.CostUSD,
 		); err != nil {
 			return nil, err
 		}
@@ -326,11 +331,12 @@ func (s *Store) usageWindowSince(ctx context.Context, scope UsageScope, since ti
 		   COALESCE(SUM(ue.reasoning_tokens) FILTER (WHERE ue.token_known), 0)::bigint,
 		   COALESCE(SUM(ue.cached_tokens) FILTER (WHERE ue.token_known), 0)::bigint,
 		   COUNT(*) FILTER (WHERE NOT ue.token_known)::bigint,
-		   COUNT(*)::bigint
+		   COUNT(*)::bigint,
+		   CASE WHEN COUNT(ue.cost_usd) > 0 THEN SUM(ue.cost_usd)::double precision ELSE NULL END
 		 FROM usage_events ue
 		 WHERE %s`, where),
 		args...,
-	).Scan(&t.InputTokens, &t.OutputTokens, &t.ReasoningTokens, &t.CachedTokens, &t.UnknownCount, &t.Requests)
+	).Scan(&t.InputTokens, &t.OutputTokens, &t.ReasoningTokens, &t.CachedTokens, &t.UnknownCount, &t.Requests, &t.CostUSD)
 	return t, err
 }
 
@@ -356,6 +362,7 @@ func (s *Store) UsageSummary(ctx context.Context, scope UsageScope) (*UsageSumma
 		TodayTokens:          today.InputTokens + today.OutputTokens,
 		TodayUnknownCount:    today.UnknownCount,
 		TodayRequests:        today.Requests,
+		TodayCostUSD:         today.CostUSD,
 		MonthInputTokens:     month.InputTokens,
 		MonthOutputTokens:    month.OutputTokens,
 		MonthReasoningTokens: month.ReasoningTokens,
@@ -363,5 +370,6 @@ func (s *Store) UsageSummary(ctx context.Context, scope UsageScope) (*UsageSumma
 		MonthTokens:          month.InputTokens + month.OutputTokens,
 		MonthUnknownCount:    month.UnknownCount,
 		MonthRequests:        month.Requests,
+		MonthCostUSD:         month.CostUSD,
 	}, nil
 }

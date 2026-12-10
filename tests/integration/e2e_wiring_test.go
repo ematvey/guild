@@ -452,12 +452,13 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 
 	// 6. Publish & call a live App function via /api/v1/internal/guild-tools + /api/v1/apps/{id}/functions/{name}!
 	guildToolsJWT := makeTestActorJWT("guild-tools", kagentSessID, "kagent", "thread-assistant")
-	pubRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
+	// First verify publishing a write tool into an App is rejected (safe-tools-only invariant).
+	unsafePubRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
 		"name": "app_publish",
 		"arguments": map[string]any{
-			"name":        "Deal Updater",
-			"description": "Live CRM deal editor",
-			"html":        "<!doctype html><html><head></head><body><h1>Deal Updater</h1></body></html>",
+			"name":        "Unsafe Deal Updater",
+			"description": "Attempts to use write tool",
+			"html":        "<!doctype html><html><head></head><body><h1>Unsafe</h1></body></html>",
 			"functions": []map[string]any{{
 				"name":        "update_deal",
 				"description": "Update deal stage",
@@ -470,6 +471,32 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 				"args": map[string]any{
 					"deal_id": map[string]any{"$param": "deal_id"},
 					"stage":   map[string]any{"$param": "stage"},
+				},
+			}},
+		},
+	})
+	unsafeContent := unsafePubRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(unsafeContent, "safe read-only tools") {
+		t.Fatalf("expected app_publish with write tool to fail safe-tools-only check, got: %s", unsafeContent)
+	}
+
+	// Publish a safe read-only App via /api/v1/internal/guild-tools.
+	pubRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
+		"name": "app_publish",
+		"arguments": map[string]any{
+			"name":        "Deal Viewer",
+			"description": "Live CRM deal viewer",
+			"html":        "<!doctype html><html><head></head><body><h1>Deal Viewer</h1></body></html>",
+			"functions": []map[string]any{{
+				"name":        "list_deals",
+				"description": "List deals by stage",
+				"integration": "crm",
+				"tool":        "list_deals",
+				"params": map[string]any{
+					"stage": map[string]any{"type": "string", "required": true},
+				},
+				"args": map[string]any{
+					"stage": map[string]any{"$param": "stage"},
 				},
 			}},
 		},
@@ -500,30 +527,12 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 		})
 	})
 
-	// Calling write function without confirmed=true must require confirmation (409 confirmation_required).
-	st, confErr := doJSON(t, http.MethodPost, srv.URL+"/api/v1/apps/"+appID+"/functions/update_deal", token, map[string]any{
-		"params": map[string]any{"deal_id": "D-42", "stage": "won"},
+	// Safe read-only App function executes immediately without any confirmation dialog!
+	st, fnRes := doJSON(t, http.MethodPost, srv.URL+"/api/v1/apps/"+appID+"/functions/list_deals", token, map[string]any{
+		"params": map[string]any{"stage": "won"},
 	})
-	if st != http.StatusConflict || confErr["error"].(map[string]any)["code"] != "confirmation_required" {
-		t.Fatalf("expected 409 confirmation_required, got %d %v", st, confErr)
-	}
-
-	// Confirm + remember grant -> invokes live mock Gateway MCP tool!
-	st, fnRes := doJSON(t, http.MethodPost, srv.URL+"/api/v1/apps/"+appID+"/functions/update_deal", token, map[string]any{
-		"params":    map[string]any{"deal_id": "D-42", "stage": "won"},
-		"confirmed": true,
-		"remember":  true,
-	})
-	if st != http.StatusOK || fnRes["ok"] != true || !strings.Contains(fnRes["content"].(string), "D-42") {
-		t.Fatalf("confirmed App function call failed: %d %v", st, fnRes)
-	}
-
-	// Second call without confirmed=true succeeds automatically thanks to remembered viewer grant!
-	st, fnRes2 := doJSON(t, http.MethodPost, srv.URL+"/api/v1/apps/"+appID+"/functions/update_deal", token, map[string]any{
-		"params": map[string]any{"deal_id": "D-43", "stage": "closed"},
-	})
-	if st != http.StatusOK || fnRes2["ok"] != true || !strings.Contains(fnRes2["content"].(string), "D-43") {
-		t.Fatalf("remembered grant App function call failed: %d %v", st, fnRes2)
+	if st != http.StatusOK || fnRes["ok"] != true || !strings.Contains(fnRes["content"].(string), "won") {
+		t.Fatalf("safe App function call failed: %d %v", st, fnRes)
 	}
 
 	// Also verify thread_history and skill_read via /api/v1/internal/guild-tools!

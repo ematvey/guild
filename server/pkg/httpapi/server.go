@@ -16,6 +16,7 @@ import (
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/hub"
 	"guild.dev/server/pkg/kagent"
 	"guild.dev/server/pkg/machines"
@@ -45,14 +46,15 @@ type BuildInfo struct {
 type AppOption func(*appOptions)
 
 type appOptions struct {
-	notifyHub    *db.NotifyHub
-	kagentClient *kagent.Client
-	k8sManager   kagent.K8sManager
-	actorAuth    threads.ActorAuthenticator
-	appInvoker   apps.ToolInvoker
-	mcpPolicy    *mcp.URLPolicy
-	pushSender   push.Sender
-	pushGrace    *time.Duration
+	notifyHub            *db.NotifyHub
+	kagentClient         *kagent.Client
+	k8sManager           kagent.K8sManager
+	actorAuth            threads.ActorAuthenticator
+	appInvoker           apps.ToolInvoker
+	gwClient             *gateway.Client
+	mcpPolicy            *mcp.URLPolicy
+	pushSender           push.Sender
+	pushGrace            *time.Duration
 	execPolicy           *machines.ExecPolicy
 	telemetry            *telemetry.Emitter
 	pollInterval         time.Duration
@@ -83,6 +85,11 @@ func WithActorAuthenticator(a threads.ActorAuthenticator) AppOption {
 // WithAppToolInvoker overrides the Gateway MCP ToolInvoker used by Apps data functions.
 func WithAppToolInvoker(inv apps.ToolInvoker) AppOption {
 	return func(o *appOptions) { o.appInvoker = inv }
+}
+
+// WithGatewayClient overrides the Guild Gateway HTTP client used for Integrations, Connections, and LLM proxying.
+func WithGatewayClient(c *gateway.Client) AppOption {
+	return func(o *appOptions) { o.gwClient = c }
 }
 
 // WithMCPURLPolicy overrides the SSRF URL policy for personal MCP and Gateway calls.
@@ -161,6 +168,7 @@ type App struct {
 	MCP               *mcp.Handler
 	MCPAggregator     *mcp.Aggregator
 	MCPTools          *mcptools.Handler
+	GatewayClient     *gateway.Client
 	Routines          *routines.Handler
 	RoutinesStore     *routines.Store
 	RoutinesScheduler *routines.Scheduler
@@ -171,13 +179,13 @@ type App struct {
 	Releases          *releases.Handler
 	Mux               *http.ServeMux
 
-	handler      http.Handler
-	logger       *slog.Logger
-	ownsNotify   bool
-	bgMu         sync.Mutex
-	bgStarted    bool
-	bgCancel     context.CancelFunc
-	bgWG         sync.WaitGroup
+	handler    http.Handler
+	logger     *slog.Logger
+	ownsNotify bool
+	bgMu       sync.Mutex
+	bgStarted  bool
+	bgCancel   context.CancelFunc
+	bgWG       sync.WaitGroup
 }
 
 // NewApp wires all 22 Guild packages into one complete HTTP handler and service graph.
@@ -323,36 +331,53 @@ func NewApp(
 	mcpStore := mcp.NewStore(pool, masterKey)
 	mcpClient := mcp.NewClient(mcpPolicy)
 
-	// 8. Apps (CRUD, signed iframe page, live data functions wired to Gateway MCP invoker, OpenUI prompt).
+	// 7b. Semi-independent Guild Gateway client (Integrations, per-user OAuth Connections, Hosted LLM Gateway).
+	gwClient := opt.gwClient
+	if gwClient == nil && cfg.GatewayURL != "" {
+		gwClient = gateway.NewClient(cfg.GatewayURL, cfg.GatewayInternalKey, cfg.APIURL)
+	}
+
+	// 8. Apps (CRUD, signed iframe page, safe-tools-only data functions wired to guild-gateway, OpenUI prompt).
 	appsStore := apps.NewStore(pool)
 	appInvoker := opt.appInvoker
+	var gwAppsAdapter *gatewayAppsAdapter
+	if gwClient != nil {
+		gwAppsAdapter = &gatewayAppsAdapter{client: gwClient, pool: pool}
+	}
 	if appInvoker == nil {
-		gatewayURL := cfg.MCPGatewayURL
-		if gatewayURL == "" && cfg.Kagent.ManagedAgent != nil {
-			gatewayURL = cfg.Kagent.ManagedAgent.OrganizationMCPURL
-		}
-		if gatewayURL != "" {
-			appInvoker = &apps.GatewayToolInvoker{
-				EndpointURL: gatewayURL,
-				Client:      mcpClient,
-				HeaderProvider: func(ctx context.Context, viewer apps.Viewer) (map[string]string, error) {
-					if cfg.OIDC == nil || viewer.UserID == "" {
-						return nil, nil
-					}
-					u, err := authStore.GetUser(ctx, viewer.UserID)
-					if err != nil || u == nil || u.IdentityType != "oidc" {
-						return nil, nil
-					}
-					adm, err := recheck.AdmissionIDToken(ctx, u)
-					if err != nil || adm == nil || adm.Token == "" {
-						return nil, nil
-					}
-					return map[string]string{"Authorization": "Bearer " + adm.Token}, nil
-				},
+		if gwAppsAdapter != nil {
+			appInvoker = gwAppsAdapter
+		} else {
+			gatewayURL := cfg.MCPGatewayURL
+			if gatewayURL == "" && cfg.Kagent.ManagedAgent != nil {
+				gatewayURL = cfg.Kagent.ManagedAgent.OrganizationMCPURL
+			}
+			if gatewayURL != "" {
+				appInvoker = &apps.GatewayToolInvoker{
+					EndpointURL: gatewayURL,
+					Client:      mcpClient,
+					HeaderProvider: func(ctx context.Context, viewer apps.Viewer) (map[string]string, error) {
+						if cfg.OIDC == nil || viewer.UserID == "" {
+							return nil, nil
+						}
+						u, err := authStore.GetUser(ctx, viewer.UserID)
+						if err != nil || u == nil || u.IdentityType != "oidc" {
+							return nil, nil
+						}
+						adm, err := recheck.AdmissionIDToken(ctx, u)
+						if err != nil || adm == nil || adm.Token == "" {
+							return nil, nil
+						}
+						return map[string]string{"Authorization": "Bearer " + adm.Token}, nil
+					},
+				}
 			}
 		}
 	}
 	appsSvc := apps.NewService(appsStore, accessStore, appInvoker, cfg.JWTSecret)
+	if gwAppsAdapter != nil {
+		appsSvc.WithTeamSimulator(gwAppsAdapter)
+	}
 	appsHandler := apps.NewHandler(appsSvc)
 
 	// 9. Skills (CRUD, S3 bundles, PG skill_read_events read_stats, skills.sync_v1 fan-out to paired Machines).
@@ -661,6 +686,7 @@ func NewApp(
 		analyticsStore,
 		liveHub,
 		kagentRuntime,
+		gwClient,
 	)
 	feed := hub.NewFeedForwarder(liveHub, threadsStore, opt.notifyHub, providers, logger)
 	hubOpts := []hub.HandlerOption{
@@ -714,6 +740,7 @@ func NewApp(
 	analyticsHandler.RegisterRoutes(apiMux)
 	pushHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	releasesHandler.RegisterRoutes(apiMux)
+	registerGatewayAPIRoutes(apiMux, gwClient, pool, authHandler.RequireUser, authHandler.RequireAdmin)
 
 	// Unmatched /api/* paths return the uniform JSON not-found envelope.
 	apiMux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -727,6 +754,10 @@ func NewApp(
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/faro/collect" {
 			faroHandler.ServeHTTP(w, r)
+			return
+		}
+		if gwClient != nil && isPublicGatewayPath(r.URL.Path) {
+			gwClient.ProxyRequest(w, r, r.URL.Path, nil)
 			return
 		}
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
@@ -779,6 +810,7 @@ func NewApp(
 		MCP:               mcpHandler,
 		MCPAggregator:     mcpAgg,
 		MCPTools:          mcpToolsHandler,
+		GatewayClient:     gwClient,
 		Routines:          routinesHandler,
 		RoutinesStore:     routinesStore,
 		RoutinesScheduler: routinesScheduler,

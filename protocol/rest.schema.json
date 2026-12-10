@@ -78,6 +78,7 @@
     "AccessTeam": { "$ref": "#/$defs/AccessTeam" },
     "AppFunction": { "$ref": "#/$defs/AppFunction" },
     "AppParam": { "$ref": "#/$defs/AppParam" },
+    "MemberConnection": { "$ref": "#/$defs/MemberConnection" },
     "UserInfo": { "$ref": "#/$defs/UserInfo" },
     "PairRequest": { "$ref": "#/$defs/PairRequest" },
     "PairResponse": { "$ref": "#/$defs/PairResponse" },
@@ -1367,7 +1368,34 @@
         "version": { "type": "integer" },
         "functions": { "type": "array", "items": { "$ref": "#/$defs/AppFunction" } },
         "created_at": { "$ref": "#/$defs/DateTime" },
-        "updated_at": { "$ref": "#/$defs/DateTime" }
+        "updated_at": { "$ref": "#/$defs/DateTime" },
+        "access_status": { "enum": ["ready", "needs_connection", "unavailable"] },
+        "missing_connections": { "type": "array", "items": { "type": "string" } },
+        "missing_tools": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "MemberConnection": {
+      "description": "One personal or org-managed Integration connection status for the signed-in Member.",
+      "type": "object",
+      "required": ["integration", "kind", "label", "mode", "required", "status", "ceiling", "tool_count", "oauth_configured"],
+      "additionalProperties": false,
+      "properties": {
+        "integration": { "type": "string" },
+        "kind": { "type": "string" },
+        "label": { "type": "string" },
+        "mode": { "enum": ["per_user_oauth", "shared"] },
+        "icon_url": { "type": "string" },
+        "description": { "type": "string" },
+        "required": { "type": "boolean" },
+        "required_teams": { "type": "array", "items": { "type": "string" } },
+        "status": { "enum": ["connected", "not_connected", "expired", "error", "org_managed"] },
+        "account_label": { "type": "string" },
+        "last_error": { "type": "string" },
+        "connected_at": { "oneOf": [{ "$ref": "#/$defs/DateTime" }, { "type": "null" }] },
+        "ceiling": { "type": "string" },
+        "tool_count": { "type": "integer", "minimum": 0 },
+        "static_oauth_required": { "type": "boolean" },
+        "oauth_configured": { "type": "boolean" }
       }
     },
     "SkillInstall": {

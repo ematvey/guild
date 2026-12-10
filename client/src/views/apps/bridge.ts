@@ -1,14 +1,12 @@
 // The client's side of the App bridge. The App's page runs in a frame with an
 // opaque origin and no network; it reaches Guild only by `postMessage`, and
 // this module answers. A message counts only when it comes from that frame's
-// window. The page names a data function and its parameters; the call goes
-// out with the viewer's own session, after the viewer said yes when the
-// function changes data.
+// window. Apps may only invoke safe read-only tools — never confirmation dialogs.
 
-import type { CallResult, ConfirmAnswer, ViewerFunction } from "./apps-api";
+import type { CallResult, ViewerFunction } from "./apps-api";
 
 /** A message from the page: `hello` once the bridge script ran, `call` for
- *  one data function. */
+ *  one safe data function. */
 export type PageMessage =
   | { guild: 1; op: "hello" }
   | { guild: 1; op: "call"; id: number; name: string; params: unknown };
@@ -63,25 +61,18 @@ export function initMessage(
       description: fn.description,
       params: fn.params,
       available: fn.available,
-      confirm: fn.confirm,
+      confirm: false,
     })),
   };
 }
 
 export interface CallDeps {
   functions: ViewerFunction[];
-  /** Asks the viewer to approve one function; concurrent asks for the same
-   *  function share one question (see `sharedConfirm`). */
-  confirm(fn: ViewerFunction, params: unknown): Promise<ConfirmAnswer>;
-  call(name: string, params: unknown, confirmed: boolean, remember: boolean): Promise<CallResult>;
-  /** Records that the viewer chose "always allow", so later calls skip the
-   *  question. */
-  granted(name: string): void;
+  call(name: string, params: unknown): Promise<CallResult>;
 }
 
-/** Answers one `call`: the reply message the page receives. A function the
- *  viewer must approve asks first, unless they already chose "always allow"
- *  for it. */
+/** Answers one `call`: safe read-only functions run directly without
+ *  confirmation dialogs; unavailable or non-read functions fail closed. */
 export async function answerCall(
   message: Extract<PageMessage, { op: "call" }>,
   deps: CallDeps,
@@ -90,17 +81,11 @@ export async function answerCall(
   const fn = deps.functions.find((item) => item.name === message.name);
   if (fn === undefined) return fail(`this app has no function "${message.name}"`);
   if (!fn.available) return fail(fn.reason ?? `${fn.name} is not available to you`);
-  let confirmed = false;
-  let remember = false;
-  if (fn.confirm && !fn.granted) {
-    const answer = await deps.confirm(fn, message.params);
-    if (answer === "decline") return fail("you declined this action");
-    confirmed = true;
-    remember = answer === "always";
-    if (remember) deps.granted(fn.name);
+  if (fn.confirm || (fn.class !== null && fn.class !== "read")) {
+    return fail("apps may only invoke safe read-only tools");
   }
   try {
-    const result = await deps.call(fn.name, message.params, confirmed, remember);
+    const result = await deps.call(fn.name, message.params);
     if (!result.ok) return fail(result.error);
     return { guild: 1, id: message.id, ok: true, result: pageResult(result.content, result.meta) };
   } catch (error) {
@@ -108,24 +93,8 @@ export async function answerCall(
   }
 }
 
-/** One question per function at a time: a call that arrives while its
- *  function's question is open waits for the same answer instead of opening
- *  another dialog (a dashboard fires many calls of one function at once). */
-export function sharedConfirm(
-  ask: (fn: ViewerFunction, params: unknown) => Promise<ConfirmAnswer>,
-): (fn: ViewerFunction, params: unknown) => Promise<ConfirmAnswer> {
-  const open = new Map<string, Promise<ConfirmAnswer>>();
-  return (fn, params) => {
-    const pending = open.get(fn.name);
-    if (pending !== undefined) return pending;
-    const next = ask(fn, params).finally(() => open.delete(fn.name));
-    open.set(fn.name, next);
-    return next;
-  };
-}
-
-/** The request a function makes, for the confirmation: the method and path
- *  of a raw API tool, or the tool's name. */
+/** The request a function makes: the method and path of a raw API tool, or
+ *  the integration/tool pair. */
 export function requestLine(fn: ViewerFunction): string {
   const method = fn.args["method"];
   const path = fn.args["path"];

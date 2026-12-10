@@ -118,44 +118,46 @@ func (k KagentConfig) HostedFilesOriginFor(agent string) string {
 
 // Config is the complete validated runtime configuration for guild-server.
 type Config struct {
-	BindAddr              string
-	BindHost              string
-	BindPort              int
-	LogLevel              string
-	DevMode               bool
-	DatabaseURL           string
-	PoolMax               int32
-	MasterKeyHex          string
-	JWTSecret             string
-	APIURL                string
-	SelfBaseURL           string
-	OrgName               string
-	S3URL                 string
-	S3Bucket              string
-	S3AccessKeyID         string
-	S3SecretAccessKey     string
-	WebDistDir            string
-	ControlDistDir        string
-	FaroURL               string
-	ReleaseRepository     string
-	RemoteImages          RemoteImagesPolicy
-	AllowShellTools       bool
-	ClientToolTimeoutMs   int
-	ExecPolicyRulesPath   string
-	IDPRecheckSeconds     int
-	AgentMaxDepth         int
-	AgentMaxChildren      int
-	TracePayloads         bool
-	OTLPTraceUserEmail    bool
-	OTLPTraceEndpoint     string
-	OIDC                  *OIDCConfig
-	OIDCRolesClaim        string
-	OIDCAdminRole         string
-	OIDCGroupsClaim       string
-	MCPGatewayURL         string
-	MCPAllowedHosts       []string
-	MCPAllowPrivate       bool
-	Kagent                KagentConfig
+	BindAddr            string
+	BindHost            string
+	BindPort            int
+	LogLevel            string
+	DevMode             bool
+	DatabaseURL         string
+	PoolMax             int32
+	MasterKeyHex        string
+	JWTSecret           string
+	APIURL              string
+	SelfBaseURL         string
+	OrgName             string
+	S3URL               string
+	S3Bucket            string
+	S3AccessKeyID       string
+	S3SecretAccessKey   string
+	WebDistDir          string
+	ControlDistDir      string
+	FaroURL             string
+	ReleaseRepository   string
+	RemoteImages        RemoteImagesPolicy
+	AllowShellTools     bool
+	ClientToolTimeoutMs int
+	ExecPolicyRulesPath string
+	IDPRecheckSeconds   int
+	AgentMaxDepth       int
+	AgentMaxChildren    int
+	TracePayloads       bool
+	OTLPTraceUserEmail  bool
+	OTLPTraceEndpoint   string
+	OIDC                *OIDCConfig
+	OIDCRolesClaim      string
+	OIDCAdminRole       string
+	OIDCGroupsClaim     string
+	MCPGatewayURL       string
+	GatewayURL          string
+	GatewayInternalKey  string
+	MCPAllowedHosts     []string
+	MCPAllowPrivate     bool
+	Kagent              KagentConfig
 }
 
 var (
@@ -169,8 +171,8 @@ var (
 )
 
 var placeholderSecrets = map[string]struct{}{
-	strings.Repeat("0", 64): {},
-	"change-me":             {},
+	strings.Repeat("0", 64):  {},
+	"change-me":              {},
 	"change-me-internal-key": {},
 }
 
@@ -352,6 +354,8 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		OIDCAdminRole:       adminRole,
 		OIDCGroupsClaim:     groupsClaim,
 		MCPGatewayURL:       mcpGatewayURL,
+		GatewayURL:          strings.TrimRight(strings.TrimSpace(get("GUILD_GATEWAY_URL")), "/"),
+		GatewayInternalKey:  strings.TrimSpace(get("GUILD_GATEWAY_INTERNAL_KEY")),
 		MCPAllowedHosts:     allowedHosts,
 		MCPAllowPrivate:     get("GUILD_MCP_ALLOW_PRIVATE") == "1",
 		Kagent:              kagentCfg,

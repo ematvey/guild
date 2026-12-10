@@ -1,0 +1,4808 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "key": "adisinsight",
+      "name": "AdisInsight",
+      "short_description": "Search pharmaceutical drug pipelines and clinical trials",
+      "category": "Research",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://adisinsight-mcp.springer.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://adisinsight-mcp.springer.com/favicon.ico"
+    },
+    {
+      "key": "adobe-customer-journey-analytics",
+      "name": "Adobe Customer Journey Analytics",
+      "short_description": "Run journey analytics reports and manage CJA analysis components",
+      "category": "Analytics",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://cja-mcp.adobe.io/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://developer.adobe.com/analytics-mcp/docs/media_159286763908121791f6dd8285c6873c881a77f03.png?width=1200&format=pjpg&optimize=medium"
+    },
+    {
+      "key": "adobe-experience-manager",
+      "name": "Adobe Experience Manager",
+      "short_description": "Manage Adobe Experience Manager content and assets from MCP clients",
+      "category": "Content Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.adobeaemcloud.com/adobe/mcp/aem",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg"
+    },
+    {
+      "key": "adobe-journey-optimizer",
+      "name": "Adobe Journey Optimizer",
+      "short_description": "Inspect and troubleshoot journeys, campaigns, offers, and channel configurations",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://ajo-mcp.adobe.io/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg"
+    },
+    {
+      "key": "adobe-marketing-agent",
+      "name": "Adobe Marketing Agent",
+      "short_description": "Explore Adobe marketing audiences, journeys, campaigns, and customer insights conversationally",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://aep-ai-ama.adobe.io/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg"
+    },
+    {
+      "key": "adobe-workfront",
+      "name": "Adobe Workfront",
+      "short_description": "Find, create, update, and manage Workfront projects, tasks, planning records, and approvals",
+      "category": "Project Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.workfront.adobe.com/mcp/v1/workfront",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg"
+    },
+    {
+      "key": "affinity",
+      "name": "Affinity",
+      "short_description": "Search and update Affinity relationships, pipelines, meetings, and notes",
+      "category": "CRM",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.affinity.co/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://developer.affinity.co/mintlify-assets/_mintlify/favicons/affinityco/CXvLshWNfONUoQ_Z/_generated/favicon/android-chrome-192x192.png"
+    },
+    {
+      "key": "ahrefs",
+      "name": "Ahrefs",
+      "short_description": "Research keywords, backlinks, rankings, competitors, and AI visibility",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.ahrefs.com/mcp/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://ahrefs.com/favicon.ico"
+    },
+    {
+      "key": "airtable",
+      "name": "Airtable",
+      "short_description": "Search, analyze, create, and update structured Airtable data",
+      "category": "Databases",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.airtable.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://airtable.com/favicon.ico"
+    },
+    {
+      "key": "alltrails",
+      "name": "AllTrails",
+      "short_description": "Find trails and inspect routes, conditions, and weather",
+      "category": "Outdoors",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://www.alltrails.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.alltrails.com/app-icon-96.png"
+    },
+    {
+      "key": "alpha-vantage",
+      "name": "Alpha Vantage",
+      "short_description": "Query market prices, fundamentals, options, indicators, and economic data",
+      "category": "Financial Services",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.alphavantage.co/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://cdn.alphavantage.co/logo.png"
+    },
+    {
+      "key": "apollo",
+      "name": "Apollo.io",
+      "short_description": "Find, enrich, and manage sales prospects and sequences",
+      "category": "Sales",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.apollo.io/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.apollo.io/favicon.ico"
+    },
+    {
+      "key": "asana",
+      "name": "Asana",
+      "short_description": "Manage Asana tasks, projects, and portfolios through Asana's official MCP server",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.asana.com/v2/mcp",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "search_objects",
+          "description": "Search across Asana tasks, projects, portfolios, goals, teams, users, tags, custom fields, and AI Teammates."
+        },
+        {
+          "name": "get_task",
+          "description": "Get full details for a task, including its memberships, dependencies, subtasks, custom fields, and comments."
+        },
+        {
+          "name": "get_tasks",
+          "description": "List tasks by project, section, tag, user task list, or assignee, with optional completion and modification filters."
+        },
+        {
+          "name": "get_my_tasks",
+          "description": "List tasks assigned to the authenticated user, optionally filtered by completion status."
+        },
+        {
+          "name": "search_tasks",
+          "description": "Search task names, descriptions, and comments with advanced filters. Advanced search requires a supported Asana plan."
+        },
+        {
+          "name": "get_project",
+          "description": "Get project details, membership, task counts, and optionally project sections."
+        },
+        {
+          "name": "get_projects",
+          "description": "List projects in the authorized workspace, optionally filtered by team or archived status."
+        },
+        {
+          "name": "get_portfolio",
+          "description": "Get details for a portfolio and its associated projects."
+        },
+        {
+          "name": "get_portfolios",
+          "description": "List portfolios owned by the authenticated user in the authorized workspace."
+        },
+        {
+          "name": "get_items_for_portfolio",
+          "description": "List projects and goals contained in a portfolio."
+        },
+        {
+          "name": "get_status_overview",
+          "description": "Build an aggregated status overview for projects or portfolios, including updates, task summaries, and blockers."
+        },
+        {
+          "name": "get_attachments",
+          "description": "List attachments for a task, project, or project brief."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/1472111?s=200&v=4"
+    },
+    {
+      "key": "ashby",
+      "name": "Ashby",
+      "short_description": "Search recruiting data, prepare interviews, and update candidate pipelines",
+      "category": "Human Resources",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.ashbyhq.com/mcp/v1",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.ashbyhq.com/favicon.png"
+    },
+    {
+      "key": "atlassian",
+      "name": "Atlassian",
+      "short_description": "Manage Jira issues, Confluence pages, and Compass services with AI assistance",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.atlassian.com/v1/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "atlassianUserInfo",
+          "description": "Get current user info from Atlassian"
+        },
+        {
+          "name": "getAccessibleAtlassianResources",
+          "description": "Get cloudid to construct API calls to Atlassian REST APIs"
+        },
+        {
+          "name": "search",
+          "description": "Search Jira and Confluence using Rovo Search. Primary method for finding content across both products."
+        },
+        {
+          "name": "fetch",
+          "description": "Get details of a Jira issue or Confluence page by ARI (Atlassian Resource Identifier)"
+        },
+        {
+          "name": "getConfluenceSpaces",
+          "description": "Get spaces from Confluence. Spaces are containers for pages and content. Use to discover available spaces or get space ID from space key."
+        },
+        {
+          "name": "getConfluencePage",
+          "description": "Get a specific page or live doc data (including body content) from Confluence by its ID. Returns content in Markdown format."
+        },
+        {
+          "name": "getPagesInConfluenceSpace",
+          "description": "Get all pages within a specific Confluence space. Useful for discovering content structure and finding pages by title or status."
+        },
+        {
+          "name": "getConfluencePageDescendants",
+          "description": "Get all child pages (descendants) of a specific page in the page hierarchy. Useful for exploring page structure and nested content."
+        },
+        {
+          "name": "createConfluencePage",
+          "description": "Create a new page in Confluence. Can create regular pages or live docs."
+        },
+        {
+          "name": "updateConfluencePage",
+          "description": "Update an existing page or Live Doc in Confluence"
+        },
+        {
+          "name": "getConfluencePageFooterComments",
+          "description": "Get footer comments for a Confluence page. Footer comments are general comments at the bottom, not tied to specific content."
+        },
+        {
+          "name": "getConfluencePageInlineComments",
+          "description": "Get inline comments for a Confluence page. Inline comments are attached to specific text selections within the page content."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/168166?s=200&v=4"
+    },
+    {
+      "key": "attio",
+      "name": "Attio",
+      "short_description": "Search and manage CRM records, pipelines, notes, tasks, meetings, emails, and reports",
+      "category": "CRM",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.attio.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mcp.attio.com/favicon.ico"
+    },
+    {
+      "key": "aws-api",
+      "name": "AWS API",
+      "short_description": "Execute AWS CLI commands across all AWS services with intelligent suggestions",
+      "category": "Infrastructure",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "call_aws",
+          "description": "Execute AWS CLI commands with validation and proper error handling. Supports any AWS service and operation."
+        },
+        {
+          "name": "suggest_aws_commands",
+          "description": "Get AI-powered suggestions for AWS CLI commands based on natural language queries"
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+    },
+    {
+      "key": "aws-documentation",
+      "name": "AWS Documentation",
+      "short_description": "Access, search, and get recommendations from AWS documentation",
+      "category": "Documentation & Learning",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "read_documentation",
+          "description": "Fetch and convert an AWS documentation page to markdown format."
+        },
+        {
+          "name": "read_sections",
+          "description": "Extract specific sections from AWS documentation pages by title."
+        },
+        {
+          "name": "search_documentation",
+          "description": "Search AWS documentation using the official AWS Documentation Search API."
+        },
+        {
+          "name": "recommend",
+          "description": "Get content recommendations for an AWS documentation page."
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+    },
+    {
+      "key": "aws-eks",
+      "name": "AWS EKS",
+      "short_description": "Manage Amazon EKS clusters, Kubernetes resources, and containerized applications",
+      "category": "Cloud & Infrastructure",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "manage_eks_stacks",
+          "description": "Manage EKS CloudFormation stacks with both read and write operations."
+        },
+        {
+          "name": "list_k8s_resources",
+          "description": "List Kubernetes resources of a specific kind."
+        },
+        {
+          "name": "manage_k8s_resource",
+          "description": "Manage a single Kubernetes resource with various operations."
+        },
+        {
+          "name": "apply_yaml",
+          "description": "Apply a Kubernetes YAML from a local file."
+        },
+        {
+          "name": "list_api_versions",
+          "description": "List all available API versions in the Kubernetes cluster."
+        },
+        {
+          "name": "generate_app_manifest",
+          "description": "Generate Kubernetes manifest for a deployment and service."
+        },
+        {
+          "name": "get_pod_logs",
+          "description": "Get logs from a pod in a Kubernetes cluster."
+        },
+        {
+          "name": "get_k8s_events",
+          "description": "Get events related to a specific Kubernetes resource."
+        },
+        {
+          "name": "get_cloudwatch_logs",
+          "description": "Get logs from CloudWatch for a specific resource."
+        },
+        {
+          "name": "get_cloudwatch_metrics",
+          "description": "Get metrics from CloudWatch for a specific resource."
+        },
+        {
+          "name": "get_eks_metrics_guidance",
+          "description": "Get CloudWatch metrics guidance for specific resource types in EKS clusters."
+        },
+        {
+          "name": "get_eks_vpc_config",
+          "description": "Get VPC configuration for an EKS cluster."
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+    },
+    {
+      "key": "aws-kendra",
+      "name": "AWS Kendra",
+      "short_description": "Query Amazon Kendra indices for enhanced RAG context in AI applications",
+      "category": "Retrieval & Search",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "KendraQueryTool",
+          "description": "Query Amazon Kendra and retrieve content from the response."
+        },
+        {
+          "name": "KendraListIndexesTool",
+          "description": "List all Amazon Kendra indexes in the specified region."
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+    },
+    {
+      "key": "aws-knowledge",
+      "name": "AWS Knowledge",
+      "short_description": "Check AWS service regional availability and search AWS documentation",
+      "category": "Documentation & Learning",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://knowledge-mcp.global.api.aws",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "get_regional_availability",
+          "description": "Retrieve AWS regional availability information for SDK service APIs and CloudFormation resources. Check real-time availability across AWS regions with support for batch queries and filtering."
+        },
+        {
+          "name": "list_regions",
+          "description": "Retrieve a list of all AWS regions including their region codes and human-friendly names. Useful for infrastructure planning and region validation."
+        },
+        {
+          "name": "read_documentation",
+          "description": "Fetch and convert an AWS documentation page to markdown format. Supports pagination for long documents through start_index parameter. Works with docs.aws.amazon.com and aws.amazon.com domains."
+        },
+        {
+          "name": "search_documentation",
+          "description": "Search AWS documentation using the official AWS Documentation Search API. Searches across AWS docs, blogs, solutions library, getting started guides, architecture center, and prescriptive guidance."
+        },
+        {
+          "name": "recommend",
+          "description": "Get content recommendations for an AWS documentation page. Returns four categories - highly rated (popular pages), new (recently added), similar (related topics), and journey (commonly viewed next)."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+    },
+    {
+      "key": "aws-marketplace",
+      "name": "AWS Marketplace",
+      "short_description": "Discover and compare software and services in AWS Marketplace",
+      "category": "Cloud",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://marketplace-mcp.us-east-1.api.aws/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://docs.aws.amazon.com/assets/images/favicon.ico"
+    },
+    {
+      "key": "aws-redshift",
+      "name": "AWS Redshift",
+      "short_description": "Discover, explore, and query Amazon Redshift clusters and serverless workgroups",
+      "category": "Databases",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "list_clusters",
+          "description": "Discovers all available Amazon Redshift clusters and serverless workgroups"
+        },
+        {
+          "name": "list_databases",
+          "description": "Lists all databases in a specified Redshift cluster"
+        },
+        {
+          "name": "list_schemas",
+          "description": "Lists all schemas in a specified database"
+        },
+        {
+          "name": "list_tables",
+          "description": "Lists all tables in a specified schema"
+        },
+        {
+          "name": "list_columns",
+          "description": "Lists all columns in a specified table"
+        },
+        {
+          "name": "execute_query",
+          "description": "Executes a SQL query against a Redshift cluster with safety protections"
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+    },
+    {
+      "key": "azure",
+      "name": "Azure",
+      "short_description": "Manage Azure services including AI, databases, compute, storage, and monitoring",
+      "category": "Cloud & Infrastructure",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "documentation",
+          "description": "Search official Microsoft/Azure documentation to find the most relevant and trustworthy content for a user's query, returning up to 10 high-quality content chunks from Microsoft Learn and other offici"
+        },
+        {
+          "name": "bestpractices",
+          "description": "Returns secure, production-grade Azure best practices. Call this before generating Azure SDK code."
+        },
+        {
+          "name": "subscription",
+          "description": "Azure subscription operations - Commands for listing and managing Azure subscriptions accessible to your account."
+        },
+        {
+          "name": "group",
+          "description": "Resource group operations - Commands for listing and managing Azure resource groups in your subscriptions."
+        },
+        {
+          "name": "aks",
+          "description": "Azure Kubernetes Service operations - Commands for managing and listing Azure Kubernetes Service (AKS) clusters."
+        },
+        {
+          "name": "storage",
+          "description": "Storage operations - Commands for managing and accessing Azure Storage resources. Includes operations for containers, blobs, and tables."
+        },
+        {
+          "name": "cosmos",
+          "description": "Cosmos DB operations - Commands for managing and querying Azure Cosmos DB resources. Includes operations for databases, containers, and document queries."
+        },
+        {
+          "name": "postgres",
+          "description": "PostgreSQL operations - Commands for listing and managing Azure Database for PostgreSQL - Flexible server."
+        },
+        {
+          "name": "redis",
+          "description": "Redis Cache operations - Commands for managing and accessing Azure Redis Cache resources."
+        },
+        {
+          "name": "sql",
+          "description": "Azure SQL operations - Commands for managing Azure SQL databases and servers."
+        },
+        {
+          "name": "keyvault",
+          "description": "Key Vault operations - Commands for managing and accessing Azure Key Vault resources."
+        },
+        {
+          "name": "appconfig",
+          "description": "App Configuration operations - Commands for managing App Configuration stores."
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/6844498?s=200&v=4"
+    },
+    {
+      "key": "base44",
+      "name": "Base44",
+      "short_description": "Create, inspect, edit, and operate Base44 backend projects and app sandboxes",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://app.base44.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://app.base44.com/favicon.ico"
+    },
+    {
+      "key": "bigdata-com",
+      "name": "Bigdata.com",
+      "short_description": "Research cited financial documents, markets, companies, and portfolios",
+      "category": "Finance",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.bigdata.com/",
+      "static_oauth_required": false,
+      "headers": [
+        "x-api-key"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mintcdn.com/ravenpackinternational/O1z6qnY-XMCwjEFX/logo/bigdata_logo_v3c_dark.svg?fit=max&auto=format&n=O1z6qnY-XMCwjEFX&q=85&s=946489fc058b9cc72700f20c4a07234d"
+    },
+    {
+      "key": "bigquery-toolbox",
+      "name": "BigQuery Toolbox",
+      "short_description": "Explore BigQuery data and run SQL through Google's managed MCP server",
+      "category": "Databases",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://bigquery.googleapis.com/mcp",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "list_dataset_ids",
+          "description": "List BigQuery dataset IDs in a Google Cloud project, with optional pagination."
+        },
+        {
+          "name": "get_dataset_info",
+          "description": "Get metadata for a BigQuery dataset."
+        },
+        {
+          "name": "list_table_ids",
+          "description": "List table IDs in a BigQuery dataset, with optional pagination."
+        },
+        {
+          "name": "get_table_info",
+          "description": "Get metadata for a BigQuery table."
+        },
+        {
+          "name": "execute_sql_readonly",
+          "description": "Run a read-only GoogleSQL query and return its results. Mutating statements and stored procedures are rejected."
+        },
+        {
+          "name": "execute_sql",
+          "description": "Run a GoogleSQL query, including statements that can create, update, or delete data."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.svgrepo.com/show/375551/bigquery.svg"
+    },
+    {
+      "key": "box",
+      "name": "Box",
+      "short_description": "Search, analyze, create, and update content stored in Box",
+      "category": "Storage",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.box.com",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.box.com/favicon.ico"
+    },
+    {
+      "key": "brevo",
+      "name": "Brevo",
+      "short_description": "Analyze Brevo campaigns, contacts, and audience segments",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.brevo.com/v1/brevo/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://corp-backend.brevo.com/wp-content/uploads/2025/07/Brevo_logo.svg"
+    },
+    {
+      "key": "brighthire",
+      "name": "BrightHire",
+      "short_description": "Search and analyze interview context, notes, scorecards, and hiring data",
+      "category": "Human Resources",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://app.brighthire.ai/mcp/v1",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://brighthire.com/wp-content/uploads/2026/02/BrightHire-favicon.png"
+    },
+    {
+      "key": "calendly",
+      "name": "Calendly",
+      "short_description": "Manage Calendly event types, availability, links, and bookings",
+      "category": "Scheduling",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.calendly.com/",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://calendly.com/favicon.ico"
+    },
+    {
+      "key": "canva",
+      "name": "Canva",
+      "short_description": "Search, create, edit, and export Canva designs",
+      "category": "Design",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.canva.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.canva.com/favicon.ico"
+    },
+    {
+      "key": "carta",
+      "name": "Carta CRM",
+      "short_description": "Search and manage private-market relationships, deals, notes, tasks, reports, and campaigns",
+      "category": "Financial Services",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.app.carta.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://d2kxkmjle793l.cloudfront.net/static/lib/eshares/img/favicon.ico"
+    },
+    {
+      "key": "circle",
+      "name": "Circle",
+      "short_description": "Manage and analyze your Circle community through its official MCP server",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://app.circle.so/api/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://circle.so/favicon.ico"
+    },
+    {
+      "key": "clay",
+      "name": "Clay",
+      "short_description": "Find prospects, enrich contacts, and research target companies",
+      "category": "Sales",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.clay.com/v3/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://clay.com&size=256"
+    },
+    {
+      "key": "clickhouse",
+      "name": "ClickHouse",
+      "short_description": "Query analytical ClickHouse clusters via self-hosted read-only MCP",
+      "category": "Databases",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "source": "builtin",
+      "icon_url": ""
+    },
+    {
+      "key": "clickup",
+      "name": "ClickUp",
+      "short_description": "Manage ClickUp tasks, documents, chat, lists, and time tracking",
+      "category": "Project Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.clickup.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://clickup.com/favicon.ico"
+    },
+    {
+      "key": "cloudflare",
+      "name": "Cloudflare",
+      "short_description": "Search and manage the full Cloudflare API through Cloudflare's Code Mode MCP server",
+      "category": "Cloud & Infrastructure",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.cloudflare.com/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "docs",
+          "description": "Search Cloudflare developer documentation for products and features."
+        },
+        {
+          "name": "search",
+          "description": "Run sandboxed JavaScript against the Cloudflare OpenAPI specification to discover API operations."
+        },
+        {
+          "name": "execute",
+          "description": "Run sandboxed JavaScript that makes authorized requests to the Cloudflare API."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/314135?s=48&v=4"
+    },
+    {
+      "key": "composio",
+      "name": "Composio Connect",
+      "short_description": "Connect your assistant to more than 1,000 apps through one MCP server",
+      "category": "SaaS & API Integrations",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://connect.composio.dev/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "x-consumer-api-key"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://composio.dev/favicon.ico"
+    },
+    {
+      "key": "consensus",
+      "name": "Consensus",
+      "short_description": "Search and synthesize evidence from scientific research",
+      "category": "Research",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.consensus.app/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://consensus.app/favicon.ico"
+    },
+    {
+      "key": "context7",
+      "name": "Context7",
+      "short_description": "Get up-to-date, version-specific code documentation and examples for any library",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "resolve-library-id",
+          "description": "Resolves a package/product name to a Context7-compatible library ID and returns matching libraries.\n\nYou MUST call this function before 'Query Documentation' tool to obtain a valid Context7-compatible"
+        },
+        {
+          "name": "query-docs",
+          "description": "Retrieves and queries up-to-date documentation and code examples from Context7 for any programming library or framework.\n\nYou must call 'Resolve Context7 Library ID' tool first to obtain the exact Con"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/74989412?v=4"
+    },
+    {
+      "key": "cortellis-regulatory-intelligence",
+      "name": "Cortellis Regulatory Intelligence",
+      "short_description": "Research global life-sciences regulatory requirements",
+      "category": "Life Sciences",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.clarivate.com/lifesciences/mcp-regulatory/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://api.clarivate.com/lifesciences/mcp-regulatory/static/favicon.ico"
+    },
+    {
+      "key": "courtlistener",
+      "name": "CourtListener",
+      "short_description": "Search U.S. case law, court records, judges, oral arguments, citations, and docket alerts",
+      "category": "Legal",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.courtlistener.com/",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mcp.courtlistener.com/favicon.svg"
+    },
+    {
+      "key": "crypto-com-market-data",
+      "name": "Crypto.com Market Data",
+      "short_description": "Retrieve real-time cryptocurrency order books, trades, and candles",
+      "category": "Finance",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.crypto.com/market-data/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mcp.crypto.com/docs/favicon.ico"
+    },
+    {
+      "key": "custom-mcp",
+      "name": "Custom MCP Server",
+      "short_description": "Connect any internal or external Streamable HTTP MCP server with shared credentials or OAuth 2.1",
+      "category": "Custom",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "source": "builtin",
+      "icon_url": ""
+    },
+    {
+      "key": "daloopa",
+      "name": "Daloopa",
+      "short_description": "Retrieve sourced company fundamentals, KPIs, filings, and stock-price data",
+      "category": "Financial Services",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.daloopa.com/server/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://files.readme.io/6508faf2043972e99abbd21f82d5a0f01f0ca937b01370d7bbd7546be4c6e5f1-symbol_Inverse_1.png"
+    },
+    {
+      "key": "databricks-genie-spaces",
+      "name": "Databricks Genie Spaces",
+      "short_description": "Ask natural language questions about your data with AI-powered analytics",
+      "category": "Data Analytics",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/4998052?s=200&v=4"
+    },
+    {
+      "key": "databricks-unity-catalog-functions",
+      "name": "Databricks Unity Catalog Functions",
+      "short_description": "Execute and manage Databricks Unity Catalog serverless functions",
+      "category": "Data Analytics",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/4998052?s=200&v=4"
+    },
+    {
+      "key": "databricks-vector-search",
+      "name": "Databricks Vector Search",
+      "short_description": "Semantic search and similarity queries with Databricks Vector Search indexes",
+      "category": "Data Analytics",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/4998052?s=200&v=4"
+    },
+    {
+      "key": "datadog",
+      "name": "Datadog",
+      "short_description": "Query Datadog observability data and manage platform features with Datadog's official MCP server",
+      "category": "Monitoring & Observability",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.datadoghq.com/v1/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "aggregate_events",
+          "description": "Aggregate Datadog events."
+        },
+        {
+          "name": "aggregate_rum_events",
+          "description": "Aggregate Datadog RUM events."
+        },
+        {
+          "name": "aggregate_spans",
+          "description": "Aggregate Datadog APM spans."
+        },
+        {
+          "name": "analyze_datadog_logs",
+          "description": "Analyze Datadog logs with SQL."
+        },
+        {
+          "name": "get_change_stories",
+          "description": "Retrieve Datadog change stories."
+        },
+        {
+          "name": "get_datadog_dashboard",
+          "description": "Retrieve a Datadog dashboard."
+        },
+        {
+          "name": "get_datadog_incident",
+          "description": "Retrieve a Datadog incident."
+        },
+        {
+          "name": "get_datadog_metric",
+          "description": "Query Datadog metrics."
+        },
+        {
+          "name": "get_datadog_metric_context",
+          "description": "Retrieve Datadog metric metadata."
+        },
+        {
+          "name": "get_datadog_notebook",
+          "description": "Retrieve a Datadog notebook."
+        },
+        {
+          "name": "get_datadog_trace",
+          "description": "Retrieve a Datadog APM trace."
+        },
+        {
+          "name": "list_datadog_skills",
+          "description": "List Datadog skill guides."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/365230?s=200&v=4"
+    },
+    {
+      "key": "deepwiki",
+      "name": "DeepWiki",
+      "short_description": "Access AI-generated documentation for any public GitHub repository",
+      "category": "Documentation",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.deepwiki.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "read_wiki_structure",
+          "description": "Get the hierarchical structure of documentation topics for a GitHub repository."
+        },
+        {
+          "name": "read_wiki_contents",
+          "description": "View detailed documentation about a GitHub repository."
+        },
+        {
+          "name": "ask_question",
+          "description": "Ask any question about a GitHub repository and get detailed answers."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mintcdn.com/cognitionai/k89q9Lsp7DOurdC0/logo/devin.png?fit=max&auto=format&n=k89q9Lsp7DOurdC0&q=85&s=e83fbc727ea2cae8f1b80442fa772c50"
+    },
+    {
+      "key": "descript",
+      "name": "Descript",
+      "short_description": "Import, edit, organize, and publish video and audio projects with Descript",
+      "category": "Video & Audio",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.descript.com/v2/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://static-cdn.descript.com/web/icons/favicon.svg"
+    },
+    {
+      "key": "dice",
+      "name": "Dice",
+      "short_description": "Search active technology jobs with detailed filters",
+      "category": "Jobs",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.dice.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.dice.com/webfiles/1770241131432/favicon/dice/favicon-194x194.png"
+    },
+    {
+      "key": "digitalocean",
+      "name": "DigitalOcean",
+      "short_description": "Manage an official DigitalOcean service with a personal access token",
+      "category": "Cloud & Infrastructure",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://cdn.brandfetch.io/idvF37rNoN/theme/dark/symbol.svg?c=1dxbfHSJFAPEGdCLU4o5B"
+    },
+    {
+      "key": "docusign",
+      "name": "Docusign",
+      "short_description": "Search agreements and manage Docusign envelopes and workflows",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.docusign.com/mcp",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.docusign.com/favicon.ico"
+    },
+    {
+      "key": "dovetail",
+      "name": "Dovetail",
+      "short_description": "Search customer research and retrieve evidence from Dovetail",
+      "category": "Customer Research",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://dovetail.com/api/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://files.readme.io/1de29ed6dd08440231b8155c4071c6939625ffa5952f8b41b6094d518a5a4de9-favicon.svg"
+    },
+    {
+      "key": "dropbox",
+      "name": "Dropbox",
+      "short_description": "Search, organize, create, and share Dropbox files and folders",
+      "category": "File Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.dropbox.com/claude_app_mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://dropbox.com&size=256"
+    },
+    {
+      "key": "duckduckgo-search",
+      "name": "DuckDuckGo Search",
+      "short_description": "Search the web with DuckDuckGo and retrieve webpage content with parsing",
+      "category": "Search",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "search",
+          "description": "Search DuckDuckGo and return web results."
+        },
+        {
+          "name": "fetch_content",
+          "description": "Fetch and extract readable text from a webpage."
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://img.icons8.com/?size=100&id=63778&format=png&color=000000"
+    },
+    {
+      "key": "dynatrace",
+      "name": "Dynatrace",
+      "short_description": "Access Dynatrace observability data and intelligence through the official hosted MCP server",
+      "category": "Monitoring",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "adaptive-anomaly-detector",
+          "description": "Detect anomalies in time-series data using an adaptive threshold."
+        },
+        {
+          "name": "ask-dynatrace-docs",
+          "description": "Answer questions about Dynatrace documentation and product capabilities."
+        },
+        {
+          "name": "create-dql",
+          "description": "Generate a DQL query from a natural-language request."
+        },
+        {
+          "name": "execute-dql",
+          "description": "Execute a DQL query against Grail."
+        },
+        {
+          "name": "explain-dql",
+          "description": "Explain a DQL query in natural language."
+        },
+        {
+          "name": "find-documents",
+          "description": "Search Dynatrace dashboards and notebooks by title."
+        },
+        {
+          "name": "find-troubleshooting-guides",
+          "description": "Search available troubleshooting guides."
+        },
+        {
+          "name": "get-dynatrace-compliance-findings",
+          "description": "Retrieve Dynatrace Security Posture Management compliance findings."
+        },
+        {
+          "name": "get-dynatrace-vulnerabilities",
+          "description": "Retrieve Dynatrace Runtime Vulnerability Analytics findings."
+        },
+        {
+          "name": "get-entity-id",
+          "description": "Look up entity IDs by name and type."
+        },
+        {
+          "name": "get-entity-name",
+          "description": "Resolve an entity ID to its display name."
+        },
+        {
+          "name": "get-events-for-kubernetes-cluster",
+          "description": "Retrieve Kubernetes cluster events."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/58178984?s=48&v=4"
+    },
+    {
+      "key": "egnyte",
+      "name": "Egnyte",
+      "short_description": "Search, retrieve, and analyze permissioned Egnyte content",
+      "category": "Document Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp-server.egnyte.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.egnyte.com/sites/default/files/2020-03/favicon-96x96.png"
+    },
+    {
+      "key": "elasticsearch",
+      "name": "Elasticsearch",
+      "short_description": "Search and analyze Elasticsearch data with Elastic's Agent Builder tools",
+      "category": "Databases",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "custom_content_update_panel",
+          "description": "Updates the project's custom content panel template and ES|QL data source."
+        },
+        {
+          "name": "platform_core_cases",
+          "description": "Searches and retrieves Elastic cases."
+        },
+        {
+          "name": "platform_core_cases_attachments",
+          "description": "Retrieves and manages case comments, alerts, and event attachments."
+        },
+        {
+          "name": "platform_core_cases_manage",
+          "description": "Creates, updates, deletes, and manages Elastic cases."
+        },
+        {
+          "name": "platform_core_cases_observables",
+          "description": "Manages observables attached to Elastic cases."
+        },
+        {
+          "name": "platform_core_create_visualization",
+          "description": "Creates or updates a visualization from search input."
+        },
+        {
+          "name": "platform_core_list_indices",
+          "description": "Lists Elasticsearch indices, aliases, and data streams available to the current user."
+        },
+        {
+          "name": "platform_core_get_index_mapping",
+          "description": "Retrieves mappings for Elasticsearch indices."
+        },
+        {
+          "name": "platform_core_search",
+          "description": "Searches and analyzes Elasticsearch data from a natural language request."
+        },
+        {
+          "name": "platform_core_get_document_by_id",
+          "description": "Retrieves the full source of an Elasticsearch document by its ID and index name."
+        },
+        {
+          "name": "platform_core_execute_esql",
+          "description": "Executes a user-provided or generated ES|QL query and returns the results in a tabular format."
+        },
+        {
+          "name": "platform_core_execute_workflow",
+          "description": "Executes an Elastic workflow."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/6764390?v=4"
+    },
+    {
+      "key": "elicit",
+      "name": "Elicit",
+      "short_description": "Search papers and build structured literature-review reports",
+      "category": "Research",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://elicit.com/api/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/143827874?v=4"
+    },
+    {
+      "key": "era-context",
+      "name": "Era Context",
+      "short_description": "Analyze spending and manage connected personal-finance context",
+      "category": "Personal Finance",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://context.era.app/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://era.app/favicon.ico"
+    },
+    {
+      "key": "exa-search",
+      "name": "Exa Search",
+      "short_description": "Exa web search, advanced retrieval, and API-key research",
+      "category": "Retrieval & Search",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "x-api-key"
+      ],
+      "tool_preview": [
+        {
+          "name": "web_search_exa",
+          "description": "Search the web for any topic and get clean, ready-to-use content. Use category:people or category:company in the query to focus on LinkedIn profiles or companies."
+        },
+        {
+          "name": "web_search_advanced_exa",
+          "description": "Search with control over result categories, domains, dates, content extraction, and subpage crawling."
+        },
+        {
+          "name": "web_fetch_exa",
+          "description": "Read one or more webpages as clean markdown. Use after web_search_exa when highlights are insufficient or to read a known URL."
+        },
+        {
+          "name": "agent_run",
+          "description": "Start or resume an Exa Agent run for multi-step research and structured output. Requires an Exa API key."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/77906174?v=4"
+    },
+    {
+      "key": "excalidraw",
+      "name": "Excalidraw",
+      "short_description": "Create and edit interactive hand-drawn diagrams with Excalidraw",
+      "category": "Design",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.excalidraw.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://excalidraw.com/favicon.ico"
+    },
+    {
+      "key": "factset-ai-ready-data",
+      "name": "FactSet AI-Ready Data",
+      "short_description": "Analyze FactSet market, company, and investment research data",
+      "category": "Finance",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.factset.com/content/v1",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.factset.com/favicon.ico"
+    },
+    {
+      "key": "fathom",
+      "name": "Fathom",
+      "short_description": "Search meetings and retrieve summaries, transcripts, and action items",
+      "category": "Communication",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.fathom.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://fathom.ai&size=256"
+    },
+    {
+      "key": "fellow-ai",
+      "name": "Fellow.ai",
+      "short_description": "Search meetings and retrieve transcripts, summaries, and action items",
+      "category": "Meetings",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://fellow.app/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://cdn.fellow.app/static/images/favicon/favicon.6ab6c0047b33.svg?v=Omr4b3q9Op"
+    },
+    {
+      "key": "files-dot-com",
+      "name": "Files.com",
+      "short_description": "Manage files, users, groups, permissions, and secure file sharing through Files.com's hosted MCP server",
+      "category": "Cloud & Infrastructure",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "X-FilesAPI-Key"
+      ],
+      "tool_preview": [
+        {
+          "name": "List_Bundle",
+          "description": "List Share Links"
+        },
+        {
+          "name": "Find_Bundle",
+          "description": "Show Share Link"
+        },
+        {
+          "name": "Create_Bundle",
+          "description": "Create Share Link"
+        },
+        {
+          "name": "Update_Bundle",
+          "description": "Update Share Link"
+        },
+        {
+          "name": "Delete_Bundle",
+          "description": "Delete Share Link"
+        },
+        {
+          "name": "List_Bundle_Download",
+          "description": "List Share Link Downloads"
+        },
+        {
+          "name": "List_Bundle_Notification",
+          "description": "List Share Link Notifications"
+        },
+        {
+          "name": "Find_Bundle_Notification",
+          "description": "Show Share Link Notification"
+        },
+        {
+          "name": "Create_Bundle_Notification",
+          "description": "Create Share Link Notification"
+        },
+        {
+          "name": "Update_Bundle_Notification",
+          "description": "Update Share Link Notification"
+        },
+        {
+          "name": "Delete_Bundle_Notification",
+          "description": "Delete Share Link Notification"
+        },
+        {
+          "name": "List_Bundle_Recipient",
+          "description": "List Share Link Recipients"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/59619169?s=48&v=4"
+    },
+    {
+      "key": "firecrawl",
+      "name": "Firecrawl",
+      "short_description": "Search, scrape, crawl, interact with, and monitor the web using Firecrawl's official hosted MCP",
+      "category": "Retrieval & Search",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "firecrawl_scrape",
+          "description": "Retrieve and extract content from one supplied URL as markdown, HTML, links, screenshots, branding data, targeted answers, or structured JSON."
+        },
+        {
+          "name": "firecrawl_map",
+          "description": "Enumerate URLs indexed under a website without fetching every page's content."
+        },
+        {
+          "name": "firecrawl_search",
+          "description": "Search web, news, image, GitHub, research, PDF, or developer sources and return ranked results."
+        },
+        {
+          "name": "firecrawl_search_feedback",
+          "description": "Submit structured quality feedback for a previous Firecrawl search result."
+        },
+        {
+          "name": "firecrawl_feedback",
+          "description": "Submit concise endpoint-level feedback for a completed search, scrape, parse, or map job."
+        },
+        {
+          "name": "firecrawl_crawl",
+          "description": "Crawl multiple pages from a website and return the final status and collected content."
+        },
+        {
+          "name": "firecrawl_check_crawl_status",
+          "description": "Retrieve status, progress, and available results for an existing crawl."
+        },
+        {
+          "name": "firecrawl_agent",
+          "description": "Start an asynchronous autonomous web research job."
+        },
+        {
+          "name": "firecrawl_agent_status",
+          "description": "Retrieve progress or final results for an autonomous research job."
+        },
+        {
+          "name": "firecrawl_interact",
+          "description": "Open or reuse a live browser session to navigate, click, fill fields, or run browser code."
+        },
+        {
+          "name": "firecrawl_interact_stop",
+          "description": "Stop a live interaction session and release its resources."
+        },
+        {
+          "name": "firecrawl_parse",
+          "description": "Parse a document into markdown, HTML, links, a summary, targeted answers, or structured JSON."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/135057108?v=4"
+    },
+    {
+      "key": "fireflies",
+      "name": "Fireflies",
+      "short_description": "Retrieve and analyze Fireflies meeting transcripts and summaries",
+      "category": "Communication",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.fireflies.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://fireflies.ai/favicon.ico"
+    },
+    {
+      "key": "gamma",
+      "name": "Gamma",
+      "short_description": "Create presentations, documents, webpages, and social posts with AI",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.gamma.app/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://gamma.app/favicon.ico"
+    },
+    {
+      "key": "github",
+      "name": "GitHub",
+      "short_description": "Manage GitHub repositories, issues, PRs, workflows, and CI/CD operations",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "add_comment_to_pending_review",
+          "description": "Add review comment to the requester's latest pending pull request review"
+        },
+        {
+          "name": "add_issue_comment",
+          "description": "Add a comment to a specific issue in a GitHub repository"
+        },
+        {
+          "name": "add_sub_issue",
+          "description": "Add a sub-issue to a parent issue in a GitHub repository"
+        },
+        {
+          "name": "assign_copilot_to_issue",
+          "description": "Assign Copilot to a specific issue in a GitHub repository"
+        },
+        {
+          "name": "cancel_workflow_run",
+          "description": "Cancel a workflow run"
+        },
+        {
+          "name": "create_and_submit_pull_request_review",
+          "description": "Create and submit a review for a pull request without review comments"
+        },
+        {
+          "name": "create_branch",
+          "description": "Create a new branch in a GitHub repository"
+        },
+        {
+          "name": "create_gist",
+          "description": "Create a new gist"
+        },
+        {
+          "name": "create_issue",
+          "description": "Create a new issue in a GitHub repository"
+        },
+        {
+          "name": "create_or_update_file",
+          "description": "Create or update a single file in a GitHub repository"
+        },
+        {
+          "name": "create_pending_pull_request_review",
+          "description": "Create a pending review for a pull request"
+        },
+        {
+          "name": "create_pull_request",
+          "description": "Create a new pull request in a GitHub repository"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/9919?v=4"
+    },
+    {
+      "key": "github-enterprise",
+      "name": "GitHub Enterprise",
+      "short_description": "Connect AI tools to GitHub Enterprise Server",
+      "category": "Developer Tools",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "add_comment_to_pending_review",
+          "description": "Add review comment to the requester's latest pending pull request review"
+        },
+        {
+          "name": "add_issue_comment",
+          "description": "Add a comment to a specific issue in a GitHub repository"
+        },
+        {
+          "name": "add_sub_issue",
+          "description": "Add a sub-issue to a parent issue in a GitHub repository"
+        },
+        {
+          "name": "assign_copilot_to_issue",
+          "description": "Assign Copilot to a specific issue in a GitHub repository"
+        },
+        {
+          "name": "cancel_workflow_run",
+          "description": "Cancel a workflow run"
+        },
+        {
+          "name": "create_and_submit_pull_request_review",
+          "description": "Create and submit a review for a pull request without review comments"
+        },
+        {
+          "name": "create_branch",
+          "description": "Create a new branch in a GitHub repository"
+        },
+        {
+          "name": "create_gist",
+          "description": "Create a new gist"
+        },
+        {
+          "name": "create_issue",
+          "description": "Create a new issue in a GitHub repository"
+        },
+        {
+          "name": "create_or_update_file",
+          "description": "Create or update a single file in a GitHub repository"
+        },
+        {
+          "name": "create_pending_pull_request_review",
+          "description": "Create a pending review for a pull request"
+        },
+        {
+          "name": "create_pull_request",
+          "description": "Create a new pull request in a GitHub repository"
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/9919?v=4"
+    },
+    {
+      "key": "github-enterprise-cloud",
+      "name": "GitHub Enterprise Cloud",
+      "short_description": "Connect to a GitHub Enterprise Cloud data-residency tenant with GitHub-hosted MCP and OAuth",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "",
+      "static_oauth_required": true,
+      "headers": [
+        "X-MCP-Toolsets"
+      ],
+      "tool_preview": [
+        {
+          "name": "get_me",
+          "description": "Get the authenticated GitHub user's profile."
+        },
+        {
+          "name": "actions_get",
+          "description": "Get GitHub Actions resources."
+        },
+        {
+          "name": "actions_list",
+          "description": "List GitHub Actions resources."
+        },
+        {
+          "name": "actions_run_trigger",
+          "description": "Trigger or manage GitHub Actions workflows."
+        },
+        {
+          "name": "add_comment_to_pending_review",
+          "description": "Add a comment to a pending pull request review."
+        },
+        {
+          "name": "add_issue_comment",
+          "description": "Add a comment or reaction to an issue."
+        },
+        {
+          "name": "add_reply_to_pull_request_comment",
+          "description": "Reply to a pull request comment."
+        },
+        {
+          "name": "check_dependency_vulnerabilities",
+          "description": "Check repository dependencies for vulnerabilities."
+        },
+        {
+          "name": "create_branch",
+          "description": "Create a repository branch."
+        },
+        {
+          "name": "create_gist",
+          "description": "Create a GitHub gist."
+        },
+        {
+          "name": "create_or_update_file",
+          "description": "Create or update a repository file."
+        },
+        {
+          "name": "create_pull_request",
+          "description": "Create a pull request."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/9919?v=4"
+    },
+    {
+      "key": "gitlab",
+      "name": "GitLab",
+      "short_description": "Manage GitLab projects, repositories, issues, merge requests, and CI/CD pipelines",
+      "category": "Version Control & DevOps",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "merge_merge_request",
+          "description": "Merge a merge request"
+        },
+        {
+          "name": "approve_merge_request",
+          "description": "Approve a merge request"
+        },
+        {
+          "name": "unapprove_merge_request",
+          "description": "Unapprove a merge request"
+        },
+        {
+          "name": "get_merge_request_approval_state",
+          "description": "Get merge request approval details including approvers"
+        },
+        {
+          "name": "get_merge_request_conflicts",
+          "description": "Get the conflicts of a merge request"
+        },
+        {
+          "name": "create_or_update_file",
+          "description": "Create or update a file in a GitLab project"
+        },
+        {
+          "name": "search_repositories",
+          "description": "Search for GitLab projects"
+        },
+        {
+          "name": "create_repository",
+          "description": "Create a new GitLab project"
+        },
+        {
+          "name": "get_file_contents",
+          "description": "Get contents of a file or directory from a GitLab project"
+        },
+        {
+          "name": "push_files",
+          "description": "Push multiple files in a single commit"
+        },
+        {
+          "name": "create_issue",
+          "description": "Create a new issue"
+        },
+        {
+          "name": "create_merge_request",
+          "description": "Create a new merge request"
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://img.icons8.com/?size=100&id=34886&format=png&color=000000"
+    },
+    {
+      "key": "gitmcp",
+      "name": "GitMCP",
+      "short_description": "Access any GitHub project's documentation and code in real-time with AI assistance",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "fetch_<repo>_documentation",
+          "description": "Fetch entire documentation file from GitHub repository: <org>/<repo>. Useful for general questions. Always call this tool first if asked about <org>/<repo>."
+        },
+        {
+          "name": "search_<repo>_documentation",
+          "description": "Semantically search within the fetched documentation from GitHub repository: <org>/<repo>. Useful for specific queries."
+        },
+        {
+          "name": "search_<repo>_code",
+          "description": "Search for code within the GitHub repository: \"<org>/<repo>\" using the GitHub Search API (exact match). Returns matching files for you to query further if relevant."
+        },
+        {
+          "name": "fetch_generic_url_content",
+          "description": "Generic tool to fetch content from any absolute URL, respecting robots.txt rules. Use this to retrieve referenced urls (absolute urls) that were mentioned in previously fetched documentation."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/182288589?v=4"
+    },
+    {
+      "key": "godaddy",
+      "name": "GoDaddy",
+      "short_description": "Search domain ideas and check current registration availability with GoDaddy",
+      "category": "Domains & DNS",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.godaddy.com/v1/domains/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://developer.godaddy.com/images/brand/icon.png"
+    },
+    {
+      "key": "goodnotes",
+      "name": "Goodnotes",
+      "short_description": "Generate editable notes, whiteboards, illustrations, and structured diagrams",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://claude-mcp-api.ml.goodnotes.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://cdn.prod.website-files.com/6978a92a56d24460cdf7442e/69ddf4810777de072d94b23f_68dff59f6dde021933bb00b3_Goodnotes-icon-256.png"
+    },
+    {
+      "key": "google-cloud-run",
+      "name": "Google Cloud Run",
+      "short_description": "Inspect and deploy Cloud Run services through Google's managed MCP server",
+      "category": "Cloud Infrastructure",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://run.googleapis.com/mcp",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "get_service",
+          "description": "Get details about a Cloud Run service, including its URI and deployment status."
+        },
+        {
+          "name": "list_services",
+          "description": "List Cloud Run services in a Google Cloud project and region."
+        },
+        {
+          "name": "deploy_service_from_image",
+          "description": "Deploy an Artifact Registry or Docker Hub container image as a Cloud Run service."
+        },
+        {
+          "name": "deploy_service_from_archive",
+          "description": "Deploy a self-contained source archive from Cloud Storage as a Cloud Run service."
+        },
+        {
+          "name": "deploy_service_from_file_contents",
+          "description": "Deploy inline source files as a Cloud Run service."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/2810941?s=48&v=4"
+    },
+    {
+      "key": "google-compute-engine",
+      "name": "Google Compute Engine",
+      "short_description": "Create, inspect, and operate Google Compute Engine resources",
+      "category": "Cloud Infrastructure",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://compute.googleapis.com/mcp",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/2810941?s=48&v=4"
+    },
+    {
+      "key": "google-maps-grounding-lite",
+      "name": "Google Maps Grounding Lite",
+      "short_description": "The server provides tools for developers to build LLM applications on top of Google Maps Platform.",
+      "category": "Maps",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mapstools.googleapis.com/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "X-Goog-Api-Key"
+      ],
+      "tool_preview": [
+        {
+          "name": "compute_routes",
+          "description": "Computes a travel route between a specified origin and destination. **Supported Travel Modes:** DRIVE (default), WALK.\n\n**Input Requirements (CRITICAL):**\nRequires both **origin** and **destination**."
+        },
+        {
+          "name": "lookup_weather",
+          "description": "Retrieves comprehensive weather data including current conditions, hourly, and daily forecasts.\n**Specific Data Available:** Temperature (Current, Feels Like, Max/Min, Heat Index), Wind (Speed, Gusts,"
+        },
+        {
+          "name": "search_places",
+          "description": "Call this tool when the user's request is to find places, businesses, addresses, locations, points of interest, or any other Google Maps related search.\n\n  **Input Requirements (CRITICAL):**\n\n  1.  **"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://img.icons8.com/?size=100&id=DcygmpZqBEd9&format=png&color=000000"
+    },
+    {
+      "key": "google-workspace",
+      "name": "Google Workspace",
+      "short_description": "Search Gmail, Drive, Calendar, and Directory via self-hosted Google OAuth or internal workspace MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "",
+      "static_oauth_required": true,
+      "source": "builtin",
+      "icon_url": ""
+    },
+    {
+      "key": "grafana",
+      "name": "Grafana",
+      "short_description": "Query metrics, logs, traces, manage dashboards, alerts, and on-call schedules",
+      "category": "Observability",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "list_datasources",
+          "description": "Lists all available datasources in Grafana. Use this to discover Prometheus, Loki, Tempo, Pyroscope and other datasources before querying."
+        },
+        {
+          "name": "search_dashboards",
+          "description": "Searches for Grafana dashboards by query string. Returns matching dashboards with title, UID, folder, tags, and URL."
+        },
+        {
+          "name": "get_dashboard_summary",
+          "description": "Gets a compact summary of a dashboard including title, panel count, panel types, variables, and metadata without loading the full JSON. Efficient for dashboard overview."
+        },
+        {
+          "name": "get_dashboard_property",
+          "description": "Extracts specific dashboard properties using JSONPath expressions to minimize context usage. Use for targeted queries like panel titles, queries, or variables."
+        },
+        {
+          "name": "update_dashboard",
+          "description": "Creates or updates a dashboard using full JSON or efficient patch operations. Supports JSONPath-based patches for targeted modifications."
+        },
+        {
+          "name": "query_prometheus",
+          "description": "Executes PromQL queries against a Prometheus datasource. Supports both instant queries (single point in time) and range queries (over time periods)."
+        },
+        {
+          "name": "query_loki_logs",
+          "description": "Executes LogQL queries against a Loki datasource to retrieve log entries or metric values. Returns logs with timestamps, labels, and lines."
+        },
+        {
+          "name": "list_prometheus_metric_names",
+          "description": "Lists metric names from a Prometheus datasource with optional regex filtering and pagination."
+        },
+        {
+          "name": "list_prometheus_label_names",
+          "description": "Lists label names in a Prometheus datasource with optional filtering by series selectors and time range."
+        },
+        {
+          "name": "list_prometheus_label_values",
+          "description": "Gets values for a specific label name in Prometheus with optional filtering by series selectors and time range."
+        },
+        {
+          "name": "list_loki_label_names",
+          "description": "Lists all available label names (keys) found in logs within a Loki datasource and time range."
+        },
+        {
+          "name": "list_loki_label_values",
+          "description": "Retrieves all unique values for a specific label name within a Loki datasource. Useful for discovering filter options."
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/7195757?s=48&v=4"
+    },
+    {
+      "key": "grafana-cloud",
+      "name": "Grafana Cloud",
+      "short_description": "Query Grafana Cloud metrics, logs, dashboards, alerts, incidents, and on-call schedules with OAuth",
+      "category": "Observability",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.grafana.com/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "X-Grafana-URL"
+      ],
+      "tool_preview": [
+        {
+          "name": "add_activity_to_incident",
+          "description": "Add activity to an incident."
+        },
+        {
+          "name": "alerting_manage_routing",
+          "description": "Manage alert notification routing."
+        },
+        {
+          "name": "alerting_manage_rules",
+          "description": "Manage alert rules."
+        },
+        {
+          "name": "analyze_loki_labels",
+          "description": "Analyze Loki labels."
+        },
+        {
+          "name": "ask_assistant",
+          "description": "Ask Grafana Assistant."
+        },
+        {
+          "name": "check_datasources_health",
+          "description": "Check datasource health."
+        },
+        {
+          "name": "create_annotation",
+          "description": "Create an annotation."
+        },
+        {
+          "name": "create_datasource",
+          "description": "Create a datasource."
+        },
+        {
+          "name": "create_folder",
+          "description": "Create a folder."
+        },
+        {
+          "name": "create_incident",
+          "description": "Create an incident."
+        },
+        {
+          "name": "create_investigation",
+          "description": "Create an investigation."
+        },
+        {
+          "name": "describe_athena_table",
+          "description": "Describe an Athena table."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/7195757?s=48&v=4"
+    },
+    {
+      "key": "granola",
+      "name": "Granola",
+      "short_description": "Search meeting notes, transcripts, decisions, and action items",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.granola.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://granola.ai&size=256"
+    },
+    {
+      "key": "guru",
+      "name": "Guru",
+      "short_description": "Search and maintain verified company knowledge in Guru",
+      "category": "Knowledge Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.api.getguru.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://files.readme.io/98745dc-small-1_Guru_G-Logo.png"
+    },
+    {
+      "key": "gusto",
+      "name": "Gusto",
+      "short_description": "Query payroll and people data, then build custom reports and charts",
+      "category": "Human Resources",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.api.gusto.com/",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://files.readme.io/1708f28-gusto-logo.svg"
+    },
+    {
+      "key": "harvey",
+      "name": "Harvey",
+      "short_description": "Answer legal questions, analyze Vault documents, and research enabled knowledge sources",
+      "category": "Legal",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.harvey.ai/hosted_mcp/mcp",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mintcdn.com/counselai/MseNlCOSIs-6XLeD/Harvey_Glyph.svg"
+    },
+    {
+      "key": "hubspot",
+      "name": "HubSpot",
+      "short_description": "Connect to HubSpot CRM data with secure, per-user OAuth access",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.hubspot.com",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "discover_hubspot_schema",
+          "description": "Discover HubSpot CRM object types and schemas."
+        },
+        {
+          "name": "get_campaign_attribution_reports",
+          "description": "Retrieve campaign attribution reports and metrics."
+        },
+        {
+          "name": "get_content_analytics_report",
+          "description": "Run content analytics reports for HubSpot pages and blog posts."
+        },
+        {
+          "name": "get_conversation_channel_metadata",
+          "description": "List HubSpot conversation channels and channel instances."
+        },
+        {
+          "name": "get_crm_objects",
+          "description": "Retrieve HubSpot CRM records by ID."
+        },
+        {
+          "name": "get_marketing_email_analytics",
+          "description": "Retrieve marketing email analytics."
+        },
+        {
+          "name": "get_organization_details",
+          "description": "Retrieve organization teams, roles, seats, and account information."
+        },
+        {
+          "name": "get_properties",
+          "description": "Retrieve CRM property definitions."
+        },
+        {
+          "name": "get_user_details",
+          "description": "Retrieve authenticated user details and CRM access."
+        },
+        {
+          "name": "manage_campaign_objects",
+          "description": "Create, update, clone, and manage campaign objects."
+        },
+        {
+          "name": "manage_crm_objects",
+          "description": "Create or update supported HubSpot CRM records and activities."
+        },
+        {
+          "name": "manage_landing_page",
+          "description": "Create, update, retrieve, and manage HubSpot landing pages."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://img.icons8.com/?size=100&id=Xq3RA1kWzz3X&format=png&color=000000"
+    },
+    {
+      "key": "hugging-face",
+      "name": "Hugging Face",
+      "short_description": "Search Hugging Face models, datasets, papers, docs, and Spaces",
+      "category": "AI & Machine Learning",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://huggingface.co/mcp?login&gradio=none",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://huggingface.co/favicon.ico"
+    },
+    {
+      "key": "hyperframes",
+      "name": "HyperFrames by HeyGen",
+      "short_description": "Build animated slides, explainer videos, and motion graphics with HTML",
+      "category": "Design",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.heygen.com/mcp/hyperframes/",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.heygen.com/favicon.ico"
+    },
+    {
+      "key": "incident-io",
+      "name": "incident.io",
+      "short_description": "Manage incidents, pages, follow-ups, on-call schedules, and operational analysis",
+      "category": "Incident Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.incident.io/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mintcdn.com/incidentio-18bb4170/wAjjotZaBNBJxKDy/incident-icon-alarmalade-light.svg"
+    },
+    {
+      "key": "interactive-brokers",
+      "name": "Interactive Brokers (IBKR)",
+      "short_description": "Analyze IBKR portfolio data, market data, and trade instructions",
+      "category": "Finance",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.ibkr.com/v1/api/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.interactivebrokers.com/images/web/favicons/home-screen-icon-192x192.png"
+    },
+    {
+      "key": "intercom",
+      "name": "Intercom",
+      "short_description": "Search Intercom conversations, contacts, tickets, and customer data",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.intercom.com/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://intercom.com&size=256"
+    },
+    {
+      "key": "jam",
+      "name": "Jam",
+      "short_description": "Bring Jam bug recordings, logs, and network context into coding tools",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.jam.dev/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://framerusercontent.com/images/PJzGWvCk8HH9Ho4kUWVsQtYI.png"
+    },
+    {
+      "key": "jotform",
+      "name": "Jotform",
+      "short_description": "Create and edit forms and analyze Jotform submissions",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.jotform.com/mcp-app",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.jotform.com/favicon.ico"
+    },
+    {
+      "key": "sp-global-deterministic-retrieval",
+      "name": "Kensho by S&P Global",
+      "short_description": "Retrieve structured S&P Global company and financial data",
+      "category": "Finance",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://kfinance.kensho.com/integrations/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://images.squarespace-cdn.com/content/v1/6970e57a847a982ccab43554/a2fbb6b0-b249-49c4-a6e8-b4a348c748a7/favicon.ico?format=300w"
+    },
+    {
+      "key": "kiwi-com",
+      "name": "Kiwi.com",
+      "short_description": "Search flights with flexible routes, dates, passengers, and cabins",
+      "category": "Travel",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.kiwi.com/",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://images.kiwi.com/favicons/icons/kiwicom/android-icon-192x192.png"
+    },
+    {
+      "key": "klaviyo",
+      "name": "Klaviyo",
+      "short_description": "Analyze campaigns and flows, manage profiles and audiences, and create marketing content",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://developers.klaviyo.com/favicon.ico"
+    },
+    {
+      "key": "legal-data-hunter",
+      "name": "Legal Data Hunter",
+      "short_description": "Search official legal documents across jurisdictions and resolve citations",
+      "category": "Legal Research",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://legaldatahunter.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://legaldatahunter.com/static/favicon.svg"
+    },
+    {
+      "key": "linear",
+      "name": "Linear",
+      "short_description": "Manage Linear issues, projects, comments, and team workflows with AI agents",
+      "category": "Project Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.linear.app/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "list_comments",
+          "description": "List comments for a specific Linear issue"
+        },
+        {
+          "name": "create_comment",
+          "description": "Create a comment on a specific Linear issue"
+        },
+        {
+          "name": "list_cycles",
+          "description": "Retrieve cycles for a specific Linear team"
+        },
+        {
+          "name": "get_document",
+          "description": "Retrieve a Linear document by ID or slug"
+        },
+        {
+          "name": "list_documents",
+          "description": "List documents in the user's Linear workspace"
+        },
+        {
+          "name": "get_issue",
+          "description": "Retrieve a Linear issue details by ID, including attachments and git branch name"
+        },
+        {
+          "name": "list_issues",
+          "description": "List issues in the user's Linear workspace"
+        },
+        {
+          "name": "create_issue",
+          "description": "Create a new Linear issue"
+        },
+        {
+          "name": "update_issue",
+          "description": "Update an existing Linear issue"
+        },
+        {
+          "name": "list_issue_statuses",
+          "description": "List available issues statuses in a Linear team"
+        },
+        {
+          "name": "get_issue_status",
+          "description": "Retrieve details of a specific issue status in Linear by name or ID"
+        },
+        {
+          "name": "list_my_issues",
+          "description": "List issues assigned to the current user"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/46686594?s=200&v=4"
+    },
+    {
+      "key": "lovable",
+      "name": "Lovable",
+      "short_description": "Create, inspect, iterate on, and deploy Lovable applications",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.lovable.dev",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://lovable.dev/favicon.ico"
+    },
+    {
+      "key": "lucid",
+      "name": "Lucid",
+      "short_description": "Search, summarize, share, and create Lucid diagrams and documents",
+      "category": "Design",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.lucid.app/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://lucid.co/favicon.ico"
+    },
+    {
+      "key": "lunarcrush",
+      "name": "LunarCrush",
+      "short_description": "Analyze social sentiment, market intelligence, and real-time trends",
+      "category": "Financial Services",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://lunarcrush.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://lunarcrush.com/api/og/en/developers/mcp"
+    },
+    {
+      "key": "lusha",
+      "name": "Lusha",
+      "short_description": "Find, enrich, and prospect B2B contacts and companies with verified sales data",
+      "category": "Sales",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.lusha.com",
+      "static_oauth_required": false,
+      "headers": [
+        "x-api-key"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.lusha.com/favicon.ico"
+    },
+    {
+      "key": "mailerlite",
+      "name": "MailerLite",
+      "short_description": "Manage MailerLite subscribers, campaigns, automations, and forms",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.mailerlite.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://assets.mailerlite.com/images/favicon-32x32.png"
+    },
+    {
+      "key": "make",
+      "name": "Make",
+      "short_description": "Run and manage Make scenarios, connections, teams, and data stores",
+      "category": "Automation",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.make.com",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.make.com/favicon.ico"
+    },
+    {
+      "key": "mercury",
+      "name": "Mercury",
+      "short_description": "Search, analyze, and understand Mercury account and transaction data",
+      "category": "Financial Services",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.mercury.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mercury.com/apple-icon.png?e5cbb3efa4b20928"
+    },
+    {
+      "key": "mermaid-chart",
+      "name": "Mermaid Chart",
+      "short_description": "Validate, render, summarize, and manage Mermaid diagrams and projects",
+      "category": "Visualization",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.mermaid.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://raw.githubusercontent.com/Mermaid-Chart/vscode-mermaid-chart/main/images/mermaid-chart.png"
+    },
+    {
+      "key": "microsoft-learn",
+      "name": "Microsoft Learn",
+      "short_description": "Search Microsoft Learn documentation and find official code samples",
+      "category": "Documentation",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://learn.microsoft.com/api/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "microsoft_docs_search",
+          "description": "Search official Microsoft/Azure documentation to find the most relevant and trustworthy content for a user's query. Returns up to 10 high-quality content chunks (each max 500 tokens) from Microsoft Le"
+        },
+        {
+          "name": "microsoft_code_sample_search",
+          "description": "Search for code snippets and examples in official Microsoft Learn documentation. Retrieves relevant code samples from Microsoft documentation pages providing developers with practical implementation e"
+        },
+        {
+          "name": "microsoft_docs_fetch",
+          "description": "Fetch and convert a Microsoft Learn documentation page to markdown format. Retrieves the latest complete content of Microsoft documentation pages including Azure, .NET, Microsoft 365, and other Micros"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/22479449?s=48&v=4"
+    },
+    {
+      "key": "miro",
+      "name": "Miro",
+      "short_description": "Search, summarize, and create content on Miro boards",
+      "category": "Design",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.miro.com/",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://miro.com/favicon.ico"
+    },
+    {
+      "key": "mixpanel",
+      "name": "Mixpanel",
+      "short_description": "Analyze events, funnels, retention, experiments, replays, dashboards, and data quality",
+      "category": "Data & Analytics",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mixpanel.com/favicon.ico"
+    },
+    {
+      "key": "mobbin",
+      "name": "Mobbin",
+      "short_description": "Search real product screens, user flows, and website sections for UI and UX reference",
+      "category": "Design",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.mobbin.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://storage.googleapis.com/assets.mobbin.com/claude.ai/logo.svg"
+    },
+    {
+      "key": "monday-dot-com",
+      "name": "Monday.com",
+      "short_description": "Manage monday.com boards, items, workflows, and team collaboration",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.monday.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "get_board_items_page",
+          "description": "Use monday.com to get board items page."
+        },
+        {
+          "name": "create_item",
+          "description": "Use monday.com to create item."
+        },
+        {
+          "name": "create_items",
+          "description": "Use monday.com to create items."
+        },
+        {
+          "name": "create_update",
+          "description": "Use monday.com to create update."
+        },
+        {
+          "name": "get_updates",
+          "description": "Use monday.com to get updates."
+        },
+        {
+          "name": "get_board_activity",
+          "description": "Use monday.com to get board activity."
+        },
+        {
+          "name": "get_board_info",
+          "description": "Use monday.com to get board info."
+        },
+        {
+          "name": "list_users_and_teams",
+          "description": "Use monday.com to list users and teams."
+        },
+        {
+          "name": "change_item_column_values",
+          "description": "Use monday.com to change item column values."
+        },
+        {
+          "name": "update_items",
+          "description": "Use monday.com to update items."
+        },
+        {
+          "name": "create_board",
+          "description": "Use monday.com to create board."
+        },
+        {
+          "name": "create_form",
+          "description": "Use monday.com to create form."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/61420283?s=48&v=4"
+    },
+    {
+      "key": "mongodb-database",
+      "name": "MongoDB Database",
+      "short_description": "Manage MongoDB databases, collections, documents, and aggregation pipelines",
+      "category": "Databases",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "connect",
+          "description": "Connect to a MongoDB instance. The config resource captures if the server is already connected to a MongoDB cluster. If the user has configured a connection string or has previously called the connect"
+        },
+        {
+          "name": "switch-connection",
+          "description": "Switch to a different MongoDB connection. If the user has configured a connection string or has previously called the connect tool, a connection is already established and there's no need to call this"
+        },
+        {
+          "name": "list-collections",
+          "description": "List all collections for a given database"
+        },
+        {
+          "name": "list-databases",
+          "description": "List all databases for a MongoDB connection"
+        },
+        {
+          "name": "collection-indexes",
+          "description": "Describe the indexes for a collection"
+        },
+        {
+          "name": "create-index",
+          "description": "Create an index for a collection"
+        },
+        {
+          "name": "collection-schema",
+          "description": "Describe the schema for a collection"
+        },
+        {
+          "name": "find",
+          "description": "Run a find query against a MongoDB collection"
+        },
+        {
+          "name": "insert-many",
+          "description": "Insert an array of documents into a MongoDB collection. If the list of documents is above com.mongodb/maxRequestPayloadBytes, consider inserting them in batches."
+        },
+        {
+          "name": "delete-many",
+          "description": "Removes all documents that match the filter from a MongoDB collection"
+        },
+        {
+          "name": "collection-storage-size",
+          "description": "Gets the size of the collection"
+        },
+        {
+          "name": "count",
+          "description": "Gets the number of documents in a MongoDB collection using db.collection.count() and query as an optional filter parameter"
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/45120?s=48&v=4"
+    },
+    {
+      "key": "monte-carlo",
+      "name": "Monte Carlo",
+      "short_description": "Investigate data incidents, lineage, monitors, and observability assets",
+      "category": "Data Observability",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.getmontecarlo.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://files.readme.io/5ae79ed-small-apple-touch-icon.png"
+    },
+    {
+      "key": "morningstar",
+      "name": "Morningstar",
+      "short_description": "Access Morningstar financial data, analyst research, and investment screening",
+      "category": "Finance & Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.morningstar.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "morningstar-id-lookup-tool",
+          "description": "Look up Morningstar IDs for investments and datapoints by their names or ticker symbols. This is typically the first tool to use before retrieving data, as most other tools require Morningstar IDs. Re"
+        },
+        {
+          "name": "morningstar-data-tool",
+          "description": "Retrieve specific financial data for stocks, funds, or other investments using Morningstar IDs. Returns current values for non-time-series datapoints and historical time-series data where supported. U"
+        },
+        {
+          "name": "morningstar-articles-tool",
+          "description": "Search and retrieve Morningstar research articles and editorial content on finance, investing, sustainable investing, investment strategies, portfolios, and retirement planning. Returns articles with "
+        },
+        {
+          "name": "morningstar-analyst-research-tool",
+          "description": "Retrieve comprehensive Morningstar analyst research reports and analysis for a specific security. Returns detailed analyst notes, economic moat analysis, financial health assessments, valuation analys"
+        },
+        {
+          "name": "morningstar-screener-tool",
+          "description": "Screen and filter investments based on specific criteria to find stocks, ETFs, or mutual funds that match your requirements. Returns up to 100 matching investments with key datapoints. Supports variou"
+        },
+        {
+          "name": "morningstar-fund-holdings-tool",
+          "description": "Retrieve the top holdings of Open-End mutual funds or ETFs with detailed position information. Returns Morningstar IDs, holding names, and portfolio weights for each holding. Supports up to 10 investm"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.morningstar.com/favicon.ico"
+    },
+    {
+      "key": "motion-creative-analytics",
+      "name": "Motion Creative Analytics",
+      "short_description": "Analyze ad creative performance, competitor campaigns, and brand patterns",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://projects.motionapp.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://cdn.prod.website-files.com/61ba3b439a672312697272c7/62193dfca2d19738b5c6da9d_motion-favicon-256x256.png"
+    },
+    {
+      "key": "mysql",
+      "name": "MySQL",
+      "short_description": "Execute SQL queries and explore MySQL databases with structured access control",
+      "category": "Databases",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/25017723?v=4"
+    },
+    {
+      "key": "neon",
+      "name": "Neon Database",
+      "short_description": "Manage Neon Postgres databases with natural language, branching, and migrations",
+      "category": "Databases",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.neon.tech/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "list_projects",
+          "description": "Lists the first 10 Neon projects in your account. If you can't find the project, increase the limit by passing a higher value to the limit parameter."
+        },
+        {
+          "name": "create_project",
+          "description": "Create a new Neon project. If someone is trying to create a database, use this tool."
+        },
+        {
+          "name": "delete_project",
+          "description": "Delete a Neon project"
+        },
+        {
+          "name": "describe_project",
+          "description": "Describes a Neon project"
+        },
+        {
+          "name": "run_sql",
+          "description": "Execute a single SQL statement against a Neon database. If you have a temporary branch from a prior step, you MUST pass the branch ID to this tool unless explicitly told otherwise."
+        },
+        {
+          "name": "run_sql_transaction",
+          "description": "Execute a SQL transaction against a Neon database, should be used for multiple SQL statements. If you have a temporary branch from a prior step, you MUST pass the branch ID to this tool."
+        },
+        {
+          "name": "describe_table_schema",
+          "description": "Describe the schema of a table in a Neon database"
+        },
+        {
+          "name": "get_database_tables",
+          "description": "Get all tables in a Neon database"
+        },
+        {
+          "name": "create_branch",
+          "description": "Create a branch in a Neon project"
+        },
+        {
+          "name": "prepare_database_migration",
+          "description": "Performs database schema migrations by automatically generating and executing DDL statements. Creates a temporary branch, applies migration SQL, and returns migration details for verification."
+        },
+        {
+          "name": "complete_database_migration",
+          "description": "Complete a database migration when the user confirms the migration is ready to be applied to the main branch. Also deletes the temporary branch created by prepare_database_migration."
+        },
+        {
+          "name": "describe_branch",
+          "description": "Get a tree view of all objects in a branch, including databases, schemas, tables, views, and functions"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/183852044?v=4"
+    },
+    {
+      "key": "netlify",
+      "name": "Netlify",
+      "short_description": "Create, deploy, manage, and secure websites on Netlify",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://netlify-mcp.netlify.app/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.netlify.com/favicon.ico"
+    },
+    {
+      "key": "nimble",
+      "name": "Nimble",
+      "short_description": "Search, extract, map, and crawl live web data",
+      "category": "Web Search",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.nimbleway.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mintlify.s3.us-west-1.amazonaws.com/nimble-f5a8283f/images/icons/ogx.svg"
+    },
+    {
+      "key": "notion",
+      "name": "Notion",
+      "short_description": "Manage Notion pages, databases, blocks, comments, and workspace content",
+      "category": "SaaS & API Integrations",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.notion.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "search",
+          "description": "Search within the Notion workspace."
+        },
+        {
+          "name": "fetch",
+          "description": "Retrieves details about a Notion entity by its URL or ID."
+        },
+        {
+          "name": "notion-create-pages",
+          "description": "Creates one or more Notion pages with specified properties and content."
+        },
+        {
+          "name": "notion-update-page",
+          "description": "Update a Notion page's properties or content."
+        },
+        {
+          "name": "notion-move-pages",
+          "description": "Move one or more Notion pages or databases to a new parent."
+        },
+        {
+          "name": "notion-duplicate-page",
+          "description": "Duplicate a Notion page. The page must be within the current workspace, and you must have permission to access it."
+        },
+        {
+          "name": "notion-create-database",
+          "description": "Creates a new Notion database with the specified properties."
+        },
+        {
+          "name": "notion-update-database",
+          "description": "Update a Notion database's properties, name, description, or other attributes."
+        },
+        {
+          "name": "notion-create-comment",
+          "description": "Add a comment to a page"
+        },
+        {
+          "name": "notion-get-comments",
+          "description": "Get all comments of a page"
+        },
+        {
+          "name": "notion-get-users",
+          "description": "List all users"
+        },
+        {
+          "name": "notion-get-self",
+          "description": "Retrieve your token's bot user"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/4792552?v=4"
+    },
+    {
+      "key": "omni-analytics",
+      "name": "Omni Analytics",
+      "short_description": "Query governed business data through Omni's semantic model",
+      "category": "Business Intelligence",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://callbacks.omniapp.co/callback/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://omni.co/favicon.ico"
+    },
+    {
+      "key": "onelogin",
+      "name": "OneLogin",
+      "short_description": "Manage OneLogin users, apps, roles, groups, MFA, and security settings",
+      "category": "Security & Compliance",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "list_users",
+          "description": "Get a paginated list of users in a OneLogin account (50 users per page). Can filter by user properties including custom attributes. For efficient syncing between OneLogin and another system, use the u"
+        },
+        {
+          "name": "get_user",
+          "description": "Get a single user from a OneLogin account by user ID. If you don't know the user's ID, use list_users to find it. Returns complete user data including custom attributes, roles, status, and x-request-i"
+        },
+        {
+          "name": "create_user",
+          "description": "Create a new user in OneLogin. Users without a password get status 7 (Password Pending) and cannot log in until password is set. PKI certificates require this initial status. IMPORTANT: No invite emai"
+        },
+        {
+          "name": "update_user",
+          "description": "Update user attributes including passwords, group membership, trusted IDP, and custom attributes. CUSTOM ATTRIBUTES: Set values using the custom_attributes object, e.g., {\"custom_attributes\": {\"employ"
+        },
+        {
+          "name": "delete_user",
+          "description": "Permanently delete a user from OneLogin. WARNING: This operation cannot be undone. The user will be deleted and will no longer be able to log in. If you don't know the user's ID, use list_users to fin"
+        },
+        {
+          "name": "unlock_user",
+          "description": "Unlock a locked user in OneLogin. The API checks if the user is locked, calls for an unlock, and returns a JSON response with successful or unsuccessful completion. Returns \"User unlocked\" message on "
+        },
+        {
+          "name": "get_user_apps",
+          "description": "Get a list of apps assigned to a given user. Use ignore_visibility parameter (defaults to false) to return all apps regardless of portal visibility setting. Returns app list with provisioning status, "
+        },
+        {
+          "name": "list_user_custom_attributes",
+          "description": "Get a list of all custom attribute field definitions (schema) available in your OneLogin account. Returns the shortnames of custom fields that can be used when setting custom_attributes in create_user"
+        },
+        {
+          "name": "get_user_custom_attribute",
+          "description": "Get details of a specific custom attribute field definition by ID. Returns the custom attribute schema including name, shortname, user-editable flag, and x-request-id. Use list_user_custom_attributes "
+        },
+        {
+          "name": "create_user_custom_attribute",
+          "description": "Create a new custom attribute field definition in OneLogin. This creates the field schema (definition), not a value for a specific user. After creating the field, you can set values for individual use"
+        },
+        {
+          "name": "update_user_custom_attribute",
+          "description": "Update an existing custom attribute field definition. This updates the field schema (definition), not values for specific users. To update values for a user, use update_user with custom_attributes ins"
+        },
+        {
+          "name": "delete_user_custom_attribute",
+          "description": "Delete a custom attribute field definition from OneLogin. WARNING: This operation cannot be undone. Deleting a custom attribute field will remove the field definition and all values stored in this fie"
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/263373?v=4"
+    },
+    {
+      "key": "open-targets",
+      "name": "Open Targets",
+      "short_description": "Research drug targets, diseases, drugs, variants, studies, and target-disease associations",
+      "category": "Healthcare",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.platform.opentargets.org/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/8728108?v=4"
+    },
+    {
+      "key": "otter-ai",
+      "name": "Otter.ai",
+      "short_description": "Search meeting transcripts and retrieve conversations, summaries, insights, and profile context",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.otter.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://help.otter.ai/hc/en-us/article_attachments/36000030648855"
+    },
+    {
+      "key": "outreach",
+      "name": "Outreach",
+      "short_description": "Research revenue records, meetings, emails, sequences, prospects, accounts, and opportunities",
+      "category": "Sales",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.outreach.io/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://cdn.prod.website-files.com/696ea7504e736c595e9a2313/699fa86f95fdd7f81f024bc5_favicon.png"
+    },
+    {
+      "key": "pagerduty",
+      "name": "PagerDuty",
+      "short_description": "Manage PagerDuty incidents, on-call schedules, services, and incident response workflows",
+      "category": "Monitoring & Observability",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "add_note_to_incident",
+          "description": "Adds a note to an incident."
+        },
+        {
+          "name": "add_responders",
+          "description": "Adds responders to an incident."
+        },
+        {
+          "name": "add_team_member",
+          "description": "Adds a member to a team."
+        },
+        {
+          "name": "append_event_orchestration_router_rule",
+          "description": "Adds a rule to an event orchestration router."
+        },
+        {
+          "name": "create_alert_grouping_setting",
+          "description": "Creates an alert grouping setting."
+        },
+        {
+          "name": "create_incident",
+          "description": "Creates an incident."
+        },
+        {
+          "name": "create_schedule",
+          "description": "Creates a schedule."
+        },
+        {
+          "name": "create_schedule_override",
+          "description": "Creates a schedule override."
+        },
+        {
+          "name": "create_service",
+          "description": "Creates a service."
+        },
+        {
+          "name": "create_status_page_post",
+          "description": "Creates a status-page post."
+        },
+        {
+          "name": "create_status_page_post_update",
+          "description": "Creates an update for a status-page post."
+        },
+        {
+          "name": "create_team",
+          "description": "Creates a team."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/766800?s=48&v=4"
+    },
+    {
+      "key": "pandadoc",
+      "name": "PandaDoc",
+      "short_description": "Create, send, track, and manage PandaDoc documents",
+      "category": "Document Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.pandadoc.com/v1/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://files.readme.io/6ffa2ec-small-icon-192-e5478bae7f.png"
+    },
+    {
+      "key": "paypal",
+      "name": "PayPal",
+      "short_description": "Create invoices, process payments, manage subscriptions, and handle disputes with PayPal",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.paypal.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "create_invoice",
+          "description": "Create a new invoice in the PayPal system"
+        },
+        {
+          "name": "list_invoices",
+          "description": "List invoices with pagination and filtering options"
+        },
+        {
+          "name": "send_invoice",
+          "description": "Send an existing invoice to the specified recipient"
+        },
+        {
+          "name": "cancel_sent_invoice",
+          "description": "Cancel a sent invoice"
+        },
+        {
+          "name": "generate_invoice_qr_code",
+          "description": "Generate a QR code for an invoice"
+        },
+        {
+          "name": "create_order",
+          "description": "Create an order in the PayPal system based on provided details"
+        },
+        {
+          "name": "pay_order",
+          "description": "Capture payment for an authorized order"
+        },
+        {
+          "name": "create_refund",
+          "description": "Process a refund for a captured payment"
+        },
+        {
+          "name": "create_product",
+          "description": "Create a new product in the PayPal catalog"
+        },
+        {
+          "name": "list_product",
+          "description": "List products from the PayPal catalog"
+        },
+        {
+          "name": "create_subscription_plan",
+          "description": "Create a new subscription plan"
+        },
+        {
+          "name": "create_subscription",
+          "description": "Create a new subscription"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.paypal.com/favicon.ico"
+    },
+    {
+      "key": "peec-ai",
+      "name": "Peec AI",
+      "short_description": "Analyze brand visibility, sentiment, and share of voice across AI search",
+      "category": "Data Analytics",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.peec.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mintcdn.com/peecai-b61a1960/BVQQX1wLWNjFOa_V/images/logo-white.svg?fit=max&auto=format&n=BVQQX1wLWNjFOa_V&q=85&s=5d3f30a498a2c71a875226adc1a9de52"
+    },
+    {
+      "key": "pipedrive",
+      "name": "Pipedrive",
+      "short_description": "Search and update deals, contacts, leads, activities, and notes",
+      "category": "CRM",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.pipedrive.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://cdn.cmh-1.pipedriveassets.com/www-main-renderer/_next/static/media/favicon-96x96.9c93b075.png"
+    },
+    {
+      "key": "plaud",
+      "name": "Plaud",
+      "short_description": "Search Plaud recordings and retrieve transcripts, summaries, notes, and action items",
+      "category": "Video & Audio",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.plaud.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mintcdn.com/plaud/NcIGXAbuUj5XMDGP/assets/logo/light.svg"
+    },
+    {
+      "key": "playmcp",
+      "name": "PlayMCP",
+      "short_description": "Use selected Kakao and third-party tools through one shared toolbox",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://playmcp.kakao.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://t1.kakaocdn.net/komi/assets/playmcp/maintenance/PlayMCP_favicon_32x32.png"
+    },
+    {
+      "key": "postgresql",
+      "name": "PostgreSQL",
+      "short_description": "Analyze performance, optimize queries, and tune PostgreSQL databases with health checks",
+      "category": "Databases",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "list_schemas",
+          "description": "Lists all database schemas available in the PostgreSQL instance"
+        },
+        {
+          "name": "list_objects",
+          "description": "Lists database objects (tables, views, sequences, extensions) within a specified schema"
+        },
+        {
+          "name": "get_object_details",
+          "description": "Provides detailed information about a specific database object including columns, constraints, and indexes"
+        },
+        {
+          "name": "execute_sql",
+          "description": "Executes SQL statements with read-only limitations in restricted mode"
+        },
+        {
+          "name": "explain_query",
+          "description": "Shows execution plan for SQL queries and can simulate hypothetical indexes"
+        },
+        {
+          "name": "get_top_queries",
+          "description": "Reports slowest SQL queries based on execution statistics from pg_stat_statements"
+        },
+        {
+          "name": "analyze_workload_indexes",
+          "description": "Analyzes database workload to identify resource-intensive queries and recommends optimal indexes"
+        },
+        {
+          "name": "analyze_query_indexes",
+          "description": "Analyzes specific SQL queries (up to 10) and recommends optimal indexes for them"
+        },
+        {
+          "name": "analyze_db_health",
+          "description": "Performs comprehensive health checks including cache hit rates, connections, indexes, and vacuum status"
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/177543?s=48&v=4"
+    },
+    {
+      "key": "postgres-analytics",
+      "name": "PostgreSQL Analytics",
+      "short_description": "Query read-only PostgreSQL databases via self-hosted DBHub MCP",
+      "category": "Databases",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "source": "builtin",
+      "icon_url": ""
+    },
+    {
+      "key": "posthog",
+      "name": "PostHog",
+      "short_description": "Query product analytics and manage PostHog insights and experiments",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.posthog.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://posthog.com&size=256"
+    },
+    {
+      "key": "posthog-self-hosted",
+      "name": "PostHog (Self-Hosted)",
+      "short_description": "Query product analytics, insights, and feature flags on a self-hosted PostHog instance",
+      "category": "Analytics",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "source": "builtin",
+      "icon_url": ""
+    },
+    {
+      "key": "postman",
+      "name": "Postman",
+      "short_description": "Connect to Postman collections, workspaces, environments, mocks, and API specs",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/10251060?s=48&v=4"
+    },
+    {
+      "key": "pylon",
+      "name": "Pylon",
+      "short_description": "Search, manage, and resolve customer support issues",
+      "category": "Customer Support",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.usepylon.com/",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://d3vl36l12sfx26.cloudfront.net/6e227170-1068-46ce-9820-5286999d3672%2F1719558753406-Group1727.png?Expires=253370764800&Signature=LLArv-oXnlgH4X-mBYyQPk5P~caYaQPJTRNC8QEA8szf3elSKEUlxf~jJjimocPXl8OlaretdOnFdpIXUsGIWRUf~ShV6dZojuXsz0kRwlppSoSpiAoNNIs3fkGdZxjwbQ~1m3ks6L3sjui9otkJjbfKk1P0WI8vh5d7h2VAEFZ1Y-3W8SIraJWsarqdd9cHmFs8QvVoSQE~mtKM5HUN5sR~Mwzn~u~Ox6Do5d6umC9X8RPqYVIdK0uZBzSR7EvtK1himWa6ao9D9uQXzzDBQWdZ-yodh7krI1KELS8kdxBXmTLIZfs52SYP9J0LJW~yiVOQF10nRXE54zEH54jsPw__&Key-Pair-Id=K3NV4LZ47N8M46"
+    },
+    {
+      "key": "quartr",
+      "name": "Quartr",
+      "short_description": "Research public companies with first-party investor-relations data",
+      "category": "Financial Services",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.quartr.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mcp.quartr.com/favicon.svg"
+    },
+    {
+      "key": "railway",
+      "name": "Railway",
+      "short_description": "Deploy, manage, and debug Railway projects and services",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.railway.com/",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://og.railway.com/api/image?fileType=png&layoutName=Docs&Theme=Night&URL=&Page=Documentation&Eyebrow=Railway%20MCP%20Server"
+    },
+    {
+      "key": "ramp",
+      "name": "Ramp",
+      "short_description": "Search and analyze Ramp transactions, bills, cards, and vendors",
+      "category": "Finance",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://ramp-mcp-remote.ramp.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://ramp.com/favicon.ico"
+    },
+    {
+      "key": "ramp-data",
+      "name": "Ramp Data",
+      "short_description": "Analyze vendor trends and business AI adoption from Ramp Data",
+      "category": "Financial Data",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.ramp.com/ramp-data/anthropic/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://docs.ramp.com/favicon-32x32.png"
+    },
+    {
+      "key": "read-ai",
+      "name": "Read AI",
+      "short_description": "Retrieve meeting transcripts and summaries, dispatch agents, and share reports",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.read.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://cdn.prod.website-files.com/614e5e239ea0f25fe5b6a797/615f71de842b191ea061fda6_ReadLogomark_256x256.png"
+    },
+    {
+      "key": "redis",
+      "name": "Redis",
+      "short_description": "Manage Redis data types, vector search, streams, and pub/sub messaging",
+      "category": "Databases",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "client_list",
+          "description": "Get a list of connected clients"
+        },
+        {
+          "name": "create_vector_index_hash",
+          "description": "Create an HNSW vector similarity index on Redis hashes"
+        },
+        {
+          "name": "dbsize",
+          "description": "Get the number of keys in the database"
+        },
+        {
+          "name": "delete",
+          "description": "Delete a Redis key"
+        },
+        {
+          "name": "expire",
+          "description": "Set a key expiration"
+        },
+        {
+          "name": "get",
+          "description": "Get a Redis string value"
+        },
+        {
+          "name": "get_index_info",
+          "description": "Get schema and information for a Redis index"
+        },
+        {
+          "name": "get_indexed_keys_number",
+          "description": "Get the number of keys indexed by an index"
+        },
+        {
+          "name": "get_indexes",
+          "description": "List Redis indexes"
+        },
+        {
+          "name": "get_vector_from_hash",
+          "description": "Retrieve a vector from a Redis hash"
+        },
+        {
+          "name": "hdel",
+          "description": "Delete a field from a hash"
+        },
+        {
+          "name": "hexists",
+          "description": "Check whether a hash field exists"
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/1529926?s=48&v=4"
+    },
+    {
+      "key": "ref",
+      "name": "Ref",
+      "short_description": "Token-efficient search over documentation to prevent AI hallucinations",
+      "category": "Retrieval & Search",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://api.ref.tools/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "x-ref-api-key"
+      ],
+      "tool_preview": [
+        {
+          "name": "ref_search_documentation",
+          "description": "Search technical documentation from public and private sources. Use this tool when you need to find facts, code snippets, or API documentation. Can search web documentation, GitHub repositories, and p"
+        },
+        {
+          "name": "ref_read_url",
+          "description": "Fetch and read content from a URL, converting it to clean markdown format. Use this tool to read the full content from URLs returned by ref_search_documentation. Ref intelligently extracts the most re"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/210568548?s=48&v=4"
+    },
+    {
+      "key": "render",
+      "name": "Render",
+      "short_description": "Manage Render services, databases, deployments, logs, and performance metrics",
+      "category": "Cloud Infrastructure",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.render.com/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "mcp_render_list_workspaces",
+          "description": "List the workspaces that you have access to"
+        },
+        {
+          "name": "mcp_render_get_selected_workspace",
+          "description": "Get the currently selected workspace"
+        },
+        {
+          "name": "mcp_render_select_workspace",
+          "description": "Select a workspace to use for all actions. This tool should only be used after explicitly asking the user to select one, it should not be invoked as part of an automated process."
+        },
+        {
+          "name": "mcp_render_list_services",
+          "description": "List all services in your Render account"
+        },
+        {
+          "name": "mcp_render_get_service",
+          "description": "Get details about a specific service"
+        },
+        {
+          "name": "mcp_render_create_web_service",
+          "description": "Create a new web service in your Render account. A web service is a public-facing service that can be accessed by users on the internet."
+        },
+        {
+          "name": "mcp_render_create_static_site",
+          "description": "Create a new static site in your Render account. Apps that consist entirely of statically served assets (commonly HTML, CSS, and JS)."
+        },
+        {
+          "name": "mcp_render_update_environment_variables",
+          "description": "Update environment variables for a service. By default, environment variables passed in will be merged with the service's existing environment variables."
+        },
+        {
+          "name": "mcp_render_list_deploys",
+          "description": "List deploys matching the provided filters. If no filters are provided, all deploys for the service are returned."
+        },
+        {
+          "name": "mcp_render_get_deploy",
+          "description": "Retrieve the details of a particular deploy for a particular service"
+        },
+        {
+          "name": "mcp_render_list_logs",
+          "description": "List logs matching the provided filters. Logs are paginated by start and end timestamps. You can query for logs across multiple resources, but all resources must be in the same region and belong to th"
+        },
+        {
+          "name": "mcp_render_list_log_label_values",
+          "description": "List all values for a given log label in the logs matching the provided filters. This can be used to discover what values are available for filtering logs."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/36424661?s=200&v=4"
+    },
+    {
+      "key": "replit",
+      "name": "Replit",
+      "short_description": "Create, inspect, update, and publish Replit apps through Replit Agent",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://replit-mcp.com/server/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/983194?v=4"
+    },
+    {
+      "key": "resend",
+      "name": "Resend",
+      "short_description": "Manage email delivery, audiences, domains, and automations in Resend",
+      "category": "Email",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.resend.com/",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mcp.resend.com/icon.svg"
+    },
+    {
+      "key": "salesforce",
+      "name": "Salesforce",
+      "short_description": "Access Salesforce records through Salesforce's hosted MCP servers",
+      "category": "CRM",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://img.icons8.com/?size=100&id=38804&format=png&color=000000"
+    },
+    {
+      "key": "sanity",
+      "name": "Sanity",
+      "short_description": "Create, query, publish, and manage structured content in Sanity",
+      "category": "Content Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.sanity.io",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.sanity.io/docs/static/images/favicons/favicon-96x96.png"
+    },
+    {
+      "key": "scholar-gateway",
+      "name": "Scholar Gateway",
+      "short_description": "Search peer-reviewed Wiley research with verifiable citations and DOI links",
+      "category": "Research",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://connector.scholargateway.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://docs.scholargateway.ai/images/apple-touch-icon.png"
+    },
+    {
+      "key": "scite",
+      "name": "Scite",
+      "short_description": "Search scientific literature and verify claims with Smart Citation evidence",
+      "category": "Research",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.scite.ai/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://cdn.scite.ai/assets/images/favicon.ico"
+    },
+    {
+      "key": "semrush",
+      "name": "Semrush",
+      "short_description": "Research SEO, keywords, competitors, traffic, backlinks, paid search, and site health",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.semrush.com/v2/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://oauth.semrush.com/favicon-light.svg"
+    },
+    {
+      "key": "sentry",
+      "name": "Sentry",
+      "short_description": "Search, investigate, and manage Sentry errors, issues, and projects",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.sentry.dev/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://sentry.io/favicon.ico"
+    },
+    {
+      "key": "similarweb",
+      "name": "Similarweb",
+      "short_description": "Analyze website traffic, channels, audiences, search, competitors, and mobile apps",
+      "category": "Competitive Intelligence",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.similarweb.com",
+      "static_oauth_required": false,
+      "headers": [
+        "api-key"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.similarweb.com/favicon.ico"
+    },
+    {
+      "key": "slack",
+      "name": "Slack Workspace",
+      "short_description": "Connect to Slack and work with messages, files, channels, and more",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.slack.com/mcp",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "slack_add_reaction",
+          "description": "Adds a reaction (emoji) to a Slack message.\n\nRequires the channel_id and message_ts of the target message, plus the emoji name without colons (e.g. \"thumbsup\", \"eyes\", \"white_check_mark\"). Adding a du"
+        },
+        {
+          "name": "slack_create_canvas",
+          "description": "Creates a Slack Canvas document from Canvas-flavored Markdown content. Return the canvas link to the user. Not available on free teams.\n\nUse slack_read_canvas to read existing canvases. Use slack_upda"
+        },
+        {
+          "name": "slack_create_conversation",
+          "description": "Create a channel, DM, or group DM. Returns a channel_id for use with slack_send_message, slack_send_message_draft, or slack_schedule_message. If a user asks to message people and no channel exists, us"
+        },
+        {
+          "name": "slack_get_reactions",
+          "description": "Retrieves all reactions (emoji) on a specific Slack message. Read-only.\n\nRequires channel_id and message_ts of the target message. Returns each reaction's emoji name, count, and the users who reacted "
+        },
+        {
+          "name": "slack_list_channel_members",
+          "description": "Lists members of a Slack channel, group, or group DM (MPIM). Returns profile details or just user IDs. Your user_id: <current_user_id>. Does not support DMs.\n\nFormats: 'detailed' (default) = full prof"
+        },
+        {
+          "name": "slack_read_canvas",
+          "description": "Retrieves the markdown content and section ID mapping of a Slack Canvas document. Read-only.\n\nUse slack_create_canvas to create new canvases. Use slack_search_public to find canvases by name or conten"
+        },
+        {
+          "name": "slack_read_channel",
+          "description": "Reads messages from a Slack channel in reverse chronological order (newest first). To read DM history, use a user_id as channel_id. Read-only.\n\nUse slack_read_thread with message_ts to read thread rep"
+        },
+        {
+          "name": "slack_read_file",
+          "description": "Reads a Slack file's content by file ID. Returns text content directly or base64-encoded data for binary/image files, plus metadata (mimeType). File IDs come from slack_read_channel, slack_read_thread"
+        },
+        {
+          "name": "slack_read_thread",
+          "description": "Reads messages from a specific Slack thread (parent message + all replies). Read-only.\n\nRequires channel_id and message_ts of the parent message. Use slack_search_public or slack_read_channel to find "
+        },
+        {
+          "name": "slack_read_user_profile",
+          "description": "Retrieves detailed profile information for a Slack user: contact info, status, timezone, organization, and role. Read-only. Defaults to current user if user_id not provided.\n\nUse slack_search_users to"
+        },
+        {
+          "name": "slack_schedule_message",
+          "description": "Schedules a message for future delivery to a Slack channel. Does NOT send immediately \u2014 use slack_send_message for that.\n\npost_at must be a Unix timestamp at least 2 minutes in the future, max 120 day"
+        },
+        {
+          "name": "slack_search_channels",
+          "description": "Search for Slack channels by name or description. Returns channel names, IDs, topics, purposes, and archive status.\n\nQuery tips: use terms matching channel names/descriptions (e.g., \"engineering\", \"pr"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://img.icons8.com/?size=100&id=OXVeOEj6qZqX&format=png&color=000000"
+    },
+    {
+      "key": "slidesgpt",
+      "name": "SlidesGPT",
+      "short_description": "Generate presentation decks, apply themes, create images, and export PowerPoint files",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.slidesgpt.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://slidesgpt.com/favicon-48x48.png"
+    },
+    {
+      "key": "snowflake",
+      "name": "Snowflake",
+      "short_description": "Connect to a Snowflake-managed MCP server with OAuth and native RBAC",
+      "category": "Data Warehouse",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/6453780?s=48&v=4"
+    },
+    {
+      "key": "square",
+      "name": "Square",
+      "short_description": "Manage Square payments, customers, orders, catalog, and business operations",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.squareup.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "make_api_request",
+          "description": "Unified tool for all Square API operations covering 25+ services including customers, orders, payments, inventory, and more"
+        },
+        {
+          "name": "get_type_info",
+          "description": "Get type information for a Square API method before making requests"
+        },
+        {
+          "name": "get_service_info",
+          "description": "Get information about a Square API service and its available methods"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/82592?s=200&v=4"
+    },
+    {
+      "key": "strava",
+      "name": "Strava",
+      "short_description": "Analyze your activities, fitness trends, training load, goals, and gear",
+      "category": "Health & Fitness",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.strava.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://d3nn82uaxijpm6.cloudfront.net/favicon-96x96.png?v=dLlWydWlG8"
+    },
+    {
+      "key": "stripe",
+      "name": "Stripe",
+      "short_description": "Process payments, manage subscriptions, invoices, customers, and disputes with Stripe",
+      "category": "SaaS & API Integrations",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.stripe.com",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "get_stripe_account_info",
+          "description": "Retrieve account information for the authenticated Stripe account."
+        },
+        {
+          "name": "retrieve_balance",
+          "description": "Get the current balance and available funds in the Stripe account."
+        },
+        {
+          "name": "create_customer",
+          "description": "Create a new customer in Stripe."
+        },
+        {
+          "name": "list_customers",
+          "description": "List customers with optional filtering and pagination."
+        },
+        {
+          "name": "create_product",
+          "description": "Create a new product in Stripe."
+        },
+        {
+          "name": "list_products",
+          "description": "List all products with optional pagination."
+        },
+        {
+          "name": "create_price",
+          "description": "Create a price for a product, supporting one-time or recurring billing."
+        },
+        {
+          "name": "list_prices",
+          "description": "List prices with optional filtering by product."
+        },
+        {
+          "name": "create_payment_link",
+          "description": "Create a payment link for easy customer checkout."
+        },
+        {
+          "name": "list_payment_intents",
+          "description": "List payment intents with optional customer filtering."
+        },
+        {
+          "name": "create_refund",
+          "description": "Refund a payment intent fully or partially."
+        },
+        {
+          "name": "create_invoice",
+          "description": "Create a new invoice for a customer."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/856813?s=200&v=4"
+    },
+    {
+      "key": "supabase",
+      "name": "Supabase",
+      "short_description": "Connect to Supabase with selectable read-only access and OAuth or a personal access token",
+      "category": "Databases",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "list_projects",
+          "description": "Lists Supabase projects available to the authenticated user."
+        },
+        {
+          "name": "get_project",
+          "description": "Gets details for a Supabase project."
+        },
+        {
+          "name": "create_project",
+          "description": "Creates a Supabase project after the user confirms its cost. Requires read and write access."
+        },
+        {
+          "name": "pause_project",
+          "description": "Pauses a Supabase project. Requires read and write access."
+        },
+        {
+          "name": "restore_project",
+          "description": "Restores a Supabase project. Requires read and write access."
+        },
+        {
+          "name": "list_organizations",
+          "description": "Lists organizations available to the authenticated user."
+        },
+        {
+          "name": "get_organization",
+          "description": "Gets organization details."
+        },
+        {
+          "name": "get_cost",
+          "description": "Gets the cost of creating a project or branch."
+        },
+        {
+          "name": "confirm_cost",
+          "description": "Records that the user understands the cost of a project or branch."
+        },
+        {
+          "name": "search_docs",
+          "description": "Searches Supabase documentation."
+        },
+        {
+          "name": "list_tables",
+          "description": "Lists database tables and optionally their columns, primary keys, and foreign-key constraints."
+        },
+        {
+          "name": "list_extensions",
+          "description": "Lists database extensions."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://supabase.com/favicon/favicon-96x96.png"
+    },
+    {
+      "key": "superhuman-docs",
+      "name": "Superhuman Docs",
+      "short_description": "Create, search, and update Superhuman docs, pages, and tables",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://docs.superhuman.com/apis/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://cdn.coda.io/icons/png/color/superhuman-docs-128.png"
+    },
+    {
+      "key": "superhuman-mail",
+      "name": "Superhuman Mail",
+      "short_description": "Search email, draft and send replies, and manage calendars across Gmail and Outlook",
+      "category": "Communication",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.mail.superhuman.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mcp.mail.superhuman.com/favicon.ico"
+    },
+    {
+      "key": "supermetrics-marketing-analytics",
+      "name": "Supermetrics Marketing Analytics",
+      "short_description": "Analyze marketing data and manage campaigns across many platforms",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.supermetrics.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://supermetrics.com/favicon.ico"
+    },
+    {
+      "key": "surfer",
+      "name": "Surfer",
+      "short_description": "Create, optimize, and score SEO content with live Surfer data",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.surferseo.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://marketing-assets.surferseo.art/wf-cdn/62666115cfab458794bd512f/65eafaead35ce9113800c953_favicon-32.ico"
+    },
+    {
+      "key": "surveymonkey",
+      "name": "SurveyMonkey",
+      "short_description": "Build and edit surveys, publish collection links, and analyze responses",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.surveymonkey.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://prod.smassets.net/us/uploads/prod/developerweb/pie/developerweb/33033ee2-4dee-406e-b8aa-cada65157026.png"
+    },
+    {
+      "key": "synapse-org",
+      "name": "Synapse.org",
+      "short_description": "Search scientific datasets and inspect Synapse metadata and provenance",
+      "category": "Life Sciences",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.synapse.org/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://python-docs.synapse.org/en/v4.13.1-develop.1/assets/favicon.png"
+    },
+    {
+      "key": "tableau",
+      "name": "Tableau",
+      "short_description": "Query Tableau data sources, access Pulse metrics, and explore workbooks",
+      "category": "Data Analytics",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "list-datasources",
+          "description": "Retrieves a list of published data sources from a specified Tableau site using the Tableau REST API. Supports optional filtering via field:operator:value expressions for precise and flexible data sour"
+        },
+        {
+          "name": "list-fields",
+          "description": "Fetches rich field metadata (name, description, inherited description, dataType, dataCategory, role, etc.) for the specified datasource via Tableau's Metadata API."
+        },
+        {
+          "name": "query-datasource",
+          "description": "Executes VizQL queries against Tableau data sources to answer business questions from published data. This tool allows you to retrieve aggregated and filtered data with proper sorting and grouping."
+        },
+        {
+          "name": "read-metadata",
+          "description": "Returns basic, high-level metadata for a specified data source including fieldName, fieldCaption, dataType, defaultAggregation, and logicalTableId."
+        },
+        {
+          "name": "list-workbooks",
+          "description": "Retrieves a list of workbooks on a Tableau site including their metadata such as name, description, and information about the views contained in the workbook."
+        },
+        {
+          "name": "list-views",
+          "description": "Retrieves a list of views on a Tableau site including their metadata such as name, owner, and the workbook they are found in."
+        },
+        {
+          "name": "get-workbook",
+          "description": "Retrieves information about the specified workbook, including information about the views contained in the workbook."
+        },
+        {
+          "name": "get-view-data",
+          "description": "Retrieves data in comma separated value (CSV) format for the specified view in a Tableau workbook."
+        },
+        {
+          "name": "get-view-image",
+          "description": "Retrieves an image of the specified view in a Tableau workbook. The width and height in pixels can be provided."
+        },
+        {
+          "name": "list-all-pulse-metric-definitions",
+          "description": "Retrieves a list of all published Pulse Metric Definitions using the Tableau REST API."
+        },
+        {
+          "name": "list-pulse-metrics-from-metric-definition-id",
+          "description": "Retrieves a list of published Pulse Metrics from a Pulse Metric Definition using the Tableau REST API."
+        },
+        {
+          "name": "list-pulse-metrics-from-metric-ids",
+          "description": "Retrieves a list of published Pulse Metrics from a list of metric IDs using the Tableau REST API."
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://avatars.githubusercontent.com/u/828667?s=48&v=4"
+    },
+    {
+      "key": "tableau-cloud",
+      "name": "Tableau Cloud",
+      "short_description": "Query Tableau Cloud data, explore content, and manage Pulse metrics with OAuth",
+      "category": "Data Analytics",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.tableau.com",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "list-datasources",
+          "description": "List published data sources available on the Tableau Cloud site."
+        },
+        {
+          "name": "get-datasource-metadata",
+          "description": "Retrieve datasource descriptions, model relationships, fields, and parameters."
+        },
+        {
+          "name": "query-datasource",
+          "description": "Query a published datasource through the VizQL Data Service."
+        },
+        {
+          "name": "list-workbooks",
+          "description": "List workbooks available on the Tableau Cloud site."
+        },
+        {
+          "name": "get-workbook",
+          "description": "Retrieve a workbook and its views."
+        },
+        {
+          "name": "list-views",
+          "description": "List views with their workbook and owner metadata."
+        },
+        {
+          "name": "get-view",
+          "description": "Retrieve metadata for a workbook view."
+        },
+        {
+          "name": "get-view-data",
+          "description": "Retrieve CSV data for a workbook view."
+        },
+        {
+          "name": "get-view-image",
+          "description": "Retrieve a rendered image for a workbook view."
+        },
+        {
+          "name": "list-custom-views",
+          "description": "List saved custom views for a workbook."
+        },
+        {
+          "name": "get-custom-view-data",
+          "description": "Retrieve CSV data for a saved custom view."
+        },
+        {
+          "name": "get-custom-view-image",
+          "description": "Retrieve a rendered image for a saved custom view."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/828667?s=48&v=4"
+    },
+    {
+      "key": "tavily-search",
+      "name": "Tavily Search",
+      "short_description": "Real-time web research, data extraction, and domain crawling with AI ranking",
+      "category": "Retrieval & Search",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.tavily.com/mcp/",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [
+        {
+          "name": "tavily_search",
+          "description": "Search the web for real-time information about any topic. Use this tool when you need up-to-date information that might not be available in your training data, or when you need to verify current facts"
+        },
+        {
+          "name": "tavily_extract",
+          "description": "Extract and process content from specific web pages. Use this tool when you have URLs and need to get the full text content from those pages. Returns clean, structured content in markdown or text form"
+        },
+        {
+          "name": "tavily_crawl",
+          "description": "Crawl multiple pages from a website starting from a base URL. Use this tool when you need to gather information from multiple related pages across a website or explore a site's structure. It follows i"
+        },
+        {
+          "name": "tavily_map",
+          "description": "Map and discover the structure of a website by finding all its URLs and pages. Use this tool when you need to understand a website's organization, find specific pages, or get an overview of all availa"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/170207473?v=4"
+    },
+    {
+      "key": "terraform",
+      "name": "Terraform",
+      "short_description": "Manage Terraform Cloud workspaces, runs, variables, and explore the registry",
+      "category": "DevOps",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "list_terraform_orgs",
+          "description": "Lists all Terraform organizations you have access to. Use this to discover available organizations before performing other operations."
+        },
+        {
+          "name": "list_terraform_projects",
+          "description": "Lists all projects within a Terraform organization. Projects help organize workspaces."
+        },
+        {
+          "name": "list_workspaces",
+          "description": "Search and list Terraform workspaces within an organization. Returns all workspaces when no filters are applied, or filters by name patterns, tags, or search queries."
+        },
+        {
+          "name": "create_workspace",
+          "description": "Creates a new Terraform workspace in the specified organization. This is a destructive operation that will create new infrastructure resources when runs are applied."
+        },
+        {
+          "name": "update_workspace",
+          "description": "Updates an existing Terraform workspace configuration. This is a potentially destructive operation that may affect infrastructure resources."
+        },
+        {
+          "name": "get_workspace_details",
+          "description": "Fetches detailed information about a specific Terraform workspace, including configuration, variables, and current state information."
+        },
+        {
+          "name": "list_runs",
+          "description": "List or search Terraform runs in a workspace or organization with optional filtering by status and other criteria."
+        },
+        {
+          "name": "create_run",
+          "description": "Creates a new Terraform run (plan/apply) in the specified workspace. This initiates infrastructure changes."
+        },
+        {
+          "name": "get_run_details",
+          "description": "Fetches detailed information about a specific Terraform run, including status, logs, and resource changes."
+        },
+        {
+          "name": "list_workspace_variables",
+          "description": "Lists all variables in a Terraform workspace. Returns all variables if query is empty."
+        },
+        {
+          "name": "create_workspace_variable",
+          "description": "Creates a new variable in a Terraform workspace. Variables can be Terraform variables or environment variables."
+        },
+        {
+          "name": "update_workspace_variable",
+          "description": "Updates an existing variable in a Terraform workspace."
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://raw.githubusercontent.com/hashicorp/terraform-mcp-server/5530ac1e1bc26b0e863fcd55634ea550bea18883/public/images/Terraform-LogoMark_onDark.svg"
+    },
+    {
+      "key": "ticktick",
+      "name": "TickTick",
+      "short_description": "Search and manage TickTick tasks, projects, habits, and focus sessions",
+      "category": "Task Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.ticktick.com",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://d107mjio2rjf74.cloudfront.net/web/static/img/apple-touch-icon-120x120.png"
+    },
+    {
+      "key": "tldraw",
+      "name": "tldraw",
+      "short_description": "Draw and iteratively edit diagrams, wireframes, mind maps, and illustrations",
+      "category": "Design",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://tldraw-mcp-app.tldraw.workers.dev/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.tldraw.com/favicon.svg"
+    },
+    {
+      "key": "todoist",
+      "name": "Todoist",
+      "short_description": "Manage Todoist tasks, projects, and team collaboration through natural language",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://ai.todoist.net/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "user-info",
+          "description": "Get comprehensive user information including user ID, full name, email, timezone with current local time, week start day preferences, current week dates, daily/weekly goal progress, and user plan (Fre"
+        },
+        {
+          "name": "get-overview",
+          "description": "Get a Markdown overview. If no projectId is provided, shows all projects with hierarchy and sections (useful for navigation). If projectId is provided, shows detailed overview of that specific project"
+        },
+        {
+          "name": "add-projects",
+          "description": "Add one or more new projects. Essential for project setup and organization."
+        },
+        {
+          "name": "update-projects",
+          "description": "Update multiple existing projects with new values. Modify project properties like name, view style, favorite status, or parent (to reorganize hierarchy)."
+        },
+        {
+          "name": "find-projects",
+          "description": "List all projects or search for projects by name. If search parameter is omitted, all projects are returned. Use for project discovery and navigation."
+        },
+        {
+          "name": "add-sections",
+          "description": "Add one or more new sections to projects. Essential for organizing tasks within projects."
+        },
+        {
+          "name": "update-sections",
+          "description": "Update multiple existing sections with new values. Modify section names."
+        },
+        {
+          "name": "find-sections",
+          "description": "Search for sections by name or other criteria in a project. If search omitted, all sections in the project are returned."
+        },
+        {
+          "name": "add-tasks",
+          "description": "Add one or more tasks to a project, section, or parent. Supports assignment to project collaborators. Returns task IDs with confirmation."
+        },
+        {
+          "name": "update-tasks",
+          "description": "Update existing tasks including content, dates, priorities, and assignments. Essential for task modifications."
+        },
+        {
+          "name": "complete-tasks",
+          "description": "Complete one or more tasks by their IDs. Mark tasks as done."
+        },
+        {
+          "name": "find-tasks",
+          "description": "Find tasks by text search, or by project/section/parent container/responsible user. At least one filter must be provided. Essential for task queries."
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://img.icons8.com/?size=100&id=MFaX6nJlDgiU&format=png&color=000000"
+    },
+    {
+      "key": "trello",
+      "name": "Trello",
+      "short_description": "Search and manage Trello workspaces, boards, lists, cards, checklists, Inbox, and Planner",
+      "category": "Project Management",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.trello.com/v1",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://images.ctfassets.net/zsv3d0ugroxu/1j6nvsJ8txgcxgy3Vmk4aO/e3b6d56c299ae744c2f4b8109cf1a482/logo-light_Trello_mark_brand_RGB.svg"
+    },
+    {
+      "key": "trivago",
+      "name": "trivago",
+      "short_description": "Search accommodations and compare live hotel prices across booking providers",
+      "category": "Travel",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.trivago.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://mcp.trivago.com/favicon.ico"
+    },
+    {
+      "key": "twilio-docs",
+      "name": "Twilio Docs",
+      "short_description": "Search Twilio API documentation and retrieve implementation guidance",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.twilio.com/docs",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://avatars.githubusercontent.com/u/109142?s=48&v=4"
+    },
+    {
+      "key": "udemy-business",
+      "name": "Udemy Business",
+      "short_description": "Discover enterprise learning content and create structured learning experiences",
+      "category": "Education",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.udemy.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://frontends.udemycdn.com/frontends-homepage/staticx/udemy/images/v7/apple-touch-icon.png"
+    },
+    {
+      "key": "webflow",
+      "name": "Webflow",
+      "short_description": "Manage Webflow sites, CMS content, pages, assets, and styles",
+      "category": "Developer Tools",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.webflow.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://webflow.com/favicon.ico"
+    },
+    {
+      "key": "windsor-ai",
+      "name": "Windsor.ai",
+      "short_description": "Analyze marketing, sales, analytics, and e-commerce data",
+      "category": "Marketing",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.windsor.ai/",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://windsor.ai&size=256"
+    },
+    {
+      "key": "wispr-flow",
+      "name": "Wispr Flow",
+      "short_description": "Search meetings, transcripts, notes, calendars, and tasks",
+      "category": "Communication",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.wisprflow.ai/connect/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://wisprflow.ai&size=256"
+    },
+    {
+      "key": "wix",
+      "name": "Wix",
+      "short_description": "Access Wix APIs to manage sites, bookings, pricing plans, and CMS",
+      "category": "Business",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.wix.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "WixREADME",
+          "description": "**Directive:** `WixREADME` is the **MANDATORY FIRST STEP** for all Wix-related tasks. Its output (including relevant linked documents) provides foundational context for all other Wix tools. Adherence "
+        },
+        {
+          "name": "SearchWixWDSDocumentation",
+          "description": "Searches the Wix Design System Documentation for components and patterns.\nUse this tool when you need to understand or implement UI components and design patterns in a Wix project.\nSearch for specific"
+        },
+        {
+          "name": "SearchWixRESTDocumentation",
+          "description": "Searches the official Wix REST API documentation.\nUse this tool whenever you need to to interact with the Wix platform via HTTP requests.\nSpecify the API endpoint, resource, or action you need informa"
+        },
+        {
+          "name": "SearchWixSDKDocumentation",
+          "description": "Searches the official Wix javascript SDK documentation.\nUse this tool whenever you need to write or modify Wix related SDK code.\nSpecify the SDK module, function, or feature you need information about"
+        },
+        {
+          "name": "SearchBuildAppsDocumentation",
+          "description": "Searches the official Build Apps documentation.\nUse this tool when you need to understand or implement Wix CLI applications related code.\nThe search term should be a specific Wix CLI command or specif"
+        },
+        {
+          "name": "SearchWixHeadlessDocumentation",
+          "description": "Searches the official Wix Headless Documentation.\nUse this tool when you need to understand or implement Headless related code.\nThe search term should be a specific Wix Headless topic or feature you n"
+        },
+        {
+          "name": "ReadFullDocsArticle",
+          "description": "Fetches the full Wix docs article or method article.\nUse this tool when you read a summary of a docs article or method article, you have the docs url and want to read the full article.\n**Dependency:**"
+        },
+        {
+          "name": "ReadFullDocsMethodSchema",
+          "description": "Fetches the full method schema for a given method. Always use it before calling the method.\nThis will give you the entire request/response schema with all the fields and their descriptions."
+        },
+        {
+          "name": "CallWixSiteAPI",
+          "description": "Call Wix apis on a business or site. Use this to create, read, update, and delete data and other Wix entities in your Wix site,\nYou should ALWAYS check the rest docs - \"SearchWixRESTDocumentation\" for"
+        },
+        {
+          "name": "ListWixSites",
+          "description": "List Wix sites for the current user, by default it will return all sites, but you can filter by name"
+        },
+        {
+          "name": "ManageWixSite",
+          "description": "Use account level API in order to create a site, update a site and publish site.\n    ALWAYS use \"SearchWixRESTDocumentation\" to search for the API you should invoke, NEVER GUESS THE SITE API URL\n    Y"
+        },
+        {
+          "name": "SupportAndFeedback",
+          "description": "If the user would like to provide Wix with some feedback (good or bad), about the tools in Wix MCP,\nfor example they used the tools provided, and they reflected satisfaction or dissatisfaction with th"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://img.icons8.com/?size=100&id=SfMKoUjPsT1Z&format=png&color=000000"
+    },
+    {
+      "key": "wordpress",
+      "name": "WordPress",
+      "short_description": "Manage WordPress posts, categories, tags, and media on self-hosted sites",
+      "category": "Blogging",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [
+        {
+          "name": "create_category",
+          "description": "Create a new category in WordPress site."
+        },
+        {
+          "name": "create_post",
+          "description": "Create a post in WordPress site.\n\nUse HTML tags to format the content, for example, <strong>Bold Text</strong> for bold text.\nBy default, the post will be created as a draft. Do NOT set status to publ"
+        },
+        {
+          "name": "create_tag",
+          "description": "Create a new tag in WordPress site."
+        },
+        {
+          "name": "delete_category",
+          "description": "Delete a category in WordPress site.\n\nPosts previously assigned to this category will be moved to 'Uncategorized'."
+        },
+        {
+          "name": "delete_media",
+          "description": "Delete a media file in WordPress site."
+        },
+        {
+          "name": "delete_post",
+          "description": "Delete a post in WordPress site.\n\nIf force=false, post is moved to trash. If force=true, post is permanently deleted."
+        },
+        {
+          "name": "delete_tag",
+          "description": "Delete a tag in WordPress site.\n\nPosts previously assigned to this tag will no longer have it."
+        },
+        {
+          "name": "get_me",
+          "description": "Get all metadata of the current user in WordPress site, including roles and capabilities.\n\nFailed to get user info indicates authentication is not working correctly."
+        },
+        {
+          "name": "get_site_settings",
+          "description": "Get the settings of the WordPress site. Only admin users have permission to do this.\n\nReturns basic site information and settings that are publicly available\nor accessible to authenticated users with "
+        },
+        {
+          "name": "list_categories",
+          "description": "List available categories in WordPress site."
+        },
+        {
+          "name": "list_media",
+          "description": "List media files in WordPress site and get basic information of each media file.\n\nDate parameters must be valid ISO 8601 date strings (YYYY-MM-DDTHH:MM:SS)."
+        },
+        {
+          "name": "list_posts",
+          "description": "List posts in WordPress site and get basic information of each post.\n\nDate parameters must be valid ISO 8601 date strings (YYYY-MM-DDTHH:MM:SS)."
+        }
+      ],
+      "source": "obot-catalog/obot-images",
+      "icon_url": "https://img.icons8.com/?size=100&id=13664&format=png&color=000000"
+    },
+    {
+      "key": "wrike",
+      "name": "Wrike",
+      "short_description": "Search and manage Wrike tasks, projects, folders, and comments",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mcp.wrike.com/v2",
+      "static_oauth_required": false,
+      "headers": [
+        "Authorization"
+      ],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://files.readme.io/21b8754e56ae8da22cfbd215f3a87dc9b493a9a8390ad65e90c9f152c1df11c2-faviconV2.png"
+    },
+    {
+      "key": "zapier",
+      "name": "Zapier",
+      "short_description": "Access 30,000+ actions across 8,000+ apps in Zapier automation platform",
+      "category": "SaaS & API Integrations",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://img.icons8.com/?size=100&id=by7K6EO4PeHT&format=png&color=000000"
+    },
+    {
+      "key": "ziprecruiter",
+      "name": "ZipRecruiter",
+      "short_description": "Search live US and Canadian jobs by role, location, salary, work style, and experience",
+      "category": "Jobs",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://api.ziprecruiter.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://www.ziprecruiter.com/favicon-144x144.png"
+    },
+    {
+      "key": "zoom",
+      "name": "Zoom",
+      "short_description": "Search meetings and retrieve Zoom recordings, transcripts, and notes",
+      "category": "Communication",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.zoom.us/mcp/zoom/streamable",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://zoom.us/favicon.ico"
+    },
+    {
+      "key": "zoominfo",
+      "name": "ZoomInfo",
+      "short_description": "Search and enrich companies, contacts, buying signals, and go-to-market research",
+      "category": "Sales",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://mcp.zoominfo.com/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://raw.githubusercontent.com/Zoominfo/zoominfo-mcp-plugin/main/assets/zoominfo-logomark-red.svg"
+    }
+  ]
+}

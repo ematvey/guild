@@ -30,19 +30,21 @@ export type PushRoute = (next: RoutePatch, options?: RouteNavOptions) => void;
 export function routePath(resolved: ChatRoute): string {
   const path = resolved.projectsPage
     ? "/projects"
-    : chatRoutePath(
-        resolved.chatId,
-        resolved.projectId,
-        resolved.overlay,
-        resolved.skills,
-        resolved.tab,
-        resolved.settingsSection,
-        resolved.settingsDetail,
-        resolved.newChat,
-        resolved.agents,
-        resolved.usage,
-        resolved.apps ?? null,
-      );
+    : resolved.connectionsPage
+      ? "/connections"
+      : chatRoutePath(
+          resolved.chatId,
+          resolved.projectId,
+          resolved.overlay,
+          resolved.skills,
+          resolved.tab,
+          resolved.settingsSection,
+          resolved.settingsDetail,
+          resolved.newChat,
+          resolved.agents,
+          resolved.usage,
+          resolved.apps ?? null,
+        );
   const [pathname, existingQuery] = path.split("?");
   const query = new URLSearchParams(existingQuery);
   for (const [key, value] of new URLSearchParams(previewQuery(resolved))) {

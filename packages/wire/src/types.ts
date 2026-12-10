@@ -22,6 +22,7 @@ import type {
   EventRow,
   Json,
   MachineInfo,
+  MemberConnection,
   MessageAttachment,
   Project,
   SkillCatalogItem,
@@ -215,6 +216,12 @@ export type ServerFrame =
   | { type: "skill_catalog"; items: SkillCatalogItem[]; installs: SkillInstall[] }
   /** The Apps the member sees: their own and those shared with the org. */
   | { type: "app_list"; apps: App[] }
+  /** The member's personal OAuth and org-managed integration connections. */
+  | {
+      type: "member_connections";
+      required_missing_count: number;
+      connections: MemberConnection[];
+    }
   | { type: "chat_tree"; chat_id: Uuid; tree: ChatTree }
   /** One active-list row changed in place: replace it by id. Sent only to
    *  sockets that connected with `features=chat_row`. */

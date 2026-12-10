@@ -18,10 +18,12 @@ import {
   Bot,
   ChevronRight,
   ChevronsUpDown,
+  Cpu,
   LayoutGrid,
   LogOut,
   Package,
   PanelLeft,
+  Plug,
   ScrollText,
   ShieldAlert,
 } from "lucide-react";
@@ -71,6 +73,8 @@ const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const APPS = { ...APPS_HOME, management: true } as const;
 const SECTIONS = [
   ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
+  { id: "integrations" as const, label: "Integrations", icon: <Plug />, admin: true },
+  { id: "llm-gateway" as const, label: "Models & LLM", icon: <Cpu />, admin: true },
   { id: "guild-agents" as const, label: "Agents", icon: <Bot />, admin: true },
   { id: "managed-assistant" as const, label: "Shared prompt", icon: <ScrollText />, admin: true },
 ];

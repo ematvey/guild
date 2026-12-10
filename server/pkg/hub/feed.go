@@ -32,6 +32,7 @@ type SnapshotProviders struct {
 	Projects             func(ctx context.Context, orgID, userID string) (active json.RawMessage, archived json.RawMessage, err error)
 	Machines             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	Agents               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Routines             func(ctx context.Context, orgID, userID, agentID string) (json.RawMessage, error)
 	MemberRoutines       func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -475,6 +476,38 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
 				if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
 					f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+				}
+			}
+		}
+	case "guild_member_connections":
+		var msg struct {
+			OrgID  string `json:"org_id"`
+			UserID string `json:"user_id"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" {
+			users := []string{msg.UserID}
+			if msg.UserID == "" {
+				users = f.hub.MemberUsersOfOrg(msg.OrgID)
+			}
+			for _, uid := range users {
+				if uid == "" {
+					continue
+				}
+				if f.providers.MemberConnections != nil {
+					if missing, conns, err := f.providers.MemberConnections(ctx, msg.OrgID, uid); err == nil {
+						m := missing
+						f.sendToUser(uid, ServerFrame{
+							Type:                 "member_connections",
+							RequiredMissingCount: &m,
+							Connections:          conns,
+						})
+					}
+				}
+				// Integration or personal OAuth connection changes also affect Member App readiness badges.
+				if f.providers.Apps != nil {
+					if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
+						f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+					}
 				}
 			}
 		}
@@ -967,6 +1000,16 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 	if f.providers.Apps != nil && sinkAllows(sink, "app_list") {
 		if raw, err := f.providers.Apps(ctx, member.OrgID, member.UserID); err == nil {
 			sink.Send(ServerFrame{Type: "app_list", Apps: raw})
+		}
+	}
+	if f.providers.MemberConnections != nil && sinkAllows(sink, "member_connections") {
+		if missing, conns, err := f.providers.MemberConnections(ctx, member.OrgID, member.UserID); err == nil {
+			m := missing
+			sink.Send(ServerFrame{
+				Type:                 "member_connections",
+				RequiredMissingCount: &m,
+				Connections:          conns,
+			})
 		}
 	}
 	if f.providers.Agents != nil && sinkAllows(sink, "agent_list") {

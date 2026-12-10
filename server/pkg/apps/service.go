@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -129,13 +130,15 @@ func (v Viewer) IsAdmin() bool { return v.Role == "admin" }
 
 // ToolMetadata describes one Gateway/MCP tool from a specific viewer's perspective.
 type ToolMetadata struct {
-	Integration string
-	Tool        string
-	RawName     string
-	Class       ToolClass
-	AlwaysAsk   bool
-	Available   bool
-	Reason      string
+	Integration      string
+	IntegrationLabel string
+	Tool             string
+	RawName          string
+	Class            ToolClass
+	AlwaysAsk        bool
+	Available        bool
+	NeedsConnection  bool
+	Reason           string
 }
 
 // ToolCallResult is returned by POST /api/v1/apps/{id}/functions/{name}.
@@ -150,6 +153,11 @@ type ToolCallResult struct {
 type ToolInvoker interface {
 	CheckReach(ctx context.Context, viewer Viewer, integration, tool string) (*ToolMetadata, error)
 	Invoke(ctx context.Context, viewer Viewer, integration, tool string, args map[string]any) (*ToolCallResult, error)
+}
+
+// TeamSimulator simulates which Keycloak Teams can access an App's safe data functions.
+type TeamSimulator interface {
+	SimulateAppTeams(ctx context.Context, orgID string, fns []AppFunction) ([]TeamAppSimulation, error)
 }
 
 // GatewayToolInvoker adapts an MCP Gateway endpoint (via internal/mcp.Client) into a ToolInvoker.
@@ -341,23 +349,28 @@ func ClassifyMCPTool(rawToolName string, annotations map[string]any) ToolClass {
 
 // ViewerFunction is one data function as seen by a specific viewer.
 type ViewerFunction struct {
-	Name        string              `json:"name"`
-	Description string              `json:"description"`
-	Integration string              `json:"integration"`
-	Tool        string              `json:"tool"`
-	Params      map[string]AppParam `json:"params"`
-	Class       *string             `json:"class"`
-	Available   bool                `json:"available"`
-	Confirm     bool                `json:"confirm"`
-	Granted     bool                `json:"granted"`
-	Args        map[string]any      `json:"args"`
-	Reason      *string             `json:"reason"`
+	Name            string              `json:"name"`
+	Description     string              `json:"description"`
+	Integration     string              `json:"integration"`
+	Tool            string              `json:"tool"`
+	Params          map[string]AppParam `json:"params"`
+	Class           *string             `json:"class"`
+	Available       bool                `json:"available"`
+	NeedsConnection bool                `json:"needs_connection,omitempty"`
+	Confirm         bool                `json:"confirm"`
+	Granted         bool                `json:"granted"`
+	Args            map[string]any      `json:"args"`
+	Reason          *string             `json:"reason"`
 }
 
 // AppDetail is returned by GET /api/v1/apps/{id}.
 type AppDetail struct {
-	App       *AppRow          `json:"app"`
-	Functions []ViewerFunction `json:"functions"`
+	App                *AppRow             `json:"app"`
+	Functions          []ViewerFunction    `json:"functions"`
+	AccessStatus       string              `json:"access_status,omitempty"`
+	MissingConnections []string            `json:"missing_connections,omitempty"`
+	MissingTools       []string            `json:"missing_tools,omitempty"`
+	TeamAccess         []TeamAppSimulation `json:"team_access,omitempty"`
 }
 
 // PageLink is returned by GET /api/v1/apps/{id}/page_link.
@@ -409,6 +422,7 @@ type Service struct {
 	store     *Store
 	access    *access.Store
 	invoker   ToolInvoker
+	simulator TeamSimulator
 	jwtSecret string
 	budget    *callBudget
 }
@@ -424,12 +438,30 @@ func NewService(store *Store, accessStore *access.Store, invoker ToolInvoker, jw
 	}
 }
 
-// ListVisible returns all Apps visible to viewer.
-func (s *Service) ListVisible(ctx context.Context, viewer Viewer) ([]AppRow, error) {
-	return s.store.ListVisible(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin())
+// WithTeamSimulator attaches a Keycloak Team access simulator for App owners/editors/admins.
+func (s *Service) WithTeamSimulator(sim TeamSimulator) *Service {
+	s.simulator = sim
+	return s
 }
 
-// GetDetail returns one visible App together with viewer-resolved function metadata.
+// ListVisible returns all Apps visible to viewer, annotated with viewer availability status.
+func (s *Service) ListVisible(ctx context.Context, viewer Viewer) ([]AppRow, error) {
+	rows, err := s.store.ListVisible(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin())
+	if err != nil {
+		return nil, err
+	}
+	cache := make(map[string]*ToolMetadata)
+	for i := range rows {
+		status, missingConns, missingTools := s.computeAvailability(ctx, &rows[i], viewer, cache)
+		rows[i].AccessStatus = status
+		rows[i].MissingConnections = missingConns
+		rows[i].MissingTools = missingTools
+	}
+	return rows, nil
+}
+
+// GetDetail returns one visible App together with viewer-resolved function metadata,
+// Member availability status, and (for owners/editors/admins) per-Team simulated access.
 func (s *Service) GetDetail(ctx context.Context, viewer Viewer, appID string) (*AppDetail, error) {
 	if !crypto.IsUUID(appID) {
 		return nil, errBadRequest("invalid app id")
@@ -442,7 +474,41 @@ func (s *Service) GetDetail(ctx context.Context, viewer Viewer, appID string) (*
 	if err != nil {
 		return nil, err
 	}
-	return &AppDetail{App: row, Functions: vfns}, nil
+	status, missingConns, missingTools := summarizeViewerFunctions(vfns)
+	row.AccessStatus = status
+	row.MissingConnections = missingConns
+	row.MissingTools = missingTools
+	detail := &AppDetail{
+		App:                row,
+		Functions:          vfns,
+		AccessStatus:       status,
+		MissingConnections: missingConns,
+		MissingTools:       missingTools,
+	}
+	if (row.CanEdit || viewer.IsAdmin()) && s.simulator != nil {
+		if sims, serr := s.simulator.SimulateAppTeams(ctx, viewer.OrgID, row.Functions); serr == nil {
+			detail.TeamAccess = sims
+		}
+	}
+	return detail, nil
+}
+
+// SimulateTeamAccess runs a Keycloak Team access simulation for an App's owner, editor, or Org Admin.
+func (s *Service) SimulateTeamAccess(ctx context.Context, viewer Viewer, appID string) ([]TeamAppSimulation, error) {
+	if !crypto.IsUUID(appID) {
+		return nil, errBadRequest("invalid app id")
+	}
+	row, err := s.store.GetVisible(ctx, viewer.OrgID, appID, viewer.UserID, viewer.IsAdmin())
+	if err != nil {
+		return nil, err
+	}
+	if !row.CanEdit && !viewer.IsAdmin() {
+		return nil, errForbidden("only app owners, editors, or admins can simulate team access")
+	}
+	if s.simulator == nil {
+		return []TeamAppSimulation{}, nil
+	}
+	return s.simulator.SimulateAppTeams(ctx, viewer.OrgID, row.Functions)
 }
 
 // Page returns the raw HTML and SHA-256 of a visible App's latest version.
@@ -519,6 +585,14 @@ func (s *Service) publishInternal(ctx context.Context, viewer Viewer, in Publish
 				problems = append(problems, fmt.Sprintf(
 					"%s (%s/%s): class %q is weaker than the tool's %q; only the raw api tool takes a lower class",
 					fn.Name, fn.Integration, fn.Tool, fn.Class, meta.Class,
+				))
+				continue
+			}
+			effClass := AppFunctionClass(fn, meta.Class, meta.RawName)
+			if effClass != ClassRead || meta.AlwaysAsk {
+				problems = append(problems, fmt.Sprintf(
+					"%s (%s/%s): apps may only use safe read-only tools (got %s; write, admin, and always-ask tools are not allowed in apps)",
+					fn.Name, fn.Integration, fn.Tool, effClass,
 				))
 			}
 		}
@@ -774,11 +848,12 @@ func (s *Service) executeFunctionCall(
 	return res, nil
 }
 
-// CallFunction executes one App data function on behalf of viewer from a browser/iframe page:
+// CallFunction executes one safe App data function on behalf of viewer from a browser/iframe page:
 //  1. Enforces App visibility (owner / shared viewer / Team grant).
 //  2. Validates and binds parameters against the function's schema.
 //  3. Enforces viewer's OWN reach (sharing an App never lends author's reach).
-//  4. Enforces write/admin/alwaysAsk confirmation and version-scoped remembered grants.
+//  4. Enforces the safe-tools-only invariant: Apps never run write, admin, or always-ask tools and
+//     never display confirmation dialogs or standing grants.
 //  5. Enforces per-member per-App rate budget and 4 MiB response size cap.
 //  6. Dispatches through ToolInvoker and records an org audit event.
 func (s *Service) CallFunction(
@@ -787,47 +862,22 @@ func (s *Service) CallFunction(
 	appID string,
 	fnName string,
 	params map[string]any,
-	confirmed bool,
-	remember bool,
+	_ bool,
+	_ bool,
 ) (*ToolCallResult, error) {
 	rc, err := s.resolveFunctionCall(ctx, viewer, appID, fnName, params)
 	if err != nil {
 		return nil, err
 	}
-	if rc.needsApproval {
-		if confirmed && remember {
-			if err := s.store.Grant(ctx, rc.row.ID, viewer.UserID, rc.row.Version, rc.fn.Name); err != nil {
-				return nil, errInternal("failed to save function grant")
-			}
-		} else if !confirmed {
-			grants, err := s.store.Grants(ctx, rc.row.ID, viewer.UserID, rc.row.Version)
-			if err != nil {
-				return nil, errInternal("failed to check function grants")
-			}
-			if !grants[rc.fn.Name] {
-				return nil, errConflict(
-					"confirmation_required",
-					fmt.Sprintf("%s uses a tool that can change data and needs your confirmation", rc.fn.Name),
-					map[string]any{
-						"app_id":      rc.row.ID,
-						"app_version": rc.row.Version,
-						"function":    rc.fn.Name,
-						"integration": rc.fn.Integration,
-						"tool":        rc.fn.Tool,
-						"class":       string(rc.effClass),
-					},
-				)
-			}
-		}
+	if rc.effClass != ClassRead || rc.needsApproval {
+		return nil, errForbidden(fmt.Sprintf("%s uses a non-safe tool (%s); apps may only invoke safe read-only tools", rc.fn.Name, rc.effClass))
 	}
 	return s.executeFunctionCall(ctx, viewer, rc, "app", nil)
 }
 
-// ActorCallFunction executes one App data function on behalf of an Actor acting for viewer.
-// Read-class functions proceed directly while enforcing visibility, parameter binding, viewer reach,
-// and rate budget. Write, admin, and always-ask functions never honor browser confirmation flags
-// and never read or write browser app_grants; they require approvalVerified == true from a
-// verified Thread approval decision and otherwise fail closed with ErrApprovalRequired.
+// ActorCallFunction executes one safe App data function on behalf of an Actor acting for viewer.
+// Apps only allow safe read-only tools; write, admin, and always-ask tools are refused even if
+// previously published before a tool was reclassified.
 func (s *Service) ActorCallFunction(
 	ctx context.Context,
 	viewer Viewer,
@@ -840,18 +890,8 @@ func (s *Service) ActorCallFunction(
 	if err != nil {
 		return nil, err
 	}
-	if rc.needsApproval && !approvalVerified {
-		return nil, errApprovalRequired(
-			fmt.Sprintf("%s uses a %s tool and requires a verified Thread approval", rc.fn.Name, rc.effClass),
-			map[string]any{
-				"app_id":      rc.row.ID,
-				"app_version": rc.row.Version,
-				"function":    rc.fn.Name,
-				"integration": rc.fn.Integration,
-				"tool":        rc.fn.Tool,
-				"class":       string(rc.effClass),
-			},
-		)
+	if rc.effClass != ClassRead || rc.needsApproval {
+		return nil, errForbidden(fmt.Sprintf("%s uses a non-safe tool (%s); apps may only invoke safe read-only tools", rc.fn.Name, rc.effClass))
 	}
 	return s.executeFunctionCall(ctx, viewer, rc, "app_actor", map[string]any{
 		"approval_verified": approvalVerified,
@@ -888,10 +928,6 @@ func (s *Service) Delete(ctx context.Context, viewer Viewer, appID string, isWor
 }
 
 func (s *Service) viewerFunctions(ctx context.Context, row *AppRow, viewer Viewer) ([]ViewerFunction, error) {
-	grants, err := s.store.Grants(ctx, row.ID, viewer.UserID, row.Version)
-	if err != nil {
-		return nil, err
-	}
 	out := make([]ViewerFunction, 0, len(row.Functions))
 	for _, fn := range row.Functions {
 		params := fn.Params
@@ -909,7 +945,8 @@ func (s *Service) viewerFunctions(ctx context.Context, row *AppRow, viewer Viewe
 			Tool:        fn.Tool,
 			Params:      params,
 			Args:        args,
-			Granted:     grants[fn.Name],
+			Confirm:     false,
+			Granted:     false,
 		}
 		if s.invoker == nil {
 			reason := "gateway tool runtime is not configured"
@@ -919,11 +956,30 @@ func (s *Service) viewerFunctions(ctx context.Context, row *AppRow, viewer Viewe
 			continue
 		}
 		meta, err := s.invoker.CheckReach(ctx, viewer, fn.Integration, fn.Tool)
-		if err != nil || meta == nil || !meta.Available {
+		if err != nil || meta == nil {
 			reason := "unavailable"
 			if err != nil {
 				reason = err.Error()
-			} else if meta != nil && meta.Reason != "" {
+			}
+			vf.Available = false
+			vf.Reason = &reason
+			out = append(out, vf)
+			continue
+		}
+		if meta.NeedsConnection {
+			reason := "connect your personal account in Connections to use this app"
+			if meta.Reason != "" {
+				reason = meta.Reason
+			}
+			vf.Available = false
+			vf.NeedsConnection = true
+			vf.Reason = &reason
+			out = append(out, vf)
+			continue
+		}
+		if !meta.Available {
+			reason := "unavailable"
+			if meta.Reason != "" {
 				reason = meta.Reason
 			}
 			vf.Available = false
@@ -934,9 +990,111 @@ func (s *Service) viewerFunctions(ctx context.Context, row *AppRow, viewer Viewe
 		effClass := AppFunctionClass(fn, meta.Class, meta.RawName)
 		clsStr := string(effClass)
 		vf.Class = &clsStr
+		if effClass != ClassRead || meta.AlwaysAsk {
+			reason := "apps may only use safe read-only tools"
+			vf.Available = false
+			vf.Reason = &reason
+			out = append(out, vf)
+			continue
+		}
 		vf.Available = true
-		vf.Confirm = effClass != ClassRead || meta.AlwaysAsk
+		vf.Confirm = false
 		out = append(out, vf)
 	}
 	return out, nil
+}
+
+func summarizeViewerFunctions(vfns []ViewerFunction) (status string, missingConns []string, missingTools []string) {
+	if len(vfns) == 0 {
+		return "ready", nil, nil
+	}
+	connSet := map[string]struct{}{}
+	toolSet := map[string]struct{}{}
+	for _, vf := range vfns {
+		if vf.Available {
+			continue
+		}
+		if vf.NeedsConnection {
+			connSet[vf.Integration] = struct{}{}
+		} else {
+			toolSet[vf.Integration+"/"+vf.Tool] = struct{}{}
+		}
+	}
+	for k := range connSet {
+		missingConns = append(missingConns, k)
+	}
+	for k := range toolSet {
+		missingTools = append(missingTools, k)
+	}
+	sort.Strings(missingConns)
+	sort.Strings(missingTools)
+	switch {
+	case len(missingTools) > 0:
+		return "unavailable", missingConns, missingTools
+	case len(missingConns) > 0:
+		return "needs_connection", missingConns, nil
+	default:
+		return "ready", nil, nil
+	}
+}
+
+func (s *Service) computeAvailability(ctx context.Context, row *AppRow, viewer Viewer, cache map[string]*ToolMetadata) (string, []string, []string) {
+	if len(row.Functions) == 0 {
+		return "ready", nil, nil
+	}
+	if s.invoker == nil {
+		missing := make([]string, 0, len(row.Functions))
+		for _, fn := range row.Functions {
+			missing = append(missing, fn.Integration+"/"+fn.Tool)
+		}
+		sort.Strings(missing)
+		return "unavailable", nil, missing
+	}
+	connSet := map[string]struct{}{}
+	toolSet := map[string]struct{}{}
+	for _, fn := range row.Functions {
+		key := fn.Integration + "\x00" + fn.Tool
+		meta, seen := cache[key]
+		if !seen {
+			m, err := s.invoker.CheckReach(ctx, viewer, fn.Integration, fn.Tool)
+			if err != nil {
+				m = &ToolMetadata{Integration: fn.Integration, Tool: fn.Tool, Available: false, Reason: err.Error()}
+			}
+			cache[key] = m
+			meta = m
+		}
+		if meta == nil {
+			toolSet[fn.Integration+"/"+fn.Tool] = struct{}{}
+			continue
+		}
+		if meta.NeedsConnection {
+			connSet[fn.Integration] = struct{}{}
+			continue
+		}
+		if !meta.Available {
+			toolSet[fn.Integration+"/"+fn.Tool] = struct{}{}
+			continue
+		}
+		effClass := AppFunctionClass(fn, meta.Class, meta.RawName)
+		if effClass != ClassRead || meta.AlwaysAsk {
+			toolSet[fn.Integration+"/"+fn.Tool] = struct{}{}
+		}
+	}
+	var missingConns, missingTools []string
+	for k := range connSet {
+		missingConns = append(missingConns, k)
+	}
+	for k := range toolSet {
+		missingTools = append(missingTools, k)
+	}
+	sort.Strings(missingConns)
+	sort.Strings(missingTools)
+	switch {
+	case len(missingTools) > 0:
+		return "unavailable", missingConns, missingTools
+	case len(missingConns) > 0:
+		return "needs_connection", missingConns, nil
+	default:
+		return "ready", nil, nil
+	}
 }

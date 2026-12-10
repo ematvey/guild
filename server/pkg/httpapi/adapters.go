@@ -20,6 +20,7 @@ import (
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/hub"
 	"guild.dev/server/pkg/kagent"
 	"guild.dev/server/pkg/machines"
@@ -1113,6 +1114,7 @@ func buildSnapshotProviders(
 	analyticsStore *analytics.Store,
 	liveHub *hub.LiveHub,
 	kagentRuntime *kagent.Runtime,
+	gwClient *gateway.Client,
 ) hub.SnapshotProviders {
 	return hub.SnapshotProviders{
 		OrgIdentity: func(ctx context.Context, orgID string) (*org.Identity, error) {
@@ -1150,6 +1152,34 @@ func buildSnapshotProviders(
 				return nil, err
 			}
 			return json.Marshal(u.Info())
+		},
+		MemberConnections: func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error) {
+			if gwClient == nil || authStore == nil {
+				return 0, json.RawMessage("[]"), nil
+			}
+			u, err := authStore.GetUser(ctx, userID)
+			if err != nil || u == nil {
+				return 0, json.RawMessage("[]"), nil
+			}
+			sum, err := gwClient.MemberConnections(ctx, gateway.CallerIdentity{
+				OrgID:  orgID,
+				UserID: userID,
+				Email:  u.Email,
+				Role:   u.Role,
+				Teams:  memberTeamsFromDB(ctx, pool, orgID, userID),
+			})
+			if err != nil || sum == nil {
+				return 0, json.RawMessage("[]"), nil
+			}
+			conns := sum.Connections
+			if conns == nil {
+				conns = []gateway.MemberConnectionView{}
+			}
+			raw, err := json.Marshal(conns)
+			if err != nil {
+				return 0, nil, err
+			}
+			return sum.RequiredMissingCount, raw, nil
 		},
 		Projects: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, error) {
 			if projectsStore == nil {

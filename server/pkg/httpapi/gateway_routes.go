@@ -1,0 +1,200 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/apps"
+	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/gateway"
+)
+
+// gatewayAppsAdapter bridges guild-gateway's internal safe App tool check/invoke and
+// Keycloak Team access simulation endpoints into apps.ToolInvoker and apps.TeamSimulator.
+type gatewayAppsAdapter struct {
+	client *gateway.Client
+	pool   *pgxpool.Pool
+}
+
+func (a *gatewayAppsAdapter) caller(ctx context.Context, v apps.Viewer) gateway.CallerIdentity {
+	return gateway.CallerIdentity{
+		OrgID:  v.OrgID,
+		UserID: v.UserID,
+		Email:  v.Email,
+		Role:   v.Role,
+		Teams:  memberTeamsFromDB(ctx, a.pool, v.OrgID, v.UserID),
+		IsBot:  false,
+	}
+}
+
+func (a *gatewayAppsAdapter) CheckReach(ctx context.Context, viewer apps.Viewer, integration, tool string) (*apps.ToolMetadata, error) {
+	res, err := a.client.CheckAppTool(ctx, a.caller(ctx, viewer), integration, tool)
+	if err != nil {
+		return &apps.ToolMetadata{
+			Integration: integration,
+			Tool:        tool,
+			Available:   false,
+			Reason:      err.Error(),
+		}, nil
+	}
+	cls := apps.ClassWrite
+	if apps.IsToolClass(res.Class) {
+		cls = apps.ToolClass(res.Class)
+	}
+	return &apps.ToolMetadata{
+		Integration:      res.Integration,
+		IntegrationLabel: res.IntegrationLabel,
+		Tool:             res.Tool,
+		RawName:          res.RawName,
+		Class:            cls,
+		AlwaysAsk:        res.AlwaysAsk,
+		Available:        res.Available,
+		NeedsConnection:  res.NeedsConnection,
+		Reason:           res.Reason,
+	}, nil
+}
+
+func (a *gatewayAppsAdapter) Invoke(ctx context.Context, viewer apps.Viewer, integration, tool string, args map[string]any) (*apps.ToolCallResult, error) {
+	ok, content, errMsg, err := a.client.InvokeAppTool(ctx, a.caller(ctx, viewer), integration, tool, args)
+	if err != nil {
+		return &apps.ToolCallResult{OK: false, Error: err.Error()}, nil
+	}
+	if !ok {
+		return &apps.ToolCallResult{OK: false, Error: errMsg}, nil
+	}
+	return &apps.ToolCallResult{
+		OK:      true,
+		Content: content,
+		Meta:    map[string]any{"integration": integration, "tool": tool},
+	}, nil
+}
+
+func (a *gatewayAppsAdapter) SimulateAppTeams(ctx context.Context, orgID string, fns []apps.AppFunction) ([]apps.TeamAppSimulation, error) {
+	reqs := make([]gateway.AppToolRequirement, 0, len(fns))
+	for _, fn := range fns {
+		reqs = append(reqs, gateway.AppToolRequirement{
+			Integration: fn.Integration,
+			Tool:        fn.Tool,
+		})
+	}
+	sims, err := a.client.SimulateAppTeams(ctx, orgID, reqs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]apps.TeamAppSimulation, 0, len(sims))
+	for _, s := range sims {
+		blocks := make([]apps.ToolCheckFailure, 0, len(s.BlockingTools))
+		for _, b := range s.BlockingTools {
+			blocks = append(blocks, apps.ToolCheckFailure{
+				Integration: b.Integration,
+				Tool:        b.Tool,
+				Reason:      b.Reason,
+			})
+		}
+		out = append(out, apps.TeamAppSimulation{
+			TeamID:              s.TeamID,
+			TeamName:            s.TeamName,
+			MemberCount:         s.MemberCount,
+			Status:              s.Status,
+			RequiredConnections: s.RequiredConnections,
+			BlockingTools:       blocks,
+		})
+	}
+	return out, nil
+}
+
+func memberTeamsFromDB(ctx context.Context, pool *pgxpool.Pool, orgID, userID string) []string {
+	if pool == nil || orgID == "" || userID == "" {
+		return nil
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT t.name
+		FROM teams t
+		JOIN team_members tm ON tm.team_id = t.id
+		WHERE t.org_id = $1::uuid AND tm.user_id = $2::uuid
+		ORDER BY t.name ASC
+	`, orgID, userID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var teams []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err == nil && name != "" {
+			teams = append(teams, name)
+		}
+	}
+	return teams
+}
+
+func callerFromContext(ctx context.Context, pool *pgxpool.Pool) *gateway.CallerIdentity {
+	u := auth.UserFromContext(ctx)
+	if u == nil {
+		return nil
+	}
+	return &gateway.CallerIdentity{
+		OrgID:  u.OrgID,
+		UserID: u.ID,
+		Email:  u.Email,
+		Role:   u.Role,
+		Teams:  memberTeamsFromDB(ctx, pool, u.OrgID, u.ID),
+		IsBot:  false,
+	}
+}
+
+func registerGatewayAPIRoutes(
+	apiMux *http.ServeMux,
+	gwClient *gateway.Client,
+	pool *pgxpool.Pool,
+	requireUser func(http.Handler) http.Handler,
+	requireAdmin func(http.Handler) http.Handler,
+) {
+	notConfigured := func(w http.ResponseWriter) {
+		WriteError(w, http.StatusServiceUnavailable, "gateway_unavailable", "guild-gateway is not configured")
+	}
+
+	// Admin Control Center Integrations, Catalog, Access Matrix, Audit, & LLM Gateway routes.
+	apiMux.Handle("/api/v1/control/gateway/", requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gwClient == nil {
+			notConfigured(w)
+			return
+		}
+		suffix := strings.TrimPrefix(r.URL.Path, "/api/v1/control/gateway")
+		targetPath := "/api/v1/gateway" + suffix
+		gwClient.ProxyRequest(w, r, targetPath, callerFromContext(r.Context(), pool))
+	})))
+
+	// Member Connections & Onboarding routes.
+	memberConnectionsHandler := requireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gwClient == nil {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/connections" {
+				WriteJSON(w, http.StatusOK, gateway.MemberConnectionsSummary{
+					RequiredMissingCount: 0,
+					Connections:          []gateway.MemberConnectionView{},
+				})
+				return
+			}
+			notConfigured(w)
+			return
+		}
+		suffix := strings.TrimPrefix(r.URL.Path, "/api/v1/connections")
+		targetPath := "/api/v1/gateway/connections" + suffix
+		gwClient.ProxyRequest(w, r, targetPath, callerFromContext(r.Context(), pool))
+	}))
+	apiMux.Handle("/api/v1/connections", memberConnectionsHandler)
+	apiMux.Handle("/api/v1/connections/", memberConnectionsHandler)
+}
+
+func isPublicGatewayPath(path string) bool {
+	if path == "/oauth/mcp/callback" || path == "/mcp" || strings.HasPrefix(path, "/mcp/") {
+		return true
+	}
+	switch path {
+	case "/v1/models", "/v1/chat/completions", "/v1/responses", "/v1/messages":
+		return true
+	}
+	return false
+}

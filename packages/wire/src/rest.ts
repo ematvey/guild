@@ -547,6 +547,49 @@ export interface App {
   functions: AppFunction[];
   created_at: string;
   updated_at: string;
+  /** Viewer's computed ability to run this App's safe data functions. */
+  access_status?: "ready" | "needs_connection" | "unavailable";
+  /** Per-user OAuth integration slugs the viewer must connect to run this App. */
+  missing_connections?: string[];
+  /** Integration/tool pairs unavailable to the viewer. */
+  missing_tools?: string[];
+}
+
+/** One personal or org-managed Integration connection status for the signed-in Member. */
+export interface MemberConnection {
+  integration: string;
+  kind: string;
+  label: string;
+  mode: "per_user_oauth" | "shared";
+  icon_url?: string;
+  description?: string;
+  required: boolean;
+  required_teams?: string[];
+  status: "connected" | "not_connected" | "expired" | "error" | "org_managed";
+  account_label?: string;
+  last_error?: string;
+  connected_at?: string | null;
+  ceiling: string;
+  tool_count: number;
+  static_oauth_required?: boolean;
+  oauth_configured: boolean;
+}
+
+/** One blocking tool in an App owner's Team access simulation. */
+export interface ToolCheckFailure {
+  integration: string;
+  tool: string;
+  reason: string;
+}
+
+/** One Keycloak Team's simulated ability to run an App's safe data functions. */
+export interface TeamAppSimulation {
+  team_id: string;
+  team_name: string;
+  member_count: number;
+  status: "ready" | "requires_user_connection" | "blocked";
+  required_connections: string[];
+  blocking_tools: ToolCheckFailure[];
 }
 
 export interface SkillCatalogItem {

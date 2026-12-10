@@ -1,0 +1,191 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Client is the thin HTTP client used by guild-server to talk to the separate guild-gateway
+// pod set. guild-server never decrypts provider keys, org connector secrets, or Member OAuth tokens.
+type Client struct {
+	baseURL      string
+	internalKey  string
+	publicOrigin string
+	httpClient   *http.Client
+	proxy        *httputil.ReverseProxy
+}
+
+// NewClient constructs a guild-gateway HTTP client/proxy. Returns nil if baseURL is empty.
+func NewClient(baseURL, internalKey, publicOrigin string) *Client {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return nil
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return nil
+	}
+	rp := httputil.NewSingleHostReverseProxy(parsed)
+	return &Client{
+		baseURL:      baseURL,
+		internalKey:  internalKey,
+		publicOrigin: strings.TrimRight(strings.TrimSpace(publicOrigin), "/"),
+		httpClient:   &http.Client{Timeout: 35 * time.Second},
+		proxy:        rp,
+	}
+}
+
+// ProxyRequest forwards an HTTP request to guild-gateway at targetPath, stamping verified caller headers.
+func (c *Client) ProxyRequest(w http.ResponseWriter, r *http.Request, targetPath string, caller *CallerIdentity) {
+	clone := r.Clone(r.Context())
+	clone.URL.Path = targetPath
+	clone.Header.Del("X-Guild-Gateway-Key")
+	clone.Header.Del("X-Guild-Org-ID")
+	clone.Header.Del("X-Guild-User-ID")
+	clone.Header.Del("X-Guild-User-Email")
+	clone.Header.Del("X-Guild-User-Role")
+	clone.Header.Del("X-Guild-User-Teams")
+	if c.internalKey != "" {
+		clone.Header.Set("X-Guild-Gateway-Key", c.internalKey)
+	}
+	if c.publicOrigin != "" {
+		clone.Header.Set("X-Guild-Public-Origin", c.publicOrigin)
+	}
+	if caller != nil {
+		clone.Header.Set("X-Guild-Org-ID", caller.OrgID)
+		clone.Header.Set("X-Guild-User-ID", caller.UserID)
+		clone.Header.Set("X-Guild-User-Email", caller.Email)
+		clone.Header.Set("X-Guild-User-Role", caller.Role)
+		if len(caller.Teams) > 0 {
+			clone.Header.Set("X-Guild-User-Teams", strings.Join(caller.Teams, ","))
+		}
+	}
+	c.proxy.ServeHTTP(w, clone)
+}
+
+func (c *Client) postJSON(ctx context.Context, path string, in any, out any) error {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.internalKey != "" {
+		req.Header.Set("X-Guild-Gateway-Key", c.internalKey)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("guild-gateway %s returned HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if out != nil && len(body) > 0 {
+		return json.Unmarshal(body, out)
+	}
+	return nil
+}
+
+// CheckAppTool calls /internal/app-tool-check on guild-gateway.
+func (c *Client) CheckAppTool(ctx context.Context, caller CallerIdentity, integration, tool string) (*AppToolCheckResult, error) {
+	var out AppToolCheckResult
+	err := c.postJSON(ctx, "/internal/app-tool-check", map[string]any{
+		"org_id":      caller.OrgID,
+		"user_id":     caller.UserID,
+		"email":       caller.Email,
+		"role":        caller.Role,
+		"teams":       caller.Teams,
+		"integration": integration,
+		"tool":        tool,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// InvokeAppTool calls /internal/app-tool-call on guild-gateway.
+func (c *Client) InvokeAppTool(ctx context.Context, caller CallerIdentity, integration, tool string, args map[string]any) (ok bool, content, errMsg string, err error) {
+	var out struct {
+		OK      bool   `json:"ok"`
+		Content string `json:"content"`
+		Error   string `json:"error"`
+	}
+	err = c.postJSON(ctx, "/internal/app-tool-call", map[string]any{
+		"org_id":      caller.OrgID,
+		"user_id":     caller.UserID,
+		"email":       caller.Email,
+		"role":        caller.Role,
+		"teams":       caller.Teams,
+		"integration": integration,
+		"tool":        tool,
+		"args":        args,
+	}, &out)
+	return out.OK, out.Content, out.Error, err
+}
+
+// SimulateAppTeams calls /internal/app-team-simulate on guild-gateway.
+func (c *Client) SimulateAppTeams(ctx context.Context, orgID string, reqs []AppToolRequirement) ([]TeamAppSimulation, error) {
+	var out struct {
+		Teams []TeamAppSimulation `json:"teams"`
+	}
+	err := c.postJSON(ctx, "/internal/app-team-simulate", map[string]any{
+		"org_id":       orgID,
+		"requirements": reqs,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Teams, nil
+}
+
+// MemberConnections fetches a Member's live Connections & Onboarding summary from guild-gateway.
+func (c *Client) MemberConnections(ctx context.Context, caller CallerIdentity) (*MemberConnectionsSummary, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/gateway/connections", nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.internalKey != "" {
+		req.Header.Set("X-Guild-Gateway-Key", c.internalKey)
+	}
+	req.Header.Set("X-Guild-Org-ID", caller.OrgID)
+	req.Header.Set("X-Guild-User-ID", caller.UserID)
+	req.Header.Set("X-Guild-User-Email", caller.Email)
+	req.Header.Set("X-Guild-User-Role", caller.Role)
+	if len(caller.Teams) > 0 {
+		req.Header.Set("X-Guild-User-Teams", strings.Join(caller.Teams, ","))
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("guild-gateway connections returned HTTP %d", resp.StatusCode)
+	}
+	var out MemberConnectionsSummary
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

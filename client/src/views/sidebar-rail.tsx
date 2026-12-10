@@ -10,6 +10,7 @@ import {
   Settings,
   LayoutGrid,
   Package,
+  Plug,
 } from "lucide-react";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@guild/ui/components/dropdown-menu";
 import { Button } from "@guild/ui/components/button";
@@ -74,14 +75,18 @@ export function WorkNavigation({
   onNewChat,
   onSearch,
   onProjects,
+  onConnections,
+  requiredConnectionsCount = 0,
   onTabChange,
   onOpenRoutines,
   showNewChatShortcut = true,
 }: {
-  active: RailTab | "routines" | "projects";
+  active: RailTab | "routines" | "projects" | "connections";
   onNewChat: () => void;
   onSearch: () => void;
   onProjects: () => void;
+  onConnections?: () => void;
+  requiredConnectionsCount?: number;
   onTabChange: (tab: RailTab) => void;
   onOpenRoutines?: () => void;
   showNewChatShortcut?: boolean;
@@ -92,12 +97,19 @@ export function WorkNavigation({
     { label: "Search", icon: Search, open: onSearch },
     { id: "projects", label: "Projects", icon: Folder, open: onProjects },
     { id: "apps", label: "Apps", icon: LayoutGrid, open: () => onTabChange("apps") },
+    {
+      id: "connections",
+      label: "Connections",
+      icon: Plug,
+      open: onConnections,
+      badge: requiredConnectionsCount > 0 ? requiredConnectionsCount : undefined,
+    },
     { id: "routines", label: "Scheduled tasks", icon: CalendarClock, open: onOpenRoutines },
     { id: "skills", label: "Customize", icon: Package, open: () => onTabChange("skills") },
   ];
   return (
     <nav aria-label="Guild navigation" className="shrink-0 space-y-0.5 pl-1.5 pr-0.5 pb-4 pt-1">
-      {items.map(({ id, label, icon: Icon, open }) => (
+      {items.map(({ id, label, icon: Icon, open, badge }) => (
         <Button
           key={label}
           variant="ghost"
@@ -109,7 +121,15 @@ export function WorkNavigation({
           disabled={!open}
         >
           <Icon aria-hidden="true" />
-          {label}
+          <span className="truncate">{label}</span>
+          {badge !== undefined && (
+            <span
+              aria-label={`${badge} required integrations not connected`}
+              className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-2xs font-semibold leading-none text-amber-950"
+            >
+              {badge}
+            </span>
+          )}
           {label === "New" && newChatShortcut && (
             <kbd className="invisible ml-2 whitespace-nowrap font-sans text-muted-foreground group-[&:hover]:visible group-focus-visible:visible">
               {newChatShortcut}

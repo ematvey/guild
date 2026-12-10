@@ -649,5 +649,23 @@
     "tokens": null,
     "usage_model": null,
     "usage_model_alias": null
+  },
+  {
+    "type": "member_connections",
+    "required_missing_count": 1,
+    "connections": [
+      {
+        "integration": "github",
+        "kind": "github",
+        "label": "GitHub",
+        "mode": "per_user_oauth",
+        "required": true,
+        "required_teams": ["engineering"],
+        "status": "not_connected",
+        "ceiling": "write",
+        "tool_count": 6,
+        "oauth_configured": true
+      }
+    ]
   }
 ]

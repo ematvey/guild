@@ -54,3 +54,16 @@ managedAgent:
     namespace: agentgateway-system
     listener: mcp
     port: 4002
+# Semi-independent Guild Gateway pod set (Integrations, per-user OAuth 2.1, Hosted LLM Gateway).
+# Owns its own encryption key (GUILD_GATEWAY_MASTER_KEY_HEX in gateway.secretName); guild-server
+# never mounts gateway.secretName in full and only reads GUILD_GATEWAY_INTERNAL_KEY.
+gateway:
+  enabled: false
+  image: ""
+  replicas: 1
+  secretName: guild-gateway
+  oidcIssuer: ""
+  oidcJwksUrl: ""
+  allowPrivateMcp: true
+  allowedHosts: ""
+  extraEgress: []
