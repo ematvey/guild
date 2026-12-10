@@ -1040,7 +1040,9 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		t.Fatalf("expected bot to see only [crm_list_records], got %+v", botTools)
 	}
 
-	// 11. Test tool_overrides fallthrough: deny list_records on extended -> aliceExtendedJWT falls through to basic!
+	// 11. Test strict single-connection tool_overrides isolation: denying list_records on extended
+	// strictly blocks list_records for aliceExtendedJWT (NO fallthrough to lower-priority basic),
+	// while Bob (whose single winning connection is basic) still calls list_records via basic.
 	status, _ = doJSON(http.MethodPut, "/api/v1/gateway/integrations/crm/connections/extended", adminJWT, map[string]any{
 		"label":            "Extended Write",
 		"priority":         200,
@@ -1056,9 +1058,13 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		t.Fatalf("update extended tool_overrides failed: %d", status)
 	}
 	beforeBasic := basicCalls.Load()
-	_ = mcpCall("/mcp/crm", aliceExtendedJWT, nil, "tools/call", map[string]any{"name": "list_records"})
-	if basicCalls.Load() != beforeBasic+1 {
-		t.Fatalf("expected list_records blocked on extended to fall through to basic")
+	blockedOnExt := mcpCall("/mcp/crm", aliceExtendedJWT, nil, "tools/call", map[string]any{"name": "list_records"})
+	if _, hasErr := blockedOnExt["error"]; !hasErr || basicCalls.Load() != beforeBasic {
+		t.Fatalf("expected list_records blocked on winning extended connection without falling back to basic (basicCalls=%d->%d), got %+v", beforeBasic, basicCalls.Load(), blockedOnExt)
+	}
+	bobStillBasic := mcpCall("/mcp/crm", bobJWT, nil, "tools/call", map[string]any{"name": "list_records"})
+	if _, hasErr := bobStillBasic["error"]; hasErr || basicCalls.Load() != beforeBasic+1 {
+		t.Fatalf("expected bob (winning basic) to still call list_records via basic, got %+v", bobStillBasic)
 	}
 
 	// 12. Test Access Tester API (directory, user evaluation, admin override, team evaluation).
@@ -1153,16 +1159,46 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		t.Fatalf("expected 401 on invalid HMAC signature, got %d", tamperResp.StatusCode)
 	}
 
-	// 14. Test SimulateAppTeams evaluates synced members' oidc_roles against layered connections.
+	// 14. Test SimulateAppTeams evaluates synced members' oidc_roles under strict single-winning-connection:
+	//     while extended blocks list_records via tool_overrides, engineering (Alice, winning extended) needs personal,
+	//     whereas sales (Bob, winning basic) is ready; once override is cleared, both teams are ready!
 	sims, err := gwClient.SimulateAppTeams(ctx, org.orgID, []gateway.AppToolRequirement{
 		{Integration: "crm", Tool: "list_records"},
 	})
 	if err != nil {
-		t.Fatalf("SimulateAppTeams: %v", err)
+		t.Fatalf("SimulateAppTeams (with override): %v", err)
+	}
+	for _, s := range sims {
+		if s.TeamName == "sales" && s.Status != "ready" {
+			t.Fatalf("expected sales ready via basic, got %+v", s)
+		}
+		if s.TeamName == "engineering" && s.Status != "requires_user_connection" {
+			t.Fatalf("expected engineering requires_user_connection while extended blocks list_records, got %+v", s)
+		}
+	}
+	status, _ = doJSON(http.MethodPut, "/api/v1/gateway/integrations/crm/connections/extended", adminJWT, map[string]any{
+		"label":            "Extended Write",
+		"priority":         200,
+		"enabled":          true,
+		"url_override":     extendedMCP.URL,
+		"ceiling":          "write",
+		"audience_mode":    "roles",
+		"allowed_roles":    []string{},
+		"allow_autonomous": false,
+		"tool_overrides":   map[string]bool{},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("clear extended tool_overrides failed: %d", status)
+	}
+	sims, err = gwClient.SimulateAppTeams(ctx, org.orgID, []gateway.AppToolRequirement{
+		{Integration: "crm", Tool: "list_records"},
+	})
+	if err != nil {
+		t.Fatalf("SimulateAppTeams (cleared): %v", err)
 	}
 	for _, s := range sims {
 		if s.Status != "ready" {
-			t.Fatalf("expected team %s ready via org-wide basic read connection, got %+v", s.TeamName, s)
+			t.Fatalf("expected team %s ready once extended allows list_records, got %+v", s.TeamName, s)
 		}
 	}
 
@@ -1302,6 +1338,9 @@ func TestActorMCPVerifiedHeaders(t *testing.T) {
 			Ceiling:      "write",
 			AudienceMode: "roles",
 			AllowedRoles: []string{"mcp:crm:personal"},
+		},
+		ToolCuration: map[string]gateway.ToolCuration{
+			"delete_item": {Class: "write"},
 		},
 		SharedConnections: []gateway.UpsertSharedConnectionInput{
 			{
@@ -1489,5 +1528,469 @@ func TestActorMCPVerifiedHeaders(t *testing.T) {
 	}
 	if personalCalls.Load() != 1 || extCalls.Load() != 1 {
 		t.Fatalf("bot must never invoke personal (%d) or non-autonomous extended (%d) upstream", personalCalls.Load(), extCalls.Load())
+	}
+}
+
+func TestPersonalConnectionDistinctToolsAndSchemas(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	// Give Alice the extended shared role in DB too so Access Tester matches JWT.
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = $1 WHERE id = $2`,
+		[]string{"mcp:billing:extended"}, org.aliceID); err != nil {
+		t.Fatalf("update alice oidc_roles: %v", err)
+	}
+
+	startCustomMCP := func(expectedAuth, tag string, tools []map[string]any) (*httptest.Server, *atomic.Int32, *atomic.Int32) {
+		var listCalls, callCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != expectedAuth {
+				http.Error(w, "unauthorized "+tag, http.StatusUnauthorized)
+				return
+			}
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "bad json", http.StatusBadRequest)
+				return
+			}
+			if req.Method == "notifications/initialized" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch req.Method {
+			case "initialize":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{
+						"protocolVersion": mcp.ProtocolVersion,
+						"capabilities":    map[string]any{"tools": map[string]any{}},
+						"serverInfo":      map[string]string{"name": tag, "version": "1.0.0"},
+					},
+				})
+			case "tools/list":
+				listCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{"tools": tools},
+				})
+			case "tools/call":
+				callCalls.Add(1)
+				var p struct {
+					Name string `json:"name"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{
+						"content": []map[string]any{{"type": "text", "text": tag + ":" + p.Name}},
+					},
+				})
+			default:
+				http.Error(w, "unknown method", http.StatusBadRequest)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &listCalls, &callCalls
+	}
+
+	basicMCP, _, basicCalls := startCustomMCP("Bearer basic-key", "basic", []map[string]any{
+		{
+			"name":        "shared_read",
+			"description": "Basic read tool",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"query": map[string]any{"type": "string"}},
+			},
+			"annotations": map[string]any{"readOnlyHint": true},
+		},
+		{
+			"name":        "basic_only",
+			"description": "Tool present only on basic shared connection",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"id": map[string]any{"type": "string"}},
+			},
+			"annotations": map[string]any{"readOnlyHint": true},
+		},
+	})
+
+	extendedMCP, _, extendedCalls := startCustomMCP("Bearer extended-key", "extended", []map[string]any{
+		{
+			"name":        "shared_read",
+			"description": "Extended read tool",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query":          map[string]any{"type": "string"},
+					"include_hidden": map[string]any{"type": "boolean"},
+				},
+			},
+			"annotations": map[string]any{"readOnlyHint": true},
+		},
+		{
+			"name":        "extended_only",
+			"description": "Tool present only on extended shared connection",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"scope": map[string]any{"type": "string"}},
+			},
+			"annotations": map[string]any{"readOnlyHint": true},
+		},
+	})
+
+	personalMCP, personalListCalls, personalCalls := startCustomMCP("Bearer alice-oauth-token", "personal", []map[string]any{
+		{
+			"name":        "list_accounts",
+			"description": "List available personal accounts",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"limit": map[string]any{"type": "integer"}},
+			},
+			"annotations": map[string]any{"readOnlyHint": true},
+		},
+		{
+			"name":        "shared_read",
+			"description": "Personal read tool requiring account context",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query":           map[string]any{"type": "string"},
+					"account_context": map[string]any{"type": "string"},
+				},
+				"required": []string{"account_context"},
+			},
+			"annotations": map[string]any{"readOnlyHint": true},
+		},
+	})
+
+	p100, p200 := 100, 200
+	enabledTrue := true
+	_, err = store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "billing",
+		Kind:    "custom",
+		Label:   "Billing MCP",
+		URL:     basicMCP.URL,
+		Enabled: true,
+		MemberAuth: &gateway.MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_dcr",
+			URLOverride:  personalMCP.URL,
+			Ceiling:      "write",
+			AudienceMode: "org",
+		},
+		SharedConnections: []gateway.UpsertSharedConnectionInput{
+			{
+				Name:            "basic",
+				Label:           "Basic Shared",
+				Priority:        &p100,
+				Enabled:         &enabledTrue,
+				URLOverride:     basicMCP.URL,
+				Ceiling:         "read",
+				AudienceMode:    "org",
+				AllowAutonomous: true,
+				Secrets:         map[string]string{"Authorization": "Bearer basic-key"},
+			},
+			{
+				Name:            "extended",
+				Label:           "Extended Shared",
+				Priority:        &p200,
+				Enabled:         &enabledTrue,
+				URLOverride:     extendedMCP.URL,
+				Ceiling:         "write",
+				AudienceMode:    "roles",
+				AllowedRoles:    []string{"mcp:billing:extended"},
+				AllowAutonomous: false,
+				Secrets:         map[string]string{"Authorization": "Bearer extended-key"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("upsert billing: %v", err)
+	}
+
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	const internalKey = "test-distinct-tools-key"
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:     internalKey,
+		PublicOrigin:    "https://guild.example.com",
+		DefaultOrgID:    org.orgID,
+		OIDCIssuer:      iss,
+		OIDCJWKSURL:     jwksURL,
+		OIDCRolesClaim:  "realm_access.roles",
+		OIDCAdminRole:   "guild-admin",
+		OIDCGroupsClaim: "groups",
+		URLPolicy:       mcp.URLPolicy{AllowPrivate: true},
+		StateSecret:     "test-state-secret",
+	})
+	gwSrv := httptest.NewServer(gw)
+	t.Cleanup(gwSrv.Close)
+
+	adminJWT := signToken(map[string]any{
+		"sub":          "sub-admin",
+		"email":        "admin@example.com",
+		"realm_access": map[string]any{"roles": []string{"guild-admin"}},
+	})
+	aliceJWT := signToken(map[string]any{
+		"sub":          "sub-alice",
+		"email":        "alice@example.com",
+		"realm_access": map[string]any{"roles": []string{"mcp:billing:extended"}},
+		"groups":       []string{"/engineering"},
+	})
+	bobJWT := signToken(map[string]any{
+		"sub":          "sub-bob",
+		"email":        "bob@example.com",
+		"realm_access": map[string]any{"roles": []string{}},
+		"groups":       []string{"/sales"},
+	})
+
+	// Probe BOTH shared connections individually so each caches its own isolated tool list.
+	for _, connName := range []string{"basic", "extended"} {
+		body, _ := json.Marshal(map[string]any{"connection": connName})
+		probeReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/api/v1/gateway/integrations/billing/probe", bytes.NewReader(body))
+		probeReq.Header.Set("Content-Type", "application/json")
+		probeReq.Header.Set("Authorization", "Bearer "+adminJWT)
+		probeResp, err := http.DefaultClient.Do(probeReq)
+		if err != nil || probeResp.StatusCode != http.StatusOK {
+			t.Fatalf("probe billing %s failed: err=%v resp=%v", connName, err, probeResp)
+		}
+		probeResp.Body.Close()
+	}
+
+	// Verify per-connection discovered_tools are persisted independently on integration_connections.
+	cachedIt, err := store.CachedIntegration(ctx, org.orgID, "billing")
+	if err != nil || cachedIt == nil || len(cachedIt.SharedConnections) != 2 {
+		t.Fatalf("expected 2 cached shared connections, got %+v err=%v", cachedIt, err)
+	}
+	if cachedIt.SharedConnections[0].Name != "extended" || len(cachedIt.SharedConnections[0].DiscoveredTools) != 2 ||
+		cachedIt.SharedConnections[1].Name != "basic" || len(cachedIt.SharedConnections[1].DiscoveredTools) != 2 {
+		t.Fatalf("expected independent discovered_tools on extended & basic, got %+v", cachedIt.SharedConnections)
+	}
+
+	mcpCall := func(jwtTok, method string, params any) map[string]any {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/mcp", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+jwtTok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("mcp %s: %v", method, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode mcp %s: %v", method, err)
+		}
+		return out
+	}
+
+	toolMap := func(resp map[string]any) map[string]map[string]any {
+		t.Helper()
+		res := resp["result"].(map[string]any)
+		out := map[string]map[string]any{}
+		for _, raw := range res["tools"].([]any) {
+			tm := raw.(map[string]any)
+			out[tm["name"].(string)] = tm
+		}
+		return out
+	}
+
+	// 1. Bob (wins shared:basic exclusively): sees ONLY [billing_shared_read (basic schema), billing_basic_only].
+	bobTools := toolMap(mcpCall(bobJWT, "tools/list", map[string]any{}))
+	if len(bobTools) != 2 || bobTools["billing_shared_read"] == nil || bobTools["billing_basic_only"] == nil {
+		t.Fatalf("expected bob to see ONLY [billing_shared_read, billing_basic_only], got %+v", bobTools)
+	}
+	bobProps := bobTools["billing_shared_read"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	if _, hasHidden := bobProps["include_hidden"]; hasHidden {
+		t.Fatalf("expected basic schema for bob without include_hidden, got %+v", bobProps)
+	}
+	resBobBasic := mcpCall(bobJWT, "tools/call", map[string]any{"name": "billing_shared_read", "arguments": map[string]any{}})
+	if _, hasErr := resBobBasic["error"]; hasErr || basicCalls.Load() != 1 {
+		t.Fatalf("expected bob shared_read to hit basic (calls=%d), got %+v", basicCalls.Load(), resBobBasic)
+	}
+	resBobExt := mcpCall(bobJWT, "tools/call", map[string]any{"name": "billing_extended_only", "arguments": map[string]any{}})
+	if _, hasErr := resBobExt["error"]; !hasErr || extendedCalls.Load() != 0 {
+		t.Fatalf("expected bob calling extended_only to be strictly rejected, got %+v", resBobExt)
+	}
+
+	// 2. Alice BEFORE connecting personal (wins shared:extended exclusively):
+	//    sees ONLY [billing_shared_read (extended schema), billing_extended_only]; ZERO mixing with basic_only!
+	aliceExtTools := toolMap(mcpCall(aliceJWT, "tools/list", map[string]any{}))
+	if len(aliceExtTools) != 2 || aliceExtTools["billing_shared_read"] == nil || aliceExtTools["billing_extended_only"] == nil {
+		t.Fatalf("expected alice (shared:extended) to see ONLY [billing_shared_read, billing_extended_only], got %+v", aliceExtTools)
+	}
+	if _, hasBasicOnly := aliceExtTools["billing_basic_only"]; hasBasicOnly {
+		t.Fatalf("alice winning shared:extended must NOT mix in basic_only tool: %+v", aliceExtTools)
+	}
+	extProps := aliceExtTools["billing_shared_read"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	if _, hasHidden := extProps["include_hidden"]; !hasHidden {
+		t.Fatalf("expected extended inputSchema with include_hidden, got %+v", extProps)
+	}
+	resAliceExt := mcpCall(aliceJWT, "tools/call", map[string]any{"name": "billing_extended_only", "arguments": map[string]any{}})
+	if _, hasErr := resAliceExt["error"]; hasErr || extendedCalls.Load() != 1 {
+		t.Fatalf("expected alice extended_only to hit extended (calls=%d), got %+v", extendedCalls.Load(), resAliceExt)
+	}
+	resAliceBasicBlocked := mcpCall(aliceJWT, "tools/call", map[string]any{"name": "billing_basic_only", "arguments": map[string]any{}})
+	if _, hasErr := resAliceBasicBlocked["error"]; !hasErr || basicCalls.Load() != 1 {
+		t.Fatalf("expected alice calling basic_only while extended wins to be strictly rejected (basicCalls=%d), got %+v", basicCalls.Load(), resAliceBasicBlocked)
+	}
+
+	// 3. Connect Alice's personal OAuth account directly in DB so discovered_tools starts EMPTY -> tests lazy probe!
+	oauthBundle, _ := json.Marshal(gateway.MemberOAuthBundle{
+		AccessToken: "alice-oauth-token",
+		TokenType:   "Bearer",
+	})
+	if err := store.UpsertMemberConnection(ctx, org.orgID, org.aliceID, "billing", "connected", "alice@billing", "", oauthBundle, nil); err != nil {
+		t.Fatalf("upsert alice personal conn: %v", err)
+	}
+	mcBeforeLazy, err := store.GetMemberConnection(ctx, org.orgID, org.aliceID, "billing")
+	if err != nil || mcBeforeLazy == nil || len(mcBeforeLazy.DiscoveredTools) != 0 {
+		t.Fatalf("expected empty discovered_tools before lazy probe, got %+v err=%v", mcBeforeLazy, err)
+	}
+
+	// Alice lists tools -> triggers lazy ProbeMemberConnection; sees ONLY personal tools (ZERO mixing with shared!).
+	afterTools := toolMap(mcpCall(aliceJWT, "tools/list", map[string]any{}))
+	if personalListCalls.Load() != 1 {
+		t.Fatalf("expected 1 lazy personal tools/list probe, got %d", personalListCalls.Load())
+	}
+	if len(afterTools) != 2 || afterTools["billing_list_accounts"] == nil || afterTools["billing_shared_read"] == nil {
+		t.Fatalf("expected alice (personal) to see ONLY [billing_list_accounts, billing_shared_read], got %+v", afterTools)
+	}
+	if _, hasBasic := afterTools["billing_basic_only"]; hasBasic {
+		t.Fatalf("personal connection must NOT mix in basic_only: %+v", afterTools)
+	}
+	if _, hasExt := afterTools["billing_extended_only"]; hasExt {
+		t.Fatalf("personal connection must NOT mix in extended_only: %+v", afterTools)
+	}
+	if afterTools["billing_list_accounts"]["annotations"].(map[string]any)["guildConnection"] != "personal" {
+		t.Fatalf("expected billing_list_accounts guildConnection=personal, got %+v", afterTools["billing_list_accounts"]["annotations"])
+	}
+	afterProps := afterTools["billing_shared_read"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	if _, hasCtx := afterProps["account_context"]; !hasCtx {
+		t.Fatalf("expected personal inputSchema with account_context on billing_shared_read, got %+v", afterTools["billing_shared_read"]["inputSchema"])
+	}
+
+	// Subsequent tools/list uses cached discovered_tools without re-probing personal MCP.
+	_ = mcpCall(aliceJWT, "tools/list", map[string]any{})
+	if personalListCalls.Load() != 1 {
+		t.Fatalf("expected cached personal tools to avoid re-probing, got %d list calls", personalListCalls.Load())
+	}
+
+	// BuildMemberConnectionsSummaryForCaller reports ToolCount == 2 from personal discovered_tools.
+	sum, err := store.BuildMemberConnectionsSummary(ctx, org.orgID, org.aliceID, "member", []string{"engineering"})
+	if err != nil || len(sum.Connections) != 1 || sum.Connections[0].ToolCount != 2 {
+		t.Fatalf("expected connection summary tool_count=2 from personal discovered_tools, got %+v err=%v", sum, err)
+	}
+
+	// 4. Calling personal tools routes to personal and succeeds; calling ANY shared-only tool is strictly rejected!
+	callList := mcpCall(aliceJWT, "tools/call", map[string]any{"name": "billing_list_accounts", "arguments": map[string]any{}})
+	if _, hasErr := callList["error"]; hasErr || personalCalls.Load() != 1 {
+		t.Fatalf("expected billing_list_accounts to route to personal (personal=%d), got %+v", personalCalls.Load(), callList)
+	}
+	if txt := callList["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string); txt != "personal:list_accounts" {
+		t.Fatalf("expected personal:list_accounts, got %q", txt)
+	}
+
+	callRead := mcpCall(aliceJWT, "tools/call", map[string]any{"name": "billing_shared_read", "arguments": map[string]any{"account_context": "acct_1"}})
+	if _, hasErr := callRead["error"]; hasErr || personalCalls.Load() != 2 {
+		t.Fatalf("expected billing_shared_read to route to personal (personal=%d), got %+v", personalCalls.Load(), callRead)
+	}
+	if txt := callRead["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string); txt != "personal:shared_read" {
+		t.Fatalf("expected personal:shared_read, got %q", txt)
+	}
+
+	// Shared-only tools (basic_only, extended_only) MUST be strictly rejected when personal wins (ZERO fallback!).
+	for _, forbidden := range []string{"billing_basic_only", "billing_extended_only"} {
+		resBlocked := mcpCall(aliceJWT, "tools/call", map[string]any{"name": forbidden, "arguments": map[string]any{}})
+		if _, hasErr := resBlocked["error"]; !hasErr {
+			t.Fatalf("expected %s to be strictly rejected while personal wins, got %+v", forbidden, resBlocked)
+		}
+	}
+	if basicCalls.Load() != 1 || extendedCalls.Load() != 1 || personalCalls.Load() != 2 {
+		t.Fatalf("rejected shared-only calls must not hit any upstream: basic=%d extended=%d personal=%d",
+			basicCalls.Load(), extendedCalls.Load(), personalCalls.Load())
+	}
+
+	// 5. Verify Access Tester and CheckAppTool match strict single-winning-connection isolation 100%.
+	aliceEval, err := store.EvaluateAccessTestUser(ctx, org.orgID, "billing", org.aliceID)
+	if err != nil {
+		t.Fatalf("EvaluateAccessTestUser(alice): %v", err)
+	}
+	if len(aliceEval.Tools) != 2 {
+		t.Fatalf("expected alice Access Tester to list ONLY 2 personal tools, got %+v", aliceEval.Tools)
+	}
+	for _, tl := range aliceEval.Tools {
+		if !tl.Allowed || tl.WinningConnection != "personal" {
+			t.Fatalf("expected alice Access Tester tool %q allowed via personal, got %+v", tl.Name, tl)
+		}
+	}
+	bobEval, err := store.EvaluateAccessTestUser(ctx, org.orgID, "billing", org.bobID)
+	if err != nil {
+		t.Fatalf("EvaluateAccessTestUser(bob): %v", err)
+	}
+	if len(bobEval.Tools) != 2 {
+		t.Fatalf("expected bob Access Tester to list ONLY 2 basic tools, got %+v", bobEval.Tools)
+	}
+	for _, tl := range bobEval.Tools {
+		if !tl.Allowed || tl.WinningConnection != "shared:basic" {
+			t.Fatalf("expected bob Access Tester tool %q allowed via shared:basic, got %+v", tl.Name, tl)
+		}
+	}
+
+	aliceCaller := &gateway.CallerIdentity{
+		OrgID:  org.orgID,
+		UserID: org.aliceID,
+		Email:  "alice@example.com",
+		Role:   "member",
+		Teams:  []string{"engineering"},
+		Roles:  []string{"mcp:billing:extended"},
+	}
+	chkPersonal, err := gw.MCPRouter().CheckAppTool(ctx, aliceCaller, "billing", "list_accounts")
+	if err != nil || !chkPersonal.Available {
+		t.Fatalf("expected CheckAppTool(alice, list_accounts) available, got %+v err=%v", chkPersonal, err)
+	}
+	chkSharedOnly, err := gw.MCPRouter().CheckAppTool(ctx, aliceCaller, "billing", "basic_only")
+	if err != nil || chkSharedOnly.Available {
+		t.Fatalf("expected CheckAppTool(alice, basic_only) NOT available while personal wins, got %+v err=%v", chkSharedOnly, err)
+	}
+
+	// 6. Verify handleSaveMemberToken eagerly probes and caches personal tools immediately.
+	delReq, _ := http.NewRequestWithContext(ctx, http.MethodDelete, gwSrv.URL+"/api/v1/gateway/connections/billing", nil)
+	delReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("disconnect billing failed: err=%v resp=%v", err, delResp)
+	}
+	delResp.Body.Close()
+
+	tokBody, _ := json.Marshal(map[string]any{"token": "alice-oauth-token", "account_label": "alice@billing"})
+	tokReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/api/v1/gateway/connections/billing/token", bytes.NewReader(tokBody))
+	tokReq.Header.Set("Content-Type", "application/json")
+	tokReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	tokResp, err := http.DefaultClient.Do(tokReq)
+	if err != nil || tokResp.StatusCode != http.StatusOK {
+		t.Fatalf("save personal token failed: err=%v resp=%v", err, tokResp)
+	}
+	tokResp.Body.Close()
+
+	mcAfterToken, err := store.GetMemberConnection(ctx, org.orgID, org.aliceID, "billing")
+	if err != nil || mcAfterToken == nil || len(mcAfterToken.DiscoveredTools) != 2 {
+		t.Fatalf("expected handleSaveMemberToken to eagerly probe 2 personal tools, got %+v err=%v", mcAfterToken, err)
 	}
 }

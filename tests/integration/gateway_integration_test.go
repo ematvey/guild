@@ -842,8 +842,8 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 		t.Fatalf("expected basic first after reorder, got %+v", reordered)
 	}
 
-	// Immediately (no manual RefreshCache): Alice's read call now routes to basicMCP,
-	// while her write call still falls through to extendedMCP!
+	// Immediately (no manual RefreshCache): basic is now Alice's SINGLE winning connection (ceiling: read),
+	// so read routes to basicMCP and write is strictly blocked (NO fallback to lower-priority extendedMCP!).
 	basicBefore := basicCalls.Load()
 	extBefore := extendedCalls.Load()
 	st, aliceReadAfterReorder, raw := postMCPJSONRPC(t, guildSrv.URL+"/mcp", aliceJWT, nil, "tools/call", map[string]any{
@@ -858,17 +858,33 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 		"name":      "gitlab_create_issue",
 		"arguments": map[string]any{},
 	})
-	if st != http.StatusOK || aliceWriteAfterReorder["error"] != nil || extendedCalls.Load() != extBefore+1 {
-		t.Fatalf("expected write to fall through to extended (extendedCalls=%d->%d), status=%d body=%s",
-			extBefore, extendedCalls.Load(), st, raw)
+	if st != http.StatusOK {
+		t.Fatalf("alice write after reorder unexpected HTTP status %d: %s", st, raw)
+	}
+	if aliceWriteAfterReorder["error"] == nil {
+		resMap, _ := aliceWriteAfterReorder["result"].(map[string]any)
+		if isErr, _ := resMap["isError"].(bool); !isErr {
+			t.Fatalf("expected write to be strictly blocked while read-only basic wins, got %s", raw)
+		}
+	}
+	if extendedCalls.Load() != extBefore {
+		t.Fatalf("blocked write must NOT fall back to lower-priority extended (extendedCalls=%d->%d)", extBefore, extendedCalls.Load())
 	}
 
-	// Restore ["extended", "basic"] order and verify autonomous bot isolation.
+	// Restore ["extended", "basic"] order -> extended wins exclusively again and write succeeds.
 	st, _, raw = doJSONWithHeaders(t, http.MethodPost, guildSrv.URL+"/api/v1/control/gateway/integrations/gitlab/connections/reorder", adminTok, nil, map[string]any{
 		"order": []string{"extended", "basic"},
 	})
 	if st != http.StatusOK {
 		t.Fatalf("restore reorder failed: status=%d body=%s", st, raw)
+	}
+	st, aliceWriteRestored, raw := postMCPJSONRPC(t, guildSrv.URL+"/mcp", aliceJWT, nil, "tools/call", map[string]any{
+		"name":      "gitlab_create_issue",
+		"arguments": map[string]any{},
+	})
+	if st != http.StatusOK || aliceWriteRestored["error"] != nil || extendedCalls.Load() != extBefore+1 {
+		t.Fatalf("expected write to succeed via extended once ranked #1 (extendedCalls=%d->%d), status=%d body=%s",
+			extBefore, extendedCalls.Load(), st, raw)
 	}
 
 	// 2e. Autonomous bot (IsBot: true): MUST only see `basic` (allow_autonomous: true), NEVER `extended` or `personal`.

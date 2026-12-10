@@ -222,14 +222,15 @@ func (m *OAuthManager) StartOAuth(
 }
 
 // CompleteOAuth verifies the signed OAuth state, exchanges the authorization code for tokens,
-// stores the encrypted bundle in member_integration_connections, and returns the redirect path.
-func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oauthErr string) (returnTo string, integrationName string, err error) {
+// stores the encrypted bundle in member_integration_connections, and returns the redirect path,
+// integration slug, orgID, and userID.
+func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oauthErr string) (returnTo string, integrationName string, orgID string, userID string, err error) {
 	if stateToken == "" {
-		return "", "", errors.New("missing OAuth state")
+		return "", "", "", "", errors.New("missing OAuth state")
 	}
 	var st pendingOAuthState
 	if err := crypto.VerifyHS256JWT(m.stateSecret, stateToken, 10*time.Second, &st); err != nil {
-		return "", "", errors.New("invalid or expired OAuth state")
+		return "", "", "", "", errors.New("invalid or expired OAuth state")
 	}
 	returnTo = st.ReturnTo
 	if returnTo == "" || !strings.HasPrefix(returnTo, "/") || strings.HasPrefix(returnTo, "//") {
@@ -237,10 +238,10 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 	}
 	if oauthErr != "" {
 		_ = m.store.UpsertMemberConnection(ctx, st.OrgID, st.UserID, st.IntegrationName, "error", "", oauthErr, nil, nil)
-		return returnTo, st.IntegrationName, fmt.Errorf("OAuth provider rejected authorization: %s", oauthErr)
+		return returnTo, st.IntegrationName, st.OrgID, st.UserID, fmt.Errorf("OAuth provider rejected authorization: %s", oauthErr)
 	}
 	if code == "" {
-		return returnTo, st.IntegrationName, errors.New("missing OAuth authorization code")
+		return returnTo, st.IntegrationName, st.OrgID, st.UserID, errors.New("missing OAuth authorization code")
 	}
 
 	form := url.Values{}
@@ -259,11 +260,11 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 	tokResp, err := mcp.OAuthPostForm(ctx, st.TokenURL, form, m.httpClient, m.policy)
 	if err != nil {
 		_ = m.store.UpsertMemberConnection(ctx, st.OrgID, st.UserID, st.IntegrationName, "error", "", err.Error(), nil, nil)
-		return returnTo, st.IntegrationName, fmt.Errorf("OAuth token exchange failed: %w", err)
+		return returnTo, st.IntegrationName, st.OrgID, st.UserID, fmt.Errorf("OAuth token exchange failed: %w", err)
 	}
 	accessToken, _ := tokResp["access_token"].(string)
 	if accessToken == "" {
-		return returnTo, st.IntegrationName, errors.New("OAuth token response missing access_token")
+		return returnTo, st.IntegrationName, st.OrgID, st.UserID, errors.New("OAuth token response missing access_token")
 	}
 	refreshToken, _ := tokResp["refresh_token"].(string)
 	tokenType, _ := tokResp["token_type"].(string)
@@ -289,9 +290,9 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 	}
 	rawBundle, _ := json.Marshal(bundle)
 	if err := m.store.UpsertMemberConnection(ctx, st.OrgID, st.UserID, st.IntegrationName, "connected", "", "", rawBundle, nil); err != nil {
-		return returnTo, st.IntegrationName, err
+		return returnTo, st.IntegrationName, st.OrgID, st.UserID, err
 	}
-	return returnTo, st.IntegrationName, nil
+	return returnTo, st.IntegrationName, st.OrgID, st.UserID, nil
 }
 
 // ResolveMemberHeaders returns decrypted Authorization / custom headers for one Member's personal connection,

@@ -152,7 +152,9 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 	cRows, err := s.pool.Query(ctx, `
 		SELECT org_id::text, integration_name, name, label, priority, enabled,
 		       url_override, ceiling, audience_mode, COALESCE(allowed_roles, '{}'),
-		       allow_autonomous, tool_overrides, config, updated_at
+		       allow_autonomous, tool_overrides, config,
+		       discovered_tools, last_probe_status, last_probe_error, last_probed_at,
+		       updated_at
 		FROM integration_connections
 		ORDER BY org_id, integration_name, priority DESC, name ASC
 	`)
@@ -163,11 +165,13 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 	for cRows.Next() {
 		var orgID, intName string
 		var sc SharedConnectionRow
-		var ovRaw, cfgRaw []byte
+		var ovRaw, cfgRaw, toolsRaw []byte
 		if err := cRows.Scan(
 			&orgID, &intName, &sc.Name, &sc.Label, &sc.Priority, &sc.Enabled,
 			&sc.URLOverride, &sc.Ceiling, &sc.AudienceMode, &sc.AllowedRoles,
-			&sc.AllowAutonomous, &ovRaw, &cfgRaw, &sc.UpdatedAt,
+			&sc.AllowAutonomous, &ovRaw, &cfgRaw,
+			&toolsRaw, &sc.LastProbeStatus, &sc.LastProbeError, &sc.LastProbedAt,
+			&sc.UpdatedAt,
 		); err != nil {
 			return err
 		}
@@ -178,6 +182,10 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		sc.Config = map[string]any{}
 		if len(cfgRaw) > 0 {
 			_ = json.Unmarshal(cfgRaw, &sc.Config)
+		}
+		sc.DiscoveredTools = []DiscoveredTool{}
+		if len(toolsRaw) > 0 {
+			_ = json.Unmarshal(toolsRaw, &sc.DiscoveredTools)
 		}
 		if sc.Label == "" {
 			sc.Label = sc.Name

@@ -170,7 +170,9 @@ func (s *Store) ListIntegrations(ctx context.Context, orgID string) ([]Integrati
 	connRows, err := s.pool.Query(ctx, `
 		SELECT integration_name, name, label, priority, enabled, url_override,
 		       ceiling, audience_mode, COALESCE(allowed_roles, '{}'), allow_autonomous,
-		       tool_overrides, config, updated_at
+		       tool_overrides, config,
+		       discovered_tools, last_probe_status, last_probe_error, last_probed_at,
+		       updated_at
 		FROM integration_connections
 		WHERE org_id = $1::uuid
 		ORDER BY integration_name ASC, priority DESC, name ASC
@@ -281,7 +283,9 @@ func (s *Store) GetIntegration(ctx context.Context, orgID, name string) (*Integr
 	connRows, err := s.pool.Query(ctx, `
 		SELECT name, label, priority, enabled, url_override,
 		       ceiling, audience_mode, COALESCE(allowed_roles, '{}'), allow_autonomous,
-		       tool_overrides, config, updated_at
+		       tool_overrides, config,
+		       discovered_tools, last_probe_status, last_probe_error, last_probed_at,
+		       updated_at
 		FROM integration_connections
 		WHERE org_id = $1::uuid AND integration_name = $2
 		ORDER BY priority DESC, name ASC
@@ -413,11 +417,13 @@ func scanIntegration(sc scanner) (*IntegrationRow, error) {
 
 func scanSharedConnection(sc scanner) (*SharedConnectionRow, error) {
 	var r SharedConnectionRow
-	var ovRaw, cfgRaw []byte
+	var ovRaw, cfgRaw, toolsRaw []byte
 	err := sc.Scan(
 		&r.Name, &r.Label, &r.Priority, &r.Enabled, &r.URLOverride,
 		&r.Ceiling, &r.AudienceMode, &r.AllowedRoles, &r.AllowAutonomous,
-		&ovRaw, &cfgRaw, &r.UpdatedAt,
+		&ovRaw, &cfgRaw,
+		&toolsRaw, &r.LastProbeStatus, &r.LastProbeError, &r.LastProbedAt,
+		&r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -429,6 +435,10 @@ func scanSharedConnection(sc scanner) (*SharedConnectionRow, error) {
 	r.Config = map[string]any{}
 	if len(cfgRaw) > 0 {
 		_ = json.Unmarshal(cfgRaw, &r.Config)
+	}
+	r.DiscoveredTools = []DiscoveredTool{}
+	if len(toolsRaw) > 0 {
+		_ = json.Unmarshal(toolsRaw, &r.DiscoveredTools)
 	}
 	if r.Label == "" {
 		r.Label = r.Name
@@ -444,11 +454,13 @@ func scanSharedConnection(sc scanner) (*SharedConnectionRow, error) {
 
 func scanSharedConnectionWithSlug(sc scanner, slug *string) (*SharedConnectionRow, error) {
 	var r SharedConnectionRow
-	var ovRaw, cfgRaw []byte
+	var ovRaw, cfgRaw, toolsRaw []byte
 	err := sc.Scan(
 		slug, &r.Name, &r.Label, &r.Priority, &r.Enabled, &r.URLOverride,
 		&r.Ceiling, &r.AudienceMode, &r.AllowedRoles, &r.AllowAutonomous,
-		&ovRaw, &cfgRaw, &r.UpdatedAt,
+		&ovRaw, &cfgRaw,
+		&toolsRaw, &r.LastProbeStatus, &r.LastProbeError, &r.LastProbedAt,
+		&r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -460,6 +472,10 @@ func scanSharedConnectionWithSlug(sc scanner, slug *string) (*SharedConnectionRo
 	r.Config = map[string]any{}
 	if len(cfgRaw) > 0 {
 		_ = json.Unmarshal(cfgRaw, &r.Config)
+	}
+	r.DiscoveredTools = []DiscoveredTool{}
+	if len(toolsRaw) > 0 {
+		_ = json.Unmarshal(toolsRaw, &r.DiscoveredTools)
 	}
 	if r.Label == "" {
 		r.Label = r.Name
@@ -1109,6 +1125,97 @@ func (s *Store) UpdateProbeResult(ctx context.Context, orgID, name, status, errM
 	return err
 }
 
+// UpdateSharedConnectionProbeResult persists live discovered tools and probe health on a specific
+// named shared connection row, keeps the parent integration's summary probe state updated,
+// and immediately refreshes the in-RAM RuntimeCache.
+func (s *Store) UpdateSharedConnectionProbeResult(
+	ctx context.Context,
+	orgID, slug, connName, status, errMsg string,
+	tools []DiscoveredTool,
+) error {
+	if tools == nil {
+		tools = []DiscoveredTool{}
+	}
+	toolsJSON, err := json.Marshal(tools)
+	if err != nil {
+		return err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE integration_connections
+		SET discovered_tools = CASE WHEN $5 = 'ok' THEN $6::jsonb ELSE discovered_tools END,
+		    last_probe_status = $5,
+		    last_probe_error = $4,
+		    last_probed_at = now(),
+		    updated_at = now()
+		WHERE org_id = $1::uuid AND integration_name = $2 AND name = $3
+	`, orgID, slug, connName, errMsg, status, toolsJSON); err != nil {
+		return err
+	}
+
+	// Keep integrations.discovered_tools updated as the priority-ordered union of probed shared
+	// connections for Control Center summary & curation visibility.
+	summaryJSON := toolsJSON
+	if status == "ok" {
+		rows, qerr := tx.Query(ctx, `
+			SELECT discovered_tools
+			FROM integration_connections
+			WHERE org_id = $1::uuid AND integration_name = $2
+			ORDER BY priority DESC, name ASC
+		`, orgID, slug)
+		if qerr == nil {
+			var union []DiscoveredTool
+			seen := map[string]bool{}
+			for rows.Next() {
+				var raw []byte
+				if rows.Scan(&raw) != nil || len(raw) == 0 {
+					continue
+				}
+				var list []DiscoveredTool
+				if json.Unmarshal(raw, &list) != nil {
+					continue
+				}
+				for _, dt := range list {
+					if dt.Name == "" || seen[dt.Name] {
+						continue
+					}
+					seen[dt.Name] = true
+					union = append(union, dt)
+				}
+			}
+			rows.Close()
+			if len(union) > 0 {
+				if b, merr := json.Marshal(union); merr == nil {
+					summaryJSON = b
+				}
+			}
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE integrations
+		SET discovered_tools = CASE WHEN $4 = 'ok' THEN $5::jsonb ELSE discovered_tools END,
+		    last_probe_status = $4,
+		    last_probe_error = $3,
+		    last_probed_at = now(),
+		    updated_at = now()
+		WHERE org_id = $1::uuid AND name = $2
+	`, orgID, slug, errMsg, status, summaryJSON); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	_ = s.RefreshCache(ctx)
+	return nil
+}
+
 // UpsertMemberConnection saves one Member's encrypted per-user OAuth or header credentials
 // and immediately invalidates the Member's short-TTL RAM connection cache.
 func (s *Store) UpsertMemberConnection(
@@ -1170,23 +1277,49 @@ func (s *Store) DeleteMemberConnection(ctx context.Context, orgID, userID, integ
 	return err
 }
 
+// UpdateMemberConnectionTools persists the live MCP tools discovered on a Member's personal connection
+// and immediately invalidates the Member's RAM connection cache.
+func (s *Store) UpdateMemberConnectionTools(ctx context.Context, orgID, userID, integrationName string, tools []DiscoveredTool) error {
+	if tools == nil {
+		tools = []DiscoveredTool{}
+	}
+	toolsJSON, err := json.Marshal(tools)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `
+		UPDATE member_integration_connections
+		SET discovered_tools = $4::jsonb,
+		    updated_at = now()
+		WHERE org_id = $1::uuid AND user_id = $2::uuid AND integration_name = $3
+	`, orgID, userID, integrationName, toolsJSON)
+	if err == nil {
+		s.InvalidateMemberConnections(orgID, userID)
+	}
+	return err
+}
+
 // GetMemberConnection returns a Member's connection row for one Integration from PostgreSQL.
 func (s *Store) GetMemberConnection(ctx context.Context, orgID, userID, integrationName string) (*MemberConnectionRow, error) {
 	var r MemberConnectionRow
+	var toolsRaw []byte
 	err := s.pool.QueryRow(ctx, `
 		SELECT org_id::text, user_id::text, integration_name, status, account_label,
-		       oauth_enc, headers_enc, last_error, connected_at, updated_at
+		       oauth_enc, headers_enc, discovered_tools, last_error, connected_at, updated_at
 		FROM member_integration_connections
 		WHERE org_id = $1::uuid AND user_id = $2::uuid AND integration_name = $3
 	`, orgID, userID, integrationName).Scan(
 		&r.OrgID, &r.UserID, &r.IntegrationName, &r.Status, &r.AccountLabel,
-		&r.OAuthEnc, &r.HeadersEnc, &r.LastError, &r.ConnectedAt, &r.UpdatedAt,
+		&r.OAuthEnc, &r.HeadersEnc, &toolsRaw, &r.LastError, &r.ConnectedAt, &r.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(toolsRaw) > 0 {
+		_ = json.Unmarshal(toolsRaw, &r.DiscoveredTools)
 	}
 	return &r, nil
 }
@@ -1195,7 +1328,7 @@ func (s *Store) GetMemberConnection(ctx context.Context, orgID, userID, integrat
 func (s *Store) ListMemberConnections(ctx context.Context, orgID, userID string) (map[string]MemberConnectionRow, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT org_id::text, user_id::text, integration_name, status, account_label,
-		       oauth_enc, headers_enc, last_error, connected_at, updated_at
+		       oauth_enc, headers_enc, discovered_tools, last_error, connected_at, updated_at
 		FROM member_integration_connections
 		WHERE org_id = $1::uuid AND user_id = $2::uuid
 	`, orgID, userID)
@@ -1206,11 +1339,15 @@ func (s *Store) ListMemberConnections(ctx context.Context, orgID, userID string)
 	out := map[string]MemberConnectionRow{}
 	for rows.Next() {
 		var r MemberConnectionRow
+		var toolsRaw []byte
 		if err := rows.Scan(
 			&r.OrgID, &r.UserID, &r.IntegrationName, &r.Status, &r.AccountLabel,
-			&r.OAuthEnc, &r.HeadersEnc, &r.LastError, &r.ConnectedAt, &r.UpdatedAt,
+			&r.OAuthEnc, &r.HeadersEnc, &toolsRaw, &r.LastError, &r.ConnectedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
+		}
+		if len(toolsRaw) > 0 {
+			_ = json.Unmarshal(toolsRaw, &r.DiscoveredTools)
 		}
 		out[r.IntegrationName] = r
 	}
@@ -1368,16 +1505,22 @@ func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, call
 			bestCeiling = "read"
 		}
 
-		// Count enabled tools reachable by this member (either via shared now or personal once connected).
-		syntheticConnected := &MemberConnectionRow{Status: "connected"}
+		// Count enabled tools reachable on the member's single winning connection
+		// (or personal once connected if member qualifies for Member Auth).
+		var actualMC *MemberConnectionRow
+		if row, ok := conns[it.Name]; ok && row.Status != "disconnected" {
+			cp := row
+			actualMC = &cp
+		}
+		evalMC := actualMC
+		if mQual && (evalMC == nil || evalMC.Status != "connected") {
+			evalMC = &MemberConnectionRow{Status: "connected"}
+		}
+		win := SelectWinningConnection(it, evalCaller, evalMC, prefix)
+		evalTools := winningConnectionToolsForEval(it, win, evalMC)
 		toolCount := 0
-		for _, dt := range it.DiscoveredTools {
-			var res ToolResolution
-			if mQual {
-				res = ResolveToolCandidate(it, dt, evalCaller, syntheticConnected, prefix)
-			} else {
-				res = ResolveToolCandidate(it, dt, evalCaller, nil, prefix)
-			}
+		for _, dt := range evalTools {
+			res := ResolveToolForWinner(it, win, dt)
 			if res.Allowed {
 				toolCount++
 			}
@@ -1409,6 +1552,9 @@ func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, call
 				view.AccountLabel = mc.AccountLabel
 				view.LastError = mc.LastError
 				view.ConnectedAt = mc.ConnectedAt
+				if mc.Status == "connected" && len(mc.DiscoveredTools) > 0 {
+					view.ToolCount = len(mc.DiscoveredTools)
+				}
 			} else {
 				view.Status = "not_connected"
 			}
@@ -1508,7 +1654,7 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 	}
 
 	cRows, err := s.pool.Query(ctx, `
-		SELECT user_id::text, integration_name, status
+		SELECT user_id::text, integration_name, status, discovered_tools
 		FROM member_integration_connections
 		WHERE org_id = $1::uuid
 	`, orgID)
@@ -1519,15 +1665,21 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 	connByUser := map[string]map[string]MemberConnectionRow{}
 	for cRows.Next() {
 		var uid, iname, st string
-		if cRows.Scan(&uid, &iname, &st) == nil {
+		var toolsRaw []byte
+		if cRows.Scan(&uid, &iname, &st, &toolsRaw) == nil {
 			if connByUser[uid] == nil {
 				connByUser[uid] = map[string]MemberConnectionRow{}
+			}
+			var dTools []DiscoveredTool
+			if len(toolsRaw) > 0 {
+				_ = json.Unmarshal(toolsRaw, &dTools)
 			}
 			connByUser[uid][iname] = MemberConnectionRow{
 				OrgID:           orgID,
 				UserID:          uid,
 				IntegrationName: iname,
 				Status:          st,
+				DiscoveredTools: dTools,
 			}
 		}
 	}
@@ -1572,8 +1724,10 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 				entry.MissingRequired = append(entry.MissingRequired, it.Name)
 			}
 
-			for _, dt := range it.DiscoveredTools {
-				res := ResolveToolCandidate(it, dt, caller, mc, prefix)
+			win := SelectWinningConnection(it, caller, mc, prefix)
+			evalTools := winningConnectionToolsForEval(it, win, mc)
+			for _, dt := range evalTools {
+				res := ResolveToolForWinner(it, win, dt)
 				if res.Allowed {
 					connStatus := "org_managed"
 					mode := "shared"

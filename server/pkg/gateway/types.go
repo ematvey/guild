@@ -62,20 +62,24 @@ type OAuthClientConfig struct {
 // SharedConnectionRow represents one named org-managed shared credential tier on an Integration
 // (e.g. "default", "basic", "extended"). Always ordered by Priority DESC, Name ASC.
 type SharedConnectionRow struct {
-	Name            string          `json:"name"`
-	Label           string          `json:"label"`
-	Priority        int             `json:"priority"`
-	Enabled         bool            `json:"enabled"`
-	URLOverride     string          `json:"url_override,omitempty"`
-	Ceiling         string          `json:"ceiling"`         // "read" | "write" | "admin"
-	AudienceMode    string          `json:"audience_mode"`   // "org" | "roles" | "admins"
-	AllowedRoles    []string        `json:"allowed_roles"`   // explicit Keycloak roles; empty uses default role
-	EffectiveRoles  []string        `json:"effective_roles"` // computed: AllowedRoles or default role when AudienceMode=="roles"
-	AllowAutonomous bool            `json:"allow_autonomous"`
-	ToolOverrides   map[string]bool `json:"tool_overrides"` // optional per-tool allow/deny overrides
-	Config          map[string]any  `json:"config"`
-	SecretKeys      []string        `json:"secret_keys"` // names only, never values
-	UpdatedAt       time.Time       `json:"updated_at"`
+	Name            string           `json:"name"`
+	Label           string           `json:"label"`
+	Priority        int              `json:"priority"`
+	Enabled         bool             `json:"enabled"`
+	URLOverride     string           `json:"url_override,omitempty"`
+	Ceiling         string           `json:"ceiling"`         // "read" | "write" | "admin"
+	AudienceMode    string           `json:"audience_mode"`   // "org" | "roles" | "admins"
+	AllowedRoles    []string         `json:"allowed_roles"`   // explicit Keycloak roles; empty uses default role
+	EffectiveRoles  []string         `json:"effective_roles"` // computed: AllowedRoles or default role when AudienceMode=="roles"
+	AllowAutonomous bool             `json:"allow_autonomous"`
+	ToolOverrides   map[string]bool  `json:"tool_overrides"` // optional per-tool allow/deny overrides
+	Config          map[string]any   `json:"config"`
+	SecretKeys      []string         `json:"secret_keys"` // names only, never values
+	DiscoveredTools []DiscoveredTool `json:"discovered_tools"`
+	LastProbeStatus string           `json:"last_probe_status,omitempty"`
+	LastProbeError  string           `json:"last_probe_error,omitempty"`
+	LastProbedAt    *time.Time       `json:"last_probed_at,omitempty"`
+	UpdatedAt       time.Time        `json:"updated_at"`
 }
 
 // MemberAuthConfig configures optional per-user (Personal) authentication on an Integration.
@@ -120,16 +124,17 @@ type IntegrationRow struct {
 
 // MemberConnectionRow stores one Member's personal connection state for a per-user Integration.
 type MemberConnectionRow struct {
-	OrgID           string     `json:"org_id"`
-	UserID          string     `json:"user_id"`
-	IntegrationName string     `json:"integration_name"`
-	Status          string     `json:"status"` // "connected" | "expired" | "error" | "disconnected"
-	AccountLabel    string     `json:"account_label,omitempty"`
-	OAuthEnc        []byte     `json:"-"`
-	HeadersEnc      []byte     `json:"-"`
-	LastError       string     `json:"last_error,omitempty"`
-	ConnectedAt     *time.Time `json:"connected_at,omitempty"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	OrgID           string           `json:"org_id"`
+	UserID          string           `json:"user_id"`
+	IntegrationName string           `json:"integration_name"`
+	Status          string           `json:"status"` // "connected" | "expired" | "error" | "disconnected"
+	AccountLabel    string           `json:"account_label,omitempty"`
+	OAuthEnc        []byte           `json:"-"`
+	HeadersEnc      []byte           `json:"-"`
+	DiscoveredTools []DiscoveredTool `json:"discovered_tools,omitempty"`
+	LastError       string           `json:"last_error,omitempty"`
+	ConnectedAt     *time.Time       `json:"connected_at,omitempty"`
+	UpdatedAt       time.Time        `json:"updated_at"`
 }
 
 // MemberConnectionView is the Member-facing view of one Integration for Onboarding & Connections UI.

@@ -157,6 +157,9 @@ func populateEffectiveRoles(it *IntegrationRow, rolePrefix string) {
 		if it.SharedConnections[i].SecretKeys == nil {
 			it.SharedConnections[i].SecretKeys = []string{}
 		}
+		if it.SharedConnections[i].DiscoveredTools == nil {
+			it.SharedConnections[i].DiscoveredTools = []DiscoveredTool{}
+		}
 		it.SharedConnections[i].EffectiveRoles = EffectiveSharedRoles(rolePrefix, it.Name, &it.SharedConnections[i])
 	}
 	if it.MemberAuth.AllowedRoles == nil {
@@ -370,6 +373,23 @@ type ToolResolution struct {
 	Reason          string
 }
 
+// WinningConnection identifies the single active connection selected for one (caller, integration) pair.
+// Runtime strictly serves tools ONLY from this winning connection with zero mixing or fallback across connections.
+type WinningConnection struct {
+	HasWinner           bool
+	UsePersonal         bool
+	SharedConn          *SharedConnectionRow // non-nil when HasWinner && !UsePersonal
+	ConnectionLabel     string               // "personal" | "shared:<name>"
+	UpstreamURL         string
+	Ceiling             string // effective ceiling for the winning connection ("read" | "write" | "admin")
+	AdminOverride       bool
+	NeedsConnection     bool   // true when no connection is active and Personal Auth is qualified but not connected
+	NeedsReconnect      bool   // true when no connection is active and Personal Auth is qualified but expired/error
+	PendingPersonal     string // "not_connected" | "expired" | "error" when caller qualifies for MemberAuth while a shared fallback won
+	PendingPersonalCeil string // effective ceiling if Personal Auth were connected
+	Reason              string
+}
+
 func memberConnStatus(mc *MemberConnectionRow) string {
 	if mc == nil || mc.Status == "" || mc.Status == "disconnected" {
 		return "not_connected"
@@ -377,59 +397,49 @@ func memberConnStatus(mc *MemberConnectionRow) string {
 	return mc.Status
 }
 
-// ResolveToolCandidate deterministically selects the highest-priority candidate connection that permits tool.
-// Priority order:
-//  0. Personal Member Auth (if enabled, qualified, and connected)
-//  1..N. Enabled Shared Connections in Priority DESC, Name ASC order
-func ResolveToolCandidate(
+// SelectWinningConnection deterministically picks the SINGLE active connection for (caller, it):
+//  1. Personal Member Auth (if !caller.IsBot, enabled, qualified, and connected) -> Personal wins exclusively.
+//  2. Otherwise, the single highest-priority enabled Shared Connection (Priority DESC, Name ASC) caller qualifies for.
+//  3. Otherwise, no active connection (reporting NeedsReconnect / NeedsConnection if Personal Auth applies).
+func SelectWinningConnection(
 	it *IntegrationRow,
-	tool DiscoveredTool,
 	caller *CallerIdentity,
 	memberConn *MemberConnectionRow,
 	rolePrefix string,
-) ToolResolution {
+) WinningConnection {
 	if it == nil || !it.Enabled {
-		return ToolResolution{Allowed: false, Reason: "integration is disabled"}
-	}
-	en, cls, ask := EffectiveToolPolicy(it, tool)
-	if !en {
-		return ToolResolution{Allowed: false, ToolClass: cls, AlwaysAsk: ask, Reason: fmt.Sprintf("tool %q is disabled", tool.Name)}
+		return WinningConnection{Reason: "integration is disabled"}
 	}
 
-	// Candidate #0: Personal Member Auth (highest priority when connected).
-	pendingPersonalStatus := ""
-	memberBlockedByCeiling := false
-	if !caller.IsBot && it.MemberAuth.Enabled {
+	var pendingPersonal string
+	var pendingPersonalCeil string
+
+	// Priority #0: Personal Member Auth (exclusively wins when enabled, qualified, and connected).
+	if caller != nil && !caller.IsBot && it.MemberAuth.Enabled {
 		mQual, mCeil, _, mAdminOvr := EvaluateMemberAuth(it, caller, rolePrefix)
 		if mQual {
 			effCeil := mCeil
 			if mAdminOvr {
 				effCeil = "admin"
 			}
-			if classRank(cls) <= classRank(effCeil) {
-				st := memberConnStatus(memberConn)
-				if st == "connected" {
-					return ToolResolution{
-						Allowed:         true,
-						UsePersonal:     true,
-						ConnectionLabel: "personal",
-						UpstreamURL:     firstNonEmpty(it.MemberAuth.URLOverride, it.URL),
-						ToolClass:       cls,
-						AlwaysAsk:       ask,
-						Reason:          fmt.Sprintf("allowed via personal (%s, ceiling: %s)", it.MemberAuth.Method, effCeil),
-					}
+			st := memberConnStatus(memberConn)
+			if st == "connected" {
+				return WinningConnection{
+					HasWinner:       true,
+					UsePersonal:     true,
+					ConnectionLabel: "personal",
+					UpstreamURL:     firstNonEmpty(it.MemberAuth.URLOverride, it.URL),
+					Ceiling:         effCeil,
+					AdminOverride:   mAdminOvr,
+					Reason:          fmt.Sprintf("personal (%s, ceiling: %s)", it.MemberAuth.Method, effCeil),
 				}
-				pendingPersonalStatus = st
-			} else {
-				memberBlockedByCeiling = true
 			}
+			pendingPersonal = st
+			pendingPersonalCeil = effCeil
 		}
 	}
 
-	// Candidates #1..N: Shared Connections sorted Priority DESC, Name ASC.
-	var blockedByOverride bool
-	var blockedByCeiling bool
-	var highestCeiling string
+	// Priorities #1..N: pick the SINGLE highest-priority enabled Shared Connection caller qualifies for.
 	for i := range it.SharedConnections {
 		conn := &it.SharedConnections[i]
 		if !conn.Enabled {
@@ -439,92 +449,191 @@ func ResolveToolCandidate(
 		if !sQual {
 			continue
 		}
-		if ov, hasOv := conn.ToolOverrides[tool.Name]; hasOv {
-			if !ov {
-				blockedByOverride = true
-				continue
-			}
-			// Explicit per-tool allow override permits this tool on this connection.
-			return ToolResolution{
-				Allowed:         true,
-				UsePersonal:     false,
-				SharedConn:      conn,
-				ConnectionLabel: "shared:" + conn.Name,
-				UpstreamURL:     firstNonEmpty(conn.URLOverride, it.URL),
-				ToolClass:       cls,
-				AlwaysAsk:       ask,
-				Reason:          fmt.Sprintf("allowed via shared:%s (tool override)", conn.Name),
-			}
-		}
 		effCeil := sCeil
 		if sAdminOvr {
 			effCeil = "admin"
 		}
-		if highestCeiling == "" || classRank(effCeil) > classRank(highestCeiling) {
-			highestCeiling = effCeil
+		return WinningConnection{
+			HasWinner:           true,
+			UsePersonal:         false,
+			SharedConn:          conn,
+			ConnectionLabel:     "shared:" + conn.Name,
+			UpstreamURL:         firstNonEmpty(conn.URLOverride, it.URL),
+			Ceiling:             effCeil,
+			AdminOverride:       sAdminOvr,
+			PendingPersonal:     pendingPersonal,
+			PendingPersonalCeil: pendingPersonalCeil,
+			Reason:              fmt.Sprintf("shared:%s (ceiling: %s)", conn.Name, effCeil),
 		}
-		if classRank(cls) <= classRank(effCeil) {
-			return ToolResolution{
-				Allowed:         true,
-				UsePersonal:     false,
-				SharedConn:      conn,
-				ConnectionLabel: "shared:" + conn.Name,
-				UpstreamURL:     firstNonEmpty(conn.URLOverride, it.URL),
-				ToolClass:       cls,
-				AlwaysAsk:       ask,
-				Reason:          fmt.Sprintf("allowed via shared:%s (ceiling: %s)", conn.Name, effCeil),
-			}
-		}
-		blockedByCeiling = true
 	}
 
-	// No connected candidate permitted the tool. Check if Personal Auth would permit it once connected/reconnected.
-	if pendingPersonalStatus == "expired" || pendingPersonalStatus == "error" {
-		return ToolResolution{
-			Allowed:        false,
-			ToolClass:      cls,
-			AlwaysAsk:      ask,
-			NeedsReconnect: true,
-			Reason:         fmt.Sprintf("reconnect personal %s", it.Name),
+	// No active connection.
+	if pendingPersonal == "expired" || pendingPersonal == "error" {
+		return WinningConnection{
+			NeedsReconnect:      true,
+			PendingPersonal:     pendingPersonal,
+			PendingPersonalCeil: pendingPersonalCeil,
+			Reason:              fmt.Sprintf("reconnect personal %s", it.Name),
 		}
 	}
-	if pendingPersonalStatus == "not_connected" {
+	if pendingPersonal == "not_connected" {
+		return WinningConnection{
+			NeedsConnection:     true,
+			PendingPersonal:     pendingPersonal,
+			PendingPersonalCeil: pendingPersonalCeil,
+			Reason:              fmt.Sprintf("personal connection required for %s", it.Name),
+		}
+	}
+	return WinningConnection{
+		Reason: fmt.Sprintf("caller does not have access to integration %q", it.Name),
+	}
+}
+
+// winningConnectionToolsForEval returns the isolated tool list for static/read-only evaluations
+// (Access Tester, Access Matrix, Member Connections summary) matching strict single-connection selection.
+func winningConnectionToolsForEval(it *IntegrationRow, win WinningConnection, mc *MemberConnectionRow) []DiscoveredTool {
+	if !win.HasWinner {
+		return it.DiscoveredTools
+	}
+	if win.UsePersonal {
+		if mc != nil && len(mc.DiscoveredTools) > 0 {
+			return mc.DiscoveredTools
+		}
+		// Synthetic team / pre-probe evaluation falls back to integration summary tools.
+		return it.DiscoveredTools
+	}
+	if win.SharedConn != nil && len(win.SharedConn.DiscoveredTools) > 0 {
+		return win.SharedConn.DiscoveredTools
+	}
+	return it.DiscoveredTools
+}
+
+// ResolveToolForWinner evaluates whether tool is permitted on the single winning connection win.
+// There is ZERO fallback to lower-priority connections.
+func ResolveToolForWinner(
+	it *IntegrationRow,
+	win WinningConnection,
+	tool DiscoveredTool,
+) ToolResolution {
+	if it == nil || !it.Enabled {
+		return ToolResolution{Allowed: false, Reason: "integration is disabled"}
+	}
+	en, cls, ask := EffectiveToolPolicy(it, tool)
+	if !en {
+		return ToolResolution{Allowed: false, ToolClass: cls, AlwaysAsk: ask, Reason: fmt.Sprintf("tool %q is disabled", tool.Name)}
+	}
+
+	if !win.HasWinner {
 		return ToolResolution{
 			Allowed:         false,
 			ToolClass:       cls,
 			AlwaysAsk:       ask,
-			NeedsConnection: true,
-			Reason:          fmt.Sprintf("personal connection required for %s", it.Name),
+			NeedsConnection: win.NeedsConnection,
+			NeedsReconnect:  win.NeedsReconnect,
+			Reason:          win.Reason,
 		}
 	}
-	if blockedByOverride && !blockedByCeiling {
+
+	if win.UsePersonal {
+		if classRank(cls) <= classRank(win.Ceiling) {
+			return ToolResolution{
+				Allowed:         true,
+				UsePersonal:     true,
+				ConnectionLabel: win.ConnectionLabel,
+				UpstreamURL:     win.UpstreamURL,
+				ToolClass:       cls,
+				AlwaysAsk:       ask,
+				Reason:          fmt.Sprintf("allowed via %s", win.Reason),
+			}
+		}
 		return ToolResolution{
 			Allowed:   false,
 			ToolClass: cls,
 			AlwaysAsk: ask,
-			Reason:    fmt.Sprintf("tool %q is blocked by connection tool overrides", tool.Name),
+			Reason:    fmt.Sprintf("caller ceiling (%s) on personal connection does not allow %s-class tool %q", win.Ceiling, cls, tool.Name),
 		}
 	}
-	if blockedByCeiling || memberBlockedByCeiling {
-		if highestCeiling == "" {
-			highestCeiling = normalizeCeiling(it.MemberAuth.Ceiling, "read")
+
+	// Winning connection is a single SharedConnectionRow (NO fallback to lower-priority shared connections).
+	conn := win.SharedConn
+	if ov, hasOv := conn.ToolOverrides[tool.Name]; hasOv {
+		if !ov {
+			return ToolResolution{
+				Allowed:   false,
+				ToolClass: cls,
+				AlwaysAsk: ask,
+				Reason:    fmt.Sprintf("tool %q is blocked by tool overrides on shared:%s", tool.Name, conn.Name),
+			}
 		}
 		return ToolResolution{
-			Allowed:   false,
-			ToolClass: cls,
-			AlwaysAsk: ask,
-			Reason:    fmt.Sprintf("caller ceiling (%s) does not allow %s-class tool %q", highestCeiling, cls, tool.Name),
+			Allowed:         true,
+			UsePersonal:     false,
+			SharedConn:      conn,
+			ConnectionLabel: win.ConnectionLabel,
+			UpstreamURL:     win.UpstreamURL,
+			ToolClass:       cls,
+			AlwaysAsk:       ask,
+			Reason:          fmt.Sprintf("allowed via shared:%s (tool override)", conn.Name),
 		}
 	}
+	if classRank(cls) <= classRank(win.Ceiling) {
+		return ToolResolution{
+			Allowed:         true,
+			UsePersonal:     false,
+			SharedConn:      conn,
+			ConnectionLabel: win.ConnectionLabel,
+			UpstreamURL:     win.UpstreamURL,
+			ToolClass:       cls,
+			AlwaysAsk:       ask,
+			Reason:          fmt.Sprintf("allowed via %s", win.Reason),
+		}
+	}
+
+	// Denied by the winning shared connection's ceiling. If caller qualifies for Personal Auth
+	// with a sufficient ceiling, guide them to connect/reconnect their personal account.
+	if win.PendingPersonal != "" && classRank(cls) <= classRank(win.PendingPersonalCeil) {
+		if win.PendingPersonal == "expired" || win.PendingPersonal == "error" {
+			return ToolResolution{
+				Allowed:        false,
+				ToolClass:      cls,
+				AlwaysAsk:      ask,
+				NeedsReconnect: true,
+				Reason:         fmt.Sprintf("reconnect personal %s", it.Name),
+			}
+		}
+		if win.PendingPersonal == "not_connected" {
+			return ToolResolution{
+				Allowed:         false,
+				ToolClass:       cls,
+				AlwaysAsk:       ask,
+				NeedsConnection: true,
+				Reason:          fmt.Sprintf("personal connection required for %s", it.Name),
+			}
+		}
+	}
+
 	return ToolResolution{
 		Allowed:   false,
 		ToolClass: cls,
 		AlwaysAsk: ask,
-		Reason:    fmt.Sprintf("caller does not have access to integration %q", it.Name),
+		Reason:    fmt.Sprintf("caller ceiling (%s) on shared:%s does not allow %s-class tool %q", win.Ceiling, conn.Name, cls, tool.Name),
 	}
 }
 
-// EvaluateIntegrationForCaller produces the detailed Access Tester connection & tool breakdown for one caller.
+// ResolveToolCandidate selects the single winning connection for (caller, it) and evaluates tool on it.
+func ResolveToolCandidate(
+	it *IntegrationRow,
+	tool DiscoveredTool,
+	caller *CallerIdentity,
+	memberConn *MemberConnectionRow,
+	rolePrefix string,
+) ToolResolution {
+	win := SelectWinningConnection(it, caller, memberConn, rolePrefix)
+	return ResolveToolForWinner(it, win, tool)
+}
+
+// EvaluateIntegrationForCaller produces the detailed Access Tester connection & tool breakdown for one caller
+// using strict single-winning-connection selection matching runtime.
 func EvaluateIntegrationForCaller(
 	it *IntegrationRow,
 	caller *CallerIdentity,
@@ -534,11 +643,14 @@ func EvaluateIntegrationForCaller(
 	personalStatus = "not_applicable"
 	conns = make([]AccessTestConnectionResult, 0, len(it.SharedConnections)+1)
 
+	win := SelectWinningConnection(it, caller, memberConn, rolePrefix)
+	evalTools := winningConnectionToolsForEval(it, win, memberConn)
+
 	winCounts := map[string]int{}
-	tools = make([]AccessTestToolResult, 0, len(it.DiscoveredTools))
-	for _, dt := range it.DiscoveredTools {
+	tools = make([]AccessTestToolResult, 0, len(evalTools))
+	for _, dt := range evalTools {
 		en, cls, ask := EffectiveToolPolicy(it, dt)
-		res := ResolveToolCandidate(it, dt, caller, memberConn, rolePrefix)
+		res := ResolveToolForWinner(it, win, dt)
 		if res.Allowed && res.ConnectionLabel != "" {
 			winCounts[res.ConnectionLabel]++
 		}
@@ -553,19 +665,13 @@ func EvaluateIntegrationForCaller(
 		})
 	}
 
-	winnerAssigned := false
-
 	// Candidate #0: Personal Member Auth (always listed first when enabled).
 	if it.MemberAuth.Enabled {
 		mQual, mCeil, mReason, mAdminOvr := EvaluateMemberAuth(it, caller, rolePrefix)
 		st := memberConnStatus(memberConn)
 		personalStatus = st
 		connected := st == "connected"
-		isWinner := false
-		if mQual && connected {
-			isWinner = true
-			winnerAssigned = true
-		}
+		isWinner := win.HasWinner && win.UsePersonal
 		conns = append(conns, AccessTestConnectionResult{
 			Name:             "personal",
 			Kind:             "personal",
@@ -593,11 +699,7 @@ func EvaluateIntegrationForCaller(
 		if !sc.Enabled {
 			st = "disabled"
 		}
-		isWinner := false
-		if sc.Enabled && sQual && !winnerAssigned {
-			isWinner = true
-			winnerAssigned = true
-		}
+		isWinner := win.HasWinner && !win.UsePersonal && win.SharedConn != nil && win.SharedConn.Name == sc.Name
 		if sCeil == "" {
 			sCeil = normalizeCeiling(sc.Ceiling, "read")
 		}

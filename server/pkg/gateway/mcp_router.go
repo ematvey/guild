@@ -140,11 +140,20 @@ func (r *MCPRouter) ProbeIntegration(
 	}
 
 	var (
-		targetURL  string
-		headers    map[string]string
-		probedConn string
-		useMember  bool
+		targetURL        string
+		headers          map[string]string
+		probedConn       string
+		targetSharedConn string
+		useMember        bool
 	)
+
+	persistProbe := func(status, errMsg string, tools []DiscoveredTool) {
+		if targetSharedConn != "" {
+			_ = r.store.UpdateSharedConnectionProbeResult(ctx, orgID, slug, targetSharedConn, status, errMsg, tools)
+			return
+		}
+		_ = r.store.UpdateProbeResult(ctx, orgID, slug, status, errMsg, tools)
+	}
 
 	connName = strings.TrimSpace(connName)
 	if connName != "" {
@@ -167,11 +176,12 @@ func (r *MCPRouter) ProbeIntegration(
 			if found == nil {
 				return nil, "", fmt.Errorf("shared connection %q not found", connName)
 			}
+			targetSharedConn = found.Name
 			probedConn = "shared:" + found.Name
 			targetURL = firstNonEmpty(found.URLOverride, it.URL)
 			headers, err = r.buildSharedConnectionHeaders(ctx, it, found, caller)
 			if err != nil {
-				_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
+				persistProbe("error", err.Error(), nil)
 				return nil, probedConn, err
 			}
 		}
@@ -186,11 +196,12 @@ func (r *MCPRouter) ProbeIntegration(
 			}
 		}
 		if best != nil {
+			targetSharedConn = best.Name
 			probedConn = "shared:" + best.Name
 			targetURL = firstNonEmpty(best.URLOverride, it.URL)
 			headers, err = r.buildSharedConnectionHeaders(ctx, it, best, caller)
 			if err != nil {
-				_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
+				persistProbe("error", err.Error(), nil)
 				return nil, probedConn, err
 			}
 		} else if it.MemberAuth.Enabled {
@@ -202,7 +213,7 @@ func (r *MCPRouter) ProbeIntegration(
 			targetURL = it.URL
 			headers, err = r.buildSharedConnectionHeaders(ctx, it, nil, caller)
 			if err != nil {
-				_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
+				persistProbe("error", err.Error(), nil)
 				return nil, probedConn, err
 			}
 		}
@@ -212,7 +223,7 @@ func (r *MCPRouter) ProbeIntegration(
 		return nil, probedConn, errors.New("integration URL is empty")
 	}
 	if _, err := mcp.ValidateURL(ctx, targetURL, r.policy); err != nil {
-		_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
+		persistProbe("error", err.Error(), nil)
 		return nil, probedConn, err
 	}
 
@@ -233,10 +244,10 @@ func (r *MCPRouter) ProbeIntegration(
 						Class:       classifyDefaultTool(tp.Name, nil),
 					})
 				}
-				_ = r.store.UpdateProbeResult(ctx, orgID, slug, "ok", "", discovered)
+				persistProbe("ok", "", discovered)
 				return discovered, "catalog_preview", nil
 			}
-			_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
+			persistProbe("error", err.Error(), nil)
 			return nil, probedConn, err
 		}
 	}
@@ -245,7 +256,7 @@ func (r *MCPRouter) ProbeIntegration(
 	defer cancel()
 	_, tools, err := r.mcpClient.ListTools(probeCtx, targetURL, headers)
 	if err != nil {
-		_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
+		persistProbe("error", err.Error(), nil)
 		return nil, probedConn, err
 	}
 	discovered := make([]DiscoveredTool, 0, len(tools))
@@ -257,8 +268,87 @@ func (r *MCPRouter) ProbeIntegration(
 			InputSchema: t.InputSchema,
 		})
 	}
-	_ = r.store.UpdateProbeResult(ctx, orgID, slug, "ok", "", discovered)
+	persistProbe("ok", "", discovered)
+	if useMember && caller != nil && !caller.IsBot && caller.UserID != "" {
+		_ = r.store.UpdateMemberConnectionTools(ctx, orgID, caller.UserID, slug, discovered)
+	}
 	return discovered, probedConn, nil
+}
+
+// ProbeMemberConnection probes the live MCP tool list for one Member's personal connection,
+// persists the discovered tool definitions & input schemas on member_integration_connections,
+// and returns them.
+func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRow, caller *CallerIdentity) ([]DiscoveredTool, error) {
+	if it == nil || caller == nil || caller.IsBot || caller.UserID == "" || !it.MemberAuth.Enabled {
+		return nil, errors.New("personal connection probe requires an enabled member_auth integration and human caller")
+	}
+	targetURL := firstNonEmpty(it.MemberAuth.URLOverride, it.URL)
+	if targetURL == "" {
+		return nil, errors.New("integration URL is empty")
+	}
+	if _, err := mcp.ValidateURL(ctx, targetURL, r.policy); err != nil {
+		return nil, err
+	}
+	headers, err := r.oauth.ResolveMemberHeaders(ctx, it.OrgID, caller.UserID, it.Name, false)
+	if err != nil {
+		return nil, err
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	_, tools, err := r.mcpClient.ListTools(probeCtx, targetURL, headers)
+	if err != nil && it.MemberAuth.Method != "personal_token" {
+		var statusErr *mcp.HTTPStatusError
+		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
+			if refreshed, rerr := r.oauth.ResolveMemberHeaders(probeCtx, it.OrgID, caller.UserID, it.Name, true); rerr == nil {
+				_, tools, err = r.mcpClient.ListTools(probeCtx, targetURL, refreshed)
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	discovered := make([]DiscoveredTool, 0, len(tools))
+	for _, t := range tools {
+		discovered = append(discovered, DiscoveredTool{
+			Name:        t.Name,
+			Description: t.Description,
+			Class:       classifyDefaultTool(t.Name, t.Annotations),
+			InputSchema: t.InputSchema,
+		})
+	}
+	if err := r.store.UpdateMemberConnectionTools(ctx, it.OrgID, caller.UserID, it.Name, discovered); err != nil {
+		return discovered, err
+	}
+	return discovered, nil
+}
+
+// ensureMemberConnectionTools lazily probes a connected personal connection when its cached
+// discovered_tools list is empty (e.g. pre-migration connection or initial probe timeout).
+func (r *MCPRouter) ensureMemberConnectionTools(
+	ctx context.Context,
+	it *IntegrationRow,
+	caller *CallerIdentity,
+	mc *MemberConnectionRow,
+	prefix string,
+) *MemberConnectionRow {
+	if mc == nil || mc.Status != "connected" || len(mc.DiscoveredTools) > 0 {
+		return mc
+	}
+	if caller == nil || caller.IsBot || caller.UserID == "" || !it.MemberAuth.Enabled {
+		return mc
+	}
+	if mQual, _, _, _ := EvaluateMemberAuth(it, caller, prefix); !mQual {
+		return mc
+	}
+	probed, err := r.ProbeMemberConnection(ctx, it, caller)
+	if err != nil || len(probed) == 0 {
+		return mc
+	}
+	cp := *mc
+	cp.DiscoveredTools = probed
+	return &cp
 }
 
 // ServeMCP handles MCP JSON-RPC 2.0 requests (initialize, notifications/initialized, ping,
@@ -350,8 +440,27 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 				mc = &cp
 			}
 		}
-		for _, dt := range it.DiscoveredTools {
-			res := ResolveToolCandidate(it, dt, caller, mc, prefix)
+		win := SelectWinningConnection(it, caller, mc, prefix)
+		if !win.HasWinner {
+			continue
+		}
+
+		// Strict per-connection isolation: serve tools ONLY from the single winning connection.
+		var connTools []DiscoveredTool
+		if win.UsePersonal {
+			mc = r.ensureMemberConnectionTools(ctx, it, caller, mc, prefix)
+			if mc != nil {
+				connTools = mc.DiscoveredTools
+			}
+		} else if win.SharedConn != nil {
+			connTools = win.SharedConn.DiscoveredTools
+			if len(connTools) == 0 {
+				connTools = it.DiscoveredTools
+			}
+		}
+
+		for _, dt := range connTools {
+			res := ResolveToolForWinner(it, win, dt)
 			if !res.Allowed {
 				continue
 			}
@@ -423,20 +532,48 @@ func (r *MCPRouter) callToolForCaller(
 	if !caller.IsBot && caller.UserID != "" && it.MemberAuth.Enabled {
 		mc, _ = r.store.GetCachedMemberConnection(ctx, caller.OrgID, caller.UserID, it.Name)
 	}
+	prefix := r.store.RolePrefix()
+	win := SelectWinningConnection(it, caller, mc, prefix)
+	if !win.HasWinner {
+		if win.NeedsReconnect || win.NeedsConnection {
+			return map[string]any{
+				"content": []mcp.ContentBlock{{Type: "text", Text: win.Reason}},
+				"isError": true,
+			}, 0, ""
+		}
+		return nil, -32602, win.Reason
+	}
+
+	// Strict per-connection isolation: resolve tools ONLY from the single winning connection.
+	var connTools []DiscoveredTool
+	if win.UsePersonal {
+		mc = r.ensureMemberConnectionTools(ctx, it, caller, mc, prefix)
+		if mc != nil {
+			connTools = mc.DiscoveredTools
+		}
+	} else if win.SharedConn != nil {
+		connTools = win.SharedConn.DiscoveredTools
+		if len(connTools) == 0 {
+			connTools = it.DiscoveredTools
+		}
+	}
 
 	var matched *DiscoveredTool
-	for j := range it.DiscoveredTools {
-		if it.DiscoveredTools[j].Name == rawTool {
-			matched = &it.DiscoveredTools[j]
+	for j := range connTools {
+		if connTools[j].Name == rawTool {
+			matched = &connTools[j]
 			break
 		}
+	}
+	if matched == nil && len(connTools) > 0 {
+		return nil, -32602, fmt.Sprintf("tool %q is not available on active connection %s", rawTool, win.ConnectionLabel)
 	}
 	toolMeta := DiscoveredTool{Name: rawTool, Class: classifyDefaultTool(rawTool, nil)}
 	if matched != nil {
 		toolMeta = *matched
 	}
 
-	resolution := ResolveToolCandidate(it, toolMeta, caller, mc, r.store.RolePrefix())
+	resolution := ResolveToolForWinner(it, win, toolMeta)
 	if !resolution.Allowed {
 		if resolution.NeedsReconnect || resolution.NeedsConnection {
 			return map[string]any{
@@ -544,10 +681,34 @@ func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, in
 		}, nil
 	}
 
+	var mc *MemberConnectionRow
+	prefix := r.store.RolePrefix()
+	if !caller.IsBot && caller.UserID != "" && it.MemberAuth.Enabled {
+		mc, _ = r.store.GetCachedMemberConnection(ctx, caller.OrgID, caller.UserID, it.Name)
+	}
+	win := SelectWinningConnection(it, caller, mc, prefix)
+
+	var connTools []DiscoveredTool
+	if win.HasWinner {
+		if win.UsePersonal {
+			mc = r.ensureMemberConnectionTools(ctx, it, caller, mc, prefix)
+			if mc != nil {
+				connTools = mc.DiscoveredTools
+			}
+		} else if win.SharedConn != nil {
+			connTools = win.SharedConn.DiscoveredTools
+			if len(connTools) == 0 {
+				connTools = it.DiscoveredTools
+			}
+		}
+	} else {
+		connTools = it.DiscoveredTools
+	}
+
 	var found *DiscoveredTool
-	for j := range it.DiscoveredTools {
-		if it.DiscoveredTools[j].Name == tool {
-			found = &it.DiscoveredTools[j]
+	for j := range connTools {
+		if connTools[j].Name == tool {
+			found = &connTools[j]
 			break
 		}
 	}
@@ -572,11 +733,7 @@ func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, in
 		return res, nil
 	}
 
-	var mc *MemberConnectionRow
-	if !caller.IsBot && caller.UserID != "" && it.MemberAuth.Enabled {
-		mc, _ = r.store.GetCachedMemberConnection(ctx, caller.OrgID, caller.UserID, it.Name)
-	}
-	resolved := ResolveToolCandidate(it, *found, caller, mc, r.store.RolePrefix())
+	resolved := ResolveToolForWinner(it, win, *found)
 	if !resolved.Allowed {
 		if resolved.NeedsConnection || resolved.NeedsReconnect {
 			res.NeedsConnection = true

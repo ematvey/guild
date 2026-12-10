@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/crypto"
@@ -566,9 +567,15 @@ func (s *Server) handleSaveMemberToken(w http.ResponseWriter, r *http.Request, c
 		writeJSONError(w, http.StatusBadRequest, "bad_request", "token or headers required")
 		return
 	}
-	if err := s.store.UpsertMemberConnection(r.Context(), c.OrgID, c.UserID, r.PathValue("slug"), "connected", body.AccountLabel, "", nil, headers); err != nil {
+	slug := r.PathValue("slug")
+	if err := s.store.UpsertMemberConnection(r.Context(), c.OrgID, c.UserID, slug, "connected", body.AccountLabel, "", nil, headers); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
+	}
+	if it, ierr := s.store.CachedIntegration(r.Context(), c.OrgID, slug); ierr == nil && it != nil && it.MemberAuth.Enabled {
+		probeCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		_, _ = s.mcp.ProbeMemberConnection(probeCtx, it, c)
+		cancel()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"connected": true})
 }
@@ -589,7 +596,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 	oauthErr := r.URL.Query().Get("error")
-	returnTo, slug, err := s.oauth.CompleteOAuth(r.Context(), state, code, oauthErr)
+	returnTo, slug, orgID, userID, err := s.oauth.CompleteOAuth(r.Context(), state, code, oauthErr)
 	if returnTo == "" {
 		returnTo = "/connections"
 	}
@@ -600,6 +607,13 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Redirect(w, r, returnTo+sep+"oauth_error="+err.Error()+"&integration="+slug, http.StatusFound)
 		return
+	}
+	if orgID != "" && userID != "" && slug != "" {
+		if it, ierr := s.store.CachedIntegration(r.Context(), orgID, slug); ierr == nil && it != nil && it.MemberAuth.Enabled {
+			probeCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			_, _ = s.mcp.ProbeMemberConnection(probeCtx, it, &CallerIdentity{OrgID: orgID, UserID: userID})
+			cancel()
+		}
 	}
 	http.Redirect(w, r, returnTo+sep+"connected="+slug, http.StatusFound)
 }
