@@ -1,8 +1,7 @@
-// The agents surface: directory, agent pages and activity, addressed by
+// The monitoring surface: activity, conversations and run links, addressed by
 // the agents route.
 import { useCallback } from "react";
-import type { Viewer } from "../agents/AgentPage";
-import { AgentsPanel } from "../agents/AgentsPanel";
+import { AgentsPanel, type Viewer } from "../agents/AgentsPanel";
 import type { AgentsRoute } from "../../../client/src/views/agents/agents-route";
 import { SURFACE_BASE } from "../../../client/src/views/thread/route";
 import type { PushRoute } from "../../../client/src/views/thread/hooks/use-thread-route";

@@ -68,15 +68,15 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Member | A person in an Org, authenticated via Keycloak OIDC | `users` |
 | Admin | A Member granted the `admin` role by Keycloak | `role = 'admin'` |
 | Team | A group of Members synced from Keycloak `groups` | `teams` + `team_members` |
-| Agent | A registered kagent Agent and its Guild metadata | `agents` |
-| Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `agents.generative_ui` |
+| Agent | A registered kagent Agent (Guild-managed or external) | kagent `Agent` CRD |
+| Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `openui` blocks |
 | Memory bank | A scoped store for remembered context | Hindsight bank |
-| Thread | A conversation of a Member | `chats` + `agent_threads` |
+| Thread | A conversation of a Member | `chats` |
 | Thread event | One row of a Thread's append-only log | `thread_events` |
 | Input | Queued Member message for a Thread | `turn_commands` |
 | Turn | One piece of Agent work on a Thread | `turn_commands` + kagent Task |
 | Task | kagent execution for a hosted Turn | kagent Task |
-| Run | Guild representation of a Turn or Routine execution | `agent_runs` |
+| Run | Guild representation of a Turn or Routine execution | `agent_runs` (`org_id`, `chat_id`, `kagent_agent`) |
 | Turn command | A queued Turn admission, removal, or stop-and-send intent | `turn_commands` |
 | Tool call | One tool invocation and its result | `tool_call` / `tool_result` events |
 | Tool artifact | Bytes a Tool result does not carry inline (an image, a staged file) | `tool_artifacts` |

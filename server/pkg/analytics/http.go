@@ -260,7 +260,7 @@ func (h *Handler) handleListConversations(w http.ResponseWriter, r *http.Request
 		return
 	}
 	agentID := strings.TrimSpace(q.Get("agent"))
-	if agentID != "" && !crypto.IsUUID(agentID) {
+	if agentID != "" && !isValidAgentFilter(agentID) {
 		writeError(w, errBadRequest("invalid agent"))
 		return
 	}
@@ -355,7 +355,7 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agentID := strings.TrimSpace(q.Get("agent"))
-	if agentID != "" && !crypto.IsUUID(agentID) {
+	if agentID != "" && !isValidAgentFilter(agentID) {
 		writeError(w, errBadRequest("invalid agent"))
 		return
 	}
@@ -710,6 +710,22 @@ type statusCoder interface {
 	error
 	HTTPStatus() int
 	ErrorCode() string
+}
+
+func isValidAgentFilter(s string) bool {
+	if crypto.IsUUID(s) {
+		return true
+	}
+	ns, name, ok := strings.Cut(s, "/")
+	if !ok || ns == "" || name == "" || strings.Contains(name, "/") {
+		return false
+	}
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return len(s) <= 256
 }
 
 func writeError(w http.ResponseWriter, err error) {

@@ -265,8 +265,9 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		t.Fatalf("ApplyAllMigrations: %v", err)
 	}
 
-	// Seed rich fixture data across every subsystem: team, team membership, personal &
-	// archived agents, agent_access, agent_run, personal routine, usage_event, machine, project.
+	// Seed rich fixture data across every subsystem: team, team membership,
+	// agent_access, agent_run, hosted kagent chat + decoupled run, member routine,
+	// usage_event, machine, project.
 	teamID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Platform')`,
@@ -278,20 +279,6 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		teamID, fx.AliceUserID); err != nil {
 		t.Fatalf("seed team_member: %v", err)
 	}
-	personalAgentID := crypto.UUIDv7()
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO agents (id, org_id, owner_user_id, name, description, model, tools, tools_mode, generative_ui, visibility, is_personal, status, resources)
-		 VALUES ($1, $2, $3, 'Personal Assistant', 'Personal agent', 'claude-sonnet-4', '["thread_history"]'::jsonb, 'selected', true, 'private', true, 'active', '{}'::jsonb)`,
-		personalAgentID, fx.OrgID, fx.AliceUserID); err != nil {
-		t.Fatalf("seed personal agent: %v", err)
-	}
-	archivedAgentID := crypto.UUIDv7()
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO agents (id, org_id, owner_user_id, name, description, model, tools, tools_mode, generative_ui, visibility, is_personal, status, resources)
-		 VALUES ($1, $2, $3, 'Archived Ops', 'Old archived agent', 'claude-sonnet-4', '[]'::jsonb, 'selected', false, 'private', false, 'archived', '{}'::jsonb)`,
-		archivedAgentID, fx.OrgID, fx.AliceUserID); err != nil {
-		t.Fatalf("seed archived agent: %v", err)
-	}
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO agent_access (agent_id, team_id, level) VALUES ($1, $2, 'read')`,
 		fx.LegacyAgentID, teamID); err != nil {
@@ -299,17 +286,31 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	}
 	routineID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO agent_routines (id, org_id, owner_user_id, created_by_user_id, agent_id, name, kind, schedule, timezone, prompt, enabled, next_run_at)
-		 VALUES ($1, $2, $3, $3, $4, 'Morning Digest', 'cron', '0 9 * * 1-5', 'UTC', 'Summarize daily priorities.', true, now() + interval '1 day')`,
-		routineID, fx.OrgID, fx.AliceUserID, personalAgentID); err != nil {
+		`INSERT INTO agent_routines (id, org_id, owner_user_id, created_by_user_id, name, kind, schedule, timezone, prompt, enabled, next_run_at)
+		 VALUES ($1, $2, $3, $3, 'Morning Digest', 'cron', '0 9 * * 1-5', 'UTC', 'Summarize daily priorities.', true, now() + interval '1 day')`,
+		routineID, fx.OrgID, fx.AliceUserID); err != nil {
 		t.Fatalf("seed personal routine: %v", err)
 	}
 	runID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO agent_runs (id, agent_id, user_id, thread_id, trigger, status, summary, tokens, internal, created_at)
-		 VALUES ($1, $2, $3, $4, 'message', 'succeeded', 'Completed summary', 420, false, now())`,
-		runID, fx.LegacyAgentID, fx.AliceUserID, fx.AgentThreadID); err != nil {
+		`INSERT INTO agent_runs (id, org_id, chat_id, agent_id, user_id, thread_id, trigger, status, summary, tokens, internal, created_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'message', 'succeeded', 'Completed summary', 420, false, now())`,
+		runID, fx.OrgID, fx.ChatID, fx.LegacyAgentID, fx.AliceUserID, fx.AgentThreadID); err != nil {
 		t.Fatalf("seed agent_run: %v", err)
+	}
+	hostedChatID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, kagent_agent, kagent_session_id)
+		 VALUES ($1, $2, $3, 'Hosted Kagent Review', 'kagent/guild-managed', 'sess-hosted-e2e')`,
+		hostedChatID, fx.OrgID, fx.AliceUserID); err != nil {
+		t.Fatalf("seed hosted chat: %v", err)
+	}
+	hostedRunID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO agent_runs (id, org_id, chat_id, kagent_agent, user_id, trigger, status, summary, tokens, internal, created_at)
+		 VALUES ($1, $2, $3, 'kagent/guild-managed', $4, 'message', 'succeeded', 'Hosted run complete', 180, false, now())`,
+		hostedRunID, fx.OrgID, hostedChatID, fx.AliceUserID); err != nil {
+		t.Fatalf("seed hosted agent_run: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO usage_events (id, org_id, user_id, team_id, chat_id, model, input_tokens, output_tokens, created_at)
@@ -482,7 +483,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 			mem.resetAudit()
 			mem.open(route)
 			text := mem.waitForText("Admin access required", 8*time.Second)
-			if strings.Contains(text, "Conversations & routines") {
+			if strings.Contains(text, "Guild Control Center navigation") || strings.Contains(text, "Shared prompt") {
 				t.Errorf("member route %s leaked Control Center navigation", route)
 			}
 			mem.assertClean("member denied " + route)
@@ -626,7 +627,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 
 		// 4a. Scheduled Tasks / Routines UI: seeded routine renders & '+' creates via chat.
 		s.resetAudit()
-		s.open("/agents/" + personalAgentID + "/routines")
+		s.open("/routines/me")
 		body := s.waitForText("Morning Digest", 8*time.Second)
 		if strings.Contains(body, "Create routine") && !strings.Contains(body, "Morning Digest") {
 			t.Errorf("unexpected routines UI copy: %s", body)
@@ -759,60 +760,41 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	})
 
 	// -------------------------------------------------------------------------
-	// Suite 5: Control Center Agents Directory, Filtering, Detail Tabs, Activity, Runs & Sessions
+	// Suite 5: Control Center Agents Redirect, Activity, Runs & Sessions
 	// -------------------------------------------------------------------------
 	t.Run("05_ControlCenterAgentsActivityRunsAndSessions", func(t *testing.T) {
 		s := newBrowserE2ESession(t, ctx, "e2e-cc-agents", baseURL, oidcSrv, &httpMu, &badResponses)
 		s.signInOIDC(adminProfile, "/control/agents", onboardAll)
 
-		// Verify seeded active agents render without team_ids crash, switch to the "All" tab
-		// to reveal archived agents, and verify search filtering works.
+		// Legacy /control/agents and /control/ redirect cleanly to kagent Agents registry
+		// (/control/settings/guild-agents), with no legacy "Conversations & routines" nav item.
 		s.resetAudit()
 		s.open("/control/agents")
-		s.waitForText("Personal Assistant", 8*time.Second)
-		clickedAll := s.evalString(`(() => {
-			const btn = [...document.querySelectorAll('button')].find(b => /^All\s*\(/i.test((b.textContent || '').trim()));
-			if (!btn) return 'missing';
-			btn.click();
-			return 'clicked';
-		})()`)
-		if clickedAll != "clicked" {
-			t.Fatalf("expected 'All (N)' filter button on /control/agents, got %q", clickedAll)
+		s.waitForURLContains("/control/settings/guild-agents", 8*time.Second)
+		text := s.waitForText("Guild Assistant", 8*time.Second)
+		if strings.Contains(text, "Conversations & routines") {
+			t.Errorf("legacy 'Conversations & routines' nav item must not appear in Control Center")
 		}
-		s.waitForText("Archived Ops", 8*time.Second)
-		s.evalString(`(() => {
-			const input = document.querySelector('input[placeholder*="Search"]');
-			if (!input) return;
-			const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-			setter.call(input, 'Archived Ops');
-			input.dispatchEvent(new Event('input', { bubbles: true }));
-		})()`)
-		s.waitForTextAbsent("Personal Assistant", 5*time.Second)
-		s.waitForText("Archived Ops", 5*time.Second)
-		s.assertClean("cc agents directory & search")
+		s.assertClean("cc legacy agents redirect to guild-agents")
 
-		// Inspect agent threads, routines, activity, settings tabs.
-		for _, sub := range []string{"/threads", "/routines", "/activity", "/settings"} {
-			s.resetAudit()
-			s.open("/control/agents/" + fx.LegacyAgentID + sub)
-			if s.bodyText() == "" {
-				t.Errorf("blank render on /control/agents/%s%s", fx.LegacyAgentID, sub)
-			}
-			s.assertClean("cc agent tab " + sub)
-		}
-
-		// Inspect activity feed, run detail (which opens the associated thread transcript),
-		// and conversation snapshot (with normalized legacy events).
+		// Inspect activity feed (showing both historical and decoupled hosted kagent conversations),
+		// run detail (including decoupled kagent run with agent_id=NULL), and conversation snapshot.
 		s.resetAudit()
 		s.open("/control/activity")
 		s.waitForText("Activity", 8*time.Second)
+		s.waitForText("Hosted Kagent Review", 8*time.Second)
+		s.waitForText("guild-managed", 8*time.Second)
 		s.open("/control/runs/" + runID)
 		s.waitForText("Q4 Revenue Analysis", 8*time.Second)
 		s.waitForText("Answer turn 1", 8*time.Second)
+		s.open("/control/runs/" + hostedRunID)
+		s.waitForText("Hosted Kagent Review", 8*time.Second)
 		s.open("/control/sessions/" + fx.ChatID)
 		if s.bodyText() == "" {
 			t.Errorf("blank session detail on /control/sessions/%s", fx.ChatID)
 		}
+		s.open("/control/sessions/" + hostedChatID)
+		s.waitForText("Hosted Kagent Review", 8*time.Second)
 		s.assertClean("cc activity, run & session")
 	})
 
@@ -1076,7 +1058,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		// Control Center SPA navigation + history back/forward.
 		s.resetAudit()
 		s.open("/control/agents")
-		s.waitForURLContains("/control/agents", 5*time.Second)
+		s.waitForURLContains("/control/settings/guild-agents", 5*time.Second)
 		s.evalString(`(() => {
 			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(x => (x.textContent || '').trim() === 'Activity');
 			if (el) el.click();
@@ -1102,19 +1084,14 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.signInOIDC(adminProfile, "/control/", onboardAll)
 
 		allRoutes := []string{
-			// Control Center (31 routes)
+			// Control Center
 			"/control/",
 			"/control/agents",
-			"/control/agents/" + fx.LegacyAgentID,
-			"/control/agents/" + fx.LegacyAgentID + "/threads",
-			"/control/agents/" + fx.LegacyAgentID + "/routines",
-			"/control/agents/" + fx.LegacyAgentID + "/activity",
-			"/control/agents/" + fx.LegacyAgentID + "/settings",
-			"/control/agents/" + personalAgentID,
-			"/control/agents/" + personalAgentID + "/settings",
 			"/control/activity",
 			"/control/runs/" + runID,
+			"/control/runs/" + hostedRunID,
 			"/control/sessions/" + fx.ChatID,
+			"/control/sessions/" + hostedChatID,
 			"/control/skills",
 			"/control/skills/demo-skill",
 			"/control/skills/activity",
@@ -1140,7 +1117,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 			"/thread/" + fx.ChatID,
 			"/project/" + projectID,
 			"/project/" + projectID + "/new",
-			"/agents/" + personalAgentID + "/routines",
+			"/routines/me",
 			"/skills",
 			"/skills/demo-skill",
 			"/skills/activity",

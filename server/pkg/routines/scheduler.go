@@ -435,7 +435,7 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 		}
 		var runID, runStatus, runErrMsg, runChatID string
 		runErr := sc.pool.QueryRow(ctx,
-			`SELECT ar.id::text, ar.status, COALESCE(ar.error_message, ''), COALESCE(at.chat_id::text, '')
+			`SELECT ar.id::text, ar.status, COALESCE(ar.error_message, ''), COALESCE(ar.chat_id::text, at.chat_id::text, '')
 			 FROM agent_runs ar
 			 LEFT JOIN agent_threads at ON at.id = ar.thread_id
 			 WHERE ar.id = $1::uuid`,

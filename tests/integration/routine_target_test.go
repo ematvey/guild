@@ -299,21 +299,36 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 			personalAgent, personalSession, boundAgent, boundSession)
 	}
 
-	// Verify agent_runs attributes the Routine Run to routineAgent (not personalAgent),
-	// preserves agent_runs.thread_id pointing to the delivery Thread, preserves
-	// agent_threads.agent_id on personalAgent, and Agent-filtered /api/v1/runs queries agree.
-	var run1AgentID, run1ThreadID string
+	// Verify agent_runs attributes the Routine Run to routineAgent via kagent_agent without
+	// synthesizing a shadow agents row, preserves agent_runs.chat_id and thread_id pointing to
+	// the delivery Thread, preserves agent_threads.agent_id on personalAgent, and Agent-filtered
+	// /api/v1/runs queries agree.
+	var run1AgentID *string
+	var run1ThreadID, run1ChatID, run1Kagent string
 	if err := pool.QueryRow(ctx,
-		`SELECT agent_id::text, thread_id::text FROM agent_runs WHERE id = $1::uuid`,
+		`SELECT agent_id::text, thread_id::text, chat_id::text, COALESCE(kagent_agent, '') FROM agent_runs WHERE id = $1::uuid`,
 		occID1,
-	).Scan(&run1AgentID, &run1ThreadID); err != nil {
+	).Scan(&run1AgentID, &run1ThreadID, &run1ChatID, &run1Kagent); err != nil {
 		t.Fatalf("query agent_runs for %s: %v", occID1, err)
 	}
-	if run1AgentID != routineAgentID {
-		t.Fatalf("expected agent_runs.agent_id=%q for routine run, got %q (personal=%q)", routineAgentID, run1AgentID, personalAgentID)
+	if run1AgentID != nil {
+		t.Fatalf("expected agent_runs.agent_id=nil for forced routine run, got %q", *run1AgentID)
+	}
+	if run1Kagent != routineAgent {
+		t.Fatalf("expected agent_runs.kagent_agent=%q for routine run, got %q", routineAgent, run1Kagent)
+	}
+	if run1ChatID != personalChatID {
+		t.Fatalf("expected agent_runs.chat_id=%q, got %q", personalChatID, run1ChatID)
 	}
 	if run1ThreadID != personalThreadID {
 		t.Fatalf("expected agent_runs.thread_id=%q pointing to delivery thread, got %q", personalThreadID, run1ThreadID)
+	}
+	var shadowCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM agents WHERE id = $1::uuid`, routineAgentID).Scan(&shadowCount); err != nil {
+		t.Fatalf("count shadow routine agent: %v", err)
+	}
+	if shadowCount != 0 {
+		t.Fatalf("expected zero shadow agents row for %q, got %d", routineAgent, shadowCount)
 	}
 	var deliveryThreadAgentID string
 	if err := pool.QueryRow(ctx,
@@ -326,7 +341,7 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 		t.Fatalf("expected delivery agent_threads.agent_id=%q preserved, got %q", personalAgentID, deliveryThreadAgentID)
 	}
 
-	st, routineRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/runs?agent="+routineAgentID, token, nil)
+	st, routineRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/runs?agent="+routineAgent, token, nil)
 	if st != http.StatusOK {
 		t.Fatalf("GET /runs?agent=routineAgent failed: %d %v", st, routineRunsResp)
 	}
@@ -336,13 +351,13 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 		m, _ := item.(map[string]any)
 		if m["id"] == occID1 {
 			foundRoutineRun = true
-			if m["agent_id"] != routineAgentID || m["thread_id"] != personalThreadID {
+			if m["agent_id"] != nil || m["kagent_agent"] != routineAgent || m["chat_id"] != personalChatID || m["thread_id"] != personalThreadID {
 				t.Fatalf("unexpected routine run projection: %+v", m)
 			}
 		}
 	}
 	if !foundRoutineRun {
-		t.Fatalf("expected routine run %s in GET /api/v1/runs?agent=%s, got %v", occID1, routineAgentID, routineRunsResp)
+		t.Fatalf("expected routine run %s in GET /api/v1/runs?agent=%s, got %v", occID1, routineAgent, routineRunsResp)
 	}
 
 	st, personalRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/runs?agent="+personalAgentID, token, nil)

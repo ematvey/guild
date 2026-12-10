@@ -83,13 +83,24 @@ export const applyActivityListUnavailable = (
   frame: Extract<ServerFrame, { type: "activity_list_unavailable" }>,
 ): void => activityListError.set(frame.query);
 
+function sameActivityListQuery(a: ActivityListQuery | null | undefined, b: ActivityListQuery): boolean {
+  if (!a) return false;
+  return (
+    a.period === b.period &&
+    a.query === b.query &&
+    a.background === b.background &&
+    a.limit === b.limit &&
+    (a.agent_id ?? "") === (b.agent_id ?? "")
+  );
+}
+
 export function useActivityList(query: ActivityListQuery) {
-  return activityList.use((frame) => (JSON.stringify(frame?.query) === JSON.stringify(query) ? frame : null));
+  return activityList.use((frame) => (sameActivityListQuery(frame?.query, query) ? frame : null));
 }
 
 /** Whether the newest read of this query failed. */
 export function useActivityListError(query: ActivityListQuery): boolean {
-  return activityListError.use((failed) => failed !== null && JSON.stringify(failed) === JSON.stringify(query));
+  return activityListError.use((failed) => sameActivityListQuery(failed, query));
 }
 
 let resyncSocket: (() => void) | null = null;
@@ -147,15 +158,16 @@ export function applyAgentList(agents: Agent[]): void {
  *  whose seed is still in flight waits for that seed. */
 export function applyAgentRun(run: AgentRun): void {
   const state = agentStore.get();
-  const rows = state.runs[run.agent_id];
+  const agentId = run.agent_id;
+  const rows = agentId ? state.runs[agentId] : undefined;
   const hasMemberRoutine = Boolean(
     run.routine_id && state.memberRoutines?.some((routine) => routine.id === run.routine_id),
   );
   if (rows !== undefined || hasMemberRoutine) {
     agentStore.update((cur) => ({
       ...cur,
-      ...(rows !== undefined
-        ? { runs: { ...cur.runs, [run.agent_id]: upsertRun(cur.runs[run.agent_id] ?? [], run) } }
+      ...(agentId && rows !== undefined
+        ? { runs: { ...cur.runs, [agentId]: upsertRun(cur.runs[agentId] ?? [], run) } }
         : {}),
       ...(hasMemberRoutine && cur.memberRoutines !== null
         ? {
@@ -166,8 +178,8 @@ export function applyAgentRun(run: AgentRun): void {
         : {}),
     }));
   }
-  if (rows === undefined && seeding.has(sliceKey("runs", run.agent_id))) {
-    pendingRuns.set(run.agent_id, upsertRun(pendingRuns.get(run.agent_id) ?? [], run));
+  if (agentId && rows === undefined && seeding.has(sliceKey("runs", agentId))) {
+    pendingRuns.set(agentId, upsertRun(pendingRuns.get(agentId) ?? [], run));
   }
   for (const listener of runListeners) listener(run);
 }

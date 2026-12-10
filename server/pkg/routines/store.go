@@ -685,7 +685,7 @@ const routineRunSelectFrom = `
 	       COALESCE(ar.agent_id, r.agent_id)::text,
 	       COALESCE(ar.user_id, r.owner_user_id)::text,
 	       ar.thread_id::text,
-	       COALESCE(at.chat_id, r.delivery_chat_id)::text,
+	       COALESCE(ar.chat_id, at.chat_id, r.delivery_chat_id)::text,
 	       ro.routine_id::text,
 	       ar.parent_run_id::text,
 	       ar.delegate_agent_id::text,
@@ -710,7 +710,11 @@ const routineRunSelectFrom = `
 	       COALESCE(ar.started_at, ro.created_at),
 	       COALESCE(ar.finished_at, ro.settled_at),
 	       COALESCE(ar.created_at, ro.created_at),
-	       a.name,
+	       COALESCE(
+	         NULLIF(a.name, ''),
+	         NULLIF(split_part(COALESCE(ar.kagent_agent, ''), '/', 2), ''),
+	         NULLIF(ar.kagent_agent, '')
+	       ),
 	       r.name,
 	       ro.id::text,
 	       ro.scheduled_for

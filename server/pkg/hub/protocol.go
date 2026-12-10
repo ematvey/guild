@@ -3,6 +3,7 @@ package hub
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/threads"
@@ -110,81 +111,81 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		f.Type != "routine_list" && f.Type != "agent_list" {
 		return raw, nil
 	}
-	var m map[string]any
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, err
 	}
 	switch f.Type {
 	case "thread_state":
 		if len(f.Events) == 0 {
-			m["events"] = []any{}
+			m["events"] = json.RawMessage("[]")
 		}
 		if f.Text == nil {
-			m["text"] = ""
+			m["text"] = json.RawMessage(`""`)
 		}
 		if f.Thinking == nil {
-			m["thinking"] = ""
+			m["thinking"] = json.RawMessage(`""`)
 		}
 		if f.Generating == nil {
-			m["generating"] = false
+			m["generating"] = json.RawMessage("false")
 		}
 		if f.HasMoreEvents == nil {
-			m["has_more_events"] = false
+			m["has_more_events"] = json.RawMessage("false")
 		}
 	case "thread_events":
 		if len(f.Events) == 0 {
-			m["events"] = []any{}
+			m["events"] = json.RawMessage("[]")
 		}
 	case "thread_list", "archived_thread_list":
 		if len(f.Chats) == 0 {
-			m["chats"] = []any{}
+			m["chats"] = json.RawMessage("[]")
 		}
 	case "context_usage":
 		if _, ok := m["tokens"]; !ok {
-			m["tokens"] = nil
+			m["tokens"] = json.RawMessage("null")
 		}
 		if _, ok := m["usage_model"]; !ok && f.hasNullTokens {
-			m["usage_model"] = nil
+			m["usage_model"] = json.RawMessage("null")
 		}
 		if _, ok := m["usage_model_alias"]; !ok && f.hasNullTokens {
-			m["usage_model_alias"] = nil
+			m["usage_model_alias"] = json.RawMessage("null")
 		}
 	case "live_frame":
 		if _, ok := m["machine_id"]; !ok && f.hasNullMachine {
-			m["machine_id"] = nil
+			m["machine_id"] = json.RawMessage("null")
 		}
 	case "activity_run":
 		if _, ok := m["counts"]; !ok {
-			m["counts"] = nil
+			m["counts"] = json.RawMessage("null")
 		}
 	case "activity_list":
 		if _, ok := m["conversations"]; !ok {
-			m["conversations"] = []any{}
+			m["conversations"] = json.RawMessage("[]")
 		}
 		if _, ok := m["total"]; !ok {
-			m["total"] = 0
+			m["total"] = json.RawMessage("0")
 		}
 	case "activity_conversation":
 		if _, ok := m["detail"]; !ok {
-			m["detail"] = nil
+			m["detail"] = json.RawMessage("null")
 		}
 	case "routine_list":
 		if _, ok := m["routines"]; !ok {
-			m["routines"] = []any{}
+			m["routines"] = json.RawMessage("[]")
 		}
 	case "agent_list":
 		if _, ok := m["agents"]; !ok {
-			m["agents"] = []any{}
+			m["agents"] = json.RawMessage("[]")
 		}
 	}
 	if f.hasNullPayload {
 		if _, ok := m["payload"]; !ok {
-			m["payload"] = nil
+			m["payload"] = json.RawMessage("null")
 		}
 	}
 	if f.hasNullDetail {
 		if _, ok := m["detail"]; !ok {
-			m["detail"] = nil
+			m["detail"] = json.RawMessage("null")
 		}
 	}
 	return json.Marshal(m)
@@ -279,10 +280,26 @@ func ParseActivityListQuery(raw json.RawMessage) (*ActivityListQuery, error) {
 	if q.Limit < 1 || q.Limit > 5000 {
 		return nil, fmt.Errorf("invalid sync activity_list limit")
 	}
-	if q.AgentID != "" && !crypto.IsUUID(q.AgentID) {
+	if q.AgentID != "" && !isValidActivityAgentFilter(q.AgentID) {
 		return nil, fmt.Errorf("invalid sync activity_list agent_id")
 	}
 	return &q, nil
+}
+
+func isValidActivityAgentFilter(s string) bool {
+	if crypto.IsUUID(s) {
+		return true
+	}
+	ns, name, ok := strings.Cut(s, "/")
+	if !ok || ns == "" || name == "" || strings.Contains(name, "/") {
+		return false
+	}
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return len(s) <= 256
 }
 
 // ClientFrame is a JSON text frame sent from a client or paired Machine to the server.

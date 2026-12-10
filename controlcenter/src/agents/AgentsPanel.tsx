@@ -1,10 +1,15 @@
-import { AgentsDirectory } from "./AgentsDirectory";
-import { AgentPage, type Viewer } from "./AgentPage";
 import { ActivityPage, ConversationPage, ActivityRunLink } from "./ActivityPage";
 import type { AgentsRoute } from "../../../client/src/views/agents/agents-route";
 
-/** The agents surface's main-column page. Every visible page derives from
- *  the URL route; user navigation goes back through onNavigate. */
+export interface Viewer {
+  id?: string;
+  email: string;
+  displayName?: string | null;
+  role: string;
+}
+
+/** The Control Center monitoring surface's main-column page. Every visible
+ *  page derives from the URL route; user navigation goes back through onNavigate. */
 export function AgentsPanel({
   route,
   viewer,
@@ -21,19 +26,8 @@ export function AgentsPanel({
 }) {
   switch (route.view) {
     case "directory":
-      return <AgentsDirectory onNavigate={onNavigate} />;
     case "agent":
-      return (
-        <AgentPage
-          agentId={route.agentId}
-          tab={route.tab}
-          routineId={route.routineId}
-          filters={route.filters}
-          viewer={viewer}
-          onNavigate={onNavigate}
-          onOpenChat={onOpenChat}
-        />
-      );
+      return null;
     case "activity":
       return (
         <ActivityPage

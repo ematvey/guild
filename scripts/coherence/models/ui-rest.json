@@ -200,11 +200,6 @@
       "role": "ui"
     },
     {
-      "where": "controlcenter/src/agents/AgentsDirectory.tsx",
-      "concept": "agent",
-      "role": "ui"
-    },
-    {
       "where": "client/src/views/agents/ChildThreadHeader.tsx",
       "concept": "chat",
       "role": "ui"
@@ -272,11 +267,6 @@
     {
       "where": "client/src/views/agents/activity-format.ts",
       "concept": "trace",
-      "role": "ui"
-    },
-    {
-      "where": "controlcenter/src/agents/AgentThreadList.tsx",
-      "concept": "agent-thread",
       "role": "ui"
     },
     {

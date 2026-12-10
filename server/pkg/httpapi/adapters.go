@@ -1005,7 +1005,9 @@ type wireConversationSnapshot struct {
 type wireAgentRun struct {
 	Internal        bool    `json:"internal,omitempty"`
 	ID              string  `json:"id"`
-	AgentID         string  `json:"agent_id"`
+	AgentID         *string `json:"agent_id"`
+	ChatID          *string `json:"chat_id,omitempty"`
+	KagentAgent     *string `json:"kagent_agent,omitempty"`
 	UserID          *string `json:"user_id"`
 	ThreadID        *string `json:"thread_id"`
 	RoutineID       *string `json:"routine_id"`
@@ -1573,23 +1575,12 @@ func buildSnapshotProviders(
 			if err != nil || row == nil {
 				return nil, nil, nil, "", false, nil
 			}
-			var agentName, routineName *string
-			if pool != nil {
-				var an string
-				if err := pool.QueryRow(ctx, `SELECT name FROM agents WHERE id = $1::uuid`, row.AgentID).Scan(&an); err == nil {
-					agentName = &an
-				}
-				if row.RoutineID != nil && *row.RoutineID != "" {
-					var rn string
-					if err := pool.QueryRow(ctx, `SELECT name FROM agent_routines WHERE id = $1::uuid`, *row.RoutineID).Scan(&rn); err == nil {
-						routineName = &rn
-					}
-				}
-			}
 			wireRun := wireAgentRun{
 				Internal:        row.Internal,
 				ID:              row.ID,
 				AgentID:         row.AgentID,
+				ChatID:          row.ChatID,
+				KagentAgent:     row.KagentAgent,
 				UserID:          row.UserID,
 				ThreadID:        row.ThreadID,
 				RoutineID:       row.RoutineID,
@@ -1606,31 +1597,47 @@ func buildSnapshotProviders(
 				StartedAt:       row.StartedAt,
 				FinishedAt:      row.FinishedAt,
 				CreatedAt:       row.CreatedAt,
-				AgentName:       agentName,
-				RoutineName:     routineName,
+				AgentName:       row.AgentName,
+				RoutineName:     row.RoutineName,
 			}
 			runBytes, err := json.Marshal(wireRun)
 			if err != nil {
 				return nil, nil, nil, "", false, err
 			}
+			chatID := ""
+			if thread != nil {
+				chatID = thread.ChatID
+			} else if row.ChatID != nil {
+				chatID = *row.ChatID
+			}
 			countsBytes := json.RawMessage("null")
-			if row.ThreadID != nil && *row.ThreadID != "" && pool != nil {
+			if pool != nil && (chatID != "" || (row.ThreadID != nil && *row.ThreadID != "")) {
 				var c wireRunCounts
-				if err := pool.QueryRow(ctx,
-					`SELECT COUNT(*)::int,
-					        COUNT(*) FILTER (WHERE status IN ('queued', 'running'))::int,
-					        COUNT(*) FILTER (WHERE status = 'failed')::int
-					 FROM agent_runs WHERE thread_id = $1::uuid`,
-					*row.ThreadID,
-				).Scan(&c.Runs, &c.OpenRuns, &c.FailedRuns); err == nil {
+				var qerr error
+				if chatID != "" {
+					qerr = pool.QueryRow(ctx,
+						`SELECT COUNT(*)::int,
+						        COUNT(*) FILTER (WHERE status IN ('queued', 'running'))::int,
+						        COUNT(*) FILTER (WHERE status = 'failed')::int
+						 FROM agent_runs
+						 WHERE chat_id = $1::uuid
+						    OR (chat_id IS NULL AND $2::uuid IS NOT NULL AND thread_id = $2::uuid)`,
+						chatID, row.ThreadID,
+					).Scan(&c.Runs, &c.OpenRuns, &c.FailedRuns)
+				} else {
+					qerr = pool.QueryRow(ctx,
+						`SELECT COUNT(*)::int,
+						        COUNT(*) FILTER (WHERE status IN ('queued', 'running'))::int,
+						        COUNT(*) FILTER (WHERE status = 'failed')::int
+						 FROM agent_runs WHERE thread_id = $1::uuid`,
+						*row.ThreadID,
+					).Scan(&c.Runs, &c.OpenRuns, &c.FailedRuns)
+				}
+				if qerr == nil {
 					if cb, err := json.Marshal(c); err == nil {
 						countsBytes = cb
 					}
 				}
-			}
-			chatID := ""
-			if thread != nil {
-				chatID = thread.ChatID
 			}
 			return runBytes, json.RawMessage("[]"), countsBytes, chatID, true, nil
 		},

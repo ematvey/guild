@@ -2967,161 +2967,67 @@ func totalRunTokens(u TaskUsage) int64 {
 	return total
 }
 
-func (r *Runtime) ensureHostedAgentByTargetTx(ctx context.Context, tx pgx.Tx, orgID, userID, target string) (string, error) {
-	target = strings.TrimSpace(target)
+func (r *Runtime) resolveHostedRunIdentityTx(ctx context.Context, tx pgx.Tx, cmd *threads.KagentCommand) (agentID, threadID, kagentAgent *string, err error) {
+	target := strings.TrimSpace(cmd.KagentTarget)
 	if target == "" {
-		target = "default"
-	}
-	hostedAgentID := threads.KagentEventID("hosted-agent:" + orgID + ":" + target)
-	var existing string
-	qerr := tx.QueryRow(ctx,
-		`SELECT id::text FROM agents
-		 WHERE org_id = $1::uuid AND id = $2::uuid`,
-		orgID, hostedAgentID,
-	).Scan(&existing)
-	if qerr == nil {
-		return existing, nil
-	}
-	if !errors.Is(qerr, pgx.ErrNoRows) {
-		return "", qerr
-	}
-	_, agentName := splitTarget(target)
-	if agentName == "" {
-		agentName = "Guild Assistant"
-	}
-	if _, ierr := tx.Exec(ctx,
-		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal, status)
-		 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '', 'org', false, 'active')
-		 ON CONFLICT (id) DO NOTHING`,
-		hostedAgentID, orgID, userID, agentName,
-	); ierr != nil {
-		return "", ierr
-	}
-	return hostedAgentID, nil
-}
-
-func (r *Runtime) ensureHostedRunIdentityTx(ctx context.Context, tx pgx.Tx, cmd *threads.KagentCommand) (agentID, threadID string, err error) {
-	if cmd.Payload.ForceKagentTarget && strings.TrimSpace(cmd.KagentTarget) != "" {
-		runAgentID, err := r.ensureHostedAgentByTargetTx(ctx, tx, cmd.OrgID, cmd.UserID, cmd.KagentTarget)
-		if err != nil {
-			return "", "", err
-		}
-		err = tx.QueryRow(ctx,
-			`SELECT t.id::text
-			 FROM agent_threads t
-			 JOIN agents a ON a.id = t.agent_id
-			 WHERE t.chat_id = $1::uuid AND a.org_id = $2::uuid`,
-			cmd.ChatID, cmd.OrgID,
-		).Scan(&threadID)
-		if err == nil {
-			return runAgentID, threadID, nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return "", "", err
-		}
-
-		// Preserve any existing chats.kagent_agent binding on the delivery Thread when
-		// provisioning its agent_threads row for the first time.
-		threadAgentID := runAgentID
-		var boundChatTarget string
-		if qerr := tx.QueryRow(ctx,
+		var bound string
+		qerr := tx.QueryRow(ctx,
 			`SELECT COALESCE(kagent_agent, '') FROM chats WHERE id = $1::uuid AND org_id = $2::uuid`,
 			cmd.ChatID, cmd.OrgID,
-		).Scan(&boundChatTarget); qerr == nil {
-			boundChatTarget = strings.TrimSpace(boundChatTarget)
-			if boundChatTarget != "" && boundChatTarget != strings.TrimSpace(cmd.KagentTarget) {
-				threadAgentID, err = r.ensureHostedAgentByTargetTx(ctx, tx, cmd.OrgID, cmd.UserID, boundChatTarget)
-				if err != nil {
-					return "", "", err
-				}
-			}
-		} else if !errors.Is(qerr, pgx.ErrNoRows) {
-			return "", "", qerr
+		).Scan(&bound)
+		if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+			return nil, nil, nil, qerr
 		}
-
-		candidateThreadID := threads.KagentEventID("agent-thread:" + cmd.ChatID)
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type)
-			 VALUES (
-			   $1::uuid, $2::uuid, $3::uuid, $4::uuid,
-			   COALESCE((SELECT title FROM chats WHERE id = $3::uuid), ''),
-			   'user'
-			 )
-			 ON CONFLICT (chat_id) DO NOTHING`,
-			candidateThreadID, threadAgentID, cmd.ChatID, cmd.UserID,
-		); err != nil {
-			return "", "", err
-		}
-		if err := tx.QueryRow(ctx,
-			`SELECT id::text FROM agent_threads WHERE chat_id = $1::uuid`,
-			cmd.ChatID,
-		).Scan(&threadID); err != nil {
-			return "", "", err
-		}
-		return runAgentID, threadID, nil
+		target = strings.TrimSpace(bound)
+	}
+	if target != "" {
+		t := target
+		kagentAgent = &t
 	}
 
-	err = tx.QueryRow(ctx,
+	var existingAgentID, existingThreadID string
+	qerr := tx.QueryRow(ctx,
 		`SELECT t.agent_id::text, t.id::text
 		 FROM agent_threads t
 		 JOIN agents a ON a.id = t.agent_id
 		 WHERE t.chat_id = $1::uuid AND a.org_id = $2::uuid`,
 		cmd.ChatID, cmd.OrgID,
-	).Scan(&agentID, &threadID)
-	if err == nil {
-		return agentID, threadID, nil
+	).Scan(&existingAgentID, &existingThreadID)
+	if qerr == nil {
+		tid := existingThreadID
+		threadID = &tid
+		if !cmd.Payload.ForceKagentTarget {
+			aid := existingAgentID
+			agentID = &aid
+		}
+		return agentID, threadID, kagentAgent, nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", "", err
+	if !errors.Is(qerr, pgx.ErrNoRows) {
+		return nil, nil, nil, qerr
 	}
 
-	if crypto.IsUUID(cmd.Payload.AgentID) {
+	if !cmd.Payload.ForceKagentTarget && crypto.IsUUID(cmd.Payload.AgentID) {
 		var resolved string
 		qerr := tx.QueryRow(ctx,
 			`SELECT id::text FROM agents WHERE id = $1::uuid AND org_id = $2::uuid`,
 			cmd.Payload.AgentID, cmd.OrgID,
 		).Scan(&resolved)
 		if qerr == nil {
-			agentID = resolved
+			aid := resolved
+			agentID = &aid
 		} else if !errors.Is(qerr, pgx.ErrNoRows) {
-			return "", "", qerr
+			return nil, nil, nil, qerr
 		}
 	}
 
-	if agentID == "" {
-		agentID, err = r.ensureHostedAgentByTargetTx(ctx, tx, cmd.OrgID, cmd.UserID, cmd.KagentTarget)
-		if err != nil {
-			return "", "", err
-		}
-	}
-
-	candidateThreadID := threads.KagentEventID("agent-thread:" + cmd.ChatID)
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type)
-		 VALUES (
-		   $1::uuid, $2::uuid, $3::uuid, $4::uuid,
-		   COALESCE((SELECT title FROM chats WHERE id = $3::uuid), ''),
-		   'user'
-		 )
-		 ON CONFLICT (chat_id) DO NOTHING`,
-		candidateThreadID, agentID, cmd.ChatID, cmd.UserID,
-	); err != nil {
-		return "", "", err
-	}
-	if err := tx.QueryRow(ctx,
-		`SELECT agent_id::text, id::text FROM agent_threads WHERE chat_id = $1::uuid`,
-		cmd.ChatID,
-	).Scan(&agentID, &threadID); err != nil {
-		return "", "", err
-	}
-	return agentID, threadID, nil
+	return agentID, threadID, kagentAgent, nil
 }
 
 func (r *Runtime) projectHostedRunTx(ctx context.Context, tx pgx.Tx, cmd *threads.KagentCommand, outcome *hostedRunOutcome) error {
 	if !crypto.IsUUID(cmd.ID) || !crypto.IsUUID(cmd.OrgID) || !crypto.IsUUID(cmd.ChatID) {
 		return nil
 	}
-	agentID, threadID, err := r.ensureHostedRunIdentityTx(ctx, tx, cmd)
+	agentID, threadID, kagentAgent, err := r.resolveHostedRunIdentityTx(ctx, tx, cmd)
 	if err != nil {
 		return err
 	}
@@ -3143,10 +3049,10 @@ func (r *Runtime) projectHostedRunTx(ctx context.Context, tx pgx.Tx, cmd *thread
 	if outcome == nil {
 		tag, err := tx.Exec(ctx,
 			`INSERT INTO agent_runs
-			   (id, agent_id, user_id, thread_id, trigger, status, started_at)
-			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, 'running', $6)
+			   (id, org_id, chat_id, kagent_agent, agent_id, user_id, thread_id, trigger, status, started_at)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7::uuid, $8, 'running', $9)
 			 ON CONFLICT (id) DO NOTHING`,
-			cmd.ID, agentID, userID, threadID, trigger, startedAt,
+			cmd.ID, cmd.OrgID, cmd.ChatID, kagentAgent, agentID, userID, threadID, trigger, startedAt,
 		)
 		if err != nil {
 			return err
@@ -3155,9 +3061,12 @@ func (r *Runtime) projectHostedRunTx(ctx context.Context, tx pgx.Tx, cmd *thread
 	} else {
 		tag, err := tx.Exec(ctx,
 			`INSERT INTO agent_runs
-			   (id, agent_id, user_id, thread_id, trigger, status, started_at, finished_at, summary, error_message, tokens)
-			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, now(), $8, $9, $10)
+			   (id, org_id, chat_id, kagent_agent, agent_id, user_id, thread_id, trigger, status, started_at, finished_at, summary, error_message, tokens)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7::uuid, $8, $9, $10, now(), $11, $12, $13)
 			 ON CONFLICT (id) DO UPDATE SET
+			   org_id = COALESCE(agent_runs.org_id, EXCLUDED.org_id),
+			   chat_id = COALESCE(agent_runs.chat_id, EXCLUDED.chat_id),
+			   kagent_agent = COALESCE(agent_runs.kagent_agent, EXCLUDED.kagent_agent),
 			   status = EXCLUDED.status,
 			   started_at = COALESCE(agent_runs.started_at, EXCLUDED.started_at),
 			   finished_at = COALESCE(agent_runs.finished_at, EXCLUDED.finished_at),
@@ -3165,7 +3074,7 @@ func (r *Runtime) projectHostedRunTx(ctx context.Context, tx pgx.Tx, cmd *thread
 			   error_message = COALESCE(EXCLUDED.error_message, agent_runs.error_message),
 			   tokens = CASE WHEN EXCLUDED.tokens > 0 THEN EXCLUDED.tokens ELSE agent_runs.tokens END
 			 WHERE agent_runs.status IN ('queued', 'running')`,
-			cmd.ID, agentID, userID, threadID, trigger,
+			cmd.ID, cmd.OrgID, cmd.ChatID, kagentAgent, agentID, userID, threadID, trigger,
 			outcome.Status, startedAt, outcome.Summary, outcome.ErrorMessage, outcome.Tokens,
 		)
 		if err != nil {
@@ -3174,8 +3083,10 @@ func (r *Runtime) projectHostedRunTx(ctx context.Context, tx pgx.Tx, cmd *thread
 		rowsAffected = tag.RowsAffected()
 	}
 
-	if _, err := tx.Exec(ctx, `UPDATE agent_threads SET last_activity_at = now() WHERE id = $1::uuid`, threadID); err != nil {
-		return err
+	if threadID != nil {
+		if _, err := tx.Exec(ctx, `UPDATE agent_threads SET last_activity_at = now() WHERE id = $1::uuid`, *threadID); err != nil {
+			return err
+		}
 	}
 	if rowsAffected > 0 {
 		// The agent_runs_notify trigger emits guild_agent_runs automatically on INSERT/UPDATE.
@@ -4327,7 +4238,11 @@ func (r *Runtime) recordTurnSpan(
 		var dbStartedAt, dbFinishedAt *time.Time
 		if err := pool.QueryRow(ctx,
 			`SELECT COALESCE(ar.agent_id::text, ''),
-			        COALESCE(a.name, ''),
+			        COALESCE(
+			          NULLIF(a.name, ''),
+			          NULLIF(split_part(COALESCE(ar.kagent_agent, c.kagent_agent, ''), '/', 2), ''),
+			          COALESCE(ar.kagent_agent, c.kagent_agent, '')
+			        ),
 			        COALESCE(ar.thread_id::text, ''),
 			        COALESCE(ar.routine_id::text, ''),
 			        COALESCE(ar.parent_run_id::text, ''),
@@ -4338,7 +4253,7 @@ func (r *Runtime) recordTurnSpan(
 			 FROM agent_runs ar
 			 LEFT JOIN agents a ON a.id = ar.agent_id
 			 LEFT JOIN agent_threads at ON at.id = ar.thread_id
-			 LEFT JOIN chats c ON c.id = at.chat_id
+			 LEFT JOIN chats c ON c.id = COALESCE(ar.chat_id, at.chat_id)
 			 LEFT JOIN users u ON u.id = ar.user_id
 			 WHERE ar.id = $1::uuid`,
 			cmd.ID,

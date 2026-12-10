@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"guild.dev/server/pkg/crypto"
 )
 
 // ConversationOwner is the owner summary attached to an Activity conversation.
@@ -18,7 +19,7 @@ type ConversationOwner struct {
 	DisplayName *string `json:"display_name"`
 }
 
-// ConversationAgent is the optional legacy Agent summary attached to an Activity conversation.
+// ConversationAgent is the optional Agent summary attached to an Activity conversation.
 type ConversationAgent struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -156,7 +157,12 @@ const conversationSelectExpr = `
 	       c.archived_at IS NOT NULL AS archived, c.deleted_at IS NOT NULL AS deleted,
 	       xt.id::text AS thread_id, xt.type AS thread_type,
 	       xt.parent_thread_id::text, pt.chat_id::text AS parent_chat_id, pt.title AS parent_title,
-	       xt.agent_id::text, a.name AS agent_name,
+	       COALESCE(xt.agent_id::text, NULLIF(c.kagent_agent, '')) AS agent_id,
+	       COALESCE(
+	         NULLIF(a.name, ''),
+	         NULLIF(split_part(COALESCE(c.kagent_agent, ''), '/', 2), ''),
+	         NULLIF(c.kagent_agent, '')
+	       ) AS agent_name,
 	       COALESCE(le.created_at, c.created_at) AS last_activity_at,
 	       COALESCE(msg.messages, 0)::int AS messages,
 	       COALESCE(runs.runs, 0)::int AS runs,
@@ -242,7 +248,11 @@ func (s *Store) ListConversations(ctx context.Context, filter ConversationFilter
 	}
 	if filter.AgentID != "" {
 		args = append(args, filter.AgentID)
-		where = append(where, fmt.Sprintf("xt.agent_id = $%d::uuid", len(args)))
+		if crypto.IsUUID(filter.AgentID) {
+			where = append(where, fmt.Sprintf("xt.agent_id = $%d::uuid", len(args)))
+		} else {
+			where = append(where, fmt.Sprintf("c.kagent_agent = $%d", len(args)))
+		}
 	}
 	if filter.From != nil {
 		args = append(args, filter.From.UTC())
@@ -260,8 +270,8 @@ func (s *Store) ListConversations(ctx context.Context, filter ConversationFilter
 		args = append(args, "%"+strings.TrimSpace(filter.Query)+"%")
 		idx := len(args)
 		where = append(where, fmt.Sprintf(
-			"(c.title ILIKE $%d OR u.display_name ILIKE $%d OR u.email ILIKE $%d OR a.name ILIKE $%d)",
-			idx, idx, idx, idx,
+			"(c.title ILIKE $%d OR u.display_name ILIKE $%d OR u.email ILIKE $%d OR a.name ILIKE $%d OR c.kagent_agent ILIKE $%d)",
+			idx, idx, idx, idx, idx,
 		))
 	}
 	predicate := strings.Join(where, " AND ")
@@ -306,7 +316,7 @@ func (s *Store) ListConversations(ctx context.Context, filter ConversationFilter
 		          COUNT(*) FILTER (WHERE r.status IN ('queued', 'running'))::int AS open_runs,
 		          COUNT(*) FILTER (WHERE r.status = 'failed')::int AS failed_runs
 		   FROM agent_runs r
-		   WHERE r.thread_id = xt.id
+		   WHERE r.chat_id = c.id OR (r.chat_id IS NULL AND r.thread_id = xt.id)
 		 ) runs ON true
 		 LEFT JOIN LATERAL (
 		   SELECT COALESCE(SUM(u2.input_tokens) FILTER (WHERE u2.token_known), 0)::bigint AS input_tokens,
@@ -378,7 +388,7 @@ func (s *Store) GetConversationDetail(ctx context.Context, orgID, viewerID strin
 		          COUNT(*) FILTER (WHERE r.status IN ('queued', 'running'))::int AS open_runs,
 		          COUNT(*) FILTER (WHERE r.status = 'failed')::int AS failed_runs
 		   FROM agent_runs r
-		   WHERE r.thread_id = xt.id
+		   WHERE r.chat_id = c.id OR (r.chat_id IS NULL AND r.thread_id = xt.id)
 		 ) runs ON true
 		 LEFT JOIN LATERAL (
 		   SELECT COALESCE(SUM(u2.input_tokens) FILTER (WHERE u2.token_known), 0)::bigint AS input_tokens,

@@ -20,7 +20,6 @@ import {
   ChevronsUpDown,
   LayoutGrid,
   LogOut,
-  MessagesSquare,
   Package,
   PanelLeft,
   ScrollText,
@@ -37,7 +36,7 @@ import { applyMemberProfile, useMemberProfile } from "../../client/src/lib/profi
 import { applyWorkspaceIdentity, useWorkspaceIdentity } from "../../client/src/lib/workspace-store";
 import { applyAppList } from "../../client/src/views/apps/apps-store";
 import { APPS_HOME } from "../../client/src/views/apps/apps-route";
-import { AGENTS_ACTIVITY, AGENTS_DIRECTORY } from "../../client/src/views/agents/agents-route";
+import { AGENTS_ACTIVITY } from "../../client/src/views/agents/agents-route";
 import {
   applyActivityConversation,
   applyActivityList,
@@ -142,13 +141,9 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
     const canOpenSettings = SECTIONS.some(
       ({ id, admin: restricted }) => id === route.settingsSection && (!restricted || admin),
     );
-    if (!isControlRoute(route) || (route.tab === "settings" && !canOpenSettings)) {
-      pushRoute(
-        admin
-          ? { ...CHAT_ROOT, tab: "settings", settingsSection: "users" }
-          : { ...CHAT_ROOT, agents: AGENTS_DIRECTORY },
-        { replace: true },
-      );
+    const isAgentsDirectoryRoute = route.agents?.view === "directory" || route.agents?.view === "agent";
+    if (!isControlRoute(route) || isAgentsDirectoryRoute || (route.tab === "settings" && !canOpenSettings)) {
+      pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: "guild-agents" }, { replace: true });
     }
   }, [admin, pushRoute, route]);
 
@@ -165,7 +160,7 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
     };
   };
   const viewer = { id: member?.id, email: profile.email, displayName: profile.display_name, role };
-  const displayAgent = route.agents?.view !== "agent" || !route.agents.personalRoutines;
+  const isActivityRoute = route.agents !== null && ["activity", "run", "trace", "chat"].includes(route.agents.view);
   const settings = (ids: string[]) =>
     SECTIONS.filter(({ id, admin: restricted }) => ids.includes(id) && (!restricted || admin)).map(
       ({ id, label, icon }) => ({
@@ -178,15 +173,7 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
   const groups = [
     {
       label: "Agents",
-      items: [
-        ...settings(["guild-agents", "kagent-registry", "managed-assistant"]),
-        {
-          label: "Conversations & routines",
-          icon: <MessagesSquare />,
-          active: route.agents !== null && !["activity", "run", "trace", "chat"].includes(route.agents.view),
-          destination: { agents: AGENTS_DIRECTORY },
-        },
-      ],
+      items: settings(["guild-agents", "kagent-registry", "managed-assistant"]),
     },
     { label: "Organization", items: settings(["workspace", "users", "teams"]) },
     {
@@ -358,7 +345,7 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
             </nav>
           )}
           <main className="control-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-            {route.agents && displayAgent && (
+            {route.agents && isActivityRoute && (
               <AgentsPage
                 route={route.agents}
                 viewer={viewer}

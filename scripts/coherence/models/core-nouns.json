@@ -132,14 +132,6 @@
         {
           "where": "client/src/views/agents/agents-route.ts",
           "role": "domain"
-        },
-        {
-          "where": "controlcenter/src/agents/AgentPage.tsx",
-          "role": "ui"
-        },
-        {
-          "where": "controlcenter/src/agents/agent-settings.tsx",
-          "role": "ui"
         }
       ],
       "translations": [

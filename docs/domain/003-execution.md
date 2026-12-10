@@ -1,6 +1,6 @@
 # 003 Execution
 
-Guild admits Member requests and Routine occurrences, manages durable queues and schedules in PostgreSQL, and projects execution results into Threads, Activity, and Routine history. kagent executes hosted Turns and owns their runtime Sessions.
+Guild admits Member requests and Routine occurrences, manages durable queues and schedules in PostgreSQL, and projects execution results into Threads (`chats`), Runs (`agent_runs` keyed by `org_id`, `chat_id`, and `kagent_agent`), Activity, and Routine history. kagent executes hosted Turns and owns their runtime Sessions.
 
 ## Target Agents and Managed Provisioning
 

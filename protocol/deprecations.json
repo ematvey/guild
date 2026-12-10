@@ -134,6 +134,24 @@
       "kind": "property",
       "release": "0.8.0",
       "reason": "legacy Guild integration catalog and ceiling projection retired"
+    },
+    {
+      "target": "server->client rest.AgentRun.agent_id",
+      "kind": "type",
+      "release": "0.8.0",
+      "reason": "hosted kagent runs are no longer coupled to legacy PostgreSQL agents rows"
+    },
+    {
+      "target": "server->client rest.ConversationAgent.id",
+      "kind": "type",
+      "release": "0.8.0",
+      "reason": "conversation agent identity can be a kagent target (namespace/name) or legacy UUID"
+    },
+    {
+      "target": "server->client rest.ConversationRunRow.agent_id",
+      "kind": "type",
+      "release": "0.8.0",
+      "reason": "hosted kagent runs are no longer coupled to legacy PostgreSQL agents rows"
     }
   ]
 }

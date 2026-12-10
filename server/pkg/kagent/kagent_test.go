@@ -1646,14 +1646,14 @@ func TestHostedTurnPersistsAgentRunsProjectionAndNotifies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRun custom agent: %v", err)
 	}
-	if customRun.AgentID != customAgentID || customRun.ThreadID == nil || *customRun.ThreadID != customThreadID {
+	if customRun.AgentID == nil || *customRun.AgentID != customAgentID || customRun.ThreadID == nil || *customRun.ThreadID != customThreadID {
 		t.Fatalf("expected run linked to existing agent=%s thread=%s, got %+v", customAgentID, customThreadID, customRun)
 	}
 }
 
 // TestHostedRunIdentityIsolatesDistinctTargets verifies that hosted Run projection
-// never reuses an arbitrary active org Agent or cross-attributes distinct kagent targets
-// onto the same agent_id.
+// records kagent_agent and chat_id directly on agent_runs without synthesizing
+// shadow rows in agents or agent_threads, and never hijacks an unrelated org Agent.
 func TestHostedRunIdentityIsolatesDistinctTargets(t *testing.T) {
 	env := setupKagentEnv(t)
 	ctx := context.Background()
@@ -1742,20 +1742,42 @@ func TestHostedRunIdentityIsolatesDistinctTargets(t *testing.T) {
 		t.Fatalf("GetRun A2: %v", err)
 	}
 
-	wantAlpha := threads.KagentEventID("hosted-agent:" + env.orgID + ":kagent/target-alpha")
-	wantBeta := threads.KagentEventID("hosted-agent:" + env.orgID + ":kagent/target-beta")
-
-	if gotA1.AgentID != wantAlpha {
-		t.Fatalf("expected target-alpha run agent_id=%s, got %s (unrelated=%s)", wantAlpha, gotA1.AgentID, unrelatedAgentID)
+	if gotA1.AgentID != nil {
+		t.Fatalf("expected target-alpha run agent_id=nil (no shadow agent), got %q (unrelated=%s)", *gotA1.AgentID, unrelatedAgentID)
 	}
-	if gotB.AgentID != wantBeta {
-		t.Fatalf("expected target-beta run agent_id=%s, got %s (alpha=%s unrelated=%s)", wantBeta, gotB.AgentID, wantAlpha, unrelatedAgentID)
+	if gotB.AgentID != nil {
+		t.Fatalf("expected target-beta run agent_id=nil (no shadow agent), got %q (unrelated=%s)", *gotB.AgentID, unrelatedAgentID)
 	}
-	if gotA1.AgentID == gotB.AgentID {
-		t.Fatalf("distinct targets must never share an agent_id: both got %s", gotA1.AgentID)
+	if gotA2.AgentID != nil {
+		t.Fatalf("expected second target-alpha run agent_id=nil, got %q", *gotA2.AgentID)
 	}
-	if gotA2.AgentID != wantAlpha {
-		t.Fatalf("expected second target-alpha run to reuse %s, got %s", wantAlpha, gotA2.AgentID)
+	if gotA1.KagentAgent == nil || *gotA1.KagentAgent != "kagent/target-alpha" {
+		t.Fatalf("expected target-alpha kagent_agent, got %v", gotA1.KagentAgent)
+	}
+	if gotA1.AgentName == nil || *gotA1.AgentName != "target-alpha" {
+		t.Fatalf("expected target-alpha agent_name, got %v", gotA1.AgentName)
+	}
+	if gotB.KagentAgent == nil || *gotB.KagentAgent != "kagent/target-beta" {
+		t.Fatalf("expected target-beta kagent_agent, got %v", gotB.KagentAgent)
+	}
+	if gotB.AgentName == nil || *gotB.AgentName != "target-beta" {
+		t.Fatalf("expected target-beta agent_name, got %v", gotB.AgentName)
+	}
+	if gotA2.KagentAgent == nil || *gotA2.KagentAgent != "kagent/target-alpha" {
+		t.Fatalf("expected second target-alpha kagent_agent, got %v", gotA2.KagentAgent)
+	}
+	var totalAgents, totalAgentThreads int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM agents WHERE org_id = $1::uuid`, env.orgID).Scan(&totalAgents); err != nil {
+		t.Fatalf("count agents: %v", err)
+	}
+	if totalAgents != 1 {
+		t.Fatalf("expected only the 1 seeded unrelated agent (zero shadow rows), got %d", totalAgents)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM agent_threads`).Scan(&totalAgentThreads); err != nil {
+		t.Fatalf("count agent_threads: %v", err)
+	}
+	if totalAgentThreads != 0 {
+		t.Fatalf("expected zero shadow agent_threads rows, got %d", totalAgentThreads)
 	}
 }
 
@@ -3918,20 +3940,38 @@ func TestForcedKagentTargetPreservesExistingThreadBindingAndSession(t *testing.T
 		t.Fatalf("expected kagent_task_id linked on turn_command, got %+v err=%v", cmdRow, err)
 	}
 
-	// Verify agent_runs attributes the Routine Run to routine-runner while keeping the delivery
-	// Thread's agent_threads binding on personal-assistant.
-	var routineRunAgentID, routineRunThreadID string
+	// Verify agent_runs attributes the Routine Run to kagent/routine-runner via kagent_agent
+	// without synthesizing a shadow agents row, while keeping the delivery Thread's
+	// agent_threads binding on personal-assistant.
+	var routineRunAgentID *string
+	var routineRunThreadID, routineRunChatID, routineRunKagent string
 	if err := env.store.Pool().QueryRow(ctx,
-		`SELECT agent_id::text, thread_id::text FROM agent_runs WHERE id = $1::uuid`,
+		`SELECT agent_id::text, thread_id::text, chat_id::text, COALESCE(kagent_agent, '') FROM agent_runs WHERE id = $1::uuid`,
 		routineMsgID,
-	).Scan(&routineRunAgentID, &routineRunThreadID); err != nil {
+	).Scan(&routineRunAgentID, &routineRunThreadID, &routineRunChatID, &routineRunKagent); err != nil {
 		t.Fatalf("query routine agent_runs row: %v", err)
 	}
-	if routineRunAgentID != routineAgentID {
-		t.Fatalf("expected routine agent_runs.agent_id=%q, got %q (personal=%q)", routineAgentID, routineRunAgentID, personalAgentID)
+	if routineRunAgentID != nil {
+		t.Fatalf("expected routine agent_runs.agent_id=nil (no shadow agent), got %q", *routineRunAgentID)
+	}
+	if routineRunKagent != routineAgent {
+		t.Fatalf("expected routine agent_runs.kagent_agent=%q, got %q", routineAgent, routineRunKagent)
+	}
+	if routineRunChatID != chat.ID {
+		t.Fatalf("expected routine agent_runs.chat_id=%q, got %q", chat.ID, routineRunChatID)
 	}
 	if routineRunThreadID != deliveryThreadID {
 		t.Fatalf("expected routine agent_runs.thread_id=%q, got %q", deliveryThreadID, routineRunThreadID)
+	}
+	var shadowCount int
+	if err := env.store.Pool().QueryRow(ctx,
+		`SELECT COUNT(*) FROM agents WHERE id = $1::uuid`,
+		routineAgentID,
+	).Scan(&shadowCount); err != nil {
+		t.Fatalf("count shadow routine agent: %v", err)
+	}
+	if shadowCount != 0 {
+		t.Fatalf("expected zero shadow agents row for %q, got %d", routineAgent, shadowCount)
 	}
 	var threadBoundAgentID string
 	if err := env.store.Pool().QueryRow(ctx,

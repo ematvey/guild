@@ -301,7 +301,7 @@ export interface ActivityConversationRow {
 
 export interface ConversationRunRow {
   id: string;
-  agent_id: string;
+  agent_id: string | null;
   agent_name: string;
   trigger: string;
   status: string;
@@ -352,7 +352,9 @@ export interface AgentRun {
   /** The Run belongs to a background Thread visible in admin Activity. */
   internal?: boolean;
   id: string;
-  agent_id: string;
+  agent_id: string | null;
+  chat_id?: string | null;
+  kagent_agent?: string | null;
   user_id: string | null;
   thread_id: string | null;
   routine_id: string | null;

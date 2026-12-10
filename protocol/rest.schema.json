@@ -1009,7 +1009,7 @@
       "required": ["id", "name"],
       "additionalProperties": false,
       "properties": {
-        "id": {"$ref": "#/$defs/Uuid"},
+        "id": {"type": "string"},
         "name": {"type": "string"}
       }
     },
@@ -1054,7 +1054,7 @@
       "additionalProperties": false,
       "properties": {
         "id": {"$ref": "#/$defs/Uuid"},
-        "agent_id": {"$ref": "#/$defs/Uuid"},
+        "agent_id": {"type": ["string", "null"], "format": "uuid"},
         "agent_name": {"type": "string"},
         "trigger": {"type": "string"},
         "status": {"type": "string"},
@@ -1126,7 +1126,9 @@
       "properties": {
         "internal": { "type": "boolean", "description": "The Run belongs to a background Thread visible in admin Activity." },
         "id": { "$ref": "#/$defs/Uuid" },
-        "agent_id": { "$ref": "#/$defs/Uuid" },
+        "agent_id": { "type": ["string", "null"], "format": "uuid" },
+        "chat_id": { "type": ["string", "null"], "format": "uuid" },
+        "kagent_agent": { "type": ["string", "null"] },
         "user_id": { "type": ["string", "null"], "format": "uuid" },
         "thread_id": { "type": ["string", "null"], "format": "uuid" },
         "routine_id": { "type": ["string", "null"], "format": "uuid" },

@@ -426,15 +426,19 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 			return err
 		}
 
+		allChatIDs := make([]string, 0, 1+len(descendants))
+		allChatIDs = append(allChatIDs, chatID)
+		allChatIDs = append(allChatIDs, descendants...)
+		if _, err := tx.Exec(ctx,
+			`UPDATE agent_runs
+			 SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
+			 WHERE (chat_id = ANY($1::uuid[]) OR (cardinality($2::uuid[]) > 0 AND thread_id = ANY($2::uuid[])))
+			   AND status IN ('queued', 'running')`,
+			allChatIDs, threadIDs,
+		); err != nil {
+			return err
+		}
 		if len(threadIDs) > 0 {
-			if _, err := tx.Exec(ctx,
-				`UPDATE agent_runs
-				 SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
-				 WHERE thread_id = ANY($1::uuid[]) AND status IN ('queued', 'running')`,
-				threadIDs,
-			); err != nil {
-				return err
-			}
 			if _, err := tx.Exec(ctx,
 				`UPDATE agent_threads
 				 SET closed_at = COALESCE(closed_at, now())
@@ -476,9 +480,6 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 			}
 		}
 
-		allChatIDs := make([]string, 0, 1+len(descendants))
-		allChatIDs = append(allChatIDs, chatID)
-		allChatIDs = append(allChatIDs, descendants...)
 		if _, err := tx.Exec(ctx,
 			`UPDATE turn_commands
 			 SET status = 'cancelled', finished_at = COALESCE(finished_at, now())

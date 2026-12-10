@@ -71,7 +71,9 @@ type AgentTurnSubmitter interface {
 // RunRow represents one historical or active row in agent_runs matching protocol/rest.schema.json#/$defs/AgentRun.
 type RunRow struct {
 	ID              string  `json:"id"`
-	AgentID         string  `json:"agent_id"`
+	AgentID         *string `json:"agent_id"`
+	ChatID          *string `json:"chat_id,omitempty"`
+	KagentAgent     *string `json:"kagent_agent,omitempty"`
 	UserID          *string `json:"user_id"`
 	ThreadID        *string `json:"thread_id"`
 	RoutineID       *string `json:"routine_id"`
@@ -169,11 +171,16 @@ type CoordinationSnapshot struct {
 }
 
 const runSelectColumns = `
-	r.id::text, r.agent_id::text, r.user_id::text, r.thread_id::text,
+	r.id::text, r.agent_id::text, r.chat_id::text, r.kagent_agent, r.user_id::text, r.thread_id::text,
 	r.routine_id::text, r.parent_run_id::text, r.delegate_agent_id::text,
 	r.depth, r.trigger, r.status, r.summary, r.error_code, r.error_message,
 	r.error_step, r.tokens, r.internal, r.started_at, r.finished_at, r.created_at,
-	a.name AS agent_name, rt.name AS routine_name
+	COALESCE(
+	  NULLIF(a.name, ''),
+	  NULLIF(split_part(COALESCE(r.kagent_agent, c.kagent_agent, ''), '/', 2), ''),
+	  NULLIF(COALESCE(r.kagent_agent, c.kagent_agent, ''), '')
+	) AS agent_name,
+	rt.name AS routine_name
 `
 
 func scanRun(row pgx.Row) (*RunRow, error) {
@@ -181,7 +188,7 @@ func scanRun(row pgx.Row) (*RunRow, error) {
 	var startedAt, finishedAt *time.Time
 	var createdAt time.Time
 	err := row.Scan(
-		&r.ID, &r.AgentID, &r.UserID, &r.ThreadID,
+		&r.ID, &r.AgentID, &r.ChatID, &r.KagentAgent, &r.UserID, &r.ThreadID,
 		&r.RoutineID, &r.ParentRunID, &r.DelegateAgentID,
 		&r.Depth, &r.Trigger, &r.Status, &r.Summary, &r.ErrorCode, &r.ErrorMessage,
 		&r.ErrorStep, &r.Tokens, &r.Internal, &startedAt, &finishedAt, &createdAt,
@@ -211,14 +218,18 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilters) ([]RunRow, error) {
 		f.Limit = 200
 	}
 	args := []any{f.OrgID}
-	where := []string{"a.org_id = $1::uuid"}
+	where := []string{"COALESCE(r.org_id, c.org_id, a.org_id) = $1::uuid"}
 	if !f.IsAdmin {
 		args = append(args, f.ViewerID)
 		where = append(where, fmt.Sprintf("r.user_id = $%d::uuid AND NOT r.internal", len(args)))
 	}
 	if f.AgentID != "" {
 		args = append(args, f.AgentID)
-		where = append(where, fmt.Sprintf("r.agent_id = $%d::uuid", len(args)))
+		if crypto.IsUUID(f.AgentID) {
+			where = append(where, fmt.Sprintf("r.agent_id = $%d::uuid", len(args)))
+		} else {
+			where = append(where, fmt.Sprintf("COALESCE(r.kagent_agent, c.kagent_agent) = $%d", len(args)))
+		}
 	}
 	if f.RoutineID != "" {
 		args = append(args, f.RoutineID)
@@ -241,7 +252,8 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilters) ([]RunRow, error) {
 	rows, err := s.pool.Query(ctx,
 		fmt.Sprintf(`SELECT %s
 		 FROM agent_runs r
-		 JOIN agents a ON a.id = r.agent_id
+		 LEFT JOIN agents a ON a.id = r.agent_id
+		 LEFT JOIN chats c ON c.id = r.chat_id
 		 LEFT JOIN agent_routines rt ON rt.id = r.routine_id
 		 WHERE %s
 		 ORDER BY r.created_at DESC, r.id DESC
@@ -268,9 +280,10 @@ func (s *Store) GetRun(ctx context.Context, orgID, viewerID string, isAdmin bool
 	r, err := scanRun(s.pool.QueryRow(ctx,
 		fmt.Sprintf(`SELECT %s
 		 FROM agent_runs r
-		 JOIN agents a ON a.id = r.agent_id
+		 LEFT JOIN agents a ON a.id = r.agent_id
+		 LEFT JOIN chats c ON c.id = r.chat_id
 		 LEFT JOIN agent_routines rt ON rt.id = r.routine_id
-		 WHERE r.id = $1::uuid AND a.org_id = $2::uuid`, runSelectColumns),
+		 WHERE r.id = $1::uuid AND COALESCE(r.org_id, c.org_id, a.org_id) = $2::uuid`, runSelectColumns),
 		runID, orgID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -299,6 +312,21 @@ func (s *Store) GetRun(ctx context.Context, orgID, viewerID string, isAdmin bool
 		if err == nil {
 			thread = &ct
 		}
+	} else if r.ChatID != nil {
+		var cid string
+		err := s.pool.QueryRow(ctx,
+			`SELECT c.id::text
+			 FROM chats c
+			 WHERE c.org_id = $1::uuid AND c.id = $2::uuid AND ($3::bool OR NOT c.internal)`,
+			orgID, *r.ChatID, isAdmin,
+		).Scan(&cid)
+		if err == nil {
+			thread = &ConversationThread{
+				ID:     cid,
+				ChatID: cid,
+				Type:   "user",
+			}
+		}
 	}
 	return r, thread, nil
 }
@@ -317,9 +345,10 @@ func (s *Store) ListChildRuns(ctx context.Context, orgID, viewerID string, isAdm
 	rows, err := s.pool.Query(ctx,
 		fmt.Sprintf(`SELECT %s
 		 FROM agent_runs r
-		 JOIN agents a ON a.id = r.agent_id
+		 LEFT JOIN agents a ON a.id = r.agent_id
+		 LEFT JOIN chats c ON c.id = r.chat_id
 		 LEFT JOIN agent_routines rt ON rt.id = r.routine_id
-		 WHERE a.org_id = $1::uuid AND r.parent_run_id = $2::uuid%s
+		 WHERE COALESCE(r.org_id, c.org_id, a.org_id) = $1::uuid AND r.parent_run_id = $2::uuid%s
 		 ORDER BY r.created_at ASC, r.id ASC`, runSelectColumns, extra),
 		args...,
 	)
