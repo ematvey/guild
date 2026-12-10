@@ -119,8 +119,12 @@ export function workRunLabel(
   stopping: boolean,
   nowMs: number,
   turnStart?: string,
+  /** True when the loaded window cuts off the start of this run (older pages
+   *  remain above it): the earliest loaded block is a page boundary, not the
+   *  run's real start, so suppress the partial duration until it loads. */
+  truncated = false,
 ): string {
-  const ownStart = stampOf(run);
+  const ownStart = truncated ? undefined : stampOf(run);
   // Live counting anchors to the turn start (starts at 0, no per-step
   // resets); a settled run keeps its own open-to-end duration.
   const start = (active && turnStart) || ownStart;
@@ -146,12 +150,14 @@ export const WorkedForBlock = memo(function WorkedForBlock({
   active,
   stopping,
   turnStart,
+  truncated = false,
   children,
 }: {
   run: RenderBlock[];
   active: boolean;
   stopping: boolean;
   turnStart?: string;
+  truncated?: boolean;
   children: React.ReactNode;
 }) {
   const [nowMs, setNowMs] = useState(Date.now);
@@ -161,7 +167,7 @@ export const WorkedForBlock = memo(function WorkedForBlock({
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [active, stopping]);
-  const label = workRunLabel(run, active, stopping, nowMs, turnStart);
+  const label = workRunLabel(run, active, stopping, nowMs, turnStart, truncated);
   // The top padding — not a margin — clears the hover-stamp band under the
   // preceding message: the band hangs 4..16px below it, and sibling margins
   // collapse into the list's own 20px rhythm, so only padding moves the

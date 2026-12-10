@@ -34,14 +34,14 @@ const blocks: RenderBlock[] = [
   { kind: "text", text: "final message", key: "x3", ts: "2026-10-15T12:00:06.000Z" },
 ];
 
-function render(busy: boolean): string {
+function render(busy: boolean, opts?: { blocks?: RenderBlock[]; hasMore?: boolean }): string {
   return renderToStaticMarkup(
     <ThreadPane
-      blocks={blocks}
+      blocks={opts?.blocks ?? blocks}
       loading={false}
       viewChatId="chat"
       navigating={false}
-      hasMore={false}
+      hasMore={opts?.hasMore ?? false}
       loadingEarlier={false}
       onLoadEarlier={() => {}}
       compacting={false}
@@ -76,6 +76,12 @@ describe("ThreadPane turn folding", () => {
     expect(html).not.toContain("first message");
     expect(html).toContain("final message");
     expect(html).toContain("Agent worked for 4s");
+  });
+
+  it("hides partial duration on a leading work run while earlier pages remain", () => {
+    const html = render(false, { blocks: blocks.slice(1), hasMore: true });
+    expect(html).toContain("Agent worked");
+    expect(html).not.toContain("Agent worked for");
   });
 });
 

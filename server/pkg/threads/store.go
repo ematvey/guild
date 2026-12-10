@@ -17,7 +17,8 @@ import (
 
 const (
 	// ThreadStateEventLimit is the default tail window size for ThreadState snapshots.
-	ThreadStateEventLimit = 120
+	// ThreadStateByteBudget still caps the serialized frame size.
+	ThreadStateEventLimit = 500
 	// ThreadStateByteBudget bounds serialized event bytes in a ThreadState frame.
 	ThreadStateByteBudget = 512 * 1024
 	// SessionRestoredSummary is the canonical durable event summary on Session replacement (G05).

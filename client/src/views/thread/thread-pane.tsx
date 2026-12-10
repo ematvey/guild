@@ -175,6 +175,7 @@ export function ThreadPane({
             active={working && i === displayEntries.length - 1}
             stopping={isStopping}
             turnStart={e.turnStart}
+            truncated={hasMore && i === 0}
           >
             {e.run.map((b) =>
               b.kind === "reasoning" ? (
@@ -257,6 +258,7 @@ export function ThreadPane({
       ),
     [
       displayEntries,
+      hasMore,
       busy,
       working,
       viewChatId,

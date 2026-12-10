@@ -37,9 +37,8 @@ export const BUILTIN_COMMANDS: { name: string; description: string }[] = [
   },
 ];
 
-/// Events per older-page fetch when the reader scrolls to the top. Matches
-/// the server's ThreadState tail window, so one page doubles the view.
-export const EARLIER_PAGE_SIZE = 120;
+/// Events per older-page fetch when the reader scrolls to the top.
+export const EARLIER_PAGE_SIZE = 250;
 
 /// The `/` autocomplete pool: built-in commands first, then enabled skills;
 /// prefix-matched on the typed fragment. Pure for tests.

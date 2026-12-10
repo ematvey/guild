@@ -1147,6 +1147,7 @@ export function createThreadReducer(): ThreadReducer {
               key,
               eventId: key,
               attachments: pending.attachments,
+              ts: new Date(pending.sentAt).toISOString(),
               pending: true,
               ...(pending.queued ? { queued: true, queuedMode: pending.queuedMode ?? "queue" } : {}),
             },

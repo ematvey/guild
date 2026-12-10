@@ -1557,6 +1557,22 @@ describe("workRunLabel (worked-for entry)", () => {
       ),
     ).toBe("Agent worked for 3s");
   });
+
+  it("suppresses partial duration when the start of the run is truncated by pagination", () => {
+    expect(
+      workRunLabel(run("2026-10-15T12:00:09.000Z", "2026-10-15T12:03:12.000Z"), false, false, 0, undefined, true),
+    ).toBe("Agent worked");
+    expect(
+      workRunLabel(
+        run("2026-10-15T12:00:09.000Z", undefined),
+        true,
+        false,
+        Date.parse("2026-10-15T12:03:12.000Z"),
+        undefined,
+        true,
+      ),
+    ).toBe("Agent is working");
+  });
 });
 
 describe("isImeEnter", () => {
