@@ -6,7 +6,7 @@ The server enforces every rule here. Messages, tool results and prompts are inpu
 
 ## Identities and credentials
 
-A Member signs in with a `managed` password or through the deployment's configured OIDC provider. Guild binds the OIDC authorization code to the browser login using S256 PKCE. Guild binds the verified issuer and subject to the Member. A verified email allows initial provisioning or a first binding to an existing unbound OIDC Member. Later sign-ins resolve the bound subject. A password account or a differently bound account with the same email cannot receive that binding. An OIDC Member starts as `member`.
+A Member signs in through the deployment's configured OIDC identity provider using S256 PKCE. Guild binds the verified issuer and subject to the Member. A verified email allows initial provisioning or a first binding to an existing unbound OIDC Member. Later sign-ins resolve the bound subject. Authentication, active/disabled status, Roles (`admin` or `member`), and Team memberships are owned by the OIDC identity provider and projected read-only into Guild and Guild Gateway; Guild does not edit local roles or Team memberships.
 
 Every credential is stamped with the Member's **auth generation** when it is issued, and it is valid only while that generation is current:
 
@@ -23,10 +23,10 @@ Revoking a Member's credentials bumps their generation and revokes every session
 
 | Role | May |
 | --- | --- |
-| member | Use the Agents visible to them, own their Threads, Machines, Projects, API keys and MCP servers, install skills, and read their own usage and activity |
-| admin | Also manage Members, Teams, Integrations and their audiences and the registry; manage every non-personal Agent; read the whole Org's usage and activity, and read any Member's Thread |
+| member | Use the Agents and Apps visible to them, connect their own personal accounts for Integrations available to their Teams, own their Threads, Machines, Projects, and API keys, install skills, and read their own usage and activity |
+| admin | Also configure Integrations, tool curation, Team audiences and Team-required personal connections in Control Center, inspect effective Member-to-Tool access across the Org, manage workspace settings and every non-personal Agent, read the whole Org's usage and activity, and read any Member's Thread |
 
-An admin's read of another Member's Thread is a read only. Every write to a Thread belongs to its owner. The last admin of an Org cannot be demoted or deleted.
+Role assignment (`admin` or `member`) and Team membership come from the OIDC identity provider. An admin's read of another Member's Thread is a read only. Every write to a Thread belongs to its owner.
 
 ## Agents
 
@@ -90,17 +90,19 @@ The Tools a Turn may call are the intersection of three things:
 
 The Agent's list supersedes the caller's own access: everyone who can use the Agent reaches what it lists. Who may use the Agent is its visibility and grants.
 
-### Integration audiences
+### Integration audiences and effective tool access
 
-An Integration has an audience: `org` (every member, up to an Org-wide ceiling), `team` (the granted Teams, each with its ceiling) or `admins`. A new Integration starts at `admins`. Ceilings in an audience are `read` or `write`; an admin always counts as `admin`.
+An Integration has an audience configured in Control Center and enforced by Guild Gateway: `org` (every member, up to an Org-wide ceiling), `team` (named IdP Teams, each with its ceiling), or `admins`. A new Integration starts at `admins`. Ceilings in an audience are `read` or `write`; an admin always counts as `admin`. For per-user OAuth Integrations, an admin also marks which IdP Teams are **required** to connect their own account; Guild surfaces missing or expired required connections to each affected Member in onboarding and through a live badge counter.
+
+Identity and group membership stay in the OIDC identity provider while Integration configuration, tool curation, and Team-to-Integration policy live in Guild Gateway (edited through Control Center). Guild combines the projected IdP Teams and Roles with Guild Gateway's Integration audiences, tool curation, and personal connection status to display an explicit **effective Member-to-Tool access view** showing which Member can reach which Tool and whether a required personal connection is connected or missing.
 
 The audience is checked when someone adds an Integration to an Agent or raises an entry's ceiling: the Member must manage the Agent and their own audience ceiling must be at least the entry's. Lowering or removing an entry needs only manage. Narrowing an audience removes no entry.
 
 Where an Agent gives someone more of an Integration than its audience grants them, the Agent and the Integration's Access tab show a warning naming who (every member, a Team, or a Member granted the Agent by name, its owner included) and what. Nothing composes the two at call time.
 
-A script calling the integration tool API has no Agent between it and the Integration, so the caller's own audience ceiling decides. An App's data function follows the same rule for whoever calls it — a Member opening the page, or an Agent calling it for that Member (see 004): sharing an App never lends its author's reach.
+A direct OIDC MCP client connecting to Guild Gateway has no Agent between it and the Integration, so the caller's own IdP Team audience ceiling and personal OAuth connections decide. An App's data function follows the same rule for whoever opens the App — sharing an App never lends its author's reach, and Apps may invoke only safe (`read`-class, non-confirmation) tools (see 004).
 
-An Integration call acts as the Member's own mapped identity; overriding it is admin-only. An Integration that impersonates (Google Workspace) refuses a call without a Member identity. Integration secrets and MCP headers are encrypted at rest. They are decrypted only at call time and never appear in a snapshot, a prompt or a client.
+A per-user OAuth Integration acts strictly as the authenticated Member's own connected external account. A shared org Integration uses its configured org credential, and an Integration that impersonates (such as Google Workspace delegation when used) refuses a call without a verified human Member identity. Integration secrets, provider LLM keys, and Member OAuth tokens are encrypted at rest inside Guild Gateway with its own key, separate from Guild Server, and never appear in a snapshot, a prompt, a Thread, or a client.
 
 ## Exec policy and Approvals
 
@@ -108,11 +110,11 @@ The static execution policy evaluates commands sent to a paired Machine. A forbi
 
 A kagent tool binding can require approval. The Task pauses for a decision. Guild evaluates its paired-machine command rules first. An allowed command resumes automatically and a forbidden command is rejected. Open decisions follow the Thread approval mode. Approve for me uses the configured model gateway to review the exact tool call, and asks the Member when the judge declines or cannot decide. A shared grant that explicitly requires a human always asks. Guild records the decision against the request and relays it to the current Task. Guild connectors check the live grant and exact receipt before dispatching gated calls.
 
-App data functions keep their separate viewer grants. Their authorization and approval are scoped to the viewer, App version and function.
+App data functions execute only safe (`read`-class, no-confirmation) tools under the viewer's own IdP Team audience, tool curation, and personal connection status. Apps never request tool confirmations or store standing App grants.
 
 ## Hosted execution authority
 
-Guild resolves Actor credentials through kagent, then verifies the Task's active Session, Agent and Member. Org MCP discovery and execution are narrowed by current integration grants, tool curation and Member access. The personal MCP directory resolves only the active Member's own connections.
+Guild Gateway and Guild Server verify Substrate Actor credentials through kagent (`ResolveAgentIdentity`) and live Session ownership (`kagent_identity.session_owner`). Actors never receive user OIDC tokens, LLM provider keys, org connector secrets, or personal OAuth tokens. Guild Gateway narrows Org and Personal MCP discovery and execution to the verified Member's IdP Teams, Integration grants, tool curation, and connected personal accounts; non-human (`bot`) Actors receive only allowed org-shared read integrations and never personal OAuth integrations.
 
 The private Hindsight bank belongs to the Org, Agent and Member bound to the active Thread. Published memory belongs to the Org and Agent and uses explicit scope. Access to an Agent does not grant access to another Member's private memory or Threads.
 

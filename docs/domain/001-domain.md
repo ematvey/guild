@@ -9,11 +9,13 @@ A Member submits a message to a Thread. Guild checks access, admits the Turn and
 ```mermaid
 flowchart LR
   M[Member] --> T[Guild Thread]
-  T -->|admission| K[kagent Task and Session]
-  K --> G[agentgateway]
+  M -->|OAuth connect & direct MCP| GG[Guild Gateway]
+  T -->|admission| AG[agentgateway]
+  AG --> K[kagent Task and Session]
   K --> S[Substrate Actor]
+  S -->|models & curated tools| GG
+  S -->|memory| H[Hindsight memory]
   K -->|updates| T
-  T --> H[Hindsight memory]
   T -->|Thread events and Run| C[Clients]
 ```
 
@@ -23,9 +25,9 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Org | The tenant that owns Guild records and member access | Provider routing and credentials belong to deployment configuration. Integration records remain scoped to their Org | Tenant isolation and attribution |
-| Member | One person in an Org, with a role (`admin` or `member`) and an identity (`managed` password or `oidc`) | An Org always keeps at least one admin. Revoking a member's credentials revokes all of them at once (see 002) | Every action and every token is attributed to someone |
-| Team | A group of Members | Used for agent grants and usage attribution. It holds no data of its own | Sharing and cost reporting at a group level |
+| Org | The tenant that owns Guild records and member access | Integration records, model aliases, and spend policies remain scoped to their Org | Tenant isolation and attribution |
+| Member | One person in an Org, authenticated through the OIDC identity provider with a projected role (`admin` or `member`) and projected Team memberships | The identity provider owns authentication, active status, roles, and Team memberships; Guild projects them read-only. Revoking a member's credentials revokes all of them at once (see 002) | Every action and every token is attributed to someone |
+| Team | A group of Members projected from the OIDC identity provider | Read-only in Guild; membership is managed in the identity provider. Used for Integration audiences, required personal connections, Agent/App grants, App access simulation, and usage attribution | Sharing, tool provisioning, and cost reporting at a group level |
 | Agent | A named worker with an owner, visibility and Integration grants | Each Member has one private personal Agent. A shared Agent can be private, team-visible or org-visible. Only active Agents start Runs. The deployment maps the Agent to a kagent definition | A worker consistent across its Threads |
 | Memory bank | A Hindsight collection used for durable remembered context | Private banks are scoped to the Org, Agent and Member. Explicitly published banks are scoped to the Org and Agent | Context that outlives one Thread |
 | Thread | One conversation for an Agent and Member | Can bind a Project. The Member owns writes. Guild projects events from its kagent Session and retains historical Threads | Privacy, history and live display |
@@ -48,12 +50,12 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 
 | Part | Owner |
 | --- | --- |
-| Members, Teams, Agent grants and Thread visibility | Guild |
-| OIDC issuer, client credentials and application origin | Deployment configuration |
-| Agent instructions, ModelConfig, hosted tool bindings and recurring schedules | kagent deployment resources |
-| Model upstreams and MCP routes | agentgateway |
-| Private and published memory | Hindsight, with scope chosen by Guild |
-| Paired Machines, Projects, Integration grants and credentials, Skills and client state | Guild |
+| Identity, active status, Roles (`admin`/`member`), and Team memberships | OIDC identity provider (projected read-only into Guild and Guild Gateway) |
+| Threads, Agent grants, Routines, Apps, Skills, paired Machines, Projects, Work & Control Center UIs | Guild Server (`guild-server`) |
+| Hosted LLM routing, provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct & Actor MCP dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
+| kagent A2A/gRPC admission and Hindsight MCP lifecycle gate | agentgateway |
+| Agent instructions, ModelConfig, execution Sessions and Tasks | kagent and Substrate |
+| Private and published memory | Hindsight, with scope chosen by admission and actor identity |
 
 ## Glossary
 

@@ -30,7 +30,7 @@ Two kinds of data stay as reads, because they are not live state:
 | --- | --- |
 | Sockets showing the Thread | `thread_state`, `thread_events`, `live_frame`, `context_usage` |
 | Every socket of the Thread's Member | `chat_status`, `chat_row`, `thread_list`, `archived_thread_list`, `subagent_tree`, `chat_tree`, `project_list`, `machine_list` |
-| The Member's member sockets | `machine_status`, `member_profile`, `integration_access` (the Integrations they may add to an Agent, re-sent when an audience, a grant or a team membership moves) |
+| The Member's member sockets | `machine_status`, `member_profile`, `integration_access` (the Integrations they may add to an Agent, re-sent when an audience, a grant or a team membership moves), `member_connections` (required and available Team Integrations, personal OAuth connection status, and the live unconnected/expired badge count for onboarding and the Connections nav item), `app_list` (visible Apps with each App's per-viewer readiness/missing-connection status) |
 | Members who may see the Agent or Skill | `agent_list`, `agent_routines`, `skill_catalog`; `agent_threads` contains the visible Threads owned by that Member, or by any Member of the Organization for an admin, and `agent_run` reaches only the requesting Member |
 | Sockets showing a Conversation in Activity | `activity_conversation` carries the newest durable page to the Thread owner or an Org admin. Background Conversations reach only Org admins |
 | The socket that asked for an Activity list | `activity_list` carries the list it can read, and `activity_list_unavailable` reports that the read failed, for the query it names |
@@ -43,7 +43,7 @@ A client sends `sync`, `read` and `ping`. A Machine also sends `tool_result` and
 
 ### The first view
 
-On connect the server sends `hello`, then the Member's workspace (Threads, Projects, Machines, identity, models, profile), then the Agent list (with each Agent's Integration warnings), the Integrations the Member may attach, and the skill catalog. To show a Thread, the client sends `sync`. Inside the bracket the server:
+On connect the server sends `hello`, then the Member's workspace (Threads, Projects, Machines, identity, models, profile, `member_connections` required-account badge state, and `app_list` readiness), then the Agent list (with each Agent's Integration warnings), the Integrations the Member may attach, and the skill catalog. To show a Thread, the client sends `sync`. Inside the bracket the server:
 
 1. Checks read access.
 2. Sends the Thread's tree and context usage.
