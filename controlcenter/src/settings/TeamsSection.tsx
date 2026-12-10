@@ -1,18 +1,26 @@
-//! TeamsSection — Keycloak-owned organization groups (read-only directory).
-//! Teams and team memberships are synced from Keycloak groups.
+//! TeamsSection — Keycloak-owned organization groups (read-only directory)
+//! plus per-team required personal integrations for Member onboarding.
 
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
+import { Info, Plug, UsersRound } from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@guild/ui/components/badge";
+import { Button } from "@guild/ui/components/button";
+import { DataTable } from "@guild/ui/components/data-table";
+import { EmptyState } from "@guild/ui/components/empty-state";
+import { SkeletonForm, SkeletonRows } from "@guild/ui/components/skeleton";
+import { PageHeader } from "../../../client/src/components/page-header";
+import { SETTINGS_PATHS, teamMembersPath } from "../../../client/src/lib/api/settings";
 import type { SectionDetailProps } from "../../../client/src/views/settings/section-nav";
 import { rowDetailCodec } from "../../../client/src/views/settings/section-nav";
 import { useCachedGet } from "../../../client/src/views/settings/use-cached-api";
-import { SETTINGS_PATHS, teamMembersPath } from "../../../client/src/lib/api/settings";
-import { Info, UsersRound } from "lucide-react";
-import { DataTable } from "@guild/ui/components/data-table";
-import { Badge } from "@guild/ui/components/badge";
-import { SkeletonForm, SkeletonRows } from "@guild/ui/components/skeleton";
-import { PageHeader } from "../../../client/src/components/page-header";
-import { EmptyState } from "@guild/ui/components/empty-state";
+import {
+  getTeamOnboarding,
+  setTeamOnboarding,
+  type MemberAuthMethod,
+  type TeamOnboardingOption,
+} from "../integrations/gateway-api";
 
 interface TeamRow {
   id: string;
@@ -27,12 +35,18 @@ interface UserRow {
   display_name?: string | null;
 }
 
+function authMethodBadge(method: MemberAuthMethod): string {
+  if (method === "oauth_static") return "OAuth App";
+  if (method === "personal_token") return "Personal token";
+  return "OAuth DCR";
+}
+
 export default function TeamsSection({ detail = null, onDetailChange }: SectionDetailProps) {
   const teamsRes = useCachedGet<{ teams: TeamRow[] }>(SETTINGS_PATHS.teams);
   const teams = teamsRes.data?.teams ?? null;
   const error = teamsRes.error;
 
-  const columns = useMemo<ColumnDef<TeamRow, any>[]>(
+  const columns = useMemo<ColumnDef<TeamRow, unknown>[]>(
     () => [
       {
         accessorKey: "name",
@@ -115,6 +129,123 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
   );
 }
 
+function TeamOnboardingCard({ teamName }: { teamName: string }) {
+  const [options, setOptions] = useState<TeamOnboardingOption[] | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [savedSelected, setSavedSelected] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await getTeamOnboarding(teamName);
+      const avail = res.available_integrations ?? [];
+      const req = [...(res.integrations ?? [])].sort();
+      setOptions(avail);
+      setSelected(req);
+      setSavedSelected(req);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [teamName]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const dirty = useMemo(() => {
+    if (selected.length !== savedSelected.length) return true;
+    return selected.some((v, idx) => v !== savedSelected[idx]);
+  }, [selected, savedSelected]);
+
+  const toggle = (slug: string, checked: boolean) => {
+    setSelected((prev) => {
+      if (checked) return prev.includes(slug) ? prev : [...prev, slug].sort();
+      return prev.filter((s) => s !== slug);
+    });
+  };
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const res = await setTeamOnboarding(teamName, selected);
+      const next = [...(res.integrations ?? [])].sort();
+      setOptions(res.available_integrations ?? options);
+      setSelected(next);
+      setSavedSelected(next);
+      toast.success(`Saved onboarding requirements for ${teamName}`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="console-panel max-w-2xl">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            <Plug className="size-4 text-muted-foreground" /> Required personal integrations (onboarding)
+          </h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Members in this team are prompted in Work → Connections until they connect each checked integration.
+          </p>
+        </div>
+        {options && options.length > 0 && (
+          <Button type="button" size="sm" disabled={saving || !dirty} onClick={() => void save()}>
+            {saving ? "Saving…" : "Save"}
+          </Button>
+        )}
+      </div>
+
+      {error ? (
+        <p role="alert" className="p-4 text-sm text-destructive">
+          {error}
+        </p>
+      ) : loading && options === null ? (
+        <div className="p-4">
+          <SkeletonRows rows={3} />
+        </div>
+      ) : !options || options.length === 0 ? (
+        <p className="p-5 text-sm text-muted-foreground">
+          No integrations with Member Auth enabled yet. Enable Member Auth on an integration in Integrations →
+          Connections to require it for team onboarding.
+        </p>
+      ) : (
+        <ul className="divide-y divide-border">
+          {options.map((opt) => {
+            const checked = selected.includes(opt.name);
+            return (
+              <li key={opt.name} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                  <input type="checkbox" checked={checked} onChange={(e) => toggle(opt.name, e.target.checked)} />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate font-medium text-foreground">{opt.label || opt.name}</span>
+                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                        {opt.name}
+                      </code>
+                    </div>
+                  </div>
+                </label>
+                <Badge variant="outline" className="shrink-0 text-xs">
+                  {authMethodBadge(opt.method)}
+                </Badge>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
   const membersRes = useCachedGet<{ members: UserRow[] }>(teamMembersPath(team.id));
   const members = membersRes.data?.members ?? null;
@@ -128,6 +259,9 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
           Membership for this team is owned by Keycloak. Add or remove members in the matching Keycloak group.
         </span>
       </div>
+
+      <TeamOnboardingCard teamName={team.name} />
+
       <section className="console-panel max-w-2xl">
         <h2 className="console-panel-heading">Members</h2>
         {membersRes.error ? (

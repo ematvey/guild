@@ -1,8 +1,14 @@
 // Control Center REST client for Guild Gateway: Integrations catalog, instances,
-// tool curation, Keycloak Team audience & required-connection policies,
-// Effective Member-to-Tool Access Matrix, Audit log, and Hosted LLM Gateway.
+// multi-connection shared tiers, Member Auth, interactive Access Tester,
+// team onboarding policies, tool curation, Effective Member-to-Tool Access Matrix,
+// Audit log, and Hosted LLM Gateway.
 
 import { request } from "../../../client/src/lib/api/request";
+
+export type ToolCeiling = "read" | "write" | "admin";
+export type AudienceMode = "org" | "roles" | "admins";
+export type MemberAuthMethod = "oauth_dcr" | "oauth_static" | "personal_token";
+export type IntegrationMode = "shared" | "per_user_oauth" | "both";
 
 export interface CatalogToolPreview {
   name: string;
@@ -31,14 +37,14 @@ export interface TeamGrant {
 
 export interface ToolCuration {
   enabled?: boolean;
-  class?: "read" | "write" | "admin";
+  class?: ToolCeiling;
   always_ask?: boolean;
 }
 
 export interface DiscoveredTool {
   name: string;
   description?: string;
-  class: "read" | "write" | "admin";
+  class: ToolCeiling;
 }
 
 export interface OAuthClientConfig {
@@ -49,22 +55,81 @@ export interface OAuthClientConfig {
   static_oauth_required?: boolean;
 }
 
+export interface SharedConnectionRow {
+  name: string;
+  label: string;
+  priority: number;
+  enabled: boolean;
+  url_override?: string;
+  ceiling: ToolCeiling;
+  audience_mode: AudienceMode;
+  allowed_roles: string[];
+  effective_roles: string[];
+  allow_autonomous: boolean;
+  tool_overrides: Record<string, boolean>;
+  config: Record<string, unknown>;
+  secret_keys: string[];
+  updated_at: string;
+}
+
+export interface UpsertSharedConnectionBody {
+  name?: string;
+  label: string;
+  priority?: number;
+  enabled: boolean;
+  url_override?: string;
+  ceiling: ToolCeiling;
+  audience_mode: AudienceMode;
+  allowed_roles: string[];
+  allow_autonomous: boolean;
+  tool_overrides?: Record<string, boolean>;
+  config?: Record<string, unknown>;
+  secrets?: Record<string, string>;
+}
+
+export interface MemberAuthConfig {
+  enabled: boolean;
+  method: MemberAuthMethod;
+  url_override?: string;
+  ceiling: ToolCeiling;
+  audience_mode: AudienceMode;
+  allowed_roles: string[];
+  effective_roles: string[];
+  oauth_config: OAuthClientConfig;
+  required_teams: string[];
+  secret_keys: string[];
+}
+
+export interface MemberAuthInput {
+  enabled: boolean;
+  method: MemberAuthMethod;
+  url_override?: string;
+  ceiling: ToolCeiling;
+  audience_mode: AudienceMode;
+  allowed_roles: string[];
+  oauth_config?: OAuthClientConfig;
+  required_teams: string[];
+  secrets?: Record<string, string>;
+}
+
 export interface IntegrationRow {
   org_id: string;
   name: string;
   kind: string;
   label: string;
-  mode: "shared" | "per_user_oauth";
+  mode: IntegrationMode;
   url: string;
   enabled: boolean;
   config: Record<string, unknown>;
-  oauth_config: OAuthClientConfig;
-  audience_mode: "admins" | "org" | "team";
-  audience_ceiling: "read" | "write";
-  team_grants: Record<string, TeamGrant>;
+  oauth_config?: OAuthClientConfig;
+  audience_mode?: "admins" | "org" | "team";
+  audience_ceiling?: "read" | "write";
+  team_grants?: Record<string, TeamGrant>;
   tool_curation: Record<string, ToolCuration>;
   discovered_tools: DiscoveredTool[];
-  secret_keys: string[];
+  secret_keys?: string[];
+  shared_connections: SharedConnectionRow[];
+  member_auth: MemberAuthConfig;
   last_probe_status: string;
   last_probe_error?: string;
   last_probed_at?: string | null;
@@ -74,14 +139,17 @@ export interface IntegrationRow {
 export interface UpsertIntegrationBody {
   kind: string;
   label: string;
-  mode: "shared" | "per_user_oauth";
   url: string;
   enabled: boolean;
+  mode?: IntegrationMode;
+  config?: Record<string, unknown>;
   oauth_config?: OAuthClientConfig;
-  audience_mode: "admins" | "org" | "team";
-  audience_ceiling: "read" | "write";
-  team_grants: Record<string, TeamGrant>;
-  tool_curation: Record<string, ToolCuration>;
+  audience_mode?: "admins" | "org" | "team";
+  audience_ceiling?: "read" | "write";
+  team_grants?: Record<string, TeamGrant>;
+  tool_curation?: Record<string, ToolCuration>;
+  member_auth?: MemberAuthInput;
+  shared_connections?: UpsertSharedConnectionBody[];
   secrets?: Record<string, string>;
 }
 
@@ -101,14 +169,104 @@ export interface AccessMatrixEntry {
   display_name?: string;
   role: string;
   teams: string[];
+  oidc_roles?: string[];
   missing_required: string[];
   tools: AccessibleTool[];
+}
+
+export interface AccessTestUser {
+  id: string;
+  email: string;
+  display_name?: string;
+  role: string;
+  teams: string[];
+  oidc_roles: string[];
+}
+
+export interface AccessTestTeam {
+  id: string;
+  name: string;
+  member_count: number;
+}
+
+export interface AccessTestDirectoryResponse {
+  integration: string;
+  role_prefix: string;
+  users: AccessTestUser[];
+  teams: AccessTestTeam[];
+}
+
+export interface AccessTestConnection {
+  name: string;
+  kind: "personal" | "shared";
+  label: string;
+  priority: number;
+  enabled: boolean;
+  ceiling: ToolCeiling;
+  audience_mode: AudienceMode;
+  effective_roles: string[];
+  allow_autonomous?: boolean;
+  qualified: boolean;
+  admin_override?: boolean;
+  connected: boolean;
+  status: string;
+  is_winner: boolean;
+  winning_tool_count: number;
+  reason: string;
+}
+
+export interface AccessTestTool {
+  name: string;
+  class: ToolCeiling;
+  enabled: boolean;
+  always_ask?: boolean;
+  allowed: boolean;
+  winning_connection?: string;
+  reason: string;
+}
+
+export interface AccessTestMemberSummary {
+  total: number;
+  connected: number;
+  missing: number;
+}
+
+export interface AccessTestEvalResponse {
+  integration: string;
+  role_prefix: string;
+  subject_type: "user" | "team";
+  user?: AccessTestUser;
+  team?: AccessTestTeam;
+  roles: string[];
+  common_roles?: string[];
+  teams: string[];
+  onboarding_required: boolean;
+  onboarding_required_teams?: string[];
+  personal_status: string;
+  member_summary?: AccessTestMemberSummary;
+  connections: AccessTestConnection[];
+  tools: AccessTestTool[];
+}
+
+export interface TeamOnboardingOption {
+  name: string;
+  label: string;
+  kind: string;
+  method: MemberAuthMethod;
+  required: boolean;
+}
+
+export interface TeamOnboardingResponse {
+  team: string;
+  integrations: string[];
+  available_integrations: TeamOnboardingOption[];
 }
 
 export interface AuditEventRow {
   id: string;
   user_email?: string;
   integration_name: string;
+  connection_name?: string;
   tool_name: string;
   via: string;
   outcome: string;
@@ -146,6 +304,35 @@ export interface OrgTeamRow {
 
 const BASE = "/api/v1/gateway";
 
+export function normalizeRolePrefix(rolePrefix?: string): string {
+  const trimmed = (rolePrefix ?? "").trim();
+  return trimmed || "mcp:";
+}
+
+export function defaultSharedRole(rolePrefix: string, slug: string, connName: string): string {
+  const prefix = normalizeRolePrefix(rolePrefix);
+  const cleanConn = connName.trim();
+  if (!cleanConn || cleanConn === "default") return `${prefix}${slug}`;
+  return `${prefix}${slug}:${cleanConn}`;
+}
+
+export function defaultMemberRole(rolePrefix: string, slug: string): string {
+  return `${normalizeRolePrefix(rolePrefix)}${slug}:personal`;
+}
+
+export function toMemberAuthInput(ma?: MemberAuthConfig): MemberAuthInput {
+  return {
+    enabled: Boolean(ma?.enabled),
+    method: ma?.method ?? "oauth_dcr",
+    url_override: ma?.url_override ?? "",
+    ceiling: ma?.ceiling ?? "write",
+    audience_mode: ma?.audience_mode ?? "org",
+    allowed_roles: ma?.allowed_roles ?? [],
+    oauth_config: ma?.oauth_config ?? {},
+    required_teams: ma?.required_teams ?? [],
+  };
+}
+
 export const listCatalog = (q = "", category = "") => {
   const params = new URLSearchParams();
   if (q.trim()) params.set("q", q.trim());
@@ -154,7 +341,8 @@ export const listCatalog = (q = "", category = "") => {
   return request<{ entries: CatalogEntry[] }>("GET", `${BASE}/catalog${qs ? `?${qs}` : ""}`);
 };
 
-export const listIntegrations = () => request<{ integrations: IntegrationRow[] }>("GET", `${BASE}/integrations`);
+export const listIntegrations = () =>
+  request<{ role_prefix?: string; integrations: IntegrationRow[] }>("GET", `${BASE}/integrations`);
 
 export const upsertIntegration = (slug: string, body: UpsertIntegrationBody) =>
   request<{ integration: IntegrationRow }>("PUT", `${BASE}/integrations/${encodeURIComponent(slug)}`, body);
@@ -162,11 +350,54 @@ export const upsertIntegration = (slug: string, body: UpsertIntegrationBody) =>
 export const deleteIntegration = (slug: string) =>
   request<{ deleted: boolean }>("DELETE", `${BASE}/integrations/${encodeURIComponent(slug)}`);
 
-export const probeIntegration = (slug: string) =>
-  request<{ ok: boolean; tools: DiscoveredTool[]; error?: string }>(
+export const upsertSharedConnection = (slug: string, conn: string, body: UpsertSharedConnectionBody) =>
+  request<{ connection: SharedConnectionRow; integration: IntegrationRow }>(
+    "PUT",
+    `${BASE}/integrations/${encodeURIComponent(slug)}/connections/${encodeURIComponent(conn)}`,
+    body,
+  );
+
+export const deleteSharedConnection = (slug: string, conn: string) =>
+  request<{ deleted: boolean; integration: IntegrationRow }>(
+    "DELETE",
+    `${BASE}/integrations/${encodeURIComponent(slug)}/connections/${encodeURIComponent(conn)}`,
+  );
+
+export const reorderSharedConnections = (slug: string, order: string[]) =>
+  request<{ integration: IntegrationRow; shared_connections: SharedConnectionRow[] }>(
+    "POST",
+    `${BASE}/integrations/${encodeURIComponent(slug)}/connections/reorder`,
+    { order },
+  );
+
+export const probeIntegration = (slug: string, connection?: string) =>
+  request<{ ok: boolean; tools: DiscoveredTool[]; probed_connection?: string; error?: string }>(
     "POST",
     `${BASE}/integrations/${encodeURIComponent(slug)}/probe`,
+    connection ? { connection } : undefined,
   );
+
+export const getAccessTestDirectory = (slug: string) =>
+  request<AccessTestDirectoryResponse>("GET", `${BASE}/integrations/${encodeURIComponent(slug)}/access-test`);
+
+export const runAccessTest = (slug: string, target: { user_id: string } | { team: string }) => {
+  const params = new URLSearchParams();
+  if ("user_id" in target) {
+    params.set("user_id", target.user_id);
+  } else {
+    params.set("team", target.team);
+  }
+  return request<AccessTestEvalResponse>(
+    "GET",
+    `${BASE}/integrations/${encodeURIComponent(slug)}/access-test?${params.toString()}`,
+  );
+};
+
+export const getTeamOnboarding = (team: string) =>
+  request<TeamOnboardingResponse>("GET", `${BASE}/teams/${encodeURIComponent(team)}/onboarding`);
+
+export const setTeamOnboarding = (team: string, integrations: string[]) =>
+  request<TeamOnboardingResponse>("PUT", `${BASE}/teams/${encodeURIComponent(team)}/onboarding`, { integrations });
 
 export const getAccessMatrix = () => request<{ members: AccessMatrixEntry[] }>("GET", `${BASE}/access-matrix`);
 

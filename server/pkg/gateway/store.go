@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -18,19 +19,45 @@ import (
 var reIntegrationSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // Store persists Guild Gateway integrations, isolated secrets, per-user OAuth connections,
-// audit logs, LLM providers/routes, and authoritative usage records in PostgreSQL.
+// audit logs, LLM providers/routes, and authoritative usage records in PostgreSQL,
+// backed by an atomic in-RAM RuntimeCache for hot-path reads.
 type Store struct {
 	pool      *pgxpool.Pool
 	masterKey []byte
+
+	rolePrefixMu sync.RWMutex
+	rolePrefix   string
+
+	cache *RuntimeCache
 }
 
 // NewStore creates a Gateway Store bound to its own AES-256 master key.
 func NewStore(pool *pgxpool.Pool, masterKey []byte) *Store {
-	return &Store{pool: pool, masterKey: append([]byte(nil), masterKey...)}
+	return &Store{
+		pool:       pool,
+		masterKey:  append([]byte(nil), masterKey...),
+		rolePrefix: DefaultRolePrefix,
+		cache:      newRuntimeCache(),
+	}
 }
 
 // Pool exposes the underlying pgx pool for read queries.
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
+// SetRolePrefix configures the default Keycloak role prefix (default "mcp:").
+func (s *Store) SetRolePrefix(prefix string) {
+	s.rolePrefixMu.Lock()
+	s.rolePrefix = normalizeRolePrefix(prefix)
+	s.rolePrefixMu.Unlock()
+}
+
+// RolePrefix returns the configured default Keycloak role prefix.
+func (s *Store) RolePrefix() string {
+	s.rolePrefixMu.RLock()
+	p := s.rolePrefix
+	s.rolePrefixMu.RUnlock()
+	return normalizeRolePrefix(p)
+}
 
 // ValidateSlug checks that name is a valid Integration slug and not a reserved Control Center address.
 func ValidateSlug(name string) error {
@@ -78,63 +105,25 @@ func EffectiveToolPolicy(row *IntegrationRow, t DiscoveredTool) (enabled bool, c
 
 // ClassAllowed reports whether a caller with ceiling/isAdmin may invoke a tool of toolClass.
 func ClassAllowed(toolClass, ceiling string, isAdmin bool) bool {
-	if toolClass == "admin" {
-		return isAdmin
-	}
 	if isAdmin {
 		return true
 	}
 	return classRank(toolClass) <= classRank(ceiling)
 }
 
-// AudienceCeilingFor computes whether a Member (with role and Keycloak teams) can reach an Integration,
-// their highest granted ceiling, and whether any of their Teams requires connecting this Integration.
+// AudienceCeilingFor computes legacy audience visibility and required team flags.
 func AudienceCeilingFor(row *IntegrationRow, role string, teams []string) (allowed bool, ceiling string, required bool, reqTeams []string) {
 	isAdmin := role == "admin"
-	teamSet := make(map[string]struct{}, len(teams))
-	for _, t := range teams {
-		if clean := strings.TrimSpace(t); clean != "" {
-			teamSet[strings.ToLower(clean)] = struct{}{}
-		}
-	}
-
-	// Collect any Team-level required flags regardless of audience mode.
-	for teamName, grant := range row.TeamGrants {
-		if _, inTeam := teamSet[strings.ToLower(strings.TrimSpace(teamName))]; inTeam {
-			if grant.Required && row.Mode == "per_user_oauth" {
-				required = true
-				reqTeams = append(reqTeams, teamName)
-			}
-		}
-	}
-	sort.Strings(reqTeams)
-
+	required, reqTeams = RequiredTeamsForMember(row, teams)
 	if isAdmin {
 		return true, "admin", required, reqTeams
 	}
-
 	switch row.AudienceMode {
 	case "org":
-		c := row.AudienceCeiling
-		if c != "read" && c != "write" {
-			c = "read"
-		}
+		c := normalizeCeiling(row.AudienceCeiling, "read")
 		return true, c, required, reqTeams
 	case "team":
-		best := ""
-		for teamName, grant := range row.TeamGrants {
-			if _, inTeam := teamSet[strings.ToLower(strings.TrimSpace(teamName))]; !inTeam {
-				continue
-			}
-			c := grant.Ceiling
-			if c != "read" && c != "write" {
-				c = "read"
-			}
-			if best == "" || classRank(c) > classRank(best) {
-				best = c
-			}
-		}
-		if best != "" {
+		if ok, best := legacyTeamGrantCeiling(row, teams); ok {
 			return true, best, required, reqTeams
 		}
 		return false, "", required, reqTeams
@@ -143,13 +132,17 @@ func AudienceCeilingFor(row *IntegrationRow, role string, teams []string) (allow
 	}
 }
 
-// ListIntegrations lists all Integration instances for an Org, including secret key names (never values).
+// ListIntegrations lists all Integration instances for an Org, including named shared connections
+// and secret key names (never values).
 func (s *Store) ListIntegrations(ctx context.Context, orgID string) ([]IntegrationRow, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT org_id::text, name, kind, label, mode, url, enabled, config,
 		       oauth_config, audience_mode, audience_ceiling, team_grants,
 		       tool_curation, discovered_tools, last_probe_status, last_probe_error,
-		       last_probed_at, updated_at
+		       last_probed_at, updated_at,
+		       member_auth_enabled, member_auth_method, member_url_override,
+		       member_ceiling, member_audience_mode, COALESCE(member_allowed_roles, '{}'),
+		       COALESCE(required_teams, '{}')
 		FROM integrations
 		WHERE org_id = $1::uuid
 		ORDER BY name ASC
@@ -160,36 +153,103 @@ func (s *Store) ListIntegrations(ctx context.Context, orgID string) ([]Integrati
 	defer rows.Close()
 
 	var out []IntegrationRow
+	bySlug := map[string]int{}
 	for rows.Next() {
 		r, err := scanIntegration(rows)
 		if err != nil {
 			return nil, err
 		}
+		bySlug[r.Name] = len(out)
 		out = append(out, *r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	// Populate stored secret key names (never values).
+	// Load named shared connections ordered by priority DESC, name ASC.
+	connRows, err := s.pool.Query(ctx, `
+		SELECT integration_name, name, label, priority, enabled, url_override,
+		       ceiling, audience_mode, COALESCE(allowed_roles, '{}'), allow_autonomous,
+		       tool_overrides, config, updated_at
+		FROM integration_connections
+		WHERE org_id = $1::uuid
+		ORDER BY integration_name ASC, priority DESC, name ASC
+	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer connRows.Close()
+	for connRows.Next() {
+		var slug string
+		sc, err := scanSharedConnectionWithSlug(connRows, &slug)
+		if err != nil {
+			return nil, err
+		}
+		if idx, ok := bySlug[slug]; ok {
+			out[idx].SharedConnections = append(out[idx].SharedConnections, *sc)
+		}
+	}
+	if err := connRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Populate stored secret key names scoped by (integration, connection_name).
 	secRows, err := s.pool.Query(ctx, `
-		SELECT integration, name FROM integration_secrets WHERE org_id = $1::uuid ORDER BY name ASC
+		SELECT integration, connection_name, name
+		FROM integration_secrets
+		WHERE org_id = $1::uuid
+		ORDER BY integration ASC, connection_name ASC, name ASC
 	`, orgID)
 	if err == nil {
 		defer secRows.Close()
-		bySlug := map[string][]string{}
+		sharedKeys := map[string]map[string][]string{}
+		memberKeys := map[string][]string{}
+		hasDefaultOAuthSecret := map[string]bool{}
 		for secRows.Next() {
-			var slug, k string
-			if secRows.Scan(&slug, &k) == nil {
-				bySlug[slug] = append(bySlug[slug], k)
+			var slug, connName, k string
+			if secRows.Scan(&slug, &connName, &k) != nil {
+				continue
+			}
+			if connName == MemberSecretScope {
+				memberKeys[slug] = append(memberKeys[slug], k)
+				continue
+			}
+			if sharedKeys[slug] == nil {
+				sharedKeys[slug] = map[string][]string{}
+			}
+			sharedKeys[slug][connName] = append(sharedKeys[slug][connName], k)
+			if connName == DefaultSharedConnName && k == "oauth_client_secret" {
+				hasDefaultOAuthSecret[slug] = true
 			}
 		}
 		for i := range out {
-			out[i].SecretKeys = bySlug[out[i].Name]
-			if out[i].SecretKeys == nil {
+			slug := out[i].Name
+			if defKeys := sharedKeys[slug][DefaultSharedConnName]; len(defKeys) > 0 {
+				out[i].SecretKeys = defKeys
+			} else {
 				out[i].SecretKeys = []string{}
 			}
+			for j := range out[i].SharedConnections {
+				cname := out[i].SharedConnections[j].Name
+				if keys := sharedKeys[slug][cname]; len(keys) > 0 {
+					out[i].SharedConnections[j].SecretKeys = keys
+				} else {
+					out[i].SharedConnections[j].SecretKeys = []string{}
+				}
+			}
+			if mKeys := memberKeys[slug]; len(mKeys) > 0 {
+				out[i].MemberAuth.SecretKeys = mKeys
+			} else if hasDefaultOAuthSecret[slug] {
+				out[i].MemberAuth.SecretKeys = []string{"oauth_client_secret"}
+			} else {
+				out[i].MemberAuth.SecretKeys = []string{}
+			}
 		}
+	}
+
+	prefix := s.RolePrefix()
+	for i := range out {
+		populateEffectiveRoles(&out[i], prefix)
 	}
 	if out == nil {
 		out = []IntegrationRow{}
@@ -197,13 +257,16 @@ func (s *Store) ListIntegrations(ctx context.Context, orgID string) ([]Integrati
 	return out, nil
 }
 
-// GetIntegration fetches one Integration by slug.
+// GetIntegration fetches one Integration by slug, including named shared connections and secret key names.
 func (s *Store) GetIntegration(ctx context.Context, orgID, name string) (*IntegrationRow, error) {
 	row := s.pool.QueryRow(ctx, `
 		SELECT org_id::text, name, kind, label, mode, url, enabled, config,
 		       oauth_config, audience_mode, audience_ceiling, team_grants,
 		       tool_curation, discovered_tools, last_probe_status, last_probe_error,
-		       last_probed_at, updated_at
+		       last_probed_at, updated_at,
+		       member_auth_enabled, member_auth_method, member_url_override,
+		       member_ceiling, member_audience_mode, COALESCE(member_allowed_roles, '{}'),
+		       COALESCE(required_teams, '{}')
 		FROM integrations
 		WHERE org_id = $1::uuid AND name = $2
 	`, orgID, name)
@@ -214,21 +277,77 @@ func (s *Store) GetIntegration(ctx context.Context, orgID, name string) (*Integr
 	if err != nil {
 		return nil, err
 	}
+
+	connRows, err := s.pool.Query(ctx, `
+		SELECT name, label, priority, enabled, url_override,
+		       ceiling, audience_mode, COALESCE(allowed_roles, '{}'), allow_autonomous,
+		       tool_overrides, config, updated_at
+		FROM integration_connections
+		WHERE org_id = $1::uuid AND integration_name = $2
+		ORDER BY priority DESC, name ASC
+	`, orgID, name)
+	if err != nil {
+		return nil, err
+	}
+	defer connRows.Close()
+	for connRows.Next() {
+		sc, err := scanSharedConnection(connRows)
+		if err != nil {
+			return nil, err
+		}
+		it.SharedConnections = append(it.SharedConnections, *sc)
+	}
+	if err := connRows.Err(); err != nil {
+		return nil, err
+	}
+
 	secRows, err := s.pool.Query(ctx, `
-		SELECT name FROM integration_secrets WHERE org_id = $1::uuid AND integration = $2 ORDER BY name ASC
+		SELECT connection_name, name
+		FROM integration_secrets
+		WHERE org_id = $1::uuid AND integration = $2
+		ORDER BY connection_name ASC, name ASC
 	`, orgID, name)
 	if err == nil {
 		defer secRows.Close()
+		byConn := map[string][]string{}
+		var memberKeys []string
+		hasDefaultOAuthSecret := false
 		for secRows.Next() {
-			var k string
-			if secRows.Scan(&k) == nil {
-				it.SecretKeys = append(it.SecretKeys, k)
+			var cname, k string
+			if secRows.Scan(&cname, &k) != nil {
+				continue
+			}
+			if cname == MemberSecretScope {
+				memberKeys = append(memberKeys, k)
+				continue
+			}
+			byConn[cname] = append(byConn[cname], k)
+			if cname == DefaultSharedConnName && k == "oauth_client_secret" {
+				hasDefaultOAuthSecret = true
 			}
 		}
+		if defKeys := byConn[DefaultSharedConnName]; len(defKeys) > 0 {
+			it.SecretKeys = defKeys
+		} else {
+			it.SecretKeys = []string{}
+		}
+		for i := range it.SharedConnections {
+			if keys := byConn[it.SharedConnections[i].Name]; len(keys) > 0 {
+				it.SharedConnections[i].SecretKeys = keys
+			} else {
+				it.SharedConnections[i].SecretKeys = []string{}
+			}
+		}
+		if len(memberKeys) > 0 {
+			it.MemberAuth.SecretKeys = memberKeys
+		} else if hasDefaultOAuthSecret {
+			it.MemberAuth.SecretKeys = []string{"oauth_client_secret"}
+		} else {
+			it.MemberAuth.SecretKeys = []string{}
+		}
 	}
-	if it.SecretKeys == nil {
-		it.SecretKeys = []string{}
-	}
+
+	populateEffectiveRoles(it, s.RolePrefix())
 	return it, nil
 }
 
@@ -244,6 +363,9 @@ func scanIntegration(sc scanner) (*IntegrationRow, error) {
 		&oauthRaw, &r.AudienceMode, &r.AudienceCeiling, &teamRaw,
 		&curRaw, &toolsRaw, &r.LastProbeStatus, &r.LastProbeError,
 		&r.LastProbedAt, &r.UpdatedAt,
+		&r.MemberAuth.Enabled, &r.MemberAuth.Method, &r.MemberAuth.URLOverride,
+		&r.MemberAuth.Ceiling, &r.MemberAuth.AudienceMode, &r.MemberAuth.AllowedRoles,
+		&r.MemberAuth.RequiredTeams,
 	)
 	if err != nil {
 		return nil, err
@@ -255,6 +377,7 @@ func scanIntegration(sc scanner) (*IntegrationRow, error) {
 	if len(oauthRaw) > 0 {
 		_ = json.Unmarshal(oauthRaw, &r.OAuthConfig)
 	}
+	r.MemberAuth.OAuthConfig = r.OAuthConfig
 	r.TeamGrants = map[string]TeamGrant{}
 	if len(teamRaw) > 0 {
 		_ = json.Unmarshal(teamRaw, &r.TeamGrants)
@@ -273,38 +396,269 @@ func scanIntegration(sc scanner) (*IntegrationRow, error) {
 	if r.SecretKeys == nil {
 		r.SecretKeys = []string{}
 	}
+	if r.SharedConnections == nil {
+		r.SharedConnections = []SharedConnectionRow{}
+	}
+	if r.MemberAuth.AllowedRoles == nil {
+		r.MemberAuth.AllowedRoles = []string{}
+	}
+	if r.MemberAuth.RequiredTeams == nil {
+		r.MemberAuth.RequiredTeams = []string{}
+	}
+	if r.MemberAuth.SecretKeys == nil {
+		r.MemberAuth.SecretKeys = []string{}
+	}
 	return &r, nil
+}
+
+func scanSharedConnection(sc scanner) (*SharedConnectionRow, error) {
+	var r SharedConnectionRow
+	var ovRaw, cfgRaw []byte
+	err := sc.Scan(
+		&r.Name, &r.Label, &r.Priority, &r.Enabled, &r.URLOverride,
+		&r.Ceiling, &r.AudienceMode, &r.AllowedRoles, &r.AllowAutonomous,
+		&ovRaw, &cfgRaw, &r.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	r.ToolOverrides = map[string]bool{}
+	if len(ovRaw) > 0 {
+		_ = json.Unmarshal(ovRaw, &r.ToolOverrides)
+	}
+	r.Config = map[string]any{}
+	if len(cfgRaw) > 0 {
+		_ = json.Unmarshal(cfgRaw, &r.Config)
+	}
+	if r.Label == "" {
+		r.Label = r.Name
+	}
+	if r.AllowedRoles == nil {
+		r.AllowedRoles = []string{}
+	}
+	if r.SecretKeys == nil {
+		r.SecretKeys = []string{}
+	}
+	return &r, nil
+}
+
+func scanSharedConnectionWithSlug(sc scanner, slug *string) (*SharedConnectionRow, error) {
+	var r SharedConnectionRow
+	var ovRaw, cfgRaw []byte
+	err := sc.Scan(
+		slug, &r.Name, &r.Label, &r.Priority, &r.Enabled, &r.URLOverride,
+		&r.Ceiling, &r.AudienceMode, &r.AllowedRoles, &r.AllowAutonomous,
+		&ovRaw, &cfgRaw, &r.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	r.ToolOverrides = map[string]bool{}
+	if len(ovRaw) > 0 {
+		_ = json.Unmarshal(ovRaw, &r.ToolOverrides)
+	}
+	r.Config = map[string]any{}
+	if len(cfgRaw) > 0 {
+		_ = json.Unmarshal(cfgRaw, &r.Config)
+	}
+	if r.Label == "" {
+		r.Label = r.Name
+	}
+	if r.AllowedRoles == nil {
+		r.AllowedRoles = []string{}
+	}
+	if r.SecretKeys == nil {
+		r.SecretKeys = []string{}
+	}
+	return &r, nil
+}
+
+// MemberAuthInput defines admin-editable per-user Member Auth settings on an Integration.
+type MemberAuthInput struct {
+	Enabled       bool               `json:"enabled"`
+	Method        string             `json:"method"` // "oauth_dcr" | "oauth_static" | "personal_token"
+	URLOverride   string             `json:"url_override"`
+	Ceiling       string             `json:"ceiling"`        // "read" | "write" | "admin"
+	AudienceMode  string             `json:"audience_mode"`  // "org" | "roles" | "admins"
+	AllowedRoles  []string           `json:"allowed_roles"`
+	OAuthConfig   *OAuthClientConfig `json:"oauth_config,omitempty"`
+	RequiredTeams []string           `json:"required_teams"`
+	Secrets       map[string]string  `json:"secrets"` // write-only (e.g. "oauth_client_secret"); "__delete__" deletes
+}
+
+// UpsertSharedConnectionInput defines admin-editable fields for one named shared connection.
+type UpsertSharedConnectionInput struct {
+	Name            string            `json:"name"`
+	Label           string            `json:"label"`
+	Priority        *int              `json:"priority"`
+	Enabled         *bool             `json:"enabled"`
+	URLOverride     string            `json:"url_override"`
+	Ceiling         string            `json:"ceiling"`        // "read" | "write" | "admin"
+	AudienceMode    string            `json:"audience_mode"`  // "org" | "roles" | "admins"
+	AllowedRoles    []string          `json:"allowed_roles"`
+	AllowAutonomous bool              `json:"allow_autonomous"`
+	ToolOverrides   map[string]bool   `json:"tool_overrides"`
+	Config          map[string]any    `json:"config"`
+	Secrets         map[string]string `json:"secrets"` // write-only; empty leaves unchanged, "__delete__" deletes
 }
 
 // UpsertIntegrationInput defines fields editable by an Org admin.
 type UpsertIntegrationInput struct {
-	OrgID           string
-	Name            string
-	Kind            string
-	Label           string
-	Mode            string
-	URL             string
-	Enabled         bool
-	Config          map[string]any
-	OAuthConfig     OAuthClientConfig
-	AudienceMode    string
-	AudienceCeiling string
-	TeamGrants      map[string]TeamGrant
-	ToolCuration    map[string]ToolCuration
-	Secrets         map[string]string // write-only secret updates; empty string leaves existing secret unchanged, "__delete__" deletes
+	OrgID             string
+	Name              string
+	Kind              string
+	Label             string
+	Mode              string
+	URL               string
+	Enabled           bool
+	Config            map[string]any
+	OAuthConfig       OAuthClientConfig
+	AudienceMode      string
+	AudienceCeiling   string
+	TeamGrants        map[string]TeamGrant
+	ToolCuration      map[string]ToolCuration
+	Secrets           map[string]string // write-only legacy/default secret updates
+	MemberAuth        *MemberAuthInput
+	SharedConnections []UpsertSharedConnectionInput // optional initial/bulk shared connections
 }
 
-// UpsertIntegration atomically saves Integration settings, policy, and encrypted secrets.
+func upsertScopedSecretsTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	masterKey []byte,
+	orgID, integrationName, connName string,
+	secrets map[string]string,
+) error {
+	for key, val := range secrets {
+		k := strings.TrimSpace(key)
+		if k == "" || val == "" {
+			continue
+		}
+		if val == "__delete__" {
+			if _, err := tx.Exec(ctx, `
+				DELETE FROM integration_secrets
+				WHERE org_id = $1::uuid AND integration = $2 AND connection_name = $3 AND name = $4
+			`, orgID, integrationName, connName, k); err != nil {
+				return err
+			}
+			continue
+		}
+		enc, err := crypto.EncryptSecret(masterKey, val)
+		if err != nil {
+			return fmt.Errorf("encrypt secret %q: %w", k, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO integration_secrets (org_id, integration, connection_name, name, secret_enc, updated_at)
+			VALUES ($1::uuid, $2, $3, $4, $5, now())
+			ON CONFLICT (org_id, integration, connection_name, name) DO UPDATE SET
+				secret_enc = EXCLUDED.secret_enc,
+				updated_at = now()
+		`, orgID, integrationName, connName, k, enc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func upsertSharedConnectionTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	masterKey []byte,
+	orgID, integrationName string,
+	in UpsertSharedConnectionInput,
+) error {
+	if err := ValidateConnectionName(in.Name); err != nil {
+		return err
+	}
+	priority := 100
+	if in.Priority != nil {
+		priority = *in.Priority
+	}
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	ceiling := in.Ceiling
+	if ceiling == "" {
+		ceiling = "read"
+	}
+	if ceiling != "read" && ceiling != "write" && ceiling != "admin" {
+		return fmt.Errorf("invalid ceiling %q", ceiling)
+	}
+	audMode := in.AudienceMode
+	if audMode == "" {
+		audMode = "roles"
+	}
+	if audMode != "org" && audMode != "roles" && audMode != "admins" {
+		return fmt.Errorf("invalid audience_mode %q", audMode)
+	}
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = in.Name
+	}
+	allowedRoles := cleanStringSlice(in.AllowedRoles)
+	if allowedRoles == nil {
+		allowedRoles = []string{}
+	}
+	overrides := in.ToolOverrides
+	if overrides == nil {
+		overrides = map[string]bool{}
+	}
+	cfg := in.Config
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+	ovJSON, _ := json.Marshal(overrides)
+	cfgJSON, _ := json.Marshal(cfg)
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO integration_connections (
+			org_id, integration_name, name, label, priority, enabled, url_override,
+			ceiling, audience_mode, allowed_roles, allow_autonomous, tool_overrides, config, updated_at
+		)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, now())
+		ON CONFLICT (org_id, integration_name, name) DO UPDATE SET
+			label = EXCLUDED.label,
+			priority = EXCLUDED.priority,
+			enabled = EXCLUDED.enabled,
+			url_override = EXCLUDED.url_override,
+			ceiling = EXCLUDED.ceiling,
+			audience_mode = EXCLUDED.audience_mode,
+			allowed_roles = EXCLUDED.allowed_roles,
+			allow_autonomous = EXCLUDED.allow_autonomous,
+			tool_overrides = EXCLUDED.tool_overrides,
+			config = EXCLUDED.config,
+			updated_at = now()
+	`, orgID, integrationName, in.Name, label, priority, enabled, strings.TrimSpace(in.URLOverride),
+		ceiling, audMode, allowedRoles, in.AllowAutonomous, ovJSON, cfgJSON); err != nil {
+		return err
+	}
+
+	return upsertScopedSecretsTx(ctx, tx, masterKey, orgID, integrationName, in.Name, in.Secrets)
+}
+
+// UpsertIntegration atomically saves Integration settings, Member Auth config, optional Shared Connections,
+// policy, and encrypted secrets, and refreshes the in-RAM RuntimeCache.
 func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput) (*IntegrationRow, error) {
 	if err := ValidateSlug(in.Name); err != nil {
 		return nil, err
 	}
-	if in.Mode == "" {
-		in.Mode = "shared"
+	// Resolve DB-compatible mode ('shared' | 'per_user_oauth').
+	dbMode := in.Mode
+	if dbMode == "both" {
+		dbMode = "shared"
 	}
-	if in.Mode != "shared" && in.Mode != "per_user_oauth" {
+	if dbMode == "" {
+		if in.MemberAuth != nil && in.MemberAuth.Enabled && len(in.SharedConnections) == 0 {
+			dbMode = "per_user_oauth"
+		} else {
+			dbMode = "shared"
+		}
+	}
+	if dbMode != "shared" && dbMode != "per_user_oauth" {
 		return nil, fmt.Errorf("invalid mode %q", in.Mode)
 	}
+
 	if in.AudienceMode == "" {
 		in.AudienceMode = "admins"
 	}
@@ -330,6 +684,72 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 		in.ToolCuration = map[string]ToolCuration{}
 	}
 
+	// Resolve Member Auth columns.
+	maEnabled := false
+	maMethod := "oauth_dcr"
+	maURLOverride := ""
+	maCeiling := "write"
+	maAudMode := "org"
+	maAllowedRoles := []string{}
+	maRequiredTeams := []string{}
+	var memberSecrets map[string]string
+
+	if in.MemberAuth != nil {
+		maEnabled = in.MemberAuth.Enabled
+		if in.MemberAuth.Method != "" {
+			if in.MemberAuth.Method != "oauth_dcr" && in.MemberAuth.Method != "oauth_static" && in.MemberAuth.Method != "personal_token" {
+				return nil, fmt.Errorf("invalid member_auth.method %q", in.MemberAuth.Method)
+			}
+			maMethod = in.MemberAuth.Method
+		}
+		maURLOverride = strings.TrimSpace(in.MemberAuth.URLOverride)
+		if in.MemberAuth.Ceiling != "" {
+			if in.MemberAuth.Ceiling != "read" && in.MemberAuth.Ceiling != "write" && in.MemberAuth.Ceiling != "admin" {
+				return nil, fmt.Errorf("invalid member_auth.ceiling %q", in.MemberAuth.Ceiling)
+			}
+			maCeiling = in.MemberAuth.Ceiling
+		}
+		if in.MemberAuth.AudienceMode != "" {
+			if in.MemberAuth.AudienceMode != "org" && in.MemberAuth.AudienceMode != "roles" && in.MemberAuth.AudienceMode != "admins" {
+				return nil, fmt.Errorf("invalid member_auth.audience_mode %q", in.MemberAuth.AudienceMode)
+			}
+			maAudMode = in.MemberAuth.AudienceMode
+		}
+		maAllowedRoles = cleanStringSlice(in.MemberAuth.AllowedRoles)
+		maRequiredTeams = cleanStringSlice(in.MemberAuth.RequiredTeams)
+		sort.Strings(maRequiredTeams)
+		if in.MemberAuth.OAuthConfig != nil {
+			in.OAuthConfig = *in.MemberAuth.OAuthConfig
+		}
+		if maMethod == "oauth_static" {
+			in.OAuthConfig.StaticOAuthRequired = true
+		}
+		memberSecrets = in.MemberAuth.Secrets
+	} else if dbMode == "per_user_oauth" {
+		// Backward-compatible mapping from legacy per_user_oauth UpsertIntegration input.
+		maEnabled = true
+		if in.OAuthConfig.StaticOAuthRequired {
+			maMethod = "oauth_static"
+		} else {
+			maMethod = "oauth_dcr"
+		}
+		maCeiling = normalizeCeiling(in.AudienceCeiling, "write")
+		switch in.AudienceMode {
+		case "org":
+			maAudMode = "org"
+		case "admins":
+			maAudMode = "admins"
+		default:
+			maAudMode = "roles"
+		}
+		for teamName, grant := range in.TeamGrants {
+			if grant.Required {
+				maRequiredTeams = append(maRequiredTeams, teamName)
+			}
+		}
+		sort.Strings(maRequiredTeams)
+	}
+
 	cfgJSON, _ := json.Marshal(in.Config)
 	oauthJSON, _ := json.Marshal(in.OAuthConfig)
 	teamJSON, _ := json.Marshal(in.TeamGrants)
@@ -345,9 +765,19 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 		INSERT INTO integrations (
 			org_id, name, kind, label, mode, url, enabled, config,
 			oauth_config, audience_mode, audience_ceiling, team_grants,
-			tool_curation, updated_at
+			tool_curation,
+			member_auth_enabled, member_auth_method, member_url_override,
+			member_ceiling, member_audience_mode, member_allowed_roles, required_teams,
+			updated_at
 		)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12::jsonb, $13::jsonb, now())
+		VALUES (
+			$1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb,
+			$9::jsonb, $10, $11, $12::jsonb,
+			$13::jsonb,
+			$14, $15, $16,
+			$17, $18, $19, $20,
+			now()
+		)
 		ON CONFLICT (org_id, name) DO UPDATE SET
 			kind = EXCLUDED.kind,
 			label = EXCLUDED.label,
@@ -360,37 +790,230 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 			audience_ceiling = EXCLUDED.audience_ceiling,
 			team_grants = EXCLUDED.team_grants,
 			tool_curation = EXCLUDED.tool_curation,
+			member_auth_enabled = EXCLUDED.member_auth_enabled,
+			member_auth_method = EXCLUDED.member_auth_method,
+			member_url_override = EXCLUDED.member_url_override,
+			member_ceiling = EXCLUDED.member_ceiling,
+			member_audience_mode = EXCLUDED.member_audience_mode,
+			member_allowed_roles = EXCLUDED.member_allowed_roles,
+			required_teams = EXCLUDED.required_teams,
 			updated_at = now()
-	`, in.OrgID, in.Name, in.Kind, in.Label, in.Mode, strings.TrimSpace(in.URL), in.Enabled,
-		cfgJSON, oauthJSON, in.AudienceMode, in.AudienceCeiling, teamJSON, curJSON)
+	`, in.OrgID, in.Name, in.Kind, in.Label, dbMode, strings.TrimSpace(in.URL), in.Enabled,
+		cfgJSON, oauthJSON, in.AudienceMode, in.AudienceCeiling, teamJSON, curJSON,
+		maEnabled, maMethod, maURLOverride, maCeiling, maAudMode, maAllowedRoles, maRequiredTeams)
 	if err != nil {
 		return nil, err
 	}
 
-	for key, val := range in.Secrets {
-		k := strings.TrimSpace(key)
-		if k == "" || val == "" {
-			continue
+	// Upsert member auth secrets under '__member__'.
+	if len(memberSecrets) > 0 {
+		if err := upsertScopedSecretsTx(ctx, tx, s.masterKey, in.OrgID, in.Name, MemberSecretScope, memberSecrets); err != nil {
+			return nil, err
 		}
-		if val == "__delete__" {
-			if _, err := tx.Exec(ctx, `
-				DELETE FROM integration_secrets WHERE org_id = $1::uuid AND integration = $2 AND name = $3
-			`, in.OrgID, in.Name, k); err != nil {
+	}
+
+	// Handle explicit initial/bulk shared connections if provided.
+	if len(in.SharedConnections) > 0 {
+		for _, sc := range in.SharedConnections {
+			if err := upsertSharedConnectionTx(ctx, tx, s.masterKey, in.OrgID, in.Name, sc); err != nil {
 				return nil, err
 			}
-			continue
 		}
-		enc, err := crypto.EncryptSecret(s.masterKey, val)
-		if err != nil {
-			return nil, fmt.Errorf("encrypt secret %q: %w", k, err)
+	} else if in.MemberAuth == nil && dbMode == "shared" {
+		// Legacy shared integration upsert: ensure a 'default' shared connection exists if none are present yet.
+		var existingConns int
+		_ = tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM integration_connections WHERE org_id = $1::uuid AND integration_name = $2
+		`, in.OrgID, in.Name).Scan(&existingConns)
+		if existingConns == 0 {
+			defAud := "roles"
+			if in.AudienceMode == "org" {
+				defAud = "org"
+			} else if in.AudienceMode == "admins" {
+				defAud = "admins"
+			}
+			prio := 100
+			en := true
+			if err := upsertSharedConnectionTx(ctx, tx, s.masterKey, in.OrgID, in.Name, UpsertSharedConnectionInput{
+				Name:         DefaultSharedConnName,
+				Label:        "Default",
+				Priority:     &prio,
+				Enabled:      &en,
+				Ceiling:      normalizeCeiling(in.AudienceCeiling, "read"),
+				AudienceMode: defAud,
+				AllowedRoles: []string{},
+			}); err != nil {
+				return nil, err
+			}
 		}
+	}
+
+	// Handle legacy top-level Secrets map.
+	if len(in.Secrets) > 0 {
+		defaultSecrets := map[string]string{}
+		oauthSec := map[string]string{}
+		for k, v := range in.Secrets {
+			if k == "oauth_client_secret" {
+				oauthSec[k] = v
+			} else {
+				defaultSecrets[k] = v
+			}
+		}
+		if len(defaultSecrets) > 0 {
+			if err := upsertScopedSecretsTx(ctx, tx, s.masterKey, in.OrgID, in.Name, DefaultSharedConnName, defaultSecrets); err != nil {
+				return nil, err
+			}
+		}
+		if len(oauthSec) > 0 {
+			if err := upsertScopedSecretsTx(ctx, tx, s.masterKey, in.OrgID, in.Name, MemberSecretScope, oauthSec); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	_ = s.RefreshCache(ctx)
+	return s.GetIntegration(ctx, in.OrgID, in.Name)
+}
+
+// UpsertSharedConnection creates or updates one named shared connection on an existing Integration.
+func (s *Store) UpsertSharedConnection(
+	ctx context.Context,
+	orgID, integrationName string,
+	in UpsertSharedConnectionInput,
+) (*SharedConnectionRow, *IntegrationRow, error) {
+	if err := ValidateConnectionName(in.Name); err != nil {
+		return nil, nil, err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var exists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM integrations WHERE org_id = $1::uuid AND name = $2)
+	`, orgID, integrationName).Scan(&exists); err != nil {
+		return nil, nil, err
+	}
+	if !exists {
+		return nil, nil, fmt.Errorf("integration %q not found", integrationName)
+	}
+
+	if err := upsertSharedConnectionTx(ctx, tx, s.masterKey, orgID, integrationName, in); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+	_ = s.RefreshCache(ctx)
+
+	it, err := s.GetIntegration(ctx, orgID, integrationName)
+	if err != nil {
+		return nil, nil, err
+	}
+	var saved *SharedConnectionRow
+	if it != nil {
+		for i := range it.SharedConnections {
+			if it.SharedConnections[i].Name == in.Name {
+				cp := it.SharedConnections[i]
+				saved = &cp
+				break
+			}
+		}
+	}
+	return saved, it, nil
+}
+
+// DeleteSharedConnection removes one named shared connection and its scoped secrets.
+func (s *Store) DeleteSharedConnection(ctx context.Context, orgID, integrationName, connName string) (*IntegrationRow, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, _ = tx.Exec(ctx, `
+		DELETE FROM integration_secrets
+		WHERE org_id = $1::uuid AND integration = $2 AND connection_name = $3
+	`, orgID, integrationName, connName)
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM integration_connections
+		WHERE org_id = $1::uuid AND integration_name = $2 AND name = $3
+	`, orgID, integrationName, connName)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, fmt.Errorf("connection %q not found", connName)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	_ = s.RefreshCache(ctx)
+	return s.GetIntegration(ctx, orgID, integrationName)
+}
+
+// ReorderSharedConnections atomically sets descending priorities for an Integration's shared connections
+// matching the order slice (index 0 gets highest priority).
+func (s *Store) ReorderSharedConnections(ctx context.Context, orgID, integrationName string, order []string) (*IntegrationRow, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Load existing connection names in current priority order so any unlisted connections keep relative order below.
+	rows, err := tx.Query(ctx, `
+		SELECT name FROM integration_connections
+		WHERE org_id = $1::uuid AND integration_name = $2
+		ORDER BY priority DESC, name ASC
+	`, orgID, integrationName)
+	if err != nil {
+		return nil, err
+	}
+	var existing []string
+	existingSet := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		existing = append(existing, n)
+		existingSet[n] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	finalOrder := make([]string, 0, len(existing))
+	seen := map[string]bool{}
+	for _, n := range order {
+		clean := strings.TrimSpace(n)
+		if existingSet[clean] && !seen[clean] {
+			seen[clean] = true
+			finalOrder = append(finalOrder, clean)
+		}
+	}
+	for _, n := range existing {
+		if !seen[n] {
+			finalOrder = append(finalOrder, n)
+		}
+	}
+
+	total := len(finalOrder)
+	for i, name := range finalOrder {
+		prio := (total - i) * 100
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO integration_secrets (org_id, integration, name, secret_enc, updated_at)
-			VALUES ($1::uuid, $2, $3, $4, now())
-			ON CONFLICT (org_id, integration, name) DO UPDATE SET
-				secret_enc = EXCLUDED.secret_enc,
-				updated_at = now()
-		`, in.OrgID, in.Name, k, enc); err != nil {
+			UPDATE integration_connections
+			SET priority = $4, updated_at = now()
+			WHERE org_id = $1::uuid AND integration_name = $2 AND name = $3
+		`, orgID, integrationName, name, prio); err != nil {
 			return nil, err
 		}
 	}
@@ -398,10 +1021,11 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return s.GetIntegration(ctx, in.OrgID, in.Name)
+	_ = s.RefreshCache(ctx)
+	return s.GetIntegration(ctx, orgID, integrationName)
 }
 
-// DeleteIntegration removes an Integration and its secrets / member connections.
+// DeleteIntegration removes an Integration and its connections, secrets, and member connections.
 func (s *Store) DeleteIntegration(ctx context.Context, orgID, name string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -413,14 +1037,23 @@ func (s *Store) DeleteIntegration(ctx context.Context, orgID, name string) error
 	if err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	_ = s.RefreshCache(ctx)
+	return nil
 }
 
-// LoadIntegrationSecrets decrypts all stored org secrets for one Integration inside guild-gateway.
-func (s *Store) LoadIntegrationSecrets(ctx context.Context, orgID, name string) (map[string]string, error) {
+// LoadConnectionSecrets decrypts all stored secrets for one named connection (or '__member__' for Member Auth).
+func (s *Store) LoadConnectionSecrets(ctx context.Context, orgID, integrationName, connName string) (map[string]string, error) {
+	if connName == "" {
+		connName = DefaultSharedConnName
+	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT name, secret_enc FROM integration_secrets WHERE org_id = $1::uuid AND integration = $2
-	`, orgID, name)
+		SELECT name, secret_enc
+		FROM integration_secrets
+		WHERE org_id = $1::uuid AND integration = $2 AND connection_name = $3
+	`, orgID, integrationName, connName)
 	if err != nil {
 		return nil, err
 	}
@@ -433,11 +1066,26 @@ func (s *Store) LoadIntegrationSecrets(ctx context.Context, orgID, name string) 
 		}
 		plain, err := crypto.DecryptSecret(s.masterKey, enc)
 		if err != nil {
-			return nil, fmt.Errorf("decrypt integration secret %s/%s: %w", name, k, err)
+			return nil, fmt.Errorf("decrypt integration secret %s/%s/%s: %w", integrationName, connName, k, err)
 		}
 		out[k] = plain
 	}
 	return out, rows.Err()
+}
+
+// LoadIntegrationSecrets decrypts stored secrets for the 'default' connection (and oauth_client_secret from '__member__').
+func (s *Store) LoadIntegrationSecrets(ctx context.Context, orgID, name string) (map[string]string, error) {
+	out, err := s.LoadConnectionSecrets(ctx, orgID, name, DefaultSharedConnName)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := out["oauth_client_secret"]; !ok {
+		mSec, merr := s.LoadConnectionSecrets(ctx, orgID, name, MemberSecretScope)
+		if merr == nil && mSec["oauth_client_secret"] != "" {
+			out["oauth_client_secret"] = mSec["oauth_client_secret"]
+		}
+	}
+	return out, nil
 }
 
 // UpdateProbeResult persists live discovered tools and health status after probing an Integration.
@@ -455,10 +1103,14 @@ func (s *Store) UpdateProbeResult(ctx context.Context, orgID, name, status, errM
 		    updated_at = now()
 		WHERE org_id = $1::uuid AND name = $2
 	`, orgID, name, errMsg, status, toolsJSON)
+	if err == nil {
+		_ = s.RefreshCache(ctx)
+	}
 	return err
 }
 
-// UpsertMemberConnection saves one Member's encrypted per-user OAuth or header credentials.
+// UpsertMemberConnection saves one Member's encrypted per-user OAuth or header credentials
+// and immediately invalidates the Member's short-TTL RAM connection cache.
 func (s *Store) UpsertMemberConnection(
 	ctx context.Context,
 	orgID, userID, integrationName, status, accountLabel, lastError string,
@@ -499,19 +1151,26 @@ func (s *Store) UpsertMemberConnection(
 			connected_at = CASE WHEN EXCLUDED.status = 'connected' THEN now() ELSE member_integration_connections.connected_at END,
 			updated_at = now()
 	`, orgID, userID, integrationName, status, accountLabel, oauthEnc, headersEnc, lastError)
+	if err == nil {
+		s.InvalidateMemberConnections(orgID, userID)
+	}
 	return err
 }
 
-// DeleteMemberConnection disconnects a Member's personal account for an Integration.
+// DeleteMemberConnection disconnects a Member's personal account for an Integration
+// and immediately invalidates the Member's RAM connection cache.
 func (s *Store) DeleteMemberConnection(ctx context.Context, orgID, userID, integrationName string) error {
 	_, err := s.pool.Exec(ctx, `
 		DELETE FROM member_integration_connections
 		WHERE org_id = $1::uuid AND user_id = $2::uuid AND integration_name = $3
 	`, orgID, userID, integrationName)
+	if err == nil {
+		s.InvalidateMemberConnections(orgID, userID)
+	}
 	return err
 }
 
-// GetMemberConnection returns a Member's connection row for one Integration.
+// GetMemberConnection returns a Member's connection row for one Integration from PostgreSQL.
 func (s *Store) GetMemberConnection(ctx context.Context, orgID, userID, integrationName string) (*MemberConnectionRow, error) {
 	var r MemberConnectionRow
 	err := s.pool.QueryRow(ctx, `
@@ -590,62 +1249,161 @@ func (s *Store) MemberTeams(ctx context.Context, orgID, userID string) ([]string
 	return out, rows.Err()
 }
 
+// MemberOIDCRoles loads a Member's persisted Keycloak OIDC roles from users.oidc_roles.
+func (s *Store) MemberOIDCRoles(ctx context.Context, orgID, userID string) ([]string, error) {
+	if orgID == "" || userID == "" {
+		return nil, nil
+	}
+	var roles []string
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(oidc_roles, '{}')
+		FROM users
+		WHERE org_id = $1::uuid AND id = $2::uuid
+	`, orgID, userID).Scan(&roles)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if roles == nil {
+		roles = []string{}
+	}
+	return roles, nil
+}
+
 // BuildMemberConnectionsSummary builds the live Onboarding & Connections summary for one Member.
 func (s *Store) BuildMemberConnectionsSummary(ctx context.Context, orgID, userID, role string, teams []string) (*MemberConnectionsSummary, error) {
-	if teams == nil {
+	roles, _ := s.MemberOIDCRoles(ctx, orgID, userID)
+	return s.BuildMemberConnectionsSummaryForCaller(ctx, &CallerIdentity{
+		OrgID:  orgID,
+		UserID: userID,
+		Role:   role,
+		Teams:  teams,
+		Roles:  roles,
+	})
+}
+
+// BuildMemberConnectionsSummaryForCaller builds the live Onboarding & Connections summary for a verified CallerIdentity.
+func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, caller *CallerIdentity) (*MemberConnectionsSummary, error) {
+	if caller == nil || caller.OrgID == "" {
+		return &MemberConnectionsSummary{Connections: []MemberConnectionView{}}, nil
+	}
+	teams := caller.Teams
+	if teams == nil && caller.UserID != "" {
 		var err error
-		teams, err = s.MemberTeams(ctx, orgID, userID)
+		teams, err = s.MemberTeams(ctx, caller.OrgID, caller.UserID)
 		if err != nil {
 			return nil, err
 		}
 	}
-	integrations, err := s.ListIntegrations(ctx, orgID)
+	roles := caller.Roles
+	if roles == nil && caller.UserID != "" {
+		roles, _ = s.MemberOIDCRoles(ctx, caller.OrgID, caller.UserID)
+	}
+	evalCaller := &CallerIdentity{
+		OrgID:  caller.OrgID,
+		UserID: caller.UserID,
+		Email:  caller.Email,
+		Role:   caller.Role,
+		Teams:  teams,
+		Roles:  roles,
+		IsBot:  caller.IsBot,
+	}
+
+	integrations, err := s.CachedIntegrations(ctx, caller.OrgID)
 	if err != nil {
 		return nil, err
 	}
-	conns, err := s.ListMemberConnections(ctx, orgID, userID)
+	conns, err := s.GetCachedMemberConnections(ctx, caller.OrgID, caller.UserID)
 	if err != nil {
 		return nil, err
 	}
 
+	prefix := s.RolePrefix()
 	summary := &MemberConnectionsSummary{
 		Connections: make([]MemberConnectionView, 0, len(integrations)),
 	}
-	for i := range integrations {
-		it := &integrations[i]
+	for _, it := range integrations {
 		if !it.Enabled {
 			continue
 		}
-		allowed, ceiling, required, reqTeams := AudienceCeilingFor(it, role, teams)
-		if !allowed {
+
+		mQual, mCeil, _, mAdminOvr := EvaluateMemberAuth(it, evalCaller, prefix)
+		sharedQual := false
+		bestSharedCeil := ""
+		for i := range it.SharedConnections {
+			sc := &it.SharedConnections[i]
+			if !sc.Enabled {
+				continue
+			}
+			sq, scCeil, _, sAdminOvr := EvaluateSharedConnection(it, sc, evalCaller, prefix)
+			if sq {
+				sharedQual = true
+				eff := scCeil
+				if sAdminOvr {
+					eff = "admin"
+				}
+				if bestSharedCeil == "" || classRank(eff) > classRank(bestSharedCeil) {
+					bestSharedCeil = eff
+				}
+			}
+		}
+
+		if !mQual && !sharedQual {
 			continue
 		}
-		catEntry, _ := LookupCatalog(it.Kind)
+
+		bestCeiling := bestSharedCeil
+		if mQual {
+			eff := mCeil
+			if mAdminOvr {
+				eff = "admin"
+			}
+			if bestCeiling == "" || classRank(eff) > classRank(bestCeiling) {
+				bestCeiling = eff
+			}
+		}
+		if bestCeiling == "" {
+			bestCeiling = "read"
+		}
+
+		// Count enabled tools reachable by this member (either via shared now or personal once connected).
+		syntheticConnected := &MemberConnectionRow{Status: "connected"}
 		toolCount := 0
 		for _, dt := range it.DiscoveredTools {
-			en, cls, _ := EffectiveToolPolicy(it, dt)
-			if en && ClassAllowed(cls, ceiling, role == "admin") {
+			var res ToolResolution
+			if mQual {
+				res = ResolveToolCandidate(it, dt, evalCaller, syntheticConnected, prefix)
+			} else {
+				res = ResolveToolCandidate(it, dt, evalCaller, nil, prefix)
+			}
+			if res.Allowed {
 				toolCount++
 			}
 		}
 
+		required, reqTeams := RequiredTeamsForMember(it, teams)
+		catEntry, _ := LookupCatalog(it.Kind)
+
 		view := MemberConnectionView{
-			Integration:         it.Name,
-			Kind:                it.Kind,
-			Label:               it.Label,
-			Mode:                it.Mode,
-			IconURL:             catEntry.IconURL,
-			Description:         catEntry.ShortDescription,
-			Required:            required,
-			RequiredTeams:       reqTeams,
-			Ceiling:             ceiling,
-			ToolCount:           toolCount,
-			StaticOAuthRequired: it.OAuthConfig.StaticOAuthRequired,
-			OAuthConfigured:     !it.OAuthConfig.StaticOAuthRequired || it.OAuthConfig.ClientID != "",
+			Integration:   it.Name,
+			Kind:          it.Kind,
+			Label:         it.Label,
+			IconURL:       catEntry.IconURL,
+			Description:   catEntry.ShortDescription,
+			Ceiling:       bestCeiling,
+			ToolCount:     toolCount,
+			RequiredTeams: reqTeams,
 		}
-		if it.Mode == "shared" {
-			view.Status = "org_managed"
-		} else {
+
+		if mQual && it.MemberAuth.Enabled {
+			view.Mode = "per_user_oauth"
+			view.AuthMethod = normalizeMemberAuthMethod(it.MemberAuth.Method)
+			view.Required = required
+			staticReq := view.AuthMethod == "oauth_static" || it.MemberAuth.OAuthConfig.StaticOAuthRequired
+			view.StaticOAuthRequired = staticReq
+			view.OAuthConfigured = view.AuthMethod == "personal_token" || !staticReq || it.MemberAuth.OAuthConfig.ClientID != ""
 			if mc, ok := conns[it.Name]; ok && mc.Status != "disconnected" {
 				view.Status = mc.Status
 				view.AccountLabel = mc.AccountLabel
@@ -657,9 +1415,18 @@ func (s *Store) BuildMemberConnectionsSummary(ctx context.Context, orgID, userID
 			if required && view.Status != "connected" {
 				summary.RequiredMissingCount++
 			}
+		} else {
+			view.Mode = "shared"
+			view.AuthMethod = "shared"
+			view.Required = false
+			view.RequiredTeams = nil
+			view.Status = "org_managed"
+			view.OAuthConfigured = true
 		}
+
 		summary.Connections = append(summary.Connections, view)
 	}
+
 	// Sort required unconnected first, then required connected, then optional personal, then shared.
 	sort.SliceStable(summary.Connections, func(i, j int) bool {
 		a, b := summary.Connections[i], summary.Connections[j]
@@ -686,14 +1453,13 @@ func (s *Store) BuildMemberConnectionsSummary(ctx context.Context, orgID, userID
 
 // ComputeAccessMatrix returns the full Member -> Tools visibility matrix for Control Center.
 func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]AccessMatrixEntry, error) {
-	integrations, err := s.ListIntegrations(ctx, orgID)
+	integrations, err := s.CachedIntegrations(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Load all Org users.
 	uRows, err := s.pool.Query(ctx, `
-		SELECT id::text, email, COALESCE(display_name, ''), role
+		SELECT id::text, email, COALESCE(display_name, ''), role, COALESCE(oidc_roles, '{}')
 		FROM users
 		WHERE org_id = $1::uuid
 		ORDER BY email ASC
@@ -705,12 +1471,16 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 
 	type memberInfo struct {
 		id, email, displayName, role string
+		oidcRoles                    []string
 	}
 	var members []memberInfo
 	for uRows.Next() {
 		var m memberInfo
-		if err := uRows.Scan(&m.id, &m.email, &m.displayName, &m.role); err != nil {
+		if err := uRows.Scan(&m.id, &m.email, &m.displayName, &m.role, &m.oidcRoles); err != nil {
 			return nil, err
+		}
+		if m.oidcRoles == nil {
+			m.oidcRoles = []string{}
 		}
 		members = append(members, m)
 	}
@@ -718,7 +1488,6 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 		return nil, err
 	}
 
-	// Load all Team memberships in one query.
 	tmRows, err := s.pool.Query(ctx, `
 		SELECT tm.user_id::text, t.name
 		FROM team_members tm
@@ -738,7 +1507,6 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 		}
 	}
 
-	// Load all personal connection statuses in one query.
 	cRows, err := s.pool.Query(ctx, `
 		SELECT user_id::text, integration_name, status
 		FROM member_integration_connections
@@ -748,22 +1516,36 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 		return nil, err
 	}
 	defer cRows.Close()
-	connByUser := map[string]map[string]string{}
+	connByUser := map[string]map[string]MemberConnectionRow{}
 	for cRows.Next() {
 		var uid, iname, st string
 		if cRows.Scan(&uid, &iname, &st) == nil {
 			if connByUser[uid] == nil {
-				connByUser[uid] = map[string]string{}
+				connByUser[uid] = map[string]MemberConnectionRow{}
 			}
-			connByUser[uid][iname] = st
+			connByUser[uid][iname] = MemberConnectionRow{
+				OrgID:           orgID,
+				UserID:          uid,
+				IntegrationName: iname,
+				Status:          st,
+			}
 		}
 	}
 
+	prefix := s.RolePrefix()
 	out := make([]AccessMatrixEntry, 0, len(members))
 	for _, m := range members {
 		teams := teamsByUser[m.id]
 		if teams == nil {
 			teams = []string{}
+		}
+		caller := &CallerIdentity{
+			OrgID:  orgID,
+			UserID: m.id,
+			Email:  m.email,
+			Role:   m.role,
+			Teams:  teams,
+			Roles:  m.oidcRoles,
 		}
 		entry := AccessMatrixEntry{
 			UserID:          m.id,
@@ -771,42 +1553,54 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 			DisplayName:     m.displayName,
 			Role:            m.role,
 			Teams:           teams,
+			OIDCRoles:       m.oidcRoles,
 			MissingRequired: []string{},
 			Tools:           []AccessibleTool{},
 		}
-		for i := range integrations {
-			it := &integrations[i]
+		for _, it := range integrations {
 			if !it.Enabled {
 				continue
 			}
-			allowed, ceiling, required, _ := AudienceCeilingFor(it, m.role, teams)
-			if !allowed {
-				continue
+			var mc *MemberConnectionRow
+			if row, ok := connByUser[m.id][it.Name]; ok {
+				cp := row
+				mc = &cp
 			}
-			connStatus := "org_managed"
-			if it.Mode == "per_user_oauth" {
-				connStatus = "not_connected"
-				if st := connByUser[m.id][it.Name]; st != "" && st != "disconnected" {
-					connStatus = st
-				}
-				if required && connStatus != "connected" {
-					entry.MissingRequired = append(entry.MissingRequired, it.Name)
-				}
+			req, _ := RequiredTeamsForMember(it, teams)
+			mQual, _, _, _ := EvaluateMemberAuth(it, caller, prefix)
+			if mQual && req && memberConnStatus(mc) != "connected" {
+				entry.MissingRequired = append(entry.MissingRequired, it.Name)
 			}
+
 			for _, dt := range it.DiscoveredTools {
-				en, cls, ask := EffectiveToolPolicy(it, dt)
-				if !en || !ClassAllowed(cls, ceiling, m.role == "admin") {
-					continue
+				res := ResolveToolCandidate(it, dt, caller, mc, prefix)
+				if res.Allowed {
+					connStatus := "org_managed"
+					mode := "shared"
+					if res.UsePersonal {
+						connStatus = "connected"
+						mode = "per_user_oauth"
+					}
+					entry.Tools = append(entry.Tools, AccessibleTool{
+						Integration:      it.Name,
+						IntegrationLabel: it.Label,
+						Tool:             dt.Name,
+						Class:            res.ToolClass,
+						AlwaysAsk:        res.AlwaysAsk,
+						Mode:             mode,
+						ConnectionStatus: connStatus,
+					})
+				} else if res.NeedsConnection || res.NeedsReconnect {
+					entry.Tools = append(entry.Tools, AccessibleTool{
+						Integration:      it.Name,
+						IntegrationLabel: it.Label,
+						Tool:             dt.Name,
+						Class:            res.ToolClass,
+						AlwaysAsk:        res.AlwaysAsk,
+						Mode:             "per_user_oauth",
+						ConnectionStatus: memberConnStatus(mc),
+					})
 				}
-				entry.Tools = append(entry.Tools, AccessibleTool{
-					Integration:      it.Name,
-					IntegrationLabel: it.Label,
-					Tool:             dt.Name,
-					Class:            cls,
-					AlwaysAsk:        ask,
-					Mode:             it.Mode,
-					ConnectionStatus: connStatus,
-				})
 			}
 		}
 		out = append(out, entry)
@@ -820,16 +1614,16 @@ type AppToolRequirement struct {
 	Tool        string `json:"tool"`
 }
 
-// SimulateAppTeams evaluates every Keycloak Team in the Org against an App's required tools.
-// Used by App owners/editors/admins to preview which Teams can run the App.
+// SimulateAppTeams evaluates every Keycloak Team in the Org (using synced members' OIDC roles
+// against layered shared + personal connections) for an App's required safe tools.
 func (s *Store) SimulateAppTeams(ctx context.Context, orgID string, reqs []AppToolRequirement) ([]TeamAppSimulation, error) {
-	integrations, err := s.ListIntegrations(ctx, orgID)
+	integrations, err := s.CachedIntegrations(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
 	bySlug := make(map[string]*IntegrationRow, len(integrations))
-	for i := range integrations {
-		bySlug[integrations[i].Name] = &integrations[i]
+	for _, it := range integrations {
+		bySlug[it.Name] = it
 	}
 
 	tRows, err := s.pool.Query(ctx, `
@@ -845,21 +1639,81 @@ func (s *Store) SimulateAppTeams(ctx context.Context, orgID string, reqs []AppTo
 	}
 	defer tRows.Close()
 
-	var out []TeamAppSimulation
+	type teamInfo struct {
+		id, name string
+		count    int
+	}
+	var teams []teamInfo
 	for tRows.Next() {
-		var tid, tname string
-		var count int
-		if err := tRows.Scan(&tid, &tname, &count); err != nil {
+		var ti teamInfo
+		if err := tRows.Scan(&ti.id, &ti.name, &ti.count); err != nil {
 			return nil, err
 		}
+		teams = append(teams, ti)
+	}
+	if err := tRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Load all team members with their persisted oidc_roles in one query.
+	mRows, err := s.pool.Query(ctx, `
+		SELECT tm.team_id::text, u.id::text, u.email, u.role, COALESCE(u.oidc_roles, '{}')
+		FROM team_members tm
+		JOIN teams t ON t.id = tm.team_id
+		JOIN users u ON u.id = tm.user_id
+		WHERE t.org_id = $1::uuid
+	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer mRows.Close()
+
+	membersByTeam := map[string][]*CallerIdentity{}
+	for mRows.Next() {
+		var tid, uid, email, role string
+		var roles []string
+		if err := mRows.Scan(&tid, &uid, &email, &role, &roles); err != nil {
+			return nil, err
+		}
+		membersByTeam[tid] = append(membersByTeam[tid], &CallerIdentity{
+			OrgID:  orgID,
+			UserID: uid,
+			Email:  email,
+			Role:   role,
+			Roles:  roles,
+		})
+	}
+	if err := mRows.Err(); err != nil {
+		return nil, err
+	}
+
+	prefix := s.RolePrefix()
+	connectedMC := &MemberConnectionRow{Status: "connected"}
+	out := make([]TeamAppSimulation, 0, len(teams))
+
+	for _, ti := range teams {
 		sim := TeamAppSimulation{
-			TeamID:              tid,
-			TeamName:            tname,
-			MemberCount:         count,
+			TeamID:              ti.id,
+			TeamName:            ti.name,
+			MemberCount:         ti.count,
 			Status:              "ready",
 			RequiredConnections: []string{},
 			BlockingTools:       []ToolCheckFailure{},
 		}
+		callers := membersByTeam[ti.id]
+		if len(callers) == 0 {
+			callers = []*CallerIdentity{{
+				OrgID: orgID,
+				Role:  "member",
+				Teams: []string{ti.name},
+				Roles: []string{},
+			}}
+		} else {
+			for _, c := range callers {
+				c.Teams = []string{ti.name}
+			}
+		}
+
 		reqConnSet := map[string]struct{}{}
 		for _, req := range reqs {
 			it := bySlug[req.Integration]
@@ -871,16 +1725,6 @@ func (s *Store) SimulateAppTeams(ctx context.Context, orgID string, reqs []AppTo
 				})
 				continue
 			}
-			allowed, ceiling, _, _ := AudienceCeilingFor(it, "member", []string{tname})
-			if !allowed {
-				sim.BlockingTools = append(sim.BlockingTools, ToolCheckFailure{
-					Integration: req.Integration,
-					Tool:        req.Tool,
-					Reason:      "team does not have access to this integration",
-				})
-				continue
-			}
-			// Find tool metadata and verify it is enabled, safe (read-only, !always_ask), and within ceiling.
 			var found *DiscoveredTool
 			for j := range it.DiscoveredTools {
 				if it.DiscoveredTools[j].Name == req.Tool {
@@ -913,21 +1757,42 @@ func (s *Store) SimulateAppTeams(ctx context.Context, orgID string, reqs []AppTo
 				})
 				continue
 			}
-			if !ClassAllowed(cls, ceiling, false) {
+
+			// Evaluate every synced member of the team.
+			blockedReason := ""
+			needsPersonal := false
+			for _, c := range callers {
+				sharedRes := ResolveToolCandidate(it, *found, c, nil, prefix)
+				if sharedRes.Allowed {
+					continue
+				}
+				personalRes := ResolveToolCandidate(it, *found, c, connectedMC, prefix)
+				if personalRes.Allowed {
+					needsPersonal = true
+					continue
+				}
+				blockedReason = personalRes.Reason
+				if blockedReason == "" {
+					blockedReason = "team members lack required role or connection ceiling"
+				}
+				break
+			}
+			if blockedReason != "" {
 				sim.BlockingTools = append(sim.BlockingTools, ToolCheckFailure{
 					Integration: req.Integration,
 					Tool:        req.Tool,
-					Reason:      "team ceiling does not allow this tool",
+					Reason:      blockedReason,
 				})
 				continue
 			}
-			if it.Mode == "per_user_oauth" {
+			if needsPersonal {
 				if _, seen := reqConnSet[it.Name]; !seen {
 					reqConnSet[it.Name] = struct{}{}
 					sim.RequiredConnections = append(sim.RequiredConnections, it.Name)
 				}
 			}
 		}
+
 		sort.Strings(sim.RequiredConnections)
 		if len(sim.BlockingTools) > 0 {
 			sim.Status = "blocked"
@@ -936,13 +1801,501 @@ func (s *Store) SimulateAppTeams(ctx context.Context, orgID string, reqs []AppTo
 		}
 		out = append(out, sim)
 	}
-	if out == nil {
-		out = []TeamAppSimulation{}
-	}
-	return out, tRows.Err()
+	return out, nil
 }
 
-// RecordAudit writes one integration.tool_called event.
+// --- Team Onboarding APIs ---
+
+// GetTeamOnboarding returns which integrations require personal onboarding for a Keycloak team.
+func (s *Store) GetTeamOnboarding(ctx context.Context, orgID, team string) (*TeamOnboardingResponse, error) {
+	team = strings.TrimSpace(team)
+	integrations, err := s.CachedIntegrations(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	reqSlugs := []string{}
+	avail := []TeamOnboardingOption{}
+	teamLow := strings.ToLower(team)
+	for _, it := range integrations {
+		isReq := false
+		for _, rt := range it.MemberAuth.RequiredTeams {
+			if strings.ToLower(strings.TrimSpace(rt)) == teamLow {
+				isReq = true
+				break
+			}
+		}
+		if !isReq {
+			for k, grant := range it.TeamGrants {
+				if grant.Required && strings.ToLower(strings.TrimSpace(k)) == teamLow {
+					isReq = true
+					break
+				}
+			}
+		}
+		if isReq {
+			reqSlugs = append(reqSlugs, it.Name)
+		}
+		if it.MemberAuth.Enabled {
+			avail = append(avail, TeamOnboardingOption{
+				Name:     it.Name,
+				Label:    it.Label,
+				Kind:     it.Kind,
+				Method:   normalizeMemberAuthMethod(it.MemberAuth.Method),
+				Required: isReq,
+			})
+		}
+	}
+	sort.Strings(reqSlugs)
+	return &TeamOnboardingResponse{
+		Team:                  team,
+		Integrations:          reqSlugs,
+		AvailableIntegrations: avail,
+	}, nil
+}
+
+// SetTeamOnboarding atomically updates which integrations require personal onboarding for a Keycloak team.
+func (s *Store) SetTeamOnboarding(ctx context.Context, orgID, team string, requiredIntegrations []string) (*TeamOnboardingResponse, error) {
+	team = strings.TrimSpace(team)
+	if team == "" {
+		return nil, errors.New("team name is required")
+	}
+	wanted := map[string]bool{}
+	for _, slug := range requiredIntegrations {
+		if clean := strings.TrimSpace(slug); clean != "" {
+			wanted[clean] = true
+		}
+	}
+	teamLow := strings.ToLower(team)
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		SELECT name, COALESCE(required_teams, '{}'), team_grants
+		FROM integrations
+		WHERE org_id = $1::uuid
+		FOR UPDATE
+	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	type intRow struct {
+		name          string
+		requiredTeams []string
+		teamGrants    map[string]TeamGrant
+	}
+	var all []intRow
+	for rows.Next() {
+		var ir intRow
+		var tgRaw []byte
+		if err := rows.Scan(&ir.name, &ir.requiredTeams, &tgRaw); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ir.teamGrants = map[string]TeamGrant{}
+		if len(tgRaw) > 0 {
+			_ = json.Unmarshal(tgRaw, &ir.teamGrants)
+		}
+		all = append(all, ir)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for _, ir := range all {
+		nextTeams := make([]string, 0, len(ir.requiredTeams)+1)
+		for _, rt := range ir.requiredTeams {
+			if strings.ToLower(strings.TrimSpace(rt)) != teamLow && strings.TrimSpace(rt) != "" {
+				nextTeams = append(nextTeams, strings.TrimSpace(rt))
+			}
+		}
+		want := wanted[ir.name]
+		if want {
+			nextTeams = append(nextTeams, team)
+		}
+		sort.Strings(nextTeams)
+
+		// Keep legacy team_grants[team].required in sync if a grant entry exists for this team.
+		tgChanged := false
+		for k, g := range ir.teamGrants {
+			if strings.ToLower(strings.TrimSpace(k)) == teamLow && g.Required != want {
+				g.Required = want
+				ir.teamGrants[k] = g
+				tgChanged = true
+			}
+		}
+		if tgChanged {
+			tgJSON, _ := json.Marshal(ir.teamGrants)
+			if _, err := tx.Exec(ctx, `
+				UPDATE integrations
+				SET required_teams = $3, team_grants = $4::jsonb, updated_at = now()
+				WHERE org_id = $1::uuid AND name = $2
+			`, orgID, ir.name, nextTeams, tgJSON); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := tx.Exec(ctx, `
+				UPDATE integrations
+				SET required_teams = $3, updated_at = now()
+				WHERE org_id = $1::uuid AND name = $2
+			`, orgID, ir.name, nextTeams); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	_ = s.RefreshCache(ctx)
+	return s.GetTeamOnboarding(ctx, orgID, team)
+}
+
+// --- Access Tester APIs ---
+
+// ListAccessTestDirectory returns available Org users (with teams and oidc_roles) and Keycloak teams.
+func (s *Store) ListAccessTestDirectory(ctx context.Context, orgID, slug string) (*AccessTestDirectoryResponse, error) {
+	uRows, err := s.pool.Query(ctx, `
+		SELECT id::text, email, COALESCE(display_name, ''), role, COALESCE(oidc_roles, '{}')
+		FROM users
+		WHERE org_id = $1::uuid
+		ORDER BY email ASC
+	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer uRows.Close()
+
+	users := []AccessTestUser{}
+	for uRows.Next() {
+		var u AccessTestUser
+		if err := uRows.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.OIDCRoles); err != nil {
+			return nil, err
+		}
+		if u.OIDCRoles == nil {
+			u.OIDCRoles = []string{}
+		}
+		u.Teams = []string{}
+		users = append(users, u)
+	}
+	if err := uRows.Err(); err != nil {
+		return nil, err
+	}
+
+	tmRows, err := s.pool.Query(ctx, `
+		SELECT tm.user_id::text, t.name
+		FROM team_members tm
+		JOIN teams t ON t.id = tm.team_id
+		WHERE t.org_id = $1::uuid
+		ORDER BY t.name ASC
+	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer tmRows.Close()
+	teamsByUser := map[string][]string{}
+	for tmRows.Next() {
+		var uid, tname string
+		if tmRows.Scan(&uid, &tname) == nil {
+			teamsByUser[uid] = append(teamsByUser[uid], tname)
+		}
+	}
+	for i := range users {
+		if ts := teamsByUser[users[i].ID]; len(ts) > 0 {
+			users[i].Teams = ts
+		}
+	}
+
+	tRows, err := s.pool.Query(ctx, `
+		SELECT t.id::text, t.name, COUNT(tm.user_id)::int
+		FROM teams t
+		LEFT JOIN team_members tm ON tm.team_id = t.id
+		WHERE t.org_id = $1::uuid
+		GROUP BY t.id, t.name
+		ORDER BY t.name ASC
+	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer tRows.Close()
+	teams := []AccessTestTeam{}
+	for tRows.Next() {
+		var tm AccessTestTeam
+		if err := tRows.Scan(&tm.ID, &tm.Name, &tm.MemberCount); err != nil {
+			return nil, err
+		}
+		teams = append(teams, tm)
+	}
+	if err := tRows.Err(); err != nil {
+		return nil, err
+	}
+
+	return &AccessTestDirectoryResponse{
+		Integration: slug,
+		RolePrefix:  s.RolePrefix(),
+		Users:       users,
+		Teams:       teams,
+	}, nil
+}
+
+// EvaluateAccessTestUser evaluates one specific Org user against an Integration.
+func (s *Store) EvaluateAccessTestUser(ctx context.Context, orgID, slug, userID string) (*AccessTestEvalResponse, error) {
+	it, err := s.CachedIntegration(ctx, orgID, slug)
+	if err != nil {
+		return nil, err
+	}
+	if it == nil {
+		return nil, fmt.Errorf("integration %q not found", slug)
+	}
+
+	var u AccessTestUser
+	err = s.pool.QueryRow(ctx, `
+		SELECT id::text, email, COALESCE(display_name, ''), role, COALESCE(oidc_roles, '{}')
+		FROM users
+		WHERE org_id = $1::uuid AND id = $2::uuid
+	`, orgID, userID).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.OIDCRoles)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("user %q not found", userID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.OIDCRoles == nil {
+		u.OIDCRoles = []string{}
+	}
+	teams, err := s.MemberTeams(ctx, orgID, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	if teams == nil {
+		teams = []string{}
+	}
+	u.Teams = teams
+
+	mc, err := s.GetCachedMemberConnection(ctx, orgID, u.ID, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	caller := &CallerIdentity{
+		OrgID:  orgID,
+		UserID: u.ID,
+		Email:  u.Email,
+		Role:   u.Role,
+		Teams:  teams,
+		Roles:  u.OIDCRoles,
+	}
+	prefix := s.RolePrefix()
+	conns, tools, personalStatus := EvaluateIntegrationForCaller(it, caller, mc, prefix)
+	req, reqTeams := RequiredTeamsForMember(it, teams)
+
+	return &AccessTestEvalResponse{
+		Integration:             slug,
+		RolePrefix:              prefix,
+		SubjectType:             "user",
+		User:                    &u,
+		Roles:                   u.OIDCRoles,
+		Teams:                   teams,
+		Connections:             conns,
+		OnboardingRequired:      req,
+		OnboardingRequiredTeams: reqTeams,
+		PersonalStatus:          personalStatus,
+		Tools:                   tools,
+	}, nil
+}
+
+// EvaluateAccessTestTeam evaluates a Keycloak Team (by name or UUID) against an Integration.
+func (s *Store) EvaluateAccessTestTeam(ctx context.Context, orgID, slug, teamQuery string) (*AccessTestEvalResponse, error) {
+	it, err := s.CachedIntegration(ctx, orgID, slug)
+	if err != nil {
+		return nil, err
+	}
+	if it == nil {
+		return nil, fmt.Errorf("integration %q not found", slug)
+	}
+
+	var team AccessTestTeam
+	err = s.pool.QueryRow(ctx, `
+		SELECT t.id::text, t.name, COUNT(tm.user_id)::int
+		FROM teams t
+		LEFT JOIN team_members tm ON tm.team_id = t.id
+		WHERE t.org_id = $1::uuid AND (lower(t.name) = lower($2) OR t.id::text = $2)
+		GROUP BY t.id, t.name
+		LIMIT 1
+	`, orgID, strings.TrimSpace(teamQuery)).Scan(&team.ID, &team.Name, &team.MemberCount)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("team %q not found", teamQuery)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	mRows, err := s.pool.Query(ctx, `
+		SELECT u.id::text, u.email, u.role, COALESCE(u.oidc_roles, '{}'),
+		       COALESCE(mc.status, 'not_connected')
+		FROM team_members tm
+		JOIN users u ON u.id = tm.user_id
+		LEFT JOIN member_integration_connections mc
+		  ON mc.org_id = $1::uuid AND mc.user_id = u.id AND mc.integration_name = $3
+		WHERE tm.team_id = $2::uuid
+		ORDER BY u.email ASC
+	`, orgID, team.ID, slug)
+	if err != nil {
+		return nil, err
+	}
+	defer mRows.Close()
+
+	type teamMember struct {
+		caller *CallerIdentity
+		mc     *MemberConnectionRow
+	}
+	var members []teamMember
+	roleCounts := map[string]int{}
+	connectedCount := 0
+	for mRows.Next() {
+		var uid, email, role, mcStatus string
+		var roles []string
+		if err := mRows.Scan(&uid, &email, &role, &roles, &mcStatus); err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		for _, r := range roles {
+			clean := strings.TrimSpace(r)
+			if clean != "" && !seen[clean] {
+				seen[clean] = true
+				roleCounts[clean]++
+			}
+		}
+		var mc *MemberConnectionRow
+		if mcStatus != "" && mcStatus != "not_connected" && mcStatus != "disconnected" {
+			mc = &MemberConnectionRow{Status: mcStatus}
+			if mcStatus == "connected" {
+				connectedCount++
+			}
+		}
+		members = append(members, teamMember{
+			caller: &CallerIdentity{
+				OrgID:  orgID,
+				UserID: uid,
+				Email:  email,
+				Role:   role,
+				Teams:  []string{team.Name},
+				Roles:  roles,
+			},
+			mc: mc,
+		})
+	}
+	if err := mRows.Err(); err != nil {
+		return nil, err
+	}
+
+	unionRoles := make([]string, 0, len(roleCounts))
+	commonRoles := make([]string, 0, len(roleCounts))
+	for r, cnt := range roleCounts {
+		unionRoles = append(unionRoles, r)
+		if len(members) > 0 && cnt == len(members) {
+			commonRoles = append(commonRoles, r)
+		}
+	}
+	sort.Strings(unionRoles)
+	sort.Strings(commonRoles)
+
+	prefix := s.RolePrefix()
+	req, reqTeams := RequiredTeamsForMember(it, []string{team.Name})
+
+	// Evaluate representative member carrying the team's common roles (held by every synced member).
+	repCaller := &CallerIdentity{
+		OrgID: orgID,
+		Role:  "member",
+		Teams: []string{team.Name},
+		Roles: commonRoles,
+	}
+	var repMC *MemberConnectionRow
+	personalStatus := "not_applicable"
+	var summary *AccessTestMemberSummary
+	if it.MemberAuth.Enabled {
+		summary = &AccessTestMemberSummary{
+			Total:     len(members),
+			Connected: connectedCount,
+			Missing:   len(members) - connectedCount,
+		}
+		switch {
+		case len(members) == 0:
+			personalStatus = "not_connected"
+		case connectedCount == len(members):
+			personalStatus = "all_connected"
+			repMC = &MemberConnectionRow{Status: "connected"}
+		case connectedCount > 0:
+			personalStatus = "partial"
+		default:
+			personalStatus = "not_connected"
+		}
+	}
+
+	conns, tools, _ := EvaluateIntegrationForCaller(it, repCaller, repMC, prefix)
+
+	// Annotate partial member qualification when some (not all) team members qualify for a connection/tool.
+	if len(members) > 0 {
+		for i := range conns {
+			if conns[i].Kind == "personal" {
+				conns[i].Status = personalStatus
+				if !conns[i].Qualified {
+					qCount := 0
+					for _, m := range members {
+						if q, _, _, _ := EvaluateMemberAuth(it, m.caller, prefix); q {
+							qCount++
+						}
+					}
+					if qCount > 0 {
+						conns[i].Reason = fmt.Sprintf("partial (%d/%d members qualify)", qCount, len(members))
+					}
+				}
+				continue
+			}
+			// Shared connection partial check.
+			var sc *SharedConnectionRow
+			for j := range it.SharedConnections {
+				if it.SharedConnections[j].Name == conns[i].Name {
+					sc = &it.SharedConnections[j]
+					break
+				}
+			}
+			if sc != nil && !conns[i].Qualified {
+				qCount := 0
+				for _, m := range members {
+					if q, _, _, _ := EvaluateSharedConnection(it, sc, m.caller, prefix); q {
+						qCount++
+					}
+				}
+				if qCount > 0 {
+					conns[i].Reason = fmt.Sprintf("partial (%d/%d members qualify)", qCount, len(members))
+				}
+			}
+		}
+	}
+
+	return &AccessTestEvalResponse{
+		Integration:             slug,
+		RolePrefix:              prefix,
+		SubjectType:             "team",
+		Team:                    &team,
+		Roles:                   unionRoles,
+		CommonRoles:             commonRoles,
+		Teams:                   []string{team.Name},
+		Connections:             conns,
+		OnboardingRequired:      req,
+		OnboardingRequiredTeams: reqTeams,
+		PersonalStatus:          personalStatus,
+		MemberSummary:           summary,
+		Tools:                   tools,
+	}, nil
+}
+
+// RecordAudit writes one integration.tool_called event including the winning connection_name.
 func (s *Store) RecordAudit(ctx context.Context, ev AuditEventRow) {
 	if ev.ID == "" {
 		ev.ID = uuid.NewString()
@@ -955,10 +2308,10 @@ func (s *Store) RecordAudit(ctx context.Context, ev AuditEventRow) {
 	}
 	_, _ = s.pool.Exec(ctx, `
 		INSERT INTO integration_audit_events (
-			id, org_id, user_id, integration_name, tool_name, via, outcome, latency_ms, error_text
+			id, org_id, user_id, integration_name, connection_name, tool_name, via, outcome, latency_ms, error_text
 		)
-		VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4, $5, $6, $7, $8, $9)
-	`, ev.ID, ev.OrgID, derefStr(ev.UserID), ev.IntegrationName, ev.ToolName, ev.Via, ev.Outcome, ev.LatencyMs, ev.ErrorText)
+		VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10)
+	`, ev.ID, ev.OrgID, derefStr(ev.UserID), ev.IntegrationName, ev.ConnectionName, ev.ToolName, ev.Via, ev.Outcome, ev.LatencyMs, ev.ErrorText)
 }
 
 // ListAudit returns recent integration.tool_called audit events for an Org or one Integration.
@@ -968,7 +2321,7 @@ func (s *Store) ListAudit(ctx context.Context, orgID, integration string, limit 
 	}
 	query := `
 		SELECT e.id::text, e.org_id::text, e.user_id::text, COALESCE(u.email, ''),
-		       e.integration_name, e.tool_name, e.via, e.outcome, e.latency_ms, e.error_text, e.created_at
+		       e.integration_name, COALESCE(e.connection_name, ''), e.tool_name, e.via, e.outcome, e.latency_ms, e.error_text, e.created_at
 		FROM integration_audit_events e
 		LEFT JOIN users u ON u.id = e.user_id
 		WHERE e.org_id = $1::uuid
@@ -991,7 +2344,7 @@ func (s *Store) ListAudit(ctx context.Context, orgID, integration string, limit 
 		var r AuditEventRow
 		if err := rows.Scan(
 			&r.ID, &r.OrgID, &r.UserID, &r.UserEmail,
-			&r.IntegrationName, &r.ToolName, &r.Via, &r.Outcome, &r.LatencyMs, &r.ErrorText, &r.CreatedAt,
+			&r.IntegrationName, &r.ConnectionName, &r.ToolName, &r.Via, &r.Outcome, &r.LatencyMs, &r.ErrorText, &r.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1061,6 +2414,7 @@ func (s *Store) UpsertProvider(ctx context.Context, orgID, provider, protocol, b
 	if err != nil {
 		return nil, err
 	}
+	_ = s.RefreshCache(ctx)
 	list, err := s.ListProviders(ctx, orgID)
 	if err != nil {
 		return nil, err
@@ -1076,6 +2430,9 @@ func (s *Store) UpsertProvider(ctx context.Context, orgID, provider, protocol, b
 // DeleteProvider removes an LLM provider.
 func (s *Store) DeleteProvider(ctx context.Context, orgID, provider string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM provider_keys WHERE org_id = $1::uuid AND provider = $2`, orgID, provider)
+	if err == nil {
+		_ = s.RefreshCache(ctx)
+	}
 	return err
 }
 
@@ -1166,27 +2523,22 @@ func (s *Store) UpsertModelRoute(ctx context.Context, r LLMModelRouteRow) (*LLMM
 	if err != nil {
 		return nil, err
 	}
+	_ = s.RefreshCache(ctx)
 	return &r, nil
 }
 
 // DeleteModelRoute removes a model route.
 func (s *Store) DeleteModelRoute(ctx context.Context, orgID, model string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM model_routes WHERE org_id = $1::uuid AND model = $2`, orgID, model)
+	if err == nil {
+		_ = s.RefreshCache(ctx)
+	}
 	return err
 }
 
 // FindModelRoute matches a requested model by model name or alias.
 func (s *Store) FindModelRoute(ctx context.Context, orgID, requested string) (*LLMModelRouteRow, error) {
-	routes, err := s.ListModelRoutes(ctx, orgID, true)
-	if err != nil {
-		return nil, err
-	}
-	for i := range routes {
-		if routes[i].Model == requested || routes[i].Alias == requested {
-			return &routes[i], nil
-		}
-	}
-	return nil, nil
+	return s.CachedFindModelRoute(ctx, orgID, requested)
 }
 
 // MonthlySpendUSD sums the current calendar month's recorded gateway spend for an Org and model.

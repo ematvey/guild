@@ -3,6 +3,9 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +15,22 @@ import (
 	"strings"
 	"time"
 )
+
+func signCallerHeaders(secret, orgID, userID, email, role, teams, roles string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(orgID))
+	_, _ = mac.Write([]byte{'\n'})
+	_, _ = mac.Write([]byte(userID))
+	_, _ = mac.Write([]byte{'\n'})
+	_, _ = mac.Write([]byte(email))
+	_, _ = mac.Write([]byte{'\n'})
+	_, _ = mac.Write([]byte(role))
+	_, _ = mac.Write([]byte{'\n'})
+	_, _ = mac.Write([]byte(teams))
+	_, _ = mac.Write([]byte{'\n'})
+	_, _ = mac.Write([]byte(roles))
+	return hex.EncodeToString(mac.Sum(nil))
+}
 
 // Client is the thin HTTP client used by guild-server to talk to the separate guild-gateway
 // pod set. guild-server never decrypts provider keys, org connector secrets, or Member OAuth tokens.
@@ -48,24 +67,37 @@ func (c *Client) ProxyRequest(w http.ResponseWriter, r *http.Request, targetPath
 	clone := r.Clone(r.Context())
 	clone.URL.Path = targetPath
 	clone.Header.Del("X-Guild-Gateway-Key")
+	clone.Header.Del("X-Guild-Gateway-Sig")
 	clone.Header.Del("X-Guild-Org-ID")
 	clone.Header.Del("X-Guild-User-ID")
 	clone.Header.Del("X-Guild-User-Email")
 	clone.Header.Del("X-Guild-User-Role")
 	clone.Header.Del("X-Guild-User-Teams")
-	if c.internalKey != "" {
-		clone.Header.Set("X-Guild-Gateway-Key", c.internalKey)
-	}
+	clone.Header.Del("X-Guild-Roles")
+	clone.Header.Del("X-Guild-Public-Origin")
 	if c.publicOrigin != "" {
 		clone.Header.Set("X-Guild-Public-Origin", c.publicOrigin)
 	}
 	if caller != nil {
+		if c.internalKey != "" {
+			clone.Header.Set("X-Guild-Gateway-Key", c.internalKey)
+		}
+		teamsHdr := strings.Join(caller.Teams, ",")
+		rolesHdr := strings.Join(caller.Roles, ",")
 		clone.Header.Set("X-Guild-Org-ID", caller.OrgID)
 		clone.Header.Set("X-Guild-User-ID", caller.UserID)
 		clone.Header.Set("X-Guild-User-Email", caller.Email)
 		clone.Header.Set("X-Guild-User-Role", caller.Role)
-		if len(caller.Teams) > 0 {
-			clone.Header.Set("X-Guild-User-Teams", strings.Join(caller.Teams, ","))
+		if teamsHdr != "" {
+			clone.Header.Set("X-Guild-User-Teams", teamsHdr)
+		}
+		if rolesHdr != "" {
+			clone.Header.Set("X-Guild-Roles", rolesHdr)
+		}
+		if c.internalKey != "" {
+			clone.Header.Set("X-Guild-Gateway-Sig", signCallerHeaders(
+				c.internalKey, caller.OrgID, caller.UserID, caller.Email, caller.Role, teamsHdr, rolesHdr,
+			))
 		}
 	}
 	c.proxy.ServeHTTP(w, clone)
@@ -111,6 +143,7 @@ func (c *Client) CheckAppTool(ctx context.Context, caller CallerIdentity, integr
 		"email":       caller.Email,
 		"role":        caller.Role,
 		"teams":       caller.Teams,
+		"roles":       caller.Roles,
 		"integration": integration,
 		"tool":        tool,
 	}, &out)
@@ -133,6 +166,7 @@ func (c *Client) InvokeAppTool(ctx context.Context, caller CallerIdentity, integ
 		"email":       caller.Email,
 		"role":        caller.Role,
 		"teams":       caller.Teams,
+		"roles":       caller.Roles,
 		"integration": integration,
 		"tool":        tool,
 		"args":        args,
@@ -164,12 +198,22 @@ func (c *Client) MemberConnections(ctx context.Context, caller CallerIdentity) (
 	if c.internalKey != "" {
 		req.Header.Set("X-Guild-Gateway-Key", c.internalKey)
 	}
+	teamsHdr := strings.Join(caller.Teams, ",")
+	rolesHdr := strings.Join(caller.Roles, ",")
 	req.Header.Set("X-Guild-Org-ID", caller.OrgID)
 	req.Header.Set("X-Guild-User-ID", caller.UserID)
 	req.Header.Set("X-Guild-User-Email", caller.Email)
 	req.Header.Set("X-Guild-User-Role", caller.Role)
-	if len(caller.Teams) > 0 {
-		req.Header.Set("X-Guild-User-Teams", strings.Join(caller.Teams, ","))
+	if teamsHdr != "" {
+		req.Header.Set("X-Guild-User-Teams", teamsHdr)
+	}
+	if rolesHdr != "" {
+		req.Header.Set("X-Guild-Roles", rolesHdr)
+	}
+	if c.internalKey != "" {
+		req.Header.Set("X-Guild-Gateway-Sig", signCallerHeaders(
+			c.internalKey, caller.OrgID, caller.UserID, caller.Email, caller.Role, teamsHdr, rolesHdr,
+		))
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

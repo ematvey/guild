@@ -1384,6 +1384,7 @@
         "kind": { "type": "string" },
         "label": { "type": "string" },
         "mode": { "enum": ["per_user_oauth", "shared"] },
+        "auth_method": { "enum": ["oauth_dcr", "oauth_static", "personal_token", "shared"] },
         "icon_url": { "type": "string" },
         "description": { "type": "string" },
         "required": { "type": "boolean" },

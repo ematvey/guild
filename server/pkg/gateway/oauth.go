@@ -99,29 +99,37 @@ func (m *OAuthManager) StartOAuth(
 	ctx context.Context,
 	orgID, userID, integrationName, reqOrigin, returnTo string,
 ) (authorizeURL string, err error) {
-	it, err := m.store.GetIntegration(ctx, orgID, integrationName)
+	it, err := m.store.CachedIntegration(ctx, orgID, integrationName)
 	if err != nil {
 		return "", err
 	}
 	if it == nil || !it.Enabled {
 		return "", errors.New("integration is not enabled")
 	}
-	if it.Mode != "per_user_oauth" {
-		return "", errors.New("integration does not use per-user OAuth")
+	if !it.MemberAuth.Enabled {
+		return "", errors.New("integration does not have personal authentication enabled")
 	}
-	if it.URL == "" && it.OAuthConfig.AuthorizationURL == "" {
+	if it.MemberAuth.Method == "personal_token" {
+		return "", errors.New("integration uses personal access tokens rather than OAuth")
+	}
+	targetURL := firstNonEmpty(it.MemberAuth.URLOverride, it.URL)
+	oauthCfg := it.MemberAuth.OAuthConfig
+	if oauthCfg.ClientID == "" && oauthCfg.AuthorizationURL == "" && oauthCfg.TokenURL == "" && len(oauthCfg.Scopes) == 0 {
+		oauthCfg = it.OAuthConfig
+	}
+	if targetURL == "" && oauthCfg.AuthorizationURL == "" {
 		return "", errors.New("integration has no upstream URL or OAuth authorization endpoint configured")
 	}
 
 	redirectURI := m.callbackURL(reqOrigin)
-	authEndpoint := strings.TrimSpace(it.OAuthConfig.AuthorizationURL)
-	tokenEndpoint := strings.TrimSpace(it.OAuthConfig.TokenURL)
-	resource := it.URL
-	scope := strings.Join(it.OAuthConfig.Scopes, " ")
+	authEndpoint := strings.TrimSpace(oauthCfg.AuthorizationURL)
+	tokenEndpoint := strings.TrimSpace(oauthCfg.TokenURL)
+	resource := targetURL
+	scope := strings.Join(oauthCfg.Scopes, " ")
 	var regEndpoint string
 
 	if authEndpoint == "" || tokenEndpoint == "" {
-		meta, derr := mcp.DiscoverOAuth(ctx, it.URL, m.mcpClient, m.policy)
+		meta, derr := mcp.DiscoverOAuth(ctx, targetURL, m.mcpClient, m.policy)
 		if derr != nil {
 			return "", fmt.Errorf("discover OAuth metadata: %w", derr)
 		}
@@ -143,16 +151,16 @@ func (m *OAuthManager) StartOAuth(
 		regEndpoint = meta.RegistrationEndpoint
 	}
 
-	clientID := strings.TrimSpace(it.OAuthConfig.ClientID)
+	clientID := strings.TrimSpace(oauthCfg.ClientID)
 	clientSecret := ""
 	if clientID != "" {
-		secrets, err := m.store.LoadIntegrationSecrets(ctx, orgID, it.Name)
-		if err != nil {
-			return "", err
+		var serr error
+		clientSecret, serr = m.store.CachedMemberOAuthSecret(ctx, orgID, it.Name)
+		if serr != nil {
+			return "", serr
 		}
-		clientSecret = secrets["oauth_client_secret"]
 	} else {
-		if it.OAuthConfig.StaticOAuthRequired {
+		if it.MemberAuth.Method == "oauth_static" || oauthCfg.StaticOAuthRequired {
 			return "", errors.New("administrator must configure static OAuth client credentials before connecting")
 		}
 		if regEndpoint == "" {
@@ -295,12 +303,25 @@ func (m *OAuthManager) ResolveMemberHeaders(
 	orgID, userID, integrationName string,
 	forceRefresh bool,
 ) (map[string]string, error) {
-	conn, err := m.store.GetMemberConnection(ctx, orgID, userID, integrationName)
+	var (
+		conn *MemberConnectionRow
+		err  error
+	)
+	if forceRefresh {
+		conn, err = m.store.GetMemberConnection(ctx, orgID, userID, integrationName)
+	} else {
+		conn, err = m.store.GetCachedMemberConnection(ctx, orgID, userID, integrationName)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if conn == nil || conn.Status == "disconnected" {
-		return nil, fmt.Errorf("personal connection required for %q", integrationName)
+		return nil, fmt.Errorf("personal connection required for %s", integrationName)
+	}
+	if conn.Status == "expired" || conn.Status == "error" {
+		if len(conn.OAuthEnc) == 0 {
+			return nil, fmt.Errorf("reconnect personal %s", integrationName)
+		}
 	}
 
 	headers := map[string]string{}

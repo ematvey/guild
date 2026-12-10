@@ -262,11 +262,13 @@ func (r *IDPRecheck) refresh(ctx context.Context, user *User, claimIntervalSec i
 			}
 		}
 		role := ExtractRole(provider.RolesClaim, provider.AdminRole, parsed.Raw, accessClaims, userinfo)
+		oidcRoles := ExtractAllRoles(provider.RolesClaim, parsed.Raw, accessClaims, userinfo)
 		groups, hasGroups := ExtractGroups(provider.GroupsClaim, parsed.Raw, accessClaims, userinfo)
-		if err := r.store.SyncRoleAndGroups(ctx, user.OrgID, user.ID, role, groups, hasGroups); err != nil {
+		if err := r.store.SyncRoleAndGroups(ctx, user.OrgID, user.ID, role, groups, hasGroups, oidcRoles); err != nil {
 			r.logger.Warn("failed to sync roles/groups on token refresh", "user_id", user.ID, "err", err)
 		} else {
 			user.Role = role
+			user.OIDCRoles = oidcRoles
 		}
 
 		outcome = &AdmissionIdentity{

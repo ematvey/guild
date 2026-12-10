@@ -561,6 +561,7 @@ export interface MemberConnection {
   kind: string;
   label: string;
   mode: "per_user_oauth" | "shared";
+  auth_method?: "oauth_dcr" | "oauth_static" | "personal_token" | "shared";
   icon_url?: string;
   description?: string;
   required: boolean;

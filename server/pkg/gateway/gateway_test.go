@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"guild.dev/server/migrations"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
@@ -684,5 +685,575 @@ func TestGatewayEndToEnd(t *testing.T) {
 	r3.Body.Close()
 	if r3.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("call 3 expected 429 spend limit exceeded, got %d", r3.StatusCode)
+	}
+}
+
+func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(context.Background(), pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+	ctx := context.Background()
+
+	// Seed Keycloak OIDC roles on Alice (extended + personal), Bob (none), Admin (guild-admin only).
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = $1 WHERE id = $2`,
+		[]string{"mcp:crm:extended", "mcp:crm:personal"}, org.aliceID); err != nil {
+		t.Fatalf("update alice oidc_roles: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = $1 WHERE id = $2`,
+		[]string{}, org.bobID); err != nil {
+		t.Fatalf("update bob oidc_roles: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = $1 WHERE id = $2`,
+		[]string{"guild-admin"}, org.adminID); err != nil {
+		t.Fatalf("update admin oidc_roles: %v", err)
+	}
+
+	// Start 3 distinct mock upstream MCP servers with distinct bearer tokens to verify exact routing.
+	startTierMCP := func(expectedBearer, tag string) (*httptest.Server, *atomic.Int32) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != expectedBearer {
+				http.Error(w, "unauthorized for "+tag, http.StatusUnauthorized)
+				return
+			}
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Method == "notifications/initialized" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch req.Method {
+			case "initialize":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{
+						"protocolVersion": mcp.ProtocolVersion,
+						"capabilities":    map[string]any{"tools": map[string]any{}},
+						"serverInfo":      map[string]string{"name": tag, "version": "1.0.0"},
+					},
+				})
+			case "tools/list":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{
+						"tools": []map[string]any{
+							{"name": "list_records", "description": "List CRM records", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]any{"readOnlyHint": true}},
+							{"name": "create_record", "description": "Create CRM record", "inputSchema": map[string]any{"type": "object"}},
+							{"name": "purge_records", "description": "Purge CRM records", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]any{"destructiveHint": true}},
+						},
+					},
+				})
+			case "tools/call":
+				calls.Add(1)
+				var p struct {
+					Name string `json:"name"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{
+						"content": []map[string]any{{"type": "text", "text": tag + ":" + p.Name}},
+					},
+				})
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &calls
+	}
+
+	basicMCP, basicCalls := startTierMCP("Bearer basic-secret", "basic")
+	extendedMCP, extendedCalls := startTierMCP("Bearer extended-secret", "extended")
+	personalMCP, personalCalls := startTierMCP("Bearer alice-personal-pat", "personal")
+
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	const internalKey = "test-internal-hmac-secret"
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:     internalKey,
+		PublicOrigin:    "https://guild.example.com",
+		DefaultOrgID:    org.orgID,
+		OIDCIssuer:      iss,
+		OIDCJWKSURL:     jwksURL,
+		OIDCRolesClaim:  "realm_access.roles",
+		OIDCAdminRole:   "guild-admin",
+		OIDCGroupsClaim: "groups",
+		RolePrefix:      "mcp:",
+		URLPolicy:       mcp.URLPolicy{AllowPrivate: true},
+		StateSecret:     "test-state-secret",
+	})
+	gwSrv := httptest.NewServer(gw)
+	t.Cleanup(gwSrv.Close)
+
+	adminJWT := signToken(map[string]any{
+		"sub":          "sub-admin",
+		"email":        "admin@example.com",
+		"realm_access": map[string]any{"roles": []string{"guild-admin"}},
+	})
+	aliceExtendedJWT := signToken(map[string]any{
+		"sub":          "sub-alice",
+		"email":        "alice@example.com",
+		"realm_access": map[string]any{"roles": []string{"mcp:crm:extended", "mcp:crm:personal"}},
+		"groups":       []string{"/engineering"},
+	})
+	alicePersonalOnlyJWT := signToken(map[string]any{
+		"sub":          "sub-alice",
+		"email":        "alice@example.com",
+		"realm_access": map[string]any{"roles": []string{"mcp:crm:personal"}},
+		"groups":       []string{"/engineering"},
+	})
+	bobJWT := signToken(map[string]any{
+		"sub":          "sub-bob",
+		"email":        "bob@example.com",
+		"realm_access": map[string]any{"roles": []string{}},
+		"groups":       []string{"/sales"},
+	})
+
+	doJSON := func(method, path, jwtToken string, body any) (int, map[string]any) {
+		t.Helper()
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequestWithContext(ctx, method, gwSrv.URL+path, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if jwtToken != "" {
+			req.Header.Set("Authorization", "Bearer "+jwtToken)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Create "crm" integration with Member Auth (personal_token) enabled for role mcp:crm:personal (default).
+	status, putOut := doJSON(http.MethodPut, "/api/v1/gateway/integrations/crm", adminJWT, map[string]any{
+		"kind":    "custom",
+		"label":   "CRM Gateway",
+		"url":     basicMCP.URL,
+		"enabled": true,
+		"member_auth": map[string]any{
+			"enabled":        true,
+			"method":         "personal_token",
+			"url_override":   personalMCP.URL,
+			"ceiling":        "write",
+			"audience_mode":  "roles",
+			"allowed_roles":  []string{}, // default: mcp:crm:personal
+			"required_teams": []string{"sales"},
+		},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("PUT /integrations/crm status=%d body=%+v", status, putOut)
+	}
+
+	// 2. Add two named shared connections: "basic" (priority 100, org, read, autonomous) and "extended" (priority 200, roles default mcp:crm:extended, write, tool_override blocking list_records=false? first allow all).
+	status, basicOut := doJSON(http.MethodPut, "/api/v1/gateway/integrations/crm/connections/basic", adminJWT, map[string]any{
+		"label":            "Basic Read",
+		"priority":         100,
+		"enabled":          true,
+		"ceiling":          "read",
+		"audience_mode":    "org",
+		"allow_autonomous": true,
+		"secrets":          map[string]string{"Authorization": "Bearer basic-secret"},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("PUT basic conn status=%d body=%+v", status, basicOut)
+	}
+
+	status, extOut := doJSON(http.MethodPut, "/api/v1/gateway/integrations/crm/connections/extended", adminJWT, map[string]any{
+		"label":            "Extended Write",
+		"priority":         200,
+		"enabled":          true,
+		"url_override":     extendedMCP.URL,
+		"ceiling":          "write",
+		"audience_mode":    "roles",
+		"allowed_roles":    []string{}, // default: mcp:crm:extended
+		"allow_autonomous": false,
+		"tool_overrides":   map[string]bool{},
+		"secrets":          map[string]string{"Authorization": "Bearer extended-secret"},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("PUT extended conn status=%d body=%+v", status, extOut)
+	}
+
+	// Verify effective_roles & derived mode == "both".
+	it, err := store.GetIntegration(ctx, org.orgID, "crm")
+	if err != nil || it == nil {
+		t.Fatalf("get crm: %v", err)
+	}
+	if it.Mode != "both" {
+		t.Fatalf("expected derived mode=both, got %q", it.Mode)
+	}
+	if len(it.SharedConnections) != 2 || it.SharedConnections[0].Name != "extended" || it.SharedConnections[1].Name != "basic" {
+		t.Fatalf("expected shared_connections ordered [extended, basic], got %+v", it.SharedConnections)
+	}
+	if len(it.SharedConnections[0].EffectiveRoles) != 1 || it.SharedConnections[0].EffectiveRoles[0] != "mcp:crm:extended" {
+		t.Fatalf("expected extended effective_roles=[mcp:crm:extended], got %+v", it.SharedConnections[0].EffectiveRoles)
+	}
+	if len(it.MemberAuth.EffectiveRoles) != 1 || it.MemberAuth.EffectiveRoles[0] != "mcp:crm:personal" {
+		t.Fatalf("expected member_auth effective_roles=[mcp:crm:personal], got %+v", it.MemberAuth.EffectiveRoles)
+	}
+
+	// 3. Probe specifically targeting "extended" connection.
+	status, probeOut := doJSON(http.MethodPost, "/api/v1/gateway/integrations/crm/probe", adminJWT, map[string]any{
+		"connection": "extended",
+	})
+	if status != http.StatusOK || probeOut["probed_connection"] != "shared:extended" {
+		t.Fatalf("probe extended failed: status=%d out=%+v", status, probeOut)
+	}
+
+	// 4. Test reorder endpoint: swap to ["basic", "extended"], verify priority order, then restore ["extended", "basic"].
+	status, reorderOut := doJSON(http.MethodPost, "/api/v1/gateway/integrations/crm/connections/reorder", adminJWT, map[string]any{
+		"order": []string{"basic", "extended"},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("reorder status=%d out=%+v", status, reorderOut)
+	}
+	it, _ = store.GetIntegration(ctx, org.orgID, "crm")
+	if it.SharedConnections[0].Name != "basic" || it.SharedConnections[0].Priority <= it.SharedConnections[1].Priority {
+		t.Fatalf("expected basic > extended after reorder, got %+v", it.SharedConnections)
+	}
+	status, _ = doJSON(http.MethodPost, "/api/v1/gateway/integrations/crm/connections/reorder", adminJWT, map[string]any{
+		"order": []string{"extended", "basic"},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("restore reorder failed: %d", status)
+	}
+
+	mcpCall := func(endpoint, jwtTok string, extraHeaders map[string]string, method string, params any) map[string]any {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+endpoint, bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		if jwtTok != "" {
+			req.Header.Set("Authorization", "Bearer "+jwtTok)
+		}
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("mcp %s: %v", method, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+
+	// 5. Bob (no roles): gets basic (org, read). list_records hits basicMCP; create_record is denied!
+	bobRes := mcpCall("/mcp/crm", bobJWT, nil, "tools/call", map[string]any{"name": "list_records"})
+	if _, hasErr := bobRes["error"]; hasErr || basicCalls.Load() != 1 {
+		t.Fatalf("expected bob list_records to hit basicMCP (calls=%d), got %+v", basicCalls.Load(), bobRes)
+	}
+	bobWrite := mcpCall("/mcp/crm", bobJWT, nil, "tools/call", map[string]any{"name": "create_record"})
+	if _, hasErr := bobWrite["error"]; !hasErr {
+		t.Fatalf("expected bob create_record to fail ceiling check, got %+v", bobWrite)
+	}
+
+	// 6. Alice (has mcp:crm:extended): extended (200) beats basic (100) for both read & write!
+	aliceWrite := mcpCall("/mcp/crm", aliceExtendedJWT, nil, "tools/call", map[string]any{"name": "create_record"})
+	if _, hasErr := aliceWrite["error"]; hasErr || extendedCalls.Load() != 1 {
+		t.Fatalf("expected alice create_record to hit extendedMCP (calls=%d), got %+v", extendedCalls.Load(), aliceWrite)
+	}
+
+	// 7. Alice with ONLY mcp:crm:personal (not connected yet):
+	//    - list_records falls back to basic (org, read)!
+	//    - create_record returns explicit "personal connection required for crm"!
+	aliceReadFallback := mcpCall("/mcp/crm", alicePersonalOnlyJWT, nil, "tools/call", map[string]any{"name": "list_records"})
+	if _, hasErr := aliceReadFallback["error"]; hasErr || basicCalls.Load() != 2 {
+		t.Fatalf("expected alice read fallback to hit basicMCP (calls=%d), got %+v", basicCalls.Load(), aliceReadFallback)
+	}
+	aliceNeedPersonal := mcpCall("/mcp/crm", alicePersonalOnlyJWT, nil, "tools/call", map[string]any{"name": "create_record"})
+	resMap := aliceNeedPersonal["result"].(map[string]any)
+	if isErr, _ := resMap["isError"].(bool); !isErr {
+		t.Fatalf("expected isError=true for unconnected personal write, got %+v", aliceNeedPersonal)
+	}
+	errText := resMap["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(errText, "personal connection required for crm") {
+		t.Fatalf("expected 'personal connection required for crm', got %q", errText)
+	}
+
+	// 8. Alice saves personal access token -> Personal becomes Priority #0 (beats extended 200)!
+	status, _ = doJSON(http.MethodPost, "/api/v1/gateway/connections/crm/token", aliceExtendedJWT, map[string]any{
+		"token":         "alice-personal-pat",
+		"account_label": "alice@crm",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("save personal token failed: %d", status)
+	}
+	alicePersonalCall := mcpCall("/mcp/crm", aliceExtendedJWT, nil, "tools/call", map[string]any{"name": "create_record"})
+	if _, hasErr := alicePersonalCall["error"]; hasErr || personalCalls.Load() != 1 {
+		t.Fatalf("expected connected personal to win Priority #0 (personalCalls=%d), got %+v", personalCalls.Load(), alicePersonalCall)
+	}
+
+	// Verify audit trail recorded connection_name ("personal", "shared:extended", "shared:basic").
+	events, err := store.ListAudit(ctx, org.orgID, "crm", 20)
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+	seenConns := map[string]bool{}
+	for _, ev := range events {
+		seenConns[ev.ConnectionName] = true
+	}
+	if !seenConns["personal"] || !seenConns["shared:extended"] || !seenConns["shared:basic"] {
+		t.Fatalf("expected audit connection_names [personal, shared:extended, shared:basic], got %+v", seenConns)
+	}
+
+	// 9. Mark Alice's personal connection expired -> alicePersonalOnlyJWT create_record returns "reconnect personal crm"!
+	if err := store.UpsertMemberConnection(ctx, org.orgID, org.aliceID, "crm", "expired", "alice@crm", "token expired", nil, nil); err != nil {
+		t.Fatalf("expire personal conn: %v", err)
+	}
+	aliceExpired := mcpCall("/mcp/crm", alicePersonalOnlyJWT, nil, "tools/call", map[string]any{"name": "create_record"})
+	expText := aliceExpired["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(expText, "reconnect personal crm") {
+		t.Fatalf("expected 'reconnect personal crm', got %q", expText)
+	}
+
+	// 10. Autonomous bot: gets ONLY basic (allow_autonomous=true), never extended or personal.
+	botHeaders := map[string]string{
+		"X-Guild-Gateway-Key": internalKey,
+		"X-Guild-Org-ID":      org.orgID,
+		"X-Guild-User-Role":   "bot",
+	}
+	botToolsResp := mcpCall("/internal/actor-mcp", "", botHeaders, "tools/list", map[string]any{})
+	botTools := botToolsResp["result"].(map[string]any)["tools"].([]any)
+	if len(botTools) != 1 || botTools[0].(map[string]any)["name"] != "crm_list_records" {
+		t.Fatalf("expected bot to see only [crm_list_records], got %+v", botTools)
+	}
+
+	// 11. Test tool_overrides fallthrough: deny list_records on extended -> aliceExtendedJWT falls through to basic!
+	status, _ = doJSON(http.MethodPut, "/api/v1/gateway/integrations/crm/connections/extended", adminJWT, map[string]any{
+		"label":            "Extended Write",
+		"priority":         200,
+		"enabled":          true,
+		"url_override":     extendedMCP.URL,
+		"ceiling":          "write",
+		"audience_mode":    "roles",
+		"allowed_roles":    []string{},
+		"allow_autonomous": false,
+		"tool_overrides":   map[string]bool{"list_records": false},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("update extended tool_overrides failed: %d", status)
+	}
+	beforeBasic := basicCalls.Load()
+	_ = mcpCall("/mcp/crm", aliceExtendedJWT, nil, "tools/call", map[string]any{"name": "list_records"})
+	if basicCalls.Load() != beforeBasic+1 {
+		t.Fatalf("expected list_records blocked on extended to fall through to basic")
+	}
+
+	// 12. Test Access Tester API (directory, user evaluation, admin override, team evaluation).
+	status, dirOut := doJSON(http.MethodGet, "/api/v1/gateway/integrations/crm/access-test", adminJWT, nil)
+	if status != http.StatusOK {
+		t.Fatalf("access-test directory status=%d out=%+v", status, dirOut)
+	}
+	if len(dirOut["users"].([]any)) != 3 || len(dirOut["teams"].([]any)) != 2 {
+		t.Fatalf("unexpected access-test directory: %+v", dirOut)
+	}
+
+	status, aliceEval := doJSON(http.MethodGet, "/api/v1/gateway/integrations/crm/access-test?user_id="+org.aliceID, adminJWT, nil)
+	if status != http.StatusOK || aliceEval["personal_status"] != "expired" {
+		t.Fatalf("access-test alice failed: status=%d out=%+v", status, aliceEval)
+	}
+	status, adminEval := doJSON(http.MethodGet, "/api/v1/gateway/integrations/crm/access-test?user_id="+org.adminID, adminJWT, nil)
+	if status != http.StatusOK {
+		t.Fatalf("access-test admin failed: status=%d out=%+v", status, adminEval)
+	}
+	foundAdminOverride := false
+	for _, rawConn := range adminEval["connections"].([]any) {
+		cm := rawConn.(map[string]any)
+		if ov, _ := cm["admin_override"].(bool); ov {
+			foundAdminOverride = true
+		}
+	}
+	if !foundAdminOverride {
+		t.Fatalf("expected admin_override=true in admin access-test: %+v", adminEval["connections"])
+	}
+	status, salesEval := doJSON(http.MethodGet, "/api/v1/gateway/integrations/crm/access-test?team=sales", adminJWT, nil)
+	if status != http.StatusOK || salesEval["onboarding_required"] != true {
+		t.Fatalf("access-test sales team failed: status=%d out=%+v", status, salesEval)
+	}
+
+	// 13. Test Team Onboarding API (GET/PUT) + Member Connections auth_method & required_missing_count.
+	status, onbGet := doJSON(http.MethodGet, "/api/v1/gateway/teams/engineering/onboarding", adminJWT, nil)
+	if status != http.StatusOK || len(onbGet["integrations"].([]any)) != 0 {
+		t.Fatalf("expected engineering onboarding empty initially, got %d %+v", status, onbGet)
+	}
+	status, onbPut := doJSON(http.MethodPut, "/api/v1/gateway/teams/engineering/onboarding", adminJWT, map[string]any{
+		"integrations": []string{"crm"},
+	})
+	if status != http.StatusOK || len(onbPut["integrations"].([]any)) != 1 {
+		t.Fatalf("PUT engineering onboarding failed: %d %+v", status, onbPut)
+	}
+
+	// Verify gateway.Client forwards X-Guild-Roles with valid HMAC signature and receives auth_method.
+	gwClient := gateway.NewClient(gwSrv.URL, internalKey, "https://guild.example.com")
+	aliceConnSum, err := gwClient.MemberConnections(ctx, gateway.CallerIdentity{
+		OrgID:  org.orgID,
+		UserID: org.aliceID,
+		Email:  "alice@example.com",
+		Role:   "member",
+		Teams:  []string{"engineering"},
+		Roles:  []string{"mcp:crm:personal"},
+	})
+	if err != nil {
+		t.Fatalf("client.MemberConnections(alice): %v", err)
+	}
+	if aliceConnSum.RequiredMissingCount != 1 || len(aliceConnSum.Connections) != 1 || aliceConnSum.Connections[0].AuthMethod != "personal_token" {
+		t.Fatalf("expected alice required_missing=1 & auth_method=personal_token, got %+v", aliceConnSum)
+	}
+	bobConnSum, err := gwClient.MemberConnections(ctx, gateway.CallerIdentity{
+		OrgID:  org.orgID,
+		UserID: org.bobID,
+		Email:  "bob@example.com",
+		Role:   "member",
+		Teams:  []string{"sales"},
+		Roles:  []string{},
+	})
+	if err != nil {
+		t.Fatalf("client.MemberConnections(bob): %v", err)
+	}
+	if len(bobConnSum.Connections) != 1 || bobConnSum.Connections[0].AuthMethod != "shared" {
+		t.Fatalf("expected bob to see crm via shared connection with auth_method=shared, got %+v", bobConnSum)
+	}
+
+	// Tampered HMAC signature on X-Guild-Roles must be rejected (401).
+	tamperReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, gwSrv.URL+"/api/v1/gateway/connections", nil)
+	tamperReq.Header.Set("X-Guild-Gateway-Key", internalKey)
+	tamperReq.Header.Set("X-Guild-Org-ID", org.orgID)
+	tamperReq.Header.Set("X-Guild-User-ID", org.bobID)
+	tamperReq.Header.Set("X-Guild-User-Role", "member")
+	tamperReq.Header.Set("X-Guild-Roles", "mcp:crm:extended")
+	tamperReq.Header.Set("X-Guild-Gateway-Sig", "0000deadbeef")
+	tamperResp, err := http.DefaultClient.Do(tamperReq)
+	if err != nil {
+		t.Fatalf("tamper request: %v", err)
+	}
+	tamperResp.Body.Close()
+	if tamperResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on invalid HMAC signature, got %d", tamperResp.StatusCode)
+	}
+
+	// 14. Test SimulateAppTeams evaluates synced members' oidc_roles against layered connections.
+	sims, err := gwClient.SimulateAppTeams(ctx, org.orgID, []gateway.AppToolRequirement{
+		{Integration: "crm", Tool: "list_records"},
+	})
+	if err != nil {
+		t.Fatalf("SimulateAppTeams: %v", err)
+	}
+	for _, s := range sims {
+		if s.Status != "ready" {
+			t.Fatalf("expected team %s ready via org-wide basic read connection, got %+v", s.TeamName, s)
+		}
+	}
+
+	// 15. Prove in-RAM RuntimeCache serves hot-path reads without querying Postgres until RefreshCache.
+	if _, err := pool.Exec(ctx, `UPDATE integrations SET label = 'OutOfBand Label' WHERE org_id = $1 AND name = 'crm'`, org.orgID); err != nil {
+		t.Fatalf("out-of-band update: %v", err)
+	}
+	cachedIt, err := store.CachedIntegration(ctx, org.orgID, "crm")
+	if err != nil || cachedIt.Label != "CRM Gateway" {
+		t.Fatalf("expected hot-path cache to still return 'CRM Gateway' before refresh, got %+v err=%v", cachedIt, err)
+	}
+	if err := store.RefreshCache(ctx); err != nil {
+		t.Fatalf("RefreshCache: %v", err)
+	}
+	cachedIt, _ = store.CachedIntegration(ctx, org.orgID, "crm")
+	if cachedIt.Label != "OutOfBand Label" {
+		t.Fatalf("expected 'OutOfBand Label' after RefreshCache, got %q", cachedIt.Label)
+	}
+
+	// 16. Delete named shared connection and confirm removal.
+	status, delOut := doJSON(http.MethodDelete, "/api/v1/gateway/integrations/crm/connections/extended", adminJWT, nil)
+	if status != http.StatusOK || delOut["deleted"] != true {
+		t.Fatalf("DELETE extended conn failed: status=%d out=%+v", status, delOut)
+	}
+	cachedIt, _ = store.CachedIntegration(ctx, org.orgID, "crm")
+	if len(cachedIt.SharedConnections) != 1 || cachedIt.SharedConnections[0].Name != "basic" {
+		t.Fatalf("expected only [basic] remaining in cache after delete, got %+v", cachedIt.SharedConnections)
+	}
+}
+
+func TestMigration0162IdempotentAndLossless(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, _ := crypto.MasterKeyBytes(masterKeyHex)
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	// Simulate pre-0162 rows inserted directly into integrations + integration_secrets.
+	encShared, _ := crypto.EncryptSecret(masterKey, "Bearer legacy-shared")
+	encOAuth, _ := crypto.EncryptSecret(masterKey, "legacy-oauth-secret")
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO integrations (org_id, name, kind, label, mode, url, enabled, audience_mode, audience_ceiling, team_grants, oauth_config)
+		VALUES
+		  ($1, 'legacy-shared', 'custom', 'Legacy Shared', 'shared', 'https://example.com/s', true, 'org', 'write', '{}'::jsonb, '{}'::jsonb),
+		  ($1, 'legacy-oauth', 'custom', 'Legacy OAuth', 'per_user_oauth', 'https://example.com/o', true, 'team', 'write',
+		   '{"engineering":{"ceiling":"write","required":true}}'::jsonb, '{"static_oauth_required":true,"client_id":"cid"}'::jsonb)
+	`, org.orgID); err != nil {
+		t.Fatalf("insert legacy rows: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO integration_secrets (org_id, integration, connection_name, name, secret_enc)
+		VALUES
+		  ($1, 'legacy-shared', 'default', 'Authorization', $2),
+		  ($1, 'legacy-oauth', 'default', 'oauth_client_secret', $3)
+	`, org.orgID, encShared, encOAuth); err != nil {
+		t.Fatalf("insert legacy secrets: %v", err)
+	}
+
+	// Re-run 0162 SQL directly twice to prove both lossless migration and idempotency.
+	sqlBytes, err := migrations.FS.ReadFile("0162_integration_connections.sql")
+	if err != nil {
+		t.Fatalf("read 0162: %v", err)
+	}
+	for run := 1; run <= 2; run++ {
+		if _, err := pool.Exec(ctx, string(sqlBytes)); err != nil {
+			t.Fatalf("re-run 0162 pass %d: %v", run, err)
+		}
+	}
+
+	if err := store.RefreshCache(ctx); err != nil {
+		t.Fatalf("RefreshCache: %v", err)
+	}
+	sh, err := store.CachedIntegration(ctx, org.orgID, "legacy-shared")
+	if err != nil || sh == nil || len(sh.SharedConnections) != 1 || sh.SharedConnections[0].Name != "default" || sh.SharedConnections[0].AudienceMode != "org" || sh.SharedConnections[0].Ceiling != "write" {
+		t.Fatalf("unexpected migrated legacy-shared: %+v err=%v", sh, err)
+	}
+	shSec, _ := store.CachedSharedSecrets(ctx, org.orgID, "legacy-shared", "default")
+	if shSec["Authorization"] != "Bearer legacy-shared" {
+		t.Fatalf("expected legacy shared secret preserved, got %+v", shSec)
+	}
+
+	oa, err := store.CachedIntegration(ctx, org.orgID, "legacy-oauth")
+	if err != nil || oa == nil || !oa.MemberAuth.Enabled || oa.MemberAuth.Method != "oauth_static" || len(oa.MemberAuth.RequiredTeams) != 1 || oa.MemberAuth.RequiredTeams[0] != "engineering" {
+		t.Fatalf("unexpected migrated legacy-oauth: %+v err=%v", oa, err)
+	}
+	oaSec, _ := store.CachedMemberOAuthSecret(ctx, org.orgID, "legacy-oauth")
+	if oaSec != "legacy-oauth-secret" {
+		t.Fatalf("expected legacy oauth_client_secret copied to __member__, got %q", oaSec)
 	}
 }

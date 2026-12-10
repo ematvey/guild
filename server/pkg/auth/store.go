@@ -80,6 +80,7 @@ type OIDCLoginSyncInput struct {
 	DisplayName           *string
 	AvatarURL             *string
 	Role                  string
+	OIDCRoles             []string
 	Groups                []string
 	HasGroups             bool
 	TokenEndpoint         string
@@ -113,9 +114,14 @@ func (s *Store) ResolveAndSyncOIDCLogin(ctx context.Context, in OIDCLoginSyncInp
 			return err
 		}
 
+		oidcRoles := in.OIDCRoles
+		if oidcRoles == nil {
+			oidcRoles = []string{}
+		}
+
 		u, err := scanUser(tx.QueryRow(ctx,
 			`SELECT id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-			        onboarded_at, auth_generation, oidc_issuer, oidc_subject
+			        onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')
 			 FROM users
 			 WHERE org_id = $1 AND oidc_issuer = $2 AND oidc_subject = $3
 			 FOR UPDATE`,
@@ -128,11 +134,11 @@ func (s *Store) ResolveAndSyncOIDCLogin(ctx context.Context, in OIDCLoginSyncInp
 		if u != nil {
 			u, err = scanUser(tx.QueryRow(ctx,
 				`UPDATE users
-				 SET email = $2, role = $3, display_name = $4, avatar_url = $5
+				 SET email = $2, role = $3, display_name = $4, avatar_url = $5, oidc_roles = $6
 				 WHERE id = $1
 				 RETURNING id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-				           onboarded_at, auth_generation, oidc_issuer, oidc_subject`,
-				u.ID, in.Email, in.Role, in.DisplayName, in.AvatarURL,
+				           onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')`,
+				u.ID, in.Email, in.Role, in.DisplayName, in.AvatarURL, oidcRoles,
 			))
 			if err != nil {
 				return mapUniqueEmailError(err)
@@ -146,11 +152,12 @@ func (s *Store) ResolveAndSyncOIDCLogin(ctx context.Context, in OIDCLoginSyncInp
 				     oidc_subject = $4,
 				     role = $5,
 				     display_name = COALESCE($6, display_name),
-				     avatar_url = COALESCE($7, avatar_url)
+				     avatar_url = COALESCE($7, avatar_url),
+				     oidc_roles = $8
 				 WHERE org_id = $1 AND LOWER(email) = LOWER($2) AND oidc_subject IS NULL
 				 RETURNING id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-				           onboarded_at, auth_generation, oidc_issuer, oidc_subject`,
-				in.OrgID, in.Email, in.Issuer, in.Subject, in.Role, in.DisplayName, in.AvatarURL,
+				           onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')`,
+				in.OrgID, in.Email, in.Issuer, in.Subject, in.Role, in.DisplayName, in.AvatarURL, oidcRoles,
 			))
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return mapUniqueEmailError(err)
@@ -161,11 +168,11 @@ func (s *Store) ResolveAndSyncOIDCLogin(ctx context.Context, in OIDCLoginSyncInp
 			newID := crypto.UUIDv7()
 			u, err = scanUser(tx.QueryRow(ctx,
 				`INSERT INTO users
-				   (id, org_id, email, password_hash, role, identity_type, display_name, avatar_url, oidc_issuer, oidc_subject)
-				 VALUES ($1, $2, $3, $4, $5, 'oidc', $6, $7, $8, $9)
+				   (id, org_id, email, password_hash, role, identity_type, display_name, avatar_url, oidc_issuer, oidc_subject, oidc_roles)
+				 VALUES ($1, $2, $3, $4, $5, 'oidc', $6, $7, $8, $9, $10)
 				 RETURNING id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-				           onboarded_at, auth_generation, oidc_issuer, oidc_subject`,
-				newID, in.OrgID, in.Email, "oidc-locked:"+placeholderHash, in.Role, in.DisplayName, in.AvatarURL, in.Issuer, in.Subject,
+				           onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')`,
+				newID, in.OrgID, in.Email, "oidc-locked:"+placeholderHash, in.Role, in.DisplayName, in.AvatarURL, in.Issuer, in.Subject, oidcRoles,
 			))
 			if err != nil {
 				return mapUniqueEmailError(err)
@@ -212,10 +219,13 @@ func (s *Store) ResolveAndSyncOIDCLogin(ctx context.Context, in OIDCLoginSyncInp
 	return user, sessionToken, nil
 }
 
-// SyncRoleAndGroups updates the user's role and reconciles team memberships atomically.
-func (s *Store) SyncRoleAndGroups(ctx context.Context, orgID, userID, role string, groups []string, hasGroups bool) error {
+// SyncRoleAndGroups updates the user's role, persisted OIDC roles, and reconciles team memberships atomically.
+func (s *Store) SyncRoleAndGroups(ctx context.Context, orgID, userID, role string, groups []string, hasGroups bool, oidcRoles []string) error {
+	if oidcRoles == nil {
+		oidcRoles = []string{}
+	}
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "UPDATE users SET role = $2 WHERE id = $1 AND org_id = $3", userID, role, orgID); err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE users SET role = $2, oidc_roles = $4 WHERE id = $1 AND org_id = $3", userID, role, orgID, oidcRoles); err != nil {
 			return err
 		}
 		if hasGroups {
@@ -280,7 +290,7 @@ func syncUserGroupsTx(ctx context.Context, tx pgx.Tx, orgID, userID string, grou
 func (s *Store) GetUser(ctx context.Context, userID string) (*User, error) {
 	u, err := scanUser(s.pool.QueryRow(ctx,
 		`SELECT id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-		        onboarded_at, auth_generation, oidc_issuer, oidc_subject
+		        onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')
 		 FROM users WHERE id = $1`, userID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -293,7 +303,7 @@ func (s *Store) GetUser(ctx context.Context, userID string) (*User, error) {
 func (s *Store) FindByOIDCSubject(ctx context.Context, orgID, issuer, subject string) (*User, error) {
 	u, err := scanUser(s.pool.QueryRow(ctx,
 		`SELECT id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-		        onboarded_at, auth_generation, oidc_issuer, oidc_subject
+		        onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')
 		 FROM users WHERE org_id = $1 AND oidc_issuer = $2 AND oidc_subject = $3`,
 		orgID, issuer, subject,
 	))
@@ -312,7 +322,8 @@ func (s *Store) ValidateSession(ctx context.Context, token string) (*User, error
 	var expiresAt time.Time
 	err := s.pool.QueryRow(ctx,
 		`SELECT u.id::text, u.org_id::text, u.email, u.role, u.identity_type, u.display_name, u.avatar_url,
-		        u.onboarded_at, u.auth_generation, u.oidc_issuer, u.oidc_subject, s.auth_generation, s.expires_at
+		        u.onboarded_at, u.auth_generation, u.oidc_issuer, u.oidc_subject, COALESCE(u.oidc_roles, '{}'),
+		        s.auth_generation, s.expires_at
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
 		 WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
@@ -320,7 +331,7 @@ func (s *Store) ValidateSession(ctx context.Context, token string) (*User, error
 		hash,
 	).Scan(
 		&u.ID, &u.OrgID, &u.Email, &u.Role, &u.IdentityType, &u.DisplayName, &u.AvatarURL,
-		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &sessGen, &expiresAt,
+		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &u.OIDCRoles, &sessGen, &expiresAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errUnauthorized("invalid or expired session")
@@ -814,10 +825,13 @@ func scanUser(row pgx.Row) (*User, error) {
 	var u User
 	err := row.Scan(
 		&u.ID, &u.OrgID, &u.Email, &u.Role, &u.IdentityType, &u.DisplayName, &u.AvatarURL,
-		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject,
+		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &u.OIDCRoles,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if u.OIDCRoles == nil {
+		u.OIDCRoles = []string{}
 	}
 	return &u, nil
 }

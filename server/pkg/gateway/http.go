@@ -23,6 +23,7 @@ type ServerConfig struct {
 	OIDCRolesClaim  string
 	OIDCAdminRole   string
 	OIDCGroupsClaim string
+	RolePrefix      string // default Keycloak role prefix ("mcp:")
 	DefaultOrgID    string
 	URLPolicy       mcp.URLPolicy
 	StateSecret     string
@@ -53,6 +54,9 @@ func NewServer(store *Store, cfg ServerConfig) *Server {
 	}
 	if cfg.StateSecret == "" {
 		cfg.StateSecret = cfg.InternalKey
+	}
+	if cfg.RolePrefix != "" {
+		store.SetRolePrefix(cfg.RolePrefix)
 	}
 	mcpClient := mcp.NewClient(cfg.URLPolicy)
 	oauthMgr := NewOAuthManager(store, mcpClient, cfg.URLPolicy, cfg.StateSecret, cfg.PublicOrigin)
@@ -124,13 +128,19 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/gateway/connections/{slug}/token", s.withCaller(s.handleSaveMemberToken))
 	s.mux.HandleFunc("DELETE /api/v1/gateway/connections/{slug}", s.withCaller(s.handleDisconnect))
 
-	// --- Admin Control Center Integrations, Effective Access Matrix, & LLM Config API ---
+	// --- Admin Control Center Integrations, Multi-Connections, Access Tester, Team Onboarding, & LLM Config API ---
 	s.mux.HandleFunc("GET /api/v1/gateway/catalog", s.withAdmin(s.handleCatalog))
 	s.mux.HandleFunc("GET /api/v1/gateway/integrations", s.withAdmin(s.handleListIntegrations))
 	s.mux.HandleFunc("PUT /api/v1/gateway/integrations/{slug}", s.withAdmin(s.handleUpsertIntegration))
 	s.mux.HandleFunc("DELETE /api/v1/gateway/integrations/{slug}", s.withAdmin(s.handleDeleteIntegration))
+	s.mux.HandleFunc("PUT /api/v1/gateway/integrations/{slug}/connections/{conn}", s.withAdmin(s.handleUpsertSharedConnection))
+	s.mux.HandleFunc("DELETE /api/v1/gateway/integrations/{slug}/connections/{conn}", s.withAdmin(s.handleDeleteSharedConnection))
+	s.mux.HandleFunc("POST /api/v1/gateway/integrations/{slug}/connections/reorder", s.withAdmin(s.handleReorderSharedConnections))
 	s.mux.HandleFunc("POST /api/v1/gateway/integrations/{slug}/probe", s.withAdmin(s.handleProbeIntegration))
+	s.mux.HandleFunc("GET /api/v1/gateway/integrations/{slug}/access-test", s.withAdmin(s.handleAccessTest))
 	s.mux.HandleFunc("GET /api/v1/gateway/integrations/{slug}/audit", s.withAdmin(s.handleIntegrationAudit))
+	s.mux.HandleFunc("GET /api/v1/gateway/teams/{team}/onboarding", s.withAdmin(s.handleGetTeamOnboarding))
+	s.mux.HandleFunc("PUT /api/v1/gateway/teams/{team}/onboarding", s.withAdmin(s.handleSetTeamOnboarding))
 	s.mux.HandleFunc("GET /api/v1/gateway/audit", s.withAdmin(s.handleAudit))
 	s.mux.HandleFunc("GET /api/v1/gateway/access-matrix", s.withAdmin(s.handleAccessMatrix))
 
@@ -168,12 +178,23 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 	// 1. Internal service-to-service call from guild-server or kagent ModelConfig.
 	if s.validInternalKey(r) {
 		orgID := r.Header.Get("X-Guild-Org-ID")
+		userID := r.Header.Get("X-Guild-User-ID")
+		email := r.Header.Get("X-Guild-User-Email")
+		roleHdr := r.Header.Get("X-Guild-User-Role")
+		teamsHdr := r.Header.Get("X-Guild-User-Teams")
+		rolesHdr := r.Header.Get("X-Guild-Roles")
+
+		if sig := r.Header.Get("X-Guild-Gateway-Sig"); sig != "" {
+			want := signCallerHeaders(s.cfg.InternalKey, orgID, userID, email, roleHdr, teamsHdr, rolesHdr)
+			if len(sig) != len(want) || subtle.ConstantTimeCompare([]byte(sig), []byte(want)) != 1 {
+				return nil, http.ErrNoCookie
+			}
+		}
+
 		if orgID == "" {
 			orgID = s.defaultOrgID(r.Context())
 		}
-		userID := r.Header.Get("X-Guild-User-ID")
-		email := r.Header.Get("X-Guild-User-Email")
-		role := r.Header.Get("X-Guild-User-Role")
+		role := roleHdr
 		if role == "" {
 			if userID == "" {
 				role = "bot"
@@ -182,8 +203,8 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 			}
 		}
 		var teams []string
-		if raw := r.Header.Get("X-Guild-User-Teams"); raw != "" {
-			for _, part := range strings.Split(raw, ",") {
+		if teamsHdr != "" {
+			for _, part := range strings.Split(teamsHdr, ",") {
 				if p := strings.TrimSpace(part); p != "" {
 					teams = append(teams, p)
 				}
@@ -191,12 +212,23 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 		} else if userID != "" && orgID != "" {
 			teams, _ = s.store.MemberTeams(r.Context(), orgID, userID)
 		}
+		var roles []string
+		if rolesHdr != "" {
+			for _, part := range strings.Split(rolesHdr, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					roles = append(roles, p)
+				}
+			}
+		} else if userID != "" && orgID != "" {
+			roles, _ = s.store.MemberOIDCRoles(r.Context(), orgID, userID)
+		}
 		return &CallerIdentity{
 			OrgID:  orgID,
 			UserID: userID,
 			Email:  email,
 			Role:   role,
 			Teams:  teams,
+			Roles:  roles,
 			IsBot:  role == "bot" || userID == "",
 		}, nil
 	}
@@ -229,6 +261,7 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 		if auth.ExtractRole(s.cfg.OIDCRolesClaim, s.cfg.OIDCAdminRole, claims) == "admin" {
 			role = "admin"
 		}
+		roles := auth.ExtractAllRoles(s.cfg.OIDCRolesClaim, claims)
 		teams, _ := auth.ExtractGroups(s.cfg.OIDCGroupsClaim, claims)
 		orgID := s.defaultOrgID(r.Context())
 		userID := ""
@@ -242,12 +275,16 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 		if len(teams) == 0 && userID != "" && orgID != "" {
 			teams, _ = s.store.MemberTeams(r.Context(), orgID, userID)
 		}
+		if len(roles) == 0 && userID != "" && orgID != "" {
+			roles, _ = s.store.MemberOIDCRoles(r.Context(), orgID, userID)
+		}
 		return &CallerIdentity{
 			OrgID:  orgID,
 			UserID: userID,
 			Email:  email,
 			Role:   role,
 			Teams:  teams,
+			Roles:  roles,
 			IsBot:  false,
 		}, nil
 	}
@@ -261,13 +298,14 @@ func (s *Server) resolveAPIKey(ctx context.Context, rawKey string) *CallerIdenti
 	var userID *string
 	var role string
 	var email string
+	var roles []string
 	err := s.store.Pool().QueryRow(ctx, `
-		SELECT k.org_id::text, k.user_id::text, COALESCE(u.role, 'bot'), COALESCE(u.email, '')
+		SELECT k.org_id::text, k.user_id::text, COALESCE(u.role, 'bot'), COALESCE(u.email, ''), COALESCE(u.oidc_roles, '{}')
 		FROM api_keys k
 		LEFT JOIN users u ON u.id = k.user_id
 		WHERE k.key_hash = $1 AND k.revoked_at IS NULL
 		LIMIT 1
-	`, hash).Scan(&orgID, &userID, &role, &email)
+	`, hash).Scan(&orgID, &userID, &role, &email, &roles)
 	if err != nil {
 		return nil
 	}
@@ -285,6 +323,7 @@ func (s *Server) resolveAPIKey(ctx context.Context, rawKey string) *CallerIdenti
 		Email:  email,
 		Role:   role,
 		Teams:  teams,
+		Roles:  roles,
 		IsBot:  uid == "",
 	}
 }
@@ -356,7 +395,7 @@ func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request, c
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "member identity required")
 		return
 	}
-	sum, err := s.store.BuildMemberConnectionsSummary(r.Context(), c.OrgID, c.UserID, c.Role, c.Teams)
+	sum, err := s.store.BuildMemberConnectionsSummaryForCaller(r.Context(), c)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -467,44 +506,48 @@ func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request, 
 		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"integrations": rows})
+	writeJSON(w, http.StatusOK, map[string]any{"integrations": rows, "role_prefix": s.store.RolePrefix()})
 }
 
 func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 	slug := r.PathValue("slug")
 	var body struct {
-		Kind            string                  `json:"kind"`
-		Label           string                  `json:"label"`
-		Mode            string                  `json:"mode"`
-		URL             string                  `json:"url"`
-		Enabled         bool                    `json:"enabled"`
-		Config          map[string]any          `json:"config"`
-		OAuthConfig     OAuthClientConfig       `json:"oauth_config"`
-		AudienceMode    string                  `json:"audience_mode"`
-		AudienceCeiling string                  `json:"audience_ceiling"`
-		TeamGrants      map[string]TeamGrant    `json:"team_grants"`
-		ToolCuration    map[string]ToolCuration `json:"tool_curation"`
-		Secrets         map[string]string       `json:"secrets"`
+		Kind              string                        `json:"kind"`
+		Label             string                        `json:"label"`
+		Mode              string                        `json:"mode"`
+		URL               string                        `json:"url"`
+		Enabled           bool                          `json:"enabled"`
+		Config            map[string]any                `json:"config"`
+		OAuthConfig       OAuthClientConfig             `json:"oauth_config"`
+		AudienceMode      string                        `json:"audience_mode"`
+		AudienceCeiling   string                        `json:"audience_ceiling"`
+		TeamGrants        map[string]TeamGrant          `json:"team_grants"`
+		ToolCuration      map[string]ToolCuration       `json:"tool_curation"`
+		Secrets           map[string]string             `json:"secrets"`
+		MemberAuth        *MemberAuthInput              `json:"member_auth"`
+		SharedConnections []UpsertSharedConnectionInput `json:"shared_connections"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON")
 		return
 	}
 	row, err := s.store.UpsertIntegration(r.Context(), UpsertIntegrationInput{
-		OrgID:           c.OrgID,
-		Name:            slug,
-		Kind:            body.Kind,
-		Label:           body.Label,
-		Mode:            body.Mode,
-		URL:             body.URL,
-		Enabled:         body.Enabled,
-		Config:          body.Config,
-		OAuthConfig:     body.OAuthConfig,
-		AudienceMode:    body.AudienceMode,
-		AudienceCeiling: body.AudienceCeiling,
-		TeamGrants:      body.TeamGrants,
-		ToolCuration:    body.ToolCuration,
-		Secrets:         body.Secrets,
+		OrgID:             c.OrgID,
+		Name:              slug,
+		Kind:              body.Kind,
+		Label:             body.Label,
+		Mode:              body.Mode,
+		URL:               body.URL,
+		Enabled:           body.Enabled,
+		Config:            body.Config,
+		OAuthConfig:       body.OAuthConfig,
+		AudienceMode:      body.AudienceMode,
+		AudienceCeiling:   body.AudienceCeiling,
+		TeamGrants:        body.TeamGrants,
+		ToolCuration:      body.ToolCuration,
+		Secrets:           body.Secrets,
+		MemberAuth:        body.MemberAuth,
+		SharedConnections: body.SharedConnections,
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -521,13 +564,126 @@ func (s *Server) handleDeleteIntegration(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
+func (s *Server) handleUpsertSharedConnection(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	slug := r.PathValue("slug")
+	connName := r.PathValue("conn")
+	var body UpsertSharedConnectionInput
+	if err := json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON")
+		return
+	}
+	body.Name = connName
+	conn, it, err := s.store.UpsertSharedConnection(r.Context(), c.OrgID, slug, body)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"connection": conn, "integration": it})
+}
+
+func (s *Server) handleDeleteSharedConnection(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	slug := r.PathValue("slug")
+	connName := r.PathValue("conn")
+	it, err := s.store.DeleteSharedConnection(r.Context(), c.OrgID, slug, connName)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "integration": it})
+}
+
+func (s *Server) handleReorderSharedConnections(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	slug := r.PathValue("slug")
+	var body struct {
+		Order []string `json:"order"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON")
+		return
+	}
+	it, err := s.store.ReorderSharedConnections(r.Context(), c.OrgID, slug, body.Order)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	var conns []SharedConnectionRow
+	if it != nil {
+		conns = it.SharedConnections
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"integration": it, "shared_connections": conns})
+}
+
 func (s *Server) handleProbeIntegration(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
-	tools, err := s.mcp.ProbeIntegration(r.Context(), c.OrgID, r.PathValue("slug"), c)
+	var body struct {
+		Connection string `json:"connection"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
+	}
+	tools, probedConn, err := s.mcp.ProbeIntegration(r.Context(), c.OrgID, r.PathValue("slug"), body.Connection, c)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "probe_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tools": tools})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tools": tools, "probed_connection": probedConn})
+}
+
+func (s *Server) handleAccessTest(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	slug := r.PathValue("slug")
+	userID := strings.TrimSpace(r.URL.Query().Get("user_id"))
+	team := strings.TrimSpace(r.URL.Query().Get("team"))
+
+	if userID != "" {
+		res, err := s.store.EvaluateAccessTestUser(r.Context(), c.OrgID, slug, userID)
+		if err != nil {
+			writeJSONError(w, http.StatusNotFound, "not_found", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	if team != "" {
+		res, err := s.store.EvaluateAccessTestTeam(r.Context(), c.OrgID, slug, team)
+		if err != nil {
+			writeJSONError(w, http.StatusNotFound, "not_found", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	dir, err := s.store.ListAccessTestDirectory(r.Context(), c.OrgID, slug)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, dir)
+}
+
+func (s *Server) handleGetTeamOnboarding(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	team := r.PathValue("team")
+	res, err := s.store.GetTeamOnboarding(r.Context(), c.OrgID, team)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSetTeamOnboarding(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	team := r.PathValue("team")
+	var body struct {
+		Integrations []string `json:"integrations"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON")
+		return
+	}
+	res, err := s.store.SetTeamOnboarding(r.Context(), c.OrgID, team, body.Integrations)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleIntegrationAudit(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
@@ -638,6 +794,7 @@ func (s *Server) handleAppToolCheck(w http.ResponseWriter, r *http.Request) {
 		Email       string   `json:"email"`
 		Role        string   `json:"role"`
 		Teams       []string `json:"teams"`
+		Roles       []string `json:"roles"`
 		Integration string   `json:"integration"`
 		Tool        string   `json:"tool"`
 	}
@@ -648,8 +805,11 @@ func (s *Server) handleAppToolCheck(w http.ResponseWriter, r *http.Request) {
 	if body.Teams == nil && body.UserID != "" && body.OrgID != "" {
 		body.Teams, _ = s.store.MemberTeams(r.Context(), body.OrgID, body.UserID)
 	}
+	if body.Roles == nil && body.UserID != "" && body.OrgID != "" {
+		body.Roles, _ = s.store.MemberOIDCRoles(r.Context(), body.OrgID, body.UserID)
+	}
 	res, err := s.mcp.CheckAppTool(r.Context(), &CallerIdentity{
-		OrgID: body.OrgID, UserID: body.UserID, Email: body.Email, Role: body.Role, Teams: body.Teams,
+		OrgID: body.OrgID, UserID: body.UserID, Email: body.Email, Role: body.Role, Teams: body.Teams, Roles: body.Roles,
 	}, body.Integration, body.Tool)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
@@ -665,6 +825,7 @@ func (s *Server) handleAppToolCall(w http.ResponseWriter, r *http.Request) {
 		Email       string         `json:"email"`
 		Role        string         `json:"role"`
 		Teams       []string       `json:"teams"`
+		Roles       []string       `json:"roles"`
 		Integration string         `json:"integration"`
 		Tool        string         `json:"tool"`
 		Args        map[string]any `json:"args"`
@@ -676,8 +837,11 @@ func (s *Server) handleAppToolCall(w http.ResponseWriter, r *http.Request) {
 	if body.Teams == nil && body.UserID != "" && body.OrgID != "" {
 		body.Teams, _ = s.store.MemberTeams(r.Context(), body.OrgID, body.UserID)
 	}
+	if body.Roles == nil && body.UserID != "" && body.OrgID != "" {
+		body.Roles, _ = s.store.MemberOIDCRoles(r.Context(), body.OrgID, body.UserID)
+	}
 	ok, content, errMsg := s.mcp.InvokeAppTool(r.Context(), &CallerIdentity{
-		OrgID: body.OrgID, UserID: body.UserID, Email: body.Email, Role: body.Role, Teams: body.Teams,
+		OrgID: body.OrgID, UserID: body.UserID, Email: body.Email, Role: body.Role, Teams: body.Teams, Roles: body.Roles,
 	}, body.Integration, body.Tool, body.Args)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "content": content, "error": errMsg})
 }

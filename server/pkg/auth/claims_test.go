@@ -38,6 +38,42 @@ func TestExtractRoleAndGroups(t *testing.T) {
 	}
 }
 
+func TestExtractAllRoles(t *testing.T) {
+	idClaims := map[string]any{
+		"roles": []any{"mcp:hubspot", " offline_access ", ""},
+	}
+	accessClaims := map[string]any{
+		"realm_access": map[string]any{
+			"roles": []any{"guild-admin", "mcp:hubspot", "mcp:hubspot:extended"},
+		},
+		"resource_access": map[string]any{
+			"guild-client": map[string]any{
+				"roles": []any{"mcp:jira:personal", "mcp:hubspot"},
+			},
+			"account": map[string]any{
+				"roles": []any{"manage-account"},
+			},
+		},
+	}
+	got := ExtractAllRoles("realm_access.roles", idClaims, accessClaims, nil)
+	want := []string{
+		"guild-admin",
+		"manage-account",
+		"mcp:hubspot",
+		"mcp:hubspot:extended",
+		"mcp:jira:personal",
+		"offline_access",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ExtractAllRoles mismatch:\ngot:  %v\nwant: %v", got, want)
+	}
+
+	empty := ExtractAllRoles("", nil, map[string]any{})
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("expected empty non-nil slice, got %#v", empty)
+	}
+}
+
 func TestParseAndValidateIDToken(t *testing.T) {
 	cfg := &config.OIDCConfig{
 		Issuer:   "https://idp.example.com/realms/guild",

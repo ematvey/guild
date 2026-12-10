@@ -25,6 +25,7 @@ func (a *gatewayAppsAdapter) caller(ctx context.Context, v apps.Viewer) gateway.
 		Email:  v.Email,
 		Role:   v.Role,
 		Teams:  memberTeamsFromDB(ctx, a.pool, v.OrgID, v.UserID),
+		Roles:  memberRolesFromDB(ctx, a.pool, v.OrgID, v.UserID),
 		IsBot:  false,
 	}
 }
@@ -130,10 +131,29 @@ func memberTeamsFromDB(ctx context.Context, pool *pgxpool.Pool, orgID, userID st
 	return teams
 }
 
+func memberRolesFromDB(ctx context.Context, pool *pgxpool.Pool, orgID, userID string) []string {
+	if pool == nil || orgID == "" || userID == "" {
+		return nil
+	}
+	var roles []string
+	if err := pool.QueryRow(ctx, `
+		SELECT COALESCE(oidc_roles, '{}')
+		FROM users
+		WHERE org_id = $1::uuid AND id = $2::uuid
+	`, orgID, userID).Scan(&roles); err != nil {
+		return nil
+	}
+	return roles
+}
+
 func callerFromContext(ctx context.Context, pool *pgxpool.Pool) *gateway.CallerIdentity {
 	u := auth.UserFromContext(ctx)
 	if u == nil {
 		return nil
+	}
+	roles := u.OIDCRoles
+	if roles == nil {
+		roles = memberRolesFromDB(ctx, pool, u.OrgID, u.ID)
 	}
 	return &gateway.CallerIdentity{
 		OrgID:  u.OrgID,
@@ -141,6 +161,7 @@ func callerFromContext(ctx context.Context, pool *pgxpool.Pool) *gateway.CallerI
 		Email:  u.Email,
 		Role:   u.Role,
 		Teams:  memberTeamsFromDB(ctx, pool, u.OrgID, u.ID),
+		Roles:  roles,
 		IsBot:  false,
 	}
 }
@@ -160,6 +181,19 @@ func registerGatewayAPIRoutes(
 	// surfaceMiddleware rewrites /api/v1/control/gateway/* -> /api/v1/gateway/* after admin check.
 	apiMux.Handle("/api/v1/gateway/", requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if gwClient == nil {
+			if r.Method == http.MethodGet &&
+				strings.HasPrefix(r.URL.Path, "/api/v1/gateway/teams/") &&
+				strings.HasSuffix(r.URL.Path, "/onboarding") {
+				team := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/teams/"), "/onboarding")
+				if team != "" && !strings.Contains(team, "/") {
+					WriteJSON(w, http.StatusOK, gateway.TeamOnboardingResponse{
+						Team:                  team,
+						Integrations:          []string{},
+						AvailableIntegrations: []gateway.TeamOnboardingOption{},
+					})
+					return
+				}
+			}
 			notConfigured(w)
 			return
 		}

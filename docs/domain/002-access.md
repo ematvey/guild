@@ -10,10 +10,10 @@ Sign-in is SSO-only through Keycloak OIDC. Guild binds the OIDC authorization co
 
 On the first sign-in to a fresh installation, Guild creates the Org using `GUILD_ORG_NAME` (default `Guild`). Guild binds the verified OIDC issuer and subject to the Member. On every sign-in and background token refresh, Guild syncs read-only from Keycloak:
 
-- **Role:** Extracts roles from `GUILD_OIDC_ROLES_CLAIM` (default `realm_access.roles`). Members holding `GUILD_OIDC_ADMIN_ROLE` (default `guild-admin`) receive `admin`; all others receive `member`.
-- **Teams:** Syncs `teams` and `team_members` from `GUILD_OIDC_GROUPS_CLAIM` (default `groups`).
+- **Roles:** Extracts all roles from `GUILD_OIDC_ROLES_CLAIM` (default `realm_access.roles`). Members holding `GUILD_OIDC_ADMIN_ROLE` (default `guild-admin`) receive Guild `admin`; all others receive `member`. All synced Keycloak roles are retained on the Member and used for Integration connection authorization.
+- **Teams (Guild Groups):** Syncs `teams` and `team_members` from `GUILD_OIDC_GROUPS_CLAIM` (default `groups`). Guild Groups drive App/Agent Access lists and Integration personal-connection onboarding prompts.
 
-Keycloak owns authentication, active/disabled lifecycle, admin roles, and group membership. Guild and Guild Gateway project member roles and Teams read-only; Guild never edits local roles or Team memberships.
+Keycloak owns authentication, active/disabled lifecycle, roles, and group membership. Guild and Guild Gateway project member roles and Guild Groups/Teams read-only; Guild never edits local roles or group memberships.
 
 Every credential is stamped with the Member's **auth generation** when it is issued, and it is valid only while that generation is current:
 
@@ -30,8 +30,8 @@ Revoking a Member's credentials bumps their auth generation and revokes every se
 
 | Role | May |
 | --- | --- |
-| member | Use the Work client: start and own Threads, connect their own accounts for Integrations available or required for their Teams, own Routines, Machines, Projects, personal API keys, and published Apps, install and publish Skills, and read their own usage and activity. Non-admin Members are not allowed to access Control Center |
-| admin | Also access Control Center (`/control`, `/api/v1/control/*`, and Control Center WebSockets), configure Integrations, tool curation, IdP-Team Integration audiences and Team-required personal connections (backed by Guild Gateway), inspect the effective Member-to-Tool access matrix across the Org, manage workspace settings (name, logo, remote-image policy), configure Thread and Routine target kagent Agents, manage Guild-provisioned kagent AgentTemplates, manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
+| member | Use the Work client: start and own Threads, connect their own accounts for Integrations permitted by their Keycloak roles or prompted for their Guild Groups, own Routines, Machines, Projects, personal API keys, and published Apps, install and publish Skills, and read their own usage and activity. Non-admin Members are not allowed to access Control Center |
+| admin | Also access Control Center (`/control`, `/api/v1/control/*`, and Control Center WebSockets), configure multi-connection Integrations (priority-ordered Shared Connections and optional Member Auth), tool curation, Keycloak role authorization and per-group onboarding prompts (backed by Guild Gateway), run the Control Center Access Tester across Users and Teams, manage workspace settings (name, logo, remote-image policy), configure Thread and Routine target kagent Agents, manage Guild-provisioned kagent AgentTemplates, manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
 
 Control Center is strictly admin-only. Only Members holding `GUILD_OIDC_ADMIN_ROLE` (default `guild-admin`) may enter `/control`, call `/api/v1/control/*` endpoints (outside OIDC sign-in, session check, logout, and health), or open a Control Center WebSocket (`surface=control` / `/api/v1/control/ws`). Non-admin requests receive `403 Forbidden`, the Control Center SPA displays an access-denied screen with a link back to Work, and the Work client hides Control Center entry points from non-admins.
 
@@ -83,22 +83,43 @@ In an interactive Thread, a kagent tool binding that requires approval pauses th
 
 **Unattended Routine auto-deny:** Routine runs execute unattended. Any tool call that requires approval is automatically denied without pausing for a human, and Guild returns the denial to the kagent Task so the runtime can handle it explicitly.
 
-## Integration Audiences, Effective Tool Access, and Hosted Execution Authority
+## Integration Authorization, Priority Resolution, and Hosted Execution Authority
 
-An Integration has an audience configured in Control Center and enforced by Guild Gateway (`cmd/guild-gateway`): `org` (every member, up to an Org-wide ceiling), `team` (named Keycloak Teams, each with its ceiling), or `admins`. A new Integration starts at `admins`. Ceilings in an audience are `read` or `write`; an admin always counts as `admin`. For per-user OAuth Integrations, an admin also marks which Keycloak Teams are **required** to connect their own account; Guild surfaces missing or expired required connections to each affected Member in onboarding and through a live badge counter.
+Integrations separate **access control** from **onboarding prompts** across two identity planes:
 
-Identity, Roles, and Team membership stay in Keycloak while Integration configuration, tool curation, and Team-to-Integration policy live in Guild Gateway (edited through Control Center). Guild combines the projected Keycloak Teams and Roles with Guild Gateway's Integration audiences, tool curation, and personal connection status to display an explicit **effective Member-to-Tool access view** showing which Member can reach which Tool and whether a required personal connection is connected or missing.
+- **IDP (Keycloak) Roles → Access control:** Keycloak roles authorize which connections of an Integration a Member may access. For Guild Web and hosted Agent Turns, roles are synced from Keycloak at login and on OIDC token refresh. For Direct `/mcp` clients, roles are verified live from the caller's Keycloak JWT. Default role conventions are `mcp:<slug>` for the `default` shared connection, `mcp:<slug>:<name>` for named shared connections, and `mcp:<slug>:personal` (or open to org) for Member Auth — always overridable per connection, plus an **"Everyone in org"** option.
+- **Guild Groups (synced from Keycloak) → Onboarding prompts:** Within Guild, admins configure per group/team which Integrations members are expected/prompted to connect personally. These per-group prompts drive the Work onboarding modal and live notification badge; groups do not grant or gate MCP connection access.
 
-Guild Gateway and Guild Server resolve Substrate Actor credentials through kagent's `AgentIdentityService` (`ResolveAgentIdentity`) and live Session ownership (`kagent_identity.session_owner`). Actors never receive user OIDC tokens, LLM provider keys, org connector secrets, or personal OAuth tokens:
+One Integration (for example, `slack` or `gitlab`) is a container holding:
 
-- **Guild Gateway MCP (`/mcp/*` — Actor & Direct OIDC listeners):** Narrows Org and Personal MCP discovery and dispatch to the verified Member's Keycloak Teams, Integration grants, tool curation, and connected personal OAuth accounts. Non-human (`bot`) Actors receive only allowed org-shared read Integrations and never personal OAuth Integrations. Integration secrets, provider LLM keys, and Member OAuth tokens are encrypted at rest inside Guild Gateway with its own key, separate from Guild Server. Revoking or disabling a connection immediately removes it from discovery and dispatch.
+- **0..N named Shared Connections** (`default`, `basic`, `extended`, etc.) explicitly ordered by admin-defined **strength priority** (higher priority = stronger). Each Shared Connection carries its own encrypted credentials, tool ceiling (`read`, `write`, or `admin`), optional per-tool overrides, IDP role authorization (or "Everyone in org"), an explicit **"Allow autonomous agents"** toggle (**off by default**), and an optional collapsed upstream URL override.
+- **Optional Member Auth ("Members can connect their own account")** on the same Integration, supporting three methods — **Automatic OAuth (DCR)** (no OAuth app registration required), **OAuth App (Static)** (Client ID/Secret + callback), or **Personal API token / header** — plus an optional IDP role gate (default `mcp:<slug>:personal` or open to org, overridable).
+
+### Deterministic Priority Resolution (per tool)
+
+When evaluating or executing a tool on an Integration for a Member, Guild Gateway resolves the executing connection deterministically per tool:
+
+1. **Personal connection first:** If the Member has a connected, healthy, and permitted personal connection that allows the tool, it always wins.
+2. **Strongest allowed Shared Connection:** Otherwise, Guild Gateway selects the highest-priority Shared Connection the Member's Keycloak roles authorize that permits the tool (respecting its tool ceiling and per-tool overrides).
+3. **Expired/errored personal fallback:** If the Member's personal connection is expired or errored, tools covered by an allowed Shared Connection gracefully fall back to the strongest allowed Shared Connection; personal-only tools return an explicit reconnect error.
+4. **Audit attribution:** Every `integration.tool_called` audit record logs the exact executing connection (`personal` or `shared:<name>`).
+
+### Control Center Access Tester
+
+Identity, Roles, and Group memberships stay in Keycloak while Integration configuration, connection priorities, tool curation, role authorization, and per-group onboarding prompts live in Guild Gateway (edited through Control Center). Control Center provides an interactive **Access Tester** per Integration (queryable by User or Team) showing synced Keycloak roles, connection qualification, winning priority connection, onboarding requirement, and effective per-tool allow/block reasons.
+
+### Hosted Execution Authority
+
+Guild Gateway and Guild Server resolve Substrate Actor credentials through kagent's `AgentIdentityService` (`ResolveAgentIdentity`) and live Session ownership (`kagent_identity.session_owner`). Actors never receive user OIDC tokens, LLM provider keys, org connector secrets, or personal credentials:
+
+- **Guild Gateway MCP (`/mcp/*` — Actor & Direct OIDC listeners):** Enforces Keycloak role authorization (synced roles for Web/Actor, live JWT verification for Direct `/mcp`), deterministic per-tool priority resolution, tool curation, and personal connections. Non-human (`bot`) Actors receive only Shared Connections where **"Allow autonomous agents"** is explicitly enabled (off by default) and never receive personal Member Auth connections. Integration secrets, provider LLM keys, and Member tokens are encrypted at rest inside Guild Gateway with its own key, separate from Guild Server. `guild-gateway` serves Integration, priority-ordered Shared Connection (with decrypted secrets), and LLM provider/route config from an immutable in-RAM `atomic.Pointer` snapshot (periodic background refresh plus immediate write-through invalidation on admin mutations) so `/mcp` and `/v1/*` hot paths never query PostgreSQL for config. Revoking or disabling a connection invalidates the snapshot immediately and removes it from discovery and dispatch.
 - **Guild Actor tools (`/api/v1/internal/guild-tools`):** Enforces the active Member's access for Thread history (`thread_history`, `thread_search`), App authoring/sharing/execution, and Skill discovery/install/publishing.
 - **Hosted Thread files (`/api/v1/internal/hosted-files`):** Verifies the `guild-hosted-files` Actor JWT and active Thread binding before listing, streaming, or staging files.
 - **Scoped memory:** The private Hindsight bank belongs to the Org, Agent, and Member bound to the active Thread. Published memory belongs to the Org and Agent. Access to a shared Agent never grants access to another Member's private memory or Threads.
 
 ## App Execution Authority
 
-An App's data functions execute through Guild Gateway under the viewer's own Keycloak Team audience, tool curation, and personal OAuth connection — sharing an App never lends its author's reach:
+An App's data functions execute through Guild Gateway under the viewer's own Keycloak role authorization, deterministic per-tool connection priority resolution, tool curation, and connected personal account — sharing an App never lends its author's reach:
 
 - Every function call is validated against the App's declared parameter schema, rate-limited per Member per App, and recorded in audit events.
 - Apps execute **only safe (`read`-class, non-`always_ask`) tools**. `write`-class, `admin`-class, and confirmation-gated tools are refused at publish and at runtime; Apps never prompt for tool confirmations or store standing App grants.

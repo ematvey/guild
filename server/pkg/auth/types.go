@@ -21,6 +21,7 @@ type User struct {
 	SessionGeneration *int64
 	OIDCIssuer        *string
 	OIDCSubject       *string
+	OIDCRoles         []string
 }
 
 // UserInfo is the wire representation returned by /api/v1/auth/me and /api/v1/auth/pair.

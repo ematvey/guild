@@ -59,27 +59,63 @@ type OAuthClientConfig struct {
 	StaticOAuthRequired bool     `json:"static_oauth_required,omitempty"`
 }
 
+// SharedConnectionRow represents one named org-managed shared credential tier on an Integration
+// (e.g. "default", "basic", "extended"). Always ordered by Priority DESC, Name ASC.
+type SharedConnectionRow struct {
+	Name            string          `json:"name"`
+	Label           string          `json:"label"`
+	Priority        int             `json:"priority"`
+	Enabled         bool            `json:"enabled"`
+	URLOverride     string          `json:"url_override,omitempty"`
+	Ceiling         string          `json:"ceiling"`         // "read" | "write" | "admin"
+	AudienceMode    string          `json:"audience_mode"`   // "org" | "roles" | "admins"
+	AllowedRoles    []string        `json:"allowed_roles"`   // explicit Keycloak roles; empty uses default role
+	EffectiveRoles  []string        `json:"effective_roles"` // computed: AllowedRoles or default role when AudienceMode=="roles"
+	AllowAutonomous bool            `json:"allow_autonomous"`
+	ToolOverrides   map[string]bool `json:"tool_overrides"` // optional per-tool allow/deny overrides
+	Config          map[string]any  `json:"config"`
+	SecretKeys      []string        `json:"secret_keys"` // names only, never values
+	UpdatedAt       time.Time       `json:"updated_at"`
+}
+
+// MemberAuthConfig configures optional per-user (Personal) authentication on an Integration.
+// When enabled and connected for a human caller, Personal always takes Priority #0 (highest).
+type MemberAuthConfig struct {
+	Enabled        bool              `json:"enabled"`
+	Method         string            `json:"method"` // "oauth_dcr" | "oauth_static" | "personal_token"
+	URLOverride    string            `json:"url_override,omitempty"`
+	Ceiling        string            `json:"ceiling"`         // "read" | "write" | "admin"
+	AudienceMode   string            `json:"audience_mode"`   // "org" | "roles" | "admins"
+	AllowedRoles   []string          `json:"allowed_roles"`   // explicit Keycloak roles; empty uses default role
+	EffectiveRoles []string          `json:"effective_roles"` // computed: AllowedRoles or default mcp:<slug>:personal
+	OAuthConfig    OAuthClientConfig `json:"oauth_config"`
+	RequiredTeams  []string          `json:"required_teams"`
+	SecretKeys     []string          `json:"secret_keys"` // names only (e.g. "oauth_client_secret"), never values
+}
+
 // IntegrationRow represents one configured org-level Integration instance owned by guild-gateway.
 type IntegrationRow struct {
-	OrgID           string                  `json:"org_id"`
-	Name            string                  `json:"name"` // slug
-	Kind            string                  `json:"kind"` // catalog entry key
-	Label           string                  `json:"label"`
-	Mode            string                  `json:"mode"` // "shared" | "per_user_oauth"
-	URL             string                  `json:"url"`
-	Enabled         bool                    `json:"enabled"`
-	Config          map[string]any          `json:"config"`
-	OAuthConfig     OAuthClientConfig       `json:"oauth_config"`
-	AudienceMode    string                  `json:"audience_mode"`    // "admins" | "org" | "team"
-	AudienceCeiling string                  `json:"audience_ceiling"` // "read" | "write"
-	TeamGrants      map[string]TeamGrant    `json:"team_grants"`      // keyed by Keycloak Team name
-	ToolCuration    map[string]ToolCuration `json:"tool_curation"`
-	DiscoveredTools []DiscoveredTool        `json:"discovered_tools"`
-	SecretKeys      []string                `json:"secret_keys"` // names only, never values
-	LastProbeStatus string                  `json:"last_probe_status"`
-	LastProbeError  string                  `json:"last_probe_error,omitempty"`
-	LastProbedAt    *time.Time              `json:"last_probed_at,omitempty"`
-	UpdatedAt       time.Time               `json:"updated_at"`
+	OrgID             string                  `json:"org_id"`
+	Name              string                  `json:"name"` // slug
+	Kind              string                  `json:"kind"` // catalog entry key
+	Label             string                  `json:"label"`
+	Mode              string                  `json:"mode"` // "shared" | "per_user_oauth" | "both"
+	URL               string                  `json:"url"`
+	Enabled           bool                    `json:"enabled"`
+	Config            map[string]any          `json:"config"`
+	OAuthConfig       OAuthClientConfig       `json:"oauth_config"`
+	AudienceMode      string                  `json:"audience_mode"`    // legacy: "admins" | "org" | "team"
+	AudienceCeiling   string                  `json:"audience_ceiling"` // legacy: "read" | "write"
+	TeamGrants        map[string]TeamGrant    `json:"team_grants"`      // legacy: keyed by Keycloak Team name
+	ToolCuration      map[string]ToolCuration `json:"tool_curation"`
+	DiscoveredTools   []DiscoveredTool        `json:"discovered_tools"`
+	SecretKeys        []string                `json:"secret_keys"` // names only, never values
+	SharedConnections []SharedConnectionRow   `json:"shared_connections"`
+	MemberAuth        MemberAuthConfig        `json:"member_auth"`
+	LastProbeStatus   string                  `json:"last_probe_status"`
+	LastProbeError    string                  `json:"last_probe_error,omitempty"`
+	LastProbedAt      *time.Time              `json:"last_probed_at,omitempty"`
+	UpdatedAt         time.Time               `json:"updated_at"`
 }
 
 // MemberConnectionRow stores one Member's personal connection state for a per-user Integration.
@@ -101,7 +137,8 @@ type MemberConnectionView struct {
 	Integration         string     `json:"integration"`
 	Kind                string     `json:"kind"`
 	Label               string     `json:"label"`
-	Mode                string     `json:"mode"` // "per_user_oauth" | "shared"
+	Mode                string     `json:"mode"`                  // "per_user_oauth" | "shared"
+	AuthMethod          string     `json:"auth_method,omitempty"` // "oauth_dcr" | "oauth_static" | "personal_token" | "shared"
 	IconURL             string     `json:"icon_url,omitempty"`
 	Description         string     `json:"description,omitempty"`
 	Required            bool       `json:"required"`
@@ -141,8 +178,108 @@ type AccessMatrixEntry struct {
 	DisplayName     string           `json:"display_name,omitempty"`
 	Role            string           `json:"role"`
 	Teams           []string         `json:"teams"`
+	OIDCRoles       []string         `json:"oidc_roles"`
 	MissingRequired []string         `json:"missing_required"`
 	Tools           []AccessibleTool `json:"tools"`
+}
+
+// AccessTestUser describes a selectable user in the Access Tester directory.
+type AccessTestUser struct {
+	ID          string   `json:"id"`
+	Email       string   `json:"email"`
+	DisplayName string   `json:"display_name,omitempty"`
+	Role        string   `json:"role"`
+	Teams       []string `json:"teams"`
+	OIDCRoles   []string `json:"oidc_roles"`
+}
+
+// AccessTestTeam describes a selectable Keycloak team in the Access Tester directory.
+type AccessTestTeam struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	MemberCount int    `json:"member_count"`
+}
+
+// AccessTestDirectoryResponse is returned by GET /api/v1/gateway/integrations/{slug}/access-test
+// when neither user_id nor team is specified.
+type AccessTestDirectoryResponse struct {
+	Integration string           `json:"integration"`
+	RolePrefix  string           `json:"role_prefix"`
+	Users       []AccessTestUser `json:"users"`
+	Teams       []AccessTestTeam `json:"teams"`
+}
+
+// AccessTestConnectionResult describes one candidate connection's evaluation in the Access Tester.
+type AccessTestConnectionResult struct {
+	Name             string   `json:"name"`
+	Kind             string   `json:"kind"` // "personal" | "shared"
+	Label            string   `json:"label"`
+	Priority         int      `json:"priority"`
+	Enabled          bool     `json:"enabled"`
+	Ceiling          string   `json:"ceiling"`
+	AudienceMode     string   `json:"audience_mode"`
+	EffectiveRoles   []string `json:"effective_roles"`
+	AllowAutonomous  bool     `json:"allow_autonomous,omitempty"`
+	Qualified        bool     `json:"qualified"`
+	AdminOverride    bool     `json:"admin_override,omitempty"`
+	Connected        bool     `json:"connected"`
+	Status           string   `json:"status"` // "connected" | "not_connected" | "expired" | "error" | "org_managed" | "disabled"
+	IsWinner         bool     `json:"is_winner"`
+	WinningToolCount int      `json:"winning_tool_count"`
+	Reason           string   `json:"reason"`
+}
+
+// AccessTestToolResult describes one discovered tool's evaluation in the Access Tester.
+type AccessTestToolResult struct {
+	Name              string `json:"name"`
+	Class             string `json:"class"`
+	Enabled           bool   `json:"enabled"`
+	AlwaysAsk         bool   `json:"always_ask,omitempty"`
+	Allowed           bool   `json:"allowed"`
+	WinningConnection string `json:"winning_connection,omitempty"` // "personal" | "shared:<name>"
+	Reason            string `json:"reason"`
+}
+
+// AccessTestMemberSummary summarizes personal connection status across a team's members.
+type AccessTestMemberSummary struct {
+	Total     int `json:"total"`
+	Connected int `json:"connected"`
+	Missing   int `json:"missing"`
+}
+
+// AccessTestEvalResponse is returned by GET /api/v1/gateway/integrations/{slug}/access-test
+// when user_id or team is specified.
+type AccessTestEvalResponse struct {
+	Integration             string                       `json:"integration"`
+	RolePrefix              string                       `json:"role_prefix"`
+	SubjectType             string                       `json:"subject_type"` // "user" | "team"
+	User                    *AccessTestUser              `json:"user,omitempty"`
+	Team                    *AccessTestTeam              `json:"team,omitempty"`
+	Roles                   []string                     `json:"roles"`
+	CommonRoles             []string                     `json:"common_roles,omitempty"`
+	Teams                   []string                     `json:"teams"`
+	Connections             []AccessTestConnectionResult `json:"connections"`
+	OnboardingRequired      bool                         `json:"onboarding_required"`
+	OnboardingRequiredTeams []string                     `json:"onboarding_required_teams,omitempty"`
+	PersonalStatus          string                       `json:"personal_status"` // "connected" | "not_connected" | "expired" | "error" | "not_applicable" | "all_connected" | "partial"
+	MemberSummary           *AccessTestMemberSummary     `json:"member_summary,omitempty"`
+	Tools                   []AccessTestToolResult       `json:"tools"`
+}
+
+// TeamOnboardingOption represents one Member-Auth-enabled integration for team onboarding configuration.
+type TeamOnboardingOption struct {
+	Name     string `json:"name"`
+	Label    string `json:"label"`
+	Kind     string `json:"kind"`
+	Method   string `json:"method"`
+	Required bool   `json:"required"`
+}
+
+// TeamOnboardingResponse is returned by GET/PUT /api/v1/gateway/teams/{team}/onboarding.
+type TeamOnboardingResponse struct {
+	Team                  string                 `json:"team"`
+	Integrations          []string               `json:"integrations"`
+	AvailableIntegrations []TeamOnboardingOption `json:"available_integrations"`
 }
 
 // ToolCheckFailure names one tool blocking an App for a viewer or simulated Team.
@@ -169,6 +306,7 @@ type AuditEventRow struct {
 	UserID          *string   `json:"user_id,omitempty"`
 	UserEmail       string    `json:"user_email,omitempty"`
 	IntegrationName string    `json:"integration_name"`
+	ConnectionName  string    `json:"connection_name,omitempty"`
 	ToolName        string    `json:"tool_name"`
 	Via             string    `json:"via"` // "mcp" | "actor_mcp" | "app"
 	Outcome         string    `json:"outcome"`
@@ -208,7 +346,8 @@ type CallerIdentity struct {
 	OrgID  string
 	UserID string
 	Email  string
-	Role   string // "admin" | "member" | "bot"
-	Teams  []string
+	Role   string   // "admin" | "member" | "bot"
+	Teams  []string // Keycloak groups synced as Guild Teams
+	Roles  []string // Keycloak OIDC roles (e.g. "mcp:hubspot", "mcp:hubspot:extended")
 	IsBot  bool
 }

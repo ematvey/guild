@@ -33,9 +33,9 @@ func NewLLMProxy(store *Store) *LLMProxy {
 	}
 }
 
-// HandleModels serves GET /v1/models in OpenAI-compatible list format.
+// HandleModels serves GET /v1/models in OpenAI-compatible list format from the in-RAM snapshot.
 func (p *LLMProxy) HandleModels(w http.ResponseWriter, r *http.Request, caller *CallerIdentity) {
-	routes, err := p.store.ListModelRoutes(r.Context(), caller.OrgID, true)
+	routes, err := p.store.CachedModelRoutes(r.Context(), caller.OrgID, true)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal", "failed to list model routes")
 		return
@@ -78,7 +78,7 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 		writeJSONError(w, http.StatusBadRequest, "bad_request", "model is required")
 		return
 	}
-	route, err := p.store.FindModelRoute(r.Context(), caller.OrgID, requestedModel)
+	route, err := p.store.CachedFindModelRoute(r.Context(), caller.OrgID, requestedModel)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal", "failed to resolve model route")
 		return
@@ -98,7 +98,7 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 		}
 	}
 
-	proto, baseURL, apiKey, err := p.store.ResolveProvider(r.Context(), caller.OrgID, route.Provider)
+	proto, baseURL, apiKey, err := p.store.CachedResolveProvider(r.Context(), caller.OrgID, route.Provider)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "provider_not_found", fmt.Sprintf("provider %q is not configured", route.Provider))
 		return

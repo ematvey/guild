@@ -75,7 +75,20 @@ func main() {
 	}
 	allowPrivate := envOr("GUILD_MCP_ALLOW_PRIVATE", "1") == "1"
 
+	cacheRefresh := gateway.DefaultCacheRefreshInterval
+	if raw := strings.TrimSpace(os.Getenv("GUILD_GATEWAY_CACHE_REFRESH")); raw != "" {
+		if d, derr := time.ParseDuration(raw); derr == nil && d > 0 {
+			cacheRefresh = d
+		} else {
+			logger.Warn("invalid GUILD_GATEWAY_CACHE_REFRESH, using default", "value", raw, "default", cacheRefresh)
+		}
+	}
+
 	store := gateway.NewStore(pool, masterKey)
+	rolePrefix := envOr("GUILD_GATEWAY_ROLE_PREFIX", gateway.DefaultRolePrefix)
+	store.SetRolePrefix(rolePrefix)
+	store.StartCacheRefresh(rootCtx, cacheRefresh)
+
 	srvHandler := gateway.NewServer(store, gateway.ServerConfig{
 		InternalKey:     internalKey,
 		PublicOrigin:    envOr("GUILD_GATEWAY_PUBLIC_ORIGIN", os.Getenv("GUILD_API_URL")),
@@ -84,6 +97,7 @@ func main() {
 		OIDCRolesClaim:  envOr("GUILD_OIDC_ROLES_CLAIM", "realm_access.roles"),
 		OIDCAdminRole:   envOr("GUILD_OIDC_ADMIN_ROLE", "guild-admin"),
 		OIDCGroupsClaim: envOr("GUILD_OIDC_GROUPS_CLAIM", "groups"),
+		RolePrefix:      rolePrefix,
 		URLPolicy: mcp.URLPolicy{
 			AllowedHosts: allowedHosts,
 			AllowPrivate: allowPrivate,

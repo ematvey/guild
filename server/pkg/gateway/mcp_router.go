@@ -15,6 +15,7 @@ import (
 
 // MCPRouter serves curated Org & Personal MCP tools for Direct OIDC clients (`/mcp`, `/mcp/{slug}`),
 // Substrate Actors (`/internal/actor-mcp`), and safe read-only App functions.
+// Hot-path tool listing, resolution, and secret lookup read from Store's atomic in-RAM RuntimeSnapshot.
 type MCPRouter struct {
 	store     *Store
 	oauth     *OAuthManager
@@ -56,27 +57,36 @@ func classifyDefaultTool(name string, annotations map[string]any) string {
 	return "write"
 }
 
-// buildUpstreamHeaders constructs outbound auth headers for either a shared or per-user OAuth Integration.
-func (r *MCPRouter) buildUpstreamHeaders(
+// buildSharedConnectionHeaders constructs outbound auth headers for one named shared connection
+// using the in-RAM decrypted secret cache (0 Postgres queries on cache hit).
+func (r *MCPRouter) buildSharedConnectionHeaders(
 	ctx context.Context,
 	it *IntegrationRow,
+	conn *SharedConnectionRow,
 	caller *CallerIdentity,
-	forceRefresh bool,
 ) (map[string]string, error) {
-	if it.Mode == "per_user_oauth" {
-		if caller == nil || caller.IsBot || caller.UserID == "" {
-			return nil, fmt.Errorf("integration %q requires a verified human Member connection", it.Name)
-		}
-		return r.oauth.ResolveMemberHeaders(ctx, it.OrgID, caller.UserID, it.Name, forceRefresh)
+	connName := DefaultSharedConnName
+	if conn != nil && conn.Name != "" {
+		connName = conn.Name
 	}
-	secrets, err := r.store.LoadIntegrationSecrets(ctx, it.OrgID, it.Name)
+	secrets, err := r.store.CachedSharedSecrets(ctx, it.OrgID, it.Name, connName)
 	if err != nil {
 		return nil, err
 	}
+
+	// Merge integration-level config with connection-level config (connection config wins).
+	mergedCfg := map[string]any{}
+	for k, v := range it.Config {
+		mergedCfg[k] = v
+	}
+	if conn != nil {
+		for k, v := range conn.Config {
+			mergedCfg[k] = v
+		}
+	}
+
 	headers := map[string]string{}
-	// Allow explicit header_map in config (e.g. {"Authorization": "Bearer {{token}}"}),
-	// or direct well-known keys Authorization / X-Api-Key / Private-Token.
-	if rawMap, ok := it.Config["header_map"].(map[string]any); ok {
+	if rawMap, ok := mergedCfg["header_map"].(map[string]any); ok {
 		for hdr, rawTmpl := range rawMap {
 			tmpl, _ := rawTmpl.(string)
 			val := tmpl
@@ -104,9 +114,9 @@ func (r *MCPRouter) buildUpstreamHeaders(
 			}
 		}
 	}
-	// Pass verified human workspace identity header if configured for impersonating gateways.
+
 	if caller != nil && !caller.IsBot && caller.Email != "" {
-		if imp, _ := it.Config["impersonate_header"].(string); imp != "" {
+		if imp, _ := mergedCfg["impersonate_header"].(string); imp != "" {
 			headers[imp] = caller.Email
 		}
 	}
@@ -114,25 +124,106 @@ func (r *MCPRouter) buildUpstreamHeaders(
 }
 
 // ProbeIntegration tests connectivity to an Integration's MCP endpoint and updates discovered_tools.
-func (r *MCPRouter) ProbeIntegration(ctx context.Context, orgID, slug string, caller *CallerIdentity) ([]DiscoveredTool, error) {
+// If connName is non-empty, probes that named shared connection (or "personal"). Otherwise probes the
+// highest-priority enabled shared connection, or falls back to Member Auth / catalog preview.
+func (r *MCPRouter) ProbeIntegration(
+	ctx context.Context,
+	orgID, slug, connName string,
+	caller *CallerIdentity,
+) ([]DiscoveredTool, string, error) {
 	it, err := r.store.GetIntegration(ctx, orgID, slug)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if it == nil {
-		return nil, errors.New("integration not found")
+		return nil, "", errors.New("integration not found")
 	}
-	if it.URL == "" {
-		return nil, errors.New("integration URL is empty")
+
+	var (
+		targetURL  string
+		headers    map[string]string
+		probedConn string
+		useMember  bool
+	)
+
+	connName = strings.TrimSpace(connName)
+	if connName != "" {
+		if connName == "personal" || connName == MemberSecretScope {
+			if !it.MemberAuth.Enabled {
+				return nil, "", errors.New("personal authentication is not enabled on this integration")
+			}
+			useMember = true
+			probedConn = "personal"
+			targetURL = firstNonEmpty(it.MemberAuth.URLOverride, it.URL)
+		} else {
+			var found *SharedConnectionRow
+			for i := range it.SharedConnections {
+				if it.SharedConnections[i].Name == connName {
+					cp := it.SharedConnections[i]
+					found = &cp
+					break
+				}
+			}
+			if found == nil {
+				return nil, "", fmt.Errorf("shared connection %q not found", connName)
+			}
+			probedConn = "shared:" + found.Name
+			targetURL = firstNonEmpty(found.URLOverride, it.URL)
+			headers, err = r.buildSharedConnectionHeaders(ctx, it, found, caller)
+			if err != nil {
+				_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
+				return nil, probedConn, err
+			}
+		}
+	} else {
+		// Pick highest-priority enabled shared connection first (SharedConnections is sorted Priority DESC, Name ASC).
+		var best *SharedConnectionRow
+		for i := range it.SharedConnections {
+			if it.SharedConnections[i].Enabled {
+				cp := it.SharedConnections[i]
+				best = &cp
+				break
+			}
+		}
+		if best != nil {
+			probedConn = "shared:" + best.Name
+			targetURL = firstNonEmpty(best.URLOverride, it.URL)
+			headers, err = r.buildSharedConnectionHeaders(ctx, it, best, caller)
+			if err != nil {
+				_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
+				return nil, probedConn, err
+			}
+		} else if it.MemberAuth.Enabled {
+			useMember = true
+			probedConn = "personal"
+			targetURL = firstNonEmpty(it.MemberAuth.URLOverride, it.URL)
+		} else {
+			probedConn = "shared:" + DefaultSharedConnName
+			targetURL = it.URL
+			headers, err = r.buildSharedConnectionHeaders(ctx, it, nil, caller)
+			if err != nil {
+				_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
+				return nil, probedConn, err
+			}
+		}
 	}
-	if _, err := mcp.ValidateURL(ctx, it.URL, r.policy); err != nil {
+
+	if targetURL == "" {
+		return nil, probedConn, errors.New("integration URL is empty")
+	}
+	if _, err := mcp.ValidateURL(ctx, targetURL, r.policy); err != nil {
 		_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
-		return nil, err
+		return nil, probedConn, err
 	}
-	headers, err := r.buildUpstreamHeaders(ctx, it, caller, false)
-	if err != nil {
-		// For per-user OAuth integrations with no admin connection yet, fall back to catalog tool preview.
-		if it.Mode == "per_user_oauth" {
+
+	if useMember {
+		if caller != nil && !caller.IsBot && caller.UserID != "" {
+			headers, err = r.oauth.ResolveMemberHeaders(ctx, it.OrgID, caller.UserID, it.Name, false)
+		} else {
+			err = fmt.Errorf("integration %q requires a verified human Member connection", it.Name)
+		}
+		if err != nil {
+			// For Member-Auth-only integrations with no admin personal connection yet, fall back to catalog tool preview.
 			if cat, ok := LookupCatalog(it.Kind); ok && len(cat.ToolPreview) > 0 {
 				discovered := make([]DiscoveredTool, 0, len(cat.ToolPreview))
 				for _, tp := range cat.ToolPreview {
@@ -143,19 +234,19 @@ func (r *MCPRouter) ProbeIntegration(ctx context.Context, orgID, slug string, ca
 					})
 				}
 				_ = r.store.UpdateProbeResult(ctx, orgID, slug, "ok", "", discovered)
-				return discovered, nil
+				return discovered, "catalog_preview", nil
 			}
+			_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
+			return nil, probedConn, err
 		}
-		_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
-		return nil, err
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	_, tools, err := r.mcpClient.ListTools(probeCtx, it.URL, headers)
+	_, tools, err := r.mcpClient.ListTools(probeCtx, targetURL, headers)
 	if err != nil {
 		_ = r.store.UpdateProbeResult(ctx, orgID, slug, "error", err.Error(), nil)
-		return nil, err
+		return nil, probedConn, err
 	}
 	discovered := make([]DiscoveredTool, 0, len(tools))
 	for _, t := range tools {
@@ -167,11 +258,11 @@ func (r *MCPRouter) ProbeIntegration(ctx context.Context, orgID, slug string, ca
 		})
 	}
 	_ = r.store.UpdateProbeResult(ctx, orgID, slug, "ok", "", discovered)
-	return discovered, nil
+	return discovered, probedConn, nil
 }
 
 // ServeMCP handles MCP JSON-RPC 2.0 requests (initialize, notifications/initialized, ping,
-// tools/list, tools/call) scoped strictly to caller's Keycloak Teams, roles, and personal connections.
+// tools/list, tools/call) scoped strictly to caller's Keycloak Roles/Teams and personal connections.
 // If onlySlug is non-empty, only that single Integration is served.
 func (r *MCPRouter) ServeMCP(w http.ResponseWriter, req *http.Request, caller *CallerIdentity, onlySlug, via string) {
 	if req.Method != http.MethodPost {
@@ -234,41 +325,34 @@ func (r *MCPRouter) ServeMCP(w http.ResponseWriter, req *http.Request, caller *C
 }
 
 func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdentity, onlySlug string) ([]mcp.Tool, error) {
-	integrations, err := r.store.ListIntegrations(ctx, caller.OrgID)
+	integrations, err := r.store.CachedIntegrations(ctx, caller.OrgID)
 	if err != nil {
 		return nil, err
 	}
 	var conns map[string]MemberConnectionRow
 	if !caller.IsBot && caller.UserID != "" {
-		conns, _ = r.store.ListMemberConnections(ctx, caller.OrgID, caller.UserID)
+		conns, _ = r.store.GetCachedMemberConnections(ctx, caller.OrgID, caller.UserID)
 	}
 
+	prefix := r.store.RolePrefix()
 	out := []mcp.Tool{}
-	for i := range integrations {
-		it := &integrations[i]
+	for _, it := range integrations {
 		if !it.Enabled {
 			continue
 		}
 		if onlySlug != "" && it.Name != onlySlug {
 			continue
 		}
-		// Bots never receive per-user OAuth integrations.
-		if caller.IsBot && it.Mode == "per_user_oauth" {
-			continue
-		}
-		allowed, ceiling, _, _ := AudienceCeilingFor(it, caller.Role, caller.Teams)
-		if !allowed {
-			continue
-		}
-		if it.Mode == "per_user_oauth" {
-			mc, ok := conns[it.Name]
-			if !ok || mc.Status != "connected" {
-				continue
+		var mc *MemberConnectionRow
+		if conns != nil {
+			if row, ok := conns[it.Name]; ok {
+				cp := row
+				mc = &cp
 			}
 		}
 		for _, dt := range it.DiscoveredTools {
-			en, cls, _ := EffectiveToolPolicy(it, dt)
-			if !en || !ClassAllowed(cls, ceiling, caller.Role == "admin") {
+			res := ResolveToolCandidate(it, dt, caller, mc, prefix)
+			if !res.Allowed {
 				continue
 			}
 			schema := dt.InputSchema
@@ -283,7 +367,10 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 				Name:        toolName,
 				Description: fmt.Sprintf("[%s] %s", it.Label, dt.Description),
 				InputSchema: schema,
-				Annotations: map[string]any{"guildClass": cls},
+				Annotations: map[string]any{
+					"guildClass":      res.ToolClass,
+					"guildConnection": res.ConnectionLabel,
+				},
 			})
 		}
 	}
@@ -292,24 +379,22 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 
 func (r *MCPRouter) resolveIntegrationTool(ctx context.Context, orgID, onlySlug, toolName string) (*IntegrationRow, string, error) {
 	if onlySlug != "" {
-		it, err := r.store.GetIntegration(ctx, orgID, onlySlug)
+		it, err := r.store.CachedIntegration(ctx, orgID, onlySlug)
 		return it, toolName, err
 	}
-	integrations, err := r.store.ListIntegrations(ctx, orgID)
+	integrations, err := r.store.CachedIntegrations(ctx, orgID)
 	if err != nil {
 		return nil, "", err
 	}
 	// Match longest "<slug>_" or "<slug>__" prefix first.
 	var best *IntegrationRow
 	var rawTool string
-	for i := range integrations {
-		it := &integrations[i]
+	for _, it := range integrations {
 		for _, sep := range []string{"__", "_"} {
 			prefix := it.Name + sep
 			if strings.HasPrefix(toolName, prefix) && len(toolName) > len(prefix) {
 				if best == nil || len(it.Name) > len(best.Name) {
-					cp := *it
-					best = &cp
+					best = it
 					rawTool = toolName[len(prefix):]
 				}
 			}
@@ -333,12 +418,10 @@ func (r *MCPRouter) callToolForCaller(
 	if it == nil || !it.Enabled {
 		return nil, -32602, fmt.Sprintf("unknown or disabled tool %q", namespacedName)
 	}
-	if caller.IsBot && it.Mode == "per_user_oauth" {
-		return nil, -32602, fmt.Sprintf("integration %q is restricted to verified human members", it.Name)
-	}
-	allowed, ceiling, _, _ := AudienceCeilingFor(it, caller.Role, caller.Teams)
-	if !allowed {
-		return nil, -32602, fmt.Sprintf("caller does not have access to integration %q", it.Name)
+
+	var mc *MemberConnectionRow
+	if !caller.IsBot && caller.UserID != "" && it.MemberAuth.Enabled {
+		mc, _ = r.store.GetCachedMemberConnection(ctx, caller.OrgID, caller.UserID, it.Name)
 	}
 
 	var matched *DiscoveredTool
@@ -352,18 +435,32 @@ func (r *MCPRouter) callToolForCaller(
 	if matched != nil {
 		toolMeta = *matched
 	}
-	en, cls, _ := EffectiveToolPolicy(it, toolMeta)
-	if !en {
-		return nil, -32602, fmt.Sprintf("tool %q is disabled", rawTool)
+
+	resolution := ResolveToolCandidate(it, toolMeta, caller, mc, r.store.RolePrefix())
+	if !resolution.Allowed {
+		if resolution.NeedsReconnect || resolution.NeedsConnection {
+			return map[string]any{
+				"content": []mcp.ContentBlock{{Type: "text", Text: resolution.Reason}},
+				"isError": true,
+			}, 0, ""
+		}
+		return nil, -32602, resolution.Reason
 	}
-	if !ClassAllowed(cls, ceiling, caller.Role == "admin") {
-		return nil, -32602, fmt.Sprintf("caller ceiling (%s) does not allow %s-class tool %q", ceiling, cls, rawTool)
+
+	targetURL := resolution.UpstreamURL
+	if targetURL == "" {
+		return nil, -32602, fmt.Sprintf("integration %q has no upstream URL configured", it.Name)
 	}
-	if _, err := mcp.ValidateURL(ctx, it.URL, r.policy); err != nil {
+	if _, err := mcp.ValidateURL(ctx, targetURL, r.policy); err != nil {
 		return nil, -32602, err.Error()
 	}
 
-	headers, err := r.buildUpstreamHeaders(ctx, it, caller, false)
+	var headers map[string]string
+	if resolution.UsePersonal {
+		headers, err = r.oauth.ResolveMemberHeaders(ctx, it.OrgID, caller.UserID, it.Name, false)
+	} else {
+		headers, err = r.buildSharedConnectionHeaders(ctx, it, resolution.SharedConn, caller)
+	}
 	if err != nil {
 		return map[string]any{
 			"content": []mcp.ContentBlock{{Type: "text", Text: err.Error()}},
@@ -373,12 +470,12 @@ func (r *MCPRouter) callToolForCaller(
 
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	res, err := r.mcpClient.CallTool(callCtx, it.URL, headers, rawTool, args)
-	if err != nil && it.Mode == "per_user_oauth" {
+	res, err := r.mcpClient.CallTool(callCtx, targetURL, headers, rawTool, args)
+	if err != nil && resolution.UsePersonal {
 		var statusErr *mcp.HTTPStatusError
 		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
-			if refreshed, rerr := r.buildUpstreamHeaders(callCtx, it, caller, true); rerr == nil {
-				res, err = r.mcpClient.CallTool(callCtx, it.URL, refreshed, rawTool, args)
+			if refreshed, rerr := r.oauth.ResolveMemberHeaders(callCtx, it.OrgID, caller.UserID, it.Name, true); rerr == nil {
+				res, err = r.mcpClient.CallTool(callCtx, targetURL, refreshed, rawTool, args)
 			}
 		}
 	}
@@ -391,7 +488,8 @@ func (r *MCPRouter) callToolForCaller(
 	latency := int(time.Since(start).Milliseconds())
 	if err != nil {
 		r.store.RecordAudit(ctx, AuditEventRow{
-			OrgID: caller.OrgID, UserID: uidPtr, IntegrationName: it.Name, ToolName: rawTool,
+			OrgID: caller.OrgID, UserID: uidPtr, IntegrationName: it.Name,
+			ConnectionName: resolution.ConnectionLabel, ToolName: rawTool,
 			Via: via, Outcome: "error", LatencyMs: latency, ErrorText: err.Error(),
 		})
 		return map[string]any{
@@ -404,7 +502,8 @@ func (r *MCPRouter) callToolForCaller(
 		outcome = "tool_error"
 	}
 	r.store.RecordAudit(ctx, AuditEventRow{
-		OrgID: caller.OrgID, UserID: uidPtr, IntegrationName: it.Name, ToolName: rawTool,
+		OrgID: caller.OrgID, UserID: uidPtr, IntegrationName: it.Name,
+		ConnectionName: resolution.ConnectionLabel, ToolName: rawTool,
 		Via: via, Outcome: outcome, LatencyMs: latency,
 	})
 	blocks := res.Blocks
@@ -432,8 +531,9 @@ type AppToolCheckResult struct {
 }
 
 // CheckAppTool validates whether (integration, tool) is accessible AND safe (`read`-class && !always_ask) for caller.
+// Reads from Store's in-RAM snapshot and short-TTL member cache without querying Postgres on cache hit.
 func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, integration, tool string) (*AppToolCheckResult, error) {
-	it, err := r.store.GetIntegration(ctx, caller.OrgID, integration)
+	it, err := r.store.CachedIntegration(ctx, caller.OrgID, integration)
 	if err != nil {
 		return nil, err
 	}
@@ -443,13 +543,7 @@ func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, in
 			Available: false, Reason: fmt.Sprintf("integration %q is not enabled", integration),
 		}, nil
 	}
-	allowed, ceiling, _, _ := AudienceCeilingFor(it, caller.Role, caller.Teams)
-	if !allowed {
-		return &AppToolCheckResult{
-			Integration: integration, Tool: tool, RawName: tool, IntegrationLabel: it.Label,
-			Available: false, Reason: fmt.Sprintf("your teams do not have access to %s", it.Label),
-		}, nil
-	}
+
 	var found *DiscoveredTool
 	for j := range it.DiscoveredTools {
 		if it.DiscoveredTools[j].Name == tool {
@@ -463,6 +557,7 @@ func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, in
 			Available: false, Reason: fmt.Sprintf("tool %q not found on %s", tool, it.Label),
 		}, nil
 	}
+
 	en, cls, ask := EffectiveToolPolicy(it, *found)
 	res := &AppToolCheckResult{
 		Integration: integration, Tool: tool, RawName: tool, IntegrationLabel: it.Label,
@@ -476,18 +571,22 @@ func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, in
 		res.Reason = "apps may only use safe read-only tools without confirmations"
 		return res, nil
 	}
-	if !ClassAllowed(cls, ceiling, caller.Role == "admin") {
-		res.Reason = fmt.Sprintf("access ceiling (%s) does not permit %s", ceiling, tool)
-		return res, nil
+
+	var mc *MemberConnectionRow
+	if !caller.IsBot && caller.UserID != "" && it.MemberAuth.Enabled {
+		mc, _ = r.store.GetCachedMemberConnection(ctx, caller.OrgID, caller.UserID, it.Name)
 	}
-	if it.Mode == "per_user_oauth" {
-		mc, _ := r.store.GetMemberConnection(ctx, caller.OrgID, caller.UserID, it.Name)
-		if mc == nil || mc.Status != "connected" {
+	resolved := ResolveToolCandidate(it, *found, caller, mc, r.store.RolePrefix())
+	if !resolved.Allowed {
+		if resolved.NeedsConnection || resolved.NeedsReconnect {
 			res.NeedsConnection = true
-			res.Reason = fmt.Sprintf("connect your %s account in Connections to use this app", it.Label)
+			res.Reason = resolved.Reason
 			return res, nil
 		}
+		res.Reason = resolved.Reason
+		return res, nil
 	}
+
 	res.Available = true
 	return res, nil
 }

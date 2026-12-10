@@ -420,6 +420,7 @@ func (h *Handler) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	accessClaims := ParseAccessTokenClaims(oidcCfg, tokenBody.AccessToken, idClaims.Subject, time.Now())
 	role := ExtractRole(oidcCfg.RolesClaim, oidcCfg.AdminRole, idClaims.Raw, accessClaims, userinfo)
+	oidcRoles := ExtractAllRoles(oidcCfg.RolesClaim, idClaims.Raw, accessClaims, userinfo)
 	groups, hasGroups := ExtractGroups(oidcCfg.GroupsClaim, idClaims.Raw, accessClaims, userinfo)
 
 	encRefresh, err := crypto.EncryptSecret(h.masterKey, tokenBody.RefreshToken)
@@ -441,6 +442,7 @@ func (h *Handler) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		DisplayName:           displayName,
 		AvatarURL:             avatarURL,
 		Role:                  role,
+		OIDCRoles:             oidcRoles,
 		Groups:                groups,
 		HasGroups:             hasGroups,
 		TokenEndpoint:         disc.TokenEndpoint,

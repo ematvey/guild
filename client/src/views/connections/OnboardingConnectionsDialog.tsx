@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { ExternalLink, Plug } from "lucide-react";
+import { ExternalLink, KeyRound, Plug } from "lucide-react";
 import { toast } from "sonner";
+import type { MemberConnection } from "@guild/wire/rest";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import {
@@ -15,6 +16,14 @@ import { startConnectionOAuth } from "./connections-api";
 import { useMemberConnections } from "./connections-store";
 
 const DISMISS_KEY = "guild.onboarding.connections.dismissed";
+
+function isPersonalCapable(conn: MemberConnection): boolean {
+  return (
+    conn.mode === "per_user_oauth" ||
+    (conn.mode as string) === "both" ||
+    (conn.auth_method !== undefined && conn.auth_method !== "shared")
+  );
+}
 
 export function OnboardingConnectionsDialog({
   onOpenConnections,
@@ -33,7 +42,7 @@ export function OnboardingConnectionsDialog({
   });
   const [busySlug, setBusySlug] = useState<string | null>(null);
 
-  const missing = connections.filter((c) => c.mode === "per_user_oauth" && c.required && c.status !== "connected");
+  const missing = connections.filter((c) => isPersonalCapable(c) && c.required && c.status !== "connected");
   const open = !suppress && loaded && !dismissed && requiredMissingCount > 0 && missing.length > 0;
 
   const dismiss = () => {
@@ -84,7 +93,17 @@ export function OnboardingConnectionsDialog({
                   <p className="text-xs text-muted-foreground">For teams: {conn.required_teams.join(", ")}</p>
                 )}
               </div>
-              {conn.oauth_configured ? (
+              {conn.auth_method === "personal_token" ? (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    dismiss();
+                    onOpenConnections();
+                  }}
+                >
+                  <KeyRound className="size-3.5" /> Add token
+                </Button>
+              ) : conn.oauth_configured ? (
                 <Button
                   size="sm"
                   disabled={busySlug === conn.integration}

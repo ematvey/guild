@@ -54,6 +54,14 @@ function StatusIndicator({ conn }: { conn: MemberConnection }) {
   );
 }
 
+function isPersonalCapable(conn: MemberConnection): boolean {
+  return (
+    conn.mode === "per_user_oauth" ||
+    (conn.mode as string) === "both" ||
+    (conn.auth_method !== undefined && conn.auth_method !== "shared")
+  );
+}
+
 function ConnectionRow({ conn, onChanged }: { conn: MemberConnection; onChanged: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [showManual, setShowManual] = useState(false);
@@ -111,6 +119,9 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnection; onChanged:
     conn.required && conn.required_teams?.length ? `for ${conn.required_teams.join(", ")}` : null,
   ].filter(Boolean);
 
+  const personalCapable = isPersonalCapable(conn);
+  const isPersonalTokenOnly = conn.auth_method === "personal_token";
+
   return (
     <li className="py-3">
       <div className="flex items-start gap-3">
@@ -121,29 +132,44 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnection; onChanged:
               <span className="truncate text-sm font-medium text-foreground">{conn.label}</span>
               <StatusIndicator conn={conn} />
             </div>
-            {conn.mode === "per_user_oauth" && (
+            {personalCapable && (
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                {conn.oauth_configured && (
+                {isPersonalTokenOnly ? (
                   <Button
                     size="sm"
                     variant={conn.status === "connected" ? "outline" : "default"}
                     className="h-7 px-2.5 text-xs"
                     disabled={busy}
-                    onClick={() => void startOAuth()}
+                    onClick={() => setShowManual((v) => !v)}
                   >
-                    <ExternalLink className="size-3" />
-                    {conn.status === "connected" ? "Reconnect" : "Connect"}
+                    <KeyRound className="size-3" />
+                    {conn.status === "connected" ? "Update token" : "Add token"}
                   </Button>
+                ) : (
+                  <>
+                    {conn.oauth_configured && (
+                      <Button
+                        size="sm"
+                        variant={conn.status === "connected" ? "outline" : "default"}
+                        className="h-7 px-2.5 text-xs"
+                        disabled={busy}
+                        onClick={() => void startOAuth()}
+                      >
+                        <ExternalLink className="size-3" />
+                        {conn.status === "connected" ? "Reconnect" : "Connect"}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs text-muted-foreground"
+                      disabled={busy}
+                      onClick={() => setShowManual((v) => !v)}
+                    >
+                      <KeyRound className="size-3" /> Token
+                    </Button>
+                  </>
                 )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 px-2 text-xs text-muted-foreground"
-                  disabled={busy}
-                  onClick={() => setShowManual((v) => !v)}
-                >
-                  <KeyRound className="size-3" /> Token
-                </Button>
                 {conn.status === "connected" && (
                   <Button
                     size="sm"
@@ -232,15 +258,15 @@ export function ConnectionsPage() {
       [
         {
           label: "Required for your teams",
-          items: filtered.filter((c) => c.mode === "per_user_oauth" && c.required),
+          items: filtered.filter((c) => isPersonalCapable(c) && c.required),
         },
         {
           label: "Personal integrations",
-          items: filtered.filter((c) => c.mode === "per_user_oauth" && !c.required),
+          items: filtered.filter((c) => isPersonalCapable(c) && !c.required),
         },
         {
           label: "Shared by your organization",
-          items: filtered.filter((c) => c.mode === "shared"),
+          items: filtered.filter((c) => !isPersonalCapable(c)),
         },
       ].filter((g) => g.items.length > 0),
     [filtered],

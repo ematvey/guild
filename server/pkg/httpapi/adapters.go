@@ -213,7 +213,8 @@ func (a *hubSessionValidatorAdapter) ValidateSession(ctx context.Context, sessio
 	var expiresAt time.Time
 	err := a.authStore.Pool().QueryRow(ctx,
 		`SELECT u.id::text, u.org_id::text, u.email, u.role, u.identity_type, u.display_name, u.avatar_url,
-		        u.onboarded_at, u.auth_generation, u.oidc_issuer, u.oidc_subject, s.auth_generation, s.expires_at
+		        u.onboarded_at, u.auth_generation, u.oidc_issuer, u.oidc_subject, COALESCE(u.oidc_roles, '{}'),
+		        s.auth_generation, s.expires_at
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
 		 WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
@@ -221,7 +222,7 @@ func (a *hubSessionValidatorAdapter) ValidateSession(ctx context.Context, sessio
 		sessionHash,
 	).Scan(
 		&u.ID, &u.OrgID, &u.Email, &u.Role, &u.IdentityType, &u.DisplayName, &u.AvatarURL,
-		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &sessGen, &expiresAt,
+		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &u.OIDCRoles, &sessGen, &expiresAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, time.Time{}, errors.New("invalid or expired session")
@@ -1167,6 +1168,7 @@ func buildSnapshotProviders(
 				Email:  u.Email,
 				Role:   u.Role,
 				Teams:  memberTeamsFromDB(ctx, pool, orgID, userID),
+				Roles:  u.OIDCRoles,
 			})
 			if err != nil || sum == nil {
 				return 0, json.RawMessage("[]"), nil
