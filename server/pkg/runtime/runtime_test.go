@@ -9377,3 +9377,207 @@ func TestNonemptyToolAllowlistAppliedToInternalMCPServers(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoCompactionMidTurnPersistsEventAndUpdatesContextOccupancy(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var attempts atomic.Int32
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		attempt := attempts.Add(1)
+
+		// Emit ContextOccupancy + mid-turn CompactionCompleted on seq 1 & 2, then drop stream
+		// on attempt 1 so reconnect verifies idempotent compaction event persistence.
+		if st.GetResumeAfterSeq() < 1 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ContextOccupancy{
+					ContextOccupancy: &harnesspb.ContextOccupancy{
+						SessionId:      "sess-auto-rt",
+						OccupiedTokens: 1200,
+						ContextLimit:   128000,
+						Model:          "claude-sonnet-4",
+					},
+				},
+			})
+		}
+		if st.GetResumeAfterSeq() < 2 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_CompactionCompleted{
+					CompactionCompleted: &harnesspb.CompactionCompleted{
+						Compacted:    true,
+						Summary:      "Auto-compacted 40 turns into concise summary",
+						TokensBefore: 112000,
+						TokensAfter:  1200,
+					},
+				},
+			})
+		}
+		if attempt == 1 {
+			return status.Error(codes.Unavailable, "transient drop after auto-compaction")
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    3,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "continued cleanly after auto-compaction",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "long turn triggering auto-compaction",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// 1. Exactly one durable "compaction" event persisted in thread_events with auto=true and token counts.
+	rows, err := f.pool.Query(ctx, `SELECT payload FROM thread_events WHERE chat_id = $1::uuid AND type = 'compaction'`, chat.ID)
+	if err != nil {
+		t.Fatalf("query compaction events: %v", err)
+	}
+	defer rows.Close()
+	var events []map[string]any
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("scan event: %v", err)
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(raw, &doc)
+		events = append(events, doc)
+	}
+	if len(events) != 1 {
+		t.Fatalf("expected exactly 1 durable compaction event, got %d (%+v)", len(events), events)
+	}
+	ev := events[0]
+	if ev["summary"] != "Auto-compacted 40 turns into concise summary" || ev["auto"] != true {
+		t.Fatalf("unexpected auto-compaction event payload: %+v", ev)
+	}
+	if int(ev["before_tokens"].(float64)) != 112000 || int(ev["after_tokens"].(float64)) != 1200 {
+		t.Fatalf("unexpected before/after tokens in event: %+v", ev)
+	}
+
+	// 2. chats.context_occupied_tokens & context_limit_tokens updated to post-compaction occupancy.
+	var occupied, limit int
+	if err := f.pool.QueryRow(ctx, `SELECT context_occupied_tokens, context_limit_tokens FROM chats WHERE id = $1::uuid`, chat.ID).Scan(&occupied, &limit); err != nil {
+		t.Fatalf("query chat context occupancy: %v", err)
+	}
+	if occupied != 1200 || limit != 128000 {
+		t.Fatalf("expected chats context occupancy=1200/128000, got %d/%d", occupied, limit)
+	}
+
+	// 3. runStreamHub published a "compaction" event for headless SSE clients.
+	backlog, _, unsub, _ := f.rt.SubscribeRunEvents(cmd.ID, 0)
+	defer unsub()
+	sawRunCompaction := false
+	for _, bev := range backlog {
+		if bev.Event == "compaction" && bev.Data["auto"] == true {
+			sawRunCompaction = true
+		}
+	}
+	if !sawRunCompaction {
+		t.Fatalf("expected runStreamHub to contain auto compaction event, backlog=%+v", backlog)
+	}
+}
+
+func TestCompactionStatusSurvivesServerRestart(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		if cs := first.GetCompactSession(); cs != nil {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: cs.GetTurnId(),
+				Event: &harnesspb.ServerFrame_CompactionCompleted{
+					CompactionCompleted: &harnesspb.CompactionCompleted{
+						Compacted:    true,
+						Summary:      "Durable manual compaction summary",
+						TokensBefore: 34000,
+						TokensAfter:  1400,
+					},
+				},
+			})
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: cs.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "Durable manual compaction summary",
+					},
+				},
+			})
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq: 1,
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "seeded turn",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "seed thread actor",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	res1, err := f.rt.Compact(ctx, f.orgID, f.alice.ID, chat.ID)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if res1 == nil || !res1.Compacted || res1.TaskID == "" {
+		t.Fatalf("unexpected Compact result: %+v", res1)
+	}
+
+	// Simulate a full server restart: construct a fresh Runtime with an empty in-memory compactionCache.
+	rtRestarted := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rtRestarted.Close() })
+
+	res2, err := rtRestarted.CompactionStatus(ctx, chat.ID, res1.TaskID)
+	if err != nil {
+		t.Fatalf("CompactionStatus after restart: %v", err)
+	}
+	if res2 == nil || !res2.OK || res2.Status != "compacted" || !res2.Compacted {
+		t.Fatalf("unexpected CompactionStatus after restart: %+v", res2)
+	}
+	if res2.Summary != "Durable manual compaction summary" || res2.BeforeTokens == nil || *res2.BeforeTokens != 34000 || res2.AfterTokens == nil || *res2.AfterTokens != 1400 {
+		t.Fatalf("unexpected CompactionStatus details after restart: %+v", res2)
+	}
+	if res2.Seq != res1.Seq {
+		t.Fatalf("expected matching event seq %d after restart, got %d", res1.Seq, res2.Seq)
+	}
+}

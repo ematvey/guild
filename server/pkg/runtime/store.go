@@ -2347,6 +2347,52 @@ func (s *Store) UpdateChatContextOccupancy(ctx context.Context, chatID, sessionI
 	})
 }
 
+// LookupCompactionEvent loads a persisted compaction event from thread_events by
+// deterministic event ID or payload task_id so CompactionStatus survives server restarts.
+func (s *Store) LookupCompactionEvent(ctx context.Context, chatID, eventID, taskID string) (*threads.CompactionResult, error) {
+	if s == nil || s.pool == nil || !crypto.IsUUID(chatID) {
+		return nil, nil
+	}
+	var seq int64
+	var rawEvent []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT seq, payload
+		FROM thread_events
+		WHERE chat_id = $1::uuid
+		  AND type = 'compaction'
+		  AND (id = $2::uuid OR payload->>'task_id' = $3)
+		ORDER BY seq DESC
+		LIMIT 1
+	`, chatID, eventID, taskID).Scan(&seq, &rawEvent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Summary      string `json:"summary"`
+		BeforeTokens *int   `json:"before_tokens"`
+		AfterTokens  *int   `json:"after_tokens"`
+		TaskID       string `json:"task_id"`
+	}
+	_ = json.Unmarshal(rawEvent, &doc)
+	tid := doc.TaskID
+	if tid == "" {
+		tid = taskID
+	}
+	return &threads.CompactionResult{
+		OK:           true,
+		Status:       "compacted",
+		TaskID:       tid,
+		Compacted:    true,
+		BeforeTokens: doc.BeforeTokens,
+		AfterTokens:  doc.AfterTokens,
+		Summary:      doc.Summary,
+		Seq:          seq,
+	}, nil
+}
+
 // ResolvePrincipal loads verified user identity and team memberships from PostgreSQL.
 func (s *Store) ResolvePrincipal(ctx context.Context, orgID, userID string) (*PrincipalInfo, error) {
 	info := &PrincipalInfo{

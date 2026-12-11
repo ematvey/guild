@@ -1099,6 +1099,26 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 			}
 		}
 
+		// Proactive auto-compaction before calling the model when context occupancy
+		// approaches contextLimit (guarded per step so it never loops).
+		autoCompactedThisStep := false
+		overflowRetriedThisStep := false
+		if contextLimit > 0 && len(history) > 2 {
+			reserve := autoCompactionReserveTokens(contextLimit)
+			threshold := contextLimit - reserve
+			currentTokens := estimateHistoryTokens(history) + estimateTextTokens(systemPrompt)
+			if lastOccupied > currentTokens {
+				currentTokens = lastOccupied
+			}
+			if currentTokens >= threshold {
+				autoCompactedThisStep = true
+				if newHist, newOcc, ok := s.runInTurnCompaction(turnCtx, turn, sess, history, currentTokens, contextLimit, false, traceHeaders); ok {
+					history = newHist
+					lastOccupied = newOcc
+				}
+			}
+		}
+
 		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
 			PhaseChanged: &harnesspb.PhaseChanged{
 				Phase:  harnesspb.TurnPhase_TURN_PHASE_WORKING,
@@ -1106,44 +1126,67 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 			},
 		}})
 
-		reqMsgs := make([]ChatMessage, 0, len(history)+1)
-		if strings.TrimSpace(systemPrompt) != "" {
-			reqMsgs = append(reqMsgs, ChatMessage{Role: "system", Text: systemPrompt})
-		}
-		reqMsgs = append(reqMsgs, history...)
-
 		partID := fmt.Sprintf("step-%d", step+1)
 		var streamedText, streamedThinking bool
 		tools := s.buildToolDefs(subagentsEnabled)
 
-		resp, err := s.llm.StreamChatCompletion(
-			turnCtx,
-			sess.GatewayBaseURL,
-			sess.ModelRoute,
-			reqMsgs,
-			tools,
-			traceHeaders,
-			LLMStreamCallbacks{
-				OnThinkingDelta: func(delta string) {
-					streamedThinking = true
-					turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ThinkingDelta{
-						ThinkingDelta: &harnesspb.ThinkingDelta{
-							PartId: partID,
-							Delta:  delta,
-						},
-					}})
+		var resp *LLMResponse
+		var err error
+		for {
+			reqMsgs := make([]ChatMessage, 0, len(history)+1)
+			if strings.TrimSpace(systemPrompt) != "" {
+				reqMsgs = append(reqMsgs, ChatMessage{Role: "system", Text: systemPrompt})
+			}
+			reqMsgs = append(reqMsgs, history...)
+
+			streamedText = false
+			streamedThinking = false
+			resp, err = s.llm.StreamChatCompletion(
+				turnCtx,
+				sess.GatewayBaseURL,
+				sess.ModelRoute,
+				reqMsgs,
+				tools,
+				traceHeaders,
+				LLMStreamCallbacks{
+					OnThinkingDelta: func(delta string) {
+						streamedThinking = true
+						turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ThinkingDelta{
+							ThinkingDelta: &harnesspb.ThinkingDelta{
+								PartId: partID,
+								Delta:  delta,
+							},
+						}})
+					},
+					OnTextDelta: func(delta string) {
+						streamedText = true
+						turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TextDelta{
+							TextDelta: &harnesspb.TextDelta{
+								PartId: partID,
+								Delta:  delta,
+							},
+						}})
+					},
 				},
-				OnTextDelta: func(delta string) {
-					streamedText = true
-					turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TextDelta{
-						TextDelta: &harnesspb.TextDelta{
-							PartId: partID,
-							Delta:  delta,
-						},
-					}})
-				},
-			},
-		)
+			)
+			if err != nil && !turn.cancelled.Load() && turnCtx.Err() == nil && isContextOverflowError(err) && !overflowRetriedThisStep {
+				overflowRetriedThisStep = true
+				beforeTok := lastOccupied
+				if est := estimateHistoryTokens(history) + estimateTextTokens(systemPrompt); est > beforeTok {
+					beforeTok = est
+				}
+				if contextLimit > beforeTok {
+					beforeTok = contextLimit
+				}
+				if newHist, newOcc, ok := s.runInTurnCompaction(turnCtx, turn, sess, history, beforeTok, contextLimit, true, traceHeaders); ok {
+					history = newHist
+					lastOccupied = newOcc
+					continue
+				}
+			}
+			break
+		}
+		_ = autoCompactedThisStep
 		if err != nil {
 			if turn.cancelled.Load() || errors.Is(turnCtx.Err(), context.Canceled) {
 				emitCancel()
@@ -1244,7 +1287,7 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 				Role:       "tool",
 				ToolCallID: tc.ID,
 				Name:       tc.Function.Name,
-				Text:       toolContent,
+				Text:       boundToolResultForHistory(toolContent),
 			})
 		}
 
@@ -1335,30 +1378,12 @@ func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.Co
 	if tokensBefore <= 0 {
 		tokensBefore = estimateHistoryTokens(sess.Messages)
 	}
-
-	var sysPrompt strings.Builder
-	sysPrompt.WriteString("You are compacting a conversation history so the assistant can continue seamlessly with minimal token usage. ")
-	sysPrompt.WriteString("Produce a concise, faithful summary preserving key facts, decisions, tool outputs, identifiers, constraints, and pending work.")
-	if extra := strings.TrimSpace(req.GetInstructions()); extra != "" {
-		sysPrompt.WriteString("\n\nAdditional focus instructions:\n")
-		sysPrompt.WriteString(extra)
+	contextLimit := sess.MaxContextTokens
+	if contextLimit <= 0 {
+		contextLimit = s.defaultContextWindow
 	}
 
-	transcript := renderTranscriptForCompaction(sess.Messages)
-	compactMsgs := []ChatMessage{
-		{Role: "system", Text: sysPrompt.String()},
-		{Role: "user", Text: "Summarize the following conversation history:\n\n" + transcript},
-	}
-
-	resp, err := s.llm.StreamChatCompletion(
-		turnCtx,
-		sess.GatewayBaseURL,
-		sess.ModelRoute,
-		compactMsgs,
-		nil,
-		traceHeaders,
-		LLMStreamCallbacks{},
-	)
+	res, err := s.compactHistory(turnCtx, turn, sess, sess.Messages, tokensBefore, contextLimit, req.GetInstructions(), false, false, traceHeaders)
 	if err != nil {
 		if turn.cancelled.Load() || errors.Is(turnCtx.Err(), context.Canceled) {
 			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
@@ -1369,6 +1394,10 @@ func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.Co
 			}})
 			return
 		}
+		errCode := "compaction_error"
+		if errors.Is(err, errEmptyCompactionSummary) {
+			errCode = "compaction_empty_summary"
+		}
 		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CompactionCompleted{
 			CompactionCompleted: &harnesspb.CompactionCompleted{
 				Compacted: false,
@@ -1378,89 +1407,35 @@ func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.Co
 		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
 			TurnCompleted: &harnesspb.TurnCompleted{
 				Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
-				ErrorCode:    "compaction_error",
+				ErrorCode:    errCode,
 				ErrorMessage: err.Error(),
 			},
 		}})
 		return
 	}
 
-	modelName := resp.Model
-	if modelName == "" {
-		modelName = sess.ModelRoute
-	}
-	if resp.Usage != nil {
-		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_UsageReport{
-			UsageReport: &harnesspb.UsageReport{
-				InputTokens:     resp.Usage.PromptTokens,
-				OutputTokens:    resp.Usage.CompletionTokens,
-				CachedTokens:    resp.Usage.CachedTokens,
-				ReasoningTokens: resp.Usage.ReasoningTokens,
-				Model:           modelName,
-			},
-		}})
-	}
-
-	summary := strings.TrimSpace(resp.Text)
-	if summary == "" {
-		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CompactionCompleted{
-			CompactionCompleted: &harnesspb.CompactionCompleted{
-				Compacted: false,
-				Reason:    "compaction model returned empty summary",
-			},
-		}})
-		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
-			TurnCompleted: &harnesspb.TurnCompleted{
-				Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
-				ErrorCode:    "compaction_empty_summary",
-				ErrorMessage: "compaction model returned empty summary",
-			},
-		}})
-		return
-	}
-
-	compactedHistory := []ChatMessage{
-		{
-			Role: "user",
-			Text: "[Compacted Conversation Summary]\n" + summary,
-		},
-		{
-			Role: "assistant",
-			Text: "Understood. I have the compacted conversation context and am ready to continue.",
-		},
-	}
-
-	tokensAfter := estimateHistoryTokens(compactedHistory)
-	if resp.Usage != nil && resp.Usage.CompletionTokens > 0 && int32(resp.Usage.CompletionTokens) < tokensBefore {
-		tokensAfter = int32(resp.Usage.CompletionTokens)
-	}
-	contextLimit := sess.MaxContextTokens
-	if contextLimit <= 0 {
-		contextLimit = s.defaultContextWindow
-	}
-
-	s.commitHistory(compactedHistory, tokensAfter, true)
+	s.commitHistory(res.CompactedHistory, res.TokensAfter, true)
 
 	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ContextOccupancy{
 		ContextOccupancy: &harnesspb.ContextOccupancy{
 			SessionId:      sess.SessionID,
-			OccupiedTokens: tokensAfter,
+			OccupiedTokens: res.TokensAfter,
 			ContextLimit:   contextLimit,
-			Model:          modelName,
+			Model:          res.ModelName,
 		},
 	}})
 	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CompactionCompleted{
 		CompactionCompleted: &harnesspb.CompactionCompleted{
 			Compacted:    true,
-			Summary:      summary,
-			TokensBefore: tokensBefore,
-			TokensAfter:  tokensAfter,
+			Summary:      res.Summary,
+			TokensBefore: res.TokensBefore,
+			TokensAfter:  res.TokensAfter,
 		},
 	}})
 	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
 		TurnCompleted: &harnesspb.TurnCompleted{
 			Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
-			FinalText: summary,
+			FinalText: res.Summary,
 		},
 	}})
 }
@@ -2583,50 +2558,4 @@ func truncateOneLine(s string, maxRunes int) string {
 		return string(runes[:maxRunes])
 	}
 	return string(runes[:maxRunes-3]) + "..."
-}
-
-func estimateHistoryTokens(msgs []ChatMessage) int32 {
-	totalChars := 0
-	for _, m := range msgs {
-		totalChars += len(m.Text) + 16
-		for _, p := range m.Parts {
-			totalChars += len(p.Text) + 64
-		}
-		for _, tc := range m.ToolCalls {
-			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments) + 24
-		}
-	}
-	tokens := totalChars / 4
-	if tokens < 1 {
-		tokens = 1
-	}
-	return int32(tokens)
-}
-
-func renderTranscriptForCompaction(msgs []ChatMessage) string {
-	var b strings.Builder
-	for _, m := range msgs {
-		fmt.Fprintf(&b, "### %s", strings.ToUpper(m.Role))
-		if m.Name != "" {
-			fmt.Fprintf(&b, " (%s)", m.Name)
-		}
-		b.WriteByte('\n')
-		if m.Text != "" {
-			b.WriteString(m.Text)
-			b.WriteByte('\n')
-		}
-		for _, p := range m.Parts {
-			if p.Type == "text" && p.Text != "" {
-				b.WriteString(p.Text)
-				b.WriteByte('\n')
-			} else if p.Type == "image_url" {
-				b.WriteString("[image attachment]\n")
-			}
-		}
-		for _, tc := range m.ToolCalls {
-			fmt.Fprintf(&b, "[tool_call %s(%s)]\n", tc.Function.Name, tc.Function.Arguments)
-		}
-		b.WriteByte('\n')
-	}
-	return b.String()
 }

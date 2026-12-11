@@ -1599,6 +1599,7 @@ done:
 	evID := RuntimeEventID("compaction:" + chatID + ":" + turnID)
 	evPayload := map[string]any{
 		"type":          "compaction",
+		"task_id":       turnID,
 		"summary":       compRes.GetSummary(),
 		"session_id":    actorUID,
 		"before_tokens": before,
@@ -1632,16 +1633,30 @@ done:
 	return result, nil
 }
 
-// CompactionStatus looks up a previously completed compaction result by (chatID, taskID).
+// CompactionStatus looks up a previously completed compaction result by (chatID, taskID),
+// falling back to durable thread_events in PostgreSQL so status polling survives restarts.
 // Implements threads.TurnRuntime.
-func (r *Runtime) CompactionStatus(_ context.Context, chatID, taskID string) (*threads.CompactionResult, error) {
+func (r *Runtime) CompactionStatus(ctx context.Context, chatID, taskID string) (*threads.CompactionResult, error) {
 	r.compactMu.RLock()
 	res, ok := r.compactionCache[chatID+":"+taskID]
 	r.compactMu.RUnlock()
-	if !ok {
-		return nil, ErrNotFound("no such compaction")
+	if ok && res != nil {
+		return res, nil
 	}
-	return res, nil
+	if r.store != nil {
+		evID := RuntimeEventID("compaction:" + chatID + ":" + taskID)
+		persisted, err := r.store.LookupCompactionEvent(ctx, chatID, evID, taskID)
+		if err != nil {
+			return nil, err
+		}
+		if persisted != nil {
+			r.compactMu.Lock()
+			r.compactionCache[chatID+":"+taskID] = persisted
+			r.compactMu.Unlock()
+			return persisted, nil
+		}
+	}
+	return nil, ErrNotFound("no such compaction")
 }
 
 // SyncTitle is a no-op hook satisfying threads.TurnRuntime (titles are persisted directly in PG).
@@ -2211,9 +2226,11 @@ func (r *Runtime) runTurnStream(
 		maxStep         = 0
 		toolNames       = make(map[string]string)
 		toolSteps       = make(map[string]int)
-		completed       *harnesspb.TurnCompleted
-		terminalSeq     uint64
-		streamErr       error
+		completed        *harnesspb.TurnCompleted
+		terminalSeq      uint64
+		lastContextLimit int
+		lastContextModel string
+		streamErr        error
 	)
 	finalStep := func() int {
 		if maxStep > 0 {
@@ -2469,6 +2486,12 @@ func (r *Runtime) runTurnStream(
 			if sessID == "" {
 				sessID = turn.actorUID
 			}
+			if occ.GetContextLimit() > 0 {
+				lastContextLimit = int(occ.GetContextLimit())
+			}
+			if m := strings.TrimSpace(occ.GetModel()); m != "" {
+				lastContextModel = m
+			}
 			_ = r.store.UpdateChatContextOccupancy(
 				turn.ctx, turn.cmd.ChatID, sessID,
 				int(occ.GetOccupiedTokens()), int(occ.GetContextLimit()), occ.GetModel(),
@@ -2503,6 +2526,16 @@ func (r *Runtime) runTurnStream(
 						"download_url":  art.GetDownloadUrl(),
 					},
 				})
+			}
+
+		case *harnesspb.ServerFrame_CompactionCompleted:
+			comp := ev.CompactionCompleted
+			if comp != nil && comp.GetCompacted() {
+				if r.persistAutoCompaction(turn, seq, comp, lastContextLimit, lastContextModel) {
+					r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+				}
+			} else {
+				r.recordSeq(turn.ctx, turn.cmd.ID, seq)
 			}
 
 		case *harnesspb.ServerFrame_TurnCompleted:
@@ -3497,6 +3530,55 @@ func (r *Runtime) buildConfigureSessionRequest(
 // ============================================================================
 // Persistence Helpers (thread_events, agent_runs, usage_events, FinishCommand)
 // ============================================================================
+
+func (r *Runtime) persistAutoCompaction(turn *activeTurn, seq uint64, comp *harnesspb.CompactionCompleted, lastContextLimit int, lastContextModel string) bool {
+	if turn == nil || turn.cmd == nil || comp == nil || !comp.GetCompacted() {
+		return true
+	}
+	before := int(comp.GetTokensBefore())
+	after := int(comp.GetTokensAfter())
+	evID := RuntimeEventID("compaction:" + turn.cmd.ChatID + ":" + turn.cmd.ID + ":" + strconv.FormatUint(seq, 10))
+	evPayload := map[string]any{
+		"type":          "compaction",
+		"summary":       comp.GetSummary(),
+		"session_id":    turn.actorUID,
+		"before_tokens": before,
+		"after_tokens":  after,
+		"auto":          true,
+		"reason":        "auto",
+	}
+	if r.threadsStore != nil {
+		if _, _, err := r.threadsStore.AppendEvent(turn.ctx, turn.cmd.ChatID, evID, "compaction", evPayload); err != nil {
+			r.logger.Warn("failed to persist auto-compaction event; deferring replay cursor",
+				"chat_id", turn.cmd.ChatID, "command_id", turn.cmd.ID, "seq", seq, "err", err)
+			return false
+		}
+	}
+	if r.store != nil && after > 0 {
+		limit := lastContextLimit
+		if limit <= 0 && turn.harness != nil && turn.harness.Capabilities.ContextWindowTokens > 0 {
+			limit = int(turn.harness.Capabilities.ContextWindowTokens)
+		}
+		model := lastContextModel
+		if model == "" && turn.profile != nil {
+			model = turn.profile.ModelRoute
+		}
+		if limit > 0 {
+			_ = r.store.UpdateChatContextOccupancy(turn.ctx, turn.cmd.ChatID, turn.actorUID, after, limit, model)
+		}
+	}
+	r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+		Seq:   seq,
+		Event: "compaction",
+		Data: map[string]any{
+			"auto":          true,
+			"summary":       comp.GetSummary(),
+			"before_tokens": before,
+			"after_tokens":  after,
+		},
+	})
+	return true
+}
 
 func (r *Runtime) persistUserMessage(ctx context.Context, cmd *AdmittedTurn, all []threads.AttachmentRow) {
 	if r.threadsStore == nil {

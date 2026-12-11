@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -3803,5 +3804,585 @@ func TestAsyncSubagentConsumptionEmitsAck(t *testing.T) {
 	}
 	if completed == nil || completed.GetFinalText() != "incorporated async result" {
 		t.Fatalf("unexpected TurnCompleted: %+v", completed)
+	}
+}
+
+func validateToolMessageIntegrity(t *testing.T, msgs []map[string]any) {
+	t.Helper()
+	pendingIDs := map[string]bool{}
+	for i, m := range msgs {
+		role, _ := m["role"].(string)
+		switch role {
+		case "assistant":
+			if len(pendingIDs) > 0 {
+				t.Fatalf("message[%d] assistant arrived with unresolved tool_calls: %v", i, pendingIDs)
+			}
+			if rawTCs, ok := m["tool_calls"].([]any); ok {
+				for _, raw := range rawTCs {
+					tc, _ := raw.(map[string]any)
+					if id, _ := tc["id"].(string); id != "" {
+						pendingIDs[id] = true
+					}
+				}
+			}
+		case "tool":
+			id, _ := m["tool_call_id"].(string)
+			if !pendingIDs[id] {
+				t.Fatalf("message[%d] orphaned tool message with tool_call_id=%q (pending=%v)", i, id, pendingIDs)
+			}
+			delete(pendingIDs, id)
+		default:
+			if len(pendingIDs) > 0 {
+				t.Fatalf("message[%d] role=%q arrived with unresolved tool_calls: %v", i, role, pendingIDs)
+			}
+		}
+	}
+	if len(pendingIDs) > 0 {
+		t.Fatalf("messages ended with unresolved tool_calls: %v", pendingIDs)
+	}
+}
+
+func TestLongConversationAutoCompactionPreservesTailAndToolPairs(t *testing.T) {
+	mcpSrv := newMockMCPServer(t, []mcp.Tool{
+		{Name: "lookup_fact", Description: "Look up a fact"},
+	}, func(name string, args map[string]any) (string, bool) {
+		return fmt.Sprintf(`{"fact":"verified-%v","pad":"%s"}`, args["topic"], strings.Repeat("f", 200)), false
+	})
+
+	var mu sync.Mutex
+	var compactionCalls int
+	var postCompactionMsgs []map[string]any
+	var turnIdx int
+
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		validateToolMessageIntegrity(t, body.Messages)
+
+		sysText, _ := body.Messages[0]["content"].(string)
+		if strings.Contains(sysText, "You are compacting a conversation history") {
+			mu.Lock()
+			compactionCalls++
+			mu.Unlock()
+			sseTextResponse("test-model", "", "Rolling summary of earlier turns and key facts.", 400, 30, 0)(w, r, capturedLLMReq{})
+			return
+		}
+
+		// Record messages once compacted summary appears.
+		hasSummary := false
+		for _, m := range body.Messages {
+			if txt, _ := m["content"].(string); strings.Contains(txt, "[Compacted Conversation Summary]") {
+				hasSummary = true
+				break
+			}
+		}
+		mu.Lock()
+		turnIdx++
+		cur := turnIdx
+		if hasSummary && postCompactionMsgs == nil {
+			postCompactionMsgs = body.Messages
+		}
+		mu.Unlock()
+
+		// On turns 10 and 11 (near the tail), issue a tool call to verify tool pairs stay intact across compaction!
+		lastMsg := body.Messages[len(body.Messages)-1]
+		lastRole, _ := lastMsg["role"].(string)
+		if lastRole == "user" && (cur == 10 || cur == 12) {
+			sseToolCallResponse("test-model", "", "Checking fact", []LLMToolCall{{
+				ID:   fmt.Sprintf("call-fact-%d", cur),
+				Type: "function",
+				Function: LLMFunctionCall{
+					Name:      "lookup_fact",
+					Arguments: fmt.Sprintf(`{"topic":"item-%d"}`, cur),
+				},
+			}}, int64(cur*110), 40)(w, r, capturedLLMReq{})
+			return
+		}
+
+		// Report growing prompt_tokens so occupancy crosses the 1280-token threshold of the 1600-token window.
+		promptTok := int64(len(body.Messages) * 65)
+		if !hasSummary && cur >= 11 {
+			promptTok = 1350
+		}
+		reply := fmt.Sprintf("Reply #%d: %s", cur, strings.Repeat("x", 220))
+		sseTextResponse("test-model", "", reply, promptTok, 60, 0)(w, r, capturedLLMReq{})
+	}))
+	defer llmSrv.Close()
+
+	env := startTestHarness(t, "", 1600)
+	defer env.close()
+	ctx := context.Background()
+
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-auto-compact",
+		ThreadId:         "thread-auto-compact",
+		OrgId:            "org-1",
+		BaseSystemPrompt: "Be helpful.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llmSrv.URL + "/v1",
+		MaxContextTokens: 1600,
+		McpServers: []*harnesspb.McpServerConfig{
+			{Name: "facts", Url: mcpSrv.srv.URL},
+		},
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	var sawCompactingPhase bool
+	var sawAutoCompactionCompleted bool
+	var lastCompactedOcc int32
+
+	for i := 1; i <= 14; i++ {
+		stream, err := env.client.RunTurn(ctx)
+		if err != nil {
+			t.Fatalf("RunTurn %d: %v", i, err)
+		}
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{
+				StartTurn: &harnesspb.StartTurn{
+					TurnId:    fmt.Sprintf("turn-long-%d", i),
+					MessageId: fmt.Sprintf("turn-long-%d", i),
+					UserText:  fmt.Sprintf("Turn %d question with details: %s", i, strings.Repeat("q", 220)),
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send StartTurn %d: %v", i, err)
+		}
+		var tc *harnesspb.TurnCompleted
+		for {
+			f, rerr := stream.Recv()
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				t.Fatalf("Recv turn %d: %v", i, rerr)
+			}
+			if pc := f.GetPhaseChanged(); pc != nil && pc.GetPhase() == harnesspb.TurnPhase_TURN_PHASE_COMPACTING {
+				sawCompactingPhase = true
+			}
+			if cc := f.GetCompactionCompleted(); cc != nil && cc.GetCompacted() {
+				sawAutoCompactionCompleted = true
+				lastCompactedOcc = cc.GetTokensAfter()
+			}
+			if done := f.GetTurnCompleted(); done != nil {
+				tc = done
+			}
+		}
+		if tc == nil || tc.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+			t.Fatalf("turn %d did not complete cleanly: %+v", i, tc)
+		}
+	}
+
+	mu.Lock()
+	gotCompactions := compactionCalls
+	gotPostMsgs := postCompactionMsgs
+	mu.Unlock()
+
+	if gotCompactions < 1 {
+		t.Fatalf("expected at least 1 automatic compaction during 14-turn conversation, got %d", gotCompactions)
+	}
+	if !sawCompactingPhase || !sawAutoCompactionCompleted {
+		t.Fatalf("expected TURN_PHASE_COMPACTING (%v) and CompactionCompleted (%v)", sawCompactingPhase, sawAutoCompactionCompleted)
+	}
+	if lastCompactedOcc <= 0 || lastCompactedOcc >= 1280 {
+		t.Fatalf("expected compacted token occupancy to drop below threshold, got %d", lastCompactedOcc)
+	}
+	// Post-compaction messages MUST include system + compacted summary pair + preserved recent user turn(s).
+	if len(gotPostMsgs) < 4 {
+		t.Fatalf("expected post-compaction messages to preserve recent tail (>=4 msgs), got %d", len(gotPostMsgs))
+	}
+	validateToolMessageIntegrity(t, gotPostMsgs)
+}
+
+func TestContextOverflowTriggersCompactionAndSeamlessRetry(t *testing.T) {
+	var overflowInjected atomic.Bool
+	var compactionRan atomic.Bool
+	var retriedAfterCompaction atomic.Bool
+
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sysText, _ := body.Messages[0]["content"].(string)
+		if strings.Contains(sysText, "You are compacting a conversation history") {
+			compactionRan.Store(true)
+			sseTextResponse("test-model", "", "Compacted summary before overflow retry.", 200, 25, 0)(w, r, capturedLLMReq{})
+			return
+		}
+
+		// On turn 2's first attempt, return HTTP 400 context_length_exceeded!
+		lastText, _ := body.Messages[len(body.Messages)-1]["content"].(string)
+		if strings.Contains(lastText, "trigger overflow") && overflowInjected.CompareAndSwap(false, true) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"context_length_exceeded","message":"This model's maximum context length is 4096 tokens"}}`))
+			return
+		}
+		if strings.Contains(lastText, "trigger overflow") {
+			for _, m := range body.Messages {
+				if txt, _ := m["content"].(string); strings.Contains(txt, "[Compacted Conversation Summary]") {
+					retriedAfterCompaction.Store(true)
+				}
+			}
+			sseTextResponse("test-model", "", "Recovered seamlessly after overflow!", 150, 20, 0)(w, r, capturedLLMReq{})
+			return
+		}
+		sseTextResponse("test-model", "", "Turn 1 reply.", 100, 15, 0)(w, r, capturedLLMReq{})
+	}))
+	defer llmSrv.Close()
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+	ctx := context.Background()
+
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-overflow-retry",
+		BaseSystemPrompt: "Be concise.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llmSrv.URL + "/v1",
+		MaxContextTokens: 128000,
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	runTurn := func(turnID, prompt string) (bool, *harnesspb.TurnCompleted) {
+		stream, err := env.client.RunTurn(ctx)
+		if err != nil {
+			t.Fatalf("RunTurn %s: %v", turnID, err)
+		}
+		_ = stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{
+				StartTurn: &harnesspb.StartTurn{
+					TurnId:    turnID,
+					MessageId: turnID,
+					UserText:  prompt,
+				},
+			},
+		})
+		var sawCompact bool
+		var done *harnesspb.TurnCompleted
+		for {
+			f, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("Recv %s: %v", turnID, err)
+			}
+			if cc := f.GetCompactionCompleted(); cc != nil && cc.GetCompacted() {
+				sawCompact = true
+			}
+			if tc := f.GetTurnCompleted(); tc != nil {
+				done = tc
+			}
+		}
+		return sawCompact, done
+	}
+
+	if _, tc1 := runTurn("ov-1", "Establish prior context."); tc1 == nil || tc1.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("turn 1 failed: %+v", tc1)
+	}
+	sawCompact, tc2 := runTurn("ov-2", "Please trigger overflow and recover.")
+	if !compactionRan.Load() || !sawCompact || !retriedAfterCompaction.Load() {
+		t.Fatalf("expected overflow compaction+retry: compactionRan=%v sawCompact=%v retried=%v",
+			compactionRan.Load(), sawCompact, retriedAfterCompaction.Load())
+	}
+	if tc2 == nil || tc2.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED || tc2.GetFinalText() != "Recovered seamlessly after overflow!" {
+		t.Fatalf("unexpected turn 2 completion after overflow recovery: %+v", tc2)
+	}
+}
+
+func TestChunkedCompactionSucceedsOnOversizedHistory(t *testing.T) {
+	const ctxLimit = 1000 // maxChunkTokens = 550 -> ~2200 bytes per chunk
+	var chunkPromptTokens []int32
+	var mu sync.Mutex
+
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sysText, _ := body.Messages[0]["content"].(string)
+		if strings.Contains(sysText, "You are compacting a conversation history") {
+			userPrompt, _ := body.Messages[1]["content"].(string)
+			tok := estimateTextTokens(userPrompt)
+			mu.Lock()
+			chunkPromptTokens = append(chunkPromptTokens, tok)
+			chunkNum := len(chunkPromptTokens)
+			mu.Unlock()
+			sseTextResponse("test-model", "", fmt.Sprintf("Rolling summary after chunk %d.", chunkNum), int64(tok), 20, 0)(w, r, capturedLLMReq{})
+			return
+		}
+		sseTextResponse("test-model", "", "ok", 50, 10, 0)(w, r, capturedLLMReq{})
+	}))
+	defer llmSrv.Close()
+
+	dataDir := t.TempDir()
+	env := startTestHarness(t, dataDir, ctxLimit)
+	defer env.close()
+	ctx := context.Background()
+
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-chunked",
+		BaseSystemPrompt: "Be helpful.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llmSrv.URL + "/v1",
+		MaxContextTokens: ctxLimit,
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	// Seed an oversized >3500-token history directly in session (simulating an overflowing conversation with large tool outputs).
+	var bigHistory []ChatMessage
+	for i := 1; i <= 8; i++ {
+		bigHistory = append(bigHistory,
+			ChatMessage{Role: "user", Text: fmt.Sprintf("User turn %d: %s", i, strings.Repeat("u", 700))},
+			ChatMessage{
+				Role: "assistant",
+				ToolCalls: []LLMToolCall{{
+					ID:       fmt.Sprintf("c-%d", i),
+					Type:     "function",
+					Function: LLMFunctionCall{Name: "fetch_logs", Arguments: `{}`},
+				}},
+			},
+			ChatMessage{Role: "tool", ToolCallID: fmt.Sprintf("c-%d", i), Name: "fetch_logs", Text: strings.Repeat("L", 12000)},
+			ChatMessage{Role: "assistant", Text: fmt.Sprintf("Assistant turn %d summary.", i)},
+		)
+	}
+	env.srv.commitHistory(bigHistory, 4200, false)
+
+	stream, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn compact: %v", err)
+	}
+	_ = stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_CompactSession{
+			CompactSession: &harnesspb.CompactSession{TurnId: "compact-chunked-1"},
+		},
+	})
+	var compDone *harnesspb.CompactionCompleted
+	var turnDone *harnesspb.TurnCompleted
+	for {
+		f, rerr := stream.Recv()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			t.Fatalf("Recv compact: %v", rerr)
+		}
+		if cc := f.GetCompactionCompleted(); cc != nil {
+			compDone = cc
+		}
+		if tc := f.GetTurnCompleted(); tc != nil {
+			turnDone = tc
+		}
+	}
+	if turnDone == nil || turnDone.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("expected chunked compaction to complete, got %+v", turnDone)
+	}
+	if compDone == nil || !compDone.GetCompacted() || compDone.GetTokensAfter() >= compDone.GetTokensBefore() {
+		t.Fatalf("expected compacted result with lower TokensAfter, got %+v", compDone)
+	}
+	mu.Lock()
+	gotChunks := append([]int32(nil), chunkPromptTokens...)
+	mu.Unlock()
+	if len(gotChunks) < 2 {
+		t.Fatalf("expected oversized history to be summarized across >=2 chunks, got %d (%v)", len(gotChunks), gotChunks)
+	}
+	// Each chunk prompt (chunk + optional bounded prior summary + framing) MUST stay well below ctxLimit!
+	for i, tok := range gotChunks {
+		if tok > ctxLimit {
+			t.Fatalf("chunk %d prompt estimated %d tokens, exceeding contextLimit %d", i+1, tok, ctxLimit)
+		}
+	}
+}
+
+func TestLongConversationCompactionSurvivesActorRestart(t *testing.T) {
+	var restartTurnMsgs []map[string]any
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sysText, _ := body.Messages[0]["content"].(string)
+		if strings.Contains(sysText, "You are compacting a conversation history") {
+			sseTextResponse("test-model", "", "Persisted summary: project codename is ORION.", 300, 20, 0)(w, r, capturedLLMReq{})
+			return
+		}
+		lastText, _ := body.Messages[len(body.Messages)-1]["content"].(string)
+		if strings.Contains(lastText, "after restart") {
+			restartTurnMsgs = body.Messages
+			sseTextResponse("test-model", "", "ORION confirmed after restart.", 120, 15, 0)(w, r, capturedLLMReq{})
+			return
+		}
+		sseTextResponse("test-model", "", fmt.Sprintf("Ack: %s", lastText), 200, 20, 0)(w, r, capturedLLMReq{})
+	}))
+	defer llmSrv.Close()
+
+	dataDir := t.TempDir()
+	ctx := context.Background()
+
+	// Process 1: build multi-turn history and compact (preserving recent tail).
+	env1 := startTestHarness(t, dataDir, 1200)
+	if _, err := env1.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-restart-compact",
+		BaseSystemPrompt: "System",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llmSrv.URL + "/v1",
+		MaxContextTokens: 1200,
+	}); err != nil {
+		t.Fatalf("ConfigureSession 1: %v", err)
+	}
+	for i := 1; i <= 4; i++ {
+		s, _ := env1.client.RunTurn(ctx)
+		_ = s.Send(&harnesspb.ClientFrame{Frame: &harnesspb.ClientFrame_StartTurn{StartTurn: &harnesspb.StartTurn{
+			TurnId:    fmt.Sprintf("pre-r-%d", i),
+			MessageId: fmt.Sprintf("pre-r-%d", i),
+			UserText:  fmt.Sprintf("Turn %d detail %s", i, strings.Repeat("d", 300)),
+		}}})
+		for {
+			if _, err := s.Recv(); err == io.EOF {
+				break
+			}
+		}
+	}
+	sc, _ := env1.client.RunTurn(ctx)
+	_ = sc.Send(&harnesspb.ClientFrame{Frame: &harnesspb.ClientFrame_CompactSession{
+		CompactSession: &harnesspb.CompactSession{TurnId: "compact-before-restart"},
+	}})
+	for {
+		if _, err := sc.Recv(); err == io.EOF {
+			break
+		}
+	}
+	env1.close()
+
+	// Process 2: fresh HarnessServer against the SAME dataDir!
+	env2 := startTestHarness(t, dataDir, 1200)
+	defer env2.close()
+	cfgResp, err := env2.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-restart-compact",
+		BaseSystemPrompt: "System",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llmSrv.URL + "/v1",
+		MaxContextTokens: 1200,
+	})
+	if err != nil {
+		t.Fatalf("ConfigureSession 2: %v", err)
+	}
+	if !cfgResp.GetResumedExistingState() {
+		t.Fatalf("expected ResumedExistingState=true on restart")
+	}
+	sessAfter := env2.srv.snapshotSession()
+	if sessAfter == nil || sessAfter.CompactionCount < 1 || sessAfter.LastOccupiedTokens <= 0 {
+		t.Fatalf("expected CompactionCount>=1 and LastOccupiedTokens>0 after restart, got %+v", sessAfter)
+	}
+
+	s2, _ := env2.client.RunTurn(ctx)
+	_ = s2.Send(&harnesspb.ClientFrame{Frame: &harnesspb.ClientFrame_StartTurn{StartTurn: &harnesspb.StartTurn{
+		TurnId:    "post-restart-1",
+		MessageId: "post-restart-1",
+		UserText:  "Check context after restart",
+	}}})
+	var done2 *harnesspb.TurnCompleted
+	for {
+		f, rerr := s2.Recv()
+		if rerr == io.EOF {
+			break
+		}
+		if tc := f.GetTurnCompleted(); tc != nil {
+			done2 = tc
+		}
+	}
+	if done2 == nil || done2.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("post-restart turn failed: %+v", done2)
+	}
+	var sawSummary, sawKeptTail bool
+	for _, m := range restartTurnMsgs {
+		txt, _ := m["content"].(string)
+		if strings.Contains(txt, "project codename is ORION") {
+			sawSummary = true
+		}
+		if strings.Contains(txt, "Turn 4 detail") {
+			sawKeptTail = true
+		}
+	}
+	if !sawSummary || !sawKeptTail {
+		t.Fatalf("expected both compacted summary (%v) and kept tail (%v) after restart, got %d msgs",
+			sawSummary, sawKeptTail, len(restartTurnMsgs))
+	}
+}
+
+func TestMCPToolOutputBoundedInHistory(t *testing.T) {
+	// Construct a >100 KiB UTF-8 payload containing multibyte runes across the 64 KiB boundary.
+	hugePayload := strings.Repeat("αβγδε🚀", 12_000) // ~168 KiB UTF-8
+	mcpSrv := newMockMCPServer(t, []mcp.Tool{
+		{Name: "huge_dump", Description: "Returns a huge dump"},
+	}, func(_ string, _ map[string]any) (string, bool) {
+		return hugePayload, false
+	})
+
+	var secondCallToolText string
+	llm := newMockLLMServer(t,
+		sseToolCallResponse("test-model", "", "", []LLMToolCall{{
+			ID:       "call-huge-1",
+			Type:     "function",
+			Function: LLMFunctionCall{Name: "huge_dump", Arguments: `{}`},
+		}}, 50, 10),
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			for _, m := range req.Messages {
+				if m["role"] == "tool" {
+					secondCallToolText, _ = m["content"].(string)
+				}
+			}
+			sseTextResponse("test-model", "", "Handled bounded tool output.", 100, 10, 0)(w, r, req)
+		},
+	)
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+	ctx := context.Background()
+
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-bound-mcp",
+		BaseSystemPrompt: "System",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{
+			{Name: "bigmcp", Url: mcpSrv.srv.URL},
+		},
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	s, _ := env.client.RunTurn(ctx)
+	_ = s.Send(&harnesspb.ClientFrame{Frame: &harnesspb.ClientFrame_StartTurn{StartTurn: &harnesspb.StartTurn{
+		TurnId:    "turn-huge-mcp",
+		MessageId: "turn-huge-mcp",
+		UserText:  "call huge_dump",
+	}}})
+	for {
+		if _, err := s.Recv(); err == io.EOF {
+			break
+		}
+	}
+
+	if secondCallToolText == "" {
+		t.Fatal("expected tool message on second LLM step")
+	}
+	if len(secondCallToolText) > maxToolResultHistoryBytes {
+		t.Fatalf("expected MCP tool output in history <= %d bytes, got %d", maxToolResultHistoryBytes, len(secondCallToolText))
+	}
+	if !utf8.ValidString(secondCallToolText) {
+		t.Fatal("expected truncated MCP tool output to remain valid UTF-8")
+	}
+	if !strings.Contains(secondCallToolText, "[tool output truncated:") {
+		t.Fatalf("expected truncation notice in bounded tool output, got tail: %q", secondCallToolText[max(0, len(secondCallToolText)-120):])
 	}
 }
