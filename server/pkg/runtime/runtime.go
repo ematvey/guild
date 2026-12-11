@@ -1491,6 +1491,7 @@ func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*t
 
 	var compRes *harnesspb.CompactionCompleted
 	var latestOcc *harnesspb.ContextOccupancy
+	var turnCompleted *harnesspb.TurnCompleted
 	for {
 		frame, recvErr := stream.Recv()
 		if errors.Is(recvErr, io.EOF) {
@@ -1509,11 +1510,30 @@ func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*t
 		case *harnesspb.ServerFrame_CompactionCompleted:
 			compRes = ev.CompactionCompleted
 		case *harnesspb.ServerFrame_TurnCompleted:
+			turnCompleted = ev.TurnCompleted
 			goto done
 		}
 	}
 done:
 	r.clearLiveBuffers(chatID)
+
+	if turnCompleted == nil {
+		return nil, errors.New("compaction stream ended before terminal completion frame")
+	}
+	if turnCompleted.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		code := strings.TrimSpace(turnCompleted.GetErrorCode())
+		msg := strings.TrimSpace(turnCompleted.GetErrorMessage())
+		if msg == "" && compRes != nil {
+			msg = strings.TrimSpace(compRes.GetReason())
+		}
+		if msg == "" {
+			msg = turnCompleted.GetStatus().String()
+		}
+		if code != "" {
+			return nil, fmt.Errorf("compaction failed (%s): %s", code, msg)
+		}
+		return nil, fmt.Errorf("compaction failed: %s", msg)
+	}
 
 	if compRes == nil || !compRes.GetCompacted() {
 		reason := "no conversation history to compact"

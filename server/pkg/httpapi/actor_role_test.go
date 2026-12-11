@@ -1,0 +1,184 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"guild.dev/server/pkg/config"
+	guildcrypto "guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/httpapi"
+	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/skills"
+	"guild.dev/server/pkg/substrate/subtest"
+	"guild.dev/server/pkg/testutil"
+)
+
+func TestActorToolsUseLiveMemberRoleAfterAdminDemotion(t *testing.T) {
+	ctx := context.Background()
+	pool, connStr := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	fakeIDP := subtest.NewFakeIDP()
+	t.Cleanup(fakeIDP.Close)
+	actorVerifier, err := fakeIDP.NewVerifier("guild-control")
+	if err != nil {
+		t.Fatalf("fakeIDP.NewVerifier: %v", err)
+	}
+
+	masterKeyHex, _ := guildcrypto.RandomToken()
+	masterKey, _ := guildcrypto.MasterKeyBytes(masterKeyHex)
+	mockSub := subtest.NewMockManager()
+
+	cfg := &config.Config{
+		DatabaseURL: connStr,
+		DevMode:     true,
+		OrgName:     "Example Org",
+		Substrate: config.SubstrateConfig{
+			Atespace:         "guild",
+			ActorJWTAudience: "guild-control",
+		},
+	}
+
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: "test", Commit: "abc"},
+		pool,
+		s3.NewMemoryStore(),
+		masterKey,
+		nil,
+		httpapi.WithSubstrateManager(mockSub),
+		httpapi.WithActorJWTVerifier(actorVerifier),
+	)
+	t.Cleanup(func() { app.Close(context.Background()) })
+
+	srv := httptest.NewServer(app)
+	t.Cleanup(srv.Close)
+
+	orgID := guildcrypto.UUIDv7()
+	aliceID := guildcrypto.UUIDv7()
+	bobID := guildcrypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1::uuid, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, org_id, email, password_hash, role, display_name)
+		VALUES
+		  ($1::uuid, $3::uuid, 'alice@example.com', '', 'admin', 'Alice'),
+		  ($2::uuid, $3::uuid, 'bob@example.com', '', 'member', 'Bob')
+	`, aliceID, bobID, orgID); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+
+	// Bob publishes a skill and marks it maintainer-gated so non-admin non-maintainers cannot update it.
+	if _, _, err := app.SkillsService.PublishOrUpdateSkill(ctx, skills.Actor{
+		OrgID:  orgID,
+		UserID: bobID,
+		Role:   "member",
+		Label:  "Bob",
+	}, "protected-skill", "Bob's skill", "v1 body", nil, nil); err != nil {
+		t.Fatalf("PublishOrUpdateSkill(bob): %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE registry_items SET maintainer_gated = true WHERE org_id = $1::uuid AND slug = 'protected-skill'`, orgID); err != nil {
+		t.Fatalf("enable maintainer_gated: %v", err)
+	}
+
+	// Provision a long-lived thread Actor binding for Alice while she is still an admin.
+	chat, err := app.ThreadsStore.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	actorUID := "actor-uid-alice-demote"
+	actorName := "thread-alice-demote"
+	if _, err := app.RuntimeStore.CreateActorBinding(ctx, runtime.ActorBindingRow{
+		ActorUID:      actorUID,
+		Atespace:      "guild",
+		ActorName:     actorName,
+		OrgID:         orgID,
+		UserID:        &aliceID,
+		PrincipalKind: "human",
+		Email:         "alice@example.com",
+		Role:          "admin", // stale role stored at provisioning time
+		ChatID:        &chat.ID,
+	}); err != nil {
+		t.Fatalf("CreateActorBinding: %v", err)
+	}
+
+	actorJWT, err := fakeIDP.MintActorJWT("guild", actorName, actorUID, []string{"guild-control"}, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("MintActorJWT: %v", err)
+	}
+
+	callSkillPublish := func(bodyText string) (isErr bool, text string) {
+		t.Helper()
+		rpcReq := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "skill_publish",
+				"arguments": map[string]any{
+					"slug":        "protected-skill",
+					"description": "Updated",
+					"body":        bodyText,
+				},
+			},
+		}
+		raw, _ := json.Marshal(rpcReq)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/internal/guild-tools", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+actorJWT)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST guild-tools: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected HTTP 200 from guild-tools, got %d", resp.StatusCode)
+		}
+		var out struct {
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode rpc response: %v", err)
+		}
+		var msg string
+		if len(out.Result.Content) > 0 {
+			msg = out.Result.Content[0].Text
+		}
+		return out.Result.IsError, msg
+	}
+
+	// 1. While Alice is still admin in users, updating Bob's skill via guild-tools succeeds.
+	if isErr, msg := callSkillPublish("v2 by active admin"); isErr {
+		t.Fatalf("expected admin update to succeed before demotion, got error: %s", msg)
+	}
+
+	// 2. Demote Alice to 'member' in users WITHOUT modifying actor_bindings (binding.Role remains 'admin').
+	if _, err := pool.Exec(ctx, `UPDATE users SET role = 'member' WHERE id = $1::uuid`, aliceID); err != nil {
+		t.Fatalf("demote alice: %v", err)
+	}
+
+	// 3. The SAME long-lived Actor JWT MUST now be rejected by skill maintainer gate!
+	isErr, msg := callSkillPublish("v3 by demoted member")
+	if !isErr {
+		t.Fatalf("expected demoted member actor to be blocked from updating Bob's skill, got success: %s", msg)
+	}
+	if !strings.Contains(strings.ToLower(msg), "maintainer") && !strings.Contains(strings.ToLower(msg), "forbidden") && !strings.Contains(strings.ToLower(msg), "admin") {
+		t.Fatalf("expected maintainer/permission error after demotion, got: %s", msg)
+	}
+}

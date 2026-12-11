@@ -313,22 +313,34 @@ func resolveActorSessionScope(
 		if binding.UserID != nil {
 			userID = strings.TrimSpace(*binding.UserID)
 		}
-		label := binding.Email
+		role := strings.TrimSpace(binding.Role)
+		email := strings.TrimSpace(binding.Email)
+		label := email
+		isHuman := strings.ToLower(strings.TrimSpace(binding.PrincipalKind)) == "human"
 		if userID != "" {
 			var uRole, uEmail, uLabel string
-			if qerr := pool.QueryRow(ctx,
+			qerr := pool.QueryRow(ctx,
 				`SELECT role, email, COALESCE(NULLIF(display_name, ''), email) FROM users WHERE id = $1::uuid`,
 				userID,
-			).Scan(&uRole, &uEmail, &uLabel); qerr == nil {
-				if binding.Role == "" {
-					binding.Role = uRole
+			).Scan(&uRole, &uEmail, &uLabel)
+			if qerr == nil {
+				if isHuman || role == "" {
+					// Always prefer the live role from users for human actor bindings so
+					// admin demotions take effect immediately on long-lived Actors.
+					if r := strings.TrimSpace(uRole); r != "" {
+						role = r
+					} else if isHuman {
+						role = "member"
+					}
 				}
-				if binding.Email == "" {
-					binding.Email = uEmail
+				if e := strings.TrimSpace(uEmail); e != "" {
+					email = e
 				}
-				if uLabel != "" {
-					label = uLabel
+				if l := strings.TrimSpace(uLabel); l != "" {
+					label = l
 				}
+			} else if isHuman {
+				return nil, fmt.Errorf("resolve actor user: %w", qerr)
 			}
 		}
 		profileID := ""
@@ -340,8 +352,8 @@ func resolveActorSessionScope(
 			UserID:    userID,
 			ChatID:    chatID,
 			ProfileID: profileID,
-			Role:      binding.Role,
-			Email:     binding.Email,
+			Role:      role,
+			Email:     email,
 			Label:     label,
 		}, nil
 	}

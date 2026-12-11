@@ -6682,8 +6682,11 @@ func TestSubagentReceivesAssembledTurnInstructions(t *testing.T) {
 
 	got, _ := childInstructions.Load().(string)
 	want := "# Dynamic Skill Instructions\nTask: Audit checkout service"
-	if got != want {
-		t.Fatalf("expected child subagent TurnInstructions=%q, got %q", want, got)
+	if !strings.Contains(got, want) {
+		t.Fatalf("expected child subagent TurnInstructions to contain %q, got %q", want, got)
+	}
+	if !strings.Contains(got, "Remembered fact: Alice prefers Go 1.24.") {
+		t.Fatalf("expected child subagent TurnInstructions to also include on_session_start recall, got %q", got)
 	}
 }
 
@@ -8486,5 +8489,312 @@ func TestRunStreamSubscriberOverflowEvictsAndReplaysOnReconnect(t *testing.T) {
 	}
 	if !sawCompleted {
 		t.Fatalf("expected reconnecting subscriber after seq %d to replay completed", lastSeq)
+	}
+}
+
+func TestSubagentSessionStartHooksRecallAndFailClosedGate(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var rejectChildHook atomic.Bool
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": mcp.ProtocolVersion,
+					"serverInfo":      map[string]any{"name": "subagent-hook-test", "version": "1.0.0"},
+				},
+			})
+		case "tools/call":
+			if rejectChildHook.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"content": []map[string]any{{"type": "text", "text": "child blocked by compliance gate"}},
+						"isError": true,
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "subagent-recalled-fact-42"}},
+					"isError": false,
+				},
+			})
+		}
+	}))
+	defer hookSrv.Close()
+
+	failOpenFalse := false
+	childProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           f.orgID,
+		Slug:            "hooked-child",
+		Label:           "Hooked Child",
+		HarnessID:       f.harness.ID,
+		ModelRoute:      "claude-sonnet-4",
+		AvailableInWork: true,
+		HooksConfig: &runtime.HooksConfig{
+			Hooks: []runtime.LifecycleHook{
+				{
+					ID:       "child-session-start",
+					Event:    runtime.HookEventSessionStart,
+					MCPURL:   hookSrv.URL,
+					ToolName: "recall_child_memory",
+					FailOpen: &failOpenFalse,
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(hooked-child): %v", err)
+	}
+
+	parentProf := *f.profile
+	parentProf.SubagentPolicy = runtime.SubagentPolicy{
+		Enabled:         true,
+		MaxDepth:        2,
+		MaxConcurrent:   4,
+		MaxTotalPerTurn: 4,
+		AllowedProfiles: []string{childProf.Slug},
+	}
+	if _, err := f.store.UpsertProfile(ctx, parentProf); err != nil {
+		t.Fatalf("UpsertProfile(parent): %v", err)
+	}
+
+	var childStartCount atomic.Int32
+	var childInstructions atomic.Value
+	var lastSubUpdate atomic.Value
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		meta := st.GetMetadata()
+		if meta["subagent_role"] == "memory-worker" {
+			childStartCount.Add(1)
+			childInstructions.Store(st.GetTurnInstructions())
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq: 1,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "child ok",
+					},
+				},
+			})
+		}
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq: 1,
+			Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+				SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+					RequestId:       "req-" + st.GetTurnId(),
+					Role:            "memory-worker",
+					ProfileOverride: childProf.Slug,
+					Prompt:          "check recalled context",
+					Mode:            harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if u := cf.GetSubagentUpdate(); u != nil && u.GetTerminal() {
+				lastSubUpdate.Store(u)
+				break
+			}
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq: 2,
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "parent ok",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// (a) Passing on_session_start hook injects recalled text into child StartTurn.TurnInstructions.
+	rejectChildHook.Store(false)
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "spawn child with recall",
+	})
+	if err != nil {
+		t.Fatalf("Submit 1: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+	if childStartCount.Load() != 1 {
+		t.Fatalf("expected child StartTurn count=1, got %d", childStartCount.Load())
+	}
+	gotInstr, _ := childInstructions.Load().(string)
+	if !strings.Contains(gotInstr, "subagent-recalled-fact-42") {
+		t.Fatalf("expected child TurnInstructions to include on_session_start recall text, got:\n%s", gotInstr)
+	}
+
+	// (b) Fail-closed on_session_start hook rejection prevents child StartTurn and marks child failed.
+	rejectChildHook.Store(true)
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "spawn child blocked by gate",
+	})
+	if err != nil {
+		t.Fatalf("Submit 2: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+	if childStartCount.Load() != 1 {
+		t.Fatalf("expected rejected child NOT to invoke StartTurn (count still 1), got %d", childStartCount.Load())
+	}
+	upd, _ := lastSubUpdate.Load().(*harnesspb.SubagentUpdate)
+	if upd == nil || upd.GetStatus() != harnesspb.SubagentStatus_SUBAGENT_STATUS_FAILED {
+		t.Fatalf("expected failed SubagentUpdate when on_session_start rejects, got %+v", upd)
+	}
+	if !strings.Contains(upd.GetErrorMessage(), "child blocked by compliance gate") {
+		t.Fatalf("expected hook error in SubagentUpdate, got %q", upd.GetErrorMessage())
+	}
+}
+
+func TestCompactPropagatesFailuresAndPrematureEOF(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var compactMode atomic.Int32 // 1=failed, 2=premature_eof, 3=genuine_noop
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		if cs := first.GetCompactSession(); cs != nil {
+			switch compactMode.Load() {
+			case 1: // Failed compaction: CompactionCompleted{Compacted:false} + TurnCompleted{FAILED}
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: cs.GetTurnId(),
+					Event: &harnesspb.ServerFrame_CompactionCompleted{
+						CompactionCompleted: &harnesspb.CompactionCompleted{
+							Compacted: false,
+							Reason:    "compaction failed upstream",
+						},
+					},
+				})
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    2,
+					TurnId: cs.GetTurnId(),
+					Event: &harnesspb.ServerFrame_TurnCompleted{
+						TurnCompleted: &harnesspb.TurnCompleted{
+							Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+							ErrorCode:    "compaction_error",
+							ErrorMessage: "model returned empty summary",
+						},
+					},
+				})
+			case 2: // Premature EOF without any TurnCompleted frame
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: cs.GetTurnId(),
+					Event: &harnesspb.ServerFrame_CompactionCompleted{
+						CompactionCompleted: &harnesspb.CompactionCompleted{
+							Compacted: false,
+						},
+					},
+				})
+				return nil
+			case 3: // Genuine no-op: CompactionCompleted{Compacted:false} + TurnCompleted{COMPLETED}
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: cs.GetTurnId(),
+					Event: &harnesspb.ServerFrame_CompactionCompleted{
+						CompactionCompleted: &harnesspb.CompactionCompleted{
+							Compacted: false,
+							Reason:    "conversation is already compact",
+						},
+					},
+				})
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    2,
+					TurnId: cs.GetTurnId(),
+					Event: &harnesspb.ServerFrame_TurnCompleted{
+						TurnCompleted: &harnesspb.TurnCompleted{
+							Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						},
+					},
+				})
+			}
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq: 1,
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "seeded turn",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "seed actor",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// (a) Failed compaction MUST return an error propagating ErrorCode & ErrorMessage (NOT OK:true noop).
+	compactMode.Store(1)
+	res1, err := f.rt.Compact(ctx, f.orgID, f.alice.ID, chat.ID)
+	if err == nil {
+		t.Fatalf("expected error on failed compaction, got result=%+v", res1)
+	}
+	if !strings.Contains(err.Error(), "compaction_error") || !strings.Contains(err.Error(), "model returned empty summary") {
+		t.Fatalf("expected error to propagate code and message, got: %v", err)
+	}
+
+	// (b) Premature stream EOF without TurnCompleted MUST return an error (NOT OK:true noop).
+	compactMode.Store(2)
+	res2, err := f.rt.Compact(ctx, f.orgID, f.alice.ID, chat.ID)
+	if err == nil {
+		t.Fatalf("expected error on premature compaction EOF, got result=%+v", res2)
+	}
+	if !strings.Contains(err.Error(), "terminal completion") {
+		t.Fatalf("expected missing terminal frame error, got: %v", err)
+	}
+
+	// (c) Genuine no-op (Compacted:false + TurnCompleted:COMPLETED) MUST return OK:true, Status:"noop".
+	compactMode.Store(3)
+	res3, err := f.rt.Compact(ctx, f.orgID, f.alice.ID, chat.ID)
+	if err != nil {
+		t.Fatalf("expected genuine noop compaction to succeed, got err=%v", err)
+	}
+	if res3 == nil || !res3.OK || res3.Status != "noop" || res3.Compacted || res3.Reason != "conversation is already compact" {
+		t.Fatalf("unexpected genuine noop CompactionResult: %+v", res3)
 	}
 }

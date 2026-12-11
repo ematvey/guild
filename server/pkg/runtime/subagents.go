@@ -598,6 +598,34 @@ func (r *Runtime) runSubagentExecution(
 		return
 	}
 
+	// Execute the child Profile's effective on_session_start recall hooks before
+	// starting the child turn so memory recall and fail-closed admission gates apply.
+	var memoryContext string
+	if hooksCfg := r.effectiveHooksConfig(subCtx, subRun.OrgID, profile); hooksCfg != nil && len(hooksCfg.HooksForEvent(HookEventSessionStart)) > 0 {
+		var hookErr error
+		memoryContext, hookErr = r.hookRunner.RunRecallHooks(subCtx, hooksCfg, HookEventSessionStart, HookInput{
+			OrgID:         subRun.OrgID,
+			ThreadID:      childChatID,
+			TurnID:        childCmdID,
+			ProfileSlug:   profile.Slug,
+			SubagentRunID: subRunID,
+			Role:          subRun.Role,
+			Principal:     parentTurn.principal,
+			UserText:      subRun.Prompt,
+			Metadata: map[string]string{
+				"subagent_run_id": subRunID,
+				"subagent_role":   subRun.Role,
+				"parent_chat_id":  subRun.ParentChatID,
+			},
+		})
+		if hookErr != nil {
+			finishChildCommand("failed")
+			cleanupActor()
+			r.finalizeSubagent(parentTurn, subRun, childCmd, childChatID, profile, harness, handle, "failed", "", hookErr.Error(), nil, usageAccumulator{})
+			return
+		}
+	}
+
 	stream, err := client.RunTurn(dialCtx)
 	if err != nil {
 		finishChildCommand("failed")
@@ -607,7 +635,7 @@ func (r *Runtime) runSubagentExecution(
 	}
 	childTurn.setStream(stream)
 
-	turnInstructions := r.assembleTurnInstructions(subCtx, childCmd, "")
+	turnInstructions := r.assembleTurnInstructions(subCtx, childCmd, memoryContext)
 	uploadURL := ""
 	if r.cfg.HostedFilesBaseURL != "" {
 		uploadURL = strings.TrimRight(r.cfg.HostedFilesBaseURL, "/") + "/" + url.PathEscape(childCmdID)
