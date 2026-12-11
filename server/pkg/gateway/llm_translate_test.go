@@ -142,6 +142,25 @@ func TestTranslateOpenAIChatToAnthropicRequest(t *testing.T) {
 	if tc, _ := out["tool_choice"].(map[string]any); tc["type"] != "any" {
 		t.Fatalf("expected tool_choice type=any, got %+v", tc)
 	}
+
+	// Verify tool_choice: "none" translates explicitly to Anthropic {"type": "none"} instead of omitting it.
+	nonePayload := map[string]any{
+		"model":       "ignored",
+		"messages":    []any{map[string]any{"role": "user", "content": "Answer without calling tools"}},
+		"tools":       payload["tools"],
+		"tool_choice": "none",
+	}
+	noneRaw, err := translateOpenAIChatToAnthropicRequest(nonePayload, "claude-sonnet-4")
+	if err != nil {
+		t.Fatalf("translateOpenAIChatToAnthropicRequest(none): %v", err)
+	}
+	var noneOut map[string]any
+	if err := json.Unmarshal(noneRaw, &noneOut); err != nil {
+		t.Fatalf("unmarshal(none): %v", err)
+	}
+	if tc, _ := noneOut["tool_choice"].(map[string]any); tc == nil || tc["type"] != "none" {
+		t.Fatalf("expected tool_choice type=none, got %+v (raw=%s)", noneOut["tool_choice"], string(noneRaw))
+	}
 	msgs := out["messages"].([]any)
 	// Consecutive tool results must be coalesced into a single user message with 2 tool_result blocks.
 	if len(msgs) != 3 {

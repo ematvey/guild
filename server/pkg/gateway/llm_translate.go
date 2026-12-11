@@ -281,46 +281,38 @@ func translateOpenAIChatToAnthropicRequest(payload map[string]any, upstreamModel
 		out["stream"] = true
 	}
 
-	disableTools := false
-	if tc, exists := payload["tool_choice"]; exists && tc != nil {
-		if s, ok := tc.(string); ok && s == "none" {
-			disableTools = true
-		}
-	}
-	if !disableTools {
-		if tools, ok := payload["tools"].([]any); ok && len(tools) > 0 {
-			anthTools := make([]map[string]any, 0, len(tools))
-			for _, raw := range tools {
-				t, ok := raw.(map[string]any)
-				if !ok {
-					continue
-				}
-				fn, ok := t["function"].(map[string]any)
-				if !ok {
-					continue
-				}
-				name, _ := fn["name"].(string)
-				if name == "" {
-					continue
-				}
-				schema := fn["parameters"]
-				if schema == nil {
-					schema = map[string]any{"type": "object", "properties": map[string]any{}}
-				}
-				item := map[string]any{
-					"name":         name,
-					"input_schema": schema,
-				}
-				if desc, _ := fn["description"].(string); desc != "" {
-					item["description"] = desc
-				}
-				anthTools = append(anthTools, item)
+	if tools, ok := payload["tools"].([]any); ok && len(tools) > 0 {
+		anthTools := make([]map[string]any, 0, len(tools))
+		for _, raw := range tools {
+			t, ok := raw.(map[string]any)
+			if !ok {
+				continue
 			}
-			if len(anthTools) > 0 {
-				out["tools"] = anthTools
-				if tc := convertOpenAIToolChoiceToAnthropic(payload["tool_choice"]); tc != nil {
-					out["tool_choice"] = tc
-				}
+			fn, ok := t["function"].(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := fn["name"].(string)
+			if name == "" {
+				continue
+			}
+			schema := fn["parameters"]
+			if schema == nil {
+				schema = map[string]any{"type": "object", "properties": map[string]any{}}
+			}
+			item := map[string]any{
+				"name":         name,
+				"input_schema": schema,
+			}
+			if desc, _ := fn["description"].(string); desc != "" {
+				item["description"] = desc
+			}
+			anthTools = append(anthTools, item)
+		}
+		if len(anthTools) > 0 {
+			out["tools"] = anthTools
+			if tc := convertOpenAIToolChoiceToAnthropic(payload["tool_choice"]); tc != nil {
+				out["tool_choice"] = tc
 			}
 		}
 	}
@@ -439,6 +431,8 @@ func convertOpenAIToolChoiceToAnthropic(tc any) map[string]any {
 			return map[string]any{"type": "auto"}
 		case "required":
 			return map[string]any{"type": "any"}
+		case "none":
+			return map[string]any{"type": "none"}
 		}
 	case map[string]any:
 		if fn, ok := v["function"].(map[string]any); ok {

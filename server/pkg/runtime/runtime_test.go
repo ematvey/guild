@@ -6450,3 +6450,227 @@ func TestHarnessDiskSnapshotFidelityMapsToRootfs(t *testing.T) {
 		t.Fatalf("expected SNAPSHOT_FIDELITY_ROOTFS for disk harness, got %+v", tmpl2.GetSnapshotConfig())
 	}
 }
+
+func TestSubagentAllowlistPatternAwareIntersection(t *testing.T) {
+	cases := []struct {
+		name           string
+		parentAllow    []string
+		spawnAllow     []string
+		wantAllowed    [][2]string
+		wantDenied     [][2]string
+		wantDenyAllRaw bool
+	}{
+		{
+			name:        "wildcard_narrowed_to_qualified",
+			parentAllow: []string{"docs:*"},
+			spawnAllow:  []string{"docs_list_items"},
+			wantAllowed: [][2]string{{"docs", "list_items"}},
+			wantDenied:  [][2]string{{"docs", "delete_item"}, {"mail", "send"}, {"mail", "list_items"}},
+		},
+		{
+			name:        "wildcard_narrowed_to_raw_tool",
+			parentAllow: []string{"docs:*"},
+			spawnAllow:  []string{"list_items"},
+			wantAllowed: [][2]string{{"docs", "list_items"}},
+			wantDenied:  [][2]string{{"mail", "list_items"}, {"docs", "delete_item"}},
+		},
+		{
+			name:        "separator_normalized_match",
+			parentAllow: []string{"docs.list_items"},
+			spawnAllow:  []string{"docs_list_items"},
+			wantAllowed: [][2]string{{"docs", "list_items"}},
+			wantDenied:  [][2]string{{"docs", "delete_item"}, {"mail", "list_items"}},
+		},
+		{
+			name:           "disjoint_returns_deny_all",
+			parentAllow:    []string{"docs_read"},
+			spawnAllow:     []string{"mail_send"},
+			wantDenied:     [][2]string{{"docs", "read"}, {"mail", "send"}},
+			wantDenyAllRaw: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupRuntimeTest(t)
+			ctx := context.Background()
+
+			prof := *f.profile
+			prof.MCPPolicy.ToolAllowlist = tc.parentAllow
+			if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+				t.Fatalf("UpsertProfile: %v", err)
+			}
+
+			f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+				st := first.GetStartTurn()
+				turnID := st.GetTurnId()
+				if st.GetUserText() == "child-work" {
+					return stream.Send(&harnesspb.ServerFrame{
+						Seq:    1,
+						TurnId: turnID,
+						Event: &harnesspb.ServerFrame_TurnCompleted{
+							TurnCompleted: &harnesspb.TurnCompleted{
+								Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+								FinalText: "child ok",
+							},
+						},
+					})
+				}
+				if err := stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: turnID,
+					Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+						SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+							RequestId:     "req-" + tc.name,
+							Role:          "Narrowed Child",
+							Prompt:        "child-work",
+							Mode:          harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+							ToolAllowlist: tc.spawnAllow,
+						},
+					},
+				}); err != nil {
+					return err
+				}
+				for {
+					cf, err := stream.Recv()
+					if err != nil {
+						return err
+					}
+					if upd := cf.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
+						break
+					}
+				}
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    2,
+					TurnId: turnID,
+					Event: &harnesspb.ServerFrame_TurnCompleted{
+						TurnCompleted: &harnesspb.TurnCompleted{
+							Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+							FinalText: "parent ok",
+						},
+					},
+				})
+			}
+
+			chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+			if err != nil {
+				t.Fatalf("CreateChat: %v", err)
+			}
+			cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+				MessageID: crypto.UUIDv7(),
+				Content:   "spawn child " + tc.name,
+			})
+			if err != nil {
+				t.Fatalf("Submit: %v", err)
+			}
+			waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+			subs, err := f.store.ListSubagentRunsByParentChat(ctx, chat.ID)
+			if err != nil || len(subs) != 1 {
+				t.Fatalf("ListSubagentRunsByParentChat: %d err=%v", len(subs), err)
+			}
+			gotAllow := subs[0].ToolAllowlist
+			if tc.wantDenyAllRaw {
+				if len(gotAllow) != 1 || gotAllow[0] != runtime.DenyAllToolAllowlistSentinel {
+					t.Fatalf("expected deny-all sentinel %q, got %v", runtime.DenyAllToolAllowlistSentinel, gotAllow)
+				}
+			}
+			for _, pair := range tc.wantAllowed {
+				if !gateway.ToolAllowedByAllowlist(gotAllow, pair[0], pair[1]) {
+					t.Fatalf("expected (%s, %s) to be allowed by narrowed allowlist %v", pair[0], pair[1], gotAllow)
+				}
+			}
+			for _, pair := range tc.wantDenied {
+				if gateway.ToolAllowedByAllowlist(gotAllow, pair[0], pair[1]) {
+					t.Fatalf("expected (%s, %s) to be denied by narrowed allowlist %v", pair[0], pair[1], gotAllow)
+				}
+			}
+		})
+	}
+}
+
+type fakeTurnAssembler func(ctx context.Context, in runtime.TurnInstructionInput) (string, error)
+
+func (f fakeTurnAssembler) AssembleTurnInstructions(ctx context.Context, in runtime.TurnInstructionInput) (string, error) {
+	return f(ctx, in)
+}
+
+func TestSubagentReceivesAssembledTurnInstructions(t *testing.T) {
+	f := setupRuntimeTest(t, runtime.WithInstructionAssembler(fakeTurnAssembler(
+		func(_ context.Context, in runtime.TurnInstructionInput) (string, error) {
+			return "# Dynamic Skill Instructions\nTask: " + in.UserText, nil
+		},
+	)))
+	ctx := context.Background()
+
+	var childInstructions atomic.Value
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		turnID := st.GetTurnId()
+		if st.GetUserText() == "Audit checkout service" {
+			childInstructions.Store(st.GetTurnInstructions())
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "audit complete",
+					},
+				},
+			})
+		}
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: turnID,
+			Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+				SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+					RequestId: "req-inst-1",
+					Role:      "Auditor",
+					Prompt:    "Audit checkout service",
+					Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if upd := cf.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
+				break
+			}
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: turnID,
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "parent done",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Delegate checkout audit",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	got, _ := childInstructions.Load().(string)
+	want := "# Dynamic Skill Instructions\nTask: Audit checkout service"
+	if got != want {
+		t.Fatalf("expected child subagent TurnInstructions=%q, got %q", want, got)
+	}
+}

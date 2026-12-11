@@ -18,6 +18,7 @@ import (
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/substrate"
+	"guild.dev/server/pkg/threads"
 )
 
 func (r *Runtime) emitSubagentEvent(ev SubagentEvent) {
@@ -453,18 +454,26 @@ func (r *Runtime) runSubagentExecution(
 	childCmdID := crypto.UUIDv7()
 	unattended := subRun.Mode == "async" || parentTurn.cmd.Unattended || parentPolicy.SyncApprovalMode != "bubble_to_parent"
 
+	var parentProjectCtx *threads.ProjectContext
+	var parentMachineBinding *threads.MachineBinding
+	if parentTurn != nil && parentTurn.cmd != nil {
+		parentProjectCtx = parentTurn.cmd.ProjectContext
+		parentMachineBinding = parentTurn.cmd.MachineBinding
+	}
 	childCmd := &AdmittedTurn{
-		ID:            childCmdID,
-		ChatID:        childChatID,
-		OrgID:         subRun.OrgID,
-		UserID:        parentTurn.cmd.UserID,
-		InvocationID:  "runtime:" + childCmdID,
-		RuntimeRunID:  childCmdID,
-		Kind:          "user_message",
-		SubagentRunID: &subRunID,
-		CreatedAt:     time.Now().UTC(),
-		MemberText:    subRun.Prompt,
-		Unattended:    unattended,
+		ID:             childCmdID,
+		ChatID:         childChatID,
+		OrgID:          subRun.OrgID,
+		UserID:         parentTurn.cmd.UserID,
+		InvocationID:   "runtime:" + childCmdID,
+		RuntimeRunID:   childCmdID,
+		Kind:           "user_message",
+		SubagentRunID:  &subRunID,
+		CreatedAt:      time.Now().UTC(),
+		MemberText:     subRun.Prompt,
+		Unattended:     unattended,
+		ProjectContext: parentProjectCtx,
+		MachineBinding: parentMachineBinding,
 	}
 
 	childTurn := &activeTurn{
@@ -587,6 +596,7 @@ func (r *Runtime) runSubagentExecution(
 	}
 	childTurn.setStream(stream)
 
+	turnInstructions := r.assembleTurnInstructions(subCtx, childCmd, "")
 	uploadURL := ""
 	if r.cfg.HostedFilesBaseURL != "" {
 		uploadURL = strings.TrimRight(r.cfg.HostedFilesBaseURL, "/") + "/" + url.PathEscape(childCmdID)
@@ -594,11 +604,12 @@ func (r *Runtime) runSubagentExecution(
 	if err := stream.Send(&harnesspb.ClientFrame{
 		Frame: &harnesspb.ClientFrame_StartTurn{
 			StartTurn: &harnesspb.StartTurn{
-				TurnId:     childCmdID,
-				MessageId:  childCmdID,
-				UserText:   subRun.Prompt,
-				Unattended: unattended,
-				UploadUrl:  uploadURL,
+				TurnId:           childCmdID,
+				MessageId:        childCmdID,
+				UserText:         subRun.Prompt,
+				TurnInstructions: turnInstructions,
+				Unattended:       unattended,
+				UploadUrl:        uploadURL,
 				Metadata: map[string]string{
 					"subagent_run_id": subRunID,
 					"subagent_role":   subRun.Role,
@@ -1259,13 +1270,16 @@ func isDenyAllToolAllowlist(allowlist []string) bool {
 	return false
 }
 
-// narrowToolAllowlist computes the strict set intersection across non-empty allowlist layers
-// so a child subagent can never widen privileges beyond its parent or target profile.
+// narrowToolAllowlist computes the strict pattern-aware intersection across non-empty
+// allowlist layers so a child subagent can never widen privileges beyond its parent or
+// target profile while honoring wildcard and separator-normalized patterns matching
+// gateway.ToolAllowedByAllowlist.
 // If any input layer contains DenyAllToolAllowlistSentinel or intersecting non-empty layers
 // produces an empty set, it returns []string{DenyAllToolAllowlistSentinel} instead of an
 // empty slice (which would otherwise be interpreted as unrestricted).
 func narrowToolAllowlist(layers ...[]string) []string {
-	var result map[string]struct{}
+	var result []string
+	initialized := false
 	for _, layer := range layers {
 		clean := cleanNonEmpty(layer)
 		if len(clean) == 0 {
@@ -1274,30 +1288,149 @@ func narrowToolAllowlist(layers ...[]string) []string {
 		if slices.Contains(clean, DenyAllToolAllowlistSentinel) {
 			return []string{DenyAllToolAllowlistSentinel}
 		}
-		if result == nil {
-			result = make(map[string]struct{}, len(clean))
-			for _, t := range clean {
-				result[t] = struct{}{}
-			}
+		if !initialized {
+			result = dedupeSorted(clean)
+			initialized = true
 			continue
 		}
-		next := make(map[string]struct{}, len(clean))
-		for _, t := range clean {
-			if _, ok := result[t]; ok {
-				next[t] = struct{}{}
+		var next []string
+		for _, a := range result {
+			for _, b := range clean {
+				if inter, ok := intersectToolPatterns(a, b); ok {
+					next = append(next, inter)
+				}
 			}
 		}
-		result = next
+		result = dedupeSorted(next)
 	}
-	if result == nil {
+	if !initialized {
 		return nil
 	}
 	if len(result) == 0 {
 		return []string{DenyAllToolAllowlistSentinel}
 	}
-	out := make([]string, 0, len(result))
-	for t := range result {
-		out = append(out, t)
+	return result
+}
+
+func parseSlugWildcardPattern(p string) (string, bool) {
+	for _, suffix := range []string{":*", "__*", ".*", "_*", "/*"} {
+		if strings.HasSuffix(p, suffix) {
+			slug := strings.TrimSuffix(p, suffix)
+			if slug != "" {
+				return slug, true
+			}
+		}
+	}
+	return "", false
+}
+
+func parseExplicitQualifiedPattern(p string) (string, string, bool) {
+	for _, sep := range []string{"__", ".", ":", "/"} {
+		if idx := strings.Index(p, sep); idx > 0 {
+			slug := p[:idx]
+			tool := p[idx+len(sep):]
+			if slug != "" && tool != "" && tool != "*" {
+				return slug, tool, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func intersectToolPatterns(a, b string) (string, bool) {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return "", false
+	}
+	if a == "*" {
+		return b, true
+	}
+	if b == "*" {
+		return a, true
+	}
+	if a == b {
+		return a, true
+	}
+
+	wildA, isWildA := parseSlugWildcardPattern(a)
+	wildB, isWildB := parseSlugWildcardPattern(b)
+	if isWildA && isWildB {
+		if wildA == wildB {
+			return wildA + ":*", true
+		}
+		return "", false
+	}
+	if isWildA {
+		return intersectSlugWildcardWithConcrete(wildA, b)
+	}
+	if isWildB {
+		return intersectSlugWildcardWithConcrete(wildB, a)
+	}
+
+	slugA, toolA, isQualA := parseExplicitQualifiedPattern(a)
+	slugB, toolB, isQualB := parseExplicitQualifiedPattern(b)
+	if isQualA && isQualB {
+		if slugA == slugB && toolA == toolB {
+			return slugA + ":" + toolA, true
+		}
+		return "", false
+	}
+	if isQualA {
+		if b == slugA+"_"+toolA {
+			return b, true
+		}
+		if b == toolA {
+			return slugA + ":" + toolA, true
+		}
+		return "", false
+	}
+	if isQualB {
+		if a == slugB+"_"+toolB {
+			return a, true
+		}
+		if a == toolB {
+			return slugB + ":" + toolB, true
+		}
+		return "", false
+	}
+
+	// Both a and b have no explicit separator and no wildcard (e.g. "docs_list_items" vs "list_items").
+	if idx := strings.IndexByte(a, '_'); idx > 0 && a[idx+1:] == b {
+		return a, true
+	}
+	if idx := strings.IndexByte(b, '_'); idx > 0 && b[idx+1:] == a {
+		return b, true
+	}
+	return "", false
+}
+
+func intersectSlugWildcardWithConcrete(slugW, concrete string) (string, bool) {
+	if slugQ, toolQ, isQual := parseExplicitQualifiedPattern(concrete); isQual {
+		if slugW == slugQ {
+			return slugQ + ":" + toolQ, true
+		}
+		return "", false
+	}
+	if strings.HasPrefix(concrete, slugW+"_") && len(concrete) > len(slugW)+1 {
+		return concrete, true
+	}
+	// Raw un-namespaced tool name narrowed under slugW wildcard -> bind strictly to slugW:concrete.
+	return slugW + ":" + concrete, true
+}
+
+func dedupeSorted(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
 	}
 	slices.Sort(out)
 	return out
