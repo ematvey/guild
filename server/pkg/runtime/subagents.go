@@ -196,6 +196,11 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	}
 
 	// 3. Provision dedicated ephemeral Substrate Actor ("sub-<uuid>", DisableGoldenSnapshot=true).
+	if err := r.ensureAtespace(parentTurn.ctx); err != nil {
+		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
+		reject(fmt.Sprintf("ensure subagent atespace: %v", err))
+		return
+	}
 	tmplSpec := r.buildTemplateSpec(targetHarness, targetProfile, true)
 	tmplName, err := r.subMgr.EnsureActorTemplate(parentTurn.ctx, tmplSpec)
 	if err != nil {

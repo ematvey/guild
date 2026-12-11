@@ -135,7 +135,7 @@ spec:
               value: {{ ternary "1" "0" .Values.telemetry.captureContent | quote }}
             {{- if .Values.gateway.enabled }}
             - name: GUILD_GATEWAY_URL
-              value: "http://guild-gateway:8081"
+              value: {{ printf "http://guild-gateway.%s.svc.cluster.local:8081" .Release.Namespace | quote }}
             - name: GUILD_GATEWAY_INTERNAL_KEY
               valueFrom:
                 secretKeyRef:

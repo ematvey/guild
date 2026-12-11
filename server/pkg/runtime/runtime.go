@@ -172,6 +172,19 @@ type Runtime struct {
 
 	runStreamsMu sync.Mutex
 	runStreams   map[string]*runStreamHub
+
+	atespaceEnsured atomic.Bool
+}
+
+func (r *Runtime) ensureAtespace(ctx context.Context) error {
+	if r.atespaceEnsured.Load() {
+		return nil
+	}
+	if err := r.subMgr.EnsureAtespace(ctx, r.cfg.Atespace); err != nil {
+		return fmt.Errorf("ensure atespace %q: %w", r.cfg.Atespace, err)
+	}
+	r.atespaceEnsured.Store(true)
+	return nil
 }
 
 var _ threads.TurnRuntime = (*Runtime)(nil)
@@ -2219,7 +2232,10 @@ func (r *Runtime) ensureThreadActor(
 		}
 	}
 
-	// 2. Ensure immutable content-addressed ActorTemplate.
+	// 2. Ensure Atespace and immutable content-addressed ActorTemplate.
+	if err := r.ensureAtespace(ctx); err != nil {
+		return "", "", false, err
+	}
 	tmplSpec := r.buildTemplateSpec(harness, profile, false)
 	tmplName, err := r.subMgr.EnsureActorTemplate(ctx, tmplSpec)
 	if err != nil {
@@ -2292,6 +2308,9 @@ func (r *Runtime) provisionEphemeralActor(
 	namePrefix string,
 ) (actorUID, actorName string, err error) {
 	atespace := r.cfg.Atespace
+	if err := r.ensureAtespace(ctx); err != nil {
+		return "", "", err
+	}
 	tmplSpec := r.buildTemplateSpec(harness, profile, false)
 	tmplName, err := r.subMgr.EnsureActorTemplate(ctx, tmplSpec)
 	if err != nil {

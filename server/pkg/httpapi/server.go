@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -527,27 +530,42 @@ func NewApp(
 
 	gwBaseURL := fmt.Sprintf("http://%s:%d/v1", gwHost, gwPort)
 	gwMCPURL := fmt.Sprintf("http://%s:%d/mcp", gwHost, gwPort)
-	if strings.TrimSpace(cfg.GatewayURL) != "" {
-		base := strings.TrimRight(strings.TrimSpace(cfg.GatewayURL), "/")
-		gwBaseURL = base + "/v1"
-		gwMCPURL = base + "/mcp"
+	if raw := strings.TrimRight(strings.TrimSpace(cfg.GatewayURL), "/"); raw != "" {
+		if u, err := url.Parse(raw); err == nil && isLoopbackHost(u.Hostname()) {
+			gwBaseURL = raw + "/v1"
+			gwMCPURL = raw + "/mcp"
+			gwHost = u.Hostname()
+			if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
+				gwPort = p
+			}
+		}
 	}
 	selfBase := strings.TrimRight(strings.TrimSpace(cfg.SelfBaseURL), "/")
+	actorSelfBase := fmt.Sprintf("http://%s:%d", srvHost, srvPort)
+	if selfBase != "" {
+		if u, err := url.Parse(selfBase); err == nil && isLoopbackHost(u.Hostname()) {
+			actorSelfBase = selfBase
+			srvHost = u.Hostname()
+			if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
+				srvPort = p
+			}
+		}
+	}
 	hostedFilesBase := ""
 	if strings.TrimSpace(cfg.HostedFilesOrigin) != "" {
 		hostedFilesBase = strings.TrimRight(strings.TrimSpace(cfg.HostedFilesOrigin), "/") + threads.HostedFilesPath
-	} else if selfBase != "" {
-		hostedFilesBase = selfBase + threads.HostedFilesPath
+	} else if actorSelfBase != "" {
+		hostedFilesBase = actorSelfBase + threads.HostedFilesPath
 	}
 	personalMCPURL := ""
-	if gwClient == nil && selfBase != "" {
-		personalMCPURL = selfBase + "/api/v1/internal/personal-mcp"
+	if gwClient == nil && actorSelfBase != "" {
+		personalMCPURL = actorSelfBase + "/api/v1/internal/personal-mcp"
 	}
 	guildToolsURL := ""
 	machineToolsURL := ""
-	if selfBase != "" {
-		guildToolsURL = selfBase + "/api/v1/internal/guild-tools"
-		machineToolsURL = selfBase + "/api/v1/internal/machine-tools"
+	if actorSelfBase != "" {
+		guildToolsURL = actorSelfBase + "/api/v1/internal/guild-tools"
+		machineToolsURL = actorSelfBase + "/api/v1/internal/machine-tools"
 	}
 
 	modelLookup := opt.modelRouteLookup
@@ -1151,6 +1169,17 @@ func bodyLimitMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
 
 func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {

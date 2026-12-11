@@ -22,9 +22,9 @@ import (
 const roundRobinServiceConfig = `{"loadBalancingConfig":[{"round_robin":{}}]}`
 
 var defaultKeepaliveParams = keepalive.ClientParameters{
-	Time:                30 * time.Second,
-	Timeout:             10 * time.Second,
-	PermitWithoutStream: true,
+	Time:                5 * time.Minute,
+	Timeout:             20 * time.Second,
+	PermitWithoutStream: false,
 }
 
 // ClientConfig configures the production gRPC Substrate Manager talking to
@@ -177,18 +177,33 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 }
 
 // EnsureAtespace ensures the named Substrate Atespace exists, creating it if NotFound.
+// Retries transient Unavailable errors (e.g. kube-router NetworkPolicy ipset sync right after pod boot).
 func (c *Client) EnsureAtespace(ctx context.Context, name string) error {
 	if err := ValidateDNSLabel(name); err != nil {
 		return fmt.Errorf("atespace: %w", err)
 	}
-	_, err := c.control.GetAtespace(ctx, &ateapipb.GetAtespaceRequest{
-		Atespace: &ateapipb.ObjectRef{Name: name},
-	})
-	if err == nil {
-		return nil
-	}
-	if status.Code(err) != codes.NotFound {
-		return fmt.Errorf("get atespace %q: %w", name, err)
+	const maxAttempts = 5
+	backoff := 250 * time.Millisecond
+	var err error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		_, err = c.control.GetAtespace(ctx, &ateapipb.GetAtespaceRequest{
+			Atespace: &ateapipb.ObjectRef{Name: name},
+		})
+		if err == nil {
+			return nil
+		}
+		if status.Code(err) == codes.NotFound {
+			break
+		}
+		if status.Code(err) != codes.Unavailable || attempt == maxAttempts {
+			return fmt.Errorf("get atespace %q: %w", name, err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("get atespace %q: %w", name, ctx.Err())
+		case <-time.After(backoff):
+			backoff *= 2
+		}
 	}
 
 	_, err = c.control.CreateAtespace(ctx, &ateapipb.CreateAtespaceRequest{
