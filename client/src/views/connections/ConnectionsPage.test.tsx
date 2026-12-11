@@ -230,4 +230,63 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
 
     expect(await screen.findByText("oauth-mcp")).toBeTruthy();
   });
+
+  it("marks the list container data-scrollable and never offers Token on OAuth-only integrations", async () => {
+    const googlePending: MemberConnection = {
+      integration: "google",
+      kind: "google-workspace",
+      label: "Google Workspace",
+      mode: "per_user_oauth",
+      auth_method: "oauth_static",
+      required: true,
+      required_teams: ["leadership"],
+      status: "not_connected",
+      ceiling: "write",
+      tool_count: 10,
+      oauth_configured: false,
+    };
+    const stripeOAuth: MemberConnection = {
+      integration: "stripe",
+      kind: "stripe",
+      label: "Stripe",
+      mode: "per_user_oauth",
+      auth_method: "oauth_dcr",
+      required: true,
+      required_teams: ["leadership"],
+      status: "not_connected",
+      ceiling: "write",
+      tool_count: 8,
+      oauth_configured: true,
+    };
+    const gitlabToken: MemberConnection = {
+      integration: "gitlab",
+      kind: "gitlab",
+      label: "GitLab",
+      mode: "per_user_oauth",
+      auth_method: "personal_token",
+      required: false,
+      status: "not_connected",
+      ceiling: "write",
+      tool_count: 12,
+      oauth_configured: false,
+    };
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/v1/connections") {
+        return Response.json({ required_missing_count: 2, connections: [googlePending, stripeOAuth, gitlabToken] });
+      }
+      if (url === "/api/v1/mcp/servers") {
+        return Response.json({ servers: [] });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { container } = render(<ConnectionsPage />);
+    expect(await screen.findByText("Google Workspace")).toBeTruthy();
+    expect(screen.getByText("Waiting for admin OAuth setup")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add token" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Token" })).toBeNull();
+    expect(container.querySelector("[data-scrollable]")).toBeTruthy();
+  });
 });

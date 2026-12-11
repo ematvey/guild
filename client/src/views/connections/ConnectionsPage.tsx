@@ -245,30 +245,19 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
                     <KeyRound className="size-3" />
                     {conn.status === "connected" ? "Update token" : "Add token"}
                   </Button>
+                ) : conn.oauth_configured ? (
+                  <Button
+                    size="sm"
+                    variant={conn.status === "connected" ? "outline" : "default"}
+                    className="h-7 px-2.5 text-xs"
+                    disabled={busy}
+                    onClick={() => void startOAuth()}
+                  >
+                    <ExternalLink className="size-3" />
+                    {conn.status === "connected" ? "Reconnect" : "Connect"}
+                  </Button>
                 ) : (
-                  <>
-                    {conn.oauth_configured && (
-                      <Button
-                        size="sm"
-                        variant={conn.status === "connected" ? "outline" : "default"}
-                        className="h-7 px-2.5 text-xs"
-                        disabled={busy}
-                        onClick={() => void startOAuth()}
-                      >
-                        <ExternalLink className="size-3" />
-                        {conn.status === "connected" ? "Reconnect" : "Connect"}
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs text-muted-foreground"
-                      disabled={busy}
-                      onClick={() => setShowManual((v) => !v)}
-                    >
-                      <KeyRound className="size-3" /> Token
-                    </Button>
-                  </>
+                  <span className="text-xs text-muted-foreground">Waiting for admin OAuth setup</span>
                 )}
                 {conn.status === "connected" && (
                   <Button
@@ -670,7 +659,7 @@ function AddCustomIntegrationDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-1 pr-1">
+        <div data-scrollable className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain py-1 pr-1">
           {!authorizing ? (
             <>
               <div className="space-y-1.5">
@@ -927,7 +916,7 @@ function ReconnectOAuthDialog({
             Sign in with the provider in your browser, then paste the one-time code shown on the page.
           </DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto py-1 pr-1">
+        <div data-scrollable className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain py-1 pr-1">
           {target && (
             <Button
               type="button"
@@ -1109,7 +1098,7 @@ export function ConnectionsPage() {
         }
       />
 
-      <div className="work-page-content space-y-2 pb-2">
+      <div className="work-page-content shrink-0 space-y-2 pb-2">
         <p className="text-sm text-muted-foreground">
           Connect your accounts so assistants and apps can work with your tools.
         </p>
@@ -1125,7 +1114,7 @@ export function ConnectionsPage() {
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="work-page-content space-y-6 pb-8 pt-2">
           {effectiveMissingCount > 0 && (
             <div className="flex items-center gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">

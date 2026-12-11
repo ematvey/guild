@@ -769,7 +769,7 @@ function ThreadView(props: ThreadProps) {
     </RoutePage>
   ) : route.agents?.view === "agent" && route.agents.personalRoutines ? (
     <RoutePage title="Scheduled tasks" onOpenDrawer={openDrawerFromContent}>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div>
           <AgentRoutinesPage
             agentId={route.agents.agentId}
@@ -999,7 +999,7 @@ function ThreadView(props: ThreadProps) {
         {/* main column */}
         <div
           {...titleBarDrag}
-          className={`relative flex min-w-0 flex-1 flex-col ${!isMobile && !sidebarState.collapsed ? "-mt-11" : ""}`}
+          className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${!isMobile && !sidebarState.collapsed ? "-mt-11" : ""}`}
           onDragOver={(e) => {
             if (![...e.dataTransfer.types].includes("Files")) return;
             e.preventDefault();
