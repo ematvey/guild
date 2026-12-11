@@ -1,0 +1,2878 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	"guild.dev/server/pkg/config"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/harnesspb"
+	"guild.dev/server/pkg/machines"
+	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/substrate"
+	"guild.dev/server/pkg/telemetry"
+	"guild.dev/server/pkg/threads"
+)
+
+const (
+	defaultCancelGracePeriod      = 5 * time.Second
+	defaultStreamReconnectMax     = 5
+	defaultStreamReconnectBackoff = 100 * time.Millisecond
+	maxStreamReconnectBackoff     = 2 * time.Second
+	inlineAttachmentMaxBytes      = 256 * 1024
+	inlineTextExcerptMaxRunes     = 32_000
+)
+
+// RuntimeConfig configures Direct-Substrate execution, gateway/control endpoints, and retry bounds.
+type RuntimeConfig struct {
+	Atespace                   string
+	GatewayBaseURL             string // e.g. "http://guild-gateway.guild.svc/v1"
+	GatewayMCPURL              string // e.g. "http://guild-gateway.guild.svc/mcp"
+	GatewayHost                string // derived from GatewayBaseURL if empty
+	GatewayPort                int32  // derived from GatewayBaseURL if 0
+	ServerHost                 string // derived from SelfBaseURL if empty
+	ServerPort                 int32  // derived from SelfBaseURL if 0
+	SelfBaseURL                string
+	HostedFilesBaseURL         string
+	GuildToolsMCPURL           string
+	MachineToolsMCPURL         string
+	PersonalMCPURL             string
+	TitleModel                 *config.TitleModelConfig
+	ApprovalJudgeModel         *config.TitleModelConfig
+	CancelGracePeriod          time.Duration
+	StreamReconnectMaxAttempts int
+	StreamReconnectBaseBackoff time.Duration
+	HTTPClient                 *http.Client
+}
+
+func (c RuntimeConfig) normalized() RuntimeConfig {
+	out := c
+	if strings.TrimSpace(out.Atespace) == "" {
+		out.Atespace = substrate.DefaultAtespace
+	}
+	if strings.TrimSpace(out.GatewayBaseURL) == "" {
+		out.GatewayBaseURL = "http://guild-gateway.guild.svc/v1"
+	}
+	if strings.TrimSpace(out.GatewayMCPURL) == "" {
+		base := strings.TrimRight(out.GatewayBaseURL, "/")
+		base = strings.TrimSuffix(base, "/v1")
+		out.GatewayMCPURL = base + "/mcp"
+	}
+	if strings.TrimSpace(out.GatewayHost) == "" {
+		host, port := parseHostPort(out.GatewayBaseURL, "guild-gateway.guild.svc", 80)
+		out.GatewayHost = host
+		if out.GatewayPort == 0 {
+			out.GatewayPort = port
+		}
+	}
+	if out.GatewayPort == 0 {
+		out.GatewayPort = 80
+	}
+	if strings.TrimSpace(out.ServerHost) == "" && strings.TrimSpace(out.SelfBaseURL) != "" {
+		host, port := parseHostPort(out.SelfBaseURL, "", 8080)
+		out.ServerHost = host
+		if out.ServerPort == 0 {
+			out.ServerPort = port
+		}
+	}
+	if strings.TrimSpace(out.HostedFilesBaseURL) == "" && strings.TrimSpace(out.SelfBaseURL) != "" {
+		out.HostedFilesBaseURL = strings.TrimRight(out.SelfBaseURL, "/") + threads.HostedFilesPath
+	}
+	if out.CancelGracePeriod <= 0 {
+		out.CancelGracePeriod = defaultCancelGracePeriod
+	}
+	if out.StreamReconnectMaxAttempts <= 0 {
+		out.StreamReconnectMaxAttempts = defaultStreamReconnectMax
+	}
+	if out.StreamReconnectBaseBackoff <= 0 {
+		out.StreamReconnectBaseBackoff = defaultStreamReconnectBackoff
+	}
+	return out
+}
+
+func parseHostPort(rawURL, defaultHost string, defaultPort int32) (string, int32) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Hostname() == "" {
+		return defaultHost, defaultPort
+	}
+	port := defaultPort
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
+			port = int32(n)
+		}
+	} else if u.Scheme == "https" {
+		port = 443
+	} else if u.Scheme == "http" {
+		port = 80
+	}
+	return u.Hostname(), port
+}
+
+// Runtime orchestrates Direct-Substrate Turn execution, Stateless Profiles & Harnesses,
+// Swappable MCP Lifecycle Hooks, Native Thread-scoped Subagents, and Headless Runs.
+type Runtime struct {
+	cfg           RuntimeConfig
+	store         *Store
+	threadsStore  *threads.Store
+	objects       s3.Store
+	subMgr        substrate.Manager
+	hookRunner    *HookRunner
+	orgStore      OrgSettingsReader
+	assembler     InstructionAssembler
+	streamSink    StreamSink
+	subagentSink  SubagentSink
+	onTurnEnded   TurnEndedHook
+	execPolicy    *machines.ExecPolicy
+	approvalJudge ApprovalJudgeFunc
+	appClassifier AppApprovalClassifier
+	modelLookup   ModelRouteLookup
+	principalFn   PrincipalResolver
+	emitter       *telemetry.Emitter
+	logger        *slog.Logger
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	liveMu      sync.RWMutex
+	liveBuffers map[string]threads.LiveBuffers
+
+	drainingMu sync.Mutex
+	draining   map[string]bool
+
+	activeMu        sync.RWMutex
+	activeByChat    map[string]*activeTurn
+	activeByRunID   map[string]*activeTurn
+	activeSubagents map[string]*activeTurn // keyed by subagent_run_id
+
+	// Pending interactive approvals recorded before/during ResolveApproval.
+	recordedApprovalsMu sync.Mutex
+	recordedApprovals   map[string]recordedApprovalDecision // key: chatID + ":" + callID
+
+	compactMu       sync.RWMutex
+	compactionCache map[string]*threads.CompactionResult
+
+	runStreamsMu sync.Mutex
+	runStreams   map[string]*runStreamHub
+}
+
+var _ threads.TurnRuntime = (*Runtime)(nil)
+
+type recordedApprovalDecision struct {
+	Approved         bool
+	Reason           string
+	ModifiedArgsJSON string
+}
+
+// RuntimeOption configures optional collaborators on Runtime.
+type RuntimeOption func(*Runtime)
+
+func WithStreamSink(s StreamSink) RuntimeOption                   { return func(r *Runtime) { r.streamSink = s } }
+func WithSubagentSink(s SubagentSink) RuntimeOption               { return func(r *Runtime) { r.subagentSink = s } }
+func WithHookRunner(h *HookRunner) RuntimeOption                  { return func(r *Runtime) { r.hookRunner = h } }
+func WithOrgSettings(o OrgSettingsReader) RuntimeOption           { return func(r *Runtime) { r.orgStore = o } }
+func WithInstructionAssembler(a InstructionAssembler) RuntimeOption { return func(r *Runtime) { r.assembler = a } }
+func WithTurnEndedHook(h TurnEndedHook) RuntimeOption             { return func(r *Runtime) { r.onTurnEnded = h } }
+func WithAppApprovalClassifier(fn AppApprovalClassifier) RuntimeOption {
+	return func(r *Runtime) { r.appClassifier = fn }
+}
+func WithModelRouteLookup(fn ModelRouteLookup) RuntimeOption   { return func(r *Runtime) { r.modelLookup = fn } }
+func WithPrincipalResolver(fn PrincipalResolver) RuntimeOption { return func(r *Runtime) { r.principalFn = fn } }
+func WithTelemetryEmitter(e *telemetry.Emitter) RuntimeOption  { return func(r *Runtime) { r.emitter = e } }
+func WithLogger(l *slog.Logger) RuntimeOption                  { return func(r *Runtime) { r.logger = l } }
+
+// NewRuntime creates a Direct-Substrate Guild v0.9 TurnRuntime.
+func NewRuntime(
+	cfg RuntimeConfig,
+	store *Store,
+	threadsStore *threads.Store,
+	objects s3.Store,
+	subMgr substrate.Manager,
+	opts ...RuntimeOption,
+) *Runtime {
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &Runtime{
+		cfg:               cfg.normalized(),
+		store:             store,
+		threadsStore:      threadsStore,
+		objects:           objects,
+		subMgr:            subMgr,
+		logger:            slog.Default(),
+		ctx:               ctx,
+		cancel:            cancel,
+		liveBuffers:       make(map[string]threads.LiveBuffers),
+		draining:          make(map[string]bool),
+		activeByChat:      make(map[string]*activeTurn),
+		activeByRunID:     make(map[string]*activeTurn),
+		activeSubagents:   make(map[string]*activeTurn),
+		recordedApprovals: make(map[string]recordedApprovalDecision),
+		compactionCache:   make(map[string]*threads.CompactionResult),
+		runStreams:        make(map[string]*runStreamHub),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(r)
+		}
+	}
+	if r.subagentSink == nil && r.streamSink != nil {
+		if ss, ok := r.streamSink.(SubagentSink); ok {
+			r.subagentSink = ss
+		}
+	}
+	if r.hookRunner == nil {
+		r.hookRunner = NewHookRunner(nil, r.logger)
+	}
+	return r
+}
+
+// Store returns the runtime Store.
+func (r *Runtime) Store() *Store { return r.store }
+
+// Close cancels background goroutines, waits for active turns and async retain hooks to settle.
+func (r *Runtime) Close() error {
+	r.cancel()
+	r.wg.Wait()
+	if r.hookRunner != nil {
+		r.hookRunner.Wait()
+	}
+	return nil
+}
+
+func (r *Runtime) spawn(fn func()) {
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		fn()
+	}()
+}
+
+// LiveBuffers implements threads.TurnRuntime.
+func (r *Runtime) LiveBuffers(chatID string) threads.LiveBuffers {
+	r.liveMu.RLock()
+	defer r.liveMu.RUnlock()
+	return r.liveBuffers[chatID]
+}
+
+func (r *Runtime) appendLiveDelta(chatID, commandID, kind, delta string) {
+	if delta == "" {
+		return
+	}
+	r.liveMu.Lock()
+	buf := r.liveBuffers[chatID]
+	if kind == "thinking_delta" {
+		buf.Thinking += delta
+	} else {
+		buf.Text += delta
+	}
+	r.liveBuffers[chatID] = buf
+	r.liveMu.Unlock()
+	if r.streamSink != nil {
+		r.streamSink.OnLiveDelta(chatID, commandID, kind, delta)
+	}
+}
+
+func (r *Runtime) setLivePhase(chatID, commandID, phase string) {
+	r.liveMu.Lock()
+	buf := r.liveBuffers[chatID]
+	changed := buf.Phase != phase
+	buf.Phase = phase
+	r.liveBuffers[chatID] = buf
+	r.liveMu.Unlock()
+	if changed && phase != "" && r.streamSink != nil {
+		r.streamSink.OnLivePhase(chatID, commandID, phase)
+	}
+}
+
+func (r *Runtime) resetLiveTextBuffers(chatID, commandID string) {
+	r.liveMu.Lock()
+	buf := r.liveBuffers[chatID]
+	buf.Text = ""
+	buf.Thinking = ""
+	r.liveBuffers[chatID] = buf
+	r.liveMu.Unlock()
+	if r.threadsStore != nil {
+		_ = r.threadsStore.AdvanceStateSeq(context.Background(), chatID)
+	}
+	if r.streamSink != nil {
+		r.streamSink.OnLiveReset(chatID, commandID)
+	}
+}
+
+func (r *Runtime) clearLiveBuffers(chatID string) {
+	r.liveMu.Lock()
+	delete(r.liveBuffers, chatID)
+	r.liveMu.Unlock()
+}
+
+// ============================================================================
+// activeTurn & Run Stream Hub (for SSE subscribers)
+// ============================================================================
+
+type pendingApproval struct {
+	approvalID     string
+	callID         string
+	requestEventID string
+	toolName       string
+	argsJSON       string
+	ch             chan recordedApprovalDecision
+}
+
+type pendingQuestion struct {
+	questionID string
+	requestID  string
+	items      []*harnesspb.QuestionItem
+	ch         chan [][]string
+}
+
+type activeTurn struct {
+	cmd              *AdmittedTurn
+	profile          *ProfileRow
+	harness          *HarnessRow
+	principal        PrincipalInfo
+	actorUID         string
+	actorName        string
+	depth            int
+	rootParentChatID string
+	subagentRunID    string
+	toolAllowlist    []string
+
+	ctx             context.Context
+	cancel          context.CancelFunc
+	doneCh          chan struct{}
+	cancelRequested atomic.Bool
+
+	sendMu sync.Mutex
+	stream harnesspb.HarnessService_RunTurnClient
+
+	pendingMu        sync.Mutex
+	pendingApprovals map[string]*pendingApproval
+	pendingQuestions map[string]*pendingQuestion
+	waitersWG        sync.WaitGroup
+}
+
+func (t *activeTurn) setStream(s harnesspb.HarnessService_RunTurnClient) {
+	t.sendMu.Lock()
+	t.stream = s
+	t.sendMu.Unlock()
+}
+
+func (t *activeTurn) sendFrame(frame *harnesspb.ClientFrame) error {
+	t.sendMu.Lock()
+	defer t.sendMu.Unlock()
+	if t.stream == nil {
+		return errors.New("harness stream is not active")
+	}
+	return t.stream.Send(frame)
+}
+
+func (t *activeTurn) registerApproval(p *pendingApproval) {
+	t.pendingMu.Lock()
+	if t.pendingApprovals == nil {
+		t.pendingApprovals = make(map[string]*pendingApproval)
+	}
+	if p.callID != "" {
+		t.pendingApprovals[p.callID] = p
+	}
+	if p.approvalID != "" {
+		t.pendingApprovals[p.approvalID] = p
+	}
+	if p.requestEventID != "" {
+		t.pendingApprovals[p.requestEventID] = p
+	}
+	t.pendingMu.Unlock()
+}
+
+func (t *activeTurn) unregisterApproval(p *pendingApproval) {
+	t.pendingMu.Lock()
+	delete(t.pendingApprovals, p.callID)
+	delete(t.pendingApprovals, p.approvalID)
+	delete(t.pendingApprovals, p.requestEventID)
+	t.pendingMu.Unlock()
+}
+
+func (t *activeTurn) deliverApproval(id string, dec recordedApprovalDecision) bool {
+	t.pendingMu.Lock()
+	p := t.pendingApprovals[id]
+	t.pendingMu.Unlock()
+	if p == nil {
+		return false
+	}
+	select {
+	case p.ch <- dec:
+		return true
+	default:
+		return false
+	}
+}
+
+func (t *activeTurn) registerQuestion(q *pendingQuestion) {
+	t.pendingMu.Lock()
+	if t.pendingQuestions == nil {
+		t.pendingQuestions = make(map[string]*pendingQuestion)
+	}
+	if q.requestID != "" {
+		t.pendingQuestions[q.requestID] = q
+	}
+	if q.questionID != "" {
+		t.pendingQuestions[q.questionID] = q
+	}
+	t.pendingMu.Unlock()
+}
+
+func (t *activeTurn) unregisterQuestion(q *pendingQuestion) {
+	t.pendingMu.Lock()
+	delete(t.pendingQuestions, q.requestID)
+	delete(t.pendingQuestions, q.questionID)
+	t.pendingMu.Unlock()
+}
+
+func (t *activeTurn) deliverQuestion(id string, answers [][]string) bool {
+	t.pendingMu.Lock()
+	q := t.pendingQuestions[id]
+	t.pendingMu.Unlock()
+	if q == nil {
+		return false
+	}
+	select {
+	case q.ch <- answers:
+		return true
+	default:
+		return false
+	}
+}
+
+type runStreamHub struct {
+	mu     sync.Mutex
+	events []RunStreamEvent
+	subs   map[chan RunStreamEvent]struct{}
+	closed bool
+}
+
+func (r *Runtime) getOrCreateRunStream(runID string) *runStreamHub {
+	r.runStreamsMu.Lock()
+	defer r.runStreamsMu.Unlock()
+	h := r.runStreams[runID]
+	if h == nil {
+		h = &runStreamHub{subs: make(map[chan RunStreamEvent]struct{})}
+		r.runStreams[runID] = h
+	}
+	return h
+}
+
+func (r *Runtime) publishRunEvent(runID string, ev RunStreamEvent) {
+	if runID == "" {
+		return
+	}
+	h := r.getOrCreateRunStream(runID)
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	if len(h.events) < 4096 {
+		h.events = append(h.events, ev)
+	}
+	for ch := range h.subs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+	h.mu.Unlock()
+}
+
+func (r *Runtime) finishRunStream(runID string) {
+	if runID == "" {
+		return
+	}
+	r.runStreamsMu.Lock()
+	h := r.runStreams[runID]
+	r.runStreamsMu.Unlock()
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if !h.closed {
+		h.closed = true
+		for ch := range h.subs {
+			close(ch)
+			delete(h.subs, ch)
+		}
+	}
+	h.mu.Unlock()
+}
+
+// SubscribeRunEvents subscribes to live Server-Sent Events for runID (used by Headless Run API).
+func (r *Runtime) SubscribeRunEvents(runID string, afterSeq uint64) ([]RunStreamEvent, <-chan RunStreamEvent, func(), bool) {
+	h := r.getOrCreateRunStream(runID)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	var backlog []RunStreamEvent
+	for _, ev := range h.events {
+		if ev.Seq > afterSeq {
+			backlog = append(backlog, ev)
+		}
+	}
+	if h.closed {
+		return backlog, nil, func() {}, true
+	}
+	ch := make(chan RunStreamEvent, 128)
+	h.subs[ch] = struct{}{}
+	unsub := func() {
+		h.mu.Lock()
+		if _, ok := h.subs[ch]; ok {
+			delete(h.subs, ch)
+			close(ch)
+		}
+		h.mu.Unlock()
+	}
+	return backlog, ch, unsub, false
+}
+
+// ============================================================================
+// Public threads.TurnRuntime Methods + Steer / Recover
+// ============================================================================
+
+// Submit durably accepts a Turn command and kicks off asynchronous per-Thread queue drain.
+// Implements threads.TurnRuntime.
+func (r *Runtime) Submit(ctx context.Context, orgID, userID, chatID string, req threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
+	if r.threadsStore != nil && len(req.AttachmentIDs) > 0 {
+		if err := r.threadsStore.ValidateThreadAttachments(ctx, orgID, chatID, req.AttachmentIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	profile, err := r.resolveProfileForSubmit(ctx, orgID, chatID, req.KagentAgent, req.Unattended)
+	if err != nil {
+		return nil, err
+	}
+	var profileID *string
+	if profile != nil {
+		pid := profile.ID
+		profileID = &pid
+	}
+
+	msgID := strings.TrimSpace(req.MessageID)
+	if msgID == "" {
+		msgID = strings.TrimSpace(req.UserMessageID)
+	}
+	if msgID == "" {
+		msgID = crypto.UUIDv7()
+	}
+
+	stopAndSend := req.SendMode == "stop_and_send"
+	if req.SendMode == "steer" {
+		// If a turn is already active and caller requested steer, inject mid-turn steer directly.
+		if err := r.Steer(ctx, chatID, req.Content); err == nil {
+			return &threads.TurnCommand{
+				ID:        msgID,
+				OrgID:     orgID,
+				UserID:    userID,
+				ChatID:    chatID,
+				Status:    "completed",
+				CreatedAt: time.Now().UTC(),
+			}, nil
+		}
+		stopAndSend = true
+	}
+
+	cmd, err := r.store.AcceptRuntimeTurnCommand(ctx, RuntimeTurnInput{
+		CommandID:     msgID,
+		OrgID:         orgID,
+		UserID:        userID,
+		ChatID:        chatID,
+		Kind:          "user_message",
+		ProfileID:     profileID,
+		UserText:      req.Content,
+		AttachmentIDs: req.AttachmentIDs,
+		ProjectID:     req.ProjectID,
+		Unattended:    req.Unattended,
+		StopAndSend:   stopAndSend,
+		SendMode:      req.SendMode,
+		Request:       req,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if stopAndSend {
+		r.triggerCancelActive(chatID, "stop_and_send")
+	}
+	r.drainAsync(chatID)
+	return cmd, nil
+}
+
+// SubmitHeadlessRun creates or reuses a Thread and submits a headless run command against profileSlug.
+func (r *Runtime) SubmitHeadlessRun(
+	ctx context.Context,
+	orgID, userID, threadID, profileSlug, text string,
+	attachmentIDs []string,
+	unattended bool,
+	metadata map[string]string,
+	principal *PrincipalInfo,
+) (*threads.TurnCommand, *ProfileRow, error) {
+	var profile *ProfileRow
+	var err error
+	if strings.TrimSpace(profileSlug) != "" {
+		profile, err = r.store.GetProfileBySlug(ctx, orgID, profileSlug)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		profile, err = r.store.GetDefaultThreadProfile(ctx, orgID)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if threadID == "" {
+		chat, err := r.threadsStore.CreateChat(ctx, orgID, userID, nil, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		threadID = chat.ID
+		_ = r.store.SetChatProfile(ctx, threadID, profile.ID)
+	}
+
+	pid := profile.ID
+	in := RuntimeTurnInput{
+		CommandID:     crypto.UUIDv7(),
+		OrgID:         orgID,
+		UserID:        userID,
+		ChatID:        threadID,
+		Kind:          "headless_run",
+		ProfileID:     &pid,
+		UserText:      text,
+		AttachmentIDs: attachmentIDs,
+		Unattended:    unattended,
+		Metadata:      metadata,
+		Request: map[string]any{
+			"profile":  profile.Slug,
+			"text":     text,
+			"metadata": metadata,
+		},
+	}
+	if principal != nil {
+		in.PrincipalKind = principal.PrincipalKind
+		in.PrincipalRole = principal.Role
+		in.PrincipalEmail = principal.Email
+		in.OIDCRoles = principal.OIDCRoles
+	}
+
+	cmd, err := r.store.AcceptRuntimeTurnCommand(ctx, in)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Pre-register stream hub so SSE subscribers racing with execution never miss frame 1.
+	r.getOrCreateRunStream(cmd.ID)
+	r.drainAsync(threadID)
+	return cmd, profile, nil
+}
+
+// Steer sends a mid-turn SteerTurn directive onto the active RunTurn stream for chatID.
+func (r *Runtime) Steer(ctx context.Context, chatID, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ErrBadRequest("steer text is required")
+	}
+	r.activeMu.RLock()
+	turn := r.activeByChat[chatID]
+	r.activeMu.RUnlock()
+	if turn == nil {
+		return ErrConflict("no_active_turn", "no active turn is running on this thread")
+	}
+	if turn.harness != nil && turn.harness.Capabilities.HarnessID != "" && !turn.harness.Capabilities.SupportsSteering {
+		return ErrConflict("steering_unsupported", "active harness does not support mid-turn steering")
+	}
+	return turn.sendFrame(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_SteerTurn{
+			SteerTurn: &harnesspb.SteerTurn{
+				SteerId: crypto.UUIDv7(),
+				Text:    text,
+			},
+		},
+	})
+}
+
+// Stop cancels the active Turn on chatID, cascades cancellation to all active child subagents,
+// and awaits cooperative settlement within the grace period.
+// Implements threads.TurnRuntime.
+func (r *Runtime) Stop(ctx context.Context, orgID, userID, chatID string) error {
+	_, err := r.store.RequestStopTurn(ctx, chatID)
+	if err != nil {
+		return err
+	}
+	// Unconditionally cascade cancellation to all active Thread-scoped subagents.
+	r.CancelSubagentsForChat(ctx, chatID, "parent_turn_stopped")
+
+	r.activeMu.RLock()
+	turn := r.activeByChat[chatID]
+	r.activeMu.RUnlock()
+	if turn == nil {
+		return nil
+	}
+	return r.cancelActiveTurn(ctx, turn, "user_requested")
+}
+
+// StopAndSend marks pending messageID as stop_and_send, cancels any active Turn on chatID,
+// and dispatches messageID once the active Turn settles.
+// Implements threads.TurnRuntime.
+func (r *Runtime) StopAndSend(ctx context.Context, orgID, userID, chatID, messageID string) error {
+	running, err := r.store.MarkStopAndSendTurn(ctx, chatID, messageID)
+	if err != nil {
+		return err
+	}
+	if running != nil {
+		r.CancelSubagentsForChat(ctx, chatID, "stop_and_send")
+		r.activeMu.RLock()
+		turn := r.activeByChat[chatID]
+		r.activeMu.RUnlock()
+		if turn != nil {
+			if err := r.cancelActiveTurn(ctx, turn, "stop_and_send"); err != nil {
+				r.logger.Warn("stop_and_send cancel warning", "chat_id", chatID, "err", err)
+			}
+		}
+	}
+	r.drainAsync(chatID)
+	return nil
+}
+
+// RecordApproval records the Member's approval decision prior to ResolveApproval.
+// Implements threads.TurnRuntime.
+func (r *Runtime) RecordApproval(ctx context.Context, chatID, callID string, approved bool) error {
+	r.recordedApprovalsMu.Lock()
+	r.recordedApprovals[chatID+":"+callID] = recordedApprovalDecision{Approved: approved}
+	r.recordedApprovalsMu.Unlock()
+
+	evID := RuntimeEventID("approval-request:" + chatID + ":" + callID)
+	_, _ = r.store.ResolveDispatchApproval(ctx, evID, approved, nil, "")
+	return nil
+}
+
+// ResolveApproval delivers a settled approval decision to the paused Harness Turn
+// (or SYNC child subagent whose approval bubbled to chatID).
+// Implements threads.TurnRuntime.
+func (r *Runtime) ResolveApproval(ctx context.Context, chatID, callID string) error {
+	r.recordedApprovalsMu.Lock()
+	dec, hasRecorded := r.recordedApprovals[chatID+":"+callID]
+	delete(r.recordedApprovals, chatID+":"+callID)
+	r.recordedApprovalsMu.Unlock()
+
+	if !hasRecorded && r.threadsStore != nil {
+		if latest, err := r.threadsStore.LatestApprovalDecision(ctx, chatID, callID); err == nil && latest != nil {
+			dec.Approved = latest.Approved && !latest.Expired
+			if latest.Reason != nil {
+				dec.Reason = *latest.Reason
+			}
+			hasRecorded = true
+		}
+	}
+	if !hasRecorded {
+		return ErrNotFound("no approval decision recorded for call")
+	}
+
+	r.activeMu.RLock()
+	turn := r.activeByChat[chatID]
+	var candidates []*activeTurn
+	if turn != nil {
+		candidates = append(candidates, turn)
+	}
+	// Also check active SYNC subagents whose approvals bubbled up to chatID.
+	for _, sub := range r.activeSubagents {
+		if sub.rootParentChatID == chatID || sub.cmd.ChatID == chatID {
+			candidates = append(candidates, sub)
+		}
+	}
+	r.activeMu.RUnlock()
+
+	for _, c := range candidates {
+		if c.deliverApproval(callID, dec) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// SubmitApprovalDecision is a direct v0.9 helper that persists the durable approval_decision
+// event, updates dispatch_approvals, and delivers ApprovalDecision to the waiting Harness stream.
+func (r *Runtime) SubmitApprovalDecision(
+	ctx context.Context,
+	chatID, callID string,
+	approved bool,
+	reason, modifiedArgsJSON string,
+) error {
+	r.recordedApprovalsMu.Lock()
+	r.recordedApprovals[chatID+":"+callID] = recordedApprovalDecision{
+		Approved:         approved,
+		Reason:           reason,
+		ModifiedArgsJSON: modifiedArgsJSON,
+	}
+	r.recordedApprovalsMu.Unlock()
+
+	if r.threadsStore != nil {
+		var reasonPtr *string
+		if reason != "" {
+			reasonPtr = &reason
+		}
+		_, _, _ = r.threadsStore.SettleApproval(ctx, chatID, callID, func(_ bool) threads.ApprovalDecision {
+			return threads.ApprovalDecision{
+				CallID:   callID,
+				Approved: approved,
+				Reason:   reasonPtr,
+				Expired:  false,
+			}
+		})
+	}
+	evID := RuntimeEventID("approval-request:" + chatID + ":" + callID)
+	_, _ = r.store.ResolveDispatchApproval(ctx, evID, approved, nil, reason)
+	return r.ResolveApproval(ctx, chatID, callID)
+}
+
+// AnswerQuestion persists a question_answer event and delivers AskUserResponse onto the waiting RunTurn stream.
+// Implements threads.TurnRuntime.
+func (r *Runtime) AnswerQuestion(ctx context.Context, chatID, requestID string, answers [][]string) error {
+	if r.threadsStore != nil {
+		ansEvID := RuntimeEventID("question-answer:" + chatID + ":" + requestID)
+		_, _, err := r.threadsStore.AppendEvent(ctx, chatID, ansEvID, "question_answer", map[string]any{
+			"type":       "question_answer",
+			"request_id": requestID,
+			"answers":    answers,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	r.activeMu.RLock()
+	turn := r.activeByChat[chatID]
+	r.activeMu.RUnlock()
+	if turn != nil {
+		turn.deliverQuestion(requestID, answers)
+	}
+	return nil
+}
+
+// CompactionAvailable reports whether the Thread's resolved Harness supports manual compaction.
+// Implements threads.TurnRuntime.
+func (r *Runtime) CompactionAvailable(ctx context.Context, chatID string) bool {
+	binding, err := r.store.GetChatBinding(ctx, chatID)
+	if err != nil || binding == nil {
+		return false
+	}
+	profile, err := r.resolveProfileForChat(ctx, binding)
+	if err != nil || profile == nil {
+		return false
+	}
+	harness, err := r.store.GetHarnessByID(ctx, profile.HarnessID)
+	if err != nil || harness == nil {
+		return false
+	}
+	return harness.Capabilities.SupportsCompaction
+}
+
+// Compact executes a verified manual session compaction against the Thread's Substrate Actor.
+// Implements threads.TurnRuntime.
+func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*threads.CompactionResult, error) {
+	binding, err := r.store.GetChatBinding(ctx, chatID)
+	if err != nil {
+		return nil, err
+	}
+	if binding.OrgID != orgID {
+		return nil, ErrNotFound("no such thread")
+	}
+	r.activeMu.RLock()
+	busy := r.activeByChat[chatID] != nil
+	r.activeMu.RUnlock()
+	if busy || binding.Generating {
+		return nil, ErrConflict("turn_in_progress", "cannot compact while a turn is running")
+	}
+
+	profile, err := r.resolveProfileForChat(ctx, binding)
+	if err != nil {
+		return nil, err
+	}
+	harness, err := r.store.GetHarnessByID(ctx, profile.HarnessID)
+	if err != nil {
+		return nil, err
+	}
+	if !harness.Capabilities.SupportsCompaction {
+		return nil, ErrConflict("compaction_unavailable", "manual compaction is not supported by this harness")
+	}
+	if binding.ActiveActorName == nil || strings.TrimSpace(*binding.ActiveActorName) == "" {
+		return &threads.CompactionResult{
+			OK:        true,
+			Status:    "noop",
+			Compacted: false,
+			Reason:    "no active session to compact",
+		}, nil
+	}
+
+	atespace := r.cfg.Atespace
+	actorName := strings.TrimSpace(*binding.ActiveActorName)
+	actorUID := ""
+	if binding.ActiveActorUID != nil {
+		actorUID = *binding.ActiveActorUID
+	}
+
+	// Ensure Actor is awake before dialing.
+	if info, err := r.subMgr.GetActor(ctx, atespace, actorName); err == nil && info != nil {
+		if info.State == ateapipb.ActorState_ACTOR_STATE_CRASHED {
+			_ = r.subMgr.RevertActor(ctx, atespace, actorName)
+			_, _ = r.subMgr.ResumeActor(ctx, atespace, actorName)
+		} else if info.State == ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+			_, _ = r.subMgr.ResumeActor(ctx, atespace, actorName)
+		}
+	}
+
+	client, dialCtx, err := r.subMgr.DialHarness(ctx, atespace, actorName)
+	if err != nil {
+		return nil, fmt.Errorf("dial harness for compaction: %w", err)
+	}
+	turnID := crypto.UUIDv7()
+	dialCtx = r.withTraceMetadata(dialCtx, turnID)
+
+	stream, err := client.RunTurn(dialCtx)
+	if err != nil {
+		return nil, fmt.Errorf("open compaction stream: %w", err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_CompactSession{
+			CompactSession: &harnesspb.CompactSession{
+				TurnId:  turnID,
+				Command: harness.Capabilities.CompactionCommand,
+			},
+		},
+	}); err != nil {
+		return nil, fmt.Errorf("send CompactSession: %w", err)
+	}
+
+	var compRes *harnesspb.CompactionCompleted
+	var latestOcc *harnesspb.ContextOccupancy
+	for {
+		frame, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		if recvErr != nil {
+			return nil, fmt.Errorf("compaction stream error: %w", recvErr)
+		}
+		switch ev := frame.GetEvent().(type) {
+		case *harnesspb.ServerFrame_PhaseChanged:
+			if phase := TurnPhaseString(ev.PhaseChanged.GetPhase()); phase != "" {
+				r.setLivePhase(chatID, turnID, phase)
+			}
+		case *harnesspb.ServerFrame_ContextOccupancy:
+			latestOcc = ev.ContextOccupancy
+		case *harnesspb.ServerFrame_CompactionCompleted:
+			compRes = ev.CompactionCompleted
+		case *harnesspb.ServerFrame_TurnCompleted:
+			goto done
+		}
+	}
+done:
+	r.clearLiveBuffers(chatID)
+
+	if compRes == nil || !compRes.GetCompacted() {
+		reason := "no conversation history to compact"
+		if compRes != nil && strings.TrimSpace(compRes.GetReason()) != "" {
+			reason = compRes.GetReason()
+		}
+		return &threads.CompactionResult{
+			OK:        true,
+			Status:    "noop",
+			Compacted: false,
+			Reason:    reason,
+		}, nil
+	}
+
+	before := int(compRes.GetTokensBefore())
+	after := int(compRes.GetTokensAfter())
+	evID := RuntimeEventID("compaction:" + chatID + ":" + turnID)
+	evPayload := map[string]any{
+		"type":          "compaction",
+		"summary":       compRes.GetSummary(),
+		"session_id":    actorUID,
+		"before_tokens": before,
+		"after_tokens":  after,
+	}
+	var seq int64
+	if r.threadsStore != nil {
+		if row, _, err := r.threadsStore.AppendEvent(ctx, chatID, evID, "compaction", evPayload); err == nil && row != nil {
+			seq = row.Seq
+		}
+	}
+	if latestOcc != nil && latestOcc.GetContextLimit() > 0 {
+		_ = r.store.UpdateChatContextOccupancy(ctx, chatID, actorUID, int(latestOcc.GetOccupiedTokens()), int(latestOcc.GetContextLimit()), latestOcc.GetModel())
+	} else if after > 0 && harness.Capabilities.ContextWindowTokens > 0 {
+		_ = r.store.UpdateChatContextOccupancy(ctx, chatID, actorUID, after, int(harness.Capabilities.ContextWindowTokens), profile.ModelRoute)
+	}
+
+	result := &threads.CompactionResult{
+		OK:           true,
+		Status:       "compacted",
+		TaskID:       turnID,
+		Compacted:    true,
+		BeforeTokens: &before,
+		AfterTokens:  &after,
+		Summary:      compRes.GetSummary(),
+		Seq:          seq,
+	}
+	r.compactMu.Lock()
+	r.compactionCache[chatID+":"+turnID] = result
+	r.compactMu.Unlock()
+	return result, nil
+}
+
+// CompactionStatus looks up a previously completed compaction result by (chatID, taskID).
+// Implements threads.TurnRuntime.
+func (r *Runtime) CompactionStatus(_ context.Context, chatID, taskID string) (*threads.CompactionResult, error) {
+	r.compactMu.RLock()
+	res, ok := r.compactionCache[chatID+":"+taskID]
+	r.compactMu.RUnlock()
+	if !ok {
+		return nil, ErrNotFound("no such compaction")
+	}
+	return res, nil
+}
+
+// SyncTitle is a no-op hook satisfying threads.TurnRuntime (titles are persisted directly in PG).
+func (r *Runtime) SyncTitle(_ string) {}
+
+// Recover reconciles running turn_commands (reattaching via ResumeStream/RunTurn) and
+// drains all chats with pending turn_commands after server startup.
+func (r *Runtime) Recover(ctx context.Context) error {
+	running, err := r.store.ActiveRunningTurns(ctx, "")
+	if err != nil {
+		return err
+	}
+	for i := range running {
+		cmd := running[i]
+		r.spawn(func() {
+			r.recoverRunningTurn(&cmd)
+		})
+	}
+	queuedChats, err := r.store.QueuedChats(ctx)
+	if err != nil {
+		return err
+	}
+	for _, chatID := range queuedChats {
+		r.drainAsync(chatID)
+	}
+	return nil
+}
+
+// ============================================================================
+// Queue Drain & Core Direct-Substrate Turn Execution Loop
+// ============================================================================
+
+func (r *Runtime) drainAsync(chatID string) {
+	if chatID == "" || r.ctx.Err() != nil {
+		return
+	}
+	r.drainingMu.Lock()
+	if r.draining[chatID] {
+		r.drainingMu.Unlock()
+		return
+	}
+	r.draining[chatID] = true
+	r.drainingMu.Unlock()
+
+	r.spawn(func() {
+		defer func() {
+			r.drainingMu.Lock()
+			delete(r.draining, chatID)
+			r.drainingMu.Unlock()
+		}()
+		for r.ctx.Err() == nil {
+			cmd, err := r.store.AdmitNextTurn(r.ctx, chatID)
+			if err != nil {
+				r.logger.Warn("admit next turn failed", "chat_id", chatID, "err", err)
+				return
+			}
+			if cmd == nil {
+				return
+			}
+			r.executeTurn(cmd, false)
+		}
+	})
+}
+
+func (r *Runtime) triggerCancelActive(chatID, reason string) {
+	r.CancelSubagentsForChat(r.ctx, chatID, reason)
+	r.activeMu.RLock()
+	turn := r.activeByChat[chatID]
+	r.activeMu.RUnlock()
+	if turn == nil {
+		return
+	}
+	r.spawn(func() {
+		_ = r.cancelActiveTurn(r.ctx, turn, reason)
+	})
+}
+
+func (r *Runtime) cancelActiveTurn(ctx context.Context, turn *activeTurn, reason string) error {
+	if turn == nil {
+		return nil
+	}
+	turn.cancelRequested.Store(true)
+	graceMs := int32(r.cfg.CancelGracePeriod.Milliseconds())
+	if graceMs <= 0 {
+		graceMs = 5000
+	}
+	_ = turn.sendFrame(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_CancelTurn{
+			CancelTurn: &harnesspb.CancelTurn{
+				Reason:        reason,
+				GracePeriodMs: graceMs,
+			},
+		},
+	})
+
+	timer := time.NewTimer(r.cfg.CancelGracePeriod)
+	defer timer.Stop()
+	select {
+	case <-turn.doneCh:
+		return nil
+	case <-timer.C:
+		// Cooperative deadline expired: force cancel turn context.
+		turn.cancel()
+		select {
+		case <-turn.doneCh:
+		case <-time.After(2 * time.Second):
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *Runtime) recoverRunningTurn(cmd *AdmittedTurn) {
+	if cmd == nil {
+		return
+	}
+	if cmd.StopRequested {
+		r.settleTurn(r.ctx, cmd, nil, "", turnOutcome{
+			Status:      "cancelled",
+			RunStatus:   "cancelled",
+			Interrupted: true,
+		}, usageAccumulator{})
+		return
+	}
+	r.executeTurn(cmd, true)
+}
+
+type usageAccumulator struct {
+	InputTokens     int64
+	OutputTokens    int64
+	CachedTokens    int64
+	ReasoningTokens int64
+	CostMicros      int64
+	Model           string
+	Known           bool
+}
+
+func (u *usageAccumulator) add(rep *harnesspb.UsageReport) {
+	if rep == nil {
+		return
+	}
+	u.InputTokens += rep.GetInputTokens()
+	u.OutputTokens += rep.GetOutputTokens()
+	u.CachedTokens += rep.GetCachedTokens()
+	u.ReasoningTokens += rep.GetReasoningTokens()
+	u.CostMicros += rep.GetCostMicros()
+	if strings.TrimSpace(rep.GetModel()) != "" {
+		u.Model = strings.TrimSpace(rep.GetModel())
+	}
+	u.Known = true
+}
+
+func (u usageAccumulator) totalTokens() int64 {
+	return u.InputTokens + u.OutputTokens + u.ReasoningTokens
+}
+
+func (u usageAccumulator) toProto() *harnesspb.UsageReport {
+	if !u.Known {
+		return nil
+	}
+	return &harnesspb.UsageReport{
+		InputTokens:     u.InputTokens,
+		OutputTokens:    u.OutputTokens,
+		CachedTokens:    u.CachedTokens,
+		ReasoningTokens: u.ReasoningTokens,
+		Model:           u.Model,
+		CostMicros:      u.CostMicros,
+	}
+}
+
+type turnOutcome struct {
+	Status       string // "completed" | "failed" | "cancelled"
+	RunStatus    string // "succeeded" | "failed" | "cancelled"
+	FinalText    string
+	Reasoning    string
+	ErrorCode    string
+	ErrorMessage string
+	Failed       bool
+	Interrupted  bool
+}
+
+func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
+	turnCtx, turnCancel := context.WithCancel(r.ctx)
+	turn := &activeTurn{
+		cmd:              cmd,
+		rootParentChatID: cmd.ChatID,
+		depth:            0,
+		ctx:              turnCtx,
+		cancel:           turnCancel,
+		doneCh:           make(chan struct{}),
+	}
+
+	r.activeMu.Lock()
+	r.activeByChat[cmd.ChatID] = turn
+	r.activeByRunID[cmd.ID] = turn
+	r.activeMu.Unlock()
+
+	defer func() {
+		turn.waitersWG.Wait()
+		turnCancel()
+		r.activeMu.Lock()
+		if r.activeByChat[cmd.ChatID] == turn {
+			delete(r.activeByChat, cmd.ChatID)
+		}
+		if r.activeByRunID[cmd.ID] == turn {
+			delete(r.activeByRunID, cmd.ID)
+		}
+		r.activeMu.Unlock()
+		close(turn.doneCh)
+		r.finishRunStream(cmd.ID)
+	}()
+
+	// 1. Check whether this is the first turn on the thread (before journaling user_message).
+	hadHistory, _ := r.store.HasConversationHistory(turnCtx, cmd.ChatID)
+
+	// 2. Persist user_message event idempotently (G12).
+	var attachments []threads.AttachmentRow
+	if r.threadsStore != nil {
+		attachments, _ = r.threadsStore.ListAttachments(turnCtx, cmd.OrgID, cmd.ChatID)
+	}
+	if !isRecovery && (cmd.Kind == "user_message" || cmd.Kind == "headless_run") {
+		r.persistUserMessage(turnCtx, cmd, attachments)
+	}
+
+	// 3. Resolve Profile, Harness, and Principal.
+	binding, err := r.store.GetChatBinding(turnCtx, cmd.ChatID)
+	if err != nil {
+		r.settleTurn(r.ctx, cmd, nil, "", turnOutcome{
+			Status: "failed", RunStatus: "failed", Failed: true,
+			ErrorMessage: fmt.Sprintf("load thread binding: %v", err),
+		}, usageAccumulator{})
+		return
+	}
+	profile, err := r.resolveProfileForTurn(turnCtx, cmd, binding)
+	if err != nil {
+		r.settleTurn(r.ctx, cmd, nil, "", turnOutcome{
+			Status: "failed", RunStatus: "failed", Failed: true,
+			ErrorMessage: err.Error(),
+		}, usageAccumulator{})
+		return
+	}
+	harness, err := r.store.GetHarnessByID(turnCtx, profile.HarnessID)
+	if err != nil {
+		r.settleTurn(r.ctx, cmd, profile, "", turnOutcome{
+			Status: "failed", RunStatus: "failed", Failed: true,
+			ErrorMessage: fmt.Sprintf("resolve harness: %v", err),
+		}, usageAccumulator{})
+		return
+	}
+	principal := r.resolvePrincipalForTurn(turnCtx, cmd)
+
+	turn.profile = profile
+	turn.harness = harness
+	turn.principal = principal
+	turn.toolAllowlist = append([]string(nil), profile.MCPPolicy.ToolAllowlist...)
+
+	// 4. Provision or reuse Substrate Actor (persisting actor_bindings inside OnCreated BEFORE egress & Resume).
+	r.setLivePhase(cmd.ChatID, cmd.ID, "starting")
+	actorUID, actorName, restoredFromTranscript, err := r.ensureThreadActor(turnCtx, binding, profile, harness, principal)
+	if err != nil {
+		r.settleTurn(r.ctx, cmd, profile, "", turnOutcome{
+			Status: "failed", RunStatus: "failed", Failed: true,
+			ErrorMessage: fmt.Sprintf("provision substrate actor: %v", err),
+		}, usageAccumulator{})
+		return
+	}
+	turn.actorUID = actorUID
+	turn.actorName = actorName
+
+	// Project running agent_runs row with v0.9 profile_id and actor_uid.
+	_ = r.projectAgentRun(turnCtx, cmd, profile.ID, actorUID, nil, nil)
+
+	// 5. Dial Harness over atenet-router and call idempotent ConfigureSession.
+	client, dialCtx, err := r.subMgr.DialHarness(turnCtx, r.cfg.Atespace, actorName)
+	if err != nil {
+		r.settleTurn(r.ctx, cmd, profile, actorUID, turnOutcome{
+			Status: "failed", RunStatus: "failed", Failed: true,
+			ErrorMessage: fmt.Sprintf("dial harness: %v", err),
+		}, usageAccumulator{})
+		return
+	}
+	dialCtx = r.withTraceMetadata(dialCtx, cmd.ID)
+
+	cfgReq := r.buildConfigureSessionRequest(turnCtx, cmd.OrgID, cmd.ChatID, actorUID, profile, harness, 0)
+	cfgResp, err := client.ConfigureSession(dialCtx, cfgReq)
+	if err != nil {
+		r.settleTurn(r.ctx, cmd, profile, actorUID, turnOutcome{
+			Status: "failed", RunStatus: "failed", Failed: true,
+			ErrorMessage: fmt.Sprintf("configure session: %v", err),
+		}, usageAccumulator{})
+		return
+	}
+	if cfgResp != nil && cfgResp.GetCapabilities() != nil {
+		caps := CapabilitiesFromProto(cfgResp.GetCapabilities())
+		harness.Capabilities = caps
+		_ = r.store.UpdateHarnessCapabilities(turnCtx, harness.ID, caps)
+	}
+	if cfgResp != nil && !cfgResp.GetResumedExistingState() && hadHistory && !restoredFromTranscript && r.threadsStore != nil {
+		_, _, _ = r.threadsStore.RecordSessionRestored(turnCtx, cmd.ChatID, actorUID)
+		restoredFromTranscript = true
+	}
+
+	// 6. Execute Recall MCP Lifecycle Hooks & Assemble Dynamic Per-Turn Instructions.
+	hooksCfg := r.effectiveHooksConfig(turnCtx, cmd.OrgID, profile)
+	hookEvent := HookEventBeforeTurn
+	if !hadHistory || restoredFromTranscript {
+		hookEvent = HookEventSessionStart
+	}
+
+	var memoryContext string
+	if !isRecovery && hooksCfg != nil && len(hooksCfg.HooksForEvent(hookEvent)) > 0 {
+		r.setLivePhase(cmd.ChatID, cmd.ID, "recalling_memory")
+		r.publishRunEvent(cmd.ID, RunStreamEvent{
+			Event: "phase",
+			Data:  map[string]any{"phase": "recalling_memory"},
+		})
+		memoryContext, err = r.hookRunner.RunRecallHooks(turnCtx, hooksCfg, hookEvent, HookInput{
+			OrgID:       cmd.OrgID,
+			ThreadID:    cmd.ChatID,
+			TurnID:      cmd.ID,
+			ProfileSlug: profile.Slug,
+			Principal:   principal,
+			UserText:    cmd.MemberText,
+			Metadata:    cmd.Metadata,
+		})
+		if err != nil {
+			// Fail-closed hook rejected turn admission.
+			r.settleTurn(r.ctx, cmd, profile, actorUID, turnOutcome{
+				Status: "failed", RunStatus: "failed", Failed: true,
+				ErrorMessage: err.Error(),
+			}, usageAccumulator{})
+			return
+		}
+	}
+
+	turnInstructions := r.assembleTurnInstructions(turnCtx, cmd, memoryContext)
+	protoAttachments := r.buildProtoAttachments(turnCtx, cmd.OrgID, cmd.AttachmentIDs, attachments)
+	uploadURL := ""
+	if r.cfg.HostedFilesBaseURL != "" {
+		uploadURL = strings.TrimRight(r.cfg.HostedFilesBaseURL, "/") + "/" + url.PathEscape(cmd.ID)
+	}
+
+	startFrame := &harnesspb.StartTurn{
+		TurnId:           cmd.ID,
+		MessageId:        cmd.ID,
+		UserText:         cmd.MemberText,
+		Attachments:      protoAttachments,
+		TurnInstructions: turnInstructions,
+		ResumeAfterSeq:   cmd.LastHarnessSeq,
+		Unattended:       cmd.Unattended,
+		UploadUrl:        uploadURL,
+		Metadata:         cmd.Metadata,
+	}
+
+	// 7. Execute bidirectional RunTurn stream (with automatic reconnect on transient drops).
+	outcome, usage := r.runTurnStream(turn, client, dialCtx, cfgReq, startFrame)
+
+	// 8. If cancelled or failed, cascade cancellation to any active subagents before settling.
+	if outcome.Failed || outcome.Interrupted {
+		r.CancelSubagentsForChat(r.ctx, cmd.ChatID, "parent_turn_"+outcome.Status)
+	}
+
+	// 9. Persist durable settlement (thread_events, agent_runs, usage_events, FinishCommand).
+	r.settleTurn(r.ctx, cmd, profile, actorUID, outcome, usage)
+
+	// 10. Post-commit async actions: after_turn retain hooks, title generation, turnEnded callback.
+	if !outcome.Failed && !outcome.Interrupted && hooksCfg != nil {
+		r.hookRunner.RunRetainHooks(r.ctx, hooksCfg, HookEventAfterTurn, HookInput{
+			OrgID:       cmd.OrgID,
+			ThreadID:    cmd.ChatID,
+			TurnID:      cmd.ID,
+			ProfileSlug: profile.Slug,
+			Principal:   principal,
+			UserText:    cmd.MemberText,
+			FinalText:   outcome.FinalText,
+			Status:      outcome.Status,
+			Metadata:    cmd.Metadata,
+		})
+	}
+	if !hadHistory && !outcome.Failed {
+		r.spawn(func() {
+			r.maybeNameThread(cmd)
+		})
+	}
+	if r.onTurnEnded != nil {
+		title := ""
+		if binding.Title != nil {
+			title = *binding.Title
+		}
+		r.spawn(func() {
+			r.onTurnEnded(r.ctx, cmd.OrgID, cmd.UserID, cmd.ChatID, title, outcome.Failed)
+		})
+	}
+}
+
+func (r *Runtime) runTurnStream(
+	turn *activeTurn,
+	client harnesspb.HarnessServiceClient,
+	dialCtx context.Context,
+	cfgReq *harnesspb.ConfigureSessionRequest,
+	startReq *harnesspb.StartTurn,
+) (turnOutcome, usageAccumulator) {
+	var (
+		usage           usageAccumulator
+		lastSeq         = startReq.GetResumeAfterSeq()
+		currentText     strings.Builder
+		currentThinking strings.Builder
+		thinkingAllowed = turn.harness == nil || turn.harness.Capabilities.HarnessID == "" || turn.harness.Capabilities.SupportsThinking
+		turnNum         = r.nextTurnNumber(turn.ctx, turn.cmd.ChatID)
+		stepIndex       = 0
+		toolNames       = make(map[string]string)
+		completed       *harnesspb.TurnCompleted
+		streamErr       error
+	)
+
+	openStream := func(resumeSeq uint64) (harnesspb.HarnessService_RunTurnClient, error) {
+		stream, err := client.RunTurn(dialCtx)
+		if err != nil {
+			return nil, err
+		}
+		reqCopy := &harnesspb.StartTurn{
+			TurnId:           startReq.GetTurnId(),
+			MessageId:        startReq.GetMessageId(),
+			UserText:         startReq.GetUserText(),
+			Attachments:      startReq.GetAttachments(),
+			TurnInstructions: startReq.GetTurnInstructions(),
+			ResumeAfterSeq:   resumeSeq,
+			Unattended:       startReq.GetUnattended(),
+			UploadUrl:        startReq.GetUploadUrl(),
+			Metadata:         startReq.GetMetadata(),
+		}
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{StartTurn: reqCopy},
+		}); err != nil {
+			return nil, err
+		}
+		turn.setStream(stream)
+		return stream, nil
+	}
+
+	stream, err := openStream(lastSeq)
+	if err != nil {
+		return turnOutcome{
+			Status: "failed", RunStatus: "failed", Failed: true,
+			ErrorMessage: fmt.Sprintf("open RunTurn stream: %v", err),
+		}, usage
+	}
+
+	reconnectAttempts := 0
+	backoff := r.cfg.StreamReconnectBaseBackoff
+
+	for {
+		frame, recvErr := stream.Recv()
+		if recvErr != nil {
+			if completed != nil {
+				break
+			}
+			if turn.cancelRequested.Load() || turn.ctx.Err() != nil {
+				return turnOutcome{
+					Status:      "cancelled",
+					RunStatus:   "cancelled",
+					FinalText:   currentText.String(),
+					Reasoning:   currentThinking.String(),
+					Interrupted: true,
+				}, usage
+			}
+			// Transient disconnect before TurnCompleted: attempt automatic ResumeStream / RunTurn reconnect.
+			if reconnectAttempts < r.cfg.StreamReconnectMaxAttempts {
+				reconnectAttempts++
+				r.logger.Warn("harness RunTurn stream dropped; reconnecting",
+					"chat_id", turn.cmd.ChatID, "turn_id", turn.cmd.ID,
+					"attempt", reconnectAttempts, "after_seq", lastSeq, "err", recvErr)
+
+				if !sleepWithContext(turn.ctx, backoff) {
+					return turnOutcome{Status: "cancelled", RunStatus: "cancelled", Interrupted: true}, usage
+				}
+				backoff = min(backoff*2, maxStreamReconnectBackoff)
+
+				// Re-dial Actor & re-configure session if needed.
+				if newClient, newCtx, derr := r.subMgr.DialHarness(turn.ctx, r.cfg.Atespace, turn.actorName); derr == nil {
+					client = newClient
+					dialCtx = r.withTraceMetadata(newCtx, turn.cmd.ID)
+				}
+				if status.Code(recvErr) == codes.FailedPrecondition {
+					_, _ = client.ConfigureSession(dialCtx, cfgReq)
+				}
+				// Try read-only ResumeStream probe first if turn might already be settled,
+				// otherwise re-attach bidirectional RunTurn with resume_after_seq.
+				newStream, oerr := openStream(lastSeq)
+				if oerr == nil {
+					stream = newStream
+					continue
+				}
+				streamErr = oerr
+				continue
+			}
+			streamErr = recvErr
+			break
+		}
+
+		// Successful receive resets reconnect counters.
+		reconnectAttempts = 0
+		backoff = r.cfg.StreamReconnectBaseBackoff
+
+		seq := frame.GetSeq()
+		if seq > 0 {
+			if seq <= lastSeq {
+				continue // exact-once deduplication
+			}
+			lastSeq = seq
+		}
+
+		switch ev := frame.GetEvent().(type) {
+		case *harnesspb.ServerFrame_PhaseChanged:
+			phase := TurnPhaseString(ev.PhaseChanged.GetPhase())
+			if phase != "" {
+				r.setLivePhase(turn.cmd.ChatID, turn.cmd.ID, phase)
+				r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+					Seq:   seq,
+					Event: "phase",
+					Data:  map[string]any{"phase": phase, "detail": ev.PhaseChanged.GetDetail()},
+				})
+			}
+
+		case *harnesspb.ServerFrame_TextDelta:
+			delta := ev.TextDelta.GetDelta()
+			if delta != "" {
+				r.setLivePhase(turn.cmd.ChatID, turn.cmd.ID, "working")
+				currentText.WriteString(delta)
+				r.appendLiveDelta(turn.cmd.ChatID, turn.cmd.ID, "delta", delta)
+				r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+					Seq:   seq,
+					Event: "text_delta",
+					Data:  map[string]any{"part_id": ev.TextDelta.GetPartId(), "delta": delta},
+				})
+			}
+
+		case *harnesspb.ServerFrame_ThinkingDelta:
+			delta := ev.ThinkingDelta.GetDelta()
+			if delta != "" && thinkingAllowed {
+				r.setLivePhase(turn.cmd.ChatID, turn.cmd.ID, "working")
+				currentThinking.WriteString(delta)
+				r.appendLiveDelta(turn.cmd.ChatID, turn.cmd.ID, "thinking_delta", delta)
+				r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+					Seq:   seq,
+					Event: "thinking_delta",
+					Data:  map[string]any{"part_id": ev.ThinkingDelta.GetPartId(), "delta": delta},
+				})
+			}
+
+		case *harnesspb.ServerFrame_StepCommit:
+			stepIndex++
+			stepID := ev.StepCommit.GetStepId()
+			if stepID == "" {
+				stepID = fmt.Sprintf("step-%d", stepIndex)
+			}
+			txt := currentText.String()
+			thk := currentThinking.String()
+			if txt != "" || thk != "" {
+				r.persistStepMessage(turn.ctx, turn.cmd, turnNum, stepID, thk, txt)
+				currentText.Reset()
+				currentThinking.Reset()
+				r.resetLiveTextBuffers(turn.cmd.ChatID, turn.cmd.ID)
+			}
+			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+
+		case *harnesspb.ServerFrame_ToolCallStarted:
+			tc := ev.ToolCallStarted
+			toolNames[tc.GetCallId()] = tc.GetToolName()
+			argsJSON := canonicalArgsJSON(tc.GetArgumentsJson())
+			r.persistToolCallStarted(turn.ctx, turn.cmd, turnNum, tc.GetCallId(), tc.GetToolName(), argsJSON)
+			if r.streamSink != nil {
+				r.streamSink.OnLiveToolStarted(turn.cmd.ChatID, turn.cmd.ID, tc.GetCallId(), tc.GetToolName(), argsJSON, toolExecutorFor(tc.GetToolName()))
+			}
+			r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+				Seq:   seq,
+				Event: "tool_call",
+				Data: map[string]any{
+					"status":      "started",
+					"call_id":     tc.GetCallId(),
+					"tool_name":   tc.GetToolName(),
+					"server_name": tc.GetServerName(),
+					"arguments":   argsJSON,
+				},
+			})
+			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+
+		case *harnesspb.ServerFrame_ToolCallCompleted:
+			tc := ev.ToolCallCompleted
+			name := toolNames[tc.GetCallId()]
+			r.persistToolCallCompleted(turn.ctx, turn.cmd, turnNum, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
+			if r.streamSink != nil {
+				r.streamSink.OnLiveToolCompleted(turn.cmd.ChatID, turn.cmd.ID, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
+			}
+			r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+				Seq:   seq,
+				Event: "tool_call",
+				Data: map[string]any{
+					"status":         "completed",
+					"call_id":        tc.GetCallId(),
+					"tool_name":      name,
+					"is_error":       tc.GetIsError(),
+					"result_summary": tc.GetResultSummary(),
+					"duration_ms":    tc.GetDurationMs(),
+				},
+			})
+			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+
+		case *harnesspb.ServerFrame_ApprovalRequest:
+			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			r.handleApprovalRequest(turn, ev.ApprovalRequest, turn.cmd.ChatID, "")
+
+		case *harnesspb.ServerFrame_AskUserRequest:
+			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			r.handleAskUserRequest(turn, ev.AskUserRequest)
+
+		case *harnesspb.ServerFrame_SpawnSubagentRequest:
+			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			r.handleSpawnSubagent(turn, ev.SpawnSubagentRequest)
+
+		case *harnesspb.ServerFrame_SteerSubagentRequest:
+			req := ev.SteerSubagentRequest
+			_ = r.SteerSubagent(turn.ctx, req.GetSubagentRunId(), req.GetText())
+
+		case *harnesspb.ServerFrame_CancelSubagentRequest:
+			req := ev.CancelSubagentRequest
+			_ = r.CancelSubagent(turn.ctx, req.GetSubagentRunId(), req.GetReason())
+
+		case *harnesspb.ServerFrame_ContextOccupancy:
+			occ := ev.ContextOccupancy
+			sessID := occ.GetSessionId()
+			if sessID == "" {
+				sessID = turn.actorUID
+			}
+			_ = r.store.UpdateChatContextOccupancy(
+				turn.ctx, turn.cmd.ChatID, sessID,
+				int(occ.GetOccupiedTokens()), int(occ.GetContextLimit()), occ.GetModel(),
+			)
+
+		case *harnesspb.ServerFrame_UsageReport:
+			usage.add(ev.UsageReport)
+			r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+				Seq:   seq,
+				Event: "usage",
+				Data: map[string]any{
+					"input_tokens":     ev.UsageReport.GetInputTokens(),
+					"output_tokens":    ev.UsageReport.GetOutputTokens(),
+					"cached_tokens":    ev.UsageReport.GetCachedTokens(),
+					"reasoning_tokens": ev.UsageReport.GetReasoningTokens(),
+					"model":            ev.UsageReport.GetModel(),
+					"cost_micros":      ev.UsageReport.GetCostMicros(),
+				},
+			})
+
+		case *harnesspb.ServerFrame_ArtifactEmitted:
+			if art := ev.ArtifactEmitted.GetArtifact(); art != nil {
+				r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+					Seq:   seq,
+					Event: "artifact",
+					Data: map[string]any{
+						"artifact_id":   art.GetArtifactId(),
+						"filename":      art.GetFilename(),
+						"content_type":  art.GetContentType(),
+						"size_bytes":    art.GetSizeBytes(),
+						"attachment_id": art.GetAttachmentId(),
+						"download_url":  art.GetDownloadUrl(),
+					},
+				})
+			}
+
+		case *harnesspb.ServerFrame_TurnCompleted:
+			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			completed = ev.TurnCompleted
+		}
+
+		if completed != nil {
+			break
+		}
+	}
+
+	if completed == nil {
+		if turn.cancelRequested.Load() {
+			return turnOutcome{
+				Status: "cancelled", RunStatus: "cancelled",
+				FinalText: currentText.String(), Reasoning: currentThinking.String(),
+				Interrupted: true,
+			}, usage
+		}
+		errMsg := "harness stream closed without TurnCompleted"
+		if streamErr != nil {
+			errMsg = streamErr.Error()
+		}
+		return turnOutcome{
+			Status: "failed", RunStatus: "failed", Failed: true,
+			FinalText: currentText.String(), Reasoning: currentThinking.String(),
+			ErrorMessage: errMsg,
+		}, usage
+	}
+
+	finalText := completed.GetFinalText()
+	if finalText == "" {
+		finalText = currentText.String()
+	}
+
+	out := turnOutcome{
+		Status:       "completed",
+		RunStatus:    "succeeded",
+		FinalText:    finalText,
+		Reasoning:    currentThinking.String(),
+		ErrorCode:    completed.GetErrorCode(),
+		ErrorMessage: completed.GetErrorMessage(),
+	}
+	switch completed.GetStatus() {
+	case harnesspb.TurnStatus_TURN_STATUS_CANCELLED:
+		out.Status = "cancelled"
+		out.RunStatus = "cancelled"
+		out.Interrupted = true
+	case harnesspb.TurnStatus_TURN_STATUS_FAILED:
+		out.Status = "failed"
+		out.RunStatus = "failed"
+		out.Failed = true
+		if out.ErrorMessage == "" {
+			out.ErrorMessage = "turn failed"
+		}
+	}
+
+	r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+		Seq:   lastSeq + 1,
+		Event: "completed",
+		Data: map[string]any{
+			"status":        out.Status,
+			"final_text":    out.FinalText,
+			"error_code":    out.ErrorCode,
+			"error_message": out.ErrorMessage,
+		},
+	})
+	return out, usage
+}
+
+// ============================================================================
+// HITL Approvals & AskUser Handlers
+// ============================================================================
+
+func (r *Runtime) handleApprovalRequest(
+	turn *activeTurn,
+	req *harnesspb.ApprovalRequest,
+	surfaceChatID string,
+	subagentRole string,
+) {
+	if req == nil {
+		return
+	}
+	approvalID := req.GetApprovalId()
+	callID := req.GetCallId()
+	if callID == "" {
+		callID = approvalID
+	}
+	if approvalID == "" {
+		approvalID = callID
+	}
+	toolName := req.GetToolName()
+	argsJSON := canonicalArgsJSON(req.GetArgumentsJson())
+
+	sendDecision := func(approved bool, reason, modifiedArgs string) {
+		_ = turn.sendFrame(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_ApprovalDecision{
+				ApprovalDecision: &harnesspb.ApprovalDecision{
+					ApprovalId:       approvalID,
+					Approved:         approved,
+					Reason:           reason,
+					ModifiedArgsJson: modifiedArgs,
+				},
+			},
+		})
+	}
+
+	// 1. Static ExecPolicy forbids take absolute precedence.
+	if r.execPolicy != nil {
+		if shellCmd := extractShellCommand(argsJSON); shellCmd != "" {
+			if dec := r.execPolicy.EvaluateCommand(shellCmd); dec.Kind == machines.DecisionDeny {
+				reason := dec.Reason
+				if reason == "" {
+					reason = "forbidden by exec policy"
+				}
+				sendDecision(false, reason, "")
+				return
+			}
+		}
+	}
+
+	// 2. App read-only auto-allow classifier.
+	if r.appClassifier != nil && toolName == "app_call_function" {
+		var m map[string]any
+		if json.Unmarshal([]byte(argsJSON), &m) == nil {
+			appID, _ := m["app_id"].(string)
+			fnName, _ := m["function"].(string)
+			if appID != "" && fnName != "" {
+				if info, err := r.appClassifier(turn.ctx, turn.cmd.OrgID, turn.cmd.UserID, appID, fnName); err == nil && info.ReadOnlyAutoAllow && !info.AlwaysAsk {
+					sendDecision(true, "read-only app function auto-approved", "")
+					return
+				}
+			}
+		}
+	}
+
+	// 3. Evaluate effective approval mode & optional approval judge.
+	var policy *threads.EffectiveApprovalPolicy
+	if r.threadsStore != nil {
+		policy, _ = r.threadsStore.ApprovalPolicyOf(turn.ctx, surfaceChatID)
+	}
+	mode := EffectiveApprovalMode(policy, toolName)
+	if mode == "approve_for_me" {
+		var verdict *JudgeVerdict
+		var err error
+		policyPrompt := r.approvalPolicyPrompt(turn.ctx, turn.cmd.OrgID)
+		if r.approvalJudge != nil {
+			verdict, err = r.approvalJudge(turn.ctx, toolName, argsJSON, policyPrompt, r.traceparentFor(turn.cmd.ID))
+		} else if r.cfg.ApprovalJudgeModel != nil {
+			verdict, err = JudgeToolApproval(turn.ctx, r.cfg.ApprovalJudgeModel, r.cfg.HTTPClient, toolName, argsJSON, policyPrompt, r.traceparentFor(turn.cmd.ID))
+		}
+		if err == nil && verdict != nil && verdict.Approve {
+			sendDecision(true, verdict.Reason, "")
+			return
+		}
+	}
+
+	// 4. Unattended execution (routines, async subagents, client_credentials runs): never block!
+	if turn.cmd.Unattended {
+		sendDecision(false, "unattended_execution_requires_human_approval", "")
+		return
+	}
+
+	// 5. Interactive HITL pause: register waiter BEFORE persisting/publishing so an immediate
+	// ResolveApproval call never races ahead of pending approval registration.
+	reqEventID := RuntimeEventID("approval-request:" + surfaceChatID + ":" + callID)
+	pending := &pendingApproval{
+		approvalID:     approvalID,
+		callID:         callID,
+		requestEventID: reqEventID,
+		toolName:       toolName,
+		argsJSON:       argsJSON,
+		ch:             make(chan recordedApprovalDecision, 1),
+	}
+	turn.registerApproval(pending)
+
+	payload := map[string]any{
+		"type":        "approval_request",
+		"approval_id": approvalID,
+		"call_id":     callID,
+		"name":        toolName,
+		"server_name": req.GetServerName(),
+		"arguments":   argsJSON,
+		"reason":      req.GetReason(),
+	}
+	if turn.subagentRunID != "" {
+		payload["subagent_run_id"] = turn.subagentRunID
+		payload["subagent_role"] = subagentRole
+	}
+	if r.threadsStore != nil {
+		_, _, _ = r.threadsStore.AppendEvent(turn.ctx, surfaceChatID, reqEventID, "approval_request", payload)
+	}
+	orgID := turn.cmd.OrgID
+	chatID := surfaceChatID
+	runID := turn.cmd.ID
+	var actorPtr, subPtr *string
+	if turn.actorUID != "" {
+		a := turn.actorUID
+		actorPtr = &a
+	}
+	if turn.subagentRunID != "" {
+		s := turn.subagentRunID
+		subPtr = &s
+	}
+	_, _ = r.store.CreateDispatchApproval(turn.ctx, DispatchApprovalRow{
+		RequestEventID: reqEventID,
+		OrgID:          &orgID,
+		ChatID:         &chatID,
+		RuntimeRunID:   &runID,
+		ActorUID:       actorPtr,
+		SubagentRunID:  subPtr,
+		ToolName:       toolName,
+		ArgumentsHash:  hashArguments(argsJSON),
+		Approved:       false,
+		Reason:         req.GetReason(),
+	})
+
+	r.setLivePhase(surfaceChatID, turn.cmd.ID, "waiting_approval")
+	r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+		Event: "approval_request",
+		Data: map[string]any{
+			"approval_id": approvalID,
+			"call_id":     callID,
+			"tool_name":   toolName,
+			"arguments":   argsJSON,
+		},
+	})
+
+	turn.waitersWG.Add(1)
+	go func() {
+		defer turn.waitersWG.Done()
+		defer turn.unregisterApproval(pending)
+		select {
+		case dec := <-pending.ch:
+			if dec.Approved {
+				_, _ = r.store.ClaimDispatchApproval(context.Background(), reqEventID)
+			}
+			r.setLivePhase(surfaceChatID, turn.cmd.ID, "working")
+			sendDecision(dec.Approved, dec.Reason, dec.ModifiedArgsJSON)
+		case <-turn.ctx.Done():
+			sendDecision(false, "turn_cancelled", "")
+		}
+	}()
+}
+
+func (r *Runtime) handleAskUserRequest(turn *activeTurn, req *harnesspb.AskUserRequest) {
+	if req == nil {
+		return
+	}
+	qID := req.GetQuestionId()
+	if qID == "" {
+		qID = crypto.UUIDv7()
+	}
+	if turn.cmd.Unattended {
+		_ = turn.sendFrame(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_AskUserResponse{
+				AskUserResponse: &harnesspb.AskUserResponse{
+					QuestionId: qID,
+					Dismissed:  true,
+				},
+			},
+		})
+		return
+	}
+
+	reqID := RuntimeEventID("question:" + turn.cmd.ID + ":" + qID)
+	pending := &pendingQuestion{
+		questionID: qID,
+		requestID:  reqID,
+		items:      req.GetQuestions(),
+		ch:         make(chan [][]string, 1),
+	}
+	turn.registerQuestion(pending)
+
+	questions := make([]map[string]any, 0, len(req.GetQuestions()))
+	for _, item := range req.GetQuestions() {
+		opts := make([]map[string]string, 0, len(item.GetOptions()))
+		for _, o := range item.GetOptions() {
+			opts = append(opts, map[string]string{
+				"label":       o.GetLabel(),
+				"description": o.GetDescription(),
+			})
+		}
+		questions = append(questions, map[string]any{
+			"key":          item.GetKey(),
+			"header":       item.GetHeader(),
+			"question":     item.GetPrompt(),
+			"multi_select": item.GetMultiSelect(),
+			"options":      opts,
+		})
+	}
+	if r.threadsStore != nil {
+		_, _, _ = r.threadsStore.AppendEvent(turn.ctx, turn.cmd.ChatID, reqID, "question_request", map[string]any{
+			"type":        "question_request",
+			"request_id":  reqID,
+			"question_id": qID,
+			"questions":   questions,
+		})
+	}
+	r.setLivePhase(turn.cmd.ChatID, turn.cmd.ID, "waiting_user")
+
+	turn.waitersWG.Add(1)
+	go func() {
+		defer turn.waitersWG.Done()
+		defer turn.unregisterQuestion(pending)
+		select {
+		case answers := <-pending.ch:
+			ansMap := make(map[string]*harnesspb.AnswerList, len(answers))
+			for i, vals := range answers {
+				key := strconv.Itoa(i)
+				if i < len(pending.items) && strings.TrimSpace(pending.items[i].GetKey()) != "" {
+					key = pending.items[i].GetKey()
+				}
+				ansMap[key] = &harnesspb.AnswerList{Values: vals}
+			}
+			r.setLivePhase(turn.cmd.ChatID, turn.cmd.ID, "working")
+			_ = turn.sendFrame(&harnesspb.ClientFrame{
+				Frame: &harnesspb.ClientFrame_AskUserResponse{
+					AskUserResponse: &harnesspb.AskUserResponse{
+						QuestionId: qID,
+						Answers:    ansMap,
+					},
+				},
+			})
+		case <-turn.ctx.Done():
+			_ = turn.sendFrame(&harnesspb.ClientFrame{
+				Frame: &harnesspb.ClientFrame_AskUserResponse{
+					AskUserResponse: &harnesspb.AskUserResponse{
+						QuestionId: qID,
+						Dismissed:  true,
+					},
+				},
+			})
+		}
+	}()
+}
+
+// ============================================================================
+// Substrate Actor Provisioning, Recovery, & Session Configuration
+// ============================================================================
+
+func (r *Runtime) buildTemplateSpec(harness *HarnessRow, profile *ProfileRow, isSubagent bool) substrate.TemplateSpec {
+	fidelity := substrate.SnapshotFidelityVolumes
+	disableGolden := false
+	switch strings.ToLower(strings.TrimSpace(harness.SnapshotFidelity)) {
+	case "memory":
+		fidelity = substrate.SnapshotFidelityMemory
+	case "none":
+		fidelity = substrate.SnapshotFidelityVolumes
+		disableGolden = true
+	default:
+		fidelity = substrate.SnapshotFidelityVolumes
+	}
+	if isSubagent {
+		fidelity = substrate.SnapshotFidelityVolumes
+		disableGolden = true
+	}
+
+	env := make(map[string]string, len(harness.DefaultEnv)+3)
+	for k, v := range harness.DefaultEnv {
+		env[k] = v
+	}
+	// Mandatory v0.9 subagent/memory containment environment variables.
+	if _, ok := env["RLM_MAX_DEPTH"]; !ok && len(env) < substrate.MaxEnvVars {
+		env["RLM_MAX_DEPTH"] = "0"
+	}
+	if _, ok := env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"]; !ok && len(env) < substrate.MaxEnvVars {
+		env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
+	}
+	if _, ok := env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; !ok && len(env) < substrate.MaxEnvVars {
+		env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+	}
+
+	var selector map[string]string
+	if strings.TrimSpace(harness.WorkerPool) != "" && harness.WorkerPool != DefaultWorkerPool {
+		selector = map[string]string{"pool": harness.WorkerPool}
+	}
+
+	includeMITM := profile != nil && (profile.EgressProfile.IncludeMITMCert || len(profile.EgressProfile.HTTPSAllowlist) > 0)
+
+	return substrate.TemplateSpec{
+		Atespace:               r.cfg.Atespace,
+		HarnessName:            harness.Slug,
+		Image:                  harness.ImageRef,
+		Env:                    env,
+		CPUMillicores:          int64(harness.DefaultCPUMillicores),
+		MemoryBytes:            harness.DefaultMemoryBytes,
+		WorkerSelector:         selector,
+		WakeupProbePath:        harness.WakeupProbePath,
+		WakeupProbePort:        int32(harness.WakeupProbePort),
+		PreferredFidelity:      fidelity,
+		DisableGoldenSnapshot:  disableGolden,
+		IncludeMITMTrustBundle: includeMITM,
+	}
+}
+
+func (r *Runtime) buildEgressPolicy(profile *ProfileRow) (*ateapipb.EgressPolicy, error) {
+	var extra []*ateapipb.EgressRule
+	if profile != nil {
+		if len(profile.EgressProfile.HTTPSAllowlist) > 0 {
+			extra = append(extra, substrate.NewHTTPSRule(profile.EgressProfile.HTTPSAllowlist))
+		}
+		if len(profile.EgressProfile.TLSAllowlist) > 0 {
+			extra = append(extra, substrate.NewTLSPassthroughRule(profile.EgressProfile.TLSAllowlist))
+		}
+	}
+	return substrate.BuildDefaultGuildEgressPolicy(
+		r.cfg.Atespace,
+		r.cfg.GatewayHost, r.cfg.GatewayPort,
+		r.cfg.ServerHost, r.cfg.ServerPort,
+		extra,
+	)
+}
+
+func (r *Runtime) ensureThreadActor(
+	ctx context.Context,
+	binding *ChatBinding,
+	profile *ProfileRow,
+	harness *HarnessRow,
+	principal PrincipalInfo,
+) (actorUID, actorName string, restored bool, err error) {
+	atespace := r.cfg.Atespace
+	replaced := false
+
+	// 1. Try to reuse active Substrate Actor bound to this Thread.
+	if binding.ActiveActorUID != nil && *binding.ActiveActorUID != "" &&
+		binding.ActiveActorName != nil && *binding.ActiveActorName != "" {
+		existingUID := *binding.ActiveActorUID
+		existingName := *binding.ActiveActorName
+
+		info, gerr := r.subMgr.GetActor(ctx, atespace, existingName)
+		if gerr == nil && info != nil {
+			switch info.State {
+			case ateapipb.ActorState_ACTOR_STATE_RUNNING:
+				return existingUID, existingName, false, nil
+			case ateapipb.ActorState_ACTOR_STATE_SUSPENDED:
+				if _, rerr := r.subMgr.ResumeActor(ctx, atespace, existingName); rerr == nil {
+					return existingUID, existingName, false, nil
+				}
+			case ateapipb.ActorState_ACTOR_STATE_CRASHED:
+				r.logger.Warn("thread actor is crashed; attempting RevertActor + ResumeActor",
+					"chat_id", binding.ChatID, "actor", existingName, "crash", info.CrashMessage)
+				if revErr := r.subMgr.RevertActor(ctx, atespace, existingName); revErr == nil {
+					if _, rerr := r.subMgr.ResumeActor(ctx, atespace, existingName); rerr == nil {
+						return existingUID, existingName, false, nil
+					}
+				}
+			}
+			// Actor could not recover: tear down and replace cleanly.
+			_ = r.store.RevokeActorBinding(ctx, existingUID)
+			_ = r.subMgr.DeleteActor(ctx, atespace, existingName)
+			_ = r.store.ClearChatActor(ctx, binding.ChatID)
+			replaced = true
+		} else {
+			// Actor missing upstream: revoke stale binding and provision fresh Actor.
+			_ = r.store.RevokeActorBinding(ctx, existingUID)
+			_ = r.store.ClearChatActor(ctx, binding.ChatID)
+			replaced = true
+		}
+	}
+
+	// 2. Ensure immutable content-addressed ActorTemplate.
+	tmplSpec := r.buildTemplateSpec(harness, profile, false)
+	tmplName, err := r.subMgr.EnsureActorTemplate(ctx, tmplSpec)
+	if err != nil {
+		return "", "", false, fmt.Errorf("ensure actor template: %w", err)
+	}
+	egressPolicy, err := r.buildEgressPolicy(profile)
+	if err != nil {
+		return "", "", false, fmt.Errorf("build egress policy: %w", err)
+	}
+
+	// 3. ProvisionActor: persist actor_bindings inside OnCreated BEFORE egress & ResumeActor!
+	var userPtr *string
+	if crypto.IsUUID(principal.UserID) {
+		u := principal.UserID
+		userPtr = &u
+	}
+	chatIDCopy := binding.ChatID
+	profIDCopy := profile.ID
+	var allowlist []string
+	if len(profile.MCPPolicy.ToolAllowlist) > 0 {
+		allowlist = append([]string(nil), profile.MCPPolicy.ToolAllowlist...)
+	}
+
+	handle, err := r.subMgr.ProvisionActor(ctx, substrate.ActorSpec{
+		Atespace:     atespace,
+		NamePrefix:   substrate.DefaultActorNamePrefix,
+		TemplateName: tmplName,
+		EgressPolicy: egressPolicy,
+		OnCreated: func(cbCtx context.Context, h *substrate.ActorHandle) error {
+			if _, cerr := r.store.CreateActorBinding(cbCtx, ActorBindingRow{
+				ActorUID:      h.UID,
+				Atespace:      h.Atespace,
+				ActorName:     h.Name,
+				OrgID:         binding.OrgID,
+				UserID:        userPtr,
+				PrincipalKind: principal.PrincipalKind,
+				Email:         principal.Email,
+				Role:          principal.Role,
+				OIDCRoles:     principal.OIDCRoles,
+				ChatID:        &chatIDCopy,
+				ProfileID:     &profIDCopy,
+				ToolAllowlist: allowlist,
+			}); cerr != nil {
+				return cerr
+			}
+			return r.store.BindChatActor(cbCtx, binding.ChatID, profile.ID, h.UID, h.Name)
+		},
+	})
+	if err != nil {
+		return "", "", false, err
+	}
+
+	if replaced && r.threadsStore != nil {
+		if _, ins, rerr := r.threadsStore.RecordSessionRestored(ctx, binding.ChatID, handle.UID); rerr == nil && ins {
+			restored = true
+		}
+	}
+	return handle.UID, handle.Name, restored, nil
+}
+
+func (r *Runtime) buildConfigureSessionRequest(
+	ctx context.Context,
+	orgID, threadID, sessionID string,
+	profile *ProfileRow,
+	harness *HarnessRow,
+	currentDepth int,
+) *harnesspb.ConfigureSessionRequest {
+	protocol := harnesspb.ModelProtocol_MODEL_PROTOCOL_OPENAI_CHAT
+	maxCtx := harness.Capabilities.ContextWindowTokens
+	if r.modelLookup != nil && profile.ModelRoute != "" {
+		if info, err := r.modelLookup(ctx, orgID, profile.ModelRoute); err == nil && info != nil {
+			if info.Protocol != harnesspb.ModelProtocol_MODEL_PROTOCOL_UNSPECIFIED {
+				protocol = info.Protocol
+			}
+			if info.ContextWindow > 0 {
+				maxCtx = info.ContextWindow
+			}
+		}
+	}
+
+	mcpServers := []*harnesspb.McpServerConfig{
+		{
+			Name:                  "guild-gateway",
+			Url:                   r.cfg.GatewayMCPURL,
+			Headers:               map[string]string{"Authorization": "actor"},
+			ApprovalRequiredTools: append([]string(nil), profile.MCPPolicy.ApprovalRequiredTools...),
+			AllowedTools:          append([]string(nil), profile.MCPPolicy.ToolAllowlist...),
+		},
+	}
+	includeHistory := profile.MCPPolicy.IncludeGuildHistoryTools == nil || *profile.MCPPolicy.IncludeGuildHistoryTools
+	if includeHistory && r.cfg.GuildToolsMCPURL != "" {
+		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
+			Name:    "guild-tools",
+			Url:     r.cfg.GuildToolsMCPURL,
+			Headers: map[string]string{"Authorization": "actor"},
+		})
+	}
+	includeMachine := profile.MCPPolicy.IncludeMachineTools == nil || *profile.MCPPolicy.IncludeMachineTools
+	if includeMachine && r.cfg.MachineToolsMCPURL != "" {
+		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
+			Name:    "guild-machine",
+			Url:     r.cfg.MachineToolsMCPURL,
+			Headers: map[string]string{"Authorization": "actor"},
+		})
+	}
+	if r.cfg.PersonalMCPURL != "" {
+		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
+			Name:    "guild-personal",
+			Url:     r.cfg.PersonalMCPURL,
+			Headers: map[string]string{"Authorization": "actor"},
+		})
+	}
+
+	subPol := profile.SubagentPolicy.Normalized()
+	basePrompt := profile.SystemPrompt
+	if !strings.Contains(basePrompt, "{{GUILD_INSTRUCTIONS}}") {
+		if strings.TrimSpace(basePrompt) != "" {
+			basePrompt += "\n\n{{GUILD_INSTRUCTIONS}}"
+		} else {
+			basePrompt = "{{GUILD_INSTRUCTIONS}}"
+		}
+	}
+
+	return &harnesspb.ConfigureSessionRequest{
+		SessionId:          sessionID,
+		ThreadId:           threadID,
+		OrgId:              orgID,
+		ProfileSlug:        profile.Slug,
+		BaseSystemPrompt:   basePrompt,
+		ModelRoute:         profile.ModelRoute,
+		GatewayBaseUrl:     r.cfg.GatewayBaseURL,
+		ModelProtocol:      protocol,
+		MaxContextTokens:   maxCtx,
+		McpServers:         mcpServers,
+		HostedFilesBaseUrl: r.cfg.HostedFilesBaseURL,
+		SubagentPolicy: &harnesspb.SubagentPolicyHint{
+			Enabled:         subPol.Enabled && currentDepth < subPol.MaxDepth,
+			MaxDepth:        int32(subPol.MaxDepth),
+			CurrentDepth:    int32(currentDepth),
+			MaxConcurrent:   int32(subPol.MaxConcurrent),
+			AllowedProfiles: append([]string(nil), subPol.AllowedProfiles...),
+		},
+	}
+}
+
+// ============================================================================
+// Persistence Helpers (thread_events, agent_runs, usage_events, FinishCommand)
+// ============================================================================
+
+func (r *Runtime) persistUserMessage(ctx context.Context, cmd *AdmittedTurn, all []threads.AttachmentRow) {
+	if r.threadsStore == nil {
+		return
+	}
+	payload := map[string]any{
+		"type":    "user_message",
+		"content": cmd.MemberText,
+	}
+	if len(cmd.AttachmentIDs) > 0 {
+		reqSet := make(map[string]struct{}, len(cmd.AttachmentIDs))
+		for _, id := range cmd.AttachmentIDs {
+			reqSet[id] = struct{}{}
+		}
+		chips := make([]threads.MessageAttachment, 0, len(cmd.AttachmentIDs))
+		for _, a := range all {
+			if _, ok := reqSet[a.ID]; ok {
+				chips = append(chips, threads.MessageAttachment{
+					ID:          a.ID,
+					Filename:    a.Filename,
+					ContentType: a.ContentType,
+					SizeBytes:   a.SizeBytes,
+					Modality:    threads.ModalityOf(a.ContentType),
+				})
+			}
+		}
+		if len(chips) > 0 {
+			payload["attachments"] = chips
+		}
+	}
+	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, cmd.ID, "user_message", payload)
+}
+
+func (r *Runtime) persistStepMessage(ctx context.Context, cmd *AdmittedTurn, turnNum int, stepID, thinking, text string) {
+	if r.threadsStore == nil || (thinking == "" && text == "") {
+		return
+	}
+	blocks := make([]map[string]any, 0, 2)
+	if thinking != "" {
+		blocks = append(blocks, map[string]any{"type": "reasoning", "text": thinking})
+	}
+	if text != "" {
+		blocks = append(blocks, map[string]any{"type": "text", "text": text})
+	}
+	evID := RuntimeEventID("step:" + cmd.ID + ":" + stepID)
+	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, evID, "assistant_message", map[string]any{
+		"type":   "assistant_message",
+		"turn":   turnNum,
+		"step":   1,
+		"blocks": blocks,
+		"usage":  map[string]any{"tokens_in": 0, "tokens_out": 0, "cost_usd": 0},
+		"model":  "",
+	})
+}
+
+func (r *Runtime) persistToolCallStarted(ctx context.Context, cmd *AdmittedTurn, turnNum int, callID, name, argsJSON string) {
+	if r.threadsStore == nil || callID == "" {
+		return
+	}
+	evID := RuntimeEventID("tool_call:" + cmd.ID + ":" + callID)
+	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, evID, "assistant_message", map[string]any{
+		"type": "assistant_message",
+		"turn": turnNum,
+		"step": 1,
+		"blocks": []map[string]any{{
+			"type":      "tool_call",
+			"id":        callID,
+			"name":      name,
+			"arguments": argsJSON,
+		}},
+		"usage": map[string]any{"tokens_in": 0, "tokens_out": 0, "cost_usd": 0},
+		"model": "",
+	})
+}
+
+func (r *Runtime) persistToolCallCompleted(ctx context.Context, cmd *AdmittedTurn, turnNum int, callID, name, content string, isError bool) {
+	if r.threadsStore == nil || callID == "" {
+		return
+	}
+	evID := RuntimeEventID("tool_result:" + cmd.ID + ":" + callID)
+	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, evID, "tool_result", map[string]any{
+		"type":     "tool_result",
+		"turn":     turnNum,
+		"step":     1,
+		"call_id":  callID,
+		"name":     name,
+		"content":  content,
+		"is_error": isError,
+	})
+}
+
+func (r *Runtime) projectAgentRun(ctx context.Context, cmd *AdmittedTurn, profileID, actorUID string, subagentRunID *string, outcome *turnOutcome) error {
+	return db.WithTx(ctx, r.store.Pool(), func(tx pgx.Tx) error {
+		return r.projectAgentRunTx(ctx, tx, cmd, profileID, actorUID, subagentRunID, outcome, 0)
+	})
+}
+
+func (r *Runtime) projectAgentRunTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	cmd *AdmittedTurn,
+	profileID, actorUID string,
+	subagentRunID *string,
+	outcome *turnOutcome,
+	tokens int64,
+) error {
+	if !crypto.IsUUID(cmd.ID) || !crypto.IsUUID(cmd.OrgID) || !crypto.IsUUID(cmd.ChatID) {
+		return nil
+	}
+	trigger := "message"
+	if cmd.Kind == "headless_run" {
+		trigger = "manual"
+	} else if cmd.SubagentRunID != nil && *cmd.SubagentRunID != "" {
+		trigger = "delegation"
+	} else if cmd.Unattended {
+		trigger = "routine"
+	}
+	var userPtr, profPtr, actorPtr *string
+	if crypto.IsUUID(cmd.UserID) {
+		u := cmd.UserID
+		userPtr = &u
+	}
+	if crypto.IsUUID(profileID) {
+		p := profileID
+		profPtr = &p
+	}
+	if actorUID != "" {
+		a := actorUID
+		actorPtr = &a
+	}
+	startedAt := cmd.CreatedAt
+	if startedAt.IsZero() {
+		startedAt = time.Now().UTC()
+	}
+
+	if outcome == nil {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO agent_runs (id, org_id, chat_id, user_id, profile_id, actor_uid, subagent_run_id, trigger, status, started_at)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7::uuid, $8, 'running', $9)
+			ON CONFLICT (id) DO NOTHING
+		`, cmd.ID, cmd.OrgID, cmd.ChatID, userPtr, profPtr, actorPtr, subagentRunID, trigger, startedAt)
+		return err
+	}
+
+	var summaryPtr, errPtr *string
+	if strings.TrimSpace(outcome.FinalText) != "" {
+		s := truncateRunes(strings.TrimSpace(outcome.FinalText), 500)
+		summaryPtr = &s
+	}
+	if outcome.Failed && outcome.ErrorMessage != "" {
+		e := outcome.ErrorMessage
+		errPtr = &e
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO agent_runs (id, org_id, chat_id, user_id, profile_id, actor_uid, subagent_run_id, trigger, status, started_at, finished_at, summary, error_message, tokens)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7::uuid, $8, $9, $10, now(), $11, $12, $13)
+		ON CONFLICT (id) DO UPDATE SET
+			profile_id = COALESCE(agent_runs.profile_id, EXCLUDED.profile_id),
+			actor_uid = COALESCE(agent_runs.actor_uid, EXCLUDED.actor_uid),
+			status = EXCLUDED.status,
+			finished_at = COALESCE(agent_runs.finished_at, EXCLUDED.finished_at),
+			summary = COALESCE(EXCLUDED.summary, agent_runs.summary),
+			error_message = COALESCE(EXCLUDED.error_message, agent_runs.error_message),
+			tokens = CASE WHEN EXCLUDED.tokens > 0 THEN EXCLUDED.tokens ELSE agent_runs.tokens END
+		WHERE agent_runs.status IN ('queued', 'running')
+	`, cmd.ID, cmd.OrgID, cmd.ChatID, userPtr, profPtr, actorPtr, subagentRunID, trigger,
+		outcome.RunStatus, startedAt, summaryPtr, errPtr, tokens)
+	return err
+}
+
+func (r *Runtime) settleTurn(
+	ctx context.Context,
+	cmd *AdmittedTurn,
+	profile *ProfileRow,
+	actorUID string,
+	outcome turnOutcome,
+	usage usageAccumulator,
+) {
+	resultEventID := RuntimeEventID("result:" + cmd.ID)
+	turnNum := r.nextTurnNumber(ctx, cmd.ChatID)
+	profileID := ""
+	if profile != nil {
+		profileID = profile.ID
+	}
+
+	var stagedFiles []threads.AttachmentRow
+	if r.threadsStore != nil {
+		stagedFiles, _ = r.threadsStore.HostedFilesForCommand(ctx, cmd.ChatID, cmd.ID)
+	}
+	outputChips := make([]threads.MessageAttachment, 0, len(stagedFiles))
+	outputIDs := make([]string, 0, len(stagedFiles))
+	for _, f := range stagedFiles {
+		outputIDs = append(outputIDs, f.ID)
+		outputChips = append(outputChips, threads.MessageAttachment{
+			ID:          f.ID,
+			Filename:    f.Filename,
+			ContentType: f.ContentType,
+			SizeBytes:   f.SizeBytes,
+			Modality:    threads.ModalityOf(f.ContentType),
+		})
+	}
+
+	chatID := cmd.ChatID
+	userID := cmd.UserID
+	var runIDPtr *string
+	if crypto.IsUUID(cmd.ID) {
+		rid := cmd.ID
+		runIDPtr = &rid
+	}
+	var inTok, outTok, reasTok, cacheTok *int64
+	if usage.Known {
+		in, out, reas, cache := usage.InputTokens, usage.OutputTokens, usage.ReasoningTokens, usage.CachedTokens
+		inTok, outTok, reasTok, cacheTok = &in, &out, &reas, &cache
+	}
+	usageIn := threads.UsageEventInput{
+		OrgID:           cmd.OrgID,
+		UserID:          &userID,
+		ChatID:          &chatID,
+		RunID:           runIDPtr,
+		ExecutionKey:    "substrate:" + cmd.ID,
+		Model:           usage.Model,
+		InputTokens:     inTok,
+		OutputTokens:    outTok,
+		ReasoningTokens: reasTok,
+		CachedTokens:    cacheTok,
+		TokenKnown:      usage.Known,
+	}
+
+	err := db.WithTx(ctx, r.store.Pool(), func(tx pgx.Tx) error {
+		if outcome.FinalText != "" || len(outputChips) > 0 || !outcome.Failed {
+			blocks := make([]map[string]any, 0, 2)
+			if outcome.Reasoning != "" {
+				blocks = append(blocks, map[string]any{"type": "reasoning", "text": outcome.Reasoning})
+			}
+			if outcome.FinalText != "" {
+				blocks = append(blocks, map[string]any{"type": "text", "text": outcome.FinalText})
+			}
+			usageMap := map[string]any{}
+			if usage.Known {
+				usageMap["tokens_in"] = usage.InputTokens
+				usageMap["tokens_out"] = usage.OutputTokens
+			}
+			ev := map[string]any{
+				"type":   "assistant_message",
+				"turn":   turnNum,
+				"step":   0,
+				"blocks": blocks,
+				"usage":  usageMap,
+				"model":  usage.Model,
+			}
+			if outcome.Interrupted {
+				ev["interrupted"] = true
+			}
+			if outcome.ErrorMessage != "" {
+				ev["error"] = outcome.ErrorMessage
+			}
+			if len(outputChips) > 0 {
+				ev["attachments"] = outputChips
+			}
+			evBytes, _ := json.Marshal(ev)
+			if _, _, err := threads.AppendEventTx(ctx, tx, cmd.ChatID, resultEventID, "assistant_message", evBytes); err != nil {
+				return err
+			}
+			if len(outputIDs) > 0 {
+				if err := threads.PublishHostedFilesTx(ctx, tx, cmd.ChatID, cmd.ID, resultEventID, outputIDs); err != nil {
+					return err
+				}
+			}
+		} else {
+			errEv, _ := json.Marshal(map[string]any{
+				"type":    "turn_error",
+				"message": outcome.ErrorMessage,
+			})
+			if _, _, err := threads.AppendEventTx(ctx, tx, cmd.ChatID, resultEventID, "turn_error", errEv); err != nil {
+				return err
+			}
+		}
+
+		if err := r.projectAgentRunTx(ctx, tx, cmd, profileID, actorUID, cmd.SubagentRunID, &outcome, usage.totalTokens()); err != nil {
+			return err
+		}
+		if _, err := threads.RecordUsageEventTx(ctx, tx, usageIn); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		r.logger.Error("settle turn transaction failed", "chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+	}
+
+	if r.threadsStore != nil {
+		_, _ = r.threadsStore.FinishCommand(ctx, cmd.ChatID, cmd.OrgID, cmd.UserID, cmd.ID, cmd.InvocationID, outcome.Status)
+	}
+	r.clearLiveBuffers(cmd.ChatID)
+	if r.streamSink != nil {
+		r.streamSink.OnLiveDone(cmd.ChatID, cmd.ID, resultEventID)
+	}
+}
+
+// ============================================================================
+// Small Utility Helpers
+// ============================================================================
+
+func (r *Runtime) resolveProfileForSubmit(ctx context.Context, orgID, chatID, profileSlugOverride string, unattended bool) (*ProfileRow, error) {
+	if slug := strings.TrimSpace(profileSlugOverride); slug != "" {
+		if p, err := r.store.GetProfileBySlug(ctx, orgID, slug); err == nil && p != nil {
+			return p, nil
+		}
+	}
+	binding, err := r.store.GetChatBinding(ctx, chatID)
+	if err == nil && binding != nil && binding.ProfileID != nil && *binding.ProfileID != "" {
+		if p, err := r.store.GetProfileByID(ctx, *binding.ProfileID); err == nil && p != nil {
+			return p, nil
+		}
+	}
+	if unattended {
+		return r.store.GetDefaultRoutineProfile(ctx, orgID)
+	}
+	return r.store.GetDefaultThreadProfile(ctx, orgID)
+}
+
+func (r *Runtime) resolveProfileForChat(ctx context.Context, binding *ChatBinding) (*ProfileRow, error) {
+	if binding.ProfileID != nil && *binding.ProfileID != "" {
+		if p, err := r.store.GetProfileByID(ctx, *binding.ProfileID); err == nil && p != nil {
+			return p, nil
+		}
+	}
+	return r.store.GetDefaultThreadProfile(ctx, binding.OrgID)
+}
+
+func (r *Runtime) resolveProfileForTurn(ctx context.Context, cmd *AdmittedTurn, binding *ChatBinding) (*ProfileRow, error) {
+	if cmd.ProfileID != nil && *cmd.ProfileID != "" {
+		if p, err := r.store.GetProfileByID(ctx, *cmd.ProfileID); err == nil && p != nil {
+			return p, nil
+		}
+	}
+	return r.resolveProfileForChat(ctx, binding)
+}
+
+func (r *Runtime) resolvePrincipalForTurn(ctx context.Context, cmd *AdmittedTurn) PrincipalInfo {
+	var p *PrincipalInfo
+	if r.principalFn != nil {
+		p, _ = r.principalFn(ctx, cmd.OrgID, cmd.UserID)
+	}
+	if p == nil {
+		p, _ = r.store.ResolvePrincipal(ctx, cmd.OrgID, cmd.UserID)
+	}
+	if p == nil {
+		p = &PrincipalInfo{
+			OrgID:         cmd.OrgID,
+			UserID:        cmd.UserID,
+			PrincipalKind: "human",
+			Role:          "member",
+		}
+	}
+	if cmd.PrincipalKind != "" {
+		p.PrincipalKind = cmd.PrincipalKind
+	}
+	if cmd.PrincipalRole != "" {
+		p.Role = cmd.PrincipalRole
+	}
+	if cmd.PrincipalEmail != "" {
+		p.Email = cmd.PrincipalEmail
+	}
+	if len(cmd.OIDCRoles) > 0 {
+		p.OIDCRoles = cmd.OIDCRoles
+	}
+	if p.CanonicalID == "" {
+		p.CanonicalID = fmt.Sprintf("%s|%s|%s", p.PrincipalKind, p.OrgID, p.UserID)
+	}
+	return *p
+}
+
+func (r *Runtime) effectiveHooksConfig(ctx context.Context, orgID string, profile *ProfileRow) *HooksConfig {
+	// Profile hooks_config: non-nil overrides org default (including empty [] to disable all hooks).
+	if profile != nil && profile.HooksConfig != nil {
+		return profile.HooksConfig
+	}
+	if r.orgStore != nil {
+		if kv, ok := r.orgStore.(orgKVReader); ok {
+			if raw, found, err := kv.GetKV(ctx, orgID, DefaultHooksKVKey); err == nil && found && strings.TrimSpace(raw) != "" {
+				var hc HooksConfig
+				if json.Unmarshal([]byte(raw), &hc) == nil {
+					return &hc
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Runtime) assembleTurnInstructions(ctx context.Context, cmd *AdmittedTurn, memoryContext string) string {
+	var parts []string
+	if r.assembler != nil {
+		if assembled, err := r.assembler.AssembleTurnInstructions(ctx, TurnInstructionInput{
+			OrgID:          cmd.OrgID,
+			UserID:         cmd.UserID,
+			ChatID:         cmd.ChatID,
+			CommandID:      cmd.ID,
+			UserText:       cmd.MemberText,
+			ProjectContext: cmd.ProjectContext,
+			Unattended:     cmd.Unattended,
+		}); err == nil && strings.TrimSpace(assembled) != "" {
+			parts = append(parts, strings.TrimSpace(assembled))
+		}
+	}
+	if strings.TrimSpace(memoryContext) != "" {
+		parts = append(parts, strings.TrimSpace(memoryContext))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func (r *Runtime) buildProtoAttachments(
+	ctx context.Context,
+	orgID string,
+	requestedIDs []string,
+	all []threads.AttachmentRow,
+) []*harnesspb.Attachment {
+	if len(requestedIDs) == 0 {
+		return nil
+	}
+	reqSet := make(map[string]struct{}, len(requestedIDs))
+	for _, id := range requestedIDs {
+		reqSet[id] = struct{}{}
+	}
+	out := make([]*harnesspb.Attachment, 0, len(requestedIDs))
+	for _, row := range all {
+		if _, ok := reqSet[row.ID]; !ok {
+			continue
+		}
+		pbMod := harnesspb.AttachmentModality_ATTACHMENT_MODALITY_BINARY
+		switch threads.ModalityOf(row.ContentType) {
+		case "image":
+			pbMod = harnesspb.AttachmentModality_ATTACHMENT_MODALITY_IMAGE
+		case "audio":
+			pbMod = harnesspb.AttachmentModality_ATTACHMENT_MODALITY_AUDIO
+		default:
+			if strings.EqualFold(row.ContentType, "application/pdf") {
+				pbMod = harnesspb.AttachmentModality_ATTACHMENT_MODALITY_PDF
+			} else if threads.IsTextual(row.ContentType, row.Filename) {
+				pbMod = harnesspb.AttachmentModality_ATTACHMENT_MODALITY_TEXT
+			}
+		}
+		att := &harnesspb.Attachment{
+			AttachmentId: row.ID,
+			Filename:     row.Filename,
+			ContentType:  row.ContentType,
+			SizeBytes:    row.SizeBytes,
+			Modality:     pbMod,
+		}
+		if r.cfg.HostedFilesBaseURL != "" {
+			att.DownloadUrl = strings.TrimRight(r.cfg.HostedFilesBaseURL, "/") + "/" + url.PathEscape(row.ID)
+		}
+		if r.objects != nil && row.SizeBytes > 0 && row.SizeBytes <= inlineAttachmentMaxBytes {
+			key := threads.AttachmentObjectKey(orgID, row.ID, row.Filename)
+			if data, err := r.objects.Get(ctx, key); err == nil && len(data) > 0 {
+				if pbMod == harnesspb.AttachmentModality_ATTACHMENT_MODALITY_TEXT {
+					att.TextExcerpt = truncateRunes(string(data), inlineTextExcerptMaxRunes)
+				} else {
+					att.InlineData = data
+				}
+			}
+		}
+		out = append(out, att)
+	}
+	return out
+}
+
+func (r *Runtime) nextTurnNumber(ctx context.Context, chatID string) int {
+	if r.threadsStore == nil {
+		return 1
+	}
+	latest, err := r.threadsStore.LatestTurn(ctx, chatID)
+	if err != nil || latest < 0 {
+		return 1
+	}
+	return latest + 1
+}
+
+func (r *Runtime) recordSeq(ctx context.Context, commandID string, seq uint64) {
+	if seq == 0 || !crypto.IsUUID(commandID) {
+		return
+	}
+	_ = r.store.UpdateLastHarnessSeq(ctx, commandID, seq)
+}
+
+func (r *Runtime) traceparentFor(runID string) string {
+	if runID == "" {
+		return ""
+	}
+	if r.emitter != nil && r.emitter.Enabled() {
+		return r.emitter.RunTraceparent(runID, runID)
+	}
+	h := crypto.SHA256HexString(runID)
+	return fmt.Sprintf("00-%s-%s-01", h[:32], h[:16])
+}
+
+func (r *Runtime) withTraceMetadata(ctx context.Context, runID string) context.Context {
+	tp := r.traceparentFor(runID)
+	if tp == "" {
+		return ctx
+	}
+	return metadata.AppendToOutgoingContext(ctx, "traceparent", tp)
+}
+
+func (r *Runtime) maybeNameThread(cmd *AdmittedTurn) {
+	if r.threadsStore == nil {
+		return
+	}
+	first, err := r.threadsStore.FirstMessageForTitle(r.ctx, cmd.OrgID, cmd.ChatID)
+	if err != nil || first == "" {
+		return
+	}
+	title, err := GenerateThreadTitle(r.ctx, first, r.cfg.TitleModel, r.cfg.HTTPClient)
+	if err != nil || title == "" {
+		title = DeriveTitleFromMessage(first)
+	}
+	if title != "" {
+		_, _ = r.threadsStore.SetGeneratedTitle(r.ctx, cmd.OrgID, cmd.ChatID, title)
+	}
+}
+
+func toolExecutorFor(name string) string {
+	switch name {
+	case "read_file", "execute", "edit_file", "write_file", "project_read", "project_write", "project_edit", "project_exec":
+		return "client"
+	default:
+		return "server"
+	}
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

@@ -1,0 +1,760 @@
+package runtime
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/threads"
+)
+
+// Handler serves Control Center Harness/Profile CRUD, Thread steering & subagent controls,
+// and the Headless Run API (/api/v1/runs) with SSE streaming.
+type Handler struct {
+	runtime      *Runtime
+	store        *Store
+	threadsStore *threads.Store
+}
+
+// NewHandler constructs a runtime HTTP Handler.
+func NewHandler(rt *Runtime, store *Store, threadsStore *threads.Store) *Handler {
+	return &Handler{
+		runtime:      rt,
+		store:        store,
+		threadsStore: threadsStore,
+	}
+}
+
+// RegisterRoutes mounts Admin Control Center, Member Profile, Thread Subagent/Steer,
+// and Headless Run API routes onto mux using the provided auth middleware wrappers.
+func (h *Handler) RegisterRoutes(
+	mux *http.ServeMux,
+	requireUser func(http.Handler) http.Handler,
+	requireAdmin func(http.Handler) http.Handler,
+) {
+	wrapUser := func(fn http.HandlerFunc) http.Handler {
+		if requireUser == nil {
+			return fn
+		}
+		return requireUser(fn)
+	}
+	wrapAdmin := func(fn http.HandlerFunc) http.Handler {
+		if requireAdmin == nil {
+			return fn
+		}
+		return requireAdmin(fn)
+	}
+
+	// Admin Control Center: Harnesses CRUD
+	mux.Handle("GET /api/v1/org/harnesses", wrapAdmin(h.handleListHarnesses))
+	mux.Handle("POST /api/v1/org/harnesses", wrapAdmin(h.handleCreateHarness))
+	mux.Handle("GET /api/v1/org/harnesses/{id}", wrapAdmin(h.handleGetHarness))
+	mux.Handle("PUT /api/v1/org/harnesses/{id}", wrapAdmin(h.handleUpdateHarness))
+	mux.Handle("DELETE /api/v1/org/harnesses/{id}", wrapAdmin(h.handleDeleteHarness))
+
+	// Admin Control Center: Profiles CRUD
+	mux.Handle("GET /api/v1/org/profiles", wrapAdmin(h.handleListProfiles))
+	mux.Handle("POST /api/v1/org/profiles", wrapAdmin(h.handleCreateProfile))
+	mux.Handle("GET /api/v1/org/profiles/{id}", wrapAdmin(h.handleGetProfile))
+	mux.Handle("PUT /api/v1/org/profiles/{id}", wrapAdmin(h.handleUpdateProfile))
+	mux.Handle("DELETE /api/v1/org/profiles/{id}", wrapAdmin(h.handleDeleteProfile))
+
+	// Member Work UI: Available Profiles picker
+	mux.Handle("GET /api/v1/profiles", wrapUser(h.handleListWorkProfiles))
+
+	// Thread Steering & Subagent Controls
+	mux.Handle("POST /api/v1/threads/{id}/steer", wrapUser(h.handleSteerThread))
+	mux.Handle("GET /api/v1/threads/{id}/subagents", wrapUser(h.handleListThreadSubagents))
+	mux.Handle("POST /api/v1/subagents/{id}/steer", wrapUser(h.handleSteerSubagent))
+	mux.Handle("POST /api/v1/subagents/{id}/cancel", wrapUser(h.handleCancelSubagent))
+
+	// Headless Run API (human OIDC JWT, Guild API key, or Keycloak client_credentials workload JWT)
+	mux.Handle("POST /api/v1/runs", wrapUser(h.handleCreateRun))
+	mux.Handle("GET /api/v1/runs/{id}", wrapUser(h.handleGetRun))
+	mux.Handle("GET /api/v1/runs/{id}/events", wrapUser(h.handleStreamRunEvents))
+	mux.Handle("POST /api/v1/runs/{id}/steer", wrapUser(h.handleSteerRun))
+	mux.Handle("POST /api/v1/runs/{id}/cancel", wrapUser(h.handleCancelRun))
+}
+
+// ============================================================================
+// Admin Harnesses CRUD
+// ============================================================================
+
+func (h *Handler) handleListHarnesses(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	rows, err := h.store.ListHarnesses(r.Context(), user.OrgID, true)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"harnesses": rows})
+}
+
+func (h *Handler) handleGetHarness(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeErr(w, ErrBadRequest("invalid harness id"))
+		return
+	}
+	row, err := h.store.GetHarness(r.Context(), user.OrgID, id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, row)
+}
+
+func (h *Handler) handleCreateHarness(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	var body HarnessRow
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, ErrBadRequest("invalid json body"))
+		return
+	}
+	orgID := user.OrgID
+	body.OrgID = &orgID
+	body.Builtin = false
+	if !body.Enabled {
+		body.Enabled = true
+	}
+	row, err := h.store.UpsertHarness(r.Context(), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, row)
+}
+
+func (h *Handler) handleUpdateHarness(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeErr(w, ErrBadRequest("invalid harness id"))
+		return
+	}
+	var body HarnessRow
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, ErrBadRequest("invalid json body"))
+		return
+	}
+	orgID := user.OrgID
+	body.ID = id
+	body.OrgID = &orgID
+	row, err := h.store.UpsertHarness(r.Context(), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, row)
+}
+
+func (h *Handler) handleDeleteHarness(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeErr(w, ErrBadRequest("invalid harness id"))
+		return
+	}
+	if err := h.store.DeleteHarness(r.Context(), user.OrgID, id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+// ============================================================================
+// Admin & Member Profiles CRUD
+// ============================================================================
+
+func (h *Handler) handleListProfiles(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	rows, err := h.store.ListProfiles(r.Context(), user.OrgID, false)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profiles": rows})
+}
+
+func (h *Handler) handleListWorkProfiles(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	rows, err := h.store.ListProfiles(r.Context(), user.OrgID, true)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	filtered := make([]ProfileRow, 0, len(rows))
+	for _, p := range rows {
+		if userAllowedForProfile(user, p.AllowedRoles) {
+			filtered = append(filtered, p)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profiles": filtered})
+}
+
+func (h *Handler) handleGetProfile(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeErr(w, ErrBadRequest("invalid profile id"))
+		return
+	}
+	row, err := h.store.GetProfile(r.Context(), user.OrgID, id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, row)
+}
+
+func (h *Handler) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	var body ProfileRow
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, ErrBadRequest("invalid json body"))
+		return
+	}
+	body.OrgID = user.OrgID
+	row, err := h.store.UpsertProfile(r.Context(), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, row)
+}
+
+func (h *Handler) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeErr(w, ErrBadRequest("invalid profile id"))
+		return
+	}
+	var body ProfileRow
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, ErrBadRequest("invalid json body"))
+		return
+	}
+	body.ID = id
+	body.OrgID = user.OrgID
+	row, err := h.store.UpsertProfile(r.Context(), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, row)
+}
+
+func (h *Handler) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeErr(w, ErrBadRequest("invalid profile id"))
+		return
+	}
+	if err := h.store.DeleteProfile(r.Context(), user.OrgID, id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+// ============================================================================
+// Thread Steering & Subagent Controls
+// ============================================================================
+
+func (h *Handler) handleSteerThread(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	chatID := r.PathValue("id")
+	if !crypto.IsUUID(chatID) {
+		writeErr(w, ErrBadRequest("invalid thread id"))
+		return
+	}
+	if _, err := h.threadsStore.GetOwnChat(r.Context(), user.OrgID, chatID, user); err != nil {
+		writeErr(w, mapThreadsErr(err))
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, ErrBadRequest("invalid json body"))
+		return
+	}
+	if err := h.runtime.Steer(r.Context(), chatID, body.Text); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"steered": true})
+}
+
+func (h *Handler) handleListThreadSubagents(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	chatID := r.PathValue("id")
+	if !crypto.IsUUID(chatID) {
+		writeErr(w, ErrBadRequest("invalid thread id"))
+		return
+	}
+	if _, err := h.threadsStore.GetChat(r.Context(), user.OrgID, chatID, user); err != nil {
+		writeErr(w, mapThreadsErr(err))
+		return
+	}
+	rows, err := h.store.ListSubagentRunsByParentChat(r.Context(), chatID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"subagents": rows})
+}
+
+func (h *Handler) handleSteerSubagent(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	subID := r.PathValue("id")
+	if !crypto.IsUUID(subID) {
+		writeErr(w, ErrBadRequest("invalid subagent id"))
+		return
+	}
+	sub, err := h.store.GetSubagentRun(r.Context(), subID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if sub.OrgID != user.OrgID {
+		writeErr(w, ErrNotFound("no such subagent run"))
+		return
+	}
+	if _, err := h.threadsStore.GetOwnChat(r.Context(), user.OrgID, sub.ParentChatID, user); err != nil {
+		writeErr(w, mapThreadsErr(err))
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, ErrBadRequest("invalid json body"))
+		return
+	}
+	if err := h.runtime.SteerSubagent(r.Context(), subID, body.Text); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"steered": true})
+}
+
+func (h *Handler) handleCancelSubagent(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	subID := r.PathValue("id")
+	if !crypto.IsUUID(subID) {
+		writeErr(w, ErrBadRequest("invalid subagent id"))
+		return
+	}
+	sub, err := h.store.GetSubagentRun(r.Context(), subID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if sub.OrgID != user.OrgID {
+		writeErr(w, ErrNotFound("no such subagent run"))
+		return
+	}
+	if _, err := h.threadsStore.GetOwnChat(r.Context(), user.OrgID, sub.ParentChatID, user); err != nil {
+		writeErr(w, mapThreadsErr(err))
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	if err := h.runtime.CancelSubagent(r.Context(), subID, body.Reason); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+}
+
+// ============================================================================
+// Headless Run API (/api/v1/runs)
+// ============================================================================
+
+type createRunBody struct {
+	Profile  string `json:"profile"`
+	ThreadID string `json:"thread_id,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Input    *struct {
+		Text          string   `json:"text"`
+		AttachmentIDs []string `json:"attachment_ids,omitempty"`
+	} `json:"input,omitempty"`
+	Stream     bool              `json:"stream,omitempty"`
+	Unattended *bool             `json:"unattended,omitempty"`
+	Metadata   map[string]string `json:"metadata,omitempty"`
+}
+
+func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	var body createRunBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, ErrBadRequest("invalid json body"))
+		return
+	}
+	text := strings.TrimSpace(body.Text)
+	var attachmentIDs []string
+	if body.Input != nil {
+		if strings.TrimSpace(body.Input.Text) != "" {
+			text = strings.TrimSpace(body.Input.Text)
+		}
+		attachmentIDs = body.Input.AttachmentIDs
+	}
+	if text == "" && len(attachmentIDs) == 0 {
+		writeErr(w, ErrBadRequest("input.text or text is required"))
+		return
+	}
+
+	if body.ThreadID != "" {
+		if !crypto.IsUUID(body.ThreadID) {
+			writeErr(w, ErrBadRequest("invalid thread_id"))
+			return
+		}
+		if _, err := h.threadsStore.GetOwnChat(r.Context(), user.OrgID, body.ThreadID, user); err != nil {
+			writeErr(w, mapThreadsErr(err))
+			return
+		}
+	}
+
+	// Enforce Profile allowed_roles for the caller before creating Thread/Run.
+	if slug := strings.TrimSpace(body.Profile); slug != "" {
+		prof, err := h.store.GetProfileBySlug(r.Context(), user.OrgID, slug)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if !userAllowedForProfile(user, prof.AllowedRoles) {
+			writeErr(w, ErrForbidden("caller is not authorized for this profile"))
+			return
+		}
+	}
+
+	isBot := user.Role == "bot" || user.IdentityType == "workload" || user.IdentityType == "client_credentials"
+	unattended := true
+	if body.Unattended != nil && !isBot {
+		unattended = *body.Unattended
+	}
+	principalKind := "human"
+	if isBot {
+		principalKind = "workload"
+	}
+	principal := &PrincipalInfo{
+		OrgID:         user.OrgID,
+		UserID:        user.ID,
+		PrincipalKind: principalKind,
+		Email:         user.Email,
+		Role:          user.Role,
+		OIDCRoles:     append([]string(nil), user.OIDCRoles...),
+	}
+
+	cmd, profile, err := h.runtime.SubmitHeadlessRun(
+		r.Context(),
+		user.OrgID,
+		user.ID,
+		body.ThreadID,
+		body.Profile,
+		text,
+		attachmentIDs,
+		unattended,
+		body.Metadata,
+		principal,
+	)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+
+	wantsSSE := body.Stream || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
+	if wantsSSE {
+		h.serveRunSSE(w, r, cmd.ID, 0)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"run_id":    cmd.ID,
+		"thread_id": cmd.ChatID,
+		"turn_id":   cmd.ID,
+		"profile":   profile.Slug,
+		"status":    cmd.Status,
+	})
+}
+
+func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	runID := r.PathValue("id")
+	if !crypto.IsUUID(runID) {
+		writeErr(w, ErrBadRequest("invalid run id"))
+		return
+	}
+	view, ownerUserID, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if ownerUserID != user.ID && user.Role != "admin" {
+		writeErr(w, ErrNotFound("no such run"))
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *Handler) handleStreamRunEvents(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	runID := r.PathValue("id")
+	if !crypto.IsUUID(runID) {
+		writeErr(w, ErrBadRequest("invalid run id"))
+		return
+	}
+	_, ownerUserID, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if ownerUserID != user.ID && user.Role != "admin" {
+		writeErr(w, ErrNotFound("no such run"))
+		return
+	}
+
+	var afterSeq uint64
+	if lastID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); lastID != "" {
+		if n, err := strconv.ParseUint(lastID, 10, 64); err == nil {
+			afterSeq = n
+		}
+	}
+	h.serveRunSSE(w, r, runID, afterSeq)
+}
+
+func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID string, afterSeq uint64) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, ErrInternal("streaming unsupported"))
+		return
+	}
+
+	backlog, ch, unsub, closed := h.runtime.SubscribeRunEvents(runID, afterSeq)
+	defer unsub()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	writeEvent := func(ev RunStreamEvent) {
+		data, _ := json.Marshal(ev.Data)
+		if ev.Seq > 0 {
+			_, _ = fmt.Fprintf(w, "id: %d\n", ev.Seq)
+		}
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, string(data))
+		flusher.Flush()
+	}
+
+	for _, ev := range backlog {
+		writeEvent(ev)
+	}
+	if closed || ch == nil {
+		return
+	}
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, open := <-ch:
+			if !open {
+				return
+			}
+			writeEvent(ev)
+		}
+	}
+}
+
+func (h *Handler) handleSteerRun(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	runID := r.PathValue("id")
+	if !crypto.IsUUID(runID) {
+		writeErr(w, ErrBadRequest("invalid run id"))
+		return
+	}
+	view, ownerUserID, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if ownerUserID != user.ID && user.Role != "admin" {
+		writeErr(w, ErrNotFound("no such run"))
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, ErrBadRequest("invalid json body"))
+		return
+	}
+	if err := h.runtime.Steer(r.Context(), view.ThreadID, body.Text); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"steered": true})
+}
+
+func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	runID := r.PathValue("id")
+	if !crypto.IsUUID(runID) {
+		writeErr(w, ErrBadRequest("invalid run id"))
+		return
+	}
+	view, ownerUserID, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if ownerUserID != user.ID && user.Role != "admin" {
+		writeErr(w, ErrNotFound("no such run"))
+		return
+	}
+	if err := h.runtime.Stop(r.Context(), user.OrgID, user.ID, view.ThreadID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+}
+
+func userAllowedForProfile(u *auth.User, allowedRoles []string) bool {
+	if len(allowedRoles) == 0 || u.Role == "admin" {
+		return true
+	}
+	for _, req := range allowedRoles {
+		if slices.Contains(u.OIDCRoles, req) {
+			return true
+		}
+	}
+	return false
+}
+
+func mapThreadsErr(err error) error {
+	var tErr *threads.APIError
+	if errors.As(err, &tErr) {
+		return &APIError{Status: tErr.Status, Code: tErr.Code, Message: tErr.Message}
+	}
+	return err
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		writeJSON(w, apiErr.Status, map[string]any{
+			"error": map[string]string{
+				"code":    apiErr.Code,
+				"message": apiErr.Message,
+			},
+		})
+		return
+	}
+	writeJSON(w, http.StatusInternalServerError, map[string]any{
+		"error": map[string]string{
+			"code":    "internal",
+			"message": "internal server error",
+		},
+	})
+}

@@ -1,0 +1,1696 @@
+package runtime_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc/metadata"
+
+	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/harnesspb"
+	"guild.dev/server/pkg/mcp"
+	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/substrate"
+	"guild.dev/server/pkg/substrate/subtest"
+	"guild.dev/server/pkg/testutil"
+	"guild.dev/server/pkg/threads"
+)
+
+const testHarnessImage = "registry.example.com/guild/harness-general@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// ============================================================================
+// Test Fixture & Programmable Mocks
+// ============================================================================
+
+type runtimeFixture struct {
+	pool         *pgxpool.Pool
+	store        *runtime.Store
+	threadsStore *threads.Store
+	objects      *s3.MemoryStore
+	mockSub      *subtest.MockManager
+	harnessSrv   *mockHarnessServer
+	sink         *recordingSink
+	hookSrv      *mockMCPHookServer
+	rt           *runtime.Runtime
+
+	orgID   string
+	admin   *auth.User
+	alice   *auth.User
+	bot     *auth.User
+	harness *runtime.HarnessRow
+	profile *runtime.ProfileRow
+}
+
+type mockHarnessServer struct {
+	harnesspb.UnimplementedHarnessServiceServer
+
+	mu         sync.Mutex
+	caps       *harnesspb.CapabilitiesResponse
+	configs    []*harnesspb.ConfigureSessionRequest
+	startTurns []*harnesspb.StartTurn
+	onRunTurn  func(stream harnesspb.HarnessService_RunTurnServer, target string, first *harnesspb.ClientFrame) error
+}
+
+func newMockHarnessServer() *mockHarnessServer {
+	return &mockHarnessServer{
+		caps: &harnesspb.CapabilitiesResponse{
+			HarnessId:           "guild-general",
+			HarnessVersion:      "0.9.0",
+			SupportsThinking:    true,
+			SupportsCompaction:  true,
+			CompactionCommand:   "/compact",
+			SupportsSteering:    true,
+			SupportsApprovals:   true,
+			SupportsAskUser:     true,
+			SupportsSubagents:   true,
+			ContextWindowTokens: 128000,
+			SupportedProtocols:  []string{"openai_chat", "anthropic_messages"},
+		},
+	}
+}
+
+func (m *mockHarnessServer) GetCapabilities(_ context.Context, _ *harnesspb.GetCapabilitiesRequest) (*harnesspb.CapabilitiesResponse, error) {
+	return m.caps, nil
+}
+
+func (m *mockHarnessServer) ConfigureSession(_ context.Context, req *harnesspb.ConfigureSessionRequest) (*harnesspb.ConfigureSessionResponse, error) {
+	m.mu.Lock()
+	m.configs = append(m.configs, req)
+	m.mu.Unlock()
+	return &harnesspb.ConfigureSessionResponse{
+		Ok:                   true,
+		ResumedExistingState: true,
+		Capabilities:         m.caps,
+	}, nil
+}
+
+func (m *mockHarnessServer) RunTurn(stream harnesspb.HarnessService_RunTurnServer) error {
+	first, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	var target string
+	if md, ok := metadata.FromIncomingContext(stream.Context()); ok {
+		if vals := md.Get(substrate.TargetActorHeader); len(vals) > 0 {
+			target = vals[0]
+		}
+	}
+	if st := first.GetStartTurn(); st != nil {
+		m.mu.Lock()
+		m.startTurns = append(m.startTurns, st)
+		m.mu.Unlock()
+	}
+
+	m.mu.Lock()
+	fn := m.onRunTurn
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(stream, target, first)
+	}
+	// Default echo response.
+	turnID := first.GetStartTurn().GetTurnId()
+	_ = stream.Send(&harnesspb.ServerFrame{
+		Seq:    1,
+		TurnId: turnID,
+		Event:  &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p1", Delta: "Hello back!"}},
+	})
+	return stream.Send(&harnesspb.ServerFrame{
+		Seq:    2,
+		TurnId: turnID,
+		Event: &harnesspb.ServerFrame_TurnCompleted{
+			TurnCompleted: &harnesspb.TurnCompleted{
+				Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+				FinalText: "Hello back!",
+			},
+		},
+	})
+}
+
+type hookCallRecord struct {
+	Tool    string
+	Headers http.Header
+	Args    map[string]any
+}
+
+type mockMCPHookServer struct {
+	srv     *httptest.Server
+	mu      sync.Mutex
+	calls   []hookCallRecord
+	results map[string]string
+}
+
+func newMockMCPHookServer(t *testing.T) *mockMCPHookServer {
+	t.Helper()
+	m := &mockMCPHookServer{
+		results: map[string]string{
+			"recall_memory": "Remembered fact: Alice prefers Go 1.24.",
+			"retain_turn":   "ok",
+			"subagent_done": "recorded",
+		},
+	}
+	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      json.RawMessage `json:"id"`
+			Method  string          `json:"method"`
+			Params  json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "hook-sess-1")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": mcp.ProtocolVersion,
+					"serverInfo":      map[string]string{"name": "mock-memory-mcp", "version": "1.0.0"},
+				},
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			var p struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			m.mu.Lock()
+			m.calls = append(m.calls, hookCallRecord{
+				Tool:    p.Name,
+				Headers: r.Header.Clone(),
+				Args:    p.Arguments,
+			})
+			reply := m.results[p.Name]
+			m.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]string{{"type": "text", "text": reply}},
+					"isError": false,
+				},
+			})
+		default:
+			http.Error(w, "unknown method", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(m.srv.Close)
+	return m
+}
+
+func (m *mockMCPHookServer) Calls() []hookCallRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]hookCallRecord, len(m.calls))
+	copy(out, m.calls)
+	return out
+}
+
+type recordingSink struct {
+	mu             sync.Mutex
+	deltas         []string
+	thinkDeltas    []string
+	phases         []string
+	toolsStarted   []string
+	toolsCompleted []string
+	resets         int
+	dones          []string
+	subEvents      []runtime.SubagentEvent
+}
+
+func (s *recordingSink) OnLiveDelta(_, _, kind, content string) {
+	s.mu.Lock()
+	if kind == "thinking_delta" {
+		s.thinkDeltas = append(s.thinkDeltas, content)
+	} else {
+		s.deltas = append(s.deltas, content)
+	}
+	s.mu.Unlock()
+}
+
+func (s *recordingSink) OnLivePhase(_, _, phase string) {
+	s.mu.Lock()
+	s.phases = append(s.phases, phase)
+	s.mu.Unlock()
+}
+
+func (s *recordingSink) OnLiveToolStarted(_, _, callID, name, _, _ string) {
+	s.mu.Lock()
+	s.toolsStarted = append(s.toolsStarted, callID+":"+name)
+	s.mu.Unlock()
+}
+
+func (s *recordingSink) OnLiveToolCompleted(_, _, callID, name, _ string, _ bool) {
+	s.mu.Lock()
+	s.toolsCompleted = append(s.toolsCompleted, callID+":"+name)
+	s.mu.Unlock()
+}
+
+func (s *recordingSink) OnLiveReset(_, _ string) {
+	s.mu.Lock()
+	s.resets++
+	s.mu.Unlock()
+}
+
+func (s *recordingSink) OnLiveDone(_, _, messageID string) {
+	s.mu.Lock()
+	s.dones = append(s.dones, messageID)
+	s.mu.Unlock()
+}
+
+func (s *recordingSink) OnSubagentEvent(ev runtime.SubagentEvent) {
+	s.mu.Lock()
+	s.subEvents = append(s.subEvents, ev)
+	s.mu.Unlock()
+}
+
+func setupRuntimeTest(t *testing.T, opts ...runtime.RuntimeOption) *runtimeFixture {
+	t.Helper()
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	botID := crypto.UUIDv7()
+	teamID := crypto.UUIDv7()
+
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, org_id, email, password_hash, role, identity_type, oidc_roles)
+		VALUES
+		  ($1, $4, 'admin@example.com', '', 'admin', 'oidc', ARRAY['guild-admin', 'eng']),
+		  ($2, $4, 'alice@example.com', '', 'member', 'oidc', ARRAY['eng', 'mcp:docs']),
+		  ($3, $4, 'ci-bot@example.com', '', 'member', 'oidc', ARRAY['ci-runner'])
+	`, adminID, aliceID, botID, orgID); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'engineering')`, teamID, orgID); err != nil {
+		t.Fatalf("insert team: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, teamID, aliceID); err != nil {
+		t.Fatalf("insert team_member: %v", err)
+	}
+
+	store := runtime.NewStore(pool)
+	threadsStore := threads.NewStore(pool, nil)
+	objs := s3.NewMemoryStore()
+	mockSub := subtest.NewMockManager()
+	t.Cleanup(func() { _ = mockSub.Close() })
+
+	harnessSrv := newMockHarnessServer()
+	mockSub.SetDefaultHarness(harnessSrv)
+
+	hookSrv := newMockMCPHookServer(t)
+	sink := &recordingSink{}
+
+	harnesses, err := store.EnsureBuiltinHarnesses(ctx, &orgID, []runtime.HarnessRow{
+		{
+			Slug:        "general",
+			Label:       "General Harness",
+			Description: "Default Go harness",
+			ImageRef:    testHarnessImage,
+			Capabilities: runtime.HarnessCapabilities{
+				HarnessID:           "guild-general",
+				SupportsThinking:    true,
+				SupportsCompaction:  true,
+				CompactionCommand:   "/compact",
+				SupportsSteering:    true,
+				SupportsApprovals:   true,
+				SupportsAskUser:     true,
+				SupportsSubagents:   true,
+				ContextWindowTokens: 128000,
+			},
+			DefaultCPUMillicores: 2000,
+			DefaultMemoryBytes:   2 * 1024 * 1024 * 1024,
+			SnapshotFidelity:     "volumes",
+			Enabled:              true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("EnsureBuiltinHarnesses: %v", err)
+	}
+
+	profile, err := store.EnsureDefaultProfile(ctx, orgID, runtime.ProfileRow{
+		Slug:         "assistant",
+		Label:        "Assistant",
+		Description:  "Default assistant profile",
+		HarnessID:    harnesses[0].ID,
+		ModelRoute:   "claude-sonnet-4",
+		SystemPrompt: "You are a helpful Guild assistant.\n{{GUILD_INSTRUCTIONS}}",
+		MCPPolicy: runtime.MCPPolicy{
+			Mode:          "all_allowed",
+			ToolAllowlist: []string{"docs_read", "docs_search", "shell_exec"},
+		},
+		HooksConfig: &runtime.HooksConfig{
+			Hooks: []runtime.LifecycleHook{
+				{
+					ID:       "hindsight-recall",
+					Event:    runtime.HookEventSessionStart,
+					MCPURL:   hookSrv.srv.URL,
+					ToolName: "recall_memory",
+				},
+				{
+					ID:       "hindsight-retain",
+					Event:    runtime.HookEventAfterTurn,
+					MCPURL:   hookSrv.srv.URL,
+					ToolName: "retain_turn",
+				},
+				{
+					ID:       "subagent-audit",
+					Event:    runtime.HookEventSubagentComplete,
+					MCPURL:   hookSrv.srv.URL,
+					ToolName: "subagent_done",
+				},
+			},
+		},
+		SubagentPolicy: runtime.SubagentPolicy{
+			Enabled:               true,
+			MaxDepth:              2,
+			MaxConcurrent:         4,
+			MaxTotalPerTurn:       8,
+			AllowedProfiles:       []string{"assistant"},
+			DefaultTimeoutSeconds: 30,
+			MaxTimeoutSeconds:     60,
+		},
+		AvailableInWork:  true,
+		IsDefaultThread:  true,
+		IsDefaultRoutine: true,
+	})
+	if err != nil {
+		t.Fatalf("EnsureDefaultProfile: %v", err)
+	}
+
+	mcpClient := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
+	hookRunner := runtime.NewHookRunner(mcpClient, slog.Default())
+
+	allOpts := []runtime.RuntimeOption{
+		runtime.WithStreamSink(sink),
+		runtime.WithSubagentSink(sink),
+		runtime.WithHookRunner(hookRunner),
+		runtime.WithLogger(slog.Default()),
+	}
+	allOpts = append(allOpts, opts...)
+
+	rt := runtime.NewRuntime(
+		runtime.RuntimeConfig{
+			Atespace:                   "guild",
+			GatewayBaseURL:             "http://guild-gateway.guild.svc/v1",
+			GatewayMCPURL:              "http://guild-gateway.guild.svc/mcp",
+			SelfBaseURL:                "http://guild-server.guild.svc:8080",
+			CancelGracePeriod:          2 * time.Second,
+			StreamReconnectMaxAttempts: 3,
+			StreamReconnectBaseBackoff: 20 * time.Millisecond,
+		},
+		store,
+		threadsStore,
+		objs,
+		mockSub,
+		allOpts...,
+	)
+	t.Cleanup(func() { _ = rt.Close() })
+
+	return &runtimeFixture{
+		pool:         pool,
+		store:        store,
+		threadsStore: threadsStore,
+		objects:      objs,
+		mockSub:      mockSub,
+		harnessSrv:   harnessSrv,
+		sink:         sink,
+		hookSrv:      hookSrv,
+		rt:           rt,
+		orgID:        orgID,
+		admin:        &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin", IdentityType: "oidc", OIDCRoles: []string{"guild-admin", "eng"}},
+		alice:        &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member", IdentityType: "oidc", OIDCRoles: []string{"eng", "mcp:docs"}},
+		bot:          &auth.User{ID: botID, OrgID: orgID, Email: "ci-bot@example.com", Role: "bot", IdentityType: "workload", OIDCRoles: []string{"ci-runner"}},
+		harness:      &harnesses[0],
+		profile:      profile,
+	}
+}
+
+func waitForTurnStatus(t *testing.T, store *threads.Store, cmdID, chatID string, wantStatuses ...string) *threads.TurnCommand {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		cmd, err := store.GetTurnCommand(context.Background(), cmdID, chatID)
+		if err == nil && cmd != nil {
+			for _, w := range wantStatuses {
+				if cmd.Status == w {
+					return cmd
+				}
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	cmd, _ := store.GetTurnCommand(context.Background(), cmdID, chatID)
+	t.Fatalf("timed out waiting for turn %s status %v (last=%+v)", cmdID, wantStatuses, cmd)
+	return nil
+}
+
+// ============================================================================
+// 1. Full Turn Execution + StepCommit + Occupancy + Usage + Recall/Retain Hooks
+// ============================================================================
+
+func TestFullTurnExecutionWithHooksStepCommitOccupancyUsage(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if !strings.Contains(st.GetTurnInstructions(), "Remembered fact: Alice prefers Go 1.24.") {
+			return fmt.Errorf("missing recalled memory in turn_instructions: %q", st.GetTurnInstructions())
+		}
+		frames := []*harnesspb.ServerFrame{
+			{Seq: 1, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_PhaseChanged{PhaseChanged: &harnesspb.PhaseChanged{Phase: harnesspb.TurnPhase_TURN_PHASE_WORKING}}},
+			{Seq: 2, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_ThinkingDelta{ThinkingDelta: &harnesspb.ThinkingDelta{PartId: "th1", Delta: "Planning lookup..."}}},
+			{Seq: 3, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p1", Delta: "Let me check the docs."}}},
+			{Seq: 4, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_StepCommit{StepCommit: &harnesspb.StepCommit{StepId: "s1", Reason: "before_tools"}}},
+			{Seq: 5, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_ToolCallStarted{ToolCallStarted: &harnesspb.ToolCallStarted{CallId: "c1", ToolName: "docs_search", ServerName: "guild-gateway", ArgumentsJson: `{"q":"v0.9"}`}}},
+			{Seq: 6, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_ToolCallCompleted{ToolCallCompleted: &harnesspb.ToolCallCompleted{CallId: "c1", IsError: false, ResultSummary: "found 3 docs", DurationMs: 42}}},
+			{Seq: 7, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p2", Delta: "All done: found 3 docs!"}}},
+			{Seq: 8, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_ContextOccupancy{ContextOccupancy: &harnesspb.ContextOccupancy{OccupiedTokens: 1200, ContextLimit: 128000, Model: "claude-sonnet-4"}}},
+			{Seq: 9, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_UsageReport{UsageReport: &harnesspb.UsageReport{InputTokens: 900, OutputTokens: 300, ReasoningTokens: 50, CachedTokens: 100, Model: "claude-sonnet-4", CostMicros: 4200}}},
+			{Seq: 10, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "All done: found 3 docs!"}}},
+		}
+		for _, fr := range frames {
+			if err := stream.Send(fr); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Search v0.9 docs please",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Wait briefly for async after_turn retain hook.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(f.hookSrv.Calls()) >= 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Verify hook calls & Guild-verified principal headers!
+	hookCalls := f.hookSrv.Calls()
+	if len(hookCalls) < 2 {
+		t.Fatalf("expected recall + retain hook calls, got %d", len(hookCalls))
+	}
+	if hookCalls[0].Tool != "recall_memory" {
+		t.Errorf("first hook = %q, want recall_memory", hookCalls[0].Tool)
+	}
+	if hookCalls[1].Tool != "retain_turn" {
+		t.Errorf("second hook = %q, want retain_turn", hookCalls[1].Tool)
+	}
+	for _, hc := range hookCalls {
+		if got := hc.Headers.Get("X-Verified-Email"); got != "alice@example.com" {
+			t.Errorf("hook %s X-Verified-Email = %q, want alice@example.com", hc.Tool, got)
+		}
+		if got := hc.Headers.Get("X-Verified-Principal-Kind"); got != "human" {
+			t.Errorf("hook %s X-Verified-Principal-Kind = %q, want human", hc.Tool, got)
+		}
+		if got := hc.Headers.Get("X-Verified-Teams"); got != "engineering" {
+			t.Errorf("hook %s X-Verified-Teams = %q, want engineering", hc.Tool, got)
+		}
+		if got := hc.Headers.Get("X-Guild-Org-ID"); got != f.orgID {
+			t.Errorf("hook %s X-Guild-Org-ID = %q, want %s", hc.Tool, got, f.orgID)
+		}
+		if got := hc.Headers.Get("X-Guild-Thread-ID"); got != chat.ID {
+			t.Errorf("hook %s X-Guild-Thread-ID = %q, want %s", hc.Tool, got, chat.ID)
+		}
+	}
+
+	// Verify actor_bindings created and chat bound to Substrate Actor.
+	chatBinding, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || chatBinding.ActiveActorUID == nil {
+		t.Fatalf("expected active_actor_uid on chat, got %+v err=%v", chatBinding, err)
+	}
+	ab, err := f.store.GetActiveByUID(ctx, *chatBinding.ActiveActorUID)
+	if err != nil || ab == nil || ab.Email != "alice@example.com" {
+		t.Fatalf("expected active actor_bindings for alice, got %+v err=%v", ab, err)
+	}
+
+	// Verify thread_events contains user_message, pre-tool step assistant_message, tool_call, tool_result, final assistant_message.
+	events, err := f.threadsStore.ListEvents(ctx, f.orgID, chat.ID)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	if len(events) < 5 {
+		t.Fatalf("expected >= 5 persisted thread_events, got %d", len(events))
+	}
+
+	// Verify context occupancy & usage_events persisted.
+	occ, err := f.threadsStore.GetContextOccupancy(ctx, f.orgID, chat.ID)
+	if err != nil || occ.Tokens == nil || *occ.Tokens != 1200 || occ.ContextLimit == nil || *occ.ContextLimit != 128000 {
+		t.Fatalf("unexpected context occupancy: %+v err=%v", occ, err)
+	}
+	var usageCount int
+	if err := f.pool.QueryRow(ctx, `SELECT COUNT(*) FROM usage_events WHERE chat_id = $1::uuid AND input_tokens = 900 AND output_tokens = 300`, chat.ID).Scan(&usageCount); err != nil || usageCount != 1 {
+		t.Fatalf("expected 1 usage_events row, got %d err=%v", usageCount, err)
+	}
+
+	// Verify StreamSink observed StepCommit reset, thinking, deltas, tools, and done.
+	f.sink.mu.Lock()
+	resets := f.sink.resets
+	toolsStarted := len(f.sink.toolsStarted)
+	toolsCompleted := len(f.sink.toolsCompleted)
+	thinkCount := len(f.sink.thinkDeltas)
+	f.sink.mu.Unlock()
+	if resets < 1 || toolsStarted != 1 || toolsCompleted != 1 || thinkCount != 1 {
+		t.Fatalf("unexpected sink observations: resets=%d started=%d completed=%d think=%d", resets, toolsStarted, toolsCompleted, thinkCount)
+	}
+}
+
+// ============================================================================
+// 2. Interactive HITL Approval, Judge, Unattended Auto-Deny, & AskUser
+// ============================================================================
+
+func TestInteractiveHITLApprovalAndAskUser(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	gotApproval := make(chan *harnesspb.ApprovalDecision, 1)
+	gotAnswer := make(chan *harnesspb.AskUserResponse, 1)
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		// 1. Emit ApprovalRequest and wait for ApprovalDecision.
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_ApprovalRequest{
+				ApprovalRequest: &harnesspb.ApprovalRequest{
+					ApprovalId:    "appr-1",
+					CallId:        "call-write-1",
+					ToolName:      "project_write",
+					ServerName:    "guild-machine",
+					ArgumentsJson: `{"path":"main.go"}`,
+					Reason:        "write_tool",
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		cf1, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		dec := cf1.GetApprovalDecision()
+		gotApproval <- dec
+
+		if st.GetUnattended() {
+			// Unattended run should receive auto-deny and complete cleanly.
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "denied: " + dec.GetReason(),
+					},
+				},
+			})
+		}
+
+		// 2. Emit AskUserRequest and wait for AskUserResponse.
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_AskUserRequest{
+				AskUserRequest: &harnesspb.AskUserRequest{
+					QuestionId: "q-1",
+					Questions: []*harnesspb.QuestionItem{
+						{Key: "env", Header: "Target", Prompt: "Which env?", Options: []*harnesspb.QuestionOption{{Label: "staging"}, {Label: "prod"}}},
+					},
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		cf2, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		gotAnswer <- cf2.GetAskUserResponse()
+
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    3,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "approved and answered!",
+				},
+			},
+		})
+	}
+
+	// Interactive Thread test.
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Write main.go",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	// Wait until approval_request event is persisted.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		ok, _ := f.threadsStore.HasApprovalRequest(ctx, chat.ID, "call-write-1")
+		if ok {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if err := f.rt.RecordApproval(ctx, chat.ID, "call-write-1", true); err != nil {
+		t.Fatalf("RecordApproval: %v", err)
+	}
+	if err := f.rt.ResolveApproval(ctx, chat.ID, "call-write-1"); err != nil {
+		t.Fatalf("ResolveApproval: %v", err)
+	}
+
+	select {
+	case dec := <-gotApproval:
+		if !dec.GetApproved() || dec.GetApprovalId() != "appr-1" {
+			t.Fatalf("unexpected ApprovalDecision: %+v", dec)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ApprovalDecision on stream")
+	}
+
+	// Wait until question_request is persisted, then answer it.
+	reqID := runtime.RuntimeEventID("question:" + cmd.ID + ":q-1")
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		evs, _ := f.threadsStore.ListEvents(ctx, f.orgID, chat.ID)
+		found := false
+		for _, e := range evs {
+			if e.ID == reqID {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err := f.rt.AnswerQuestion(ctx, chat.ID, reqID, [][]string{{"staging"}}); err != nil {
+		t.Fatalf("AnswerQuestion: %v", err)
+	}
+	select {
+	case ans := <-gotAnswer:
+		if ans.GetQuestionId() != "q-1" || len(ans.GetAnswers()["env"].GetValues()) != 1 || ans.GetAnswers()["env"].GetValues()[0] != "staging" {
+			t.Fatalf("unexpected AskUserResponse: %+v", ans)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for AskUserResponse on stream")
+	}
+
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Unattended Thread test: verifies auto-deny without blocking.
+	unattChat, _ := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	unattCmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, unattChat.ID, threads.SubmitTurnRequest{
+		MessageID:  crypto.UUIDv7(),
+		Content:    "Run routine write",
+		Unattended: true,
+	})
+	if err != nil {
+		t.Fatalf("Submit unattended: %v", err)
+	}
+	select {
+	case dec := <-gotApproval:
+		if dec.GetApproved() || dec.GetReason() != "unattended_execution_requires_human_approval" {
+			t.Fatalf("expected unattended auto-deny, got %+v", dec)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for unattended auto-deny")
+	}
+	waitForTurnStatus(t, f.threadsStore, unattCmd.ID, unattChat.ID, "completed")
+}
+
+// ============================================================================
+// 3. Mid-Turn Steer and Cooperative Cancel
+// ============================================================================
+
+func TestMidTurnSteerAndCancel(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	turnStarted := make(chan struct{}, 1)
+	gotSteer := make(chan string, 1)
+	gotCancel := make(chan string, 1)
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_PhaseChanged{PhaseChanged: &harnesspb.PhaseChanged{Phase: harnesspb.TurnPhase_TURN_PHASE_WORKING}},
+		})
+		select {
+		case turnStarted <- struct{}{}:
+		default:
+		}
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if steer := cf.GetSteerTurn(); steer != nil {
+				gotSteer <- steer.GetText()
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    2,
+					TurnId: st.GetTurnId(),
+					Event:  &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p1", Delta: "Steered!"}},
+				})
+			}
+			if cancel := cf.GetCancelTurn(); cancel != nil {
+				gotCancel <- cancel.GetReason()
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    3,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_TurnCompleted{
+						TurnCompleted: &harnesspb.TurnCompleted{
+							Status:    harnesspb.TurnStatus_TURN_STATUS_CANCELLED,
+							FinalText: "Steered!",
+						},
+					},
+				})
+			}
+		}
+	}
+
+	chat, _ := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Long running task",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	<-turnStarted
+
+	if err := f.rt.Steer(ctx, chat.ID, "Focus on pkg/runtime only"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	select {
+	case txt := <-gotSteer:
+		if txt != "Focus on pkg/runtime only" {
+			t.Fatalf("unexpected steer text: %q", txt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SteerTurn")
+	}
+
+	if err := f.rt.Stop(ctx, f.orgID, f.alice.ID, chat.ID); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	select {
+	case reason := <-gotCancel:
+		if reason != "user_requested" {
+			t.Fatalf("unexpected cancel reason: %q", reason)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for CancelTurn")
+	}
+
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "cancelled")
+}
+
+// ============================================================================
+// 4. Manual Compaction
+// ============================================================================
+
+func TestManualCompaction(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		if cs := first.GetCompactSession(); cs != nil {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: cs.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_PhaseChanged{PhaseChanged: &harnesspb.PhaseChanged{Phase: harnesspb.TurnPhase_TURN_PHASE_COMPACTING}},
+			})
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: cs.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_ContextOccupancy{ContextOccupancy: &harnesspb.ContextOccupancy{OccupiedTokens: 800, ContextLimit: 128000, Model: "claude-sonnet-4"}},
+			})
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    3,
+				TurnId: cs.GetTurnId(),
+				Event: &harnesspb.ServerFrame_CompactionCompleted{
+					CompactionCompleted: &harnesspb.CompactionCompleted{
+						Compacted:    true,
+						Summary:      "Compacted 20 messages into concise summary",
+						TokensBefore: 42000,
+						TokensAfter:  800,
+					},
+				},
+			})
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    4,
+				TurnId: cs.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED}},
+			})
+		}
+		st := first.GetStartTurn()
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "hi"}},
+		})
+	}
+
+	chat, _ := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if !f.rt.CompactionAvailable(ctx, chat.ID) {
+		t.Fatal("expected CompactionAvailable == true")
+	}
+
+	// Run one turn first so the Thread has an active Actor.
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "hello",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	res, err := f.rt.Compact(ctx, f.orgID, f.alice.ID, chat.ID)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if !res.Compacted || res.Status != "compacted" || res.BeforeTokens == nil || *res.BeforeTokens != 42000 || res.AfterTokens == nil || *res.AfterTokens != 800 {
+		t.Fatalf("unexpected CompactionResult: %+v", res)
+	}
+	cached, err := f.rt.CompactionStatus(ctx, chat.ID, res.TaskID)
+	if err != nil || !cached.Compacted {
+		t.Fatalf("CompactionStatus failed: %+v err=%v", cached, err)
+	}
+}
+
+// ============================================================================
+// 5. Stream Reconnect (resume_after_seq) & Actor Crash Recovery
+// ============================================================================
+
+func TestStreamReconnectAndActorCrashRecovery(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var attempts atomic.Int32
+	var seenResumeSeq atomic.Uint64
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		n := attempts.Add(1)
+		if n == 1 {
+			_ = stream.Send(&harnesspb.ServerFrame{Seq: 1, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p1", Delta: "Part1 "}}})
+			_ = stream.Send(&harnesspb.ServerFrame{Seq: 2, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_StepCommit{StepCommit: &harnesspb.StepCommit{StepId: "s1"}}})
+			return io.EOF // Simulate abrupt transport drop before TurnCompleted!
+		}
+		seenResumeSeq.Store(st.GetResumeAfterSeq())
+		// Replay seq 2 (must be deduped!) and continue with seq 3 & 4.
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 2, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_StepCommit{StepCommit: &harnesspb.StepCommit{StepId: "s1"}}})
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 3, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p2", Delta: "Part2!"}}})
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    4,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Part2!"}},
+		})
+	}
+
+	chat, _ := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Drop and reconnect",
+	})
+	if err != nil {
+		t.Fatalf("Submit 1: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+	if seenResumeSeq.Load() != 2 {
+		t.Fatalf("expected resume_after_seq=2 on reconnect, got %d", seenResumeSeq.Load())
+	}
+
+	// Now simulate ACTOR_STATE_CRASHED on the Thread's Actor and verify RevertActor + ResumeActor recovers!
+	binding, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || binding.ActiveActorName == nil {
+		t.Fatalf("expected active actor binding: %+v err=%v", binding, err)
+	}
+	if err := f.mockSub.SimulateCrash("guild", *binding.ActiveActorName, "oom killed"); err != nil {
+		t.Fatalf("SimulateCrash: %v", err)
+	}
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Turn after crash",
+	})
+	if err != nil {
+		t.Fatalf("Submit 2: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+
+	reverted := false
+	for _, call := range f.mockSub.Calls() {
+		if call.Method == "RevertActor" && call.Name == *binding.ActiveActorName {
+			reverted = true
+			break
+		}
+	}
+	if !reverted {
+		t.Fatal("expected RevertActor call to recover crashed Thread Actor")
+	}
+}
+
+// ============================================================================
+// 6. Native Thread-Scoped Subagents: SYNC, ASYNC Wakeup, Cascading Cancel
+// ============================================================================
+
+func TestNativeSubagentsSyncAsyncAndCascadingCancel(t *testing.T) {
+	t.Run("SYNC_Subagent_Lifecycle_And_Cleanup", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+
+		var childActorTarget atomic.Value
+		var receivedUpdate atomic.Value
+
+		f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, target string, first *harnesspb.ClientFrame) error {
+			st := first.GetStartTurn()
+			if strings.Contains(target, "/sub-") {
+				// Child subagent execution!
+				childActorTarget.Store(target)
+				_ = stream.Send(&harnesspb.ServerFrame{Seq: 1, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "c1", Delta: "Researched 42 files."}}})
+				_ = stream.Send(&harnesspb.ServerFrame{Seq: 2, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_UsageReport{UsageReport: &harnesspb.UsageReport{InputTokens: 100, OutputTokens: 50, Model: "claude-sonnet-4"}}})
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    3,
+					TurnId: st.GetTurnId(),
+					Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Researched 42 files."}},
+				})
+			}
+
+			// Parent Thread: spawn SYNC subagent with narrowed tool_allowlist!
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId:     "req-sync-1",
+						Role:          "Codebase Researcher",
+						Prompt:        "Count Go files",
+						Mode:          harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+						ToolAllowlist: []string{"docs_read", "forbidden_tool_not_in_parent"},
+					},
+				},
+			}); err != nil {
+				return err
+			}
+
+			// Expect immediate SubagentSpawned(accepted=true) then terminal SubagentUpdate.
+			cf1, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			sp := cf1.GetSubagentSpawned()
+			if sp == nil || !sp.GetAccepted() || sp.GetSubagentRunId() == "" || sp.GetChildChatId() == "" {
+				return fmt.Errorf("unexpected SubagentSpawned: %+v", sp)
+			}
+
+			cf2, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			upd := cf2.GetSubagentUpdate()
+			if upd == nil || !upd.GetTerminal() {
+				return fmt.Errorf("expected terminal SubagentUpdate, got %+v", cf2)
+			}
+			receivedUpdate.Store(upd)
+
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Parent got: " + upd.GetFinalOutput()}},
+			})
+		}
+
+		chat, _ := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "Spawn sync researcher",
+		})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+		if childTarget, _ := childActorTarget.Load().(string); !strings.HasPrefix(childTarget, "guild/sub-") {
+			t.Fatalf("expected dedicated sub-* Actor, got %q", childTarget)
+		}
+		upd, _ := receivedUpdate.Load().(*harnesspb.SubagentUpdate)
+		if upd == nil || upd.GetFinalOutput() != "Researched 42 files." {
+			t.Fatalf("unexpected SubagentUpdate: %+v", upd)
+		}
+
+		// Verify subagent_runs row, narrowed tool_allowlist (strict intersection!), revoked binding, & deleted Actor!
+		subs, err := f.store.ListSubagentRunsByParentChat(ctx, chat.ID)
+		if err != nil || len(subs) != 1 {
+			t.Fatalf("expected 1 subagent_run, got %d err=%v", len(subs), err)
+		}
+		sub := subs[0]
+		if sub.Status != "completed" || sub.ActorUID == nil || sub.ActorName == nil {
+			t.Fatalf("unexpected subagent_run row: %+v", sub)
+		}
+		if len(sub.ToolAllowlist) != 1 || sub.ToolAllowlist[0] != "docs_read" {
+			t.Fatalf("expected strictly intersected tool_allowlist [docs_read], got %v", sub.ToolAllowlist)
+		}
+
+		// Binding MUST be revoked after terminal settlement!
+		activeBinding, err := f.store.GetActiveByUID(ctx, *sub.ActorUID)
+		if err != nil || activeBinding != nil {
+			t.Fatalf("expected child actor_binding to be revoked, got %+v err=%v", activeBinding, err)
+		}
+		// Verify original actor_binding row inherited Alice's principal & narrow tool_allowlist.
+		var bindEmail string
+		var bindTools []string
+		if err := f.pool.QueryRow(ctx, `SELECT email, tool_allowlist FROM actor_bindings WHERE actor_uid = $1`, *sub.ActorUID).Scan(&bindEmail, &bindTools); err != nil {
+			t.Fatalf("query child actor_bindings: %v", err)
+		}
+		if bindEmail != "alice@example.com" || len(bindTools) != 1 || bindTools[0] != "docs_read" {
+			t.Fatalf("unexpected child binding email=%q tools=%v", bindEmail, bindTools)
+		}
+
+		// Verify child Substrate Actor was destroyed!
+		if _, err := f.mockSub.GetActor(ctx, "guild", *sub.ActorName); err == nil {
+			t.Fatalf("expected child Actor %s to be deleted", *sub.ActorName)
+		}
+	})
+
+	t.Run("ASYNC_Subagent_Idle_Parent_Wakeup", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+
+		releaseChild := make(chan struct{})
+		wakeupReceived := make(chan string, 1)
+
+		f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, target string, first *harnesspb.ClientFrame) error {
+			st := first.GetStartTurn()
+			if strings.Contains(target, "/sub-") {
+				<-releaseChild
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Async report ready!"}},
+				})
+			}
+
+			if strings.Contains(st.GetUserText(), "Async report ready!") {
+				wakeupReceived <- st.GetUserText()
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Acknowledged async report"}},
+				})
+			}
+
+			// First parent turn: spawn ASYNC child and finish IMMEDIATELY (leaving parent Thread idle).
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "req-async-1",
+						Role:      "Background Analyst",
+						Prompt:    "Generate report",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC,
+					},
+				},
+			})
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if !cf.GetSubagentSpawned().GetAccepted() {
+				return errors.New("async spawn rejected")
+			}
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Spawned background analyst."}},
+			})
+		}
+
+		chat, _ := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "Run async analyst",
+		})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+		// Now release the background child while parent Thread is idle!
+		close(releaseChild)
+
+		select {
+		case txt := <-wakeupReceived:
+			if !strings.Contains(txt, "Async report ready!") {
+				t.Fatalf("unexpected wakeup message: %q", txt)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for idle parent wakeup TurnCommand")
+		}
+		// Wait for the wakeup turn to finish cleanly before teardown.
+		subs, _ := f.store.ListSubagentRunsByParentChat(ctx, chat.ID)
+		if len(subs) == 1 {
+			wakeupID := runtime.RuntimeEventID("subagent-wakeup:" + subs[0].ID)
+			waitForTurnStatus(t, f.threadsStore, wakeupID, chat.ID, "completed")
+		}
+	})
+
+	t.Run("Cascading_Cancel_And_Policy_Reject", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+
+		childRunning := make(chan string, 1)
+		rejectedCh := make(chan string, 1)
+
+		f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, target string, first *harnesspb.ClientFrame) error {
+			st := first.GetStartTurn()
+			if strings.Contains(target, "/sub-") {
+				childRunning <- target
+				for {
+					cf, err := stream.Recv()
+					if err != nil {
+						return err
+					}
+					if cf.GetCancelTurn() != nil {
+						return stream.Send(&harnesspb.ServerFrame{
+							Seq:    1,
+							TurnId: st.GetTurnId(),
+							Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_CANCELLED}},
+						})
+					}
+				}
+			}
+
+			// First attempt disallowed profile override -> must be rejected cleanly without failing turn!
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId:       "req-disallowed",
+						Role:            "Forbidden",
+						Prompt:          "Nope",
+						Mode:            harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC,
+						ProfileOverride: "nonexistent-privileged",
+					},
+				},
+			})
+			cfReject, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if cfReject.GetSubagentSpawned().GetAccepted() {
+				return errors.New("expected disallowed profile_override to be rejected")
+			}
+			rejectedCh <- cfReject.GetSubagentSpawned().GetErrorMessage()
+
+			// Now spawn a long-running ASYNC child, then wait for parent Stop!
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "req-long-child",
+						Role:      "Long Worker",
+						Prompt:    "Wait forever",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC,
+					},
+				},
+			})
+			_, _ = stream.Recv() // SubagentSpawned
+
+			for {
+				cf, err := stream.Recv()
+				if err != nil {
+					return err
+				}
+				if cf.GetCancelTurn() != nil {
+					return stream.Send(&harnesspb.ServerFrame{
+						Seq:    3,
+						TurnId: st.GetTurnId(),
+						Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_CANCELLED}},
+					})
+				}
+			}
+		}
+
+		chat, _ := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "Test policy & cascade cancel",
+		})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+
+		select {
+		case msg := <-rejectedCh:
+			if !strings.Contains(msg, "not permitted") {
+				t.Fatalf("unexpected rejection error: %q", msg)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for policy rejection")
+		}
+
+		childTarget := <-childRunning
+		childName := strings.TrimPrefix(childTarget, "guild/")
+
+		// Stopping parent MUST cascade cancel to active child and delete its Actor!
+		if err := f.rt.Stop(ctx, f.orgID, f.alice.ID, chat.ID); err != nil {
+			t.Fatalf("Stop parent: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "cancelled")
+
+		subs, _ := f.store.ListSubagentRunsByParentChat(ctx, chat.ID)
+		if len(subs) != 1 || subs[0].Status != "cancelled" {
+			t.Fatalf("expected child subagent status=cancelled, got %+v", subs)
+		}
+		if _, err := f.mockSub.GetActor(ctx, "guild", childName); err == nil {
+			t.Fatalf("expected cancelled child Actor %s to be deleted", childName)
+		}
+	})
+}
+
+// ============================================================================
+// 7. ActorAuthenticator Security Tests
+// ============================================================================
+
+func TestActorAuthenticatorSecurity(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	idp := subtest.NewFakeIDP()
+	t.Cleanup(idp.Close)
+
+	verifier, err := idp.NewVerifier(substrate.AudienceGuildControl)
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	authz := runtime.NewActorAuthenticator(verifier, f.store)
+
+	chat, _ := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	actorUID := crypto.UUIDv7()
+	actorName := "thread-auth-1"
+	userID := f.alice.ID
+	chatID := chat.ID
+
+	if _, err := f.store.CreateActorBinding(ctx, runtime.ActorBindingRow{
+		ActorUID:      actorUID,
+		Atespace:      "guild",
+		ActorName:     actorName,
+		OrgID:         f.orgID,
+		UserID:        &userID,
+		PrincipalKind: "human",
+		Email:         f.alice.Email,
+		Role:          "member",
+		ChatID:        &chatID,
+	}); err != nil {
+		t.Fatalf("CreateActorBinding: %v", err)
+	}
+
+	// 1. Valid ES256 ActorJWT with aud=["guild-control"] -> ACCEPTED.
+	validTok, err := idp.MintActorJWT("guild", actorName, actorUID, []string{substrate.AudienceGuildControl}, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("MintActorJWT: %v", err)
+	}
+	id, err := authz.ResolveAgentIdentity(ctx, substrate.AudienceGuildControl, "Bearer "+validTok)
+	if err != nil || id == nil {
+		t.Fatalf("expected valid ActorJWT to succeed, got err=%v", err)
+	}
+	if id.Namespace != "guild" || id.Name != actorName || id.SessionID != chatID {
+		t.Fatalf("unexpected ActorIdentity: %+v", id)
+	}
+
+	// 2. worker-for-actor/ JWT -> STRICTLY REJECTED.
+	workerTok, err := idp.MintWorkerJWT("guild", actorName, actorUID, "node-1", []string{substrate.AudienceGuildControl}, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("MintWorkerJWT: %v", err)
+	}
+	if _, err := authz.ResolveAgentIdentity(ctx, substrate.AudienceGuildControl, "Bearer "+workerTok); err == nil {
+		t.Fatal("expected worker-for-actor/ JWT to be strictly rejected")
+	}
+
+	// 3. Wrong audience (guild-gateway instead of guild-control) -> STRICTLY REJECTED.
+	wrongAudTok, err := idp.MintActorJWT("guild", actorName, actorUID, []string{substrate.AudienceGuildGateway}, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("MintActorJWT wrong aud: %v", err)
+	}
+	if _, err := authz.ResolveAgentIdentity(ctx, substrate.AudienceGuildControl, "Bearer "+wrongAudTok); err == nil {
+		t.Fatal("expected wrong-audience ActorJWT to be strictly rejected")
+	}
+
+	// 4. Expired token -> STRICTLY REJECTED.
+	expiredTok, err := idp.MintActorJWT("guild", actorName, actorUID, []string{substrate.AudienceGuildControl}, -1*time.Minute)
+	if err != nil {
+		t.Fatalf("MintActorJWT expired: %v", err)
+	}
+	if _, err := authz.ResolveAgentIdentity(ctx, substrate.AudienceGuildControl, "Bearer "+expiredTok); err == nil {
+		t.Fatal("expected expired ActorJWT to be strictly rejected")
+	}
+
+	// 5. Revoked actor_bindings -> STRICTLY REJECTED.
+	if err := f.store.RevokeActorBinding(ctx, actorUID); err != nil {
+		t.Fatalf("RevokeActorBinding: %v", err)
+	}
+	if _, err := authz.ResolveAgentIdentity(ctx, substrate.AudienceGuildControl, "Bearer "+validTok); err == nil {
+		t.Fatal("expected revoked actor_binding to be strictly rejected")
+	}
+}
+
+// ============================================================================
+// 8. HTTP Harnesses/Profiles CRUD + Headless Run API & SSE Streaming
+// ============================================================================
+
+func TestHTTPProfilesHarnessesCRUDAndHeadlessRunAPI(t *testing.T) {
+	f := setupRuntimeTest(t)
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 1, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p1", Delta: "Headless "}}})
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 2, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p1", Delta: "response!"}}})
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    3,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "Headless response!",
+				},
+			},
+		})
+	}
+
+	mux := http.NewServeMux()
+	h := runtime.NewHandler(f.rt, f.store, f.threadsStore)
+	var currentCaller atomic.Value
+	currentCaller.Store(f.admin)
+
+	injectUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u, _ := currentCaller.Load().(*auth.User)
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	injectAdmin := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u, _ := currentCaller.Load().(*auth.User)
+			if u == nil || u.Role != "admin" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	h.RegisterRoutes(mux, injectUser, injectAdmin)
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	doJSON := func(method, path string, body any) *http.Response {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, srv.URL+path, rdr)
+		if err != nil {
+			t.Fatalf("new req: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	// 1. Reject mutable image tag without @sha256:.
+	resp := doJSON(http.MethodPost, "/api/v1/org/harnesses", map[string]any{
+		"slug":      "bad-harness",
+		"label":     "Bad",
+		"image_ref": "registry.example.com/guild/harness:latest",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for mutable image tag, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// 2. Create digest-pinned Harness -> 201.
+	resp = doJSON(http.MethodPost, "/api/v1/org/harnesses", map[string]any{
+		"slug":      "prime-v2",
+		"label":     "Prime v2",
+		"image_ref": testHarnessImage,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating harness, got %d", resp.StatusCode)
+	}
+	var createdHarness runtime.HarnessRow
+	_ = json.NewDecoder(resp.Body).Decode(&createdHarness)
+	resp.Body.Close()
+
+	// 3. Create Profile -> Update Profile (verify revision bumps from 1 -> 2!).
+	resp = doJSON(http.MethodPost, "/api/v1/org/profiles", map[string]any{
+		"slug":              "engineering-coder",
+		"label":             "Engineering Coder",
+		"harness_id":        createdHarness.ID,
+		"model_route":       "claude-sonnet-4",
+		"system_prompt":     "Code cleanly.",
+		"allowed_roles":     []string{"eng", "ci-runner"},
+		"available_in_work": true,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating profile, got %d", resp.StatusCode)
+	}
+	var createdProf runtime.ProfileRow
+	_ = json.NewDecoder(resp.Body).Decode(&createdProf)
+	resp.Body.Close()
+	if createdProf.Revision != 1 {
+		t.Fatalf("expected revision=1, got %d", createdProf.Revision)
+	}
+
+	resp = doJSON(http.MethodPut, "/api/v1/org/profiles/"+createdProf.ID, map[string]any{
+		"slug":              "engineering-coder",
+		"label":             "Engineering Coder v2",
+		"harness_id":        createdHarness.ID,
+		"model_route":       "gpt-5",
+		"system_prompt":     "Code very cleanly.",
+		"allowed_roles":     []string{"eng", "ci-runner"},
+		"available_in_work": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 updating profile, got %d", resp.StatusCode)
+	}
+	var updatedProf runtime.ProfileRow
+	_ = json.NewDecoder(resp.Body).Decode(&updatedProf)
+	resp.Body.Close()
+	if updatedProf.Revision != 2 || updatedProf.ModelRoute != "gpt-5" {
+		t.Fatalf("expected revision=2 & model_route=gpt-5, got %+v", updatedProf)
+	}
+
+	// 4. Member Work UI profile picker (/api/v1/profiles) returns authorized profiles.
+	currentCaller.Store(f.alice)
+	resp = doJSON(http.MethodGet, "/api/v1/profiles", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/profiles: %d", resp.StatusCode)
+	}
+	var workProfs struct {
+		Profiles []runtime.ProfileRow `json:"profiles"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&workProfs)
+	resp.Body.Close()
+	if len(workProfs.Profiles) < 2 {
+		t.Fatalf("expected alice to see >= 2 work profiles, got %d", len(workProfs.Profiles))
+	}
+
+	// 5. Headless Run API as workload bot (non-streaming + GET /api/v1/runs/{id}).
+	currentCaller.Store(f.bot)
+	resp = doJSON(http.MethodPost, "/api/v1/runs", map[string]any{
+		"profile": "engineering-coder",
+		"input":   map[string]any{"text": "Run CI check"},
+		"stream":  false,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("POST /api/v1/runs: %d body=%s", resp.StatusCode, string(b))
+	}
+	var runCreated struct {
+		RunID    string `json:"run_id"`
+		ThreadID string `json:"thread_id"`
+		Status   string `json:"status"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&runCreated)
+	resp.Body.Close()
+	if runCreated.RunID == "" || runCreated.ThreadID == "" {
+		t.Fatalf("unexpected runCreated: %+v", runCreated)
+	}
+	waitForTurnStatus(t, f.threadsStore, runCreated.RunID, runCreated.ThreadID, "completed")
+
+	resp = doJSON(http.MethodGet, "/api/v1/runs/"+runCreated.RunID, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/runs/%s: %d", runCreated.RunID, resp.StatusCode)
+	}
+	var runView runtime.HeadlessRunView
+	_ = json.NewDecoder(resp.Body).Decode(&runView)
+	resp.Body.Close()
+	if runView.Status != "succeeded" || runView.FinalText != "Headless response!" {
+		t.Fatalf("unexpected HeadlessRunView: %+v", runView)
+	}
+
+	// 6. Headless Run API inline SSE streaming (stream: true).
+	resp = doJSON(http.MethodPost, "/api/v1/runs", map[string]any{
+		"profile": "engineering-coder",
+		"input":   map[string]any{"text": "Stream CI check"},
+		"stream":  true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/runs (stream): %d", resp.StatusCode)
+	}
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("expected text/event-stream, got %q", resp.Header.Get("Content-Type"))
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	var sseLines []string
+	for scanner.Scan() {
+		sseLines = append(sseLines, scanner.Text())
+	}
+	resp.Body.Close()
+	joined := strings.Join(sseLines, "\n")
+	if !strings.Contains(joined, "event: text_delta") || !strings.Contains(joined, "event: completed") || !strings.Contains(joined, "Headless response!") {
+		t.Fatalf("unexpected SSE output:\n%s", joined)
+	}
+
+	// 7. GET /api/v1/runs/{id}/events replay with Last-Event-ID!
+	evReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/runs/"+runCreated.RunID+"/events", nil)
+	evReq.Header.Set("Last-Event-ID", "1")
+	evResp, err := http.DefaultClient.Do(evReq)
+	if err != nil {
+		t.Fatalf("GET /api/v1/runs/%s/events: %v", runCreated.RunID, err)
+	}
+	evBody, _ := io.ReadAll(evResp.Body)
+	evResp.Body.Close()
+	if evResp.StatusCode != http.StatusOK || !strings.Contains(string(evBody), "event: completed") {
+		t.Fatalf("unexpected replay SSE (%d): %s", evResp.StatusCode, string(evBody))
+	}
+}
+
+func TestApprovalJudgeAndTitleHelpers(t *testing.T) {
+	judgeCalled := atomic.Bool{}
+	f := setupRuntimeTest(t, runtime.WithApprovalJudge(func(_ context.Context, tool, args, _, _ string) (*runtime.JudgeVerdict, error) {
+		judgeCalled.Store(true)
+		return &runtime.JudgeVerdict{Approve: true, Reason: "safe read-only query"}, nil
+	}))
+	ctx := context.Background()
+
+	gotDecision := make(chan *harnesspb.ApprovalDecision, 1)
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_ApprovalRequest{
+				ApprovalRequest: &harnesspb.ApprovalRequest{
+					ApprovalId:    "judge-appr-1",
+					CallId:        "call-judge-1",
+					ToolName:      "docs_read",
+					ArgumentsJson: `{"id":"123"}`,
+				},
+			},
+		})
+		cf, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		gotDecision <- cf.GetApprovalDecision()
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "done"}},
+		})
+	}
+
+	chat, _ := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Read doc 123",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	select {
+	case dec := <-gotDecision:
+		if !dec.GetApproved() || dec.GetReason() != "safe read-only query" {
+			t.Fatalf("expected judge approval, got %+v", dec)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for judge approval decision")
+	}
+	if !judgeCalled.Load() {
+		t.Fatal("expected approval judge to be called")
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	if got := runtime.CleanGeneratedTitle(`Title: "Refactor Runtime Package."`); got != "Refactor Runtime Package" {
+		t.Fatalf("unexpected CleanGeneratedTitle: %q", got)
+	}
+}

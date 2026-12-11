@@ -1,0 +1,2140 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"guild.dev/server/pkg/harnesspb"
+)
+
+const (
+	defaultHarnessID          = "general"
+	defaultContextWindow      = int32(128000)
+	guildInstructionsToken    = "{{GUILD_INSTRUCTIONS}}"
+	maxAgenticSteps           = 32
+	maxToolResultSummaryBytes = 16 * 1024
+	maxAttachmentFetchBytes   = 8 * 1024 * 1024
+	maxTextAttachmentBytes    = 128 * 1024
+)
+
+// ServerConfig configures a HarnessServer instance.
+type ServerConfig struct {
+	HarnessID            string
+	Version              string
+	DataDir              string
+	DefaultContextWindow int32
+	AuthHeader           string
+	Logger               *slog.Logger
+}
+
+// HarnessServer implements guild.harness.v1.HarnessService natively with zero kagent dependencies.
+type HarnessServer struct {
+	harnesspb.UnimplementedHarnessServiceServer
+
+	harnessID            string
+	version              string
+	defaultContextWindow int32
+	authHeader           string
+	store                *SessionStore
+	llm                  *LLMClient
+	mcp                  *MCPBridge
+	httpClient           *http.Client
+	logger               *slog.Logger
+
+	mu         sync.RWMutex
+	configured bool
+	session    *PersistedSession
+	turns      map[string]*turnExecution
+
+	turnMu sync.Mutex
+	bgWG   sync.WaitGroup
+}
+
+// NewHarnessServer constructs a HarnessServer ready to register on a gRPC h2c server.
+func NewHarnessServer(cfg ServerConfig) *HarnessServer {
+	if strings.TrimSpace(cfg.HarnessID) == "" {
+		cfg.HarnessID = defaultHarnessID
+	}
+	if strings.TrimSpace(cfg.Version) == "" {
+		cfg.Version = Version
+	}
+	if cfg.DefaultContextWindow <= 0 {
+		cfg.DefaultContextWindow = defaultContextWindow
+	}
+	if strings.TrimSpace(cfg.AuthHeader) == "" {
+		cfg.AuthHeader = "placeholder"
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	return &HarnessServer{
+		harnessID:            cfg.HarnessID,
+		version:              cfg.Version,
+		defaultContextWindow: cfg.DefaultContextWindow,
+		authHeader:           cfg.AuthHeader,
+		store:                NewSessionStore(cfg.DataDir),
+		llm:                  NewLLMClient(cfg.AuthHeader),
+		mcp:                  NewMCPBridge(cfg.AuthHeader, cfg.Logger),
+		httpClient: &http.Client{
+			Timeout: 30 * time.Second,
+		},
+		logger: cfg.Logger,
+		turns:  make(map[string]*turnExecution),
+	}
+}
+
+// HarnessID returns the stable harness identifier advertised in /readyz and GetCapabilities.
+func (s *HarnessServer) HarnessID() string {
+	return s.harnessID
+}
+
+// IsConfigured reports whether ConfigureSession has completed for this server instance.
+func (s *HarnessServer) IsConfigured() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.configured
+}
+
+// Shutdown cancels any active turns and waits briefly for background goroutines to settle.
+func (s *HarnessServer) Shutdown(timeout time.Duration) {
+	s.mu.RLock()
+	for _, t := range s.turns {
+		t.requestCancel("harness shutting down")
+	}
+	s.mu.RUnlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.bgWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
+func (s *HarnessServer) capabilitiesLocked() *harnesspb.CapabilitiesResponse {
+	ctxWindow := s.defaultContextWindow
+	if s.session != nil && s.session.MaxContextTokens > 0 {
+		ctxWindow = s.session.MaxContextTokens
+	}
+	return &harnesspb.CapabilitiesResponse{
+		HarnessId:           s.harnessID,
+		HarnessVersion:      s.version,
+		SupportsThinking:    true,
+		SupportsCompaction:  true,
+		CompactionCommand:   "/compact",
+		SupportsSteering:    true,
+		SupportsApprovals:   true,
+		SupportsAskUser:     true,
+		SupportsSubagents:   true,
+		ContextWindowTokens: ctxWindow,
+		SupportedProtocols:  []string{"openai_chat"},
+	}
+}
+
+// GetCapabilities implements HarnessService.GetCapabilities.
+func (s *HarnessServer) GetCapabilities(_ context.Context, _ *harnesspb.GetCapabilitiesRequest) (*harnesspb.CapabilitiesResponse, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.capabilitiesLocked(), nil
+}
+
+// ConfigureSession implements HarnessService.ConfigureSession idempotently while preserving /data history.
+func (s *HarnessServer) ConfigureSession(ctx context.Context, req *harnesspb.ConfigureSessionRequest) (*harnesspb.ConfigureSessionResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
+
+	next := persistedFromConfig(req)
+	var resumed bool
+
+	s.mu.Lock()
+	var existing *PersistedSession
+	if s.session != nil && (next.SessionID == "" || s.session.SessionID == next.SessionID) {
+		existing = s.session
+	} else {
+		disk, err := s.store.LoadSession()
+		if err != nil {
+			s.logger.Warn("failed to load persisted session.json", "err", err)
+		} else if disk != nil && (next.SessionID == "" || disk.SessionID == "" || disk.SessionID == next.SessionID) {
+			existing = disk
+		}
+	}
+
+	if existing != nil {
+		if next.SessionID == "" {
+			next.SessionID = existing.SessionID
+		}
+		if len(existing.Messages) > 0 {
+			next.Messages = make([]ChatMessage, len(existing.Messages))
+			copy(next.Messages, existing.Messages)
+		}
+		next.LastOccupiedTokens = existing.LastOccupiedTokens
+		next.CompactionCount = existing.CompactionCount
+		resumed = len(existing.Messages) > 0 || existing.CompactionCount > 0
+	}
+
+	if err := s.store.SaveSession(next); err != nil {
+		s.mu.Unlock()
+		return nil, status.Errorf(codes.Internal, "persist session config: %v", err)
+	}
+
+	s.session = next
+	s.configured = true
+	caps := s.capabilitiesLocked()
+	s.mu.Unlock()
+
+	s.mcp.Configure(ctx, req.GetMcpServers())
+
+	return &harnesspb.ConfigureSessionResponse{
+		Ok:                   true,
+		ResumedExistingState: resumed,
+		Capabilities:         caps,
+	}, nil
+}
+
+// RunTurn implements HarnessService.RunTurn over a bidirectional gRPC stream.
+func (s *HarnessServer) RunTurn(stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) error {
+	first, err := stream.Recv()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return status.Error(codes.InvalidArgument, "missing opening ClientFrame")
+		}
+		return err
+	}
+
+	if !s.IsConfigured() {
+		return status.Error(codes.FailedPrecondition, "session_not_configured")
+	}
+
+	traceHeaders := extractTraceHeaders(stream.Context())
+
+	var (
+		turn           *turnExecution
+		resumeAfterSeq uint64
+		replayedDisk   []*harnesspb.ServerFrame
+	)
+
+	switch f := first.GetFrame().(type) {
+	case *harnesspb.ClientFrame_StartTurn:
+		st := f.StartTurn
+		turnID := strings.TrimSpace(st.GetTurnId())
+		if turnID == "" {
+			turnID = "turn-" + uuid.NewString()
+		}
+		resumeAfterSeq = st.GetResumeAfterSeq()
+		turn, replayedDisk = s.getOrStartTurn(turnID, func(t *turnExecution) {
+			s.executeTurn(t, st, traceHeaders)
+		})
+
+	case *harnesspb.ClientFrame_CompactSession:
+		cs := f.CompactSession
+		turnID := strings.TrimSpace(cs.GetTurnId())
+		if turnID == "" {
+			turnID = "compact-" + uuid.NewString()
+		}
+		resumeAfterSeq = cs.GetResumeAfterSeq()
+		turn, replayedDisk = s.getOrStartTurn(turnID, func(t *turnExecution) {
+			s.executeCompaction(t, cs, traceHeaders)
+		})
+
+	default:
+		return status.Error(codes.InvalidArgument, "first ClientFrame must be StartTurn or CompactSession")
+	}
+
+	if replayedDisk != nil {
+		for _, frame := range replayedDisk {
+			if frame.GetSeq() > resumeAfterSeq {
+				if err := stream.Send(frame); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	// Read subsequent control frames concurrently. Transport EOF or disconnect
+	// intentionally does NOT cancel the turn (Spec §5.2).
+	streamDone := make(chan struct{})
+	defer close(streamDone)
+	go func() {
+		for {
+			select {
+			case <-streamDone:
+				return
+			default:
+			}
+			frame, rerr := stream.Recv()
+			if rerr != nil {
+				return
+			}
+			turn.handleClientFrame(frame)
+		}
+	}()
+
+	return turn.streamFrames(stream.Context(), resumeAfterSeq, stream.Send)
+}
+
+// ResumeStream implements HarnessService.ResumeStream for read-only exact-once frame replay.
+func (s *HarnessServer) ResumeStream(req *harnesspb.ResumeStreamRequest, stream grpc.ServerStreamingServer[harnesspb.ServerFrame]) error {
+	turnID := strings.TrimSpace(req.GetTurnId())
+	if turnID == "" {
+		return status.Error(codes.InvalidArgument, "turn_id is required")
+	}
+
+	s.mu.RLock()
+	turn, ok := s.turns[turnID]
+	s.mu.RUnlock()
+	if ok {
+		return turn.streamFrames(stream.Context(), req.GetAfterSeq(), stream.Send)
+	}
+
+	frames, err := s.store.LoadTurnJournal(turnID)
+	if err != nil {
+		return status.Errorf(codes.Internal, "load turn journal: %v", err)
+	}
+	if len(frames) == 0 {
+		return status.Errorf(codes.NotFound, "turn %q not found", turnID)
+	}
+	for _, frame := range frames {
+		if frame.GetSeq() > req.GetAfterSeq() {
+			if err := stream.Send(frame); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *HarnessServer) getOrStartTurn(turnID string, runner func(*turnExecution)) (*turnExecution, []*harnesspb.ServerFrame) {
+	s.mu.Lock()
+	if existing, ok := s.turns[turnID]; ok {
+		s.mu.Unlock()
+		return existing, nil
+	}
+	// Check disk journal for already-settled turn before starting a duplicate execution.
+	if frames, err := s.store.LoadTurnJournal(turnID); err == nil && len(frames) > 0 {
+		s.mu.Unlock()
+		return nil, frames
+	}
+	t := newTurnExecution(turnID)
+	s.turns[turnID] = t
+	s.bgWG.Add(1)
+	s.mu.Unlock()
+
+	go func() {
+		defer s.bgWG.Done()
+		runner(t)
+	}()
+	return t, nil
+}
+
+// ============================================================================
+// Turn Execution State Machine
+// ============================================================================
+
+type turnExecution struct {
+	turnID string
+
+	mu      sync.Mutex
+	frames  []*harnesspb.ServerFrame
+	nextSeq uint64
+	done    bool
+	notify  chan struct{}
+
+	cancelMu     sync.Mutex
+	cancelFn     context.CancelFunc
+	cancelReason string
+	cancelled    atomic.Bool
+
+	ctrlMu            sync.Mutex
+	pendingApprovals  map[string]chan *harnesspb.ApprovalDecision
+	resolvedApprovals map[string]*harnesspb.ApprovalDecision
+	pendingQuestions  map[string]chan *harnesspb.AskUserResponse
+	resolvedQuestions map[string]*harnesspb.AskUserResponse
+	pendingSpawns     map[string]chan *harnesspb.SubagentSpawned
+	resolvedSpawns    map[string]*harnesspb.SubagentSpawned
+	syncSubagents     map[string]chan *harnesspb.SubagentUpdate
+	terminalUpdates   map[string]*harnesspb.SubagentUpdate
+	activeSubagents   map[string]string // subagent_run_id -> role
+	syncTracked       map[string]bool   // subagent_run_ids waited synchronously
+	seenSteerIDs      map[string]bool
+	steerQueue        []*harnesspb.SteerTurn
+	asyncUpdates      []*harnesspb.SubagentUpdate
+}
+
+func newTurnExecution(turnID string) *turnExecution {
+	return &turnExecution{
+		turnID:            turnID,
+		notify:            make(chan struct{}),
+		pendingApprovals:  make(map[string]chan *harnesspb.ApprovalDecision),
+		resolvedApprovals: make(map[string]*harnesspb.ApprovalDecision),
+		pendingQuestions:  make(map[string]chan *harnesspb.AskUserResponse),
+		resolvedQuestions: make(map[string]*harnesspb.AskUserResponse),
+		pendingSpawns:     make(map[string]chan *harnesspb.SubagentSpawned),
+		resolvedSpawns:    make(map[string]*harnesspb.SubagentSpawned),
+		syncSubagents:     make(map[string]chan *harnesspb.SubagentUpdate),
+		terminalUpdates:   make(map[string]*harnesspb.SubagentUpdate),
+		activeSubagents:   make(map[string]string),
+		syncTracked:       make(map[string]bool),
+		seenSteerIDs:      make(map[string]bool),
+	}
+}
+
+func (t *turnExecution) setCancelFunc(fn context.CancelFunc) {
+	t.cancelMu.Lock()
+	t.cancelFn = fn
+	already := t.cancelled.Load()
+	t.cancelMu.Unlock()
+	if already && fn != nil {
+		fn()
+	}
+}
+
+func (t *turnExecution) requestCancel(reason string) {
+	t.cancelMu.Lock()
+	if strings.TrimSpace(reason) != "" && t.cancelReason == "" {
+		t.cancelReason = strings.TrimSpace(reason)
+	}
+	t.cancelled.Store(true)
+	fn := t.cancelFn
+	t.cancelMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (t *turnExecution) getCancelReason() string {
+	t.cancelMu.Lock()
+	defer t.cancelMu.Unlock()
+	if t.cancelReason != "" {
+		return t.cancelReason
+	}
+	return "cancelled"
+}
+
+func (t *turnExecution) emit(frame *harnesspb.ServerFrame) uint64 {
+	t.mu.Lock()
+	t.nextSeq++
+	seq := t.nextSeq
+	frame.Seq = seq
+	frame.TurnId = t.turnID
+	frame.EmittedAt = timestamppb.Now()
+	t.frames = append(t.frames, frame)
+	close(t.notify)
+	t.notify = make(chan struct{})
+	t.mu.Unlock()
+	return seq
+}
+
+func (t *turnExecution) finish(store *SessionStore) {
+	t.mu.Lock()
+	t.done = true
+	snapshot := make([]*harnesspb.ServerFrame, len(t.frames))
+	copy(snapshot, t.frames)
+	close(t.notify)
+	t.notify = make(chan struct{})
+	t.mu.Unlock()
+
+	if store != nil {
+		_ = store.SaveTurnJournal(t.turnID, snapshot)
+	}
+}
+
+func (t *turnExecution) streamFrames(ctx context.Context, afterSeq uint64, send func(*harnesspb.ServerFrame) error) error {
+	cursor := afterSeq
+	for {
+		t.mu.Lock()
+		var batch []*harnesspb.ServerFrame
+		if int(cursor) < len(t.frames) {
+			batch = make([]*harnesspb.ServerFrame, len(t.frames)-int(cursor))
+			copy(batch, t.frames[int(cursor):])
+		}
+		done := t.done
+		notify := t.notify
+		t.mu.Unlock()
+
+		for _, frame := range batch {
+			if err := send(frame); err != nil {
+				return err
+			}
+			cursor = frame.GetSeq()
+		}
+		if done {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-notify:
+		}
+	}
+}
+
+func (t *turnExecution) handleClientFrame(frame *harnesspb.ClientFrame) {
+	if frame == nil {
+		return
+	}
+	switch f := frame.GetFrame().(type) {
+	case *harnesspb.ClientFrame_CancelTurn:
+		t.requestCancel(f.CancelTurn.GetReason())
+
+	case *harnesspb.ClientFrame_SteerTurn:
+		st := f.SteerTurn
+		if st == nil {
+			return
+		}
+		t.ctrlMu.Lock()
+		if st.GetSteerId() != "" {
+			if t.seenSteerIDs[st.GetSteerId()] {
+				t.ctrlMu.Unlock()
+				return
+			}
+			t.seenSteerIDs[st.GetSteerId()] = true
+		}
+		t.steerQueue = append(t.steerQueue, st)
+		t.ctrlMu.Unlock()
+
+	case *harnesspb.ClientFrame_ApprovalDecision:
+		dec := f.ApprovalDecision
+		if dec == nil || dec.GetApprovalId() == "" {
+			return
+		}
+		t.ctrlMu.Lock()
+		t.resolvedApprovals[dec.GetApprovalId()] = dec
+		if ch, ok := t.pendingApprovals[dec.GetApprovalId()]; ok {
+			delete(t.pendingApprovals, dec.GetApprovalId())
+			ch <- dec
+			close(ch)
+		}
+		t.ctrlMu.Unlock()
+
+	case *harnesspb.ClientFrame_AskUserResponse:
+		resp := f.AskUserResponse
+		if resp == nil || resp.GetQuestionId() == "" {
+			return
+		}
+		t.ctrlMu.Lock()
+		t.resolvedQuestions[resp.GetQuestionId()] = resp
+		if ch, ok := t.pendingQuestions[resp.GetQuestionId()]; ok {
+			delete(t.pendingQuestions, resp.GetQuestionId())
+			ch <- resp
+			close(ch)
+		}
+		t.ctrlMu.Unlock()
+
+	case *harnesspb.ClientFrame_SubagentSpawned:
+		sp := f.SubagentSpawned
+		if sp == nil || sp.GetRequestId() == "" {
+			return
+		}
+		t.ctrlMu.Lock()
+		t.resolvedSpawns[sp.GetRequestId()] = sp
+		if ch, ok := t.pendingSpawns[sp.GetRequestId()]; ok {
+			delete(t.pendingSpawns, sp.GetRequestId())
+			ch <- sp
+			close(ch)
+		}
+		t.ctrlMu.Unlock()
+
+	case *harnesspb.ClientFrame_SubagentUpdate:
+		upd := f.SubagentUpdate
+		if upd == nil || upd.GetSubagentRunId() == "" {
+			return
+		}
+		runID := upd.GetSubagentRunId()
+		t.ctrlMu.Lock()
+		if upd.GetTerminal() {
+			delete(t.activeSubagents, runID)
+			t.terminalUpdates[runID] = upd
+			if ch, ok := t.syncSubagents[runID]; ok {
+				delete(t.syncSubagents, runID)
+				ch <- upd
+				close(ch)
+				t.ctrlMu.Unlock()
+				return
+			}
+		}
+		if !t.syncTracked[runID] {
+			t.asyncUpdates = append(t.asyncUpdates, upd)
+		}
+		t.ctrlMu.Unlock()
+	}
+}
+
+func (t *turnExecution) registerApprovalWaiter(approvalID string) <-chan *harnesspb.ApprovalDecision {
+	ch := make(chan *harnesspb.ApprovalDecision, 1)
+	t.ctrlMu.Lock()
+	if existing, ok := t.resolvedApprovals[approvalID]; ok {
+		ch <- existing
+		close(ch)
+	} else {
+		t.pendingApprovals[approvalID] = ch
+	}
+	t.ctrlMu.Unlock()
+	return ch
+}
+
+func (t *turnExecution) registerQuestionWaiter(questionID string) <-chan *harnesspb.AskUserResponse {
+	ch := make(chan *harnesspb.AskUserResponse, 1)
+	t.ctrlMu.Lock()
+	if existing, ok := t.resolvedQuestions[questionID]; ok {
+		ch <- existing
+		close(ch)
+	} else {
+		t.pendingQuestions[questionID] = ch
+	}
+	t.ctrlMu.Unlock()
+	return ch
+}
+
+func (t *turnExecution) registerSpawnWaiter(requestID string) <-chan *harnesspb.SubagentSpawned {
+	ch := make(chan *harnesspb.SubagentSpawned, 1)
+	t.ctrlMu.Lock()
+	if existing, ok := t.resolvedSpawns[requestID]; ok {
+		ch <- existing
+		close(ch)
+	} else {
+		t.pendingSpawns[requestID] = ch
+	}
+	t.ctrlMu.Unlock()
+	return ch
+}
+
+func (t *turnExecution) registerSyncSubagent(runID, role string) <-chan *harnesspb.SubagentUpdate {
+	ch := make(chan *harnesspb.SubagentUpdate, 1)
+	t.ctrlMu.Lock()
+	t.syncTracked[runID] = true
+	if existing, ok := t.terminalUpdates[runID]; ok {
+		ch <- existing
+		close(ch)
+	} else {
+		t.activeSubagents[runID] = role
+		t.syncSubagents[runID] = ch
+	}
+	t.ctrlMu.Unlock()
+	return ch
+}
+
+func (t *turnExecution) registerAsyncSubagent(runID, role string) {
+	t.ctrlMu.Lock()
+	if _, alreadyDone := t.terminalUpdates[runID]; !alreadyDone {
+		t.activeSubagents[runID] = role
+	}
+	t.ctrlMu.Unlock()
+}
+
+func (t *turnExecution) drainPendingInjections() ([]*harnesspb.SteerTurn, []*harnesspb.SubagentUpdate) {
+	t.ctrlMu.Lock()
+	defer t.ctrlMu.Unlock()
+	var steers []*harnesspb.SteerTurn
+	if len(t.steerQueue) > 0 {
+		steers = t.steerQueue
+		t.steerQueue = nil
+	}
+	var updates []*harnesspb.SubagentUpdate
+	if len(t.asyncUpdates) > 0 {
+		updates = t.asyncUpdates
+		t.asyncUpdates = nil
+	}
+	return steers, updates
+}
+
+func (t *turnExecution) pendingInjectionReason() string {
+	t.ctrlMu.Lock()
+	defer t.ctrlMu.Unlock()
+	if len(t.steerQueue) > 0 {
+		return "after_steer"
+	}
+	if len(t.asyncUpdates) > 0 {
+		return "checkpoint"
+	}
+	return ""
+}
+
+func (t *turnExecution) hasPendingInjections() bool {
+	return t.pendingInjectionReason() != ""
+}
+
+func (t *turnExecution) drainActiveSubagents() []string {
+	t.ctrlMu.Lock()
+	defer t.ctrlMu.Unlock()
+	ids := make([]string, 0, len(t.activeSubagents))
+	for id := range t.activeSubagents {
+		ids = append(ids, id)
+	}
+	t.activeSubagents = make(map[string]string)
+	return ids
+}
+
+func (t *turnExecution) removeActiveSubagent(runID string) {
+	t.ctrlMu.Lock()
+	delete(t.activeSubagents, runID)
+	t.ctrlMu.Unlock()
+}
+
+// ============================================================================
+// Turn Execution & Compaction Loops
+// ============================================================================
+
+func (s *HarnessServer) snapshotSession() *PersistedSession {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.session == nil {
+		return nil
+	}
+	cp := *s.session
+	if len(s.session.Messages) > 0 {
+		cp.Messages = make([]ChatMessage, len(s.session.Messages))
+		copy(cp.Messages, s.session.Messages)
+	}
+	if s.session.SubagentPolicy != nil {
+		sp := *s.session.SubagentPolicy
+		sp.AllowedProfiles = append([]string(nil), s.session.SubagentPolicy.AllowedProfiles...)
+		cp.SubagentPolicy = &sp
+	}
+	return &cp
+}
+
+func (s *HarnessServer) commitHistory(messages []ChatMessage, lastOccupied int32, incCompaction bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.session == nil {
+		return
+	}
+	cp := make([]ChatMessage, len(messages))
+	copy(cp, messages)
+	s.session.Messages = cp
+	if lastOccupied >= 0 {
+		s.session.LastOccupiedTokens = lastOccupied
+	}
+	if incCompaction {
+		s.session.CompactionCount++
+	}
+	if err := s.store.SaveSession(s.session); err != nil {
+		s.logger.Warn("failed to persist session.json", "err", err)
+	}
+}
+
+func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartTurn, traceHeaders map[string]string) {
+	defer turn.finish(s.store)
+
+	turnCtx, cancel := context.WithCancel(context.Background())
+	turn.setCancelFunc(cancel)
+	defer cancel()
+
+	s.turnMu.Lock()
+	defer s.turnMu.Unlock()
+
+	sess := s.snapshotSession()
+	if sess == nil {
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+			TurnCompleted: &harnesspb.TurnCompleted{
+				Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+				ErrorCode:    "session_not_configured",
+				ErrorMessage: "session is not configured",
+			},
+		}})
+		return
+	}
+
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+		PhaseChanged: &harnesspb.PhaseChanged{
+			Phase:  harnesspb.TurnPhase_TURN_PHASE_STARTING,
+			Detail: "Preparing turn",
+		},
+	}})
+
+	systemPrompt := renderSystemPrompt(sess.BaseSystemPrompt, start.GetTurnInstructions())
+	contextLimit := sess.MaxContextTokens
+	if contextLimit <= 0 {
+		contextLimit = s.defaultContextWindow
+	}
+
+	s.mcp.EnsureDiscovered(turnCtx, traceHeaders)
+	subagentsEnabled := isSubagentEnabled(sess.SubagentPolicy)
+	tools := s.buildToolDefs(subagentsEnabled)
+
+	history := append([]ChatMessage(nil), sess.Messages...)
+	userMsg := s.buildUserMessage(turnCtx, start.GetUserText(), start.GetAttachments(), traceHeaders)
+	history = append(history, userMsg)
+
+	lastOccupied := sess.LastOccupiedTokens
+
+	emitCancel := func() {
+		reason := turn.getCancelReason()
+		for _, subID := range turn.drainActiveSubagents() {
+			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CancelSubagentRequest{
+				CancelSubagentRequest: &harnesspb.CancelSubagentRequest{
+					SubagentRunId: subID,
+					Reason:        reason,
+				},
+			}})
+		}
+		s.commitHistory(history, lastOccupied, false)
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+			TurnCompleted: &harnesspb.TurnCompleted{
+				Status:       harnesspb.TurnStatus_TURN_STATUS_CANCELLED,
+				ErrorMessage: reason,
+			},
+		}})
+	}
+
+	for step := 0; step < maxAgenticSteps; step++ {
+		if turn.cancelled.Load() || turnCtx.Err() != nil {
+			emitCancel()
+			return
+		}
+
+		// Inject any steering messages or async subagent updates queued before this step.
+		steers, asyncUpdates := turn.drainPendingInjections()
+		for _, st := range steers {
+			steerMsg := s.buildUserMessage(turnCtx, st.GetText(), st.GetAttachments(), traceHeaders)
+			history = append(history, steerMsg)
+		}
+		for _, upd := range asyncUpdates {
+			history = append(history, formatAsyncSubagentMessage(upd))
+		}
+
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+			PhaseChanged: &harnesspb.PhaseChanged{
+				Phase:  harnesspb.TurnPhase_TURN_PHASE_WORKING,
+				Detail: "Generating response",
+			},
+		}})
+
+		reqMsgs := make([]ChatMessage, 0, len(history)+1)
+		if strings.TrimSpace(systemPrompt) != "" {
+			reqMsgs = append(reqMsgs, ChatMessage{Role: "system", Text: systemPrompt})
+		}
+		reqMsgs = append(reqMsgs, history...)
+
+		partID := fmt.Sprintf("step-%d", step+1)
+		var streamedText, streamedThinking bool
+
+		resp, err := s.llm.StreamChatCompletion(
+			turnCtx,
+			sess.GatewayBaseURL,
+			sess.ModelRoute,
+			reqMsgs,
+			tools,
+			traceHeaders,
+			LLMStreamCallbacks{
+				OnThinkingDelta: func(delta string) {
+					streamedThinking = true
+					turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ThinkingDelta{
+						ThinkingDelta: &harnesspb.ThinkingDelta{
+							PartId: partID,
+							Delta:  delta,
+						},
+					}})
+				},
+				OnTextDelta: func(delta string) {
+					streamedText = true
+					turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TextDelta{
+						TextDelta: &harnesspb.TextDelta{
+							PartId: partID,
+							Delta:  delta,
+						},
+					}})
+				},
+			},
+		)
+		if err != nil {
+			if turn.cancelled.Load() || errors.Is(turnCtx.Err(), context.Canceled) {
+				emitCancel()
+				return
+			}
+			errCode := "model_error"
+			var llmErr *LLMError
+			if errors.As(err, &llmErr) && llmErr.Code != "" {
+				errCode = llmErr.Code
+			}
+			s.commitHistory(history, lastOccupied, false)
+			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+					ErrorCode:    errCode,
+					ErrorMessage: err.Error(),
+				},
+			}})
+			return
+		}
+
+		modelName := resp.Model
+		if modelName == "" {
+			modelName = sess.ModelRoute
+		}
+		if resp.Usage != nil {
+			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_UsageReport{
+				UsageReport: &harnesspb.UsageReport{
+					InputTokens:     resp.Usage.PromptTokens,
+					OutputTokens:    resp.Usage.CompletionTokens,
+					CachedTokens:    resp.Usage.CachedTokens,
+					ReasoningTokens: resp.Usage.ReasoningTokens,
+					Model:           modelName,
+				},
+			}})
+			lastOccupied = int32(resp.Usage.PromptTokens + resp.Usage.CompletionTokens)
+			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ContextOccupancy{
+				ContextOccupancy: &harnesspb.ContextOccupancy{
+					SessionId:      sess.SessionID,
+					OccupiedTokens: lastOccupied,
+					ContextLimit:   contextLimit,
+					Model:          modelName,
+				},
+			}})
+		}
+
+		history = append(history, ChatMessage{
+			Role:      "assistant",
+			Text:      resp.Text,
+			ToolCalls: resp.ToolCalls,
+		})
+
+		if len(resp.ToolCalls) == 0 {
+			// If a steering directive or async subagent update arrived during streaming,
+			// commit the step and run another LLM round so the model addresses it.
+			if reason := turn.pendingInjectionReason(); reason != "" {
+				if streamedText || streamedThinking {
+					turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_StepCommit{
+						StepCommit: &harnesspb.StepCommit{
+							StepId: partID,
+							Reason: reason,
+						},
+					}})
+				}
+				continue
+			}
+			s.commitHistory(history, lastOccupied, false)
+			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: resp.Text,
+				},
+			}})
+			return
+		}
+
+		// Separate pre-tool commentary / thinking from subsequent tool execution and final reply.
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_StepCommit{
+			StepCommit: &harnesspb.StepCommit{
+				StepId: partID,
+				Reason: "before_tools",
+			},
+		}})
+
+		for _, tc := range resp.ToolCalls {
+			if turn.cancelled.Load() || turnCtx.Err() != nil {
+				emitCancel()
+				return
+			}
+			toolContent, cancelled := s.executeToolCall(turnCtx, turn, start.GetUnattended(), subagentsEnabled, tc, traceHeaders)
+			if cancelled {
+				emitCancel()
+				return
+			}
+			history = append(history, ChatMessage{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Name:       tc.Function.Name,
+				Text:       toolContent,
+			})
+		}
+
+		s.commitHistory(history, lastOccupied, false)
+	}
+
+	s.commitHistory(history, lastOccupied, false)
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+		TurnCompleted: &harnesspb.TurnCompleted{
+			Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+			ErrorCode:    "max_steps_exceeded",
+			ErrorMessage: fmt.Sprintf("turn exceeded maximum of %d tool steps", maxAgenticSteps),
+		},
+	}})
+}
+
+func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.CompactSession, traceHeaders map[string]string) {
+	defer turn.finish(s.store)
+
+	turnCtx, cancel := context.WithCancel(context.Background())
+	turn.setCancelFunc(cancel)
+	defer cancel()
+
+	s.turnMu.Lock()
+	defer s.turnMu.Unlock()
+
+	sess := s.snapshotSession()
+	if sess == nil {
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CompactionCompleted{
+			CompactionCompleted: &harnesspb.CompactionCompleted{
+				Compacted: false,
+				Reason:    "session_not_configured",
+			},
+		}})
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+			TurnCompleted: &harnesspb.TurnCompleted{
+				Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+				ErrorCode:    "session_not_configured",
+				ErrorMessage: "session is not configured",
+			},
+		}})
+		return
+	}
+
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+		PhaseChanged: &harnesspb.PhaseChanged{
+			Phase:  harnesspb.TurnPhase_TURN_PHASE_COMPACTING,
+			Detail: "Compacting conversation context",
+		},
+	}})
+
+	if len(sess.Messages) == 0 {
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CompactionCompleted{
+			CompactionCompleted: &harnesspb.CompactionCompleted{
+				Compacted: false,
+				Reason:    "no conversation history to compact",
+			},
+		}})
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+			TurnCompleted: &harnesspb.TurnCompleted{
+				Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+			},
+		}})
+		return
+	}
+
+	tokensBefore := sess.LastOccupiedTokens
+	if tokensBefore <= 0 {
+		tokensBefore = estimateHistoryTokens(sess.Messages)
+	}
+
+	var sysPrompt strings.Builder
+	sysPrompt.WriteString("You are compacting a conversation history so the assistant can continue seamlessly with minimal token usage. ")
+	sysPrompt.WriteString("Produce a concise, faithful summary preserving key facts, decisions, tool outputs, identifiers, constraints, and pending work.")
+	if extra := strings.TrimSpace(req.GetInstructions()); extra != "" {
+		sysPrompt.WriteString("\n\nAdditional focus instructions:\n")
+		sysPrompt.WriteString(extra)
+	}
+
+	transcript := renderTranscriptForCompaction(sess.Messages)
+	compactMsgs := []ChatMessage{
+		{Role: "system", Text: sysPrompt.String()},
+		{Role: "user", Text: "Summarize the following conversation history:\n\n" + transcript},
+	}
+
+	resp, err := s.llm.StreamChatCompletion(
+		turnCtx,
+		sess.GatewayBaseURL,
+		sess.ModelRoute,
+		compactMsgs,
+		nil,
+		traceHeaders,
+		LLMStreamCallbacks{},
+	)
+	if err != nil {
+		if turn.cancelled.Load() || errors.Is(turnCtx.Err(), context.Canceled) {
+			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:       harnesspb.TurnStatus_TURN_STATUS_CANCELLED,
+					ErrorMessage: turn.getCancelReason(),
+				},
+			}})
+			return
+		}
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CompactionCompleted{
+			CompactionCompleted: &harnesspb.CompactionCompleted{
+				Compacted: false,
+				Reason:    err.Error(),
+			},
+		}})
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+			TurnCompleted: &harnesspb.TurnCompleted{
+				Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+				ErrorCode:    "compaction_error",
+				ErrorMessage: err.Error(),
+			},
+		}})
+		return
+	}
+
+	modelName := resp.Model
+	if modelName == "" {
+		modelName = sess.ModelRoute
+	}
+	if resp.Usage != nil {
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_UsageReport{
+			UsageReport: &harnesspb.UsageReport{
+				InputTokens:     resp.Usage.PromptTokens,
+				OutputTokens:    resp.Usage.CompletionTokens,
+				CachedTokens:    resp.Usage.CachedTokens,
+				ReasoningTokens: resp.Usage.ReasoningTokens,
+				Model:           modelName,
+			},
+		}})
+	}
+
+	summary := strings.TrimSpace(resp.Text)
+	if summary == "" {
+		summary = "Conversation history compacted."
+	}
+
+	compactedHistory := []ChatMessage{
+		{
+			Role: "user",
+			Text: "[Compacted Conversation Summary]\n" + summary,
+		},
+		{
+			Role: "assistant",
+			Text: "Understood. I have the compacted conversation context and am ready to continue.",
+		},
+	}
+
+	tokensAfter := estimateHistoryTokens(compactedHistory)
+	if resp.Usage != nil && resp.Usage.CompletionTokens > 0 && int32(resp.Usage.CompletionTokens) < tokensBefore {
+		tokensAfter = int32(resp.Usage.CompletionTokens)
+	}
+	contextLimit := sess.MaxContextTokens
+	if contextLimit <= 0 {
+		contextLimit = s.defaultContextWindow
+	}
+
+	s.commitHistory(compactedHistory, tokensAfter, true)
+
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ContextOccupancy{
+		ContextOccupancy: &harnesspb.ContextOccupancy{
+			SessionId:      sess.SessionID,
+			OccupiedTokens: tokensAfter,
+			ContextLimit:   contextLimit,
+			Model:          modelName,
+		},
+	}})
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CompactionCompleted{
+		CompactionCompleted: &harnesspb.CompactionCompleted{
+			Compacted:    true,
+			Summary:      summary,
+			TokensBefore: tokensBefore,
+			TokensAfter:  tokensAfter,
+		},
+	}})
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+		TurnCompleted: &harnesspb.TurnCompleted{
+			Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+			FinalText: summary,
+		},
+	}})
+}
+
+// ============================================================================
+// Tool Execution (Built-in Control Tools + MCP Tools)
+// ============================================================================
+
+func (s *HarnessServer) buildToolDefs(subagentsEnabled bool) []OpenAIToolDef {
+	mcpDefs := s.mcp.ToolDefs()
+	defs := make([]OpenAIToolDef, 0, len(mcpDefs)+4)
+	defs = append(defs, mcpDefs...)
+	defs = append(defs, askUserToolDef())
+	if subagentsEnabled {
+		defs = append(defs, spawnSubagentToolDef(), steerSubagentToolDef(), cancelSubagentToolDef())
+	}
+	return defs
+}
+
+func (s *HarnessServer) executeToolCall(
+	ctx context.Context,
+	turn *turnExecution,
+	unattended bool,
+	subagentsEnabled bool,
+	tc LLMToolCall,
+	traceHeaders map[string]string,
+) (result string, cancelled bool) {
+	switch tc.Function.Name {
+	case "ask_user":
+		return s.handleAskUserTool(ctx, turn, unattended, tc)
+	case "spawn_subagent":
+		if !subagentsEnabled {
+			return emitSimpleToolError(turn, tc, "harness", "subagents are not enabled for this session"), false
+		}
+		return s.handleSpawnSubagentTool(ctx, turn, tc)
+	case "steer_subagent":
+		if !subagentsEnabled {
+			return emitSimpleToolError(turn, tc, "harness", "subagents are not enabled for this session"), false
+		}
+		return s.handleSteerSubagentTool(turn, tc), false
+	case "cancel_subagent":
+		if !subagentsEnabled {
+			return emitSimpleToolError(turn, tc, "harness", "subagents are not enabled for this session"), false
+		}
+		return s.handleCancelSubagentTool(turn, tc), false
+	default:
+		return s.handleMCPTool(ctx, turn, unattended, tc, traceHeaders)
+	}
+}
+
+func emitSimpleToolError(turn *turnExecution, tc LLMToolCall, serverName, msg string) string {
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallStarted{
+		ToolCallStarted: &harnesspb.ToolCallStarted{
+			CallId:        tc.ID,
+			ToolName:      tc.Function.Name,
+			ServerName:    serverName,
+			ArgumentsJson: canonicalizeJSON(tc.Function.Arguments),
+		},
+	}})
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+		ToolCallCompleted: &harnesspb.ToolCallCompleted{
+			CallId:        tc.ID,
+			IsError:       true,
+			ResultSummary: msg,
+		},
+	}})
+	payload, _ := json.Marshal(map[string]any{"error": msg})
+	return string(payload)
+}
+
+func (s *HarnessServer) handleMCPTool(
+	ctx context.Context,
+	turn *turnExecution,
+	unattended bool,
+	tc LLMToolCall,
+	traceHeaders map[string]string,
+) (string, bool) {
+	route, ok := s.mcp.Lookup(tc.Function.Name)
+	if !ok {
+		return emitSimpleToolError(turn, tc, "mcp", fmt.Sprintf("unknown tool %q", tc.Function.Name)), false
+	}
+
+	argsJSON := canonicalizeJSON(tc.Function.Arguments)
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallStarted{
+		ToolCallStarted: &harnesspb.ToolCallStarted{
+			CallId:        tc.ID,
+			ToolName:      route.RawToolName,
+			ServerName:    route.ServerName,
+			ArgumentsJson: argsJSON,
+		},
+	}})
+
+	startTime := time.Now()
+	effectiveArgs := argsJSON
+
+	if route.RequiresApproval {
+		if unattended {
+			msg := "tool requires approval and cannot run in unattended mode"
+			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+				ToolCallCompleted: &harnesspb.ToolCallCompleted{
+					CallId:        tc.ID,
+					IsError:       true,
+					ResultSummary: msg,
+					DurationMs:    time.Since(startTime).Milliseconds(),
+				},
+			}})
+			payload, _ := json.Marshal(map[string]any{"error": "approval_denied", "reason": msg})
+			return string(payload), false
+		}
+
+		approvalID := "apr-" + uuid.NewString()
+		waitCh := turn.registerApprovalWaiter(approvalID)
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+			PhaseChanged: &harnesspb.PhaseChanged{
+				Phase:  harnesspb.TurnPhase_TURN_PHASE_WAITING_APPROVAL,
+				Detail: "Waiting for approval: " + route.RawToolName,
+			},
+		}})
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ApprovalRequest{
+			ApprovalRequest: &harnesspb.ApprovalRequest{
+				ApprovalId:    approvalID,
+				CallId:        tc.ID,
+				ToolName:      route.RawToolName,
+				ServerName:    route.ServerName,
+				ArgumentsJson: argsJSON,
+				Reason:        "approval_required",
+			},
+		}})
+
+		var decision *harnesspb.ApprovalDecision
+		select {
+		case dec := <-waitCh:
+			decision = dec
+		case <-ctx.Done():
+			return "", true
+		}
+
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+			PhaseChanged: &harnesspb.PhaseChanged{
+				Phase:  harnesspb.TurnPhase_TURN_PHASE_WORKING,
+				Detail: "Resuming tool execution",
+			},
+		}})
+
+		if decision == nil || !decision.GetApproved() {
+			reason := "denied by approver"
+			if decision != nil && strings.TrimSpace(decision.GetReason()) != "" {
+				reason = strings.TrimSpace(decision.GetReason())
+			}
+			summary := "Tool execution denied: " + reason
+			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+				ToolCallCompleted: &harnesspb.ToolCallCompleted{
+					CallId:        tc.ID,
+					IsError:       true,
+					ResultSummary: summary,
+					DurationMs:    time.Since(startTime).Milliseconds(),
+				},
+			}})
+			payload, _ := json.Marshal(map[string]any{"error": "approval_denied", "reason": reason})
+			return string(payload), false
+		}
+
+		if mod := strings.TrimSpace(decision.GetModifiedArgsJson()); mod != "" {
+			effectiveArgs = mod
+		}
+	}
+
+	content, isErr, callErr := s.mcp.CallTool(ctx, route, effectiveArgs, traceHeaders)
+	if callErr != nil && (turn.cancelled.Load() || errors.Is(ctx.Err(), context.Canceled)) {
+		return "", true
+	}
+
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+		ToolCallCompleted: &harnesspb.ToolCallCompleted{
+			CallId:        tc.ID,
+			IsError:       isErr,
+			ResultSummary: truncateSummary(content),
+			DurationMs:    time.Since(startTime).Milliseconds(),
+		},
+	}})
+	return content, false
+}
+
+func (s *HarnessServer) handleAskUserTool(
+	ctx context.Context,
+	turn *turnExecution,
+	unattended bool,
+	tc LLMToolCall,
+) (string, bool) {
+	argsJSON := canonicalizeJSON(tc.Function.Arguments)
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallStarted{
+		ToolCallStarted: &harnesspb.ToolCallStarted{
+			CallId:        tc.ID,
+			ToolName:      "ask_user",
+			ServerName:    "harness",
+			ArgumentsJson: argsJSON,
+		},
+	}})
+	startTime := time.Now()
+
+	if unattended {
+		msg := "ask_user is unavailable in unattended mode"
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+			ToolCallCompleted: &harnesspb.ToolCallCompleted{
+				CallId:        tc.ID,
+				IsError:       true,
+				ResultSummary: msg,
+				DurationMs:    time.Since(startTime).Milliseconds(),
+			},
+		}})
+		payload, _ := json.Marshal(map[string]any{"error": msg})
+		return string(payload), false
+	}
+
+	questions, err := parseAskUserQuestions(argsJSON)
+	if err != nil {
+		msg := fmt.Sprintf("invalid ask_user arguments: %v", err)
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+			ToolCallCompleted: &harnesspb.ToolCallCompleted{
+				CallId:        tc.ID,
+				IsError:       true,
+				ResultSummary: msg,
+				DurationMs:    time.Since(startTime).Milliseconds(),
+			},
+		}})
+		payload, _ := json.Marshal(map[string]any{"error": msg})
+		return string(payload), false
+	}
+
+	questionID := "q-" + uuid.NewString()
+	waitCh := turn.registerQuestionWaiter(questionID)
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+		PhaseChanged: &harnesspb.PhaseChanged{
+			Phase:  harnesspb.TurnPhase_TURN_PHASE_WAITING_USER,
+			Detail: "Waiting for user response",
+		},
+	}})
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_AskUserRequest{
+		AskUserRequest: &harnesspb.AskUserRequest{
+			QuestionId: questionID,
+			Questions:  questions,
+		},
+	}})
+
+	var resp *harnesspb.AskUserResponse
+	select {
+	case r := <-waitCh:
+		resp = r
+	case <-ctx.Done():
+		return "", true
+	}
+
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+		PhaseChanged: &harnesspb.PhaseChanged{
+			Phase:  harnesspb.TurnPhase_TURN_PHASE_WORKING,
+			Detail: "Received user response",
+		},
+	}})
+
+	if resp == nil || resp.GetDismissed() {
+		payload, _ := json.Marshal(map[string]any{
+			"question_id": questionID,
+			"dismissed":   true,
+		})
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+			ToolCallCompleted: &harnesspb.ToolCallCompleted{
+				CallId:        tc.ID,
+				IsError:       true,
+				ResultSummary: "User dismissed the question prompt",
+				DurationMs:    time.Since(startTime).Milliseconds(),
+			},
+		}})
+		return string(payload), false
+	}
+
+	answers := make(map[string][]string, len(resp.GetAnswers()))
+	for k, al := range resp.GetAnswers() {
+		answers[k] = append([]string(nil), al.GetValues()...)
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"question_id": questionID,
+		"dismissed":   false,
+		"answers":     answers,
+	})
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+		ToolCallCompleted: &harnesspb.ToolCallCompleted{
+			CallId:        tc.ID,
+			IsError:       false,
+			ResultSummary: truncateSummary(string(payload)),
+			DurationMs:    time.Since(startTime).Milliseconds(),
+		},
+	}})
+	return string(payload), false
+}
+
+func (s *HarnessServer) handleSpawnSubagentTool(
+	ctx context.Context,
+	turn *turnExecution,
+	tc LLMToolCall,
+) (string, bool) {
+	argsJSON := canonicalizeJSON(tc.Function.Arguments)
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallStarted{
+		ToolCallStarted: &harnesspb.ToolCallStarted{
+			CallId:        tc.ID,
+			ToolName:      "spawn_subagent",
+			ServerName:    "harness",
+			ArgumentsJson: argsJSON,
+		},
+	}})
+	startTime := time.Now()
+
+	var parsed struct {
+		Role            string   `json:"role"`
+		Prompt          string   `json:"prompt"`
+		Mode            string   `json:"mode"`
+		Profile         string   `json:"profile"`
+		ProfileOverride string   `json:"profile_override"`
+		ModelRoute      string   `json:"model_route"`
+		ModelOverride   string   `json:"model_override"`
+		ToolAllowlist   []string `json:"tool_allowlist"`
+		TimeoutSeconds  int32    `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &parsed); err != nil {
+		msg := fmt.Sprintf("invalid spawn_subagent arguments: %v", err)
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+			ToolCallCompleted: &harnesspb.ToolCallCompleted{
+				CallId:        tc.ID,
+				IsError:       true,
+				ResultSummary: msg,
+				DurationMs:    time.Since(startTime).Milliseconds(),
+			},
+		}})
+		payload, _ := json.Marshal(map[string]any{"error": msg})
+		return string(payload), false
+	}
+
+	role := strings.TrimSpace(parsed.Role)
+	if role == "" {
+		role = "Subagent"
+	}
+	profile := strings.TrimSpace(parsed.Profile)
+	if profile == "" {
+		profile = strings.TrimSpace(parsed.ProfileOverride)
+	}
+	modelOverride := strings.TrimSpace(parsed.ModelRoute)
+	if modelOverride == "" {
+		modelOverride = strings.TrimSpace(parsed.ModelOverride)
+	}
+	mode := harnesspb.SubagentMode_SUBAGENT_MODE_SYNC
+	if strings.EqualFold(strings.TrimSpace(parsed.Mode), "async") {
+		mode = harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC
+	}
+
+	requestID := "subreq-" + uuid.NewString()
+	spawnCh := turn.registerSpawnWaiter(requestID)
+
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+		PhaseChanged: &harnesspb.PhaseChanged{
+			Phase:  harnesspb.TurnPhase_TURN_PHASE_WAITING_SUBAGENTS,
+			Detail: "Spawning subagent: " + role,
+		},
+	}})
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+		SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+			RequestId:       requestID,
+			Role:            role,
+			Prompt:          parsed.Prompt,
+			Mode:            mode,
+			ProfileOverride: profile,
+			ModelOverride:   modelOverride,
+			ToolAllowlist:   parsed.ToolAllowlist,
+			TimeoutSeconds:  parsed.TimeoutSeconds,
+		},
+	}})
+
+	var spawned *harnesspb.SubagentSpawned
+	select {
+	case sp := <-spawnCh:
+		spawned = sp
+	case <-ctx.Done():
+		return "", true
+	}
+
+	if spawned == nil || !spawned.GetAccepted() {
+		errMsg := "subagent spawn rejected"
+		if spawned != nil && strings.TrimSpace(spawned.GetErrorMessage()) != "" {
+			errMsg = strings.TrimSpace(spawned.GetErrorMessage())
+		}
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+			PhaseChanged: &harnesspb.PhaseChanged{
+				Phase: harnesspb.TurnPhase_TURN_PHASE_WORKING,
+			},
+		}})
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+			ToolCallCompleted: &harnesspb.ToolCallCompleted{
+				CallId:        tc.ID,
+				IsError:       true,
+				ResultSummary: errMsg,
+				DurationMs:    time.Since(startTime).Milliseconds(),
+			},
+		}})
+		payload, _ := json.Marshal(map[string]any{
+			"accepted": false,
+			"error":    errMsg,
+		})
+		return string(payload), false
+	}
+
+	runID := spawned.GetSubagentRunId()
+
+	if mode == harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC {
+		turn.registerAsyncSubagent(runID, role)
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+			PhaseChanged: &harnesspb.PhaseChanged{
+				Phase:  harnesspb.TurnPhase_TURN_PHASE_WORKING,
+				Detail: "Async subagent launched",
+			},
+		}})
+		payload, _ := json.Marshal(map[string]any{
+			"accepted":        true,
+			"mode":            "async",
+			"subagent_run_id": runID,
+			"child_chat_id":   spawned.GetChildChatId(),
+			"role":            role,
+		})
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+			ToolCallCompleted: &harnesspb.ToolCallCompleted{
+				CallId:        tc.ID,
+				IsError:       false,
+				ResultSummary: string(payload),
+				DurationMs:    time.Since(startTime).Milliseconds(),
+			},
+		}})
+		return string(payload), false
+	}
+
+	// Sync mode: block until terminal SubagentUpdate arrives for runID.
+	updateCh := turn.registerSyncSubagent(runID, role)
+	var upd *harnesspb.SubagentUpdate
+	select {
+	case u := <-updateCh:
+		upd = u
+	case <-ctx.Done():
+		return "", true
+	}
+
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+		PhaseChanged: &harnesspb.PhaseChanged{
+			Phase:  harnesspb.TurnPhase_TURN_PHASE_WORKING,
+			Detail: "Subagent finished",
+		},
+	}})
+
+	isErr := upd.GetStatus() == harnesspb.SubagentStatus_SUBAGENT_STATUS_FAILED ||
+		upd.GetStatus() == harnesspb.SubagentStatus_SUBAGENT_STATUS_CANCELLED ||
+		upd.GetStatus() == harnesspb.SubagentStatus_SUBAGENT_STATUS_TIMED_OUT
+
+	resObj := map[string]any{
+		"accepted":        true,
+		"mode":            "sync",
+		"subagent_run_id": runID,
+		"child_chat_id":   spawned.GetChildChatId(),
+		"role":            role,
+		"status":          upd.GetStatus().String(),
+		"summary":         upd.GetSummary(),
+		"final_output":    upd.GetFinalOutput(),
+	}
+	if upd.GetErrorMessage() != "" {
+		resObj["error_message"] = upd.GetErrorMessage()
+	}
+	payload, _ := json.Marshal(resObj)
+
+	summaryText := upd.GetFinalOutput()
+	if summaryText == "" {
+		summaryText = upd.GetSummary()
+	}
+	if summaryText == "" && upd.GetErrorMessage() != "" {
+		summaryText = upd.GetErrorMessage()
+	}
+	if summaryText == "" {
+		summaryText = string(payload)
+	}
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+		ToolCallCompleted: &harnesspb.ToolCallCompleted{
+			CallId:        tc.ID,
+			IsError:       isErr,
+			ResultSummary: truncateSummary(summaryText),
+			Artifacts:     upd.GetArtifacts(),
+			DurationMs:    time.Since(startTime).Milliseconds(),
+		},
+	}})
+	return string(payload), false
+}
+
+func (s *HarnessServer) handleSteerSubagentTool(turn *turnExecution, tc LLMToolCall) string {
+	argsJSON := canonicalizeJSON(tc.Function.Arguments)
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallStarted{
+		ToolCallStarted: &harnesspb.ToolCallStarted{
+			CallId:        tc.ID,
+			ToolName:      "steer_subagent",
+			ServerName:    "harness",
+			ArgumentsJson: argsJSON,
+		},
+	}})
+	var parsed struct {
+		SubagentRunID string `json:"subagent_run_id"`
+		Text          string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &parsed); err != nil || strings.TrimSpace(parsed.SubagentRunID) == "" {
+		msg := "steer_subagent requires subagent_run_id and text"
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+			ToolCallCompleted: &harnesspb.ToolCallCompleted{
+				CallId:        tc.ID,
+				IsError:       true,
+				ResultSummary: msg,
+			},
+		}})
+		payload, _ := json.Marshal(map[string]any{"error": msg})
+		return string(payload)
+	}
+	steerID := "substeer-" + uuid.NewString()
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_SteerSubagentRequest{
+		SteerSubagentRequest: &harnesspb.SteerSubagentRequest{
+			SubagentRunId: parsed.SubagentRunID,
+			SteerId:       steerID,
+			Text:          parsed.Text,
+		},
+	}})
+	payload, _ := json.Marshal(map[string]any{
+		"ok":              true,
+		"subagent_run_id": parsed.SubagentRunID,
+		"steer_id":        steerID,
+	})
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+		ToolCallCompleted: &harnesspb.ToolCallCompleted{
+			CallId:        tc.ID,
+			IsError:       false,
+			ResultSummary: string(payload),
+		},
+	}})
+	return string(payload)
+}
+
+func (s *HarnessServer) handleCancelSubagentTool(turn *turnExecution, tc LLMToolCall) string {
+	argsJSON := canonicalizeJSON(tc.Function.Arguments)
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallStarted{
+		ToolCallStarted: &harnesspb.ToolCallStarted{
+			CallId:        tc.ID,
+			ToolName:      "cancel_subagent",
+			ServerName:    "harness",
+			ArgumentsJson: argsJSON,
+		},
+	}})
+	var parsed struct {
+		SubagentRunID string `json:"subagent_run_id"`
+		Reason        string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &parsed); err != nil || strings.TrimSpace(parsed.SubagentRunID) == "" {
+		msg := "cancel_subagent requires subagent_run_id"
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+			ToolCallCompleted: &harnesspb.ToolCallCompleted{
+				CallId:        tc.ID,
+				IsError:       true,
+				ResultSummary: msg,
+			},
+		}})
+		payload, _ := json.Marshal(map[string]any{"error": msg})
+		return string(payload)
+	}
+	turn.removeActiveSubagent(parsed.SubagentRunID)
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CancelSubagentRequest{
+		CancelSubagentRequest: &harnesspb.CancelSubagentRequest{
+			SubagentRunId: parsed.SubagentRunID,
+			Reason:        parsed.Reason,
+		},
+	}})
+	payload, _ := json.Marshal(map[string]any{
+		"ok":              true,
+		"subagent_run_id": parsed.SubagentRunID,
+	})
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+		ToolCallCompleted: &harnesspb.ToolCallCompleted{
+			CallId:        tc.ID,
+			IsError:       false,
+			ResultSummary: string(payload),
+		},
+	}})
+	return string(payload)
+}
+
+// ============================================================================
+// Built-in Tool Definitions & Helpers
+// ============================================================================
+
+func askUserToolDef() OpenAIToolDef {
+	return OpenAIToolDef{
+		Type: "function",
+		Function: OpenAIFunctionDef{
+			Name:        "ask_user",
+			Description: "Ask the user one or more structured questions and wait for their response.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"questions": {
+						"type": "array",
+						"description": "List of questions to present to the user.",
+						"items": {
+							"type": "object",
+							"properties": {
+								"key": {"type": "string", "description": "Unique key returned in the answers map."},
+								"header": {"type": "string", "description": "Short section header."},
+								"prompt": {"type": "string", "description": "Question prompt text."},
+								"multi_select": {"type": "boolean"},
+								"options": {
+									"type": "array",
+									"items": {
+										"type": "object",
+										"properties": {
+											"label": {"type": "string"},
+											"description": {"type": "string"}
+										},
+										"required": ["label"]
+									}
+								}
+							},
+							"required": ["key", "prompt"]
+						}
+					}
+				},
+				"required": ["questions"]
+			}`),
+		},
+	}
+}
+
+func spawnSubagentToolDef() OpenAIToolDef {
+	return OpenAIToolDef{
+		Type: "function",
+		Function: OpenAIFunctionDef{
+			Name:        "spawn_subagent",
+			Description: "Delegate a task to a Guild-orchestrated child subagent.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"role": {"type": "string", "description": "Short descriptive role for the subagent."},
+					"prompt": {"type": "string", "description": "Task instructions for the child subagent."},
+					"mode": {"type": "string", "enum": ["sync", "async"], "description": "sync waits for final result; async returns handle immediately."},
+					"profile": {"type": "string", "description": "Optional profile slug override."},
+					"model_route": {"type": "string", "description": "Optional model route override."},
+					"tool_allowlist": {"type": "array", "items": {"type": "string"}},
+					"timeout_seconds": {"type": "integer"}
+				},
+				"required": ["role", "prompt"]
+			}`),
+		},
+	}
+}
+
+func steerSubagentToolDef() OpenAIToolDef {
+	return OpenAIToolDef{
+		Type: "function",
+		Function: OpenAIFunctionDef{
+			Name:        "steer_subagent",
+			Description: "Send a steering directive to a running child subagent.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"subagent_run_id": {"type": "string"},
+					"text": {"type": "string"}
+				},
+				"required": ["subagent_run_id", "text"]
+			}`),
+		},
+	}
+}
+
+func cancelSubagentToolDef() OpenAIToolDef {
+	return OpenAIToolDef{
+		Type: "function",
+		Function: OpenAIFunctionDef{
+			Name:        "cancel_subagent",
+			Description: "Cancel a running child subagent.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"subagent_run_id": {"type": "string"},
+					"reason": {"type": "string"}
+				},
+				"required": ["subagent_run_id"]
+			}`),
+		},
+	}
+}
+
+func parseAskUserQuestions(argsJSON string) ([]*harnesspb.QuestionItem, error) {
+	var raw struct {
+		Questions []struct {
+			Key         string `json:"key"`
+			Header      string `json:"header"`
+			Prompt      string `json:"prompt"`
+			MultiSelect bool   `json:"multi_select"`
+			Options     []struct {
+				Label       string `json:"label"`
+				Description string `json:"description"`
+			} `json:"options"`
+		} `json:"questions"`
+		Question string `json:"question"`
+		Prompt   string `json:"prompt"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &raw); err != nil {
+		return nil, err
+	}
+	if len(raw.Questions) == 0 {
+		prompt := strings.TrimSpace(raw.Question)
+		if prompt == "" {
+			prompt = strings.TrimSpace(raw.Prompt)
+		}
+		if prompt == "" {
+			return nil, errors.New("questions array is required")
+		}
+		return []*harnesspb.QuestionItem{{
+			Key:    "q1",
+			Prompt: prompt,
+		}}, nil
+	}
+	items := make([]*harnesspb.QuestionItem, 0, len(raw.Questions))
+	for i, q := range raw.Questions {
+		key := strings.TrimSpace(q.Key)
+		if key == "" {
+			key = fmt.Sprintf("q%d", i+1)
+		}
+		item := &harnesspb.QuestionItem{
+			Key:         key,
+			Header:      q.Header,
+			Prompt:      q.Prompt,
+			MultiSelect: q.MultiSelect,
+		}
+		for _, opt := range q.Options {
+			item.Options = append(item.Options, &harnesspb.QuestionOption{
+				Label:       opt.Label,
+				Description: opt.Description,
+			})
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func renderSystemPrompt(basePrompt, turnInstructions string) string {
+	instr := strings.TrimSpace(turnInstructions)
+	if strings.Contains(basePrompt, guildInstructionsToken) {
+		replaced := strings.ReplaceAll(basePrompt, guildInstructionsToken, instr)
+		if instr == "" {
+			for strings.Contains(replaced, "\n\n\n") {
+				replaced = strings.ReplaceAll(replaced, "\n\n\n", "\n\n")
+			}
+			replaced = strings.TrimSpace(replaced)
+		}
+		return replaced
+	}
+	if instr == "" {
+		return basePrompt
+	}
+	if strings.TrimSpace(basePrompt) == "" {
+		return instr
+	}
+	return strings.TrimRight(basePrompt, "\n") + "\n\n" + instr
+}
+
+func isSubagentEnabled(pol *PersistedSubagentPolicy) bool {
+	if pol == nil || !pol.Enabled {
+		return false
+	}
+	if pol.MaxDepth > 0 && pol.CurrentDepth >= pol.MaxDepth {
+		return false
+	}
+	return true
+}
+
+func (s *HarnessServer) buildUserMessage(
+	ctx context.Context,
+	userText string,
+	attachments []*harnesspb.Attachment,
+	traceHeaders map[string]string,
+) ChatMessage {
+	if len(attachments) == 0 {
+		return ChatMessage{Role: "user", Text: userText}
+	}
+
+	var textSections []string
+	if strings.TrimSpace(userText) != "" {
+		textSections = append(textSections, userText)
+	}
+	var imageParts []ContentPart
+
+	for _, att := range attachments {
+		if att == nil {
+			continue
+		}
+		name := strings.TrimSpace(att.GetFilename())
+		if name == "" {
+			name = att.GetAttachmentId()
+		}
+		ct := strings.TrimSpace(att.GetContentType())
+		isImage := att.GetModality() == harnesspb.AttachmentModality_ATTACHMENT_MODALITY_IMAGE ||
+			strings.HasPrefix(strings.ToLower(ct), "image/")
+
+		if isImage {
+			data := att.GetInlineData()
+			if len(data) == 0 && strings.TrimSpace(att.GetDownloadUrl()) != "" {
+				if fetched, err := s.fetchHostedAttachment(ctx, att.GetDownloadUrl(), traceHeaders); err == nil {
+					data = fetched
+				}
+			}
+			if len(data) > 0 {
+				if ct == "" {
+					ct = "image/png"
+				}
+				dataURL := fmt.Sprintf("data:%s;base64,%s", ct, base64.StdEncoding.EncodeToString(data))
+				imageParts = append(imageParts, ContentPart{
+					Type:     "image_url",
+					ImageURL: &ImageURLPart{URL: dataURL},
+				})
+				continue
+			}
+		}
+
+		if excerpt := strings.TrimSpace(att.GetTextExcerpt()); excerpt != "" {
+			textSections = append(textSections, fmt.Sprintf("[Attachment: %s]\n%s", name, excerpt))
+			continue
+		}
+
+		isText := att.GetModality() == harnesspb.AttachmentModality_ATTACHMENT_MODALITY_TEXT ||
+			strings.HasPrefix(strings.ToLower(ct), "text/") ||
+			strings.Contains(strings.ToLower(ct), "json") ||
+			strings.Contains(strings.ToLower(ct), "xml")
+
+		data := att.GetInlineData()
+		if len(data) == 0 && strings.TrimSpace(att.GetDownloadUrl()) != "" && isText {
+			if fetched, err := s.fetchHostedAttachment(ctx, att.GetDownloadUrl(), traceHeaders); err == nil {
+				data = fetched
+			}
+		}
+		if len(data) > 0 && (isText || utf8.Valid(data)) {
+			if len(data) > maxTextAttachmentBytes {
+				data = data[:maxTextAttachmentBytes]
+			}
+			textSections = append(textSections, fmt.Sprintf("[Attachment: %s]\n%s", name, string(data)))
+			continue
+		}
+
+		if att.GetDownloadUrl() != "" {
+			textSections = append(textSections, fmt.Sprintf("[Attachment: %s (%s, %d bytes, url: %s)]", name, ct, att.GetSizeBytes(), att.GetDownloadUrl()))
+		} else {
+			textSections = append(textSections, fmt.Sprintf("[Attachment: %s (%s, %d bytes)]", name, ct, att.GetSizeBytes()))
+		}
+	}
+
+	combinedText := strings.Join(textSections, "\n\n")
+	if len(imageParts) == 0 {
+		return ChatMessage{Role: "user", Text: combinedText}
+	}
+	parts := make([]ContentPart, 0, len(imageParts)+1)
+	if combinedText != "" {
+		parts = append(parts, ContentPart{Type: "text", Text: combinedText})
+	}
+	parts = append(parts, imageParts...)
+	return ChatMessage{Role: "user", Parts: parts}
+}
+
+func (s *HarnessServer) fetchHostedAttachment(ctx context.Context, rawURL string, traceHeaders map[string]string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if s.authHeader != "" {
+		req.Header.Set("Authorization", s.authHeader)
+	}
+	for k, v := range traceHeaders {
+		if v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("hosted attachment HTTP %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxAttachmentFetchBytes))
+}
+
+func formatAsyncSubagentMessage(upd *harnesspb.SubagentUpdate) ChatMessage {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Subagent Update: role=%q run_id=%q status=%s terminal=%t]",
+		upd.GetRole(), upd.GetSubagentRunId(), upd.GetStatus().String(), upd.GetTerminal())
+	if s := strings.TrimSpace(upd.GetSummary()); s != "" {
+		fmt.Fprintf(&b, "\nSummary: %s", s)
+	}
+	if out := strings.TrimSpace(upd.GetFinalOutput()); out != "" {
+		fmt.Fprintf(&b, "\nOutput:\n%s", out)
+	}
+	if errMsg := strings.TrimSpace(upd.GetErrorMessage()); errMsg != "" {
+		fmt.Fprintf(&b, "\nError: %s", errMsg)
+	}
+	return ChatMessage{Role: "user", Text: b.String()}
+}
+
+func extractTraceHeaders(ctx context.Context) map[string]string {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]string, 2)
+	if vals := md.Get("traceparent"); len(vals) > 0 && vals[0] != "" {
+		out["traceparent"] = vals[0]
+	}
+	if vals := md.Get("tracestate"); len(vals) > 0 && vals[0] != "" {
+		out["tracestate"] = vals[0]
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func canonicalizeJSON(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "{}"
+	}
+	var v any
+	if err := json.Unmarshal([]byte(trimmed), &v); err != nil {
+		return trimmed
+	}
+	canon, err := json.Marshal(v)
+	if err != nil {
+		return trimmed
+	}
+	return string(canon)
+}
+
+func truncateSummary(s string) string {
+	if len(s) <= maxToolResultSummaryBytes {
+		return s
+	}
+	return s[:maxToolResultSummaryBytes] + "...(truncated)"
+}
+
+func estimateHistoryTokens(msgs []ChatMessage) int32 {
+	totalChars := 0
+	for _, m := range msgs {
+		totalChars += len(m.Text) + 16
+		for _, p := range m.Parts {
+			totalChars += len(p.Text) + 64
+		}
+		for _, tc := range m.ToolCalls {
+			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments) + 24
+		}
+	}
+	tokens := totalChars / 4
+	if tokens < 1 {
+		tokens = 1
+	}
+	return int32(tokens)
+}
+
+func renderTranscriptForCompaction(msgs []ChatMessage) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		fmt.Fprintf(&b, "### %s", strings.ToUpper(m.Role))
+		if m.Name != "" {
+			fmt.Fprintf(&b, " (%s)", m.Name)
+		}
+		b.WriteByte('\n')
+		if m.Text != "" {
+			b.WriteString(m.Text)
+			b.WriteByte('\n')
+		}
+		for _, p := range m.Parts {
+			if p.Type == "text" && p.Text != "" {
+				b.WriteString(p.Text)
+				b.WriteByte('\n')
+			} else if p.Type == "image_url" {
+				b.WriteString("[image attachment]\n")
+			}
+		}
+		for _, tc := range m.ToolCalls {
+			fmt.Fprintf(&b, "[tool_call %s(%s)]\n", tc.Function.Name, tc.Function.Arguments)
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
