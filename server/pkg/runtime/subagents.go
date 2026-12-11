@@ -1700,19 +1700,13 @@ func intersectToolPatterns(a, b string) (string, bool) {
 		return "", false
 	}
 	if isQualA {
-		if b == slugA+"_"+toolA {
-			return b, true
-		}
-		if b == toolA {
+		if b == slugA+"_"+toolA || b == toolA {
 			return slugA + ":" + toolA, true
 		}
 		return "", false
 	}
 	if isQualB {
-		if a == slugB+"_"+toolB {
-			return a, true
-		}
-		if a == toolB {
+		if a == slugB+"_"+toolB || a == toolB {
 			return slugB + ":" + toolB, true
 		}
 		return "", false
@@ -1736,7 +1730,7 @@ func intersectSlugWildcardWithConcrete(slugW, concrete string) (string, bool) {
 		return "", false
 	}
 	if strings.HasPrefix(concrete, slugW+"_") && len(concrete) > len(slugW)+1 {
-		return concrete, true
+		return slugW + ":" + strings.TrimPrefix(concrete, slugW+"_"), true
 	}
 	// Raw un-namespaced tool name narrowed under slugW wildcard -> bind strictly to slugW:concrete.
 	return slugW + ":" + concrete, true

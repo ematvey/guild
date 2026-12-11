@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"guild.dev/server/pkg/crypto"
@@ -329,6 +330,10 @@ func (s *Store) UpsertHarness(ctx context.Context, in HarnessRow) (*HarnessRow, 
 				return ErrNotFound("no such harness")
 			}
 			if err != nil {
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+					return ErrConflict("profile_slug_exists", fmt.Sprintf("profile slug %q already exists", in.Slug))
+				}
 				return err
 			}
 			notifyPayload, _ := json.Marshal(map[string]string{"org_id": "", "harness_id": out.ID})
@@ -659,23 +664,39 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 		if !harnessVisible {
 			return ErrNotFound("no such harness")
 		}
+		var existingID string
 		if callerSuppliedID {
 			var ownerOrgID string
 			qerr := tx.QueryRow(ctx, `SELECT org_id::text FROM profiles WHERE id = $1::uuid`, in.ID).Scan(&ownerOrgID)
 			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
 				return qerr
 			}
-			if qerr == nil && ownerOrgID != in.OrgID {
-				return ErrNotFound("no such profile")
+			if qerr == nil {
+				if ownerOrgID != in.OrgID {
+					return ErrNotFound("no such profile")
+				}
+				existingID = in.ID
 			}
-		}
-		var existingID string
-		qerr := tx.QueryRow(ctx,
-			`SELECT id::text FROM profiles WHERE org_id = $1::uuid AND (id = $2::uuid OR slug = $3) LIMIT 1`,
-			in.OrgID, in.ID, in.Slug,
-		).Scan(&existingID)
-		if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
-			return qerr
+			// Reject renaming or inserting a profile with a slug already owned by another profile in this org.
+			var slugOwnerID string
+			serr := tx.QueryRow(ctx,
+				`SELECT id::text FROM profiles WHERE org_id = $1::uuid AND slug = $2 AND id <> $3::uuid LIMIT 1`,
+				in.OrgID, in.Slug, in.ID,
+			).Scan(&slugOwnerID)
+			if serr != nil && !errors.Is(serr, pgx.ErrNoRows) {
+				return serr
+			}
+			if slugOwnerID != "" {
+				return ErrConflict("profile_slug_exists", fmt.Sprintf("profile slug %q already exists", in.Slug))
+			}
+		} else {
+			qerr := tx.QueryRow(ctx,
+				`SELECT id::text FROM profiles WHERE org_id = $1::uuid AND slug = $2 LIMIT 1`,
+				in.OrgID, in.Slug,
+			).Scan(&existingID)
+			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+				return qerr
+			}
 		}
 
 		targetID := in.ID
@@ -728,6 +749,10 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				in.IsDefaultThread, in.IsDefaultRoutine,
 			))
 			if err != nil {
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+					return ErrConflict("profile_slug_exists", fmt.Sprintf("profile slug %q already exists", in.Slug))
+				}
 				return err
 			}
 			notifyPayload, _ := json.Marshal(map[string]string{"org_id": in.OrgID})

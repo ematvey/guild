@@ -6510,6 +6510,7 @@ func TestSubagentAllowlistPatternAwareIntersection(t *testing.T) {
 
 			prof := *f.profile
 			prof.MCPPolicy.ToolAllowlist = tc.parentAllow
+			prof.SubagentPolicy.Enabled = true
 			if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
 				t.Fatalf("UpsertProfile: %v", err)
 			}
@@ -10244,9 +10245,9 @@ func TestCancelSubagentDuringInFlightProvisioning(t *testing.T) {
 
 		var childExecuted atomic.Int32
 		var parentSawRejected atomic.Bool
-		f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, actorName string, first *harnesspb.ClientFrame) error {
+		f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
 			st := first.GetStartTurn()
-			if strings.HasPrefix(actorName, "sub-") {
+			if st.GetUserText() == "do work" {
 				childExecuted.Add(1)
 				return stream.Send(&harnesspb.ServerFrame{
 					Seq:    1,
@@ -11080,5 +11081,311 @@ func TestApprovalRequiredToolsPropagatedToAllMCPServers(t *testing.T) {
 		if !seen {
 			t.Fatalf("expected MCP server %q in ConfigureSessionRequest", name)
 		}
+	}
+}
+
+func TestSubagentAllowlistIntersectionPreservesQualification(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	cases := []struct {
+		name        string
+		parentAllow []string
+		spawnAllow  []string
+	}{
+		{
+			name:        "qualified_parent_underscore_child",
+			parentAllow: []string{"docs:list_items"},
+			spawnAllow:  []string{"docs_list_items"},
+		},
+		{
+			name:        "underscore_parent_qualified_child",
+			parentAllow: []string{"docs_list_items"},
+			spawnAllow:  []string{"docs:list_items"},
+		},
+		{
+			name:        "wildcard_parent_underscore_child",
+			parentAllow: []string{"docs:*"},
+			spawnAllow:  []string{"docs_list_items"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prof := *f.profile
+			prof.MCPPolicy.ToolAllowlist = tc.parentAllow
+			prof.SubagentPolicy.Enabled = true
+			if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+				t.Fatalf("UpsertProfile: %v", err)
+			}
+
+			var subRunID atomic.Value
+			f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+				st := first.GetStartTurn()
+				if st.GetUserText() == "list docs" {
+					return stream.Send(&harnesspb.ServerFrame{
+						Seq:    1,
+						TurnId: st.GetTurnId(),
+						Event: &harnesspb.ServerFrame_TurnCompleted{
+							TurnCompleted: &harnesspb.TurnCompleted{
+								Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+								FinalText: "child done",
+							},
+						},
+					})
+				}
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+						SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+							RequestId:     "req-" + tc.name,
+							Role:          "Worker",
+							Prompt:        "list docs",
+							Mode:          harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+							ToolAllowlist: tc.spawnAllow,
+						},
+					},
+				})
+				for {
+					in, err := stream.Recv()
+					if err != nil {
+						return err
+					}
+					if sp := in.GetSubagentSpawned(); sp != nil {
+						if !sp.GetAccepted() {
+							t.Errorf("spawn rejected: %s", sp.GetErrorMessage())
+							break
+						}
+						subRunID.Store(sp.GetSubagentRunId())
+					}
+					if upd := in.GetSubagentUpdate(); upd != nil {
+						break
+					}
+				}
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    2,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_TurnCompleted{
+						TurnCompleted: &harnesspb.TurnCompleted{
+							Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+							FinalText: "parent done",
+						},
+					},
+				})
+			}
+
+			chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+			if err != nil {
+				t.Fatalf("CreateChat: %v", err)
+			}
+			cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+				MessageID: crypto.UUIDv7(),
+				Content:   "spawn child",
+			})
+			if err != nil {
+				t.Fatalf("Submit: %v", err)
+			}
+			waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+			id, _ := subRunID.Load().(string)
+			if id == "" {
+				t.Fatal("expected subagent_run_id")
+			}
+			sr, err := f.store.GetSubagentRun(ctx, id)
+			if err != nil {
+				t.Fatalf("GetSubagentRun: %v", err)
+			}
+			if len(sr.ToolAllowlist) != 1 || sr.ToolAllowlist[0] != "docs:list_items" {
+				t.Fatalf("expected explicitly qualified allowlist [docs:list_items], got %v", sr.ToolAllowlist)
+			}
+			if !gateway.ToolAllowedByAllowlist(sr.ToolAllowlist, "docs", "list_items") {
+				t.Fatal("expected docs:list_items to be allowed")
+			}
+			if gateway.ToolAllowedByAllowlist(sr.ToolAllowlist, "other", "docs_list_items") {
+				t.Fatal("qualified allowlist must NOT allow raw tool docs_list_items on another integration")
+			}
+		})
+	}
+}
+
+func TestRecoveryDestroysOrphanedSubagentActors(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+	_ = f.rt.Close()
+
+	parentChat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(parent): %v", err)
+	}
+	tmplName, err := f.mockSub.EnsureActorTemplate(ctx, substrate.TemplateSpec{
+		Atespace:      "guild",
+		HarnessName:   "general",
+		Image:         testHarnessImage,
+		CPUMillicores: substrate.DefaultCPUMillicores,
+		MemoryBytes:   substrate.DefaultMemoryBytes,
+	})
+	if err != nil {
+		t.Fatalf("EnsureActorTemplate: %v", err)
+	}
+	egress := &ateapipb.EgressPolicy{}
+
+	// Seed two orphaned subagents whose Substrate Actors survived an abrupt server crash:
+	// 1. orphanWithCmd: has a running child turn_commands row (handled by recoverRunningTurn)
+	// 2. orphanNoCmd: active subagent_runs row with no running turn_commands row (handled by FailOrphanedActiveSubagentRuns sweep)
+	seedOrphan := func(withRunningCmd bool) (subID, actorName, actorUID string) {
+		t.Helper()
+		subRun, _, err := f.store.ReserveSubagentRun(ctx, runtime.SubagentRunRow{
+			OrgID:        f.orgID,
+			ParentChatID: parentChat.ID,
+			ProfileID:    &f.profile.ID,
+			Role:         "Orphan",
+			Prompt:       "running before crash",
+			Mode:         "async",
+			Depth:        1,
+			Status:       "running",
+		}, "", 10, 10)
+		if err != nil {
+			t.Fatalf("ReserveSubagentRun: %v", err)
+		}
+		childChatID, err := f.store.CreateChildChat(ctx, f.orgID, f.alice.ID, parentChat.ID, subRun.ID, f.profile.ID, "Orphan")
+		if err != nil {
+			t.Fatalf("CreateChildChat: %v", err)
+		}
+		handle, err := f.mockSub.ProvisionActor(ctx, substrate.ActorSpec{
+			Atespace:     "guild",
+			NamePrefix:   "sub",
+			TemplateName: tmplName,
+			EgressPolicy: egress,
+		})
+		if err != nil {
+			t.Fatalf("ProvisionActor: %v", err)
+		}
+		if _, err := f.store.CreateActorBinding(ctx, runtime.ActorBindingRow{
+			ActorUID:      handle.UID,
+			Atespace:      handle.Atespace,
+			ActorName:     handle.Name,
+			OrgID:         f.orgID,
+			UserID:        &f.alice.ID,
+			Email:         f.alice.Email,
+			Role:          f.alice.Role,
+			ChatID:        &childChatID,
+			SubagentRunID: &subRun.ID,
+			ProfileID:     &f.profile.ID,
+		}); err != nil {
+			t.Fatalf("CreateActorBinding: %v", err)
+		}
+		if err := f.store.BindChatActor(ctx, childChatID, f.profile.ID, handle.UID, handle.Name); err != nil {
+			t.Fatalf("BindChatActor: %v", err)
+		}
+		if err := f.store.UpdateSubagentActor(ctx, subRun.ID, childChatID, handle.UID, handle.Name); err != nil {
+			t.Fatalf("UpdateSubagentActor: %v", err)
+		}
+		if withRunningCmd {
+			cmdID := crypto.UUIDv7()
+			if _, err := f.pool.Exec(ctx, `
+				INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id, stop_and_send, kind, profile_id, subagent_run_id)
+				VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{}'::jsonb, '{}'::jsonb, 'running', $5, $6, false, 'user_message', $7::uuid, $8::uuid)
+			`, cmdID, f.orgID, f.alice.ID, childChatID, "runtime:"+cmdID, cmdID, f.profile.ID, subRun.ID); err != nil {
+				t.Fatalf("insert running child turn_command: %v", err)
+			}
+		}
+		return subRun.ID, handle.Name, handle.UID
+	}
+
+	sub1ID, actor1Name, actor1UID := seedOrphan(true)
+	sub2ID, actor2Name, actor2UID := seedOrphan(false)
+
+	// Start a fresh Runtime and run restart recovery.
+	rtRecovered := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rtRecovered.Close() })
+	if err := rtRecovered.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	for _, tc := range []struct {
+		label     string
+		subID     string
+		actorName string
+		actorUID  string
+	}{
+		{"with_running_cmd", sub1ID, actor1Name, actor1UID},
+		{"orphan_sweep", sub2ID, actor2Name, actor2UID},
+	} {
+		sr, err := f.store.GetSubagentRun(ctx, tc.subID)
+		if err != nil {
+			t.Fatalf("%s GetSubagentRun: %v", tc.label, err)
+		}
+		if sr.Status != "failed" {
+			t.Fatalf("%s expected status=failed, got %q", tc.label, sr.Status)
+		}
+		if active, err := f.store.GetActiveByUID(ctx, tc.actorUID); err == nil && active != nil {
+			t.Fatalf("%s expected actor binding %s to be revoked", tc.label, tc.actorUID)
+		}
+		if _, gerr := f.mockSub.GetActor(ctx, "guild", tc.actorName); gerr == nil {
+			t.Fatalf("%s expected orphaned child actor %q to be deleted via DeleteActor", tc.label, tc.actorName)
+		}
+	}
+}
+
+func TestUpsertProfileByIDRejectsDuplicateSlugWithoutOverwritingOtherProfile(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	profA, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "alpha-profile",
+		Label:      "Alpha Original",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(A): %v", err)
+	}
+	profB, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "beta-profile",
+		Label:      "Beta Original",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(B): %v", err)
+	}
+
+	// Attempt to rename Profile A to Profile B's slug via UpsertProfile with explicit ID.
+	renamedA := *profA
+	renamedA.Slug = profB.Slug
+	renamedA.Label = "Attempted Overwrite"
+	if _, err := f.store.UpsertProfile(ctx, renamedA); err == nil {
+		t.Fatal("expected UpsertProfile renaming A to B's slug to fail with conflict")
+	} else {
+		var apiErr *runtime.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
+			t.Fatalf("expected 409 Conflict, got %v", err)
+		}
+	}
+
+	// Verify BOTH Profile A and Profile B remain completely untouched.
+	afterA, err := f.store.GetProfileByID(ctx, profA.ID)
+	if err != nil {
+		t.Fatalf("GetProfileByID(A): %v", err)
+	}
+	if afterA.Slug != "alpha-profile" || afterA.Label != "Alpha Original" {
+		t.Fatalf("Profile A was unexpectedly modified: %+v", afterA)
+	}
+	afterB, err := f.store.GetProfileByID(ctx, profB.ID)
+	if err != nil {
+		t.Fatalf("GetProfileByID(B): %v", err)
+	}
+	if afterB.Slug != "beta-profile" || afterB.Label != "Beta Original" {
+		t.Fatalf("Profile B was unexpectedly overwritten: %+v", afterB)
 	}
 }

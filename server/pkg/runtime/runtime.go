@@ -1735,7 +1735,7 @@ func (r *Runtime) Recover(ctx context.Context) error {
 	}
 	if orphaned, err := r.store.FailOrphanedActiveSubagentRuns(ctx, "server restarted during subagent execution"); err == nil {
 		for _, sr := range orphaned {
-			_ = r.store.RevokeActorBindingsBySubagent(ctx, sr.ID)
+			r.cleanupOrphanedSubagentActor(ctx, &sr)
 			r.deliverRecoveredSubagentUpdate(ctx, &sr)
 		}
 	}
@@ -1897,6 +1897,21 @@ func (r *Runtime) cancelActiveTurn(ctx context.Context, turn *activeTurn, reason
 	}
 }
 
+func (r *Runtime) cleanupOrphanedSubagentActor(ctx context.Context, sr *SubagentRunRow) {
+	if sr == nil {
+		return
+	}
+	_ = r.store.RevokeActorBindingsBySubagent(ctx, sr.ID)
+	if sr.ChildChatID != nil && strings.TrimSpace(*sr.ChildChatID) != "" {
+		_ = r.store.ClearChatActor(ctx, *sr.ChildChatID)
+	}
+	if sr.ActorName != nil && strings.TrimSpace(*sr.ActorName) != "" && r.subMgr != nil {
+		delCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_ = r.subMgr.DeleteActor(delCtx, r.cfg.Atespace, strings.TrimSpace(*sr.ActorName))
+	}
+}
+
 func (r *Runtime) recoverRunningTurn(cmd *AdmittedTurn) {
 	if cmd == nil {
 		return
@@ -1910,11 +1925,16 @@ func (r *Runtime) recoverRunningTurn(cmd *AdmittedTurn) {
 	}()
 	if cmd.SubagentRunID != nil && *cmd.SubagentRunID != "" && cmd.Kind != "subagent_result" {
 		_ = r.store.CompleteSubagentRun(r.ctx, *cmd.SubagentRunID, "failed", "", "server restarted during subagent execution", nil)
-		_ = r.store.RevokeActorBindingsBySubagent(r.ctx, *cmd.SubagentRunID)
+		sr, srErr := r.store.GetSubagentRun(r.ctx, *cmd.SubagentRunID)
+		if srErr == nil && sr != nil {
+			r.cleanupOrphanedSubagentActor(r.ctx, sr)
+		} else {
+			_ = r.store.RevokeActorBindingsBySubagent(r.ctx, *cmd.SubagentRunID)
+		}
 		if r.threadsStore != nil {
 			_, _ = r.threadsStore.FinishCommand(r.ctx, cmd.ChatID, cmd.OrgID, cmd.UserID, cmd.ID, cmd.InvocationID, "failed")
 		}
-		if sr, err := r.store.GetSubagentRun(r.ctx, *cmd.SubagentRunID); err == nil && sr != nil {
+		if srErr == nil && sr != nil {
 			r.deliverRecoveredSubagentUpdate(r.ctx, sr)
 		}
 		return
