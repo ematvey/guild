@@ -5174,3 +5174,439 @@ func TestRecoverResumesQueueDrainAfterRecoveredTurnSettles(t *testing.T) {
 	waitForTurnStatus(t, f.threadsStore, runID2, chat2.ID, "cancelled")
 	waitForTurnStatus(t, f.threadsStore, queuedID2, chat2.ID, "completed")
 }
+
+func TestHarnessUpdateScopedToAuthenticatedOrg(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Seed a global built-in harness (org_id IS NULL).
+	globalRows, err := f.store.EnsureBuiltinHarnesses(ctx, nil, []runtime.HarnessRow{{
+		Slug:     "global-builtin-scoped-test",
+		Label:    "Global Builtin",
+		ImageRef: testHarnessImage,
+	}})
+	if err != nil || len(globalRows) == 0 {
+		t.Fatalf("seed global harness: %v", err)
+	}
+	globalHarness := globalRows[0]
+
+	// Seed a second organization and its own org-scoped harness.
+	orgBID := crypto.UUIDv7()
+	if _, err := f.pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1::uuid, 'Other Org')`, orgBID); err != nil {
+		t.Fatalf("insert orgB: %v", err)
+	}
+	otherHarness, err := f.store.UpsertHarness(ctx, runtime.HarnessRow{
+		OrgID:    &orgBID,
+		Slug:     "other-org-harness",
+		Label:    "Other Org Harness",
+		ImageRef: testHarnessImage,
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("seed other org harness: %v", err)
+	}
+
+	// Seed own org harness.
+	ownOrgID := f.orgID
+	ownHarness, err := f.store.UpsertHarness(ctx, runtime.HarnessRow{
+		OrgID:    &ownOrgID,
+		Slug:     "own-org-harness",
+		Label:    "Own Org Harness",
+		ImageRef: testHarnessImage,
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("seed own org harness: %v", err)
+	}
+
+	// Wire HTTP handler authenticated as f.orgID admin.
+	mux := http.NewServeMux()
+	h := runtime.NewHandler(f.rt, f.store, f.threadsStore)
+	authMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.admin)))
+		})
+	}
+	h.RegisterRoutes(mux, authMW, authMW)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	altImage := "registry.example.com/guild/harness@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	putHarness := func(id, slug, label, imageRef string) *http.Response {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{
+			"slug":      slug,
+			"label":     label,
+			"image_ref": imageRef,
+			"enabled":   true,
+		})
+		req, err := http.NewRequest(http.MethodPut, srv.URL+"/api/v1/org/harnesses/"+id, bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("new req: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("PUT harness: %v", err)
+		}
+		return resp
+	}
+
+	// 1. Updating global built-in harness MUST fail (403) and leave DB row unchanged.
+	resp := putHarness(globalHarness.ID, globalHarness.Slug, "Hijacked Global", altImage)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 updating global built-in harness, got %d", resp.StatusCode)
+	}
+	reloadedGlobal, err := f.store.GetHarnessByID(ctx, globalHarness.ID)
+	if err != nil || reloadedGlobal.Label != "Global Builtin" || reloadedGlobal.ImageRef != testHarnessImage {
+		t.Fatalf("global harness mutated unexpectedly: %+v err=%v", reloadedGlobal, err)
+	}
+
+	// 2. Updating another org's harness MUST fail (404) and leave DB row unchanged.
+	resp = putHarness(otherHarness.ID, otherHarness.Slug, "Hijacked Other Org", altImage)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 updating another org's harness, got %d", resp.StatusCode)
+	}
+	reloadedOther, err := f.store.GetHarnessByID(ctx, otherHarness.ID)
+	if err != nil || reloadedOther.Label != "Other Org Harness" || reloadedOther.ImageRef != testHarnessImage {
+		t.Fatalf("other org harness mutated unexpectedly: %+v err=%v", reloadedOther, err)
+	}
+
+	// 3. Direct store UpsertHarness scoped to ownOrgID also rejects global and cross-org IDs.
+	if _, err := f.store.UpsertHarness(ctx, runtime.HarnessRow{
+		ID:       globalHarness.ID,
+		OrgID:    &ownOrgID,
+		Slug:     globalHarness.Slug,
+		Label:    "Store Hijack Global",
+		ImageRef: altImage,
+		Enabled:  true,
+	}); err == nil {
+		t.Fatal("expected store UpsertHarness to reject updating global harness with org scope")
+	}
+	if _, err := f.store.UpsertHarness(ctx, runtime.HarnessRow{
+		ID:       otherHarness.ID,
+		OrgID:    &ownOrgID,
+		Slug:     otherHarness.Slug,
+		Label:    "Store Hijack Other",
+		ImageRef: altImage,
+		Enabled:  true,
+	}); err == nil {
+		t.Fatal("expected store UpsertHarness to reject updating another org's harness")
+	}
+
+	// 4. Updating own org's harness succeeds (200) and updates image_ref & label.
+	resp = putHarness(ownHarness.ID, ownHarness.Slug, "Own Org Updated", altImage)
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("expected 200 updating own org harness, got %d: %s", resp.StatusCode, string(b))
+	}
+	var updated runtime.HarnessRow
+	_ = json.NewDecoder(resp.Body).Decode(&updated)
+	resp.Body.Close()
+	if updated.Label != "Own Org Updated" || updated.ImageRef != altImage {
+		t.Fatalf("unexpected updated own harness: %+v", updated)
+	}
+}
+
+func TestMemberProfilesEndpointRedactsHookCredentials(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	_, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           f.orgID,
+		Slug:            "secret-hook-profile",
+		Label:           "Secret Hook Profile",
+		Description:     "Visible to members",
+		HarnessID:       f.harness.ID,
+		ModelRoute:      "gpt-5",
+		SystemPrompt:    "CONFIDENTIAL-SYSTEM-INSTRUCTIONS",
+		AvailableInWork: true,
+		HooksConfig: &runtime.HooksConfig{
+			Hooks: []runtime.LifecycleHook{{
+				ID:       "auth-hook",
+				Event:    runtime.HookEventBeforeTurn,
+				MCPURL:   "https://hooks.internal.example/before",
+				ToolName: "before_turn_context",
+				Headers:  map[string]string{"Authorization": "Bearer super-secret-hook-token", "X-API-Key": "sk-hook-secret-123"},
+				PrincipalHeaders: map[string]string{
+					"X-Guild-Email": "{{user.email}}",
+				},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	h := runtime.NewHandler(f.rt, f.store, f.threadsStore)
+	var currentCaller atomic.Value
+	currentCaller.Store(f.alice)
+	authMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u := currentCaller.Load().(*auth.User)
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	h.RegisterRoutes(mux, authMW, authMW)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	// 1. Member GET /api/v1/profiles returns safe metadata and NEVER leaks hooks_config, headers, or system_prompt.
+	resp, err := http.Get(srv.URL + "/api/v1/profiles")
+	if err != nil {
+		t.Fatalf("GET /api/v1/profiles: %v", err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/profiles status=%d body=%s", resp.StatusCode, string(bodyBytes))
+	}
+	bodyStr := string(bodyBytes)
+	for _, forbidden := range []string{
+		"hooks_config",
+		"super-secret-hook-token",
+		"sk-hook-secret-123",
+		"X-API-Key",
+		"Authorization",
+		"hooks.internal.example",
+		"CONFIDENTIAL-SYSTEM-INSTRUCTIONS",
+		"system_prompt",
+	} {
+		if strings.Contains(bodyStr, forbidden) {
+			t.Fatalf("member GET /api/v1/profiles leaked %q in body: %s", forbidden, bodyStr)
+		}
+	}
+	var parsed struct {
+		Profiles []runtime.MemberProfileView `json:"profiles"`
+	}
+	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+		t.Fatalf("decode member profiles: %v", err)
+	}
+	found := false
+	for _, p := range parsed.Profiles {
+		if p.Slug == "secret-hook-profile" && p.Label == "Secret Hook Profile" && p.ModelRoute == "gpt-5" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected secret-hook-profile safe metadata in GET /api/v1/profiles, got %+v", parsed.Profiles)
+	}
+
+	// 2. Admin GET /api/v1/org/profiles continues returning full ProfileRow including hooks_config.
+	currentCaller.Store(f.admin)
+	adminResp, err := http.Get(srv.URL + "/api/v1/org/profiles")
+	if err != nil {
+		t.Fatalf("GET /api/v1/org/profiles: %v", err)
+	}
+	adminBytes, _ := io.ReadAll(adminResp.Body)
+	adminResp.Body.Close()
+	if adminResp.StatusCode != http.StatusOK || !strings.Contains(string(adminBytes), "hooks_config") {
+		t.Fatalf("expected admin GET /api/v1/org/profiles to include hooks_config, status=%d body=%s", adminResp.StatusCode, string(adminBytes))
+	}
+}
+
+func TestNestedSubagentSpawnsCountAgainstParentTurnQuota(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	prof := *f.profile
+	prof.SubagentPolicy = runtime.SubagentPolicy{
+		Enabled:         true,
+		MaxDepth:        2,
+		MaxConcurrent:   4,
+		MaxTotalPerTurn: 2,
+	}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+
+	var (
+		grandchild1Accepted atomic.Bool
+		grandchild2Rejected atomic.Bool
+		grandchild2Err      atomic.Value
+		child2Rejected      atomic.Bool
+		child2Err           atomic.Value
+	)
+
+	recvSpawned := func(stream harnesspb.HarnessService_RunTurnServer) *harnesspb.SubagentSpawned {
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				t.Fatalf("stream.Recv waiting SubagentSpawned: %v", err)
+			}
+			if sp := cf.GetSubagentSpawned(); sp != nil {
+				return sp
+			}
+		}
+	}
+	recvUpdate := func(stream harnesspb.HarnessService_RunTurnServer, subID string) *harnesspb.SubagentUpdate {
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				t.Fatalf("stream.Recv waiting SubagentUpdate(%s): %v", subID, err)
+			}
+			if up := cf.GetSubagentUpdate(); up != nil && up.GetSubagentRunId() == subID {
+				return up
+			}
+		}
+	}
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		turnID := st.GetTurnId()
+		switch st.GetUserText() {
+		case "root quota test":
+			// 1. Root spawns Child 1 (1/2 of turn quota).
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "spawn-child-1",
+						Role:      "Child 1",
+						Prompt:    "child-1 work",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			sp1 := recvSpawned(stream)
+			if !sp1.GetAccepted() {
+				return fmt.Errorf("expected child 1 accepted, got %q", sp1.GetErrorMessage())
+			}
+			_ = recvUpdate(stream, sp1.GetSubagentRunId())
+
+			// 4. After Child 1 + Grandchild 1 finished (2/2 total), Root trying to spawn Child 2 MUST be rejected!
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "spawn-child-2",
+						Role:      "Child 2",
+						Prompt:    "child-2 work",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			sp2 := recvSpawned(stream)
+			if !sp2.GetAccepted() {
+				child2Rejected.Store(true)
+				child2Err.Store(sp2.GetErrorMessage())
+			}
+
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    3,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "root done",
+					},
+				},
+			})
+
+		case "child-1 work":
+			// 2. Child 1 spawns Grandchild 1 (2/2 of root turn quota) -> accepted.
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "spawn-grandchild-1",
+						Role:      "Grandchild 1",
+						Prompt:    "grandchild-1 work",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			g1 := recvSpawned(stream)
+			if g1.GetAccepted() {
+				grandchild1Accepted.Store(true)
+				_ = recvUpdate(stream, g1.GetSubagentRunId())
+			}
+
+			// 3. Grandchild 1 is complete (activeCount < max_concurrent), now Child 1 tries to spawn Grandchild 2 -> MUST be rejected!
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "spawn-grandchild-2",
+						Role:      "Grandchild 2",
+						Prompt:    "grandchild-2 work",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			g2 := recvSpawned(stream)
+			if !g2.GetAccepted() {
+				grandchild2Rejected.Store(true)
+				grandchild2Err.Store(g2.GetErrorMessage())
+			}
+
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    3,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "child-1 done",
+					},
+				},
+			})
+
+		default:
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "leaf done",
+					},
+				},
+			})
+		}
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "root quota test",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	if !grandchild1Accepted.Load() {
+		t.Fatal("expected Grandchild 1 (2nd spawn of turn) to be accepted")
+	}
+	if !grandchild2Rejected.Load() {
+		t.Fatal("expected Grandchild 2 (3rd spawn of turn) to be rejected against max_total_per_turn=2")
+	}
+	if msg, _ := grandchild2Err.Load().(string); !strings.Contains(msg, "max_total_per_turn") {
+		t.Fatalf("expected max_total_per_turn error for Grandchild 2, got %q", msg)
+	}
+	if !child2Rejected.Load() {
+		t.Fatal("expected Child 2 (after Child 1 + Grandchild 1 used quota=2) to be rejected")
+	}
+	if msg, _ := child2Err.Load().(string); !strings.Contains(msg, "max_total_per_turn") {
+		t.Fatalf("expected max_total_per_turn error for Child 2, got %q", msg)
+	}
+}

@@ -3426,3 +3426,144 @@ func TestActorToolDenylistEnforcedInDiscoveryAndDispatch(t *testing.T) {
 		t.Fatalf("expected github_list_repos to succeed, got %+v calls=%d", okRes, upstreamCalls.Load())
 	}
 }
+
+func TestLLMProxyInjectsIncludeUsageForPassThroughOpenAIStream(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	var upstreamSawIncludeUsage atomic.Bool
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		so, _ := req["stream_options"].(map[string]any)
+		inc, _ := so["include_usage"].(bool)
+		upstreamSawIncludeUsage.Store(inc)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"id\":\"cmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello \"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"id\":\"cmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world\"},\"finish_reason\":\"stop\"}]}\n\n")
+		if inc {
+			fmt.Fprint(w, "data: {\"id\":\"cmpl-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":320,\"completion_tokens\":80,\"total_tokens\":400}}\n\n")
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(mockOpenAI.Close)
+
+	if _, err := store.UpsertProvider(ctx, org.orgID, "openai", "openai", mockOpenAI.URL, "sk-upstream"); err != nil {
+		t.Fatalf("upsert provider: %v", err)
+	}
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:              org.orgID,
+		Model:              "gpt-stream-test",
+		Alias:              "GPT Stream",
+		UpstreamModel:      "gpt-4o-mini",
+		Provider:           "openai",
+		Enabled:            true,
+		ContextWindow:      128000,
+		PricePerMTokInUSD:  10.0,
+		PricePerMTokOutUSD: 20.0,
+	}); err != nil {
+		t.Fatalf("upsert model route: %v", err)
+	}
+
+	const internalKey = "gw-stream-usage-key"
+	gwSrv := httptest.NewServer(gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  internalKey,
+		PublicOrigin: "http://localhost",
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	}))
+	t.Cleanup(gwSrv.Close)
+
+	sendStream := func(payload map[string]any) string {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/v1/chat/completions", bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("new req: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		gateway.StampCallerHeaders(req.Header, internalKey, gateway.CallerIdentity{
+			OrgID:  org.orgID,
+			UserID: org.aliceID,
+			Email:  "alice@example.com",
+			Role:   "member",
+		})
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /v1/chat/completions: %v", err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("unexpected status %d: %s", resp.StatusCode, string(out))
+		}
+		return string(out)
+	}
+
+	// 1. Caller omits stream_options: proxy injects include_usage=true upstream, records exact tokens/cost,
+	// and suppresses the synthetic empty-choices usage chunk downstream.
+	upstreamSawIncludeUsage.Store(false)
+	sseBody := sendStream(map[string]any{
+		"model":    "gpt-stream-test",
+		"stream":   true,
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	if !upstreamSawIncludeUsage.Load() {
+		t.Fatal("expected upstream request to include stream_options.include_usage=true")
+	}
+	if !strings.Contains(sseBody, `"content":"hello "`) || !strings.Contains(sseBody, "data: [DONE]") {
+		t.Fatalf("expected normal SSE deltas and [DONE] downstream, got: %s", sseBody)
+	}
+	if strings.Contains(sseBody, `"choices":[]`) || strings.Contains(sseBody, `"prompt_tokens"`) {
+		t.Fatalf("expected synthetic usage-only chunk to be suppressed downstream when caller did not request include_usage, got: %s", sseBody)
+	}
+
+	var inTok, outTok *int64
+	var cost *float64
+	if err := pool.QueryRow(ctx, `
+		SELECT input_tokens, output_tokens, cost_usd
+		FROM usage_events
+		WHERE org_id = $1::uuid AND model = 'gpt-stream-test'
+		ORDER BY created_at DESC LIMIT 1
+	`, org.orgID).Scan(&inTok, &outTok, &cost); err != nil {
+		t.Fatalf("query usage_events: %v", err)
+	}
+	if inTok == nil || *inTok != 320 || outTok == nil || *outTok != 80 {
+		t.Fatalf("expected recorded tokens 320/80, got in=%v out=%v", inTok, outTok)
+	}
+	if cost == nil || *cost <= 0 {
+		t.Fatalf("expected positive recorded cost_usd, got %v", cost)
+	}
+
+	// 2. When caller explicitly requests stream_options.include_usage=true, downstream DOES receive the usage chunk.
+	upstreamSawIncludeUsage.Store(false)
+	sseBodyExplicit := sendStream(map[string]any{
+		"model":          "gpt-stream-test",
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
+		"messages":       []map[string]any{{"role": "user", "content": "hi again"}},
+	})
+	if !upstreamSawIncludeUsage.Load() {
+		t.Fatal("expected upstream request to keep stream_options.include_usage=true")
+	}
+	if !strings.Contains(sseBodyExplicit, `"prompt_tokens":320`) {
+		t.Fatalf("expected usage chunk to be forwarded when caller explicitly requested include_usage=true, got: %s", sseBodyExplicit)
+	}
+}

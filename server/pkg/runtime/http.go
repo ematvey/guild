@@ -146,6 +146,7 @@ func (h *Handler) handleCreateHarness(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgID := user.OrgID
+	body.ID = ""
 	body.OrgID = &orgID
 	body.Builtin = false
 	if !body.Enabled {
@@ -175,9 +176,23 @@ func (h *Handler) handleUpdateHarness(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid json body"))
 		return
 	}
+	existing, err := h.store.GetHarnessByID(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if existing.OrgID == nil {
+		writeErr(w, ErrForbidden("global built-in harnesses cannot be modified"))
+		return
+	}
+	if *existing.OrgID != user.OrgID {
+		writeErr(w, ErrNotFound("no such harness"))
+		return
+	}
 	orgID := user.OrgID
 	body.ID = id
 	body.OrgID = &orgID
+	body.Builtin = existing.Builtin
 	row, err := h.store.UpsertHarness(r.Context(), body)
 	if err != nil {
 		writeErr(w, err)
@@ -233,10 +248,10 @@ func (h *Handler) handleListWorkProfiles(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
-	filtered := make([]ProfileRow, 0, len(rows))
+	filtered := make([]MemberProfileView, 0, len(rows))
 	for _, p := range rows {
 		if userAllowedForProfile(user, p.AllowedRoles) {
-			filtered = append(filtered, p)
+			filtered = append(filtered, p.MemberView())
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"profiles": filtered})
@@ -272,6 +287,7 @@ func (h *Handler) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid json body"))
 		return
 	}
+	body.ID = ""
 	body.OrgID = user.OrgID
 	row, err := h.store.UpsertProfile(r.Context(), body)
 	if err != nil {
@@ -295,6 +311,10 @@ func (h *Handler) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	var body ProfileRow
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, ErrBadRequest("invalid json body"))
+		return
+	}
+	if _, err := h.store.GetProfile(r.Context(), user.OrgID, id); err != nil {
+		writeErr(w, err)
 		return
 	}
 	body.ID = id

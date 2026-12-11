@@ -139,6 +139,7 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 	defaultsApplied := applyRouteDefaults(payload, endpointPath, route)
 
 	var translateMode string
+	var injectedStreamUsage bool
 	upstreamPath := endpointPath
 	switch {
 	case endpointPath == "/chat/completions" && proto == "anthropic":
@@ -161,7 +162,23 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 		writeJSONError(w, http.StatusBadRequest, "unsupported_protocol", fmt.Sprintf("provider %q uses anthropic protocol and does not support /responses", route.Provider))
 		return
 	default:
-		if upstreamModel != requestedModel || defaultsApplied {
+		modified := upstreamModel != requestedModel || defaultsApplied
+		if endpointPath == "/chat/completions" {
+			if stream, _ := payload["stream"].(bool); stream {
+				so, _ := payload["stream_options"].(map[string]any)
+				if inc, _ := so["include_usage"].(bool); !inc {
+					nextSO := make(map[string]any, len(so)+1)
+					for k, v := range so {
+						nextSO[k] = v
+					}
+					nextSO["include_usage"] = true
+					payload["stream_options"] = nextSO
+					injectedStreamUsage = true
+					modified = true
+				}
+			}
+		}
+		if modified {
 			payload["model"] = upstreamModel
 			bodyBytes, _ = json.Marshal(payload)
 		}
@@ -272,21 +289,51 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 	default:
 		scanner := bufio.NewScanner(upResp.Body)
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		skipNextBlank := false
 		for scanner.Scan() {
 			line := scanner.Text()
+			if skipNextBlank && line == "" {
+				skipNextBlank = false
+				continue
+			}
+			skipNextBlank = false
+			if strings.HasPrefix(line, "data:") {
+				raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				if raw != "" && raw != "[DONE]" {
+					rawBytes := []byte(raw)
+					usage.merge(extractUsageFromJSON(rawBytes))
+					if injectedStreamUsage && isUsageOnlyOpenAIChunk(rawBytes) {
+						skipNextBlank = true
+						continue
+					}
+				}
+			}
 			_, _ = io.WriteString(w, line+"\n")
 			if flusher != nil {
 				flusher.Flush()
 			}
-			if strings.HasPrefix(line, "data:") {
-				raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-				if raw != "" && raw != "[DONE]" {
-					usage.merge(extractUsageFromJSON([]byte(raw)))
-				}
-			}
 		}
 	}
 	p.recordUsage(r.Context(), caller, route, usage)
+}
+
+func isUsageOnlyOpenAIChunk(raw []byte) bool {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+		return false
+	}
+	if _, hasErr := doc["error"]; hasErr {
+		return false
+	}
+	u, ok := doc["usage"].(map[string]any)
+	if !ok || len(u) == 0 {
+		return false
+	}
+	choices, ok := doc["choices"].([]any)
+	if ok && len(choices) > 0 {
+		return false
+	}
+	return true
 }
 
 func (p *LLMProxy) recordUsage(ctx context.Context, caller *CallerIdentity, route *LLMModelRouteRow, usage llmUsageCounts) {

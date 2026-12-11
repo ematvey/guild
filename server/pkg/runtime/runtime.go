@@ -382,6 +382,8 @@ type activeTurn struct {
 	actorName        string
 	depth            int
 	rootParentChatID string
+	rootParentTurnID string
+	maxTotalPerTurn  int
 	subagentRunID    string
 	toolAllowlist    []string
 	toolDenylist     []string

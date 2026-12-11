@@ -157,7 +157,21 @@ func (s *Store) UpsertHarness(ctx context.Context, in HarnessRow) (*HarnessRow, 
 	if err := substrate.ValidateDigestPinnedImage(in.ImageRef); err != nil {
 		return nil, ErrBadRequest(err.Error())
 	}
-	if in.ID == "" {
+	var orgID string
+	if in.OrgID != nil {
+		orgID = strings.TrimSpace(*in.OrgID)
+	}
+	if orgID != "" {
+		if !crypto.IsUUID(orgID) {
+			return nil, ErrBadRequest("invalid org_id")
+		}
+		in.OrgID = &orgID
+	} else {
+		in.OrgID = nil
+	}
+	in.ID = strings.TrimSpace(in.ID)
+	callerSuppliedID := in.ID != ""
+	if !callerSuppliedID {
 		in.ID = crypto.UUIDv7()
 	} else if !crypto.IsUUID(in.ID) {
 		return nil, ErrBadRequest("invalid harness id")
@@ -203,26 +217,84 @@ func (s *Store) UpsertHarness(ctx context.Context, in HarnessRow) (*HarnessRow, 
 
 	var out *HarnessRow
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		// Check if an existing row with the same (org_id, slug) or id exists so we update cleanly
-		// across partial unique indexes.
+		// Check if an existing row with the same id or (org_id, slug) exists, strictly
+		// enforcing org ownership so an org-scoped upsert can never mutate global built-ins
+		// (org_id IS NULL) or another organization's harness.
 		var existingID string
-		var qerr error
-		if in.OrgID != nil && strings.TrimSpace(*in.OrgID) != "" {
-			qerr = tx.QueryRow(ctx,
-				`SELECT id::text FROM harnesses WHERE id = $1::uuid OR (org_id = $2::uuid AND slug = $3) LIMIT 1`,
-				in.ID, *in.OrgID, in.Slug,
-			).Scan(&existingID)
-		} else {
-			qerr = tx.QueryRow(ctx,
-				`SELECT id::text FROM harnesses WHERE id = $1::uuid OR (org_id IS NULL AND slug = $2) LIMIT 1`,
-				in.ID, in.Slug,
-			).Scan(&existingID)
+		if callerSuppliedID {
+			var ownerOrgID *string
+			qerr := tx.QueryRow(ctx,
+				`SELECT org_id::text FROM harnesses WHERE id = $1::uuid`,
+				in.ID,
+			).Scan(&ownerOrgID)
+			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+				return qerr
+			}
+			if qerr == nil {
+				if orgID != "" {
+					if ownerOrgID == nil {
+						return ErrForbidden("global built-in harnesses cannot be modified")
+					}
+					if *ownerOrgID != orgID {
+						return ErrNotFound("no such harness")
+					}
+				} else if ownerOrgID != nil {
+					return ErrForbidden("cannot modify org-scoped harness as global")
+				}
+				existingID = in.ID
+			}
 		}
-		if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
-			return qerr
+		if existingID == "" {
+			var qerr error
+			if orgID != "" {
+				qerr = tx.QueryRow(ctx,
+					`SELECT id::text FROM harnesses WHERE org_id = $1::uuid AND slug = $2 LIMIT 1`,
+					orgID, in.Slug,
+				).Scan(&existingID)
+			} else {
+				qerr = tx.QueryRow(ctx,
+					`SELECT id::text FROM harnesses WHERE org_id IS NULL AND slug = $1 LIMIT 1`,
+					in.Slug,
+				).Scan(&existingID)
+			}
+			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+				return qerr
+			}
 		}
 
 		if existingID != "" {
+			if orgID != "" {
+				out, err = scanHarnessRow(tx.QueryRow(ctx, fmt.Sprintf(`
+					UPDATE harnesses
+					SET slug = $2,
+					    label = $3,
+					    description = $4,
+					    image_ref = $5,
+					    capabilities = $6::jsonb,
+					    default_cpu_millicores = $7,
+					    default_memory_bytes = $8,
+					    snapshot_fidelity = $9,
+					    wakeup_probe_port = $10,
+					    wakeup_probe_path = $11,
+					    worker_pool = $12,
+					    idle_timeout_seconds = $13,
+					    default_env = $14::jsonb,
+					    builtin = $15,
+					    enabled = $16,
+					    updated_at = now()
+					WHERE id = $1::uuid AND org_id = $17::uuid
+					RETURNING %s
+				`, harnessSelectCols),
+					existingID, in.Slug, in.Label, in.Description, in.ImageRef, string(capsBytes),
+					in.DefaultCPUMillicores, in.DefaultMemoryBytes, in.SnapshotFidelity,
+					in.WakeupProbePort, in.WakeupProbePath, in.WorkerPool, in.IdleTimeoutSeconds,
+					string(envBytes), in.Builtin, in.Enabled, orgID,
+				))
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrNotFound("no such harness")
+				}
+				return err
+			}
 			out, err = scanHarnessRow(tx.QueryRow(ctx, fmt.Sprintf(`
 				UPDATE harnesses
 				SET slug = $2,
@@ -241,7 +313,7 @@ func (s *Store) UpsertHarness(ctx context.Context, in HarnessRow) (*HarnessRow, 
 				    builtin = $15,
 				    enabled = $16,
 				    updated_at = now()
-				WHERE id = $1::uuid
+				WHERE id = $1::uuid AND org_id IS NULL
 				RETURNING %s
 			`, harnessSelectCols),
 				existingID, in.Slug, in.Label, in.Description, in.ImageRef, string(capsBytes),
@@ -249,6 +321,9 @@ func (s *Store) UpsertHarness(ctx context.Context, in HarnessRow) (*HarnessRow, 
 				in.WakeupProbePort, in.WakeupProbePath, in.WorkerPool, in.IdleTimeoutSeconds,
 				string(envBytes), in.Builtin, in.Enabled,
 			))
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound("no such harness")
+			}
 			return err
 		}
 
@@ -288,26 +363,43 @@ func (s *Store) UpdateHarnessCapabilities(ctx context.Context, id string, caps H
 	return err
 }
 
-// DeleteHarness deletes an org-owned harness by id. Returns 404 if absent or 409 if referenced by profiles.
+// DeleteHarness deletes an org-owned harness by id. Returns 404 if absent or owned by another org,
+// 403 if it is a global built-in harness, or 409 if referenced by profiles.
 func (s *Store) DeleteHarness(ctx context.Context, orgID, id string) error {
-	var inUse bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM profiles WHERE harness_id = $1::uuid)`, id).Scan(&inUse); err != nil {
-		return err
-	}
-	if inUse {
-		return ErrConflict("harness_in_use", "harness is referenced by one or more profiles")
-	}
-	tag, err := s.pool.Exec(ctx,
-		`DELETE FROM harnesses WHERE id = $1::uuid AND org_id = $2::uuid`,
-		id, orgID,
-	)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound("no such harness")
-	}
-	return nil
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var ownerOrgID *string
+		err := tx.QueryRow(ctx, `SELECT org_id::text FROM harnesses WHERE id = $1::uuid FOR UPDATE`, id).Scan(&ownerOrgID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound("no such harness")
+		}
+		if err != nil {
+			return err
+		}
+		if ownerOrgID == nil {
+			return ErrForbidden("global built-in harnesses cannot be deleted")
+		}
+		if *ownerOrgID != orgID {
+			return ErrNotFound("no such harness")
+		}
+		var inUse bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM profiles WHERE harness_id = $1::uuid)`, id).Scan(&inUse); err != nil {
+			return err
+		}
+		if inUse {
+			return ErrConflict("harness_in_use", "harness is referenced by one or more profiles")
+		}
+		tag, err := tx.Exec(ctx,
+			`DELETE FROM harnesses WHERE id = $1::uuid AND org_id = $2::uuid`,
+			id, orgID,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound("no such harness")
+		}
+		return nil
+	})
 }
 
 // EnsureBuiltinHarnesses idempotently seeds default built-in harnesses for orgID (or global if orgID == nil).
@@ -493,7 +585,9 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 	if !crypto.IsUUID(in.HarnessID) {
 		return nil, ErrBadRequest("valid harness_id is required")
 	}
-	if in.ID == "" {
+	in.ID = strings.TrimSpace(in.ID)
+	callerSuppliedID := in.ID != ""
+	if !callerSuppliedID {
 		in.ID = crypto.UUIDv7()
 	} else if !crypto.IsUUID(in.ID) {
 		return nil, ErrBadRequest("invalid profile id")
@@ -525,6 +619,26 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 
 	var out *ProfileRow
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var harnessVisible bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM harnesses WHERE id = $1::uuid AND (org_id IS NULL OR org_id = $2::uuid))`,
+			in.HarnessID, in.OrgID,
+		).Scan(&harnessVisible); err != nil {
+			return err
+		}
+		if !harnessVisible {
+			return ErrNotFound("no such harness")
+		}
+		if callerSuppliedID {
+			var ownerOrgID string
+			qerr := tx.QueryRow(ctx, `SELECT org_id::text FROM profiles WHERE id = $1::uuid`, in.ID).Scan(&ownerOrgID)
+			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+				return qerr
+			}
+			if qerr == nil && ownerOrgID != in.OrgID {
+				return ErrNotFound("no such profile")
+			}
+		}
 		var existingID string
 		qerr := tx.QueryRow(ctx,
 			`SELECT id::text FROM profiles WHERE org_id = $1::uuid AND (id = $2::uuid OR slug = $3) LIMIT 1`,
@@ -815,6 +929,19 @@ func (s *Store) CreateSubagentRun(ctx context.Context, in SubagentRunRow) (*Suba
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+		} else if in.ParentSubagentID != nil && *in.ParentSubagentID != "" && in.RequestID != nil && *in.RequestID != "" {
+			existing, err := scanSubagentRunRow(tx.QueryRow(ctx, fmt.Sprintf(`
+				SELECT %s FROM subagent_runs
+				WHERE parent_subagent_id = $1::uuid AND request_id = $2 LIMIT 1
+			`, subagentRunSelectCols), *in.ParentSubagentID, *in.RequestID))
+			if err == nil {
+				out = existing
+				inserted = false
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 		}
 
 		if in.ToolDenylist == nil {
@@ -933,13 +1060,46 @@ func (s *Store) CountActiveByParentChat(ctx context.Context, parentChatID string
 	return count, err
 }
 
-// CountByParentTurn counts total subagent runs created during parentTurnID.
+// CountByParentTurn counts total subagent runs created during parentTurnID,
+// including nested descendants spawned via parent_subagent_id.
 func (s *Store) CountByParentTurn(ctx context.Context, parentTurnID string) (int, error) {
 	var count int
 	err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM subagent_runs WHERE parent_turn_id = $1::uuid
+		WITH RECURSIVE turn_tree AS (
+			SELECT id FROM subagent_runs WHERE parent_turn_id = $1::uuid
+			UNION ALL
+			SELECT sr.id
+			FROM subagent_runs sr
+			JOIN turn_tree tt ON sr.parent_subagent_id = tt.id
+		)
+		SELECT COUNT(*) FROM turn_tree
 	`, parentTurnID).Scan(&count)
 	return count, err
+}
+
+// ResolveRootParentTurnID walks up parent_subagent_id links from subagentRunID
+// to locate the originating root turn_commands.id.
+func (s *Store) ResolveRootParentTurnID(ctx context.Context, subagentRunID string) (string, error) {
+	var rootTurnID *string
+	err := s.pool.QueryRow(ctx, `
+		WITH RECURSIVE lineage AS (
+			SELECT id, parent_turn_id, parent_subagent_id
+			FROM subagent_runs
+			WHERE id = $1::uuid
+			UNION ALL
+			SELECT sr.id, sr.parent_turn_id, sr.parent_subagent_id
+			FROM subagent_runs sr
+			JOIN lineage l ON sr.id = l.parent_subagent_id
+		)
+		SELECT parent_turn_id::text
+		FROM lineage
+		WHERE parent_turn_id IS NOT NULL
+		LIMIT 1
+	`, subagentRunID).Scan(&rootTurnID)
+	if errors.Is(err, pgx.ErrNoRows) || rootTurnID == nil {
+		return "", nil
+	}
+	return *rootTurnID, err
 }
 
 // UpdateSubagentActor records the provisioned child chat, Actor UID, and Actor name on subagent_runs.

@@ -241,6 +241,44 @@ type ProfileRow struct {
 	UpdatedAt        time.Time           `json:"updated_at"`
 }
 
+// MemberProfileView is the redacted member-facing projection of ProfileRow
+// returned by GET /api/v1/profiles. It omits internal policy and credential-bearing
+// fields such as hooks_config, system_prompt, mcp_policy, egress_profile, and subagent_policy.
+type MemberProfileView struct {
+	ID               string    `json:"id"`
+	OrgID            string    `json:"org_id"`
+	Slug             string    `json:"slug"`
+	Label            string    `json:"label"`
+	Description      string    `json:"description"`
+	HarnessID        string    `json:"harness_id"`
+	ModelRoute       string    `json:"model_route"`
+	AvailableInWork  bool      `json:"available_in_work"`
+	IsDefaultThread  bool      `json:"is_default_thread"`
+	IsDefaultRoutine bool      `json:"is_default_routine"`
+	Revision         int       `json:"revision"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// MemberView returns the safe member-facing projection of a ProfileRow.
+func (p ProfileRow) MemberView() MemberProfileView {
+	return MemberProfileView{
+		ID:               p.ID,
+		OrgID:            p.OrgID,
+		Slug:             p.Slug,
+		Label:            p.Label,
+		Description:      p.Description,
+		HarnessID:        p.HarnessID,
+		ModelRoute:       p.ModelRoute,
+		AvailableInWork:  p.AvailableInWork,
+		IsDefaultThread:  p.IsDefaultThread,
+		IsDefaultRoutine: p.IsDefaultRoutine,
+		Revision:         p.Revision,
+		CreatedAt:        p.CreatedAt,
+		UpdatedAt:        p.UpdatedAt,
+	}
+}
+
 // ActorBindingRow maps directly to the PostgreSQL actor_bindings table (migration 0164).
 type ActorBindingRow struct {
 	ActorUID      string     `json:"actor_uid"`

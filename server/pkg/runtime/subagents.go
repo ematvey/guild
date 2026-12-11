@@ -78,10 +78,31 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		return
 	}
 
-	if crypto.IsUUID(parentTurn.cmd.ID) {
-		totalCount, err := r.store.CountByParentTurn(parentTurn.ctx, parentTurn.cmd.ID)
-		if err == nil && totalCount >= policy.MaxTotalPerTurn {
-			reject(fmt.Sprintf("subagent max_total_per_turn limit (%d) reached", policy.MaxTotalPerTurn))
+	rootTurnID := parentTurn.rootParentTurnID
+	if rootTurnID == "" && parentTurn.subagentRunID == "" {
+		rootTurnID = parentTurn.cmd.ID
+	}
+	if rootTurnID == "" && parentTurn.subagentRunID != "" {
+		resolved, rerr := r.store.ResolveRootParentTurnID(parentTurn.ctx, parentTurn.subagentRunID)
+		if rerr != nil {
+			reject(fmt.Sprintf("resolve root parent turn: %v", rerr))
+			return
+		}
+		rootTurnID = resolved
+	}
+
+	effectiveMaxTotal := policy.MaxTotalPerTurn
+	if parentTurn.maxTotalPerTurn > 0 && parentTurn.maxTotalPerTurn < effectiveMaxTotal {
+		effectiveMaxTotal = parentTurn.maxTotalPerTurn
+	}
+	if crypto.IsUUID(rootTurnID) {
+		totalCount, err := r.store.CountByParentTurn(parentTurn.ctx, rootTurnID)
+		if err != nil {
+			reject(fmt.Sprintf("check subagent turn quota: %v", err))
+			return
+		}
+		if totalCount >= effectiveMaxTotal {
+			reject(fmt.Sprintf("subagent max_total_per_turn limit (%d) reached", effectiveMaxTotal))
 			return
 		}
 	}
@@ -333,6 +354,8 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 			effectiveDenylist,
 			time.Duration(timeoutSec)*time.Second,
 			policy,
+			rootTurnID,
+			effectiveMaxTotal,
 		)
 	})
 }
@@ -412,6 +435,8 @@ func (r *Runtime) runSubagentExecution(
 	toolDenylist []string,
 	timeout time.Duration,
 	parentPolicy SubagentPolicy,
+	rootParentTurnID string,
+	effectiveMaxTotal int,
 ) {
 	// ASYNC subagents run independently of the parent turn context (they survive parent turn settlement
 	// until explicitly cancelled or timed out); SYNC subagents cancel if parent turn cancels.
@@ -449,6 +474,8 @@ func (r *Runtime) runSubagentExecution(
 		actorName:        handle.Name,
 		depth:            subRun.Depth,
 		rootParentChatID: subRun.ParentChatID,
+		rootParentTurnID: rootParentTurnID,
+		maxTotalPerTurn:  effectiveMaxTotal,
 		subagentRunID:    subRunID,
 		toolAllowlist:    toolAllowlist,
 		toolDenylist:     toolDenylist,
