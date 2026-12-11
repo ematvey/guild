@@ -287,9 +287,21 @@ func EvaluateSharedConnection(
 	}
 	if caller.IsBot {
 		if !conn.AllowAutonomous {
-			return false, "", "autonomous bot access is not enabled on this connection", false
+			return false, "", fmt.Sprintf("autonomous agents not permitted on shared:%s", conn.Name), false
 		}
-		return true, connCeiling, "autonomous bot access enabled", false
+		mode := normalizeAudienceMode(conn.AudienceMode, "roles")
+		switch mode {
+		case "org":
+			return true, connCeiling, "autonomous org-wide access", false
+		case "admins":
+			return false, "", "restricted to human org admins", false
+		default: // "roles"
+			effRoles := EffectiveSharedRoles(rolePrefix, it.Name, conn)
+			if ok, matched := hasAnyRole(caller.Roles, effRoles); ok {
+				return true, connCeiling, fmt.Sprintf("autonomous matched role %q", matched), false
+			}
+			return false, "", fmt.Sprintf("missing role %s", strings.Join(effRoles, " or ")), false
+		}
 	}
 
 	mode := normalizeAudienceMode(conn.AudienceMode, "roles")

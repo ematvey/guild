@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -18,29 +19,35 @@ import (
 
 // ServerConfig configures the standalone guild-gateway HTTP handler.
 type ServerConfig struct {
-	InternalKey     string // shared secret authenticating guild-server & internal callers
-	PublicOrigin    string // public origin used for /oauth/mcp/callback
-	OIDCIssuer      string
-	OIDCJWKSURL     string
-	OIDCRolesClaim  string
-	OIDCAdminRole   string
-	OIDCGroupsClaim string
-	RolePrefix      string // default Keycloak role prefix ("mcp:")
-	DefaultOrgID    string
-	URLPolicy       mcp.URLPolicy
-	StateSecret     string
-	ActorResolver   func(ctx context.Context, bearer string) (*CallerIdentity, error)
+	InternalKey      string // shared secret authenticating guild-server & internal callers
+	PublicOrigin     string // public origin used for /oauth/mcp/callback
+	OIDCIssuer       string
+	OIDCJWKSURL      string
+	OIDCRolesClaim   string
+	OIDCAdminRole    string
+	OIDCGroupsClaim  string
+	ActorJWTIssuer   string
+	ActorJWTJWKSURL  string
+	ActorJWTJWKSFile string
+	ActorJWTCAFile   string
+	ActorJWTAudience string // default "guild-gateway"
+	RolePrefix       string // default Keycloak role prefix ("mcp:")
+	DefaultOrgID     string
+	URLPolicy        mcp.URLPolicy
+	StateSecret      string
+	ActorResolver    func(ctx context.Context, bearer string) (*CallerIdentity, error)
 }
 
 // Server serves the complete semi-independent Guild Gateway (Hosted LLM + Integrations/Tool Gateway).
 type Server struct {
-	cfg      ServerConfig
-	store    *Store
-	oauth    *OAuthManager
-	mcp      *MCPRouter
-	llm      *LLMProxy
-	verifier *JWKSVerifier
-	mux      *http.ServeMux
+	cfg           ServerConfig
+	store         *Store
+	oauth         *OAuthManager
+	mcp           *MCPRouter
+	llm           *LLMProxy
+	verifier      *JWKSVerifier
+	actorVerifier *JWKSVerifier
+	mux           *http.ServeMux
 }
 
 // NewServer constructs a Gateway Server with its own isolated Store and encryption key.
@@ -53,6 +60,9 @@ func NewServer(store *Store, cfg ServerConfig) *Server {
 	}
 	if cfg.OIDCGroupsClaim == "" {
 		cfg.OIDCGroupsClaim = "groups"
+	}
+	if cfg.ActorJWTAudience == "" {
+		cfg.ActorJWTAudience = "guild-gateway"
 	}
 	if cfg.StateSecret == "" {
 		cfg.StateSecret = cfg.InternalKey
@@ -68,14 +78,34 @@ func NewServer(store *Store, cfg ServerConfig) *Server {
 	if cfg.OIDCIssuer != "" || cfg.OIDCJWKSURL != "" {
 		verifier = NewJWKSVerifier(cfg.OIDCIssuer, cfg.OIDCJWKSURL)
 	}
+	var actorVerifier *JWKSVerifier
+	if cfg.ActorJWTIssuer != "" || cfg.ActorJWTJWKSURL != "" || cfg.ActorJWTJWKSFile != "" {
+		actorJWKSURL := strings.TrimSpace(cfg.ActorJWTJWKSURL)
+		if actorJWKSURL == "" && strings.TrimSpace(cfg.ActorJWTJWKSFile) == "" && strings.TrimSpace(cfg.ActorJWTIssuer) != "" {
+			actorJWKSURL = strings.TrimRight(strings.TrimSpace(cfg.ActorJWTIssuer), "/") + "/openid/v1/jwks"
+		}
+		v, err := NewJWKSVerifierWithConfig(JWKSVerifierConfig{
+			Issuer:   cfg.ActorJWTIssuer,
+			JWKSURL:  actorJWKSURL,
+			JWKSFile: cfg.ActorJWTJWKSFile,
+			CAFile:   cfg.ActorJWTCAFile,
+			Audience: cfg.ActorJWTAudience,
+		})
+		if err != nil {
+			slog.Error("failed to initialize actor JWT verifier", "err", err)
+		} else {
+			actorVerifier = v
+		}
+	}
 	s := &Server{
-		cfg:      cfg,
-		store:    store,
-		oauth:    oauthMgr,
-		mcp:      router,
-		llm:      llmProxy,
-		verifier: verifier,
-		mux:      http.NewServeMux(),
+		cfg:           cfg,
+		store:         store,
+		oauth:         oauthMgr,
+		mcp:           router,
+		llm:           llmProxy,
+		verifier:      verifier,
+		actorVerifier: actorVerifier,
+		mux:           http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s
@@ -251,21 +281,46 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 		}
 	}
 
-	// 3. Keycloak OIDC Bearer JWT (Direct OIDC clients: Cursor, Claude Code, Codex).
+	// 3. Substrate ActorJWT (direct ate-idp-server ES256 verification + actor_bindings lookup).
+	if s.actorVerifier != nil && (s.isActorJWTIssuer(tok) || s.verifier == nil) {
+		return s.resolveActorJWT(r.Context(), tok)
+	}
+
+	// 4. Keycloak OIDC Bearer JWT (Direct OIDC human clients + client_credentials workloads).
 	if s.verifier != nil {
 		claims, err := s.verifier.Verify(r.Context(), tok)
 		if err != nil {
+			if s.actorVerifier != nil && s.actorVerifier.Issuer() == "" {
+				return s.resolveActorJWT(r.Context(), tok)
+			}
 			return nil, err
 		}
 		email, _ := claims["email"].(string)
 		sub, _ := claims["sub"].(string)
+		clientID, _ := claims["client_id"].(string)
+		if clientID == "" {
+			clientID, _ = claims["clientId"].(string)
+		}
+		preferredUsername, _ := claims["preferred_username"].(string)
+		roles := auth.ExtractAllRoles(s.cfg.OIDCRolesClaim, claims)
+		teams, _ := auth.ExtractGroups(s.cfg.OIDCGroupsClaim, claims)
+		orgID := s.defaultOrgID(r.Context())
+
+		// Detect Keycloak client_credentials workload tokens (service accounts without human email).
+		if email == "" && (clientID != "" || strings.HasPrefix(preferredUsername, "service-account-")) {
+			return &CallerIdentity{
+				OrgID: orgID,
+				Role:  "bot",
+				Teams: teams,
+				Roles: roles,
+				IsBot: true,
+			}, nil
+		}
+
 		role := "member"
 		if auth.ExtractRole(s.cfg.OIDCRolesClaim, s.cfg.OIDCAdminRole, claims) == "admin" {
 			role = "admin"
 		}
-		roles := auth.ExtractAllRoles(s.cfg.OIDCRolesClaim, claims)
-		teams, _ := auth.ExtractGroups(s.cfg.OIDCGroupsClaim, claims)
-		orgID := s.defaultOrgID(r.Context())
 		userID := ""
 		if sub != "" || email != "" {
 			_ = s.store.Pool().QueryRow(r.Context(), `
@@ -292,6 +347,25 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 	}
 
 	return nil, http.ErrNoCookie
+}
+
+func (s *Server) isActorJWTIssuer(rawToken string) bool {
+	if s.actorVerifier == nil {
+		return false
+	}
+	wantIss := s.actorVerifier.Issuer()
+	if wantIss == "" {
+		return false
+	}
+	return peekJWTIssuer(rawToken) == wantIss
+}
+
+func (s *Server) resolveActorJWT(ctx context.Context, rawToken string) (*CallerIdentity, error) {
+	claims, err := s.actorVerifier.VerifyActorJWT(ctx, rawToken, s.cfg.ActorJWTAudience)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.ResolveActorBinding(ctx, claims.ActorUID)
 }
 
 func (s *Server) resolveAPIKey(ctx context.Context, rawKey string) *CallerIdentity {

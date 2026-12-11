@@ -90,14 +90,19 @@ func main() {
 	store.StartCacheRefresh(rootCtx, cacheRefresh)
 
 	srvHandler := gateway.NewServer(store, gateway.ServerConfig{
-		InternalKey:     internalKey,
-		PublicOrigin:    envOr("GUILD_GATEWAY_PUBLIC_ORIGIN", os.Getenv("GUILD_API_URL")),
-		OIDCIssuer:      envOr("GUILD_OIDC_ISSUER", ""),
-		OIDCJWKSURL:     envOr("GUILD_OIDC_JWKS_URL", ""),
-		OIDCRolesClaim:  envOr("GUILD_OIDC_ROLES_CLAIM", "realm_access.roles"),
-		OIDCAdminRole:   envOr("GUILD_OIDC_ADMIN_ROLE", "guild-admin"),
-		OIDCGroupsClaim: envOr("GUILD_OIDC_GROUPS_CLAIM", "groups"),
-		RolePrefix:      rolePrefix,
+		InternalKey:      internalKey,
+		PublicOrigin:     envOr("GUILD_GATEWAY_PUBLIC_ORIGIN", os.Getenv("GUILD_API_URL")),
+		OIDCIssuer:       envOr("GUILD_OIDC_ISSUER", ""),
+		OIDCJWKSURL:      envOr("GUILD_OIDC_JWKS_URL", ""),
+		OIDCRolesClaim:   envOr("GUILD_OIDC_ROLES_CLAIM", "realm_access.roles"),
+		OIDCAdminRole:    envOr("GUILD_OIDC_ADMIN_ROLE", "guild-admin"),
+		OIDCGroupsClaim:  envOr("GUILD_OIDC_GROUPS_CLAIM", "groups"),
+		ActorJWTIssuer:   envOr("GUILD_ACTOR_JWT_ISSUER", os.Getenv("GUILD_SUBSTRATE_IDP_ISSUER")),
+		ActorJWTJWKSURL:  envOr("GUILD_ACTOR_JWT_JWKS_URL", os.Getenv("GUILD_SUBSTRATE_IDP_JWKS_URL")),
+		ActorJWTJWKSFile: envOr("GUILD_ACTOR_JWT_JWKS_FILE", ""),
+		ActorJWTCAFile:   envOr("GUILD_ACTOR_JWT_CA_FILE", os.Getenv("GUILD_SUBSTRATE_CA_FILE")),
+		ActorJWTAudience: envOr("GUILD_ACTOR_JWT_AUDIENCE", "guild-gateway"),
+		RolePrefix:       rolePrefix,
 		URLPolicy: mcp.URLPolicy{
 			AllowedHosts: allowedHosts,
 			AllowPrivate: allowPrivate,

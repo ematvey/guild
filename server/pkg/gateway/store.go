@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -2731,4 +2732,129 @@ func derefStr(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+// ResolveActorBinding resolves an active Substrate Actor binding by immutable actor_uid
+// (backed by a short-TTL in-RAM cache), rejecting unknown or revoked bindings.
+func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*CallerIdentity, error) {
+	actorUID = strings.TrimSpace(actorUID)
+	if actorUID == "" {
+		return nil, errors.New("missing actor_uid")
+	}
+
+	now := time.Now()
+	s.cache.actorMu.RLock()
+	entry, ok := s.cache.actorBindings[actorUID]
+	s.cache.actorMu.RUnlock()
+	if ok && now.Before(entry.expiresAt) {
+		return cloneCallerIdentity(entry.caller), nil
+	}
+
+	var (
+		orgID          string
+		userID         string
+		principalKind  string
+		email          string
+		bindingRole    string
+		userRole       string
+		bindingRoles   []string
+		userRoles      []string
+		chatID         string
+		subagentRunID  string
+		profileID      string
+		toolAllowlist  []string
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT b.org_id::text,
+		       COALESCE(b.user_id::text, ''),
+		       b.principal_kind,
+		       COALESCE(NULLIF(b.email, ''), COALESCE(u.email, '')),
+		       COALESCE(b.role, ''),
+		       COALESCE(u.role, ''),
+		       COALESCE(b.oidc_roles, '{}'),
+		       COALESCE(u.oidc_roles, '{}'),
+		       COALESCE(b.chat_id::text, ''),
+		       COALESCE(b.subagent_run_id::text, ''),
+		       COALESCE(b.profile_id::text, ''),
+		       COALESCE(b.tool_allowlist, '{}')
+		FROM actor_bindings b
+		LEFT JOIN users u ON u.id = b.user_id
+		WHERE b.actor_uid = $1
+		  AND b.revoked_at IS NULL
+		LIMIT 1
+	`, actorUID).Scan(
+		&orgID, &userID, &principalKind, &email, &bindingRole, &userRole,
+		&bindingRoles, &userRoles, &chatID, &subagentRunID, &profileID, &toolAllowlist,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			s.InvalidateActorBinding(actorUID)
+			return nil, errors.New("actor binding not found or revoked")
+		}
+		return nil, err
+	}
+
+	isBot := strings.ToLower(strings.TrimSpace(principalKind)) != "human"
+	var role string
+	var roles []string
+	var teams []string
+	if isBot {
+		role = "bot"
+		roles = mergeUniqueStrings(bindingRoles)
+	} else {
+		role = strings.TrimSpace(bindingRole)
+		if role == "" {
+			role = strings.TrimSpace(userRole)
+		}
+		if userRole == "admin" {
+			role = "admin"
+		}
+		if role == "" {
+			role = "member"
+		}
+		roles = mergeUniqueStrings(bindingRoles, userRoles)
+		if userID != "" && orgID != "" {
+			teams, _ = s.MemberTeams(ctx, orgID, userID)
+		}
+	}
+
+	caller := CallerIdentity{
+		OrgID:         orgID,
+		UserID:        userID,
+		Email:         email,
+		Role:          role,
+		Teams:         teams,
+		Roles:         roles,
+		IsBot:         isBot,
+		ActorUID:      actorUID,
+		ChatID:        chatID,
+		ProfileID:     profileID,
+		SubagentRunID: subagentRunID,
+		ToolAllowlist: cleanStringSlice(toolAllowlist),
+	}
+
+	s.cache.actorMu.Lock()
+	s.cache.actorBindings[actorUID] = actorBindingCacheEntry{
+		caller:    *cloneCallerIdentity(caller),
+		expiresAt: time.Now().Add(s.cache.actorTTL),
+	}
+	s.cache.actorMu.Unlock()
+
+	return cloneCallerIdentity(caller), nil
+}
+
+// RevokeActorBinding revokes an actor_bindings row in PostgreSQL and immediately evicts
+// its in-RAM cache entry.
+func (s *Store) RevokeActorBinding(ctx context.Context, actorUID string) error {
+	actorUID = strings.TrimSpace(actorUID)
+	if actorUID == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE actor_bindings
+		SET revoked_at = COALESCE(revoked_at, now())
+		WHERE actor_uid = $1
+	`, actorUID)
+	s.InvalidateActorBinding(actorUID)
+	return err
 }

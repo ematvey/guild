@@ -460,6 +460,9 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 		}
 
 		for _, dt := range connTools {
+			if !toolAllowedByAllowlist(caller.ToolAllowlist, it.Name, dt.Name) {
+				continue
+			}
 			res := ResolveToolForWinner(it, win, dt)
 			if !res.Allowed {
 				continue
@@ -526,6 +529,9 @@ func (r *MCPRouter) callToolForCaller(
 	}
 	if it == nil || !it.Enabled {
 		return nil, -32602, fmt.Sprintf("unknown or disabled tool %q", namespacedName)
+	}
+	if !toolAllowedByAllowlist(caller.ToolAllowlist, it.Name, rawTool) {
+		return nil, -32602, fmt.Sprintf("tool %q is not permitted by actor tool allowlist", namespacedName)
 	}
 
 	var mc *MemberConnectionRow
@@ -680,6 +686,12 @@ func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, in
 			Available: false, Reason: fmt.Sprintf("integration %q is not enabled", integration),
 		}, nil
 	}
+	if !toolAllowedByAllowlist(caller.ToolAllowlist, it.Name, tool) {
+		return &AppToolCheckResult{
+			Integration: integration, Tool: tool, RawName: tool, IntegrationLabel: it.Label,
+			Available: false, Reason: fmt.Sprintf("tool %q is not permitted by actor tool allowlist", tool),
+		}, nil
+	}
 
 	var mc *MemberConnectionRow
 	prefix := r.store.RolePrefix()
@@ -791,4 +803,39 @@ func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg stri
 		resp["id"] = id
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// toolAllowedByAllowlist restricts exposed/callable tools to caller's ToolAllowlist when non-empty.
+// Entries match "<slug>_<tool>", "<slug>__<tool>", "<slug>.<tool>", "<slug>:<tool>",
+// raw "<tool>", "<slug>:*", "<slug>_*", "<slug>.*", or "*".
+func toolAllowedByAllowlist(allowlist []string, slug, rawTool string) bool {
+	if len(allowlist) == 0 {
+		return true
+	}
+	qualifiedUnderscore := slug + "_" + rawTool
+	qualifiedDoubleUnderscore := slug + "__" + rawTool
+	qualifiedDot := slug + "." + rawTool
+	qualifiedColon := slug + ":" + rawTool
+	wildcardColon := slug + ":*"
+	wildcardUnderscore := slug + "_*"
+	wildcardDot := slug + ".*"
+
+	for _, rawEntry := range allowlist {
+		entry := strings.TrimSpace(rawEntry)
+		if entry == "" {
+			continue
+		}
+		if entry == "*" ||
+			entry == qualifiedUnderscore ||
+			entry == qualifiedDoubleUnderscore ||
+			entry == qualifiedDot ||
+			entry == qualifiedColon ||
+			entry == rawTool ||
+			entry == wildcardColon ||
+			entry == wildcardUnderscore ||
+			entry == wildcardDot {
+			return true
+		}
+	}
+	return false
 }

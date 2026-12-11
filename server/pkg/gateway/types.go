@@ -348,11 +348,16 @@ type LLMModelRouteRow struct {
 
 // CallerIdentity identifies the verified user or bot calling Guild Gateway.
 type CallerIdentity struct {
-	OrgID  string
-	UserID string
-	Email  string
-	Role   string   // "admin" | "member" | "bot"
-	Teams  []string // Keycloak groups synced as Guild Teams
-	Roles  []string // Keycloak OIDC roles (e.g. "mcp:hubspot", "mcp:hubspot:extended")
-	IsBot  bool
+	OrgID         string
+	UserID        string
+	Email         string
+	Role          string   // "admin" | "member" | "bot"
+	Teams         []string // Keycloak groups synced as Guild Teams
+	Roles         []string // Keycloak OIDC roles (e.g. "mcp:hubspot", "mcp:hubspot:extended")
+	IsBot         bool
+	ActorUID      string
+	ChatID        string
+	ProfileID     string
+	SubagentRunID string
+	ToolAllowlist []string
 }

@@ -18,6 +18,8 @@ const (
 	DefaultCacheRefreshInterval = 15 * time.Second
 	// DefaultMemberConnCacheTTL is the short TTL for per-user personal connection status/credentials in RAM.
 	DefaultMemberConnCacheTTL = 30 * time.Second
+	// DefaultActorBindingCacheTTL is the short TTL for active Substrate actor_bindings in RAM.
+	DefaultActorBindingCacheTTL = 30 * time.Second
 )
 
 // CachedProvider holds an upstream LLM provider row alongside its decrypted API key in RAM.
@@ -43,7 +45,13 @@ type memberConnCacheEntry struct {
 	expiresAt time.Time
 }
 
-// RuntimeCache holds the atomic in-RAM RuntimeSnapshot and short-TTL per-member personal connection cache.
+type actorBindingCacheEntry struct {
+	caller    CallerIdentity
+	expiresAt time.Time
+}
+
+// RuntimeCache holds the atomic in-RAM RuntimeSnapshot, short-TTL per-member personal connection cache,
+// and short-TTL active actor_bindings cache.
 type RuntimeCache struct {
 	snapshot  atomic.Pointer[RuntimeSnapshot]
 	refreshMu sync.Mutex
@@ -51,12 +59,18 @@ type RuntimeCache struct {
 	memberMu    sync.RWMutex
 	memberTTL   time.Duration
 	memberConns map[string]memberConnCacheEntry
+
+	actorMu       sync.RWMutex
+	actorTTL      time.Duration
+	actorBindings map[string]actorBindingCacheEntry
 }
 
 func newRuntimeCache() *RuntimeCache {
 	return &RuntimeCache{
-		memberTTL:   DefaultMemberConnCacheTTL,
-		memberConns: make(map[string]memberConnCacheEntry),
+		memberTTL:     DefaultMemberConnCacheTTL,
+		memberConns:   make(map[string]memberConnCacheEntry),
+		actorTTL:      DefaultActorBindingCacheTTL,
+		actorBindings: make(map[string]actorBindingCacheEntry),
 	}
 }
 
@@ -527,4 +541,28 @@ func (s *Store) InvalidateMemberConnections(orgID, userID string) {
 	s.cache.memberMu.Lock()
 	delete(s.cache.memberConns, memberCacheKey(orgID, userID))
 	s.cache.memberMu.Unlock()
+}
+
+// InvalidateActorBinding evicts one cached actor_bindings entry immediately (e.g. on revoke).
+func (s *Store) InvalidateActorBinding(actorUID string) {
+	if actorUID == "" {
+		return
+	}
+	s.cache.actorMu.Lock()
+	delete(s.cache.actorBindings, actorUID)
+	s.cache.actorMu.Unlock()
+}
+
+func cloneCallerIdentity(in CallerIdentity) *CallerIdentity {
+	cp := in
+	if in.Teams != nil {
+		cp.Teams = append([]string(nil), in.Teams...)
+	}
+	if in.Roles != nil {
+		cp.Roles = append([]string(nil), in.Roles...)
+	}
+	if in.ToolAllowlist != nil {
+		cp.ToolAllowlist = append([]string(nil), in.ToolAllowlist...)
+	}
+	return &cp
 }
