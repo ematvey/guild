@@ -55,8 +55,12 @@ func NormalizeSchedule(raw string) (string, error) {
 	if len(strings.Fields(s)) != 5 {
 		return "", errBadRequest("cron schedule must have five fields")
 	}
-	if _, err := cronParser.Parse(s); err != nil {
+	sched, err := cronParser.Parse(s)
+	if err != nil {
 		return "", errBadRequest("invalid cron schedule: " + err.Error())
+	}
+	if sched.Next(time.Now().UTC()).IsZero() {
+		return "", errBadRequest("cron schedule has no future occurrence")
 	}
 	return s, nil
 }
@@ -85,7 +89,11 @@ func NextFireTime(schedule, timezone string, ref time.Time) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	return sched.Next(ref.In(loc)).UTC(), nil
+	next := sched.Next(ref.In(loc))
+	if next.IsZero() {
+		return time.Time{}, errBadRequest("cron schedule has no future occurrence")
+	}
+	return next.UTC(), nil
 }
 
 // ScheduledOccurrenceKey builds the deterministic idempotency key for a scheduled fire instant.

@@ -2792,6 +2792,45 @@ func (r *Runtime) settleTurn(
 	if r.streamSink != nil {
 		r.streamSink.OnLiveDone(cmd.ChatID, cmd.ID, resultEventID)
 	}
+	if r.emitter != nil && r.emitter.Enabled() {
+		trigger := "message"
+		if cmd.Kind == "headless_run" {
+			trigger = "manual"
+		} else if cmd.SubagentRunID != nil && *cmd.SubagentRunID != "" {
+			trigger = "delegation"
+		} else if cmd.Unattended {
+			trigger = "routine"
+		}
+		agentName := ""
+		if profile != nil {
+			agentName = profile.Label
+			if agentName == "" {
+				agentName = profile.Slug
+			}
+		}
+		startedAt := cmd.CreatedAt
+		if startedAt.IsZero() {
+			startedAt = time.Now().UTC()
+		}
+		r.emitter.RecordSpan(telemetry.SpanInput{
+			TraceID:    cmd.ID,
+			SpanID:     cmd.ID,
+			Name:       "invoke_agent",
+			OrgID:      cmd.OrgID,
+			UserID:     cmd.UserID,
+			AgentID:    profileID,
+			AgentName:  agentName,
+			SessionID:  actorUID,
+			ThreadID:   cmd.ChatID,
+			Trigger:    trigger,
+			Status:     outcome.RunStatus,
+			Failed:     outcome.Failed,
+			Input:      cmd.MemberText,
+			Output:     outcome.FinalText,
+			StartedAt:  startedAt,
+			FinishedAt: time.Now().UTC(),
+		})
+	}
 }
 
 // ============================================================================

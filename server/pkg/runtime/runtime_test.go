@@ -29,6 +29,7 @@ import (
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/substrate/subtest"
+	"guild.dev/server/pkg/telemetry"
 	"guild.dev/server/pkg/testutil"
 	"guild.dev/server/pkg/threads"
 )
@@ -2121,4 +2122,49 @@ func TestConfigureSessionIncludesMachineReadAndWriteMCPAndClearsStaleKagentOccup
 			t.Fatalf("expected GetContextOccupancy to return 2048 tokens, got %+v err=%v", occ, err)
 		}
 	})
+}
+
+func TestSettleTurnExportsOTLPSpan(t *testing.T) {
+	received := make(chan string, 4)
+	otlpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		received <- string(body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(otlpSrv.Close)
+
+	emitter := telemetry.NewEmitter(otlpSrv.URL, false, false, nil)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		emitter.Drain(ctx)
+	})
+
+	f := setupRuntimeTest(t, runtime.WithTelemetryEmitter(emitter))
+	ctx := context.Background()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "emit span please",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	select {
+	case payload := <-received:
+		if !strings.Contains(payload, `"invoke_agent"`) {
+			t.Fatalf("expected invoke_agent span in OTLP payload, got: %s", payload)
+		}
+		if !strings.Contains(payload, chat.ID) {
+			t.Fatalf("expected thread id %s in OTLP payload, got: %s", chat.ID, payload)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OTLP span export after turn settlement")
+	}
 }
