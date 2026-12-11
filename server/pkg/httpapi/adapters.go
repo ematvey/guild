@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1246,6 +1247,7 @@ func buildSnapshotProviders(
 	analyticsStore *analytics.Store,
 	liveHub *hub.LiveHub,
 	rt *runtime.Runtime,
+	runtimeStore *runtime.Store,
 	gwClient *gateway.Client,
 ) hub.SnapshotProviders {
 	return hub.SnapshotProviders{
@@ -1313,6 +1315,35 @@ func buildSnapshotProviders(
 				return 0, nil, err
 			}
 			return sum.RequiredMissingCount, raw, nil
+		},
+		WorkProfiles: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+			if runtimeStore == nil || authStore == nil {
+				return json.RawMessage("[]"), nil
+			}
+			u, err := authStore.GetUser(ctx, userID)
+			if err != nil || u == nil {
+				return json.RawMessage("[]"), nil
+			}
+			rows, err := runtimeStore.ListProfiles(ctx, orgID, true)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]runtime.MemberProfileView, 0, len(rows))
+			for _, p := range rows {
+				allowed := len(p.AllowedRoles) == 0 || u.Role == "admin"
+				if !allowed {
+					for _, reqRole := range p.AllowedRoles {
+						if slices.Contains(u.OIDCRoles, reqRole) {
+							allowed = true
+							break
+						}
+					}
+				}
+				if allowed {
+					out = append(out, p.MemberView())
+				}
+			}
+			return json.Marshal(out)
 		},
 		Projects: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, error) {
 			if projectsStore == nil {

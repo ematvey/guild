@@ -342,6 +342,11 @@ pub enum WsServerMsg {
         required_missing_count: u64,
         connections: Vec<serde_json::Value>,
     },
+    /// The member's authorized execution profiles available in Work. Daemons
+    /// tag-peek and ignore it.
+    Profiles {
+        profiles: Vec<serde_json::Value>,
+    },
     /// One chat's tree facts for its header: sent inside the chat's sync
     /// bracket and whenever its title, run status, parent or flags change.
     /// Daemons tag-peek and ignore it.

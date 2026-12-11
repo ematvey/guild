@@ -79,6 +79,7 @@ type ServerFrame struct {
 	Apps                 json.RawMessage `json:"apps,omitempty"`
 	RequiredMissingCount *int            `json:"required_missing_count,omitempty"`
 	Connections          json.RawMessage `json:"connections,omitempty"`
+	Profiles             json.RawMessage `json:"profiles,omitempty"`
 	Tree                 json.RawMessage `json:"tree,omitempty"`
 	User                 json.RawMessage `json:"user,omitempty"`
 
@@ -111,7 +112,7 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		f.Type != "thread_state" && f.Type != "context_usage" && f.Type != "live_frame" &&
 		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" &&
 		f.Type != "activity_run" && f.Type != "activity_list" && f.Type != "activity_conversation" &&
-		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "member_connections" {
+		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "member_connections" && f.Type != "profiles" {
 		return raw, nil
 	}
 	var m map[string]json.RawMessage
@@ -187,6 +188,10 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		}
 		if _, ok := m["connections"]; !ok {
 			m["connections"] = json.RawMessage("[]")
+		}
+	case "profiles":
+		if _, ok := m["profiles"]; !ok {
+			m["profiles"] = json.RawMessage("[]")
 		}
 	}
 	if f.hasNullPayload {
@@ -358,6 +363,7 @@ var DeferredUntilSync = map[string]bool{
 	"machine_list":              false,
 	"workspace_identity":        false,
 	"member_profile":            false,
+	"profiles":                  false,
 	"agent_list":                false,
 	"agent_run":                 false,
 	"activity_run":              false,

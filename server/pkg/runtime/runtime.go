@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -516,13 +517,27 @@ func (t *activeTurn) deliverQuestion(id string, answers [][]string) bool {
 	}
 }
 
+const maxRunStreamEvents = 4096
+
 type runStreamHub struct {
-	mu          sync.Mutex
-	lastSeq     uint64
-	events      []RunStreamEvent
-	subs        map[chan RunStreamEvent]struct{}
-	closed      bool
-	completedAt time.Time // guarded by Runtime.runStreamsMu
+	mu             sync.Mutex
+	lastSeq        uint64
+	events         []RunStreamEvent
+	droppedCount   uint64
+	lastEvictedSeq uint64
+	subs           map[chan RunStreamEvent]struct{}
+	closed         bool
+	completedAt    time.Time // guarded by Runtime.runStreamsMu
+}
+
+func isPinnedRunStreamEvent(ev RunStreamEvent) bool {
+	switch ev.Event {
+	case "approval_request", "approval_decision", "question_request", "question_answer",
+		"completed", "failed", "cancelled", "run_completed", "run_failed", "run_cancelled", "error":
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *Runtime) pruneCompletedRunStreamsLocked(now time.Time) {
@@ -590,9 +605,25 @@ func (r *Runtime) publishRunEvent(runID string, ev RunStreamEvent) {
 	} else {
 		h.lastSeq = ev.Seq
 	}
-	if len(h.events) < 4096 {
-		h.events = append(h.events, ev)
+	if len(h.events) >= maxRunStreamEvents {
+		evictIdx := -1
+		for i, existing := range h.events {
+			if !isPinnedRunStreamEvent(existing) {
+				evictIdx = i
+				break
+			}
+		}
+		if evictIdx < 0 {
+			evictIdx = 0
+		}
+		evicted := h.events[evictIdx]
+		h.events = append(h.events[:evictIdx], h.events[evictIdx+1:]...)
+		h.droppedCount++
+		if evicted.Seq > h.lastEvictedSeq {
+			h.lastEvictedSeq = evicted.Seq
+		}
 	}
+	h.events = append(h.events, ev)
 	for ch := range h.subs {
 		select {
 		case ch <- ev:
@@ -650,6 +681,21 @@ func (r *Runtime) SubscribeRunEvents(runID string, afterSeq uint64) ([]RunStream
 	defer h.mu.Unlock()
 
 	var backlog []RunStreamEvent
+	if h.droppedCount > 0 && afterSeq < h.lastEvictedSeq {
+		var oldestRetainedSeq uint64
+		if len(h.events) > 0 {
+			oldestRetainedSeq = h.events[0].Seq
+		}
+		backlog = append(backlog, RunStreamEvent{
+			Seq:   h.lastEvictedSeq,
+			Event: "resync",
+			Data: map[string]any{
+				"reason":              "replay_buffer_truncated",
+				"dropped_events":      h.droppedCount,
+				"oldest_retained_seq": oldestRetainedSeq,
+			},
+		})
+	}
 	for _, ev := range h.events {
 		if ev.Seq > afterSeq {
 			backlog = append(backlog, ev)
@@ -687,6 +733,17 @@ func (r *Runtime) Submit(ctx context.Context, orgID, userID, chatID string, req 
 	profile, err := r.resolveProfileForSubmit(ctx, orgID, chatID, req.KagentAgent, req.Unattended)
 	if err != nil {
 		return nil, err
+	}
+	if !req.Unattended && profile != nil {
+		if !profile.AvailableInWork {
+			return nil, threads.ErrForbidden(fmt.Sprintf("profile %q is not available in Work", profile.Slug))
+		}
+		if len(profile.AllowedRoles) > 0 {
+			principal := r.resolvePrincipalForSubmit(ctx, orgID, userID)
+			if !principalSatisfiesRoles(principal, profile.AllowedRoles) {
+				return nil, threads.ErrForbidden(fmt.Sprintf("caller is not authorized for profile %q", profile.Slug))
+			}
+		}
 	}
 	var profileID *string
 	if profile != nil {
@@ -3424,6 +3481,41 @@ func (r *Runtime) resolveProfileForTurn(ctx context.Context, cmd *AdmittedTurn, 
 		}
 	}
 	return r.resolveProfileForChat(ctx, binding)
+}
+
+func (r *Runtime) resolvePrincipalForSubmit(ctx context.Context, orgID, userID string) PrincipalInfo {
+	if u := auth.UserFromContext(ctx); u != nil && u.OrgID == orgID && u.ID == userID {
+		p := PrincipalInfo{
+			OrgID:         u.OrgID,
+			UserID:        u.ID,
+			PrincipalKind: "human",
+			Email:         u.Email,
+			Role:          u.Role,
+			OIDCRoles:     u.OIDCRoles,
+		}
+		if p.OIDCRoles == nil && r.store != nil {
+			if dbP, err := r.store.ResolvePrincipal(ctx, orgID, userID); err == nil && dbP != nil {
+				p.OIDCRoles = dbP.OIDCRoles
+			}
+		}
+		return p
+	}
+	if r.principalFn != nil {
+		if p, err := r.principalFn(ctx, orgID, userID); err == nil && p != nil {
+			return *p
+		}
+	}
+	if r.store != nil {
+		if p, err := r.store.ResolvePrincipal(ctx, orgID, userID); err == nil && p != nil {
+			return *p
+		}
+	}
+	return PrincipalInfo{
+		OrgID:         orgID,
+		UserID:        userID,
+		PrincipalKind: "human",
+		Role:          "member",
+	}
 }
 
 func (r *Runtime) resolvePrincipalForTurn(ctx context.Context, cmd *AdmittedTurn) PrincipalInfo {

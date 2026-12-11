@@ -697,7 +697,11 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				string(subBytes), in.AllowedRoles, in.AvailableInWork,
 				in.IsDefaultThread, in.IsDefaultRoutine,
 			))
-			return err
+			if err != nil {
+				return err
+			}
+			notifyPayload, _ := json.Marshal(map[string]string{"org_id": in.OrgID})
+			return db.Notify(ctx, tx, "guild_execution_profiles", string(notifyPayload))
 		}
 
 		out, err = scanProfileRow(tx.QueryRow(ctx, fmt.Sprintf(`
@@ -715,7 +719,11 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			string(subBytes), in.AllowedRoles, in.AvailableInWork,
 			in.IsDefaultThread, in.IsDefaultRoutine,
 		))
-		return err
+		if err != nil {
+			return err
+		}
+		notifyPayload, _ := json.Marshal(map[string]string{"org_id": in.OrgID})
+		return db.Notify(ctx, tx, "guild_execution_profiles", string(notifyPayload))
 	})
 	if err != nil {
 		return nil, err
@@ -725,14 +733,17 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 
 // DeleteProfile deletes a profile in orgID by id.
 func (s *Store) DeleteProfile(ctx context.Context, orgID, id string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM profiles WHERE id = $1::uuid AND org_id = $2::uuid`, id, orgID)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound("no such profile")
-	}
-	return nil
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM profiles WHERE id = $1::uuid AND org_id = $2::uuid`, id, orgID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound("no such profile")
+		}
+		notifyPayload, _ := json.Marshal(map[string]string{"org_id": orgID})
+		return db.Notify(ctx, tx, "guild_execution_profiles", string(notifyPayload))
+	})
 }
 
 // EnsureDefaultProfile idempotently ensures orgID has at least one default Profile.

@@ -173,6 +173,33 @@ func (h *Handler) resolveThreadProfile(ctx context.Context, user *auth.User, pro
 		slug = strings.TrimSpace(*profileSlugPtr)
 	}
 	if pid == "" && slug == "" {
+		if h.store == nil || h.store.Pool() == nil {
+			return "", nil
+		}
+		var (
+			allowedRoles    []string
+			availableInWork bool
+		)
+		err := h.store.Pool().QueryRow(ctx,
+			`SELECT COALESCE(allowed_roles, '{}'), available_in_work
+			 FROM profiles
+			 WHERE org_id = $1::uuid
+			 ORDER BY is_default_thread DESC, available_in_work DESC, created_at ASC
+			 LIMIT 1`,
+			user.OrgID,
+		).Scan(&allowedRoles, &availableInWork)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if !availableInWork {
+			return "", ErrForbidden("default profile is not available in Work")
+		}
+		if !userAllowedForProfile(user, allowedRoles) {
+			return "", ErrForbidden("caller is not authorized for the default profile")
+		}
 		return "", nil
 	}
 	if pid != "" && !crypto.IsUUID(pid) {

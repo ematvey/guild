@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WorkProfileRow } from "../../lib/api/runtime";
+import { applyWorkProfiles, resetWorkProfiles } from "../thread/work-profiles-store";
 import type { AgentRoutine } from "./agents-api";
 import { makeRoutine } from "./test-fixtures";
 
@@ -10,11 +10,6 @@ const chatsApi = vi.hoisted(() => ({
   sendChatNoStream: vi.fn(),
 }));
 vi.mock("../../lib/api/chats", () => chatsApi);
-
-const runtimeApi = vi.hoisted(() => ({
-  listWorkProfiles: vi.fn(async (): Promise<{ profiles: WorkProfileRow[] }> => ({ profiles: [] })),
-}));
-vi.mock("../../lib/api/runtime", () => runtimeApi);
 
 const agentsApi = vi.hoisted(() => ({
   createAgentThread: vi.fn(),
@@ -42,6 +37,7 @@ import { applyRoutineList, clearAgentState } from "./agents-store";
 afterEach(() => {
   cleanup();
   clearAgentState();
+  resetWorkProfiles();
   vi.clearAllMocks();
 });
 
@@ -174,7 +170,7 @@ describe("AgentRoutinesPage (member-owned)", () => {
         updated_at: "2026-01-01T00:00:00Z",
       },
     ];
-    runtimeApi.listWorkProfiles.mockResolvedValue({ profiles });
+    applyWorkProfiles(profiles);
     chatsApi.createChat.mockResolvedValueOnce("chat-routine-2");
     chatsApi.sendChatNoStream.mockResolvedValueOnce(undefined);
     agentsApi.updateMemberRoutine.mockResolvedValueOnce({

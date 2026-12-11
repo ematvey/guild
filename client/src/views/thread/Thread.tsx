@@ -13,7 +13,7 @@ import { Sheet, SheetContent, SheetTitle } from "@guild/ui/components/sheet";
 
 import { readDraft, writeDraft } from "../../lib/drafts";
 import { setPendingThreadProfileId } from "../../lib/api/chats";
-import { listWorkProfiles, type WorkProfileRow } from "../../lib/api/runtime";
+import { useWorkProfiles } from "./work-profiles-store";
 import { HAS_ENGINE, HAS_SHELL } from "../../lib/session";
 import { openExternal } from "../../lib/open-external";
 import { apiUrl, serverUrl } from "../../lib/session";
@@ -248,29 +248,15 @@ function ThreadView(props: ThreadProps) {
   const [pickedProject, setPickedProject] = useState<PickedProject | null>(null);
   const pickedProjectRef = useRef<PickedProject | null>(pickedProject);
   pickedProjectRef.current = pickedProject;
-  const [workProfiles, setWorkProfiles] = useState<WorkProfileRow[]>([]);
+  const { profiles: workProfiles } = useWorkProfiles();
   const [pickedProfileId, setPickedProfileId] = useState<string>("");
   const defaultThreadProfileId = useMemo(() => {
     const def = workProfiles.find((p) => p.is_default_thread) ?? workProfiles[0];
     return def?.id ?? "";
   }, [workProfiles]);
   useEffect(() => {
-    let active = true;
-    void listWorkProfiles()
-      .then((res) => {
-        if (!active) return;
-        const list = Array.isArray(res?.profiles) ? res.profiles : [];
-        setWorkProfiles(list);
-        const def = list.find((p) => p.is_default_thread) ?? list[0];
-        setPickedProfileId((cur) => (cur && list.some((p) => p.id === cur) ? cur : (def?.id ?? "")));
-      })
-      .catch(() => {
-        if (active) setWorkProfiles([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    setPickedProfileId((cur) => (cur && workProfiles.some((p) => p.id === cur) ? cur : defaultThreadProfileId));
+  }, [workProfiles, defaultThreadProfileId]);
   const prevViewChatIdRef = useRef<string | null>(viewChatId);
   useEffect(() => {
     if (prevViewChatIdRef.current !== null && viewChatId === null) {

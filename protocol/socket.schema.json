@@ -52,6 +52,7 @@
     "SkillCatalog": { "$ref": "#/$defs/SkillCatalog" },
     "AppList": { "$ref": "#/$defs/AppList" },
     "MemberConnections": { "$ref": "#/$defs/MemberConnections" },
+    "Profiles": { "$ref": "#/$defs/Profiles" },
     "ChatTreeFrame": { "$ref": "#/$defs/ChatTreeFrame" },
     "ChatRow": { "$ref": "#/$defs/ChatRow" },
     "ContextUsage": { "$ref": "#/$defs/ContextUsage" },
@@ -82,7 +83,7 @@
     "WorkServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "member_connections", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "context_usage"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "member_connections", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "context_usage"]}}}
       ]
     },
     "ControlServerFrame": {
@@ -141,6 +142,7 @@
         { "$ref": "#/$defs/SkillCatalog" },
         { "$ref": "#/$defs/AppList" },
         { "$ref": "#/$defs/MemberConnections" },
+        { "$ref": "#/$defs/Profiles" },
         { "$ref": "#/$defs/ChatTreeFrame" },
         { "$ref": "#/$defs/ChatRow" },
         { "$ref": "#/$defs/ContextUsage" }
@@ -670,6 +672,19 @@
         "connections": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/MemberConnection" }
+        }
+      }
+    },
+    "Profiles": {
+      "description": "The member's authorized Execution Profiles available in Work. Sent on connect, reconnect, role changes, and whenever organization profiles change.",
+      "type": "object",
+      "required": ["type", "profiles"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "profiles" },
+        "profiles": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/WorkProfile" }
         }
       }
     },

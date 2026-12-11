@@ -26,7 +26,8 @@ import { EmptyState } from "@guild/ui/components/empty-state";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { nextRunLabel } from "../../lib/relative-time";
 import { createChat, sendChatNoStream } from "../../lib/api/chats";
-import { listWorkProfiles, type WorkProfileRow } from "../../lib/api/runtime";
+import type { WorkProfileRow } from "../../lib/api/runtime";
+import { useWorkProfiles } from "../thread/work-profiles-store";
 import {
   createAgentThread,
   deleteMemberRoutine,
@@ -207,7 +208,8 @@ export function AgentRoutinesPage({
   onNavigate: (route: AgentsRoute) => void;
   onOpenChat: (chatId: string) => void;
 }) {
-  const [workProfiles, setWorkProfiles] = useState<WorkProfileRow[]>([]);
+  const { profiles: pushedWorkProfiles } = useWorkProfiles();
+  const workProfiles = memberOwned ? pushedWorkProfiles : [];
   const [createProfileId, setCreateProfileId] = useState<string>("");
   const defaultRoutineProfileId =
     (workProfiles.find((p) => p.is_default_routine) ?? workProfiles.find((p) => p.is_default_thread) ?? workProfiles[0])
@@ -215,25 +217,11 @@ export function AgentRoutinesPage({
 
   useEffect(() => {
     if (!memberOwned) {
-      setWorkProfiles([]);
+      setCreateProfileId("");
       return;
     }
-    let active = true;
-    void listWorkProfiles()
-      .then((res) => {
-        if (!active) return;
-        const list = Array.isArray(res?.profiles) ? res.profiles : [];
-        setWorkProfiles(list);
-        const def = list.find((p) => p.is_default_routine) ?? list.find((p) => p.is_default_thread) ?? list[0];
-        setCreateProfileId((cur) => (cur && list.some((p) => p.id === cur) ? cur : (def?.id ?? "")));
-      })
-      .catch(() => {
-        if (active) setWorkProfiles([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [memberOwned]);
+    setCreateProfileId((cur) => (cur && workProfiles.some((p) => p.id === cur) ? cur : defaultRoutineProfileId));
+  }, [memberOwned, workProfiles, defaultRoutineProfileId]);
 
   /** Routines are written in chat: open a fresh thread and hand the agent the
    *  intent, so the schedule, prompt and later changes all live in the

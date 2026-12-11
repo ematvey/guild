@@ -3133,3 +3133,140 @@ func TestCompactEmptySummaryFailsAndPreservesHistory(t *testing.T) {
 		t.Fatalf("history must NOT contain placeholder compaction summary, got: %s", msgStr)
 	}
 }
+
+func TestInterruptedTurnAfterHarnessRestartDoesNotReplayTools(t *testing.T) {
+	dataDir := t.TempDir()
+	store := NewSessionStore(dataDir)
+
+	// Simulate state left on disk if Harness #1 crashed mid-turn:
+	// 1. Session persisted with a dangling assistant tool_call (no tool result yet).
+	// 2. On-disk running turn checkpoint exists, with NO settled turn journal.
+	if err := store.SaveSession(&PersistedSession{
+		SessionID:        "sess-restart-1",
+		BaseSystemPrompt: "Be helpful.",
+		ModelRoute:       "test-model",
+		Messages: []ChatMessage{
+			{Role: "user", Text: "Deploy to prod"},
+			{
+				Role: "assistant",
+				ToolCalls: []LLMToolCall{{
+					ID:       "call-dangling-1",
+					Type:     "function",
+					Function: LLMFunctionCall{Name: "deploy_prod", Arguments: `{}`},
+				}},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	if err := store.SaveTurnRunningCheckpoint("turn-interrupted-1"); err != nil {
+		t.Fatalf("SaveTurnRunningCheckpoint: %v", err)
+	}
+
+	var llmCalls atomic.Int32
+	var turn2Msgs []map[string]any
+	llm := newMockLLMServer(t, func(w http.ResponseWriter, _ *http.Request, req capturedLLMReq) {
+		llmCalls.Add(1)
+		turn2Msgs = req.Messages
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSEEvent(w, map[string]any{
+			"model": "test-model",
+			"choices": []map[string]any{{
+				"index":         0,
+				"delta":         map[string]any{"content": "Recovered cleanly on next turn."},
+				"finish_reason": "stop",
+			}},
+		})
+		writeSSEDone(w)
+	})
+
+	// Boot fresh Harness #2 on the same dataDir (empty in-memory turns map).
+	env := startTestHarness(t, dataDir, 128000)
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-restart-1",
+		BaseSystemPrompt: "Be helpful.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	// Reconnect with the SAME turn_id and resume_after_seq=5 (as guild-server does after restart).
+	stream, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn(reconnect): %v", err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:         "turn-interrupted-1",
+				UserText:       "Deploy to prod",
+				ResumeAfterSeq: 5,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send StartTurn: %v", err)
+	}
+	_ = stream.CloseSend()
+
+	var tc *harnesspb.TurnCompleted
+	for {
+		f, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
+		if c := f.GetTurnCompleted(); c != nil {
+			tc = c
+		}
+	}
+	if tc == nil || tc.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_FAILED {
+		t.Fatalf("expected interrupted turn to fail with TURN_STATUS_FAILED, got %+v", tc)
+	}
+	if tc.GetErrorCode() != "turn_interrupted_by_restart" {
+		t.Fatalf("expected error_code=turn_interrupted_by_restart, got %+v", tc)
+	}
+	if llmCalls.Load() != 0 {
+		t.Fatalf("expected 0 LLM calls when reconnecting to interrupted turn, got %d", llmCalls.Load())
+	}
+
+	// Next brand-new turn MUST succeed cleanly with dangling tool_call repaired in history!
+	stream2, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn(turn-2): %v", err)
+	}
+	if err := stream2.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:   "turn-fresh-2",
+				UserText: "Check status",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send turn-2: %v", err)
+	}
+	_ = stream2.CloseSend()
+	var tc2 *harnesspb.TurnCompleted
+	for {
+		f, err := stream2.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Recv turn-2: %v", err)
+		}
+		if c := f.GetTurnCompleted(); c != nil {
+			tc2 = c
+		}
+	}
+	if tc2 == nil || tc2.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("expected turn-2 to succeed after repairing dangling tool call, got %+v", tc2)
+	}
+	rawMsgs, _ := json.Marshal(turn2Msgs)
+	if !strings.Contains(string(rawMsgs), `"tool_call_id":"call-dangling-1"`) {
+		t.Fatalf("expected repaired synthetic tool response for call-dangling-1 in turn-2 history, got: %s", string(rawMsgs))
+	}
+}

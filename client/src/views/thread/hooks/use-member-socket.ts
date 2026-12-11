@@ -38,6 +38,7 @@ import {
 import { applyOrgEvent, applySkillCatalog } from "../../skills/skills-store";
 import { applyAppList } from "../../apps/apps-store";
 import { applyMemberConnections } from "../../connections/connections-store";
+import { applyWorkProfiles } from "../work-profiles-store";
 
 /** The send path the socket settles: the outgoing queue and the user
  *  message ids the server has echoed. */
@@ -230,6 +231,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
       onAppList: applyAppList,
       onMemberConnections: applyMemberConnections,
+      onProfiles: applyWorkProfiles,
       onOrgEvent: applyOrgEvent,
       onChatTree: (tree) => live().applyChatTree(tree),
       onArchivedThreadList: (next) => archivedChatsStore.set(next),

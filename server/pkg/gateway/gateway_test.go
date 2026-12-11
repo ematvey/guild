@@ -411,7 +411,16 @@ func TestGatewayEndToEnd(t *testing.T) {
 	if err := json.NewDecoder(startResp.Body).Decode(&startOut); err != nil {
 		t.Fatalf("decode start: %v", err)
 	}
+	var oauthNonceCookie *http.Cookie
+	for _, c := range startResp.Cookies() {
+		if c.Name == gateway.OAuthBrowserNonceCookie {
+			oauthNonceCookie = c
+		}
+	}
 	startResp.Body.Close()
+	if oauthNonceCookie == nil || oauthNonceCookie.Value == "" || !oauthNonceCookie.HttpOnly {
+		t.Fatalf("expected HttpOnly %s cookie from oauth/start, got %+v", gateway.OAuthBrowserNonceCookie, oauthNonceCookie)
+	}
 	parsedAuthURL, err := url.Parse(startOut.AuthorizeURL)
 	if err != nil {
 		t.Fatalf("parse auth url %q: %v", startOut.AuthorizeURL, err)
@@ -421,15 +430,40 @@ func TestGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("missing PKCE/state in %s", startOut.AuthorizeURL)
 	}
 
-	// Callback without following redirect.
+	// Callback without the browser nonce cookie MUST be rejected with session_mismatch.
 	noRedirectClient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	cbResp, err := noRedirectClient.Get(gwSrv.URL + "/oauth/mcp/callback?code=auth-code-xyz&state=" + url.QueryEscape(state))
+	badCbResp, err := noRedirectClient.Get(gwSrv.URL + "/oauth/mcp/callback?code=auth-code-xyz&state=" + url.QueryEscape(state))
+	if err != nil {
+		t.Fatalf("oauth callback without cookie: %v", err)
+	}
+	badCbResp.Body.Close()
+	if !strings.Contains(badCbResp.Header.Get("Location"), "oauth_error=session_mismatch") {
+		t.Fatalf("expected session_mismatch redirect without cookie, got Location=%q", badCbResp.Header.Get("Location"))
+	}
+
+	// Callback WITH the initiating browser's nonce cookie succeeds and clears the cookie.
+	cbReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, gwSrv.URL+"/oauth/mcp/callback?code=auth-code-xyz&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(oauthNonceCookie)
+	cbResp, err := noRedirectClient.Do(cbReq)
 	if err != nil {
 		t.Fatalf("oauth callback: %v", err)
 	}
+	cbCookies := cbResp.Cookies()
 	cbResp.Body.Close()
 	if cbResp.StatusCode != http.StatusFound {
 		t.Fatalf("expected 302 from oauth callback, got %d", cbResp.StatusCode)
+	}
+	if !strings.Contains(cbResp.Header.Get("Location"), "connected=tracker") {
+		t.Fatalf("expected connected=tracker redirect, got Location=%q", cbResp.Header.Get("Location"))
+	}
+	cleared := false
+	for _, c := range cbCookies {
+		if c.Name == gateway.OAuthBrowserNonceCookie && c.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatalf("expected %s cookie to be cleared on callback, got %+v", gateway.OAuthBrowserNonceCookie, cbCookies)
 	}
 
 	// Alice now has required_missing_count == 0.
@@ -3565,5 +3599,178 @@ func TestLLMProxyInjectsIncludeUsageForPassThroughOpenAIStream(t *testing.T) {
 	}
 	if !strings.Contains(sseBodyExplicit, `"prompt_tokens":320`) {
 		t.Fatalf("expected usage chunk to be forwarded when caller explicitly requested include_usage=true, got: %s", sseBodyExplicit)
+	}
+}
+
+func TestOAuthBrowserBindingBlocksLoginCSRFViaProxy(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	var tokenCalls atomic.Int32
+	oauthProvider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/token" {
+			http.NotFound(w, r)
+			return
+		}
+		tokenCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "victim-provider-access-token",
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+		})
+	}))
+	t.Cleanup(oauthProvider.Close)
+
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "crm",
+		Kind:    "custom",
+		Label:   "CRM",
+		Mode:    "per_user_oauth",
+		URL:     oauthProvider.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &gateway.MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			AudienceMode: "org",
+			Ceiling:      "write",
+			OAuthConfig: &gateway.OAuthClientConfig{
+				AuthorizationURL:    oauthProvider.URL + "/authorize",
+				TokenURL:            oauthProvider.URL + "/token",
+				ClientID:            "crm-client-id",
+				Scopes:              []string{"read"},
+				StaticOAuthRequired: true,
+			},
+			Secrets: map[string]string{
+				"oauth_client_secret": "crm-client-secret",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("upsert crm: %v", err)
+	}
+
+	const internalKey = "gw-csrf-proxy-key"
+	gwSrv := httptest.NewServer(gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  internalKey,
+		PublicOrigin: "http://localhost",
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	}))
+	t.Cleanup(gwSrv.Close)
+
+	// Simulate guild-server proxying /api/v1/connections/{slug}/oauth/start & /oauth/mcp/callback.
+	gwClient := gateway.NewClient(gwSrv.URL, internalKey, "http://localhost")
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/connections/") {
+			suffix := strings.TrimPrefix(r.URL.Path, "/api/v1/connections")
+			gwClient.ProxyRequest(w, r, "/api/v1/gateway/connections"+suffix, &gateway.CallerIdentity{
+				OrgID:  org.orgID,
+				UserID: org.aliceID,
+				Email:  "alice@example.com",
+				Role:   "member",
+			})
+			return
+		}
+		if r.URL.Path == "/oauth/mcp/callback" {
+			gwClient.ProxyRequest(w, r, "/oauth/mcp/callback", nil)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	// 1. Attacker initiates OAuth through guild-server proxy -> receives Set-Cookie guild_oauth_nonce.
+	startResp, err := http.Post(proxySrv.URL+"/api/v1/connections/crm/oauth/start", "application/json", strings.NewReader(`{"return_to":"/connections"}`))
+	if err != nil {
+		t.Fatalf("POST oauth/start: %v", err)
+	}
+	var startOut map[string]any
+	if err := json.NewDecoder(startResp.Body).Decode(&startOut); err != nil {
+		t.Fatalf("decode start: %v", err)
+	}
+	var attackerCookie *http.Cookie
+	for _, c := range startResp.Cookies() {
+		if c.Name == gateway.OAuthBrowserNonceCookie {
+			attackerCookie = c
+		}
+	}
+	startResp.Body.Close()
+	if attackerCookie == nil || attackerCookie.Value == "" || !attackerCookie.HttpOnly || attackerCookie.Path != "/oauth/mcp/callback" {
+		t.Fatalf("expected HttpOnly %s cookie with Path=/oauth/mcp/callback, got %+v", gateway.OAuthBrowserNonceCookie, attackerCookie)
+	}
+	if _, leaked := startOut["browser_nonce"]; leaked {
+		t.Fatalf("browser_nonce must NOT be leaked in JSON response: %+v", startOut)
+	}
+	authURLStr, _ := startOut["authorize_url"].(string)
+	parsedAuth, err := url.Parse(authURLStr)
+	if err != nil {
+		t.Fatalf("parse authorize_url: %v", err)
+	}
+	state := parsedAuth.Query().Get("state")
+
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	// 2. Victim browser with NO cookie or DIFFERENT cookie hits callback -> rejected BEFORE token exchange, no DB credentials written!
+	for _, cookie := range []*http.Cookie{
+		nil,
+		{Name: gateway.OAuthBrowserNonceCookie, Value: "victim-different-browser-nonce"},
+	} {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, proxySrv.URL+"/oauth/mcp/callback?code=victim-code&state="+url.QueryEscape(state), nil)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		resp, err := noRedirect.Do(req)
+		if err != nil {
+			t.Fatalf("victim callback: %v", err)
+		}
+		resp.Body.Close()
+		if !strings.Contains(resp.Header.Get("Location"), "oauth_error=session_mismatch") {
+			t.Fatalf("expected session_mismatch redirect for victim cookie=%v, got Location=%q", cookie, resp.Header.Get("Location"))
+		}
+	}
+	if tokenCalls.Load() != 0 {
+		t.Fatalf("expected 0 token endpoint calls on login-CSRF attempts, got %d", tokenCalls.Load())
+	}
+	var connCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM member_integration_connections WHERE org_id = $1::uuid AND user_id = $2::uuid AND integration_name = 'crm'`, org.orgID, org.aliceID).Scan(&connCount); err != nil {
+		t.Fatalf("query member_integration_connections: %v", err)
+	}
+	if connCount != 0 {
+		t.Fatalf("expected 0 saved member connections after rejected callbacks, got %d", connCount)
+	}
+
+	// 3. Initiating browser with matching cookie completes OAuth cleanly and clears the cookie!
+	okReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, proxySrv.URL+"/oauth/mcp/callback?code=alice-code&state="+url.QueryEscape(state), nil)
+	okReq.AddCookie(attackerCookie)
+	okResp, err := noRedirect.Do(okReq)
+	if err != nil {
+		t.Fatalf("valid callback: %v", err)
+	}
+	okCookies := okResp.Cookies()
+	okResp.Body.Close()
+	if !strings.Contains(okResp.Header.Get("Location"), "connected=crm") {
+		t.Fatalf("expected connected=crm redirect, got Location=%q", okResp.Header.Get("Location"))
+	}
+	if tokenCalls.Load() != 1 {
+		t.Fatalf("expected 1 token exchange call for valid browser, got %d", tokenCalls.Load())
+	}
+	cleared := false
+	for _, c := range okCookies {
+		if c.Name == gateway.OAuthBrowserNonceCookie && c.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatalf("expected %s cookie cleared after callback, got %+v", gateway.OAuthBrowserNonceCookie, okCookies)
 	}
 }

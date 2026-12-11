@@ -231,6 +231,88 @@ func sanitizeTurnFileName(turnID string) string {
 	return safe + ".jsonl"
 }
 
+func sanitizeTurnCheckpointName(turnID string) string {
+	base := strings.TrimSuffix(sanitizeTurnFileName(turnID), ".jsonl")
+	return base + ".running.json"
+}
+
+type turnCheckpoint struct {
+	TurnID    string `json:"turn_id"`
+	Status    string `json:"status"`
+	StartedAt string `json:"started_at"`
+}
+
+// SaveTurnRunningCheckpoint atomically writes an on-disk running checkpoint for turnID
+// before turn execution starts so a harness crash/restart mid-turn is distinguishable
+// from a fresh execution and never replays side-effecting tool calls.
+func (s *SessionStore) SaveTurnRunningCheckpoint(turnID string) error {
+	if s.dataDir == "" || turnID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dir := s.turnsDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create turns dir: %w", err)
+	}
+	raw, err := json.Marshal(turnCheckpoint{
+		TurnID:    turnID,
+		Status:    "running",
+		StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, "running.tmp.*")
+	if err != nil {
+		return fmt.Errorf("create temp turn checkpoint: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	dest := filepath.Join(dir, sanitizeTurnCheckpointName(turnID))
+	if err := os.Rename(tmpPath, dest); err != nil {
+		return fmt.Errorf("rename turn checkpoint: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+// HasTurnRunningCheckpoint reports whether turnID has an unresolved on-disk running checkpoint.
+func (s *SessionStore) HasTurnRunningCheckpoint(turnID string) (bool, error) {
+	if s.dataDir == "" || turnID == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	path := filepath.Join(s.turnsDir(), sanitizeTurnCheckpointName(turnID))
+	_, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // SaveTurnJournal atomically persists all frames for turnID under <dataDir>/turns/<turn_id>.jsonl.
 func (s *SessionStore) SaveTurnJournal(turnID string, frames []*harnesspb.ServerFrame) error {
 	if s.dataDir == "" || turnID == "" {
@@ -289,6 +371,7 @@ func (s *SessionStore) SaveTurnJournal(turnID string, frames []*harnesspb.Server
 		return fmt.Errorf("rename turn journal: %w", err)
 	}
 	cleanup = false
+	_ = os.Remove(filepath.Join(dir, sanitizeTurnCheckpointName(turnID)))
 
 	s.pruneTurnsLocked(dir)
 	return nil

@@ -33,6 +33,7 @@ type SnapshotProviders struct {
 	Machines             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
+	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Agents               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Routines             func(ctx context.Context, orgID, userID, agentID string) (json.RawMessage, error)
 	MemberRoutines       func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -226,6 +227,15 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember, prevUser, newUser *auth.User) {
 	if member == nil || newUser == nil {
 		return
+	}
+	// Refresh member's authorized Work execution profiles on any role / OIDC-role change.
+	if f.providers.WorkProfiles != nil && sinkAllows(member.Sink, "profiles") {
+		if raw, err := f.providers.WorkProfiles(ctx, member.OrgID, member.UserID); err == nil {
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			member.Sink.Send(ServerFrame{Type: "profiles", Profiles: raw})
+		}
 	}
 	wasAdmin := prevUser != nil && prevUser.Role == "admin"
 	nowAdmin := newUser.Role == "admin"
@@ -523,6 +533,18 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 					if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
 						f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
 					}
+				}
+			}
+		}
+	case "guild_execution_profiles":
+		orgID := parseOrgNotifyPayload(payload)
+		if orgID != "" && f.providers.WorkProfiles != nil {
+			for _, uid := range f.hub.MemberUsersOfOrg(orgID) {
+				if raw, err := f.providers.WorkProfiles(ctx, orgID, uid); err == nil {
+					if len(raw) == 0 {
+						raw = json.RawMessage("[]")
+					}
+					f.sendToUser(uid, ServerFrame{Type: "profiles", Profiles: raw})
 				}
 			}
 		}
@@ -917,6 +939,14 @@ func (f *FeedForwarder) pushWorkspaceParts(ctx context.Context, orgID, userID st
 					f.sendToUser(userID, ServerFrame{Type: "member_profile", User: raw})
 				}
 			}
+			if f.providers.WorkProfiles != nil && orgID != "" {
+				if raw, err := f.providers.WorkProfiles(ctx, orgID, userID); err == nil {
+					if len(raw) == 0 {
+						raw = json.RawMessage("[]")
+					}
+					f.sendToUser(userID, ServerFrame{Type: "profiles", Profiles: raw})
+				}
+			}
 		case "identity":
 			for _, sink := range f.hub.MemberSinksOfUser(userID) {
 				f.pushWorkspaceIdentityToSink(ctx, orgID, sink)
@@ -1025,6 +1055,14 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 				RequiredMissingCount: &m,
 				Connections:          conns,
 			})
+		}
+	}
+	if f.providers.WorkProfiles != nil && sinkAllows(sink, "profiles") {
+		if raw, err := f.providers.WorkProfiles(ctx, member.OrgID, member.UserID); err == nil {
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "profiles", Profiles: raw})
 		}
 	}
 	if f.providers.Agents != nil && sinkAllows(sink, "agent_list") {

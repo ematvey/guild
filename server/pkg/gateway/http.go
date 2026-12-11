@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -630,12 +631,31 @@ func (s *Server) handleStartOAuth(w http.ResponseWriter, r *http.Request, c *Cal
 		}
 		origin = scheme + "://" + r.Host
 	}
-	authURL, err := s.oauth.StartOAuth(r.Context(), c.OrgID, c.UserID, r.PathValue("slug"), origin, body.ReturnTo)
+	authURL, browserNonce, err := s.oauth.StartOAuth(r.Context(), c.OrgID, c.UserID, r.PathValue("slug"), origin, body.ReturnTo)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "oauth_start_failed", err.Error())
 		return
 	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     OAuthBrowserNonceCookie,
+		Value:    browserNonce,
+		Path:     oauthCallbackPath,
+		MaxAge:   int(oauthStateTTL.Seconds()),
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isSecureOAuthCookie(r, origin, s.cfg.PublicOrigin),
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"authorize_url": authURL})
+}
+
+func isSecureOAuthCookie(r *http.Request, origin, publicOrigin string) bool {
+	if r != nil && (r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")) {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(origin)), "https://") {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(publicOrigin)), "https://")
 }
 
 func (s *Server) handleSaveMemberToken(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
@@ -717,7 +737,24 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 	oauthErr := r.URL.Query().Get("error")
-	returnTo, slug, orgID, userID, err := s.oauth.CompleteOAuth(r.Context(), state, code, oauthErr)
+	var browserNonce string
+	if c, err := r.Cookie(OAuthBrowserNonceCookie); err == nil && c != nil {
+		browserNonce = c.Value
+	}
+	if browserNonce == "" {
+		browserNonce = strings.TrimSpace(r.Header.Get("X-Guild-OAuth-Nonce"))
+	}
+	// Always clear the single-use browser binding cookie immediately on callback.
+	http.SetCookie(w, &http.Cookie{
+		Name:     OAuthBrowserNonceCookie,
+		Value:    "",
+		Path:     oauthCallbackPath,
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isSecureOAuthCookie(r, r.Header.Get("X-Guild-Public-Origin"), s.cfg.PublicOrigin),
+	})
+	returnTo, slug, orgID, userID, err := s.oauth.CompleteOAuth(r.Context(), state, code, oauthErr, browserNonce)
 	if returnTo == "" {
 		returnTo = "/connections"
 	}
@@ -726,7 +763,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		sep = "&"
 	}
 	if err != nil {
-		http.Redirect(w, r, returnTo+sep+"oauth_error="+err.Error()+"&integration="+slug, http.StatusFound)
+		http.Redirect(w, r, returnTo+sep+"oauth_error="+url.QueryEscape(err.Error())+"&integration="+url.QueryEscape(slug), http.StatusFound)
 		return
 	}
 	if orgID != "" && userID != "" && slug != "" {
@@ -736,7 +773,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			cancel()
 		}
 	}
-	http.Redirect(w, r, returnTo+sep+"connected="+slug, http.StatusFound)
+	http.Redirect(w, r, returnTo+sep+"connected="+url.QueryEscape(slug), http.StatusFound)
 }
 
 // --- Admin Control Center handlers ---

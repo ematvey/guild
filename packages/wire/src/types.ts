@@ -32,6 +32,7 @@ import type {
   ToolCall,
   ToolKind,
   UserInfo,
+  WorkProfile,
 } from "./rest.js";
 
 export type { Chat, EventRow, Json, MachineInfo, Project, SubagentNode, ThreadEventRow, ToolCall, ToolKind };
@@ -222,6 +223,8 @@ export type ServerFrame =
       required_missing_count: number;
       connections: MemberConnection[];
     }
+  /** The member's authorized Execution Profiles available in Work. */
+  | { type: "profiles"; profiles: WorkProfile[] }
   | { type: "chat_tree"; chat_id: Uuid; tree: ChatTree }
   /** One active-list row changed in place: replace it by id. Sent only to
    *  sockets that connected with `features=chat_row`. */

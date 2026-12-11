@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -20,9 +21,11 @@ import (
 )
 
 const (
-	oauthStateVersion   = "v1."
-	oauthStateTTL       = 10 * time.Minute
-	oauthStateClockSkew = 10 * time.Second
+	oauthStateVersion       = "v1."
+	oauthStateTTL           = 10 * time.Minute
+	oauthStateClockSkew     = 10 * time.Second
+	OAuthBrowserNonceCookie = "guild_oauth_nonce"
+	oauthCallbackPath       = "/oauth/mcp/callback"
 )
 
 // MemberOAuthBundle is stored AES-256-GCM encrypted in member_integration_connections.oauth_enc.
@@ -51,9 +54,10 @@ type pendingOAuthState struct {
 	DCRClientSecret string `json:"dcr_client_secret,omitempty"`
 	TokenURL        string `json:"token_url"`
 	Resource        string `json:"resource,omitempty"`
-	RedirectURI     string `json:"redirect_uri"`
-	ReturnTo        string `json:"return_to,omitempty"`
-	Exp             int64  `json:"exp"`
+	RedirectURI      string `json:"redirect_uri"`
+	ReturnTo         string `json:"return_to,omitempty"`
+	BrowserNonceHash string `json:"browser_nonce_hash,omitempty"`
+	Exp              int64  `json:"exp"`
 }
 
 // OAuthManager coordinates per-user OAuth 2.1 (PKCE + DCR or Static OAuth) and token refresh.
@@ -174,27 +178,35 @@ func pkceChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+func hashOAuthNonce(nonce string) string {
+	sum := sha256.Sum256([]byte(nonce))
+	return hex.EncodeToString(sum[:])
+}
+
 // StartOAuth begins an OAuth 2.1 PKCE authorization flow (Static OAuth or Dynamic Client Registration)
 // for a Member connecting their personal account to an Integration.
+// It returns the provider authorizeURL and a cryptographically random browserNonce whose SHA-256
+// hash is bound inside the encrypted state parameter so callbacks can only be completed by the
+// browser that initiated the flow.
 func (m *OAuthManager) StartOAuth(
 	ctx context.Context,
 	orgID, userID, integrationName, reqOrigin, returnTo string,
-) (authorizeURL string, err error) {
+) (authorizeURL string, browserNonce string, err error) {
 	it, err := m.store.CachedIntegration(ctx, orgID, integrationName)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if it == nil || !it.Enabled {
-		return "", errors.New("integration is not enabled")
+		return "", "", errors.New("integration is not enabled")
 	}
 	if !integrationAllowsMemberAuth(it) {
-		return "", errors.New("This integration only supports shared organization connections")
+		return "", "", errors.New("This integration only supports shared organization connections")
 	}
 	if !it.MemberAuth.Enabled {
-		return "", errors.New("integration does not have personal authentication enabled")
+		return "", "", errors.New("integration does not have personal authentication enabled")
 	}
 	if it.MemberAuth.Method == "personal_token" {
-		return "", errors.New("integration uses personal access tokens rather than OAuth")
+		return "", "", errors.New("integration uses personal access tokens rather than OAuth")
 	}
 	targetURL := firstNonEmpty(it.MemberAuth.URLOverride, it.URL)
 	oauthCfg := it.MemberAuth.OAuthConfig
@@ -202,7 +214,7 @@ func (m *OAuthManager) StartOAuth(
 		oauthCfg = it.OAuthConfig
 	}
 	if targetURL == "" && oauthCfg.AuthorizationURL == "" {
-		return "", errors.New("integration has no upstream URL or OAuth authorization endpoint configured")
+		return "", "", errors.New("integration has no upstream URL or OAuth authorization endpoint configured")
 	}
 
 	redirectURI := m.callbackURL(reqOrigin)
@@ -215,10 +227,10 @@ func (m *OAuthManager) StartOAuth(
 	if authEndpoint == "" || tokenEndpoint == "" {
 		meta, derr := mcp.DiscoverOAuth(ctx, targetURL, m.mcpClient, m.policy)
 		if derr != nil {
-			return "", fmt.Errorf("discover OAuth metadata: %w", derr)
+			return "", "", fmt.Errorf("discover OAuth metadata: %w", derr)
 		}
 		if meta == nil {
-			return "", errors.New("MCP server does not require OAuth; use shared mode instead")
+			return "", "", errors.New("MCP server does not require OAuth; use shared mode instead")
 		}
 		if authEndpoint == "" {
 			authEndpoint = meta.AuthorizationEndpoint
@@ -238,10 +250,10 @@ func (m *OAuthManager) StartOAuth(
 	dcrClientSecret := ""
 	if !staticClient {
 		if it.MemberAuth.Method == "oauth_static" || oauthCfg.StaticOAuthRequired {
-			return "", errors.New("administrator must configure static OAuth client credentials before connecting")
+			return "", "", errors.New("administrator must configure static OAuth client credentials before connecting")
 		}
 		if regEndpoint == "" {
-			return "", errors.New("OAuth server does not advertise dynamic client registration; configure static client_id")
+			return "", "", errors.New("OAuth server does not advertise dynamic client registration; configure static client_id")
 		}
 		regResp, err := mcp.OAuthPostJSON(ctx, regEndpoint, map[string]any{
 			"client_name":                "Guild Gateway (" + it.Label + ")",
@@ -251,38 +263,40 @@ func (m *OAuthManager) StartOAuth(
 			"token_endpoint_auth_method": "none",
 		}, m.httpClient, m.policy)
 		if err != nil {
-			return "", fmt.Errorf("OAuth dynamic client registration failed: %w", err)
+			return "", "", fmt.Errorf("OAuth dynamic client registration failed: %w", err)
 		}
 		clientID, _ = regResp["client_id"].(string)
 		dcrClientSecret, _ = regResp["client_secret"].(string)
 		if clientID == "" {
-			return "", errors.New("OAuth registration response missing client_id")
+			return "", "", errors.New("OAuth registration response missing client_id")
 		}
 	}
 
 	verifier := randomURLToken(32)
+	browserNonce = randomURLToken(32)
 	statePayload := pendingOAuthState{
-		OrgID:           orgID,
-		UserID:          userID,
-		IntegrationName: it.Name,
-		CodeVerifier:    verifier,
-		ClientID:        clientID,
-		StaticClient:    staticClient,
-		DCRClientSecret: dcrClientSecret,
-		TokenURL:        tokenEndpoint,
-		Resource:        resource,
-		RedirectURI:     redirectURI,
-		ReturnTo:        returnTo,
-		Exp:             m.nowTime().Add(oauthStateTTL).Unix(),
+		OrgID:            orgID,
+		UserID:           userID,
+		IntegrationName:  it.Name,
+		CodeVerifier:     verifier,
+		ClientID:         clientID,
+		StaticClient:     staticClient,
+		DCRClientSecret:  dcrClientSecret,
+		TokenURL:         tokenEndpoint,
+		Resource:         resource,
+		RedirectURI:      redirectURI,
+		ReturnTo:         returnTo,
+		BrowserNonceHash: hashOAuthNonce(browserNonce),
+		Exp:              m.nowTime().Add(oauthStateTTL).Unix(),
 	}
 	stateToken, err := m.encryptState(statePayload)
 	if err != nil {
-		return "", fmt.Errorf("encrypt OAuth state: %w", err)
+		return "", "", fmt.Errorf("encrypt OAuth state: %w", err)
 	}
 
 	u, err := url.Parse(authEndpoint)
 	if err != nil {
-		return "", fmt.Errorf("invalid authorization endpoint: %w", err)
+		return "", "", fmt.Errorf("invalid authorization endpoint: %w", err)
 	}
 	q := u.Query()
 	q.Set("response_type", "code")
@@ -298,13 +312,13 @@ func (m *OAuthManager) StartOAuth(
 		q.Set("resource", resource)
 	}
 	u.RawQuery = q.Encode()
-	return u.String(), nil
+	return u.String(), browserNonce, nil
 }
 
-// CompleteOAuth decrypts and verifies the encrypted OAuth state, exchanges the authorization code for tokens,
-// stores the encrypted bundle in member_integration_connections, and returns the redirect path,
-// integration slug, orgID, and userID.
-func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oauthErr string) (returnTo string, integrationName string, orgID string, userID string, err error) {
+// CompleteOAuth decrypts and verifies the encrypted OAuth state and initiating browser nonce,
+// exchanges the authorization code for tokens, stores the encrypted bundle in
+// member_integration_connections, and returns the redirect path, integration slug, orgID, and userID.
+func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oauthErr, browserNonce string) (returnTo string, integrationName string, orgID string, userID string, err error) {
 	if stateToken == "" {
 		return "", "", "", "", errors.New("missing OAuth state")
 	}
@@ -315,6 +329,11 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 	returnTo = st.ReturnTo
 	if returnTo == "" || !strings.HasPrefix(returnTo, "/") || strings.HasPrefix(returnTo, "//") {
 		returnTo = "/connections"
+	}
+	browserNonce = strings.TrimSpace(browserNonce)
+	if st.BrowserNonceHash == "" || browserNonce == "" ||
+		subtle.ConstantTimeCompare([]byte(hashOAuthNonce(browserNonce)), []byte(st.BrowserNonceHash)) != 1 {
+		return returnTo, st.IntegrationName, "", "", errors.New("session_mismatch")
 	}
 	if oauthErr != "" {
 		_ = m.store.UpsertMemberConnection(ctx, st.OrgID, st.UserID, st.IntegrationName, "error", "", oauthErr, nil, nil)

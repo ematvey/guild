@@ -783,6 +783,7 @@ func NewApp(
 		analyticsStore,
 		liveHub,
 		rt,
+		rtStore,
 		gwClient,
 	)
 	feed := hub.NewFeedForwarder(liveHub, threadsStore, opt.notifyHub, providers, logger)

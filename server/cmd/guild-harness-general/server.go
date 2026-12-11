@@ -286,7 +286,7 @@ func (s *HarnessServer) RunTurn(stream grpc.BidiStreamingServer[harnesspb.Client
 			turnID = "turn-" + uuid.NewString()
 		}
 		resumeAfterSeq = st.GetResumeAfterSeq()
-		turn, replayedDisk = s.getOrStartTurn(turnID, func(t *turnExecution) {
+		turn, replayedDisk = s.getOrStartTurn(turnID, resumeAfterSeq, func(t *turnExecution) {
 			s.executeTurn(t, st, traceHeaders)
 		})
 
@@ -297,7 +297,7 @@ func (s *HarnessServer) RunTurn(stream grpc.BidiStreamingServer[harnesspb.Client
 			turnID = "compact-" + uuid.NewString()
 		}
 		resumeAfterSeq = cs.GetResumeAfterSeq()
-		turn, replayedDisk = s.getOrStartTurn(turnID, func(t *turnExecution) {
+		turn, replayedDisk = s.getOrStartTurn(turnID, resumeAfterSeq, func(t *turnExecution) {
 			s.executeCompaction(t, cs, traceHeaders)
 		})
 
@@ -356,6 +356,14 @@ func (s *HarnessServer) ResumeStream(req *harnesspb.ResumeStreamRequest, stream 
 	if err != nil {
 		return status.Errorf(codes.Internal, "load turn journal: %v", err)
 	}
+	if len(frames) == 0 || !hasTerminalTurnFrame(frames) {
+		s.mu.Lock()
+		running, rerr := s.store.HasTurnRunningCheckpoint(turnID)
+		if rerr == nil && (running || len(frames) > 0) {
+			frames = s.finalizeInterruptedTurnLocked(turnID, req.GetAfterSeq())
+		}
+		s.mu.Unlock()
+	}
 	if len(frames) == 0 {
 		return status.Errorf(codes.NotFound, "turn %q not found", turnID)
 	}
@@ -369,7 +377,84 @@ func (s *HarnessServer) ResumeStream(req *harnesspb.ResumeStreamRequest, stream 
 	return nil
 }
 
-func (s *HarnessServer) getOrStartTurn(turnID string, runner func(*turnExecution)) (*turnExecution, []*harnesspb.ServerFrame) {
+func hasTerminalTurnFrame(frames []*harnesspb.ServerFrame) bool {
+	for _, f := range frames {
+		if f != nil && f.GetTurnCompleted() != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *HarnessServer) repairDanglingToolCallsLocked() {
+	if s.session == nil || len(s.session.Messages) == 0 {
+		return
+	}
+	var repaired []ChatMessage
+	changed := false
+	msgs := s.session.Messages
+	for i := 0; i < len(msgs); i++ {
+		m := msgs[i]
+		repaired = append(repaired, m)
+		if m.Role != "assistant" || len(m.ToolCalls) == 0 {
+			continue
+		}
+		answered := make(map[string]bool, len(m.ToolCalls))
+		j := i + 1
+		for j < len(msgs) && msgs[j].Role == "tool" {
+			answered[msgs[j].ToolCallID] = true
+			repaired = append(repaired, msgs[j])
+			j++
+		}
+		for _, tc := range m.ToolCalls {
+			if answered[tc.ID] {
+				continue
+			}
+			changed = true
+			repaired = append(repaired, ChatMessage{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Name:       tc.Function.Name,
+				Text:       `{"interrupted":true,"error":"Tool execution interrupted by harness restart"}`,
+			})
+		}
+		i = j - 1
+	}
+	if changed {
+		s.session.Messages = repaired
+		if s.store != nil {
+			_ = s.store.SaveSession(s.session)
+		}
+	}
+}
+
+func (s *HarnessServer) finalizeInterruptedTurnLocked(turnID string, resumeAfterSeq uint64) []*harnesspb.ServerFrame {
+	s.repairDanglingToolCallsLocked()
+	seq := uint64(1)
+	if resumeAfterSeq >= seq {
+		seq = resumeAfterSeq + 1
+	}
+	frames := []*harnesspb.ServerFrame{
+		{
+			Seq:       seq,
+			TurnId:    turnID,
+			EmittedAt: timestamppb.Now(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+					ErrorCode:    "turn_interrupted_by_restart",
+					ErrorMessage: "harness restarted mid-turn; side-effecting execution was not replayed",
+				},
+			},
+		},
+	}
+	if s.store != nil {
+		_ = s.store.SaveTurnJournal(turnID, frames)
+	}
+	return frames
+}
+
+func (s *HarnessServer) getOrStartTurn(turnID string, resumeAfterSeq uint64, runner func(*turnExecution)) (*turnExecution, []*harnesspb.ServerFrame) {
 	s.mu.Lock()
 	if existing, ok := s.turns[turnID]; ok {
 		s.mu.Unlock()
@@ -377,8 +462,23 @@ func (s *HarnessServer) getOrStartTurn(turnID string, runner func(*turnExecution
 	}
 	// Check disk journal for already-settled turn before starting a duplicate execution.
 	if frames, err := s.store.LoadTurnJournal(turnID); err == nil && len(frames) > 0 {
+		if hasTerminalTurnFrame(frames) {
+			s.mu.Unlock()
+			return nil, frames
+		}
+		interrupted := s.finalizeInterruptedTurnLocked(turnID, resumeAfterSeq)
 		s.mu.Unlock()
-		return nil, frames
+		return nil, interrupted
+	}
+	// Check for an unresolved on-disk running checkpoint left by a prior harness crash/restart.
+	// Never re-execute side-effecting prompts/tools on reconnect after crash.
+	if running, err := s.store.HasTurnRunningCheckpoint(turnID); err == nil && running {
+		interrupted := s.finalizeInterruptedTurnLocked(turnID, resumeAfterSeq)
+		s.mu.Unlock()
+		return nil, interrupted
+	}
+	if s.store != nil {
+		_ = s.store.SaveTurnRunningCheckpoint(turnID)
 	}
 	t := newTurnExecution(turnID)
 	s.turns[turnID] = t

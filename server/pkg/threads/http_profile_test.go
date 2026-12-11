@@ -166,4 +166,25 @@ func TestCreateThreadProfileSelectionAndAuthorization(t *testing.T) {
 			t.Fatalf("expected 400 for %v, got %d: %s", body, rec.Code, rec.Body.String())
 		}
 	}
+
+	// 9. When the org's default thread profile restricts allowed_roles, omitting profile/profile_id
+	// MUST return 403 for unauthorized members and 200 for authorized members/admins.
+	if _, err := f.store.Pool().Exec(ctx,
+		`UPDATE profiles SET is_default_thread = true WHERE id = $1::uuid`,
+		engProfID,
+	); err != nil {
+		t.Fatalf("mark eng-coder default: %v", err)
+	}
+	rec = doCreate(f.bob, map[string]any{"title": "Unauthorized default"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 creating default thread without eng role, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doCreate(&aliceEng, map[string]any{"title": "Authorized default"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 creating default thread with eng role, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doCreate(adminUser, map[string]any{"title": "Admin default"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 creating default thread as admin, got %d: %s", rec.Code, rec.Body.String())
+	}
 }

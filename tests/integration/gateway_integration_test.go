@@ -641,11 +641,38 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 	}
 
 	// 2c. Alice connects personal OAuth 2.1 (DCR) via Work surface + guild-server public /oauth/mcp/callback!
-	st, startOut, raw := doJSONWithHeaders(t, http.MethodPost, guildSrv.URL+"/api/v1/connections/gitlab/oauth/start", aliceTok, workHeaders, map[string]any{
-		"return_to": "/connections",
-	})
+	startPayload, _ := json.Marshal(map[string]any{"return_to": "/connections"})
+	startReq, err := http.NewRequest(http.MethodPost, guildSrv.URL+"/api/v1/connections/gitlab/oauth/start", bytes.NewReader(startPayload))
+	if err != nil {
+		t.Fatalf("new oauth/start req: %v", err)
+	}
+	startReq.Header.Set("Content-Type", "application/json")
+	startReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	for k, v := range workHeaders {
+		startReq.Header.Set(k, v)
+	}
+	startHTTPResp, err := http.DefaultClient.Do(startReq)
+	if err != nil {
+		t.Fatalf("POST /api/v1/connections/gitlab/oauth/start: %v", err)
+	}
+	rawBytes, _ := io.ReadAll(startHTTPResp.Body)
+	startCookies := startHTTPResp.Cookies()
+	st = startHTTPResp.StatusCode
+	raw = string(rawBytes)
+	startHTTPResp.Body.Close()
 	if st != http.StatusOK {
 		t.Fatalf("POST /api/v1/connections/gitlab/oauth/start failed: status=%d body=%s", st, raw)
+	}
+	var startOut map[string]any
+	_ = json.Unmarshal(rawBytes, &startOut)
+	var oauthNonceCookie *http.Cookie
+	for _, c := range startCookies {
+		if c.Name == gateway.OAuthBrowserNonceCookie {
+			oauthNonceCookie = c
+		}
+	}
+	if oauthNonceCookie == nil || oauthNonceCookie.Value == "" || !oauthNonceCookie.HttpOnly {
+		t.Fatalf("expected HttpOnly %s cookie from /api/v1/connections/gitlab/oauth/start, got %+v", gateway.OAuthBrowserNonceCookie, startCookies)
 	}
 	if dcrRegistrations.Load() < 1 {
 		t.Fatalf("expected OAuth 2.1 DCR /register to be called, count=%d", dcrRegistrations.Load())
@@ -663,11 +690,23 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 		t.Fatalf("expected redirect_uri=%q, got %q", guildSrv.URL+"/oauth/mcp/callback", redir)
 	}
 
-	// Complete OAuth via public pass-through GET /oauth/mcp/callback on guild-server.
+	// Callback without the browser binding cookie MUST be rejected (login-CSRF defense).
 	noRedirect := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	cbResp, err := noRedirect.Get(guildSrv.URL + "/oauth/mcp/callback?code=dcr-auth-code&state=" + url.QueryEscape(oauthState))
+	unauthCB, err := noRedirect.Get(guildSrv.URL + "/oauth/mcp/callback?code=dcr-auth-code&state=" + url.QueryEscape(oauthState))
+	if err != nil {
+		t.Fatalf("GET /oauth/mcp/callback (no cookie): %v", err)
+	}
+	unauthCB.Body.Close()
+	if loc := unauthCB.Header.Get("Location"); !strings.Contains(loc, "oauth_error=session_mismatch") {
+		t.Fatalf("expected session_mismatch redirect without cookie, got %q", loc)
+	}
+
+	// Complete OAuth via public pass-through GET /oauth/mcp/callback WITH the initiating browser's cookie.
+	cbReq, _ := http.NewRequest(http.MethodGet, guildSrv.URL+"/oauth/mcp/callback?code=dcr-auth-code&state="+url.QueryEscape(oauthState), nil)
+	cbReq.AddCookie(oauthNonceCookie)
+	cbResp, err := noRedirect.Do(cbReq)
 	if err != nil {
 		t.Fatalf("GET /oauth/mcp/callback: %v", err)
 	}

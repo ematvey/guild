@@ -592,6 +592,23 @@ export interface MemberConnection {
   oauth_configured: boolean;
 }
 
+/** Redacted member-facing Execution Profile available in Work pickers. */
+export interface WorkProfile {
+  id: string;
+  org_id: string;
+  slug: string;
+  label: string;
+  description: string;
+  harness_id: string;
+  model_route: string;
+  available_in_work: boolean;
+  is_default_thread: boolean;
+  is_default_routine: boolean;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
 /** One blocking tool in an App owner's Team access simulation. */
 export interface ToolCheckFailure {
   integration: string;

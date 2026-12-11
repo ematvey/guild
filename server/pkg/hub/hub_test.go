@@ -2143,3 +2143,102 @@ func TestMachineSocketAcceptsMaxProjectReadPayload(t *testing.T) {
 		t.Fatalf("expected CloseMessageTooBig (1009) on oversized member message, got: %v", readErr)
 	}
 }
+
+func TestFeedForwarderPushesExecutionProfilesOnSyncNotifyAndRoleChange(t *testing.T) {
+	ctx := context.Background()
+	pool, connStr := testutil.NewTestDB(t)
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+
+	nh := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(nh.Close)
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := nh.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	liveHub := hub.NewLiveHub()
+	var currentProfiles atomic.Value
+	currentProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"assistant","label":"Assistant"}]`))
+
+	providers := hub.SnapshotProviders{
+		WorkProfiles: func(_ context.Context, gotOrg, gotUser string) (json.RawMessage, error) {
+			if gotOrg != orgID || gotUser != userID {
+				return json.RawMessage("[]"), nil
+			}
+			return currentProfiles.Load().(json.RawMessage), nil
+		},
+	}
+
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, providers, nil)
+	feed.Start()
+	defer feed.Close()
+
+	user := &auth.User{ID: userID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+	sink := hub.NewSocketSink("work", nil)
+	connID := crypto.UUIDv7()
+	member := &hub.LiveMember{
+		ConnID: connID,
+		OrgID:  orgID,
+		UserID: userID,
+		Sink:   sink,
+	}
+	member.SetUser(user)
+	liveHub.RegisterMember(member)
+	defer liveHub.UnregisterMember(userID, connID)
+
+	drainProfilesFrames := func() []string {
+		var out []string
+		items, _, _, _, _, _ := sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "profiles" {
+				out = append(out, string(it.Frame.Profiles))
+			}
+		}
+		return out
+	}
+
+	// 1. Initial SyncMember pushes profiles snapshot.
+	if err := feed.SyncMember(ctx, member, user, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember: %v", err)
+	}
+	got := drainProfilesFrames()
+	if len(got) != 1 || !strings.Contains(got[0], `"slug":"assistant"`) {
+		t.Fatalf("expected initial profiles frame on SyncMember, got %v", got)
+	}
+
+	// 2. Real PostgreSQL NOTIFY guild_execution_profiles pushes updated profiles immediately.
+	currentProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"assistant","label":"Assistant v2"},{"id":"p2","slug":"coder","label":"Coder"}]`))
+	if err := db.Notify(ctx, pool, "guild_execution_profiles", `{"org_id":"`+orgID+`"}`); err != nil {
+		t.Fatalf("db.Notify: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var notified []string
+	for time.Now().Before(deadline) {
+		notified = append(notified, drainProfilesFrames()...)
+		if len(notified) > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(notified) == 0 || !strings.Contains(notified[len(notified)-1], `"slug":"coder"`) {
+		t.Fatalf("expected updated profiles frame on guild_execution_profiles NOTIFY, got %v", notified)
+	}
+
+	// 3. HandleRoleChange pushes updated profiles when roles change.
+	currentProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"assistant","label":"Assistant v2"}]`))
+	demoted := &auth.User{ID: userID, OrgID: orgID, Email: "alice@example.com", Role: "member", OIDCRoles: []string{}}
+	feed.HandleRoleChange(ctx, member, user, demoted)
+	got = drainProfilesFrames()
+	if len(got) != 1 || strings.Contains(got[0], `"slug":"coder"`) {
+		t.Fatalf("expected refreshed profiles frame on HandleRoleChange, got %v", got)
+	}
+
+	// 4. HandleReconnect republishes profiles snapshot.
+	feed.HandleReconnect()
+	got = drainProfilesFrames()
+	if len(got) != 1 || !strings.Contains(got[0], `"slug":"assistant"`) {
+		t.Fatalf("expected profiles frame on HandleReconnect, got %v", got)
+	}
+}

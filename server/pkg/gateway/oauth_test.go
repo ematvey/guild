@@ -249,9 +249,15 @@ func TestOAuthStateEncryptedAndExcludesStaticSecret(t *testing.T) {
 	mgr.now = func() time.Time { return now }
 
 	// 1. Static OAuth start -> verify state secrecy & no static secret even inside decrypted payload.
-	staticAuthURL, err := mgr.StartOAuth(ctx, orgID, userID, "static-app", "https://guild.example.com", "/connections")
+	staticAuthURL, staticNonce, err := mgr.StartOAuth(ctx, orgID, userID, "static-app", "https://guild.example.com", "/connections")
 	if err != nil {
 		t.Fatalf("StartOAuth static: %v", err)
+	}
+	if staticNonce == "" {
+		t.Fatal("expected non-empty browserNonce from StartOAuth")
+	}
+	if strings.Contains(staticAuthURL, staticNonce) {
+		t.Fatalf("raw browserNonce must not appear in authorize_url: %s", staticAuthURL)
 	}
 	parsedStatic, err := url.Parse(staticAuthURL)
 	if err != nil {
@@ -264,6 +270,7 @@ func TestOAuthStateEncryptedAndExcludesStaticSecret(t *testing.T) {
 	}
 	assertNoSecretInState(t, staticAuthURL, staticState, staticClientSecret)
 	assertNoSecretInState(t, staticAuthURL, staticState, "code_verifier")
+	assertNoSecretInState(t, staticAuthURL, staticState, staticNonce)
 
 	decryptedStatic, err := mgr.decryptState(staticState)
 	if err != nil {
@@ -275,6 +282,9 @@ func TestOAuthStateEncryptedAndExcludesStaticSecret(t *testing.T) {
 	if decryptedStatic.DCRClientSecret != "" {
 		t.Fatalf("expected empty DCRClientSecret for static OAuth, got %q", decryptedStatic.DCRClientSecret)
 	}
+	if decryptedStatic.BrowserNonceHash != hashOAuthNonce(staticNonce) {
+		t.Fatalf("expected BrowserNonceHash to match sha256(staticNonce)")
+	}
 	assertNoSecretInState(t, staticAuthURL, staticState, decryptedStatic.CodeVerifier)
 
 	// 2. Tampered state must be rejected.
@@ -282,7 +292,7 @@ func TestOAuthStateEncryptedAndExcludesStaticSecret(t *testing.T) {
 	if tampered == staticState {
 		tampered = staticState[:len(staticState)-2] + "BB"
 	}
-	if _, _, _, _, err := mgr.CompleteOAuth(ctx, tampered, "code-1", ""); err == nil {
+	if _, _, _, _, err := mgr.CompleteOAuth(ctx, tampered, "code-1", "", staticNonce); err == nil {
 		t.Fatal("expected tampered OAuth state to be rejected")
 	}
 	// Legacy plaintext HS256 JWT state must also be rejected.
@@ -290,19 +300,31 @@ func TestOAuthStateEncryptedAndExcludesStaticSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign legacy jwt: %v", err)
 	}
-	if _, _, _, _, err := mgr.CompleteOAuth(ctx, legacyJWT, "code-1", ""); err == nil {
+	if _, _, _, _, err := mgr.CompleteOAuth(ctx, legacyJWT, "code-1", "", staticNonce); err == nil {
 		t.Fatal("expected legacy plaintext HS256 JWT OAuth state to be rejected")
 	}
 
+	// 2b. Missing or mismatched browser nonce MUST be rejected BEFORE calling token endpoint or saving credentials!
+	for _, badNonce := range []string{"", "different-browser-nonce"} {
+		if _, _, _, _, err := mgr.CompleteOAuth(ctx, staticState, "static-auth-code", "", badNonce); err == nil || err.Error() != "session_mismatch" {
+			t.Fatalf("expected session_mismatch for bad nonce %q, got %v", badNonce, err)
+		}
+	}
+	staticMu.Lock()
+	if staticTokenCalls != 0 {
+		t.Fatalf("token endpoint must NOT be called when browser nonce mismatches, got %d calls", staticTokenCalls)
+	}
+	staticMu.Unlock()
+
 	// 3. Expired state must be rejected.
 	mgr.now = func() time.Time { return now.Add(oauthStateTTL + oauthStateClockSkew + time.Second) }
-	if _, _, _, _, err := mgr.CompleteOAuth(ctx, staticState, "code-1", ""); err == nil {
+	if _, _, _, _, err := mgr.CompleteOAuth(ctx, staticState, "code-1", "", staticNonce); err == nil {
 		t.Fatal("expected expired OAuth state to be rejected")
 	}
 	mgr.now = func() time.Time { return now }
 
-	// 4. Static OAuth callback succeeds end-to-end using server-side stored client_secret.
-	retTo, slug, gotOrg, gotUser, err := mgr.CompleteOAuth(ctx, staticState, "static-auth-code", "")
+	// 4. Static OAuth callback succeeds end-to-end using server-side stored client_secret and matching browser nonce.
+	retTo, slug, gotOrg, gotUser, err := mgr.CompleteOAuth(ctx, staticState, "static-auth-code", "", staticNonce)
 	if err != nil {
 		t.Fatalf("CompleteOAuth static failed: %v", err)
 	}
@@ -324,7 +346,7 @@ func TestOAuthStateEncryptedAndExcludesStaticSecret(t *testing.T) {
 	}
 
 	// 5. DCR OAuth start -> verify encrypted state hides DCR secret & verifier -> callback succeeds end-to-end.
-	dcrAuthURL, err := mgr.StartOAuth(ctx, orgID, userID, "dcr-app", "https://guild.example.com", "/connections")
+	dcrAuthURL, dcrNonce, err := mgr.StartOAuth(ctx, orgID, userID, "dcr-app", "https://guild.example.com", "/connections")
 	if err != nil {
 		t.Fatalf("StartOAuth DCR: %v", err)
 	}
@@ -347,7 +369,7 @@ func TestOAuthStateEncryptedAndExcludesStaticSecret(t *testing.T) {
 	}
 	assertNoSecretInState(t, dcrAuthURL, dcrState, decryptedDCR.CodeVerifier)
 
-	if _, slug, _, _, err := mgr.CompleteOAuth(ctx, dcrState, "dcr-auth-code", ""); err != nil || slug != "dcr-app" {
+	if _, slug, _, _, err := mgr.CompleteOAuth(ctx, dcrState, "dcr-auth-code", "", dcrNonce); err != nil || slug != "dcr-app" {
 		t.Fatalf("CompleteOAuth DCR failed: slug=%q err=%v", slug, err)
 	}
 	dcrMu.Lock()

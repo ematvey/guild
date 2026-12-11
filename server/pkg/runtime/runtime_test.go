@@ -6064,3 +6064,212 @@ func TestRunControlsTargetRequestedCommandNotThread(t *testing.T) {
 		t.Fatal("expected active Run A harness to receive CancelTurn")
 	}
 }
+
+func TestSubmitTurnAuthorizesDefaultAndBoundProfileRoles(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Seed Bob in the same org without the "eng" OIDC role.
+	bobID := crypto.UUIDv7()
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO users (id, org_id, email, password_hash, display_name, role, identity_type, oidc_issuer, oidc_subject, oidc_roles)
+		VALUES ($1::uuid, $2::uuid, 'bob-unauth@example.com', '', 'Bob Unauth', 'member', 'oidc', 'https://idp.example.com', 'sub-bob-unauth', '{}')
+	`, bobID, f.orgID); err != nil {
+		t.Fatalf("insert bob: %v", err)
+	}
+	bobUser := &auth.User{
+		ID:        bobID,
+		OrgID:     f.orgID,
+		Email:     "bob-unauth@example.com",
+		Role:      "member",
+		OIDCRoles: []string{},
+	}
+
+	// Create an existing thread for Bob while default profile is open.
+	bobChat, err := f.threadsStore.CreateChat(ctx, f.orgID, bobID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(bob): %v", err)
+	}
+
+	// Now tighten the org's default thread profile to require OIDC role "eng".
+	prof := *f.profile
+	prof.AllowedRoles = []string{"eng"}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile(restrict default): %v", err)
+	}
+
+	// 1. Direct Runtime.Submit as Bob MUST fail with 403 Forbidden.
+	bobCtx := auth.WithUser(ctx, bobUser)
+	_, err = f.rt.Submit(bobCtx, f.orgID, bobID, bobChat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Should be rejected",
+	})
+	var tErr *threads.APIError
+	if !errors.As(err, &tErr) || tErr.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 threads.APIError for unauthorized Bob, got %v", err)
+	}
+
+	// 2. Also verify via HTTP POST /api/v1/threads/{id}/turns -> 403 Forbidden.
+	tHandler := threads.NewHandler(f.threadsStore, f.objects, nil, f.rt, nil)
+	mux := http.NewServeMux()
+	tHandler.RegisterRoutes(mux, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), bobUser)))
+		})
+	})
+	body, _ := json.Marshal(map[string]any{"content": "Try turn via HTTP"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/threads/"+bobChat.ID+"/turns", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 from POST /api/v1/threads/{id}/turns, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Alice (with OIDC role "eng") succeeds on the same restricted default profile!
+	aliceChat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(alice): %v", err)
+	}
+	cmd, err := f.rt.Submit(auth.WithUser(ctx, f.alice), f.orgID, f.alice.ID, aliceChat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Authorized alice turn",
+	})
+	if err != nil {
+		t.Fatalf("expected authorized Alice submit to succeed, got %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, aliceChat.ID, "completed")
+}
+
+func TestRunStreamHubRollingBufferRetainsRecentApprovalAndTerminalEvents(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Emit >4200 text_delta frames + an early approval_request + terminal TurnCompleted on a headless run.
+	const preApprovalDeltas = 100
+	const postApprovalDeltas = 4200
+
+	approvalReleased := make(chan struct{})
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		turnID := first.GetStartTurn().GetTurnId()
+		var seq uint64
+		for i := 0; i < preApprovalDeltas; i++ {
+			seq++
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    seq,
+				TurnId: turnID,
+				Event:  &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{Delta: fmt.Sprintf("pre-%d ", i)}},
+			}); err != nil {
+				return err
+			}
+		}
+		seq++
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    seq,
+			TurnId: turnID,
+			Event: &harnesspb.ServerFrame_ApprovalRequest{
+				ApprovalRequest: &harnesspb.ApprovalRequest{
+					ApprovalId:    "appr-rolling-1",
+					CallId:        "call-rolling-1",
+					ToolName:      "write_file",
+					ArgumentsJson: `{"path":"a.txt"}`,
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		// Wait for approval decision so approval_request was published BEFORE the 4200 trailing deltas!
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if cf.GetApprovalDecision() != nil {
+				close(approvalReleased)
+				break
+			}
+		}
+		for i := 0; i < postApprovalDeltas; i++ {
+			seq++
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    seq,
+				TurnId: turnID,
+				Event:  &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{Delta: fmt.Sprintf("tail-%d ", i)}},
+			}); err != nil {
+				return err
+			}
+		}
+		seq++
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    seq,
+			TurnId: turnID,
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "all done after 4300 deltas",
+				},
+			},
+		})
+	}
+
+	cmd, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, "", f.profile.Slug, "long stream test", nil, false, nil, &runtime.PrincipalInfo{
+		OrgID:         f.orgID,
+		UserID:        f.alice.ID,
+		PrincipalKind: "human",
+		Email:         f.alice.Email,
+		Role:          "member",
+		OIDCRoles:     []string{"eng"},
+	})
+	if err != nil {
+		t.Fatalf("SubmitHeadlessRun: %v", err)
+	}
+
+	// Wait for the approval request to arrive, then approve so the 4200 trailing deltas flood the buffer.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.rt.LiveBuffers(cmd.ChatID).Phase == "waiting_approval" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := f.rt.SubmitApprovalDecision(ctx, cmd.ChatID, "call-rolling-1", true, "ok", ""); err != nil {
+		t.Fatalf("SubmitApprovalDecision: %v", err)
+	}
+	<-approvalReleased
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, cmd.ChatID, "completed")
+
+	// Late/reconnecting subscriber with afterSeq=0 MUST see:
+	// 1. a "resync" notice (since early text deltas were evicted),
+	// 2. the pinned "approval_request" event,
+	// 3. the latest text_delta tail ("tail-4199 "),
+	// 4. the terminal "completed" event!
+	backlog, _, unsub, _ := f.rt.SubscribeRunEvents(cmd.ID, 0)
+	defer unsub()
+
+	var sawResync, sawApproval, sawLastTail, sawCompleted bool
+	for _, ev := range backlog {
+		switch ev.Event {
+		case "resync":
+			sawResync = true
+		case "approval_request":
+			sawApproval = true
+		case "text_delta":
+			if ev.Data["delta"] == fmt.Sprintf("tail-%d ", postApprovalDeltas-1) {
+				sawLastTail = true
+			}
+		case "completed", "run_completed":
+			sawCompleted = true
+		}
+	}
+	if !sawResync {
+		t.Fatalf("expected resync gap event after >4096 events, backlog len=%d", len(backlog))
+	}
+	if !sawApproval {
+		t.Fatalf("expected pinned approval_request event to survive rolling eviction")
+	}
+	if !sawLastTail {
+		t.Fatalf("expected newest tail text_delta event to be retained in rolling buffer")
+	}
+	if !sawCompleted {
+		t.Fatalf("expected terminal completed event to be retained in rolling buffer")
+	}
+}

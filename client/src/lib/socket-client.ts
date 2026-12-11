@@ -15,6 +15,7 @@ import type {
   SkillCatalogItem,
   SkillInstall,
   UserInfo,
+  WorkProfile,
 } from "@guild/wire/rest";
 import { HOSTED_MODEL_FEATURE, parseServerFrame, serializeClientFrame } from "@guild/wire/parse";
 
@@ -90,6 +91,8 @@ export interface SocketHandlers {
   onAppList?: (apps: App[]) => void;
   /** The member's personal OAuth and org-managed integration connections. */
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
+  /** The member's authorized Execution Profiles available in Work. */
+  onProfiles?: (profiles: WorkProfile[]) => void;
   /** One chat's tree facts for its header. */
   onChatTree?: (tree: ChatTree) => void;
   /** The workspace's identity (name, logo, telemetry switch, served web
@@ -229,6 +232,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "member_connections":
       handlers.onMemberConnections?.(message.required_missing_count, message.connections);
+      return;
+    case "profiles":
+      handlers.onProfiles?.(message.profiles);
       return;
     case "chat_tree":
       handlers.onChatTree?.(message.tree);
