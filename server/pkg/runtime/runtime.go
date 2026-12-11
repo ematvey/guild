@@ -1177,7 +1177,10 @@ func (r *Runtime) SubmitHeadlessRun(
 	return cmd, profile, nil
 }
 
-// Steer sends a mid-turn SteerTurn directive onto the active RunTurn stream for chatID.
+// Steer sends a mid-turn SteerTurn directive onto the active RunTurn stream for chatID,
+// journals the member's steering guidance as a durable user_message event in thread_events
+// (which emits guild_thread_committed to broadcast to all connected clients), and publishes
+// a steer event on the active run's SSE stream.
 func (r *Runtime) Steer(ctx context.Context, chatID, text string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -1192,19 +1195,38 @@ func (r *Runtime) Steer(ctx context.Context, chatID, text string) error {
 	if turn.harness != nil && turn.harness.Capabilities.HarnessID != "" && !turn.harness.Capabilities.SupportsSteering {
 		return ErrConflict("steering_unsupported", "active harness does not support mid-turn steering")
 	}
-	return turn.sendFrame(&harnesspb.ClientFrame{
+	steerID := crypto.UUIDv7()
+	if err := turn.sendFrame(&harnesspb.ClientFrame{
 		Frame: &harnesspb.ClientFrame_SteerTurn{
 			SteerTurn: &harnesspb.SteerTurn{
-				SteerId: crypto.UUIDv7(),
+				SteerId: steerID,
 				Text:    text,
 			},
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := r.persistSteeringMessage(persistCtx, chatID, steerID, text); err != nil {
+		return fmt.Errorf("persist steering message: %w", err)
+	}
+	if turn.cmd != nil {
+		r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+			Event: "steer",
+			Data: map[string]any{
+				"steer_id": steerID,
+				"text":     text,
+			},
+		})
+	}
+	return nil
 }
 
 // SteerRun sends a mid-turn SteerTurn directive strictly to runID if and only if
-// runID is the currently active turn on chatID. Queued or terminal runs return 409 Conflict
-// without steering any other turn on the thread.
+// runID is the currently active turn on chatID, journals the steering text as a durable
+// user_message event, and publishes a steer event to SSE subscribers. Queued or terminal
+// runs return 409 Conflict without steering any other turn on the thread.
 func (r *Runtime) SteerRun(ctx context.Context, orgID, userID, chatID, runID, text string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -1219,14 +1241,30 @@ func (r *Runtime) SteerRun(ctx context.Context, orgID, userID, chatID, runID, te
 	if turn.harness != nil && turn.harness.Capabilities.HarnessID != "" && !turn.harness.Capabilities.SupportsSteering {
 		return ErrConflict("steering_unsupported", "active harness does not support mid-turn steering")
 	}
-	return turn.sendFrame(&harnesspb.ClientFrame{
+	steerID := crypto.UUIDv7()
+	if err := turn.sendFrame(&harnesspb.ClientFrame{
 		Frame: &harnesspb.ClientFrame_SteerTurn{
 			SteerTurn: &harnesspb.SteerTurn{
-				SteerId: crypto.UUIDv7(),
+				SteerId: steerID,
 				Text:    text,
 			},
 		},
+	}); err != nil {
+		return err
+	}
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := r.persistSteeringMessage(persistCtx, chatID, steerID, text); err != nil {
+		return fmt.Errorf("persist steering message: %w", err)
+	}
+	r.publishRunEvent(runID, RunStreamEvent{
+		Event: "steer",
+		Data: map[string]any{
+			"steer_id": steerID,
+			"text":     text,
+		},
 	})
+	return nil
 }
 
 // CancelRun targets cancellation strictly at runID without disturbing unrelated runs on chatID:
@@ -3830,6 +3868,22 @@ func (r *Runtime) persistUserMessage(ctx context.Context, cmd *AdmittedTurn, all
 		"attachments": chips,
 	}
 	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, cmd.ID, "user_message", payload)
+}
+
+func (r *Runtime) persistSteeringMessage(ctx context.Context, chatID, steerID, text string) error {
+	if r.threadsStore == nil || chatID == "" || text == "" {
+		return nil
+	}
+	if steerID == "" {
+		steerID = crypto.UUIDv7()
+	}
+	payload := map[string]any{
+		"type":        "user_message",
+		"content":     text,
+		"attachments": []threads.MessageAttachment{},
+	}
+	_, _, err := r.threadsStore.AppendEvent(ctx, chatID, steerID, "user_message", payload)
+	return err
 }
 
 func (r *Runtime) persistStepMessage(ctx context.Context, cmd *AdmittedTurn, turnNum, stepNum int, stepID, thinking, text string) {

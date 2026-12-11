@@ -11892,3 +11892,177 @@ func TestCancelRegularTurnDuringPreStreamSetupPreventsStartTurn(t *testing.T) {
 		t.Fatalf("expected StartTurn NEVER to be sent when cancelled during pre-stream setup, got %d StartTurn frames", startCount)
 	}
 }
+
+func TestSteerJournalsDurableUserMessageAndBroadcasts(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	turnRunning := make(chan struct{})
+	steersRecv := make(chan *harnesspb.SteerTurn, 4)
+	releaseTurn := make(chan struct{})
+
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_PhaseChanged{
+				PhaseChanged: &harnesspb.PhaseChanged{Phase: harnesspb.TurnPhase_TURN_PHASE_WORKING},
+			},
+		}); err != nil {
+			return err
+		}
+		close(turnRunning)
+		seenSteers := 0
+		for {
+			in, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if steer := in.GetSteerTurn(); steer != nil {
+				steersRecv <- steer
+				seenSteers++
+				if seenSteers >= 2 {
+					break
+				}
+			}
+		}
+		<-releaseTurn
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "Adjusted plan per steering.",
+				},
+			},
+		})
+	}
+	f.harnessSrv.mu.Unlock()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// Listen on guild_thread_committed to prove AppendEvent broadcasts steering updates to Hub/clients.
+	listenConn, err := f.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire listen conn: %v", err)
+	}
+	t.Cleanup(listenConn.Release)
+	if _, err := listenConn.Exec(ctx, "LISTEN guild_thread_committed"); err != nil {
+		t.Fatalf("LISTEN guild_thread_committed: %v", err)
+	}
+	waitCommittedNotify := func(label string) {
+		t.Helper()
+		nCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		for {
+			n, nerr := listenConn.Conn().WaitForNotification(nCtx)
+			if nerr != nil {
+				t.Fatalf("%s: expected guild_thread_committed NOTIFY, got err: %v", label, nerr)
+			}
+			if n.Payload == chat.ID {
+				return
+			}
+		}
+	}
+
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		Content:  "initial analysis",
+		SendMode: "queue",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	select {
+	case <-turnRunning:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for turn to start streaming")
+	}
+	// Drain initial user_message notification before testing Steer.
+	waitCommittedNotify("initial user_message")
+
+	// 1. Interactive Steer must deliver SteerTurn, journal user_message, and broadcast guild_thread_committed.
+	const steerText1 = "focus on Q3 revenue instead"
+	if err := f.rt.Steer(ctx, chat.ID, steerText1); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	var steer1 *harnesspb.SteerTurn
+	select {
+	case steer1 = <-steersRecv:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for harness to receive SteerTurn #1")
+	}
+	if steer1.GetText() != steerText1 || steer1.GetSteerId() == "" {
+		t.Fatalf("unexpected SteerTurn #1: %+v", steer1)
+	}
+	waitCommittedNotify("interactive Steer")
+
+	// Verify durable thread_events row matches ThreadEventUserMessage schema exactly.
+	var evPayloadBytes []byte
+	if err := f.pool.QueryRow(ctx, `
+		SELECT payload FROM thread_events
+		WHERE chat_id = $1::uuid AND id = $2::uuid AND type = 'user_message'
+	`, chat.ID, steer1.GetSteerId()).Scan(&evPayloadBytes); err != nil {
+		t.Fatalf("expected durable user_message row for interactive Steer: %v", err)
+	}
+	var evPayload map[string]any
+	if err := json.Unmarshal(evPayloadBytes, &evPayload); err != nil {
+		t.Fatalf("unmarshal steer event payload: %v", err)
+	}
+	if evPayload["type"] != "user_message" || evPayload["content"] != steerText1 {
+		t.Fatalf("unexpected steer user_message payload: %v", evPayload)
+	}
+	if _, ok := evPayload["attachments"].([]any); !ok {
+		t.Fatalf("expected attachments array in steer user_message payload, got %T (%v)", evPayload["attachments"], evPayload)
+	}
+	if len(evPayload) != 3 {
+		t.Fatalf("expected strict ThreadEventUserMessage keys [type,content,attachments], got %v", evPayload)
+	}
+
+	// 2. Headless SteerRun must also journal user_message and broadcast guild_thread_committed.
+	const steerText2 = "also summarize key risks"
+	if err := f.rt.SteerRun(ctx, f.orgID, f.alice.ID, chat.ID, cmd.ID, steerText2); err != nil {
+		t.Fatalf("SteerRun: %v", err)
+	}
+	var steer2 *harnesspb.SteerTurn
+	select {
+	case steer2 = <-steersRecv:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for harness to receive SteerTurn #2")
+	}
+	if steer2.GetText() != steerText2 || steer2.GetSteerId() == "" {
+		t.Fatalf("unexpected SteerTurn #2: %+v", steer2)
+	}
+	waitCommittedNotify("headless SteerRun")
+
+	// Verify CaptureThreadState exposes initial prompt + both steering messages in seq order.
+	state, err := f.threadsStore.CaptureThreadState(ctx, f.orgID, chat.ID, nil, threads.LiveBuffers{}, false)
+	if err != nil {
+		t.Fatalf("CaptureThreadState: %v", err)
+	}
+	var userContents []string
+	for _, row := range state.Events {
+		var p map[string]any
+		_ = json.Unmarshal(row.Event, &p)
+		if p["type"] == "user_message" {
+			if c, ok := p["content"].(string); ok {
+				userContents = append(userContents, c)
+			}
+		}
+	}
+	if len(userContents) != 3 ||
+		userContents[0] != "initial analysis" ||
+		userContents[1] != steerText1 ||
+		userContents[2] != steerText2 {
+		t.Fatalf("expected [initial, steer1, steer2] in thread transcript, got %v", userContents)
+	}
+
+	close(releaseTurn)
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+}

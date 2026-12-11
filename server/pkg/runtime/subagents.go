@@ -1312,7 +1312,8 @@ func (r *Runtime) deliverAsyncSubagentWakeup(ctx context.Context, w pendingAsync
 	}
 }
 
-// SteerSubagent sends a mid-turn SteerTurn frame directly into an active child subagent's stream.
+// SteerSubagent sends a mid-turn SteerTurn frame directly into an active child subagent's stream
+// and journals the steering guidance into the child thread's durable transcript.
 func (r *Runtime) SteerSubagent(ctx context.Context, subagentRunID, text string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -1324,14 +1325,25 @@ func (r *Runtime) SteerSubagent(ctx context.Context, subagentRunID, text string)
 	if sub == nil {
 		return ErrConflict("subagent_not_running", "subagent is not currently running")
 	}
-	return sub.sendFrame(&harnesspb.ClientFrame{
+	steerID := crypto.UUIDv7()
+	if err := sub.sendFrame(&harnesspb.ClientFrame{
 		Frame: &harnesspb.ClientFrame_SteerTurn{
 			SteerTurn: &harnesspb.SteerTurn{
-				SteerId: crypto.UUIDv7(),
+				SteerId: steerID,
 				Text:    text,
 			},
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	if sub.cmd != nil && sub.cmd.ChatID != "" {
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := r.persistSteeringMessage(persistCtx, sub.cmd.ChatID, steerID, text); err != nil {
+			return fmt.Errorf("persist subagent steering message: %w", err)
+		}
+	}
+	return nil
 }
 
 // CancelSubagent recursively cancels subagentRunID and all of its active descendants.
