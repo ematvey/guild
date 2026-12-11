@@ -680,14 +680,25 @@ func NewApp(
 		if err != nil {
 			return nil, err
 		}
-		return &mcptools.ActorIdentity{
+		id := &mcptools.ActorIdentity{
 			OrgID:  scope.OrgID,
 			UserID: scope.UserID,
 			ChatID: scope.ChatID,
 			Role:   scope.Role,
 			Email:  scope.Email,
 			Label:  scope.Label,
-		}, nil
+		}
+		if scope.ProfileID != "" {
+			if prof, perr := rtStore.GetProfileByID(r.Context(), scope.ProfileID); perr == nil && prof != nil {
+				if prof.MCPPolicy.IncludeGuildHistoryTools != nil && !*prof.MCPPolicy.IncludeGuildHistoryTools {
+					id.DisableHistoryTools = true
+				}
+				if prof.MCPPolicy.IncludeAppTools != nil && !*prof.MCPPolicy.IncludeAppTools {
+					id.DisableAppTools = true
+				}
+			}
+		}
+		return id, nil
 	})
 	mcpToolsHandler := mcptools.NewHandler(mcptools.Deps{
 		Resolver:     guildToolsResolver,

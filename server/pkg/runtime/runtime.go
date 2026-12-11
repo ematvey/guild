@@ -2595,6 +2595,8 @@ func (r *Runtime) buildTemplateSpec(harness *HarnessRow, profile *ProfileRow, is
 	switch strings.ToLower(strings.TrimSpace(harness.SnapshotFidelity)) {
 	case "memory":
 		fidelity = substrate.SnapshotFidelityMemory
+	case "disk", "rootfs":
+		fidelity = substrate.SnapshotFidelityRootfs
 	case "none":
 		fidelity = substrate.SnapshotFidelityVolumes
 		disableGolden = true
@@ -2964,10 +2966,11 @@ func (r *Runtime) buildConfigureSessionRequest(
 		},
 	}
 	includeHistory := profile.MCPPolicy.IncludeGuildHistoryTools == nil || *profile.MCPPolicy.IncludeGuildHistoryTools
-	if includeHistory && r.cfg.GuildToolsMCPURL != "" {
+	includeApps := profile.MCPPolicy.IncludeAppTools == nil || *profile.MCPPolicy.IncludeAppTools
+	if (includeHistory || includeApps) && r.cfg.GuildToolsMCPURL != "" {
 		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
 			Name:         "guild-tools",
-			Url:          r.cfg.GuildToolsMCPURL,
+			Url:          buildGuildToolsMCPURL(r.cfg.GuildToolsMCPURL, includeHistory, includeApps),
 			Headers:      map[string]string{"Authorization": "actor"},
 			AllowedTools: append([]string(nil), extraServerAllowed...),
 		})
@@ -3441,6 +3444,25 @@ func (r *Runtime) settleTurnWithStart(
 // ============================================================================
 // Small Utility Helpers
 // ============================================================================
+
+func buildGuildToolsMCPURL(baseURL string, includeHistory, includeApps bool) string {
+	if includeHistory && includeApps {
+		return baseURL
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return baseURL
+	}
+	q := u.Query()
+	if !includeHistory {
+		q.Set("history", "0")
+	}
+	if !includeApps {
+		q.Set("apps", "0")
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
 
 func (r *Runtime) resolveProfileForSubmit(ctx context.Context, orgID, chatID, profileSlugOverride string, unattended bool) (*ProfileRow, error) {
 	if slug := strings.TrimSpace(profileSlugOverride); slug != "" {

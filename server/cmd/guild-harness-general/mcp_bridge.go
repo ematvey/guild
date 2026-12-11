@@ -158,7 +158,7 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 			continue
 		}
 		anySucceeded = true
-		allowSet, denyList := splitToolPolicyPatterns(cfg.GetAllowedTools())
+		allowList, denyList := splitToolPolicyPatterns(cfg.GetAllowedTools())
 		for _, t := range tools {
 			rawName := strings.TrimSpace(t.Name)
 			if rawName == "" {
@@ -167,7 +167,7 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 			if isToolDenied(denyList, serverName, rawName) {
 				continue
 			}
-			if len(allowSet) > 0 && !allowSet[rawName] && !allowSet[serverName+"."+rawName] && !allowSet[serverName+"__"+rawName] {
+			if !isToolAllowed(allowList, serverName, rawName) {
 				continue
 			}
 			collected = append(collected, discoveredTool{
@@ -612,11 +612,13 @@ func isApprovalRequired(cfg *harnesspb.McpServerConfig, serverName, rawName, exp
 	return false
 }
 
-func splitToolPolicyPatterns(items []string) (map[string]bool, []string) {
+const denyAllToolAllowlistSentinel = "__guild_deny_all__"
+
+func splitToolPolicyPatterns(items []string) ([]string, []string) {
 	if len(items) == 0 {
 		return nil, nil
 	}
-	var allow map[string]bool
+	var allow []string
 	var deny []string
 	for _, it := range items {
 		s := strings.TrimSpace(it)
@@ -629,46 +631,79 @@ func splitToolPolicyPatterns(items []string) (map[string]bool, []string) {
 			}
 			continue
 		}
-		if allow == nil {
-			allow = make(map[string]bool)
-		}
-		allow[s] = true
+		allow = append(allow, s)
 	}
 	return allow, deny
 }
 
-func isToolDenied(denyPatterns []string, serverName, rawName string) bool {
-	if len(denyPatterns) == 0 {
+func matchesToolPattern(pat, serverName, rawName string) bool {
+	if pat == "" {
 		return false
 	}
-	for _, pat := range denyPatterns {
-		if pat == "*" ||
-			pat == rawName ||
-			pat == serverName+"."+rawName ||
-			pat == serverName+"/"+rawName ||
-			pat == serverName+"__"+rawName ||
-			pat == serverName+":"+rawName ||
-			pat == serverName+":*" ||
-			pat == serverName+"_*" ||
-			pat == serverName+"__*" ||
-			pat == serverName+".*" {
+	if pat == "*" ||
+		pat == rawName ||
+		pat == serverName+"."+rawName ||
+		pat == serverName+"/"+rawName ||
+		pat == serverName+"__"+rawName ||
+		pat == serverName+":"+rawName ||
+		pat == serverName+"_"+rawName ||
+		pat == serverName+":*" ||
+		pat == serverName+"_*" ||
+		pat == serverName+"__*" ||
+		pat == serverName+".*" ||
+		pat == serverName+"/*" {
+		return true
+	}
+	// Match "<slug>__<tool>" / "<slug>.<tool>" / "<slug>:<tool>" / "<slug>/<tool>"
+	// against "<slug>_<tool>" namespaced gateway tool names.
+	for _, sep := range []string{"__", ".", ":", "/"} {
+		if strings.Contains(pat, sep) {
+			if strings.Replace(pat, sep, "_", 1) == rawName {
+				return true
+			}
+		}
+	}
+	// Match wildcard "<slug>:*" / "<slug>__*" / "<slug>.*" / "<slug>_*" / "<slug>/*"
+	// against "<slug>_<tool>" namespaced gateway tool names.
+	for _, suffix := range []string{":*", "__*", ".*", "_*", "/*"} {
+		if strings.HasSuffix(pat, suffix) {
+			slug := strings.TrimSuffix(pat, suffix)
+			if slug != "" && strings.HasPrefix(rawName, slug+"_") {
+				return true
+			}
+		}
+	}
+	// Match raw un-namespaced tool name (e.g. "list_items") against gateway-namespaced
+	// "<slug>_<raw_tool>" (e.g. "docs_list_items").
+	if !strings.ContainsAny(pat, ".:/*") {
+		if idx := strings.IndexByte(rawName, '_'); idx > 0 && rawName[idx+1:] == pat {
 			return true
 		}
-		// Match "<slug>__<tool>" / "<slug>.<tool>" / "<slug>:<tool>" against "<slug>_<tool>" namespaced gateway names.
-		for _, sep := range []string{"__", ".", ":"} {
-			if strings.Contains(pat, sep) {
-				if strings.Replace(pat, sep, "_", 1) == rawName {
-					return true
-				}
-			}
+	}
+	return false
+}
+
+func isToolDenied(denyPatterns []string, serverName, rawName string) bool {
+	for _, pat := range denyPatterns {
+		if matchesToolPattern(pat, serverName, rawName) {
+			return true
 		}
-		for _, suffix := range []string{":*", "__*", ".*", "_*"} {
-			if strings.HasSuffix(pat, suffix) {
-				slug := strings.TrimSuffix(pat, suffix)
-				if slug != "" && strings.HasPrefix(rawName, slug+"_") {
-					return true
-				}
-			}
+	}
+	return false
+}
+
+func isToolAllowed(allowPatterns []string, serverName, rawName string) bool {
+	if len(allowPatterns) == 0 {
+		return true
+	}
+	for _, pat := range allowPatterns {
+		if pat == denyAllToolAllowlistSentinel {
+			return false
+		}
+	}
+	for _, pat := range allowPatterns {
+		if matchesToolPattern(pat, serverName, rawName) {
+			return true
 		}
 	}
 	return false

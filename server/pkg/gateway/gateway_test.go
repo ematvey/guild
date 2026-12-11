@@ -3774,3 +3774,110 @@ func TestOAuthBrowserBindingBlocksLoginCSRFViaProxy(t *testing.T) {
 		t.Fatalf("expected %s cookie cleared after callback, got %+v", gateway.OAuthBrowserNonceCookie, okCookies)
 	}
 }
+
+func TestDirectOIDCRequiresBoundIssuerAndSubjectNoEmailFallback(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	// Upstream MCP requiring Alice's personal bearer token.
+	personalMCP, personalCalls := startMockUpstreamMCP(t, "Authorization", "Bearer alice-personal-secret")
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "crm",
+		Kind:    "custom",
+		Label:   "CRM",
+		Mode:    "per_user_oauth",
+		URL:     personalMCP.URL,
+		Enabled: true,
+		MemberAuth: &gateway.MemberAuthInput{
+			Enabled:      true,
+			Method:       "personal_token",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("upsert crm: %v", err)
+	}
+	if err := store.UpdateProbeResult(ctx, org.orgID, "crm", "ok", "", []gateway.DiscoveredTool{
+		{Name: "list_items", Description: "List items", Class: "read"},
+	}); err != nil {
+		t.Fatalf("probe crm: %v", err)
+	}
+	if err := store.UpsertMemberConnection(ctx, org.orgID, org.aliceID, "crm", "connected", "Alice CRM", "", nil, map[string]string{
+		"Authorization": "Bearer alice-personal-secret",
+	}); err != nil {
+		t.Fatalf("upsert alice personal conn: %v", err)
+	}
+
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	gwSrv := httptest.NewServer(gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "gw-oidc-strict-key",
+		PublicOrigin: "http://localhost",
+		OIDCIssuer:   iss,
+		OIDCJWKSURL:  jwksURL,
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	}))
+	t.Cleanup(gwSrv.Close)
+
+	callMCP := func(jwt string, method string, params any) (int, map[string]any) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/mcp", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+jwt)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /mcp: %v", err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Recreated/unverified IdP account with a NEW sub matching Alice's email MUST be rejected (401)
+	// and must NEVER inherit Alice's UserID or personal CRM credentials!
+	spoofedJWT := signToken(map[string]any{
+		"sub":   "sub-new-recreated-attacker",
+		"email": "alice@example.com",
+	})
+	status, _ := callMCP(spoofedJWT, "tools/call", map[string]any{"name": "crm_list_items", "arguments": map[string]any{}})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unbound sub with matching email, got %d", status)
+	}
+	if personalCalls.Load() != 0 {
+		t.Fatalf("expected 0 upstream personal calls for spoofed sub, got %d", personalCalls.Load())
+	}
+
+	// 2. Legitimate Alice JWT with matching (oidc_issuer, oidc_subject) succeeds and accesses her personal CRM tool.
+	aliceJWT := signToken(map[string]any{
+		"sub":   "sub-alice",
+		"email": "alice@example.com",
+	})
+	status, res := callMCP(aliceJWT, "tools/call", map[string]any{"name": "crm_list_items", "arguments": map[string]any{}})
+	if status != http.StatusOK || res["error"] != nil || personalCalls.Load() != 1 {
+		t.Fatalf("expected bound (iss, sub) Alice call to succeed, status=%d res=%+v calls=%d", status, res, personalCalls.Load())
+	}
+
+	// 3. Same sub bound to a DIFFERENT oidc_issuer in DB MUST also be rejected (401)!
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_issuer = 'https://other-idp.example.com/realms/other' WHERE id = $1::uuid`, org.aliceID); err != nil {
+		t.Fatalf("update alice oidc_issuer: %v", err)
+	}
+	status, _ = callMCP(aliceJWT, "tools/call", map[string]any{"name": "crm_list_items", "arguments": map[string]any{}})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when JWT issuer does not match bound users.oidc_issuer, got %d", status)
+	}
+	if personalCalls.Load() != 1 {
+		t.Fatalf("expected no additional upstream calls when issuer mismatches, got %d", personalCalls.Load())
+	}
+}

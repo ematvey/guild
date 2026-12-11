@@ -23,12 +23,14 @@ const (
 
 // ActorIdentity carries the authenticated Actor's Member and Thread scope.
 type ActorIdentity struct {
-	OrgID  string
-	UserID string
-	ChatID string
-	Role   string
-	Email  string
-	Label  string
+	OrgID               string
+	UserID              string
+	ChatID              string
+	Role                string
+	Email               string
+	Label               string
+	DisableHistoryTools bool
+	DisableAppTools     bool
 }
 
 // ActorResolver authenticates an inbound guild-tools HTTP request and returns its ActorIdentity.
@@ -162,6 +164,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	includeHistory := parseBoolQueryDefault(r.URL.Query().Get("history"), true) && !actor.DisableHistoryTools
+	includeApps := parseBoolQueryDefault(r.URL.Query().Get("apps"), true) && !actor.DisableAppTools
+
 	switch req.Method {
 	case "initialize":
 		writeRPCResult(w, req.ID, map[string]any{
@@ -177,7 +182,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		writeRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
-		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions()})
+		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps)})
 	case "tools/call":
 		var params struct {
 			Name      string         `json:"name"`
@@ -191,6 +196,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if params.Name == "" {
 			writeRPCError(w, req.ID, -32602, "missing tool name")
+			return
+		}
+		if (!includeHistory && isHistoryTool(params.Name)) || (!includeApps && isAppTool(params.Name)) {
+			writeRPCError(w, req.ID, -32602, fmt.Sprintf("tool %q is disabled by profile policy", params.Name))
 			return
 		}
 		if params.Arguments == nil {
@@ -207,8 +216,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) toolDefinitions() []toolDefinition {
-	defs := []toolDefinition{
+func parseBoolQueryDefault(raw string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return def
+	case "0", "false", "no", "off":
+		return false
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return def
+	}
+}
+
+func isHistoryTool(name string) bool {
+	return name == "thread_history" || name == "thread_search"
+}
+
+func isAppTool(name string) bool {
+	return strings.HasPrefix(name, "app_")
+}
+
+func (h *Handler) toolDefinitions(includeHistory, includeApps bool) []toolDefinition {
+	all := []toolDefinition{
 		{
 			Name:        "thread_history",
 			Description: "Read paginated durable events from the active Thread (or another Thread visible to the Member).",
@@ -351,7 +381,17 @@ func (h *Handler) toolDefinitions() []toolDefinition {
 		},
 	}
 	if h.deps.Routines != nil {
-		defs = append(defs, routineToolDefinitions()...)
+		all = append(all, routineToolDefinitions()...)
+	}
+	defs := make([]toolDefinition, 0, len(all))
+	for _, d := range all {
+		if !includeHistory && isHistoryTool(d.Name) {
+			continue
+		}
+		if !includeApps && isAppTool(d.Name) {
+			continue
+		}
+		defs = append(defs, d)
 	}
 	return defs
 }

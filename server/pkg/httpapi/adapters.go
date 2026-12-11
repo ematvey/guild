@@ -280,12 +280,13 @@ func (r *machineActorResolver) ResolveActor(ctx context.Context, audience, authH
 
 // resolvedActorScope holds the verified Member and Thread owning a live Actor binding.
 type resolvedActorScope struct {
-	OrgID  string
-	UserID string
-	ChatID string
-	Role   string
-	Email  string
-	Label  string
+	OrgID     string
+	UserID    string
+	ChatID    string
+	ProfileID string
+	Role      string
+	Email     string
+	Label     string
 }
 
 func resolveActorSessionScope(
@@ -330,13 +331,18 @@ func resolveActorSessionScope(
 				}
 			}
 		}
+		profileID := ""
+		if binding.ProfileID != nil {
+			profileID = strings.TrimSpace(*binding.ProfileID)
+		}
 		return &resolvedActorScope{
-			OrgID:  binding.OrgID,
-			UserID: userID,
-			ChatID: chatID,
-			Role:   binding.Role,
-			Email:  binding.Email,
-			Label:  label,
+			OrgID:     binding.OrgID,
+			UserID:    userID,
+			ChatID:    chatID,
+			ProfileID: profileID,
+			Role:      binding.Role,
+			Email:     binding.Email,
+			Label:     label,
 		}, nil
 	}
 

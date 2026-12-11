@@ -314,7 +314,10 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 			return nil, err
 		}
 		email, _ := claims["email"].(string)
+		iss, _ := claims["iss"].(string)
+		iss = strings.TrimSpace(iss)
 		sub, _ := claims["sub"].(string)
+		sub = strings.TrimSpace(sub)
 		clientID, _ := claims["client_id"].(string)
 		if clientID == "" {
 			clientID, _ = claims["clientId"].(string)
@@ -339,14 +342,21 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 		if auth.ExtractRole(s.cfg.OIDCRolesClaim, s.cfg.OIDCAdminRole, claims) == "admin" {
 			role = "admin"
 		}
-		userID := ""
-		if sub != "" || email != "" {
-			_ = s.store.Pool().QueryRow(r.Context(), `
-				SELECT id::text, org_id::text FROM users
-				WHERE ($1 <> '' AND oidc_subject = $1) OR ($2 <> '' AND lower(email) = lower($2))
-				LIMIT 1
-			`, sub, email).Scan(&userID, &orgID)
+		// Resolve direct OIDC human callers strictly by bound (oidc_issuer, oidc_subject).
+		// Never fall back to email matching so a recreated/unverified IdP account with a
+		// new subject cannot inherit another user's UserID or personal credentials.
+		if iss == "" || sub == "" {
+			return nil, errors.New("oidc token missing issuer or subject")
 		}
+		var userID, boundOrgID string
+		if err := s.store.Pool().QueryRow(r.Context(), `
+			SELECT id::text, org_id::text FROM users
+			WHERE oidc_issuer = $1 AND oidc_subject = $2
+			LIMIT 1
+		`, iss, sub).Scan(&userID, &boundOrgID); err != nil {
+			return nil, errors.New("oidc identity is not bound to a guild user")
+		}
+		orgID = boundOrgID
 		if len(teams) == 0 && userID != "" && orgID != "" {
 			teams, _ = s.store.MemberTeams(r.Context(), orgID, userID)
 		}

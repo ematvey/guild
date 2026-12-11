@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/metadata"
 
 	"guild.dev/server/pkg/auth"
@@ -6271,5 +6272,181 @@ func TestRunStreamHubRollingBufferRetainsRecentApprovalAndTerminalEvents(t *test
 	}
 	if !sawCompleted {
 		t.Fatalf("expected terminal completed event to be retained in rolling buffer")
+	}
+}
+
+func TestIncludeAppToolsAndIncludeHistoryToolsIndependent(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+	cases := []struct {
+		name         string
+		history      *bool
+		apps         *bool
+		wantAttached bool
+		wantURL      string
+	}{
+		{
+			name:         "both_true",
+			history:      boolPtr(true),
+			apps:         boolPtr(true),
+			wantAttached: true,
+			wantURL:      "http://guild-server.guild.svc:8080/api/v1/internal/guild-tools",
+		},
+		{
+			name:         "history_true_apps_false",
+			history:      boolPtr(true),
+			apps:         boolPtr(false),
+			wantAttached: true,
+			wantURL:      "http://guild-server.guild.svc:8080/api/v1/internal/guild-tools?apps=0",
+		},
+		{
+			name:         "history_false_apps_true",
+			history:      boolPtr(false),
+			apps:         boolPtr(true),
+			wantAttached: true,
+			wantURL:      "http://guild-server.guild.svc:8080/api/v1/internal/guild-tools?history=0",
+		},
+		{
+			name:         "both_false",
+			history:      boolPtr(false),
+			apps:         boolPtr(false),
+			wantAttached: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupRuntimeTest(t)
+			ctx := context.Background()
+
+			// Recreate runtime with GuildToolsMCPURL explicitly set.
+			_ = f.rt.Close()
+			rt := runtime.NewRuntime(
+				runtime.RuntimeConfig{
+					Atespace:         "guild",
+					GatewayBaseURL:   "http://guild-gateway.guild.svc/v1",
+					GatewayMCPURL:    "http://guild-gateway.guild.svc/mcp",
+					SelfBaseURL:      "http://guild-server.guild.svc:8080",
+					GuildToolsMCPURL: "http://guild-server.guild.svc:8080/api/v1/internal/guild-tools",
+				},
+				f.store,
+				f.threadsStore,
+				f.objects,
+				f.mockSub,
+				runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+			)
+			t.Cleanup(func() { _ = rt.Close() })
+
+			prof := *f.profile
+			prof.MCPPolicy.IncludeGuildHistoryTools = tc.history
+			prof.MCPPolicy.IncludeAppTools = tc.apps
+			if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+				t.Fatalf("UpsertProfile: %v", err)
+			}
+
+			chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+			if err != nil {
+				t.Fatalf("CreateChat: %v", err)
+			}
+			cmd, err := rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+				MessageID: crypto.UUIDv7(),
+				Content:   "check guild-tools policy " + tc.name,
+			})
+			if err != nil {
+				t.Fatalf("Submit: %v", err)
+			}
+			waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+			f.harnessSrv.mu.Lock()
+			var lastCfg *harnesspb.ConfigureSessionRequest
+			if len(f.harnessSrv.configs) > 0 {
+				lastCfg = f.harnessSrv.configs[len(f.harnessSrv.configs)-1]
+			}
+			f.harnessSrv.mu.Unlock()
+			if lastCfg == nil {
+				t.Fatal("expected ConfigureSessionRequest to be sent")
+			}
+
+			var gotGuildTools *harnesspb.McpServerConfig
+			for _, srv := range lastCfg.GetMcpServers() {
+				if srv.GetName() == "guild-tools" {
+					gotGuildTools = srv
+				}
+			}
+			if tc.wantAttached {
+				if gotGuildTools == nil {
+					t.Fatalf("expected guild-tools MCP server to be attached for %s", tc.name)
+				}
+				if gotGuildTools.GetUrl() != tc.wantURL {
+					t.Fatalf("guild-tools URL = %q, want %q", gotGuildTools.GetUrl(), tc.wantURL)
+				}
+			} else if gotGuildTools != nil {
+				t.Fatalf("expected guild-tools MCP server NOT to be attached for %s, got %+v", tc.name, gotGuildTools)
+			}
+		})
+	}
+}
+
+func TestHarnessDiskSnapshotFidelityMapsToRootfs(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Start with default "volumes" fidelity on a thread.
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn 1 volumes",
+	})
+	if err != nil {
+		t.Fatalf("Submit(1): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+
+	cb1, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || cb1.ActiveActorName == nil {
+		t.Fatalf("GetChatBinding(1): %+v err=%v", cb1, err)
+	}
+	actor1, err := f.mockSub.GetActor(ctx, "guild", *cb1.ActiveActorName)
+	if err != nil {
+		t.Fatalf("GetActor(1): %v", err)
+	}
+	tmpl1 := f.mockSub.Template("guild", actor1.TemplateName)
+	if tmpl1 == nil || tmpl1.GetSnapshotConfig().GetPreferredFidelity() != ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES {
+		t.Fatalf("expected SNAPSHOT_FIDELITY_VOLUMES for volumes harness, got %+v", tmpl1.GetSnapshotConfig())
+	}
+
+	// Admin updates harness snapshot_fidelity to "disk" -> must map to SNAPSHOT_FIDELITY_ROOTFS
+	// AND replace the existing thread actor with the new template!
+	h := *f.harness
+	h.SnapshotFidelity = "disk"
+	if _, err := f.store.UpsertHarness(ctx, h); err != nil {
+		t.Fatalf("UpsertHarness(disk): %v", err)
+	}
+
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn 2 disk",
+	})
+	if err != nil {
+		t.Fatalf("Submit(2): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+
+	cb2, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || cb2.ActiveActorName == nil {
+		t.Fatalf("GetChatBinding(2): %+v err=%v", cb2, err)
+	}
+	if *cb2.ActiveActorUID == *cb1.ActiveActorUID {
+		t.Fatalf("expected thread actor to be replaced when snapshot_fidelity changed to disk, still %s", *cb2.ActiveActorUID)
+	}
+	actor2, err := f.mockSub.GetActor(ctx, "guild", *cb2.ActiveActorName)
+	if err != nil {
+		t.Fatalf("GetActor(2): %v", err)
+	}
+	tmpl2 := f.mockSub.Template("guild", actor2.TemplateName)
+	if tmpl2 == nil || tmpl2.GetSnapshotConfig().GetPreferredFidelity() != ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS {
+		t.Fatalf("expected SNAPSHOT_FIDELITY_ROOTFS for disk harness, got %+v", tmpl2.GetSnapshotConfig())
 	}
 }

@@ -32,7 +32,7 @@ import (
 
 // startMockJWKS starts an RSA-256 JWKS server and returns (issuer, jwksURL, signToken)
 // for signing Direct OIDC Bearer JWTs verified by guild-gateway.
-func startMockJWKS(t *testing.T) (string, string, func(claims map[string]any) string) {
+func startMockJWKS(t *testing.T, issuer string) (string, string, func(claims map[string]any) string) {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -51,7 +51,9 @@ func startMockJWKS(t *testing.T) (string, string, func(claims map[string]any) st
 	}))
 	t.Cleanup(jwksSrv.Close)
 
-	issuer := "https://idp.example.com/realms/guild-test"
+	if issuer == "" {
+		issuer = "https://idp.example.com/realms/guild-test"
+	}
 	signer := func(claims map[string]any) string {
 		hdr, _ := json.Marshal(map[string]any{"alg": "RS256", "typ": "JWT", "kid": kid})
 		cp := make(map[string]any, len(claims)+2)
@@ -321,7 +323,7 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 	})
 	defer oidcSrv.Close()
 
-	jwksIssuer, jwksURL, signDirectJWT := startMockJWKS(t)
+	jwksIssuer, jwksURL, signDirectJWT := startMockJWKS(t, oidcSrv.Issuer())
 
 	// Pre-allocate listener for guild-server so guild-gateway and guild-server share the exact public origin.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

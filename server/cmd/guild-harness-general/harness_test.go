@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -3268,5 +3269,55 @@ func TestInterruptedTurnAfterHarnessRestartDoesNotReplayTools(t *testing.T) {
 	rawMsgs, _ := json.Marshal(turn2Msgs)
 	if !strings.Contains(string(rawMsgs), `"tool_call_id":"call-dangling-1"`) {
 		t.Fatalf("expected repaired synthetic tool response for call-dangling-1 in turn-2 history, got: %s", string(rawMsgs))
+	}
+}
+
+func TestMCPBridgeAllowlistAndDenylistWildcardAndSeparatorMatching(t *testing.T) {
+	mcpSrv := newMockMCPServer(t,
+		[]mcp.Tool{
+			{Name: "docs_list_items", Description: "List docs"},
+			{Name: "docs_delete_item", Description: "Delete doc"},
+			{Name: "jira_get_issue", Description: "Get Jira issue"},
+			{Name: "slack_post_message", Description: "Post Slack message"},
+		},
+		func(name string, _ map[string]any) (string, bool) {
+			return "ok:" + name, false
+		},
+	)
+
+	discoverNames := func(allowed []string) []string {
+		t.Helper()
+		bridge := NewMCPBridge("Bearer test", 0, nil)
+		bridge.Configure(context.Background(), []*harnesspb.McpServerConfig{{
+			Name:         "guild-gateway",
+			Url:          mcpSrv.srv.URL,
+			AllowedTools: allowed,
+		}})
+		var names []string
+		for _, d := range bridge.ToolDefs() {
+			names = append(names, d.Function.Name)
+		}
+		sort.Strings(names)
+		return names
+	}
+
+	// 1. Wildcard slug allowlist ("docs:*") permits both docs tools and hides others.
+	if got := discoverNames([]string{"docs:*"}); strings.Join(got, ",") != "docs_delete_item,docs_list_items" {
+		t.Fatalf("docs:* mismatch: got %v", got)
+	}
+
+	// 2. Wildcard allowlist combined with separator-normalized denylist ("!docs.delete_item").
+	if got := discoverNames([]string{"docs:*", "!docs.delete_item"}); strings.Join(got, ",") != "docs_list_items" {
+		t.Fatalf("docs:* + !docs.delete_item mismatch: got %v", got)
+	}
+
+	// 3. Dot separator ("docs.list_items") and raw un-namespaced tool name ("get_issue") match gateway names.
+	if got := discoverNames([]string{"docs.list_items", "get_issue"}); strings.Join(got, ",") != "docs_list_items,jira_get_issue" {
+		t.Fatalf("docs.list_items + get_issue mismatch: got %v", got)
+	}
+
+	// 4. Deny-all sentinel hides all tools.
+	if got := discoverNames([]string{denyAllToolAllowlistSentinel, "docs:*"}); len(got) != 0 {
+		t.Fatalf("expected 0 tools with deny-all sentinel, got %v", got)
 	}
 }

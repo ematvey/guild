@@ -1152,3 +1152,84 @@ func TestThreadSearchMetadataAndScope(t *testing.T) {
 		t.Fatalf("expected explicit chat_id %s to be forwarded to SearchHistory, got %q", otherChatID, gotExplicitAnchor)
 	}
 }
+
+func TestMCPToolsHistoryAndAppsPolicyFlags(t *testing.T) {
+	ctx := context.Background()
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+
+	history := &fakeHistoryReader{}
+	var disableHistory, disableApps bool
+	handler := mcptools.NewHandler(mcptools.Deps{
+		Resolver: mcptools.ActorResolverFunc(func(_ *http.Request) (*mcptools.ActorIdentity, error) {
+			return &mcptools.ActorIdentity{
+				OrgID:               orgID,
+				UserID:              userID,
+				ChatID:              chatID,
+				Role:                "member",
+				Email:               "alice@example.com",
+				DisableHistoryTools: disableHistory,
+				DisableAppTools:     disableApps,
+			}, nil
+		}),
+		History: history,
+	})
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	client := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
+	hdr := map[string]string{"Authorization": "Bearer actor"}
+
+	listNames := func(endpoint string) map[string]bool {
+		t.Helper()
+		_, tools, err := client.ListTools(ctx, endpoint, hdr)
+		if err != nil {
+			t.Fatalf("ListTools(%s): %v", endpoint, err)
+		}
+		m := make(map[string]bool, len(tools))
+		for _, tool := range tools {
+			m[tool.Name] = true
+		}
+		return m
+	}
+
+	// 1. history=1, apps=0 -> history tools exposed, app tools hidden AND blocked on call.
+	epNoApps := srv.URL + "/api/v1/internal/guild-tools?apps=0"
+	names := listNames(epNoApps)
+	if !names["thread_history"] || !names["thread_search"] {
+		t.Fatalf("expected history tools when apps=0, got %+v", names)
+	}
+	if names["app_list"] || names["app_publish"] || names["app_call_function"] {
+		t.Fatalf("expected app tools hidden when apps=0, got %+v", names)
+	}
+	if _, err := client.CallTool(ctx, epNoApps, hdr, "app_publish", map[string]any{"name": "x", "html": "<p>x</p>"}); err == nil {
+		t.Fatal("expected app_publish call to be rejected when apps=0")
+	}
+
+	// 2. history=0, apps=1 -> app tools exposed, history tools hidden AND blocked on call.
+	epNoHistory := srv.URL + "/api/v1/internal/guild-tools?history=0"
+	names = listNames(epNoHistory)
+	if names["thread_history"] || names["thread_search"] {
+		t.Fatalf("expected history tools hidden when history=0, got %+v", names)
+	}
+	if !names["app_list"] || !names["app_publish"] {
+		t.Fatalf("expected app tools exposed when history=0, got %+v", names)
+	}
+	if _, err := client.CallTool(ctx, epNoHistory, hdr, "thread_history", map[string]any{}); err == nil {
+		t.Fatal("expected thread_history call to be rejected when history=0")
+	}
+
+	// 3. ActorIdentity server-side DisableAppTools/DisableHistoryTools enforced even without query params!
+	disableApps = true
+	epPlain := srv.URL + "/api/v1/internal/guild-tools"
+	names = listNames(epPlain)
+	if names["app_publish"] || !names["thread_history"] {
+		t.Fatalf("expected ActorIdentity.DisableAppTools to hide app tools and keep history tools, got %+v", names)
+	}
+	if _, err := client.CallTool(ctx, epPlain, hdr, "app_publish", map[string]any{"name": "x", "html": "<p>x</p>"}); err == nil {
+		t.Fatal("expected app_publish rejected when ActorIdentity.DisableAppTools=true")
+	}
+}
