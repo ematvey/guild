@@ -256,6 +256,7 @@ type ActorBindingRow struct {
 	SubagentRunID *string    `json:"subagent_run_id,omitempty"`
 	ProfileID     *string    `json:"profile_id,omitempty"`
 	ToolAllowlist []string   `json:"tool_allowlist,omitempty"`
+	ToolDenylist  []string   `json:"tool_denylist,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 	LastSeenAt    time.Time  `json:"last_seen_at"`
 	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
@@ -280,6 +281,7 @@ type SubagentRunRow struct {
 	Status           string          `json:"status"`
 	ModelRoute       string          `json:"model_route"`
 	ToolAllowlist    []string        `json:"tool_allowlist,omitempty"`
+	ToolDenylist     []string        `json:"tool_denylist,omitempty"`
 	ResultText       *string         `json:"result_text,omitempty"`
 	ErrorText        *string         `json:"error_text,omitempty"`
 	UsageJSON        json.RawMessage `json:"usage,omitempty"`

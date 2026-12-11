@@ -87,6 +87,8 @@ export interface LifecycleHook {
   fail_open?: boolean;
   inject_as_instructions?: boolean;
   headers?: Record<string, string>;
+  args_template?: Record<string, unknown>;
+  [key: string]: unknown;
 }
 
 export interface HooksConfig {

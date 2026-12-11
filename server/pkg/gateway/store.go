@@ -2969,6 +2969,7 @@ func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*Call
 		subagentRunID  string
 		profileID      string
 		toolAllowlist  []string
+		toolDenylist   []string
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT b.org_id::text,
@@ -2982,7 +2983,8 @@ func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*Call
 		       COALESCE(b.chat_id::text, ''),
 		       COALESCE(b.subagent_run_id::text, ''),
 		       COALESCE(b.profile_id::text, ''),
-		       COALESCE(b.tool_allowlist, '{}')
+		       COALESCE(b.tool_allowlist, '{}'),
+		       COALESCE(b.tool_denylist, '{}')
 		FROM actor_bindings b
 		LEFT JOIN users u ON u.id = b.user_id
 		WHERE b.actor_uid = $1
@@ -2990,7 +2992,7 @@ func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*Call
 		LIMIT 1
 	`, actorUID).Scan(
 		&orgID, &userID, &principalKind, &email, &bindingRole, &userRole,
-		&bindingRoles, &userRoles, &chatID, &subagentRunID, &profileID, &toolAllowlist,
+		&bindingRoles, &userRoles, &chatID, &subagentRunID, &profileID, &toolAllowlist, &toolDenylist,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -3040,6 +3042,7 @@ func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*Call
 		ProfileID:     profileID,
 		SubagentRunID: subagentRunID,
 		ToolAllowlist: cleanStringSlice(toolAllowlist),
+		ToolDenylist:  cleanStringSlice(toolDenylist),
 	}
 
 	s.cache.actorMu.Lock()

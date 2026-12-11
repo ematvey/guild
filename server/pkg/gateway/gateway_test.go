@@ -3292,3 +3292,137 @@ func TestCuratedAlwaysAskPropagatedAndEnforcedForActors(t *testing.T) {
 		t.Fatalf("expected upstream calls to stay 2 on replay, got %d", upstreamCalls.Load())
 	}
 }
+
+func TestActorToolDenylistEnforcedInDiscoveryAndDispatch(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	masterKey := make([]byte, 32)
+	for i := range masterKey {
+		masterKey[i] = byte(i + 3)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	var upstreamCalls atomic.Int32
+	upstreamMCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{}},
+			})
+		case "tools/call":
+			upstreamCalls.Add(1)
+			name, _ := req.Params["name"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "ok:" + name}},
+					"isError": false,
+				},
+			})
+		}
+	}))
+	defer upstreamMCP.Close()
+
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:           org.orgID,
+		Name:            "github",
+		Kind:            "custom",
+		Label:           "GitHub",
+		Mode:            "shared",
+		URL:             upstreamMCP.URL,
+		Enabled:         true,
+		AudienceMode:    "org",
+		AudienceCeiling: "write",
+	}); err != nil {
+		t.Fatalf("upsert github: %v", err)
+	}
+	if err := store.UpdateProbeResult(ctx, org.orgID, "github", "ok", "", []gateway.DiscoveredTool{
+		{Name: "list_repos", Description: "List repos", Class: "read"},
+		{Name: "delete_repo", Description: "Delete repo", Class: "write"},
+		{Name: "create_issue", Description: "Create issue", Class: "write"},
+	}); err != nil {
+		t.Fatalf("update probe result: %v", err)
+	}
+
+	// Actor has allowlist including delete_repo, but denylist blocks github__delete_repo and raw create_issue.
+	// Denylist MUST take precedence over allowlist.
+	const actorUID = "actor-uid-denylist-1"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO actor_bindings (actor_uid, atespace, actor_name, org_id, user_id, principal_kind, email, role, tool_allowlist, tool_denylist)
+		VALUES ($1, 'guild', 'thread-denylist-1', $2::uuid, $3::uuid, 'human', 'alice@example.com', 'member', $4, $5)
+	`, actorUID, org.orgID, org.aliceID,
+		[]string{"github_list_repos", "github_delete_repo", "github_create_issue"},
+		[]string{"github__delete_repo", "create_issue"},
+	); err != nil {
+		t.Fatalf("insert actor_binding: %v", err)
+	}
+
+	gwServer := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "gw-denylist-test-key",
+		PublicOrigin: "http://localhost",
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+		ActorResolver: func(ctx context.Context, bearer string) (*gateway.CallerIdentity, error) {
+			if bearer == "actor-deny-tok" {
+				return store.ResolveActorBinding(ctx, actorUID)
+			}
+			return nil, fmt.Errorf("unexpected token")
+		},
+	})
+	gwSrv := httptest.NewServer(gwServer)
+	defer gwSrv.Close()
+
+	actorRPC := func(method string, params any) map[string]any {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/internal/actor-mcp", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer actor-deny-tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("actor rpc %s: %v", method, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode rpc %s: %v", method, err)
+		}
+		return out
+	}
+
+	// 1. Discovery hides denied tools (github_delete_repo and github_create_issue) while keeping github_list_repos.
+	listResp := actorRPC("tools/list", map[string]any{})
+	tools := listResp["result"].(map[string]any)["tools"].([]any)
+	if len(tools) != 1 || tools[0].(map[string]any)["name"] != "github_list_repos" {
+		t.Fatalf("expected only [github_list_repos] in tools/list, got %+v", tools)
+	}
+
+	// 2. Direct dispatch rejects denied tools server-side without calling upstream.
+	for _, denied := range []string{"github_delete_repo", "github_create_issue"} {
+		res := actorRPC("tools/call", map[string]any{"name": denied, "arguments": map[string]any{}})
+		errObj, hasErr := res["error"].(map[string]any)
+		if !hasErr || !strings.Contains(fmt.Sprint(errObj["message"]), "denylist") {
+			t.Fatalf("expected denylist rejection for %s, got %+v", denied, res)
+		}
+	}
+	if upstreamCalls.Load() != 0 {
+		t.Fatalf("expected 0 upstream calls for denied tools, got %d", upstreamCalls.Load())
+	}
+
+	// 3. Allowed non-denied tool executes normally.
+	okRes := actorRPC("tools/call", map[string]any{"name": "github_list_repos", "arguments": map[string]any{}})
+	if _, hasErr := okRes["error"]; hasErr || upstreamCalls.Load() != 1 {
+		t.Fatalf("expected github_list_repos to succeed, got %+v calls=%d", okRes, upstreamCalls.Load())
+	}
+}

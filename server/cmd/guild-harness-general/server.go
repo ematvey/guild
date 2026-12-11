@@ -1050,13 +1050,15 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 			},
 		}})
 
-		for _, tc := range resp.ToolCalls {
+		for i, tc := range resp.ToolCalls {
 			if turn.cancelled.Load() || turnCtx.Err() != nil {
+				history = appendCancelledToolResults(history, resp.ToolCalls[i:])
 				emitCancel()
 				return
 			}
 			toolContent, cancelled := s.executeToolCall(turnCtx, turn, start.GetUnattended(), subagentsEnabled, tc, traceHeaders)
 			if cancelled {
+				history = appendCancelledToolResults(history, resp.ToolCalls[i:])
 				emitCancel()
 				return
 			}
@@ -1079,6 +1081,26 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 			ErrorMessage: fmt.Sprintf("turn exceeded maximum of %d tool steps", maxAgenticSteps),
 		},
 	}})
+}
+
+func appendCancelledToolResults(history []ChatMessage, remaining []LLMToolCall) []ChatMessage {
+	if len(remaining) == 0 {
+		return history
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"cancelled": true,
+		"error":     "Tool execution cancelled by user",
+	})
+	text := string(payload)
+	for _, tc := range remaining {
+		history = append(history, ChatMessage{
+			Role:       "tool",
+			ToolCallID: tc.ID,
+			Name:       tc.Function.Name,
+			Text:       text,
+		})
+	}
+	return history
 }
 
 func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.CompactSession, traceHeaders map[string]string) {

@@ -200,10 +200,16 @@ func classifyLLMHTTPError(statusCode int, body string) *LLMError {
 }
 
 type sseChunk struct {
+	Type    string          `json:"type"`
 	Model   string          `json:"model"`
 	Choices []sseChoice     `json:"choices"`
+	Delta   *sseAnthropicDelta `json:"delta"`
 	Usage   *wireUsage      `json:"usage"`
 	Error   *wireErrorBlock `json:"error"`
+}
+
+type sseAnthropicDelta struct {
+	StopReason string `json:"stop_reason"`
 }
 
 type wireErrorBlock struct {
@@ -355,6 +361,7 @@ func decodeStreamingCompletion(r io.Reader, fallbackModel string, cb LLMStreamCa
 	nextFallbackIndex := 0
 
 	var dataLines []string
+	sawDone := false
 	processEvent := func() (done bool, err error) {
 		if len(dataLines) == 0 {
 			return false, nil
@@ -365,6 +372,7 @@ func decodeStreamingCompletion(r io.Reader, fallbackModel string, cb LLMStreamCa
 			return false, nil
 		}
 		if joined == "[DONE]" {
+			sawDone = true
 			return true, nil
 		}
 		var chunk sseChunk
@@ -373,6 +381,13 @@ func decodeStreamingCompletion(r io.Reader, fallbackModel string, cb LLMStreamCa
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
 			return false, &LLMError{Code: "model_error", Message: chunk.Error.Message}
+		}
+		if chunk.Type == "message_stop" {
+			sawDone = true
+			return true, nil
+		}
+		if chunk.Delta != nil && chunk.Delta.StopReason != "" {
+			out.FinishReason = chunk.Delta.StopReason
 		}
 		if chunk.Model != "" {
 			out.Model = chunk.Model
@@ -454,6 +469,12 @@ func decodeStreamingCompletion(r io.Reader, fallbackModel string, cb LLMStreamCa
 			if errors.Is(err, io.EOF) {
 				if _, perr := processEvent(); perr != nil {
 					return nil, perr
+				}
+				if !sawDone && out.FinishReason == "" {
+					return nil, &LLMError{
+						Code:    "stream_truncated",
+						Message: "unexpected EOF before stream completion",
+					}
 				}
 				break
 			}

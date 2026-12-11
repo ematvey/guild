@@ -461,7 +461,7 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 		}
 
 		for _, dt := range connTools {
-			if !toolAllowedByAllowlist(caller.ToolAllowlist, it.Name, dt.Name) {
+			if !ToolPermittedByPolicy(caller.ToolAllowlist, caller.ToolDenylist, it.Name, dt.Name) {
 				continue
 			}
 			res := ResolveToolForWinner(it, win, dt)
@@ -536,6 +536,9 @@ func (r *MCPRouter) callToolForCaller(
 	}
 	if it == nil || !it.Enabled {
 		return nil, -32602, fmt.Sprintf("unknown or disabled tool %q", namespacedName)
+	}
+	if ToolDeniedByDenylist(caller.ToolDenylist, it.Name, rawTool) {
+		return nil, -32602, fmt.Sprintf("tool %q is denied by actor tool denylist", namespacedName)
 	}
 	if !toolAllowedByAllowlist(caller.ToolAllowlist, it.Name, rawTool) {
 		return nil, -32602, fmt.Sprintf("tool %q is not permitted by actor tool allowlist", namespacedName)
@@ -734,6 +737,12 @@ func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, in
 			Available: false, Reason: fmt.Sprintf("integration %q is not enabled", integration),
 		}, nil
 	}
+	if ToolDeniedByDenylist(caller.ToolDenylist, it.Name, tool) {
+		return &AppToolCheckResult{
+			Integration: integration, Tool: tool, RawName: tool, IntegrationLabel: it.Label,
+			Available: false, Reason: fmt.Sprintf("tool %q is denied by actor tool denylist", tool),
+		}, nil
+	}
 	if !toolAllowedByAllowlist(caller.ToolAllowlist, it.Name, tool) {
 		return &AppToolCheckResult{
 			Integration: integration, Tool: tool, RawName: tool, IntegrationLabel: it.Label,
@@ -897,6 +906,56 @@ func ToolAllowedByAllowlist(allowlist []string, slug, rawTool string) bool {
 		}
 	}
 	return false
+}
+
+// ToolDeniedByDenylist reports whether (slug, rawTool) matches any entry in denylist.
+// Entries match the same forms as ToolAllowedByAllowlist ("<slug>_<tool>", "<slug>__<tool>",
+// "<slug>.<tool>", "<slug>:<tool>", raw "<tool>", "<slug>:*", "<slug>_*", "<slug>__*", "<slug>.*", "*").
+func ToolDeniedByDenylist(denylist []string, slug, rawTool string) bool {
+	if len(denylist) == 0 {
+		return false
+	}
+	qualifiedUnderscore := slug + "_" + rawTool
+	qualifiedDoubleUnderscore := slug + "__" + rawTool
+	qualifiedDot := slug + "." + rawTool
+	qualifiedColon := slug + ":" + rawTool
+	gatewayDoubleUnderscore := "guild-gateway__" + qualifiedUnderscore
+	gatewayDot := "guild-gateway." + qualifiedUnderscore
+	wildcardColon := slug + ":*"
+	wildcardUnderscore := slug + "_*"
+	wildcardDoubleUnderscore := slug + "__*"
+	wildcardDot := slug + ".*"
+
+	for _, rawEntry := range denylist {
+		entry := strings.TrimSpace(rawEntry)
+		if entry == "" {
+			continue
+		}
+		if entry == "*" ||
+			entry == qualifiedUnderscore ||
+			entry == qualifiedDoubleUnderscore ||
+			entry == qualifiedDot ||
+			entry == qualifiedColon ||
+			entry == gatewayDoubleUnderscore ||
+			entry == gatewayDot ||
+			entry == rawTool ||
+			entry == wildcardColon ||
+			entry == wildcardUnderscore ||
+			entry == wildcardDoubleUnderscore ||
+			entry == wildcardDot {
+			return true
+		}
+	}
+	return false
+}
+
+// ToolPermittedByPolicy evaluates both denylist and allowlist for (slug, rawTool).
+// Denylist always takes precedence over allowlist.
+func ToolPermittedByPolicy(allowlist, denylist []string, slug, rawTool string) bool {
+	if ToolDeniedByDenylist(denylist, slug, rawTool) {
+		return false
+	}
+	return ToolAllowedByAllowlist(allowlist, slug, rawTool)
 }
 
 func toolAllowedByAllowlist(allowlist []string, slug, rawTool string) bool {

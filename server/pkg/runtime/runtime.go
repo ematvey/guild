@@ -171,8 +171,9 @@ type Runtime struct {
 	liveMu      sync.RWMutex
 	liveBuffers map[string]threads.LiveBuffers
 
-	drainingMu sync.Mutex
-	draining   map[string]bool
+	drainingMu   sync.Mutex
+	draining     map[string]bool
+	drainPending map[string]bool
 
 	activeMu        sync.RWMutex
 	activeByChat    map[string]*activeTurn
@@ -249,6 +250,7 @@ func NewRuntime(
 		cancel:            cancel,
 		liveBuffers:       make(map[string]threads.LiveBuffers),
 		draining:          make(map[string]bool),
+		drainPending:      make(map[string]bool),
 		activeByChat:      make(map[string]*activeTurn),
 		activeByRunID:     make(map[string]*activeTurn),
 		activeSubagents:   make(map[string]*activeTurn),
@@ -382,6 +384,7 @@ type activeTurn struct {
 	rootParentChatID string
 	subagentRunID    string
 	toolAllowlist    []string
+	toolDenylist     []string
 
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -437,6 +440,16 @@ func (t *activeTurn) unregisterApproval(p *pendingApproval) {
 	t.pendingMu.Unlock()
 }
 
+func (t *activeTurn) hasPendingApproval(id string) bool {
+	if id == "" {
+		return false
+	}
+	t.pendingMu.Lock()
+	_, ok := t.pendingApprovals[id]
+	t.pendingMu.Unlock()
+	return ok
+}
+
 func (t *activeTurn) deliverApproval(id string, dec recordedApprovalDecision) bool {
 	t.pendingMu.Lock()
 	p := t.pendingApprovals[id]
@@ -471,6 +484,16 @@ func (t *activeTurn) unregisterQuestion(q *pendingQuestion) {
 	delete(t.pendingQuestions, q.requestID)
 	delete(t.pendingQuestions, q.questionID)
 	t.pendingMu.Unlock()
+}
+
+func (t *activeTurn) hasPendingQuestion(id string) bool {
+	if id == "" {
+		return false
+	}
+	t.pendingMu.Lock()
+	_, ok := t.pendingQuestions[id]
+	t.pendingMu.Unlock()
+	return ok
 }
 
 func (t *activeTurn) deliverQuestion(id string, answers [][]string) bool {
@@ -1162,8 +1185,10 @@ func (r *Runtime) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	recoveringChats := make(map[string]bool, len(running))
 	for i := range running {
 		cmd := running[i]
+		recoveringChats[cmd.ChatID] = true
 		r.spawn(func() {
 			r.recoverRunningTurn(&cmd)
 		})
@@ -1173,6 +1198,9 @@ func (r *Runtime) Recover(ctx context.Context) error {
 		return err
 	}
 	for _, chatID := range queuedChats {
+		if recoveringChats[chatID] {
+			continue
+		}
 		r.drainAsync(chatID)
 	}
 	return nil
@@ -1188,16 +1216,19 @@ func (r *Runtime) drainAsync(chatID string) {
 	}
 	r.drainingMu.Lock()
 	if r.draining[chatID] {
+		r.drainPending[chatID] = true
 		r.drainingMu.Unlock()
 		return
 	}
 	r.draining[chatID] = true
+	delete(r.drainPending, chatID)
 	r.drainingMu.Unlock()
 
 	r.spawn(func() {
 		defer func() {
 			r.drainingMu.Lock()
 			delete(r.draining, chatID)
+			delete(r.drainPending, chatID)
 			r.drainingMu.Unlock()
 		}()
 		for r.ctx.Err() == nil {
@@ -1207,6 +1238,14 @@ func (r *Runtime) drainAsync(chatID string) {
 				return
 			}
 			if cmd == nil {
+				r.drainingMu.Lock()
+				if r.drainPending[chatID] {
+					delete(r.drainPending, chatID)
+					r.drainingMu.Unlock()
+					continue
+				}
+				delete(r.draining, chatID)
+				r.drainingMu.Unlock()
 				return
 			}
 			r.executeTurn(cmd, false)
@@ -1267,6 +1306,13 @@ func (r *Runtime) recoverRunningTurn(cmd *AdmittedTurn) {
 	if cmd == nil {
 		return
 	}
+	// Always resume queue draining for this chat once the recovered turn finishes
+	// (including stopped/subagent early-return paths) so queued turns are never stranded.
+	defer func() {
+		if cmd.ChatID != "" {
+			r.drainAsync(cmd.ChatID)
+		}
+	}()
 	if cmd.SubagentRunID != nil && *cmd.SubagentRunID != "" && cmd.Kind != "subagent_result" {
 		_ = r.store.CompleteSubagentRun(r.ctx, *cmd.SubagentRunID, "failed", "", "server restarted during subagent execution", nil)
 		_ = r.store.RevokeActorBindingsBySubagent(r.ctx, *cmd.SubagentRunID)
@@ -1422,6 +1468,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	turn.harness = harness
 	turn.principal = principal
 	turn.toolAllowlist = narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
+	turn.toolDenylist = mergeToolDenylist(profile.MCPPolicy.ToolDenylist)
 
 	// 4. Provision or reuse Substrate Actor (persisting actor_bindings inside OnCreated BEFORE egress & Resume).
 	// If an unattended Routine turn targets a different Profile than the delivery Thread's bound Profile,
@@ -1538,7 +1585,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	}
 
 	// 7. Execute bidirectional RunTurn stream (with automatic reconnect on transient drops).
-	outcome, usage := r.runTurnStream(turn, turnNum, client, dialCtx, cfgReq, startFrame)
+	outcome, usage := r.runTurnStream(turn, turnNum, isRecovery, client, dialCtx, cfgReq, startFrame)
 
 	// 8. If cancelled or failed, cascade cancellation to any active subagents before settling.
 	if outcome.Failed || outcome.Interrupted {
@@ -1588,6 +1635,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 func (r *Runtime) runTurnStream(
 	turn *activeTurn,
 	turnNum int,
+	isRecovery bool,
 	client harnesspb.HarnessServiceClient,
 	dialCtx context.Context,
 	cfgReq *harnesspb.ConfigureSessionRequest,
@@ -1644,6 +1692,9 @@ func (r *Runtime) runTurnStream(
 			Status: "failed", RunStatus: "failed", Failed: true,
 			ErrorMessage: fmt.Sprintf("open RunTurn stream: %v", err),
 		}, usage
+	}
+	if isRecovery {
+		r.restorePendingHITL(turn)
 	}
 
 	reconnectAttempts := 0
@@ -1995,6 +2046,9 @@ func (r *Runtime) handleApprovalRequest(
 	if approvalID == "" {
 		approvalID = callID
 	}
+	if turn.hasPendingApproval(approvalID) || turn.hasPendingApproval(callID) {
+		return
+	}
 	toolName := req.GetToolName()
 	argsJSON, argsHash := canonicalApprovalArgs(req.GetArgumentsJson())
 
@@ -2239,7 +2293,6 @@ func (r *Runtime) handleApprovalRequest(
 		Reason:         req.GetReason(),
 	})
 
-	r.setLivePhase(surfaceChatID, turn.cmd.ID, "waiting_approval")
 	r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
 		Event: "approval_request",
 		Data: map[string]any{
@@ -2249,6 +2302,7 @@ func (r *Runtime) handleApprovalRequest(
 			"arguments":   argsJSON,
 		},
 	})
+	r.setLivePhase(surfaceChatID, turn.cmd.ID, "waiting_approval")
 
 	turn.waitersWG.Add(1)
 	go func() {
@@ -2298,6 +2352,9 @@ func (r *Runtime) handleAskUserRequest(turn *activeTurn, req *harnesspb.AskUserR
 	}
 
 	reqID := RuntimeEventID("question:" + turn.cmd.ID + ":" + qID)
+	if turn.hasPendingQuestion(qID) || turn.hasPendingQuestion(reqID) {
+		return
+	}
 	pending := &pendingQuestion{
 		questionID: qID,
 		requestID:  reqID,
@@ -2465,9 +2522,10 @@ func (r *Runtime) ensureThreadActor(
 	tmplSpec := r.buildTemplateSpec(harness, profile, false)
 	wantTemplateName := tmplSpec.TemplateName()
 	allowlist := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
+	denylist := mergeToolDenylist(profile.MCPPolicy.ToolDenylist)
 
 	// 1. Try to reuse active Substrate Actor bound to this Thread, validating that its
-	// immutable provisioning configuration (ActorTemplate, profile binding, allowlist)
+	// immutable provisioning configuration (ActorTemplate, profile binding, allowlist, denylist)
 	// still matches the resolved Harness & Profile.
 	if binding.ActiveActorUID != nil && *binding.ActiveActorUID != "" &&
 		binding.ActiveActorName != nil && *binding.ActiveActorName != "" {
@@ -2480,7 +2538,8 @@ func (r *Runtime) ensureThreadActor(
 			configMatches := activeBinding != nil &&
 				info.TemplateName == wantTemplateName &&
 				activeBinding.ProfileID != nil && *activeBinding.ProfileID == profile.ID &&
-				slices.Equal(activeBinding.ToolAllowlist, allowlist)
+				slices.Equal(activeBinding.ToolAllowlist, allowlist) &&
+				slices.Equal(activeBinding.ToolDenylist, denylist)
 			if configMatches {
 				switch info.State {
 				case ateapipb.ActorState_ACTOR_STATE_RUNNING:
@@ -2559,6 +2618,7 @@ func (r *Runtime) ensureThreadActor(
 				ChatID:        &chatIDCopy,
 				ProfileID:     &profIDCopy,
 				ToolAllowlist: allowlist,
+				ToolDenylist:  denylist,
 			}); cerr != nil {
 				return cerr
 			}
@@ -2625,6 +2685,7 @@ func (r *Runtime) provisionEphemeralActor(
 	chatIDCopy := binding.ChatID
 	profIDCopy := profile.ID
 	allowlist := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
+	denylist := mergeToolDenylist(profile.MCPPolicy.ToolDenylist)
 	var createdActorUID string
 	handle, err := r.subMgr.ProvisionActor(ctx, substrate.ActorSpec{
 		Atespace:     atespace,
@@ -2645,6 +2706,7 @@ func (r *Runtime) provisionEphemeralActor(
 				ChatID:        &chatIDCopy,
 				ProfileID:     &profIDCopy,
 				ToolAllowlist: allowlist,
+				ToolDenylist:  denylist,
 			}); cerr != nil {
 				return cerr
 			}
@@ -2684,10 +2746,19 @@ func (r *Runtime) buildConfigureSessionRequest(
 	}
 
 	effectiveAllowed := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
+	effectiveDenied := mergeToolDenylist(profile.MCPPolicy.ToolDenylist)
+	denyHints := make([]string, 0, len(effectiveDenied))
+	for _, d := range effectiveDenied {
+		denyHints = append(denyHints, "!"+d)
+	}
+	gatewayAllowed := append([]string(nil), effectiveAllowed...)
+	gatewayAllowed = append(gatewayAllowed, denyHints...)
+
 	var extraServerAllowed []string
 	if isDenyAllToolAllowlist(effectiveAllowed) {
 		extraServerAllowed = []string{DenyAllToolAllowlistSentinel}
 	}
+	extraServerAllowed = append(extraServerAllowed, denyHints...)
 
 	approvalRequired := mergeUniqueStrings(profile.MCPPolicy.ApprovalRequiredTools)
 	if r.store != nil {
@@ -2702,7 +2773,7 @@ func (r *Runtime) buildConfigureSessionRequest(
 			Url:                   r.cfg.GatewayMCPURL,
 			Headers:               map[string]string{"Authorization": "actor"},
 			ApprovalRequiredTools: approvalRequired,
-			AllowedTools:          append([]string(nil), effectiveAllowed...),
+			AllowedTools:          gatewayAllowed,
 		},
 	}
 	includeHistory := profile.MCPPolicy.IncludeGuildHistoryTools == nil || *profile.MCPPolicy.IncludeGuildHistoryTools

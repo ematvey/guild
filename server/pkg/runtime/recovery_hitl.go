@@ -1,0 +1,377 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"strings"
+
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/harnesspb"
+)
+
+// restorePendingHITL re-hydrates unresolved approval_request and question_request
+// events from thread_events onto a recovered activeTurn after server restart so
+// ResolveApproval / AnswerQuestion calls deliver responses to the reconnected
+// harness stream instead of hanging forever. If a decision or answer was already
+// committed durably before recovery attached, it is forwarded immediately.
+func (r *Runtime) restorePendingHITL(turn *activeTurn) {
+	if turn == nil || turn.cmd == nil || r.store == nil || r.store.Pool() == nil || !crypto.IsUUID(turn.cmd.ChatID) {
+		return
+	}
+	ctx := turn.ctx
+	chatID := turn.cmd.ChatID
+	runID := turn.cmd.ID
+
+	var userMsgSeq int64
+	if crypto.IsUUID(runID) {
+		_ = r.store.Pool().QueryRow(ctx, `
+			SELECT COALESCE(MAX(seq), 0)
+			FROM thread_events
+			WHERE chat_id = $1::uuid AND id = $2::uuid
+		`, chatID, runID).Scan(&userMsgSeq)
+	}
+
+	// Collect dispatch_approvals request_event_ids explicitly tied to this runID.
+	turnApprovalIDs := make(map[string]bool)
+	consumedApprovals := make(map[string]bool)
+	if runID != "" {
+		daRows, err := r.store.Pool().Query(ctx, `
+			SELECT request_event_id::text, consumed_at IS NOT NULL
+			FROM dispatch_approvals
+			WHERE chat_id = $1::uuid AND runtime_run_id = $2
+		`, chatID, runID)
+		if err == nil {
+			for daRows.Next() {
+				var reqID string
+				var consumed bool
+				if daRows.Scan(&reqID, &consumed) == nil {
+					turnApprovalIDs[reqID] = true
+					if consumed {
+						consumedApprovals[reqID] = true
+					}
+				}
+			}
+			daRows.Close()
+		}
+	}
+
+	rows, err := r.store.Pool().Query(ctx, `
+		SELECT id::text, seq, type, payload
+		FROM thread_events
+		WHERE chat_id = $1::uuid
+		  AND seq > $2
+		  AND type IN ('approval_request', 'approval_decision', 'question_request', 'question_answer')
+		ORDER BY seq ASC
+	`, chatID, userMsgSeq)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	type recoveredApprovalReq struct {
+		evID       string
+		seq        int64
+		approvalID string
+		callID     string
+		toolName   string
+		serverName string
+		argsJSON   string
+	}
+	type recoveredApprovalDec struct {
+		seq      int64
+		approved bool
+		expired  bool
+		reason   string
+	}
+	type recoveredQuestionReq struct {
+		evID       string
+		seq        int64
+		requestID  string
+		questionID string
+		items      []*harnesspb.QuestionItem
+	}
+	type recoveredQuestionAns struct {
+		seq     int64
+		answers [][]string
+	}
+
+	var approvalReqs []recoveredApprovalReq
+	approvalDecs := make(map[string]recoveredApprovalDec)
+	var questionReqs []recoveredQuestionReq
+	questionAns := make(map[string]recoveredQuestionAns)
+
+	for rows.Next() {
+		var evID, evType string
+		var seq int64
+		var rawPayload []byte
+		if err := rows.Scan(&evID, &seq, &evType, &rawPayload); err != nil {
+			continue
+		}
+		switch evType {
+		case "approval_request":
+			var p struct {
+				ApprovalID    string `json:"approval_id"`
+				CallID        string `json:"call_id"`
+				Name          string `json:"name"`
+				ServerName    string `json:"server_name"`
+				Arguments     string `json:"arguments"`
+				SubagentRunID string `json:"subagent_run_id"`
+			}
+			if json.Unmarshal(rawPayload, &p) != nil {
+				continue
+			}
+			if p.SubagentRunID != "" {
+				continue
+			}
+			if userMsgSeq == 0 && !turnApprovalIDs[evID] {
+				continue
+			}
+			callID := strings.TrimSpace(p.CallID)
+			approvalID := strings.TrimSpace(p.ApprovalID)
+			if callID == "" {
+				callID = approvalID
+			}
+			if approvalID == "" {
+				approvalID = callID
+			}
+			if callID == "" {
+				continue
+			}
+			approvalReqs = append(approvalReqs, recoveredApprovalReq{
+				evID:       evID,
+				seq:        seq,
+				approvalID: approvalID,
+				callID:     callID,
+				toolName:   p.Name,
+				serverName: p.ServerName,
+				argsJSON:   p.Arguments,
+			})
+
+		case "approval_decision":
+			var p struct {
+				CallID   string `json:"call_id"`
+				Approved bool   `json:"approved"`
+				Expired  bool   `json:"expired"`
+				Reason   string `json:"reason"`
+			}
+			if json.Unmarshal(rawPayload, &p) != nil || strings.TrimSpace(p.CallID) == "" {
+				continue
+			}
+			approvalDecs[strings.TrimSpace(p.CallID)] = recoveredApprovalDec{
+				seq:      seq,
+				approved: p.Approved,
+				expired:  p.Expired,
+				reason:   p.Reason,
+			}
+
+		case "question_request":
+			var p struct {
+				RequestID  string `json:"request_id"`
+				QuestionID string `json:"question_id"`
+				Questions  []struct {
+					Key         string `json:"key"`
+					Header      string `json:"header"`
+					Question    string `json:"question"`
+					MultiSelect bool   `json:"multi_select"`
+				} `json:"questions"`
+			}
+			if json.Unmarshal(rawPayload, &p) != nil || strings.TrimSpace(p.QuestionID) == "" {
+				continue
+			}
+			qID := strings.TrimSpace(p.QuestionID)
+			expectedEvID := RuntimeEventID("question:" + runID + ":" + qID)
+			if evID != expectedEvID {
+				continue
+			}
+			reqID := strings.TrimSpace(p.RequestID)
+			if reqID == "" {
+				reqID = evID
+			}
+			items := make([]*harnesspb.QuestionItem, 0, len(p.Questions))
+			for _, qi := range p.Questions {
+				items = append(items, &harnesspb.QuestionItem{
+					Key:         qi.Key,
+					Header:      qi.Header,
+					Prompt:      qi.Question,
+					MultiSelect: qi.MultiSelect,
+				})
+			}
+			questionReqs = append(questionReqs, recoveredQuestionReq{
+				evID:       evID,
+				seq:        seq,
+				requestID:  reqID,
+				questionID: qID,
+				items:      items,
+			})
+
+		case "question_answer":
+			var p struct {
+				RequestID string     `json:"request_id"`
+				Answers   [][]string `json:"answers"`
+			}
+			if json.Unmarshal(rawPayload, &p) != nil || strings.TrimSpace(p.RequestID) == "" {
+				continue
+			}
+			questionAns[strings.TrimSpace(p.RequestID)] = recoveredQuestionAns{
+				seq:     seq,
+				answers: p.Answers,
+			}
+		}
+	}
+
+	// Rehydrate approvals.
+	for _, req := range approvalReqs {
+		if dec, ok := approvalDecs[req.callID]; ok && dec.seq > req.seq {
+			if consumedApprovals[req.evID] {
+				continue
+			}
+			approved := dec.approved && !dec.expired
+			_, _ = r.store.ResolveDispatchApproval(context.Background(), req.evID, approved, nil, dec.reason)
+			if approved && !r.isServerConsumedApprovalTool(context.Background(), turn.cmd.OrgID, req.serverName, req.toolName) {
+				_, _ = r.store.ClaimDispatchApproval(context.Background(), req.evID)
+			}
+			_ = turn.sendFrame(&harnesspb.ClientFrame{
+				Frame: &harnesspb.ClientFrame_ApprovalDecision{
+					ApprovalDecision: &harnesspb.ApprovalDecision{
+						ApprovalId: req.approvalID,
+						Approved:   approved,
+						Reason:     dec.reason,
+					},
+				},
+			})
+			continue
+		}
+
+		if turn.hasPendingApproval(req.approvalID) || turn.hasPendingApproval(req.callID) {
+			continue
+		}
+		pending := &pendingApproval{
+			approvalID:     req.approvalID,
+			callID:         req.callID,
+			requestEventID: req.evID,
+			toolName:       req.toolName,
+			argsJSON:       req.argsJSON,
+			ch:             make(chan recordedApprovalDecision, 1),
+		}
+		turn.registerApproval(pending)
+		r.setLivePhase(chatID, runID, "waiting_approval")
+		r.publishRunEvent(runID, RunStreamEvent{
+			Event: "approval_request",
+			Data: map[string]any{
+				"approval_id": req.approvalID,
+				"call_id":     req.callID,
+				"tool_name":   req.toolName,
+				"arguments":   req.argsJSON,
+			},
+		})
+
+		reqCopy := req
+		turn.waitersWG.Add(1)
+		go func() {
+			defer turn.waitersWG.Done()
+			defer turn.unregisterApproval(pending)
+			select {
+			case dec := <-pending.ch:
+				if r.store != nil {
+					_, _ = r.store.ResolveDispatchApproval(context.Background(), reqCopy.evID, dec.Approved, nil, dec.Reason)
+					if dec.Approved && strings.TrimSpace(dec.ModifiedArgsJSON) != "" {
+						_, modHash := canonicalApprovalArgs(dec.ModifiedArgsJSON)
+						_ = r.store.UpdateDispatchApprovalArgsHash(context.Background(), reqCopy.evID, modHash)
+					}
+					if dec.Approved && !r.isServerConsumedApprovalTool(context.Background(), turn.cmd.OrgID, reqCopy.serverName, reqCopy.toolName) {
+						_, _ = r.store.ClaimDispatchApproval(context.Background(), reqCopy.evID)
+					}
+				}
+				r.setLivePhase(chatID, runID, "working")
+				_ = turn.sendFrame(&harnesspb.ClientFrame{
+					Frame: &harnesspb.ClientFrame_ApprovalDecision{
+						ApprovalDecision: &harnesspb.ApprovalDecision{
+							ApprovalId:       reqCopy.approvalID,
+							Approved:         dec.Approved,
+							Reason:           dec.Reason,
+							ModifiedArgsJson: dec.ModifiedArgsJSON,
+						},
+					},
+				})
+			case <-turn.ctx.Done():
+				_ = turn.sendFrame(&harnesspb.ClientFrame{
+					Frame: &harnesspb.ClientFrame_ApprovalDecision{
+						ApprovalDecision: &harnesspb.ApprovalDecision{
+							ApprovalId: reqCopy.approvalID,
+							Approved:   false,
+							Reason:     "turn_cancelled",
+						},
+					},
+				})
+			}
+		}()
+	}
+
+	// Rehydrate questions.
+	buildAnswerMap := func(items []*harnesspb.QuestionItem, answers [][]string) map[string]*harnesspb.AnswerList {
+		ansMap := make(map[string]*harnesspb.AnswerList, len(answers))
+		for i, vals := range answers {
+			key := strconv.Itoa(i)
+			if i < len(items) && strings.TrimSpace(items[i].GetKey()) != "" {
+				key = items[i].GetKey()
+			}
+			ansMap[key] = &harnesspb.AnswerList{Values: vals}
+		}
+		return ansMap
+	}
+
+	for _, q := range questionReqs {
+		if ans, ok := questionAns[q.requestID]; ok && ans.seq > q.seq {
+			_ = turn.sendFrame(&harnesspb.ClientFrame{
+				Frame: &harnesspb.ClientFrame_AskUserResponse{
+					AskUserResponse: &harnesspb.AskUserResponse{
+						QuestionId: q.questionID,
+						Answers:    buildAnswerMap(q.items, ans.answers),
+					},
+				},
+			})
+			continue
+		}
+
+		if turn.hasPendingQuestion(q.questionID) || turn.hasPendingQuestion(q.requestID) {
+			continue
+		}
+		pending := &pendingQuestion{
+			questionID: q.questionID,
+			requestID:  q.requestID,
+			items:      q.items,
+			ch:         make(chan [][]string, 1),
+		}
+		turn.registerQuestion(pending)
+		r.setLivePhase(chatID, runID, "waiting_user")
+
+		qCopy := q
+		turn.waitersWG.Add(1)
+		go func() {
+			defer turn.waitersWG.Done()
+			defer turn.unregisterQuestion(pending)
+			select {
+			case answers := <-pending.ch:
+				r.setLivePhase(chatID, runID, "working")
+				_ = turn.sendFrame(&harnesspb.ClientFrame{
+					Frame: &harnesspb.ClientFrame_AskUserResponse{
+						AskUserResponse: &harnesspb.AskUserResponse{
+							QuestionId: qCopy.questionID,
+							Answers:    buildAnswerMap(qCopy.items, answers),
+						},
+					},
+				})
+			case <-turn.ctx.Done():
+				_ = turn.sendFrame(&harnesspb.ClientFrame{
+					Frame: &harnesspb.ClientFrame_AskUserResponse{
+						AskUserResponse: &harnesspb.AskUserResponse{
+							QuestionId: qCopy.questionID,
+							Dismissed:  true,
+						},
+					},
+				})
+			}
+		}()
+	}
+}

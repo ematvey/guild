@@ -52,6 +52,7 @@ const HOOK_EVENTS: { value: HookEvent; label: string; hint: string }[] = [
 
 interface HookDraft {
   key: string;
+  original?: LifecycleHook;
   event: HookEvent;
   mcp_url: string;
   tool_name: string;
@@ -113,9 +114,10 @@ function emptyDraft(defaultHarnessId: string, defaultModelRoute: string): Profil
   };
 }
 
-function draftFromProfile(profile: ProfileRow): ProfileDraft {
+export function draftFromProfile(profile: ProfileRow): ProfileDraft {
   const hooks = normalizeLifecycleHooks(profile.hooks_config).map((h) => ({
     key: makeHookKey(),
+    original: h,
     event: h.event,
     mcp_url: h.mcp_url ?? "",
     tool_name: h.tool_name ?? "",
@@ -469,6 +471,68 @@ export function ProfilesSection({
   );
 }
 
+export function buildProfileUpsertPayload(
+  draft: ProfileDraft,
+  existing: ProfileRow | null,
+): { payload?: UpsertProfileInput; error?: string } {
+  const cleanSlug = draft.slug.trim();
+  const cleanLabel = draft.label.trim() || cleanSlug;
+  if (!cleanSlug) {
+    return { error: "Profile slug is required." };
+  }
+  if (!draft.harness_id) {
+    return { error: "Select a container Harness for this profile." };
+  }
+
+  const hooks: LifecycleHook[] = [];
+  for (const h of draft.hooks) {
+    const mcpUrl = h.mcp_url.trim();
+    const toolName = h.tool_name.trim();
+    if (!mcpUrl && !toolName) continue;
+    if (!mcpUrl || !toolName) {
+      return { error: "Every lifecycle hook requires both an MCP URL and a tool name." };
+    }
+    hooks.push({
+      ...(h.original ?? {}),
+      event: h.event,
+      mcp_url: mcpUrl,
+      tool_name: toolName,
+      timeout_ms: clampInt(h.timeout_ms, 4000, 100, 30_000),
+      fail_open: h.fail_open,
+    });
+  }
+
+  const httpsAllowlist = parseList(draft.https_allowlist_text);
+  return {
+    payload: {
+      slug: cleanSlug,
+      label: cleanLabel,
+      description: draft.description.trim(),
+      harness_id: draft.harness_id,
+      model_route: draft.model_route.trim(),
+      system_prompt: draft.system_prompt,
+      mcp_policy: existing?.mcp_policy ?? {},
+      egress_profile: {
+        ...(existing?.egress_profile ?? {}),
+        ...(draft.egress_name.trim() ? { name: draft.egress_name.trim() } : { name: undefined }),
+        https_allowlist: httpsAllowlist.length > 0 ? httpsAllowlist : undefined,
+      },
+      hooks_config: { hooks },
+      subagent_policy: {
+        ...(existing?.subagent_policy ?? {}),
+        enabled: draft.subagents_enabled,
+        max_depth: clampInt(draft.subagents_max_depth, 2, 1, 3),
+        max_concurrent: clampInt(draft.subagents_max_concurrent, 4, 1, 32),
+        default_timeout_seconds: clampInt(draft.subagents_timeout_seconds, 300, 30, 900),
+      },
+      allowed_roles: parseList(draft.allowed_roles_csv),
+      available_in_work: draft.available_in_work,
+      is_default_thread: draft.is_default_thread,
+      is_default_routine: draft.is_default_routine,
+    },
+  };
+}
+
 function ProfileEditor({
   existing,
   harnesses,
@@ -540,72 +604,21 @@ function ProfileEditor({
     event.preventDefault();
     if (saving) return;
 
-    const cleanSlug = draft.slug.trim();
-    const cleanLabel = draft.label.trim() || cleanSlug;
-    if (!cleanSlug) {
-      setError("Profile slug is required.");
+    const { payload, error: validationError } = buildProfileUpsertPayload(draft, existing);
+    if (validationError || !payload) {
+      setError(validationError ?? "Invalid profile configuration.");
       return;
     }
-    if (!draft.harness_id) {
-      setError("Select a container Harness for this profile.");
-      return;
-    }
-
-    const hooks: LifecycleHook[] = [];
-    for (const h of draft.hooks) {
-      const mcpUrl = h.mcp_url.trim();
-      const toolName = h.tool_name.trim();
-      if (!mcpUrl && !toolName) continue;
-      if (!mcpUrl || !toolName) {
-        setError("Every lifecycle hook requires both an MCP URL and a tool name.");
-        return;
-      }
-      hooks.push({
-        event: h.event,
-        mcp_url: mcpUrl,
-        tool_name: toolName,
-        timeout_ms: clampInt(h.timeout_ms, 4000, 100, 30_000),
-        fail_open: h.fail_open,
-      });
-    }
-
-    const httpsAllowlist = parseList(draft.https_allowlist_text);
-    const payload: UpsertProfileInput = {
-      slug: cleanSlug,
-      label: cleanLabel,
-      description: draft.description.trim(),
-      harness_id: draft.harness_id,
-      model_route: draft.model_route.trim(),
-      system_prompt: draft.system_prompt,
-      mcp_policy: existing?.mcp_policy ?? {},
-      egress_profile: {
-        ...(existing?.egress_profile ?? {}),
-        ...(draft.egress_name.trim() ? { name: draft.egress_name.trim() } : { name: undefined }),
-        https_allowlist: httpsAllowlist.length > 0 ? httpsAllowlist : undefined,
-      },
-      hooks_config: { hooks },
-      subagent_policy: {
-        ...(existing?.subagent_policy ?? {}),
-        enabled: draft.subagents_enabled,
-        max_depth: clampInt(draft.subagents_max_depth, 2, 1, 3),
-        max_concurrent: clampInt(draft.subagents_max_concurrent, 4, 1, 32),
-        default_timeout_seconds: clampInt(draft.subagents_timeout_seconds, 300, 30, 900),
-      },
-      allowed_roles: parseList(draft.allowed_roles_csv),
-      available_in_work: draft.available_in_work,
-      is_default_thread: draft.is_default_thread,
-      is_default_routine: draft.is_default_routine,
-    };
 
     setSaving(true);
     setError(null);
     try {
       if (existing) {
         await updateProfile(existing.id, payload);
-        toast.success("Profile updated", { description: cleanLabel });
+        toast.success("Profile updated", { description: payload.label });
       } else {
         await createProfile(payload);
-        toast.success("Profile created", { description: cleanLabel });
+        toast.success("Profile created", { description: payload.label });
       }
       await onSaved();
     } catch (cause) {

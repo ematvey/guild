@@ -2744,3 +2744,263 @@ func TestSandboxToolsEndToEndRunTurn(t *testing.T) {
 		t.Fatalf("unexpected completion: %+v", completed)
 	}
 }
+
+func TestCancelMidParallelToolCallsPreservesValidToolHistory(t *testing.T) {
+	var secondTurnReqMessages []map[string]any
+	var mu sync.Mutex
+
+	mcpSrv := newMockMCPServer(t,
+		[]mcp.Tool{
+			{Name: "deploy_a", Description: "Deploy A", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)},
+			{Name: "deploy_b", Description: "Deploy B", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)},
+		},
+		func(name string, _ map[string]any) (string, bool) {
+			return "executed:" + name, false
+		},
+	)
+
+	llm := newMockLLMServer(t,
+		// Turn 1: return TWO parallel tool calls; deploy_a requires approval and will be cancelled mid-approval!
+		func(w http.ResponseWriter, _ *http.Request, _ capturedLLMReq) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl, _ := w.(http.Flusher)
+			chunks := []string{
+				`{"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_par_1","type":"function","function":{"name":"deploy_a","arguments":"{}"}}]}}]}`,
+				`{"model":"test-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_par_2","type":"function","function":{"name":"deploy_b","arguments":"{}"}}]}}]}`,
+				`{"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+			}
+			for _, c := range chunks {
+				_, _ = io.WriteString(w, "data: "+c+"\n\n")
+				if fl != nil {
+					fl.Flush()
+				}
+			}
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			if fl != nil {
+				fl.Flush()
+			}
+		},
+		// Turn 2: validate that EVERY assistant tool_call_id from Turn 1 has a matching role="tool" message!
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			mu.Lock()
+			secondTurnReqMessages = append(secondTurnReqMessages, req.Messages...)
+			mu.Unlock()
+			sseTextResponse("test-model", "", "Next turn succeeded cleanly.", 100, 12, 0)(w, r, req)
+		},
+	)
+
+	env := startTestHarness(t, "", 128000)
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-cancel-tool-history",
+		BaseSystemPrompt: "You are an assistant.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{{
+			Name:                  "guild-gateway",
+			Url:                   mcpSrv.srv.URL,
+			ApprovalRequiredTools: []string{"deploy_a"},
+		}},
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	// Turn 1: cancel as soon as ApprovalRequest for call_par_1 arrives.
+	stream1, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn(1): %v", err)
+	}
+	if err := stream1.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{TurnId: "turn-cancel-1", UserText: "Run both deploys"},
+		},
+	}); err != nil {
+		t.Fatalf("StartTurn(1): %v", err)
+	}
+
+	var completed1 *harnesspb.TurnCompleted
+	for {
+		f, err := stream1.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("recv(1): %v", err)
+		}
+		switch e := f.GetEvent().(type) {
+		case *harnesspb.ServerFrame_ApprovalRequest:
+			_ = stream1.Send(&harnesspb.ClientFrame{
+				Frame: &harnesspb.ClientFrame_CancelTurn{
+					CancelTurn: &harnesspb.CancelTurn{Reason: "user_stopped"},
+				},
+			})
+		case *harnesspb.ServerFrame_TurnCompleted:
+			completed1 = e.TurnCompleted
+		}
+	}
+	if completed1 == nil || completed1.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_CANCELLED {
+		t.Fatalf("expected Turn 1 to end CANCELLED, got %+v", completed1)
+	}
+
+	// Turn 2: must send valid matched tool_calls -> tool history to the LLM and complete cleanly!
+	stream2, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn(2): %v", err)
+	}
+	if err := stream2.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{TurnId: "turn-after-cancel-2", UserText: "Continue"},
+		},
+	}); err != nil {
+		t.Fatalf("StartTurn(2): %v", err)
+	}
+	_ = stream2.CloseSend()
+
+	var completed2 *harnesspb.TurnCompleted
+	for {
+		f, err := stream2.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("recv(2): %v", err)
+		}
+		if tc := f.GetTurnCompleted(); tc != nil {
+			completed2 = tc
+		}
+	}
+	if completed2 == nil || completed2.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("expected Turn 2 to succeed, got %+v", completed2)
+	}
+
+	mu.Lock()
+	msgs := append([]map[string]any(nil), secondTurnReqMessages...)
+	mu.Unlock()
+	matchedToolIDs := map[string]bool{}
+	for _, m := range msgs {
+		if m["role"] == "tool" {
+			if id, ok := m["tool_call_id"].(string); ok {
+				matchedToolIDs[id] = true
+			}
+		}
+	}
+	if !matchedToolIDs["call_par_1"] || !matchedToolIDs["call_par_2"] {
+		t.Fatalf("expected synthetic tool responses for BOTH call_par_1 and call_par_2 in history, got tool_call_ids=%v msgs=%+v", matchedToolIDs, msgs)
+	}
+}
+
+func TestTruncatedSSEStreamReturnsErrorInsteadOfCompleting(t *testing.T) {
+	llm := newMockLLMServer(t,
+		func(w http.ResponseWriter, _ *http.Request, _ capturedLLMReq) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl, _ := w.(http.Flusher)
+			// Emit one partial delta with NO finish_reason and NO [DONE], then close EOF!
+			_, _ = io.WriteString(w, `data: {"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Partial truncated..."}}]}`+"\n\n")
+			if fl != nil {
+				fl.Flush()
+			}
+		},
+	)
+
+	// Direct unit check on LLMClient.
+	client := NewLLMClient("Bearer test")
+	if _, err := client.StreamChatCompletion(context.Background(), llm.srv.URL+"/v1", "test-model", []ChatMessage{{Role: "user", Text: "hi"}}, nil, nil, LLMStreamCallbacks{}); err == nil {
+		t.Fatal("expected StreamChatCompletion to fail on truncated SSE stream without finish_reason/[DONE]")
+	}
+
+	// End-to-end RunTurn check: turn must fail with stream_truncated, NOT TURN_STATUS_COMPLETED!
+	llm2 := newMockLLMServer(t,
+		func(w http.ResponseWriter, _ *http.Request, _ capturedLLMReq) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"model":"test-model","choices":[{"index":0,"delta":{"content":"Halfway answer"}}]}`+"\n\n")
+		},
+	)
+	env := startTestHarness(t, "", 128000)
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-truncated-sse",
+		BaseSystemPrompt: "Be helpful.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm2.srv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+	stream, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{TurnId: "turn-trunc-1", UserText: "Say hello"},
+		},
+	}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	_ = stream.CloseSend()
+
+	var completed *harnesspb.TurnCompleted
+	for {
+		f, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("recv: %v", err)
+		}
+		if tc := f.GetTurnCompleted(); tc != nil {
+			completed = tc
+		}
+	}
+	if completed == nil || completed.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_FAILED {
+		t.Fatalf("expected truncated SSE turn to fail, got %+v", completed)
+	}
+	if completed.GetErrorCode() != "stream_truncated" {
+		t.Fatalf("expected error_code=stream_truncated, got %+v", completed)
+	}
+}
+
+func TestMCPBridgeDisambiguatesLong64CharToolNamesWithoutLoop(t *testing.T) {
+	prefix := strings.Repeat("a", 70)
+	mcpSrv := newMockMCPServer(t,
+		[]mcp.Tool{
+			{Name: prefix + "_one", Description: "Tool 1"},
+			{Name: prefix + "_two", Description: "Tool 2"},
+			{Name: prefix + "_three", Description: "Tool 3"},
+			{Name: prefix + "_four", Description: "Tool 4"},
+			{Name: "github_delete_repo", Description: "Should be denied"},
+			{Name: "github_list_repos", Description: "Should remain"},
+		},
+		func(name string, _ map[string]any) (string, bool) {
+			return "ok:" + name, false
+		},
+	)
+
+	bridge := NewMCPBridge("Bearer test", 0, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	bridge.Configure(ctx, []*harnesspb.McpServerConfig{{
+		Name:         "long-server",
+		Url:          mcpSrv.srv.URL,
+		AllowedTools: []string{"!github__delete_repo"},
+	}})
+
+	defs := bridge.ToolDefs()
+	if len(defs) != 5 {
+		t.Fatalf("expected 5 discovered tools (4 disambiguated long names + github_list_repos, excluding denied github_delete_repo), got %d: %+v", len(defs), defs)
+	}
+	seen := make(map[string]bool, len(defs))
+	for _, d := range defs {
+		name := d.Function.Name
+		if len(name) > 64 {
+			t.Fatalf("exposed tool name exceeds 64 chars (%d): %q", len(name), name)
+		}
+		if seen[name] {
+			t.Fatalf("duplicate exposed tool name: %q", name)
+		}
+		if name == "github_delete_repo" {
+			t.Fatal("denied tool github_delete_repo must not be exposed")
+		}
+		seen[name] = true
+	}
+}

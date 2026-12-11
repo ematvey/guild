@@ -375,4 +375,5 @@ type CallerIdentity struct {
 	ProfileID     string
 	SubagentRunID string
 	ToolAllowlist []string
+	ToolDenylist  []string
 }

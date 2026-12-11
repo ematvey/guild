@@ -561,5 +561,8 @@ func cloneCallerIdentity(in CallerIdentity) *CallerIdentity {
 	if in.ToolAllowlist != nil {
 		cp.ToolAllowlist = append([]string(nil), in.ToolAllowlist...)
 	}
+	if in.ToolDenylist != nil {
+		cp.ToolDenylist = append([]string(nil), in.ToolDenylist...)
+	}
 	return &cp
 }

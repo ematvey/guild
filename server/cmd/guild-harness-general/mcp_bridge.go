@@ -19,6 +19,7 @@ const (
 	defaultDeferToolsThreshold = 24
 	defaultSearchToolsLimit    = 10
 	maxSearchToolsLimit        = 25
+	maxToolNameLen             = 64
 )
 
 // reservedToolNames are native control tools exposed by the harness itself.
@@ -157,10 +158,13 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 			continue
 		}
 		anySucceeded = true
-		allowSet := makeSet(cfg.GetAllowedTools())
+		allowSet, denyList := splitToolPolicyPatterns(cfg.GetAllowedTools())
 		for _, t := range tools {
 			rawName := strings.TrimSpace(t.Name)
 			if rawName == "" {
+				continue
+			}
+			if isToolDenied(denyList, serverName, rawName) {
 				continue
 			}
 			if len(allowSet) > 0 && !allowSet[rawName] && !allowSet[serverName+"."+rawName] && !allowSet[serverName+"__"+rawName] {
@@ -189,7 +193,16 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 		}
 		baseExposed := exposed
 		for suffix := 2; usedNames[exposed] || reservedToolNames[exposed]; suffix++ {
-			exposed = sanitizeToolName(fmt.Sprintf("%s_%d", baseExposed, suffix))
+			suffixStr := fmt.Sprintf("_%d", suffix)
+			prefixLen := maxToolNameLen - len(suffixStr)
+			if prefixLen < 1 {
+				prefixLen = 1
+			}
+			prefix := baseExposed
+			if len(prefix) > prefixLen {
+				prefix = prefix[:prefixLen]
+			}
+			exposed = sanitizeToolName(prefix + suffixStr)
 		}
 		usedNames[exposed] = true
 
@@ -599,17 +612,66 @@ func isApprovalRequired(cfg *harnesspb.McpServerConfig, serverName, rawName, exp
 	return false
 }
 
-func makeSet(items []string) map[string]bool {
+func splitToolPolicyPatterns(items []string) (map[string]bool, []string) {
 	if len(items) == 0 {
-		return nil
+		return nil, nil
 	}
-	out := make(map[string]bool, len(items))
+	var allow map[string]bool
+	var deny []string
 	for _, it := range items {
-		if s := strings.TrimSpace(it); s != "" {
-			out[s] = true
+		s := strings.TrimSpace(it)
+		if s == "" {
+			continue
+		}
+		if strings.HasPrefix(s, "!") {
+			if pat := strings.TrimSpace(strings.TrimPrefix(s, "!")); pat != "" {
+				deny = append(deny, pat)
+			}
+			continue
+		}
+		if allow == nil {
+			allow = make(map[string]bool)
+		}
+		allow[s] = true
+	}
+	return allow, deny
+}
+
+func isToolDenied(denyPatterns []string, serverName, rawName string) bool {
+	if len(denyPatterns) == 0 {
+		return false
+	}
+	for _, pat := range denyPatterns {
+		if pat == "*" ||
+			pat == rawName ||
+			pat == serverName+"."+rawName ||
+			pat == serverName+"/"+rawName ||
+			pat == serverName+"__"+rawName ||
+			pat == serverName+":"+rawName ||
+			pat == serverName+":*" ||
+			pat == serverName+"_*" ||
+			pat == serverName+"__*" ||
+			pat == serverName+".*" {
+			return true
+		}
+		// Match "<slug>__<tool>" / "<slug>.<tool>" / "<slug>:<tool>" against "<slug>_<tool>" namespaced gateway names.
+		for _, sep := range []string{"__", ".", ":"} {
+			if strings.Contains(pat, sep) {
+				if strings.Replace(pat, sep, "_", 1) == rawName {
+					return true
+				}
+			}
+		}
+		for _, suffix := range []string{":*", "__*", ".*", "_*"} {
+			if strings.HasSuffix(pat, suffix) {
+				slug := strings.TrimSuffix(pat, suffix)
+				if slug != "" && strings.HasPrefix(rawName, slug+"_") {
+					return true
+				}
+			}
 		}
 	}
-	return out
+	return false
 }
 
 func sanitizeToolName(name string) string {
@@ -627,8 +689,8 @@ func sanitizeToolName(name string) string {
 	if res == "" {
 		return "tool"
 	}
-	if len(res) > 64 {
-		res = res[:64]
+	if len(res) > maxToolNameLen {
+		res = res[:maxToolNameLen]
 	}
 	return res
 }

@@ -643,7 +643,7 @@ const actorBindingSelectCols = `
 	actor_uid, atespace, actor_name, org_id::text, user_id::text,
 	principal_kind, email, role, COALESCE(oidc_roles, '{}'),
 	chat_id::text, subagent_run_id::text, profile_id::text,
-	tool_allowlist, created_at, last_seen_at, revoked_at`
+	tool_allowlist, COALESCE(tool_denylist, '{}'), created_at, last_seen_at, revoked_at`
 
 func scanActorBindingRow(row pgx.Row) (*ActorBindingRow, error) {
 	var b ActorBindingRow
@@ -651,7 +651,7 @@ func scanActorBindingRow(row pgx.Row) (*ActorBindingRow, error) {
 		&b.ActorUID, &b.Atespace, &b.ActorName, &b.OrgID, &b.UserID,
 		&b.PrincipalKind, &b.Email, &b.Role, &b.OIDCRoles,
 		&b.ChatID, &b.SubagentRunID, &b.ProfileID,
-		&b.ToolAllowlist, &b.CreatedAt, &b.LastSeenAt, &b.RevokedAt,
+		&b.ToolAllowlist, &b.ToolDenylist, &b.CreatedAt, &b.LastSeenAt, &b.RevokedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -679,18 +679,21 @@ func (s *Store) CreateActorBinding(ctx context.Context, in ActorBindingRow) (*Ac
 	if in.OIDCRoles == nil {
 		in.OIDCRoles = []string{}
 	}
+	if in.ToolDenylist == nil {
+		in.ToolDenylist = []string{}
+	}
 	return scanActorBindingRow(s.pool.QueryRow(ctx, fmt.Sprintf(`
 		INSERT INTO actor_bindings (
 			actor_uid, atespace, actor_name, org_id, user_id,
 			principal_kind, email, role, oidc_roles,
-			chat_id, subagent_run_id, profile_id, tool_allowlist
+			chat_id, subagent_run_id, profile_id, tool_allowlist, tool_denylist
 		)
-		VALUES ($1, $2, $3, $4::uuid, $5::uuid, $6, $7, $8, $9, $10::uuid, $11::uuid, $12::uuid, $13)
+		VALUES ($1, $2, $3, $4::uuid, $5::uuid, $6, $7, $8, $9, $10::uuid, $11::uuid, $12::uuid, $13, $14)
 		RETURNING %s
 	`, actorBindingSelectCols),
 		in.ActorUID, in.Atespace, in.ActorName, in.OrgID, in.UserID,
 		in.PrincipalKind, in.Email, in.Role, in.OIDCRoles,
-		in.ChatID, in.SubagentRunID, in.ProfileID, in.ToolAllowlist,
+		in.ChatID, in.SubagentRunID, in.ProfileID, in.ToolAllowlist, in.ToolDenylist,
 	))
 }
 
@@ -762,7 +765,7 @@ const subagentRunSelectCols = `
 	id::text, org_id::text, parent_chat_id::text, parent_turn_id::text,
 	child_chat_id::text, parent_subagent_id::text, profile_id::text,
 	actor_uid, actor_name, request_id, role, prompt, mode, depth, status,
-	model_route, tool_allowlist, result_text, error_text, usage_json,
+	model_route, tool_allowlist, COALESCE(tool_denylist, '{}'), result_text, error_text, usage_json,
 	started_at, completed_at, delivered_at, created_at, updated_at`
 
 func scanSubagentRunRow(row pgx.Row) (*SubagentRunRow, error) {
@@ -771,7 +774,7 @@ func scanSubagentRunRow(row pgx.Row) (*SubagentRunRow, error) {
 		&r.ID, &r.OrgID, &r.ParentChatID, &r.ParentTurnID,
 		&r.ChildChatID, &r.ParentSubagentID, &r.ProfileID,
 		&r.ActorUID, &r.ActorName, &r.RequestID, &r.Role, &r.Prompt, &r.Mode, &r.Depth, &r.Status,
-		&r.ModelRoute, &r.ToolAllowlist, &r.ResultText, &r.ErrorText, &r.UsageJSON,
+		&r.ModelRoute, &r.ToolAllowlist, &r.ToolDenylist, &r.ResultText, &r.ErrorText, &r.UsageJSON,
 		&r.StartedAt, &r.CompletedAt, &r.DeliveredAt, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
@@ -814,19 +817,22 @@ func (s *Store) CreateSubagentRun(ctx context.Context, in SubagentRunRow) (*Suba
 			}
 		}
 
+		if in.ToolDenylist == nil {
+			in.ToolDenylist = []string{}
+		}
 		var err error
 		out, err = scanSubagentRunRow(tx.QueryRow(ctx, fmt.Sprintf(`
 			INSERT INTO subagent_runs (
 				id, org_id, parent_chat_id, parent_turn_id, child_chat_id,
 				parent_subagent_id, profile_id, actor_uid, actor_name, request_id,
-				role, prompt, mode, depth, status, model_route, tool_allowlist
+				role, prompt, mode, depth, status, model_route, tool_allowlist, tool_denylist
 			)
-			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7::uuid, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7::uuid, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 			RETURNING %s
 		`, subagentRunSelectCols),
 			in.ID, in.OrgID, in.ParentChatID, in.ParentTurnID, in.ChildChatID,
 			in.ParentSubagentID, in.ProfileID, in.ActorUID, in.ActorName, in.RequestID,
-			in.Role, in.Prompt, in.Mode, in.Depth, in.Status, in.ModelRoute, in.ToolAllowlist,
+			in.Role, in.Prompt, in.Mode, in.Depth, in.Status, in.ModelRoute, in.ToolAllowlist, in.ToolDenylist,
 		))
 		if err != nil {
 			return err

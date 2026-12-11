@@ -111,8 +111,10 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		return
 	}
 
-	// Strict narrowing of tool_allowlist: child can never widen parent's privileges.
+	// Strict narrowing of tool_allowlist and union of tool_denylist:
+	// child can never widen parent's privileges or un-deny a parent-denied tool.
 	effectiveAllowlist := narrowToolAllowlist(parentTurn.toolAllowlist, targetProfile.MCPPolicy.ToolAllowlist, req.GetToolAllowlist())
+	effectiveDenylist := mergeToolDenylist(parentTurn.toolDenylist, targetProfile.MCPPolicy.ToolDenylist)
 
 	modeStr := "sync"
 	if req.GetMode() == harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC {
@@ -158,6 +160,7 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		Status:           "spawning",
 		ModelRoute:       modelRoute,
 		ToolAllowlist:    effectiveAllowlist,
+		ToolDenylist:     effectiveDenylist,
 	})
 	if err != nil {
 		reject(fmt.Sprintf("create subagent run: %v", err))
@@ -249,6 +252,7 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 				SubagentRunID: &subIDCopy,
 				ProfileID:     &profIDCopy,
 				ToolAllowlist: effectiveAllowlist,
+				ToolDenylist:  effectiveDenylist,
 			}); cerr != nil {
 				return cerr
 			}
@@ -326,6 +330,7 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 			handle,
 			modelRoute,
 			effectiveAllowlist,
+			effectiveDenylist,
 			time.Duration(timeoutSec)*time.Second,
 			policy,
 		)
@@ -404,6 +409,7 @@ func (r *Runtime) runSubagentExecution(
 	handle *substrate.ActorHandle,
 	modelRoute string,
 	toolAllowlist []string,
+	toolDenylist []string,
 	timeout time.Duration,
 	parentPolicy SubagentPolicy,
 ) {
@@ -445,6 +451,7 @@ func (r *Runtime) runSubagentExecution(
 		rootParentChatID: subRun.ParentChatID,
 		subagentRunID:    subRunID,
 		toolAllowlist:    toolAllowlist,
+		toolDenylist:     toolDenylist,
 		ctx:              subCtx,
 		cancel:           subCancel,
 		doneCh:           make(chan struct{}),
@@ -530,6 +537,9 @@ func (r *Runtime) runSubagentExecution(
 	}
 	if len(toolAllowlist) > 0 {
 		childProfileCopy.MCPPolicy.ToolAllowlist = append([]string(nil), toolAllowlist...)
+	}
+	if len(toolDenylist) > 0 {
+		childProfileCopy.MCPPolicy.ToolDenylist = append([]string(nil), toolDenylist...)
 	}
 	cfgReq := r.buildConfigureSessionRequest(subCtx, subRun.OrgID, childChatID, handle.UID, &childProfileCopy, harness, subRun.Depth)
 	if _, err := client.ConfigureSession(dialCtx, cfgReq); err != nil {
@@ -1259,6 +1269,31 @@ func narrowToolAllowlist(layers ...[]string) []string {
 	out := make([]string, 0, len(result))
 	for t := range result {
 		out = append(out, t)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// mergeToolDenylist computes the sorted deduplicated union of denylist layers
+// so child subagents always inherit parent and profile denials.
+func mergeToolDenylist(layers ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, layer := range layers {
+		for _, raw := range layer {
+			s := strings.TrimSpace(raw)
+			if s == "" {
+				continue
+			}
+			if _, dup := seen[s]; dup {
+				continue
+			}
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	slices.Sort(out)
 	return out
