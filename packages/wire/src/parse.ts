@@ -48,6 +48,7 @@ const SERVER_TAG_NAMES = [
   "app_list",
   "member_connections",
   "profiles",
+  "admin_profiles",
   "harnesses",
   "chat_tree",
   "chat_row",

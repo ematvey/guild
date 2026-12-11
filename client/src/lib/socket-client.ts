@@ -17,6 +17,7 @@ import type {
   SkillInstall,
   UserInfo,
   WorkProfile,
+  AdminProfileRow,
 } from "@guild/wire/rest";
 import { HOSTED_MODEL_FEATURE, parseServerFrame, serializeClientFrame } from "@guild/wire/parse";
 
@@ -94,6 +95,8 @@ export interface SocketHandlers {
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** The member's authorized Execution Profiles available in Work. */
   onProfiles?: (profiles: WorkProfile[]) => void;
+  /** Full organization Execution Profiles pushed to Control Center admins. */
+  onAdminProfiles?: (profiles: AdminProfileRow[]) => void;
   /** Registered Substrate Harnesses pushed to Control Center admins. */
   onHarnesses?: (harnesses: HarnessRow[]) => void;
   /** One chat's tree facts for its header. */
@@ -238,6 +241,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "profiles":
       handlers.onProfiles?.(message.profiles);
+      return;
+    case "admin_profiles":
+      handlers.onAdminProfiles?.(message.profiles);
       return;
     case "harnesses":
       handlers.onHarnesses?.(message.harnesses);

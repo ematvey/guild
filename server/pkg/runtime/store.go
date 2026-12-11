@@ -654,20 +654,21 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 
 	var out *ProfileRow
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var harnessVisible bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM harnesses WHERE id = $1::uuid AND (org_id IS NULL OR org_id = $2::uuid))`,
+		var harnessEnabled bool
+		hErr := tx.QueryRow(ctx,
+			`SELECT enabled FROM harnesses WHERE id = $1::uuid AND (org_id IS NULL OR org_id = $2::uuid)`,
 			in.HarnessID, in.OrgID,
-		).Scan(&harnessVisible); err != nil {
-			return err
-		}
-		if !harnessVisible {
+		).Scan(&harnessEnabled)
+		if errors.Is(hErr, pgx.ErrNoRows) {
 			return ErrNotFound("no such harness")
 		}
-		var existingID string
+		if hErr != nil {
+			return hErr
+		}
+		var existingID, existingHarnessID string
 		if callerSuppliedID {
 			var ownerOrgID string
-			qerr := tx.QueryRow(ctx, `SELECT org_id::text FROM profiles WHERE id = $1::uuid`, in.ID).Scan(&ownerOrgID)
+			qerr := tx.QueryRow(ctx, `SELECT org_id::text, harness_id::text FROM profiles WHERE id = $1::uuid`, in.ID).Scan(&ownerOrgID, &existingHarnessID)
 			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
 				return qerr
 			}
@@ -691,12 +692,17 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			}
 		} else {
 			qerr := tx.QueryRow(ctx,
-				`SELECT id::text FROM profiles WHERE org_id = $1::uuid AND slug = $2 LIMIT 1`,
+				`SELECT id::text, harness_id::text FROM profiles WHERE org_id = $1::uuid AND slug = $2 LIMIT 1`,
 				in.OrgID, in.Slug,
-			).Scan(&existingID)
+			).Scan(&existingID, &existingHarnessID)
 			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
 				return qerr
 			}
+		}
+		// Reject binding a new profile or rebinding an existing profile to a disabled harness,
+		// while allowing unrelated edits on an existing profile that keeps its current harness.
+		if (existingID == "" || existingHarnessID != in.HarnessID) && !harnessEnabled {
+			return ErrBadRequest("cannot bind profile to a disabled harness")
 		}
 
 		targetID := in.ID
@@ -1793,21 +1799,31 @@ type runtimeTurnPayload struct {
 	Usage          *UsageCheckpoint        `json:"usage,omitempty"`
 }
 
-// AcceptRuntimeTurnCommand durably inserts a pending Turn command into turn_commands with v0.9 columns.
-// Handles deduplication by command ID and by (chat_id, subagent_run_id) for kind='subagent_result'.
 // AcceptRuntimeTurnCommand durably inserts a v0.9 turn_commands row (for user_message,
 // headless_run, or subagent_result), advancing chats.state_seq and emitting PG NOTIFY.
 func (s *Store) AcceptRuntimeTurnCommand(ctx context.Context, in RuntimeTurnInput) (*threads.TurnCommand, error) {
-	var out *threads.TurnCommand
+	out, _, _, err := s.AcceptRuntimeTurnCommandDetailed(ctx, in)
+	return out, err
+}
+
+// AcceptRuntimeTurnCommandDetailed durably inserts a v0.9 turn_commands row and also returns
+// whether this call inserted a new command (false on deduplicated retry) and the ID of any
+// prior running command marked stop_requested by a newly accepted stop_and_send submission.
+func (s *Store) AcceptRuntimeTurnCommandDetailed(ctx context.Context, in RuntimeTurnInput) (*threads.TurnCommand, bool, string, error) {
+	var (
+		out              *threads.TurnCommand
+		inserted         bool
+		stoppedRunningID string
+	)
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
-		out, err = acceptRuntimeTurnCommandTx(ctx, tx, in)
+		out, inserted, stoppedRunningID, err = acceptRuntimeTurnCommandTx(ctx, tx, in)
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, "", err
 	}
-	return out, nil
+	return out, inserted, stoppedRunningID, nil
 }
 
 // DeliverAsyncSubagentWakeup atomically marks subagent_runs.delivered_at AND admits
@@ -1831,7 +1847,7 @@ func (s *Store) DeliverAsyncSubagentWakeup(ctx context.Context, subagentRunID st
 			delivered = false
 			return nil
 		}
-		cmd, err := acceptRuntimeTurnCommandTx(ctx, tx, in)
+		cmd, _, _, err := acceptRuntimeTurnCommandTx(ctx, tx, in)
 		if err != nil {
 			return err
 		}
@@ -1845,7 +1861,7 @@ func (s *Store) DeliverAsyncSubagentWakeup(ctx context.Context, subagentRunID st
 	return out, delivered, nil
 }
 
-func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnInput) (*threads.TurnCommand, error) {
+func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnInput) (*threads.TurnCommand, bool, string, error) {
 	if in.CommandID == "" {
 		in.CommandID = crypto.UUIDv7()
 	}
@@ -1855,7 +1871,7 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 	}
 	reqBytes, err := json.Marshal(in.Request)
 	if err != nil {
-		return nil, fmt.Errorf("marshal turn request: %w", err)
+		return nil, false, "", fmt.Errorf("marshal turn request: %w", err)
 	}
 	if len(reqBytes) == 0 || string(reqBytes) == "null" {
 		reqBytes = []byte("{}")
@@ -1869,13 +1885,13 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 		FROM chats WHERE id = $1::uuid AND org_id = $2::uuid AND deleted_at IS NULL FOR UPDATE
 	`, in.ChatID, in.OrgID).Scan(&projID, &machineID, &machineLabel, &archivedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound("no such thread")
+		return nil, false, "", ErrNotFound("no such thread")
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, "", err
 	}
 	if archivedAt != nil {
-		return nil, ErrConflict("chat_archived", "thread is archived — unarchive it to send")
+		return nil, false, "", ErrConflict("chat_archived", "thread is archived — unarchive it to send")
 	}
 
 	// Deduplicate subagent wakeup commands by (chat_id, subagent_run_id).
@@ -1892,10 +1908,10 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 			&out.StopAndSend, &out.CreatedAt, &out.FinishedAt,
 		)
 		if qerr == nil {
-			return &out, nil
+			return &out, false, "", nil
 		}
 		if !errors.Is(qerr, pgx.ErrNoRows) {
-			return nil, qerr
+			return nil, false, "", qerr
 		}
 	}
 
@@ -1923,7 +1939,7 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 	}
 	payloadBytes, err := json.Marshal(p)
 	if err != nil {
-		return nil, fmt.Errorf("marshal turn payload: %w", err)
+		return nil, false, "", fmt.Errorf("marshal turn payload: %w", err)
 	}
 
 	tag, err := tx.Exec(ctx, `
@@ -1936,8 +1952,9 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 	`, in.CommandID, in.OrgID, in.UserID, in.ChatID, string(reqBytes), string(payloadBytes),
 		in.StopAndSend, kind, in.ProfileID, in.SubagentRunID)
 	if err != nil {
-		return nil, err
+		return nil, false, "", err
 	}
+	inserted := tag.RowsAffected() == 1
 
 	if err := tx.QueryRow(ctx, `
 		SELECT id::text, org_id::text, user_id::text, chat_id::text, position,
@@ -1948,24 +1965,27 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 		&out.Request, &out.Payload, &out.Status, &out.InvocationID,
 		&out.StopAndSend, &out.CreatedAt, &out.FinishedAt,
 	); err != nil {
-		return nil, err
+		return nil, false, "", err
 	}
 
 	if out.OrgID != in.OrgID || out.UserID != in.UserID || out.ChatID != in.ChatID {
-		return nil, ErrConflict("command_id_conflict", "message ID was already used for a different command")
+		return nil, false, "", ErrConflict("command_id_conflict", "message ID was already used for a different command")
 	}
 
-	if in.StopAndSend && out.Status == "pending" {
-		if _, err := tx.Exec(ctx, `
+	var stoppedRunningID string
+	if inserted && in.StopAndSend && out.Status == "pending" {
+		err := tx.QueryRow(ctx, `
 			UPDATE turn_commands
 			SET stop_requested = true
-			WHERE chat_id = $1::uuid AND status = 'running' AND finished_at IS NULL
-		`, in.ChatID); err != nil {
-			return nil, err
+			WHERE chat_id = $1::uuid AND status = 'running' AND finished_at IS NULL AND id <> $2::uuid
+			RETURNING id::text
+		`, in.ChatID, out.ID).Scan(&stoppedRunningID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, "", err
 		}
 	}
 
-	if tag.RowsAffected() == 1 || out.Status == "pending" {
+	if inserted || out.Status == "pending" {
 		if _, err := tx.Exec(ctx, `
 			UPDATE chats
 			SET state_seq = GREATEST(
@@ -1974,13 +1994,13 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 			) + 1
 			WHERE id = $1::uuid
 		`, in.ChatID); err != nil {
-			return nil, err
+			return nil, false, "", err
 		}
 		if err := db.Notify(ctx, tx, "guild_turn_queue", in.ChatID); err != nil {
-			return nil, err
+			return nil, false, "", err
 		}
 	}
-	return &out, nil
+	return &out, inserted, stoppedRunningID, nil
 }
 
 // AdmitNextTurn atomically claims the next pending Turn command for chatID.

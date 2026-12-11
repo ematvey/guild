@@ -113,7 +113,7 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		f.Type != "thread_state" && f.Type != "context_usage" && f.Type != "live_frame" &&
 		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" &&
 		f.Type != "activity_run" && f.Type != "activity_list" && f.Type != "activity_conversation" &&
-		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "member_connections" && f.Type != "profiles" {
+		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" {
 		return raw, nil
 	}
 	var m map[string]json.RawMessage
@@ -190,7 +190,7 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		if _, ok := m["connections"]; !ok {
 			m["connections"] = json.RawMessage("[]")
 		}
-	case "profiles":
+	case "profiles", "admin_profiles":
 		if _, ok := m["profiles"]; !ok {
 			m["profiles"] = json.RawMessage("[]")
 		}
@@ -369,6 +369,7 @@ var DeferredUntilSync = map[string]bool{
 	"workspace_identity":        false,
 	"member_profile":            false,
 	"profiles":                  false,
+	"admin_profiles":            false,
 	"harnesses":                 false,
 	"agent_list":                false,
 	"agent_run":                 false,

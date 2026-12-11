@@ -347,6 +347,11 @@ pub enum WsServerMsg {
     Profiles {
         profiles: Vec<serde_json::Value>,
     },
+    /// Full organization execution profiles pushed to Control Center admins.
+    /// Daemons tag-peek and ignore it.
+    AdminProfiles {
+        profiles: Vec<serde_json::Value>,
+    },
     /// Registered Substrate Harnesses pushed to Control Center admins. Daemons
     /// tag-peek and ignore it.
     Harnesses {

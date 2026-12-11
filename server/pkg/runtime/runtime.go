@@ -1066,7 +1066,7 @@ func (r *Runtime) Submit(ctx context.Context, orgID, userID, chatID string, req 
 		stopAndSend = true
 	}
 
-	cmd, err := r.store.AcceptRuntimeTurnCommand(ctx, RuntimeTurnInput{
+	cmd, inserted, stoppedRunningID, err := r.store.AcceptRuntimeTurnCommandDetailed(ctx, RuntimeTurnInput{
 		CommandID:     msgID,
 		OrgID:         orgID,
 		UserID:        userID,
@@ -1085,8 +1085,8 @@ func (r *Runtime) Submit(ctx context.Context, orgID, userID, chatID string, req 
 		return nil, err
 	}
 
-	if stopAndSend {
-		r.triggerCancelActive(chatID, "stop_and_send")
+	if inserted && stopAndSend && stoppedRunningID != "" {
+		r.triggerCancelActiveRun(chatID, stoppedRunningID, "stop_and_send")
 	}
 	r.drainAsync(chatID)
 	return cmd, nil
@@ -1116,6 +1116,21 @@ func (r *Runtime) SubmitHeadlessRun(
 	}
 	if principal != nil && !principalSatisfiesRoles(*principal, profile.AllowedRoles) {
 		return nil, nil, ErrForbidden("caller is not authorized for this profile")
+	}
+
+	if len(attachmentIDs) > 0 {
+		if threadID == "" {
+			return nil, nil, ErrBadRequest("attachment_ids require an existing thread_id owning those attachments")
+		}
+		if r.threadsStore != nil {
+			if err := r.threadsStore.ValidateThreadAttachments(ctx, orgID, threadID, attachmentIDs); err != nil {
+				var tErr *threads.APIError
+				if errors.As(err, &tErr) && (tErr.Status == http.StatusBadRequest || tErr.Status == http.StatusNotFound) {
+					return nil, nil, ErrBadRequest(tErr.Message)
+				}
+				return nil, nil, mapThreadsErr(err)
+			}
+		}
 	}
 
 	if threadID == "" {
@@ -1850,6 +1865,27 @@ func (r *Runtime) triggerCancelActive(chatID, reason string) {
 	})
 }
 
+func (r *Runtime) triggerCancelActiveRun(chatID, targetRunID, reason string) {
+	if targetRunID == "" {
+		return
+	}
+	r.activeMu.RLock()
+	turn := r.activeByRunID[targetRunID]
+	if turn == nil {
+		if candidate := r.activeByChat[chatID]; candidate != nil && candidate.cmd != nil && candidate.cmd.ID == targetRunID {
+			turn = candidate
+		}
+	}
+	r.activeMu.RUnlock()
+	if turn == nil || turn.cmd == nil || turn.cmd.ID != targetRunID || turn.cmd.ChatID != chatID {
+		return
+	}
+	r.CancelSubagentsForChat(r.ctx, chatID, reason)
+	r.spawn(func() {
+		_ = r.cancelActiveTurn(r.ctx, turn, reason)
+	})
+}
+
 func (r *Runtime) cancelActiveTurn(ctx context.Context, turn *activeTurn, reason string) error {
 	if turn == nil {
 		return nil
@@ -2085,12 +2121,13 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	// 1. Check whether this is the first turn on the thread (before journaling user_message).
 	hadHistory, _ := r.store.HasConversationHistory(turnCtx, cmd.ChatID)
 
-	// 2. Persist user_message event idempotently (G12).
+	// 2. Persist user_message event idempotently (G12) on both fresh turns and recovery
+	// so a crash between AdmitNextTurn and persistUserMessage never drops the user's prompt.
 	var attachments []threads.AttachmentRow
 	if r.threadsStore != nil {
 		attachments, _ = r.threadsStore.ListAttachments(turnCtx, cmd.OrgID, cmd.ChatID)
 	}
-	if !isRecovery && (cmd.Kind == "user_message" || cmd.Kind == "headless_run") {
+	if cmd.Kind == "user_message" || cmd.Kind == "headless_run" {
 		r.persistUserMessage(turnCtx, cmd, attachments)
 	}
 	// Allocate turnNum ONCE per turn so intermediate step/tool events and final settled

@@ -2368,6 +2368,129 @@ func TestFeedForwarderPushesHarnessesOnSyncNotifyRoleAndReconnect(t *testing.T) 
 	}
 }
 
+func TestFeedForwarderPushesAdminProfilesToControlOnlyOnSyncNotifyRoleAndReconnect(t *testing.T) {
+	ctx := context.Background()
+	pool, connStr := testutil.NewTestDB(t)
+
+	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(notifyHub.Close)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	if err := notifyHub.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+
+	var currentAdminProfiles atomic.Value
+	currentAdminProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"default","label":"Default","hooks_config":{"hooks":[{"event":"before_turn"}]}}]`))
+	var currentWorkProfiles atomic.Value
+	currentWorkProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"default","label":"Default"}]`))
+
+	liveHub := hub.NewLiveHub()
+	feed := hub.NewFeedForwarder(liveHub, nil, notifyHub, hub.SnapshotProviders{
+		WorkProfiles: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return currentWorkProfiles.Load().(json.RawMessage), nil
+		},
+		AdminProfiles: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return currentAdminProfiles.Load().(json.RawMessage), nil
+		},
+	}, nil)
+	feed.Start()
+	defer feed.Close()
+
+	controlSink := hub.NewSocketSink("control", nil)
+	controlMember := &hub.LiveMember{
+		ConnID: "conn-control-profiles-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   controlSink,
+	}
+	controlMember.SetUser(adminUser)
+	liveHub.RegisterMember(controlMember)
+	defer liveHub.UnregisterMember(adminID, "conn-control-profiles-1")
+
+	workSink := hub.NewSocketSink("work", nil)
+	workMember := &hub.LiveMember{
+		ConnID: "conn-work-profiles-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   workSink,
+	}
+	workMember.SetUser(adminUser)
+	liveHub.RegisterMember(workMember)
+	defer liveHub.UnregisterMember(adminID, "conn-work-profiles-1")
+
+	drainAdminProfiles := func(s *hub.SocketSink) []string {
+		var out []string
+		items, _, _, _, _, _ := s.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "admin_profiles" {
+				out = append(out, string(it.Frame.Profiles))
+			}
+		}
+		return out
+	}
+
+	// 1. SyncMember pushes admin_profiles strictly to Control socket, never Work socket.
+	if err := feed.SyncMember(ctx, controlMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(control): %v", err)
+	}
+	if err := feed.SyncMember(ctx, workMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(work): %v", err)
+	}
+	got := drainAdminProfiles(controlSink)
+	if len(got) != 1 || !strings.Contains(got[0], `"hooks_config"`) {
+		t.Fatalf("expected initial admin_profiles frame on Control socket, got %v", got)
+	}
+	if gotWork := drainAdminProfiles(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive admin_profiles, got %v", gotWork)
+	}
+
+	// 2. Real PostgreSQL NOTIFY guild_execution_profiles pushes updated admin_profiles to Control socket.
+	currentAdminProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"default","label":"Default"},{"id":"p2","slug":"researcher","label":"Researcher"}]`))
+	if err := db.Notify(ctx, pool, "guild_execution_profiles", `{"org_id":"`+orgID+`"}`); err != nil {
+		t.Fatalf("db.Notify: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var notified []string
+	for time.Now().Before(deadline) {
+		notified = append(notified, drainAdminProfiles(controlSink)...)
+		if len(notified) > 0 && strings.Contains(notified[len(notified)-1], `"slug":"researcher"`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(notified) == 0 || !strings.Contains(notified[len(notified)-1], `"slug":"researcher"`) {
+		t.Fatalf("expected updated admin_profiles frame on guild_execution_profiles NOTIFY, got %v", notified)
+	}
+	if gotWork := drainAdminProfiles(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive admin_profiles NOTIFY, got %v", gotWork)
+	}
+
+	// 3. HandleRoleChange demotion clears admin_profiles on Control socket; promotion restores them.
+	demoted := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "member"}
+	feed.HandleRoleChange(ctx, controlMember, adminUser, demoted)
+	got = drainAdminProfiles(controlSink)
+	if len(got) != 1 || got[0] != "[]" {
+		t.Fatalf("expected empty admin_profiles frame on admin demotion, got %v", got)
+	}
+	feed.HandleRoleChange(ctx, controlMember, demoted, adminUser)
+	got = drainAdminProfiles(controlSink)
+	if len(got) != 1 || !strings.Contains(got[0], `"slug":"researcher"`) {
+		t.Fatalf("expected restored admin_profiles frame on admin promotion, got %v", got)
+	}
+
+	// 4. HandleReconnect republishes admin_profiles snapshot.
+	feed.HandleReconnect()
+	got = drainAdminProfiles(controlSink)
+	if len(got) != 1 || !strings.Contains(got[0], `"slug":"researcher"`) {
+		t.Fatalf("expected admin_profiles frame on HandleReconnect, got %v", got)
+	}
+}
+
 func TestFeedForwarderPublishesCompactingStateOnSyncAndPush(t *testing.T) {
 	ctx := context.Background()
 	pool, _ := testutil.NewTestDB(t)

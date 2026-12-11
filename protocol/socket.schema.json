@@ -53,6 +53,7 @@
     "AppList": { "$ref": "#/$defs/AppList" },
     "MemberConnections": { "$ref": "#/$defs/MemberConnections" },
     "Profiles": { "$ref": "#/$defs/Profiles" },
+    "AdminProfiles": { "$ref": "#/$defs/AdminProfiles" },
     "Harnesses": { "$ref": "#/$defs/Harnesses" },
     "ChatTreeFrame": { "$ref": "#/$defs/ChatTreeFrame" },
     "ChatRow": { "$ref": "#/$defs/ChatRow" },
@@ -90,7 +91,7 @@
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "admin_profiles", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
@@ -144,6 +145,7 @@
         { "$ref": "#/$defs/AppList" },
         { "$ref": "#/$defs/MemberConnections" },
         { "$ref": "#/$defs/Profiles" },
+        { "$ref": "#/$defs/AdminProfiles" },
         { "$ref": "#/$defs/Harnesses" },
         { "$ref": "#/$defs/ChatTreeFrame" },
         { "$ref": "#/$defs/ChatRow" },
@@ -687,6 +689,19 @@
         "profiles": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/WorkProfile" }
+        }
+      }
+    },
+    "AdminProfiles": {
+      "description": "Full organization Execution Profiles visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever organization profiles change.",
+      "type": "object",
+      "required": ["type", "profiles"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "admin_profiles" },
+        "profiles": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminProfileRow" }
         }
       }
     },

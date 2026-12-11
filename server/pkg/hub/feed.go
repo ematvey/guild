@@ -34,6 +34,7 @@ type SnapshotProviders struct {
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Harnesses            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Agents               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Routines             func(ctx context.Context, orgID, userID, agentID string) (json.RawMessage, error)
@@ -240,6 +241,19 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 				raw = json.RawMessage("[]")
 			}
 			member.Sink.Send(ServerFrame{Type: "profiles", Profiles: raw})
+		}
+	}
+	// Refresh Control Center admin execution profiles on admin promotion or demotion.
+	if f.providers.AdminProfiles != nil && sinkAllows(member.Sink, "admin_profiles") {
+		if newUser.Role == "admin" {
+			if raw, err := f.providers.AdminProfiles(ctx, member.OrgID, member.UserID); err == nil {
+				if len(raw) == 0 {
+					raw = json.RawMessage("[]")
+				}
+				member.Sink.Send(ServerFrame{Type: "admin_profiles", Profiles: raw})
+			}
+		} else {
+			member.Sink.Send(ServerFrame{Type: "admin_profiles", Profiles: json.RawMessage("[]")})
 		}
 	}
 	// Refresh Control Center harness registry on admin promotion or demotion.
@@ -563,6 +577,19 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 						raw = json.RawMessage("[]")
 					}
 					f.sendToUser(uid, ServerFrame{Type: "profiles", Profiles: raw})
+				}
+			}
+		}
+		if orgID != "" && f.providers.AdminProfiles != nil {
+			for _, m := range f.hub.MembersOfOrg(orgID) {
+				if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_profiles") {
+					continue
+				}
+				if raw, err := f.providers.AdminProfiles(ctx, m.OrgID, m.UserID); err == nil {
+					if len(raw) == 0 {
+						raw = json.RawMessage("[]")
+					}
+					m.Sink.Send(ServerFrame{Type: "admin_profiles", Profiles: raw})
 				}
 			}
 		}
@@ -1102,6 +1129,14 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 				raw = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "profiles", Profiles: raw})
+		}
+	}
+	if f.providers.AdminProfiles != nil && sinkAllows(sink, "admin_profiles") {
+		if raw, err := f.providers.AdminProfiles(ctx, member.OrgID, member.UserID); err == nil {
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "admin_profiles", Profiles: raw})
 		}
 	}
 	if f.providers.Harnesses != nil && sinkAllows(sink, "harnesses") {

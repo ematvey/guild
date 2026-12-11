@@ -11389,3 +11389,338 @@ func TestUpsertProfileByIDRejectsDuplicateSlugWithoutOverwritingOtherProfile(t *
 		t.Fatalf("Profile B was unexpectedly overwritten: %+v", afterB)
 	}
 }
+
+func TestRecoveryReconcilesMissedUserMessageEvent(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+	_ = f.rt.Close()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	// Simulate crash right after AdmitNextTurn marked turn_commands running,
+	// BEFORE persistUserMessage appended the user_message event to thread_events.
+	cmdID := crypto.UUIDv7()
+	payloadBytes, _ := json.Marshal(map[string]any{
+		"user_message": "prompt lost before crash",
+		"send_mode":    "queue",
+	})
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id, stop_and_send, kind, profile_id)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{}'::jsonb, $5::jsonb, 'running', $6, $7, false, 'user_message', $8::uuid)
+	`, cmdID, f.orgID, f.alice.ID, chat.ID, string(payloadBytes), "runtime:1", cmdID, f.profile.ID); err != nil {
+		t.Fatalf("insert running command: %v", err)
+	}
+
+	// Verify zero user_message events exist prior to recovery.
+	var beforeCount int
+	if err := f.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'user_message'`,
+		chat.ID,
+	).Scan(&beforeCount); err != nil {
+		t.Fatalf("count before: %v", err)
+	}
+	if beforeCount != 0 {
+		t.Fatalf("expected 0 user_message events before recovery, got %d", beforeCount)
+	}
+
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmdID, chat.ID, "completed")
+
+	var userPayload string
+	if err := f.pool.QueryRow(ctx,
+		`SELECT payload::text FROM thread_events WHERE chat_id = $1::uuid AND id = $2::uuid AND type = 'user_message'`,
+		chat.ID, cmdID,
+	).Scan(&userPayload); err != nil {
+		t.Fatalf("expected recovery to reconcile missed user_message event: %v", err)
+	}
+	if !strings.Contains(userPayload, "prompt lost before crash") {
+		t.Fatalf("unexpected recovered user_message payload: %s", userPayload)
+	}
+}
+
+func TestDeduplicatedStopAndSendRetryDoesNotCancelReplacementTurn(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	turn1Started := make(chan struct{})
+	turn2Started := make(chan struct{})
+	releaseTurn2 := make(chan struct{})
+	var turn1Once, turn2Once sync.Once
+	var turn2SawCancel atomic.Bool
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		switch st.GetUserText() {
+		case "turn-1":
+			turn1Once.Do(func() { close(turn1Started) })
+			for {
+				in, err := stream.Recv()
+				if err != nil {
+					return err
+				}
+				if in.GetCancelTurn() != nil {
+					return stream.Send(&harnesspb.ServerFrame{
+						Seq:    1,
+						TurnId: st.GetTurnId(),
+						Event: &harnesspb.ServerFrame_TurnCompleted{
+							TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_CANCELLED},
+						},
+					})
+				}
+			}
+		case "turn-2-replacement":
+			turn2Once.Do(func() { close(turn2Started) })
+			cancelDone := make(chan struct{})
+			go func() {
+				defer close(cancelDone)
+				for {
+					in, err := stream.Recv()
+					if err != nil {
+						return
+					}
+					if in.GetCancelTurn() != nil {
+						turn2SawCancel.Store(true)
+						return
+					}
+				}
+			}()
+			<-releaseTurn2
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "replacement turn completed",
+					},
+				},
+			})
+		}
+		return nil
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// Start turn 1.
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn-1",
+	})
+	if err != nil {
+		t.Fatalf("Submit(1): %v", err)
+	}
+	select {
+	case <-turn1Started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for turn 1 to start")
+	}
+
+	// Submit replacement turn 2 via stop_and_send.
+	msg2ID := crypto.UUIDv7()
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msg2ID,
+		Content:   "turn-2-replacement",
+		SendMode:  "stop_and_send",
+	})
+	if err != nil {
+		t.Fatalf("Submit(2): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "cancelled")
+
+	select {
+	case <-turn2Started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for replacement turn 2 to start")
+	}
+
+	// Retry the IDENTICAL stop_and_send submission (same MessageID) while turn 2 is running.
+	dedupCmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: msg2ID,
+		Content:   "turn-2-replacement",
+		SendMode:  "stop_and_send",
+	})
+	if err != nil {
+		t.Fatalf("Submit(2 retry): %v", err)
+	}
+	if dedupCmd.ID != cmd2.ID {
+		t.Fatalf("expected deduplicated command ID %s, got %s", cmd2.ID, dedupCmd.ID)
+	}
+
+	// Give any erroneously triggered async cancel a moment to fire, then release turn 2.
+	time.Sleep(100 * time.Millisecond)
+	close(releaseTurn2)
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+	if turn2SawCancel.Load() {
+		t.Fatal("deduplicated stop_and_send retry must NOT cancel the replacement turn")
+	}
+}
+
+func TestUpsertProfileRejectsDisabledHarnessBinding(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	orgIDCopy := f.orgID
+	disabledH, err := f.store.UpsertHarness(ctx, runtime.HarnessRow{
+		OrgID:    &orgIDCopy,
+		Slug:     "disabled-harness",
+		Label:    "Disabled Harness",
+		ImageRef: testHarnessImage,
+		Enabled:  false,
+	})
+	if err != nil {
+		t.Fatalf("UpsertHarness(disabled): %v", err)
+	}
+
+	// 1. Creating a new profile bound to a disabled harness MUST fail with 400.
+	if _, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "bad-new-profile",
+		Label:      "Bad New",
+		HarnessID:  disabledH.ID,
+		ModelRoute: "gpt-5",
+	}); err == nil {
+		t.Fatal("expected creating profile bound to disabled harness to fail")
+	} else {
+		var apiErr *runtime.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request, got %v", err)
+		}
+	}
+
+	// 2. Switching an existing profile from an enabled harness to a disabled harness MUST fail with 400.
+	rebound := *f.profile
+	rebound.HarnessID = disabledH.ID
+	if _, err := f.store.UpsertProfile(ctx, rebound); err == nil {
+		t.Fatal("expected rebinding existing profile to disabled harness to fail")
+	} else {
+		var apiErr *runtime.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request on rebind, got %v", err)
+		}
+	}
+
+	// 3. Editing unrelated fields on a profile already bound to a harness that was later disabled MUST succeed.
+	tempH, err := f.store.UpsertHarness(ctx, runtime.HarnessRow{
+		OrgID:    &orgIDCopy,
+		Slug:     "temp-enabled-harness",
+		Label:    "Temp Enabled",
+		ImageRef: testHarnessImage,
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertHarness(temp): %v", err)
+	}
+	boundProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "bound-before-disable",
+		Label:      "Bound Before Disable",
+		HarnessID:  tempH.ID,
+		ModelRoute: "gpt-5",
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(bound): %v", err)
+	}
+	tempH.Enabled = false
+	if _, err := f.store.UpsertHarness(ctx, *tempH); err != nil {
+		t.Fatalf("disable tempH: %v", err)
+	}
+	boundProf.Description = "updated description while harness disabled"
+	if updated, err := f.store.UpsertProfile(ctx, *boundProf); err != nil {
+		t.Fatalf("expected unrelated edit on profile keeping already-bound disabled harness to succeed, got %v", err)
+	} else if updated.Description != "updated description while harness disabled" {
+		t.Fatalf("unexpected description: %q", updated.Description)
+	}
+}
+
+func TestSubmitHeadlessRunValidatesAttachments(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	otherChat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(other): %v", err)
+	}
+
+	// Seed one valid attachment on chat and one on otherChat.
+	validAtt, err := f.threadsStore.CreateUserAttachment(ctx, crypto.UUIDv7(), f.orgID, chat.ID, f.alice.ID, "notes.txt", "text/plain", 5, "att/valid")
+	if err != nil {
+		t.Fatalf("CreateUserAttachment(valid): %v", err)
+	}
+	otherAtt, err := f.threadsStore.CreateUserAttachment(ctx, crypto.UUIDv7(), f.orgID, otherChat.ID, f.alice.ID, "secret.txt", "text/plain", 6, "att/other")
+	if err != nil {
+		t.Fatalf("CreateUserAttachment(other): %v", err)
+	}
+
+	principal := &runtime.PrincipalInfo{
+		UserID:        f.alice.ID,
+		Email:         f.alice.Email,
+		Role:          f.alice.Role,
+		PrincipalKind: "human",
+	}
+
+	// 1. Nonexistent attachment ID without thread_id -> 400 Bad Request, zero runs admitted.
+	if _, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, "", f.profile.Slug, "hi", []string{crypto.UUIDv7()}, true, nil, principal); err == nil {
+		t.Fatal("expected headless run with attachment_ids and no thread_id to fail")
+	} else {
+		var apiErr *runtime.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request, got %v", err)
+		}
+	}
+
+	// 2. Nonexistent attachment ID on existing thread -> 400 Bad Request.
+	if _, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, chat.ID, f.profile.Slug, "hi", []string{crypto.UUIDv7()}, true, nil, principal); err == nil {
+		t.Fatal("expected headless run with nonexistent attachment_id to fail")
+	} else {
+		var apiErr *runtime.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request for nonexistent attachment, got %v", err)
+		}
+	}
+
+	// 3. Cross-thread attachment ID -> 400 Bad Request.
+	if _, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, chat.ID, f.profile.Slug, "hi", []string{otherAtt.ID}, true, nil, principal); err == nil {
+		t.Fatal("expected headless run with cross-thread attachment_id to fail")
+	} else {
+		var apiErr *runtime.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request for cross-thread attachment, got %v", err)
+		}
+	}
+
+	// Verify zero turn_commands were admitted on chat from the 3 rejected attempts.
+	var admittedCount int
+	if err := f.pool.QueryRow(ctx, `SELECT COUNT(*) FROM turn_commands WHERE chat_id = $1::uuid`, chat.ID).Scan(&admittedCount); err != nil {
+		t.Fatalf("count turn_commands: %v", err)
+	}
+	if admittedCount != 0 {
+		t.Fatalf("expected 0 admitted turn_commands after invalid attachment rejections, got %d", admittedCount)
+	}
+
+	// 4. Valid attachment belonging to chat -> succeeds!
+	cmd, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, chat.ID, f.profile.Slug, "hi with valid attachment", []string{validAtt.ID}, true, nil, principal)
+	if err != nil {
+		t.Fatalf("expected headless run with valid thread attachment to succeed, got %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+}

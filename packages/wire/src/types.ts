@@ -33,6 +33,7 @@ import type {
   ToolKind,
   UserInfo,
   WorkProfile,
+  AdminProfileRow,
   HarnessRow,
 } from "./rest.js";
 
@@ -226,6 +227,8 @@ export type ServerFrame =
     }
   /** The member's authorized Execution Profiles available in Work. */
   | { type: "profiles"; profiles: WorkProfile[] }
+  /** Full organization Execution Profiles pushed to Control Center admins. */
+  | { type: "admin_profiles"; profiles: AdminProfileRow[] }
   /** Registered Substrate Harnesses pushed to Control Center admins. */
   | { type: "harnesses"; harnesses: HarnessRow[] }
   | { type: "chat_tree"; chat_id: Uuid; tree: ChatTree }

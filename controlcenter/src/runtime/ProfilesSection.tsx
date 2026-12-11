@@ -25,11 +25,11 @@ import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { PageHeader } from "../../../client/src/components/page-header";
 import { Field } from "../../../client/src/views/settings/components/field";
 import { listLLMRoutes, type LLMModelRouteRow } from "../integrations/gateway-api";
+import { useHarnesses } from "./harnesses-store";
+import { useAdminProfiles } from "./profiles-store";
 import {
   createProfile,
   deleteProfile,
-  listHarnesses,
-  listProfiles,
   normalizeLifecycleHooks,
   updateProfile,
   type HarnessRow,
@@ -204,11 +204,8 @@ export function ProfilesSection({
   onDetailChange?: (detail: string | null) => void;
   onOpenHarnesses?: () => void;
 }) {
-  const [profiles, setProfiles] = useState<ProfileRow[] | null>(null);
-  const [harnesses, setHarnesses] = useState<HarnessRow[]>([]);
-  const [routes, setRoutes] = useState<LLMModelRouteRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const { profiles, loaded } = useAdminProfiles();
+  const { harnesses } = useHarnesses();
   const [localDetail, setLocalDetail] = useState<string | null>(null);
 
   const activeDetail = onDetailChange ? detail : localDetail;
@@ -220,29 +217,6 @@ export function ProfilesSection({
     [onDetailChange],
   );
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const [pRes, hRes, rRes] = await Promise.all([
-        listProfiles(),
-        listHarnesses().catch(() => ({ harnesses: [] as HarnessRow[] })),
-        listLLMRoutes().catch(() => ({ routes: [] as LLMModelRouteRow[] })),
-      ]);
-      setProfiles(pRes.profiles ?? []);
-      setHarnesses(hRes.harnesses ?? []);
-      setRoutes((rRes.routes ?? []).filter((r) => r.enabled));
-    } catch (cause) {
-      setLoadError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
-
   const harnessById = useMemo(() => {
     const map = new Map<string, HarnessRow>();
     for (const h of harnesses) map.set(h.id, h);
@@ -250,9 +224,9 @@ export function ProfilesSection({
   }, [harnesses]);
 
   const editingProfile = useMemo(() => {
-    if (!activeDetail || activeDetail === "new" || !profiles) return null;
+    if (!activeDetail || activeDetail === "new" || !loaded) return null;
     return profiles.find((p) => p.id === activeDetail || p.slug === activeDetail) ?? null;
-  }, [activeDetail, profiles]);
+  }, [activeDetail, profiles, loaded]);
 
   const handleDelete = async (profile: ProfileRow) => {
     if (!window.confirm(`Delete execution profile "${profile.label || profile.slug}"?`)) return;
@@ -260,7 +234,6 @@ export function ProfilesSection({
       await deleteProfile(profile.id);
       toast.success("Profile deleted", { description: profile.label || profile.slug });
       if (activeDetail === profile.id || activeDetail === profile.slug) setDetail(null);
-      await loadAll();
     } catch (cause) {
       toast.error("Could not delete profile", {
         description: cause instanceof Error ? cause.message : String(cause),
@@ -269,7 +242,7 @@ export function ProfilesSection({
   };
 
   if (activeDetail !== null) {
-    if (loading && profiles === null) {
+    if (!loaded) {
       return (
         <section>
           <PageHeader
@@ -304,11 +277,9 @@ export function ProfilesSection({
         key={editingProfile?.id ?? "new"}
         existing={editingProfile}
         harnesses={harnesses}
-        routes={routes}
         onBack={() => setDetail(null)}
         onOpenHarnesses={onOpenHarnesses}
         onSaved={async () => {
-          await loadAll();
           setDetail(null);
         }}
         onDelete={editingProfile ? () => void handleDelete(editingProfile) : undefined}
@@ -335,23 +306,13 @@ export function ProfilesSection({
         }
       />
 
-      {loading && profiles === null && (
+      {!loaded && (
         <div className="console-panel p-5">
           <SkeletonRows rows={4} />
         </div>
       )}
 
-      {loadError && !profiles && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
-        >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
-          <span>{loadError}</span>
-        </div>
-      )}
-
-      {profiles && profiles.length === 0 && (
+      {loaded && profiles.length === 0 && (
         <EmptyState
           icon={Bot}
           title="No execution profiles yet"
@@ -365,7 +326,7 @@ export function ProfilesSection({
         />
       )}
 
-      {profiles && profiles.length > 0 && (
+      {loaded && profiles.length > 0 && (
         <div className="console-panel divide-y divide-border overflow-hidden">
           {profiles.map((profile) => {
             const harness = harnessById.get(profile.harness_id);
@@ -544,7 +505,6 @@ export function buildProfileUpsertPayload(
 function ProfileEditor({
   existing,
   harnesses,
-  routes,
   onBack,
   onOpenHarnesses,
   onSaved,
@@ -552,16 +512,33 @@ function ProfileEditor({
 }: {
   existing: ProfileRow | null;
   harnesses: HarnessRow[];
-  routes: LLMModelRouteRow[];
   onBack: () => void;
   onOpenHarnesses?: () => void;
   onSaved: () => Promise<void>;
   onDelete?: () => void;
 }) {
-  const defaultHarnessId = harnesses.find((h) => h.enabled)?.id ?? harnesses[0]?.id ?? "";
-  const defaultRoute = routes[0]?.model ?? "";
+  const [routes, setRoutes] = useState<LLMModelRouteRow[]>([]);
+  useEffect(() => {
+    let active = true;
+    listLLMRoutes()
+      .then((res) => {
+        if (active) setRoutes((res.routes ?? []).filter((r) => r.enabled));
+      })
+      .catch(() => {
+        if (active) setRoutes([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const selectableHarnesses = useMemo(
+    () => harnesses.filter((h) => h.enabled || (existing !== null && h.id === existing.harness_id)),
+    [harnesses, existing],
+  );
+  const defaultHarnessId = harnesses.find((h) => h.enabled)?.id ?? "";
   const [draft, setDraft] = useState<ProfileDraft>(() =>
-    existing ? draftFromProfile(existing) : emptyDraft(defaultHarnessId, defaultRoute),
+    existing ? draftFromProfile(existing) : emptyDraft(defaultHarnessId, ""),
   );
   const [slugTouched, setSlugTouched] = useState(Boolean(existing));
   const [saving, setSaving] = useState(false);
@@ -710,22 +687,23 @@ function ProfileEditor({
 
             <div className="grid gap-4 border-t border-border pt-5 sm:grid-cols-2">
               <Field label="Harness" hint="Container runtime image executed by Substrate.">
-                {harnesses.length > 0 ? (
+                {selectableHarnesses.length > 0 ? (
                   <Select value={draft.harness_id} onValueChange={(v) => update("harness_id", v)}>
                     <SelectTrigger>
-                      <SelectValue placeholder="Select a harness" />
+                      <SelectValue placeholder="Select an enabled harness" />
                     </SelectTrigger>
                     <SelectContent>
-                      {harnesses.map((h) => (
-                        <SelectItem key={h.id} value={h.id}>
+                      {selectableHarnesses.map((h) => (
+                        <SelectItem key={h.id} value={h.id} disabled={!h.enabled && h.id !== existing?.harness_id}>
                           {h.label || h.slug} ({h.slug}){h.builtin ? " · Built-in" : ""}
+                          {!h.enabled ? " · Disabled (current)" : ""}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 ) : (
                   <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
-                    <span>No harnesses registered yet.</span>
+                    <span>No enabled harnesses available.</span>
                     {onOpenHarnesses && (
                       <Button type="button" variant="outline" size="sm" onClick={onOpenHarnesses}>
                         Register harness

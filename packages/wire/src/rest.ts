@@ -609,6 +609,29 @@ export interface WorkProfile {
   updated_at: string;
 }
 
+/** Full organization Execution Profile registry entry pushed to Control Center admins. */
+export interface AdminProfileRow {
+  id: string;
+  org_id: string;
+  slug: string;
+  label: string;
+  description: string;
+  harness_id: string;
+  model_route: string;
+  system_prompt: string;
+  mcp_policy: Record<string, unknown>;
+  egress_profile: Record<string, unknown>;
+  hooks_config?: Record<string, unknown> | Record<string, unknown>[] | null;
+  subagent_policy: Record<string, unknown>;
+  allowed_roles: string[];
+  available_in_work: boolean;
+  is_default_thread: boolean;
+  is_default_routine: boolean;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
 /** Discovered runtime capabilities cached for a Substrate Harness. */
 export interface HarnessCapabilities {
   harness_id?: string;
