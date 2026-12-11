@@ -956,17 +956,17 @@ func (r *Runtime) RunStreamCount() int {
 
 // SubscribeRunEvents subscribes to live Server-Sent Events for runID (used by Headless Run API).
 func (r *Runtime) SubscribeRunEvents(runID string, afterSeq uint64) ([]RunStreamEvent, <-chan RunStreamEvent, func(), bool) {
-	backlog, ch, unsub, closed, _ := r.subscribeRunEventsWithStatus(runID, afterSeq)
+	backlog, ch, unsub, closed, _, _ := r.subscribeRunEventsWithStatus(runID, afterSeq)
 	return backlog, ch, unsub, closed
 }
 
-func (r *Runtime) subscribeRunEventsWithStatus(runID string, afterSeq uint64) ([]RunStreamEvent, <-chan RunStreamEvent, func(), bool, func() bool) {
+func (r *Runtime) subscribeRunEventsWithStatus(runID string, afterSeq uint64) ([]RunStreamEvent, <-chan RunStreamEvent, func(), bool, bool, func() bool) {
 	r.runStreamsMu.Lock()
 	r.pruneCompletedRunStreamsLocked(time.Now())
 	h := r.runStreams[runID]
 	r.runStreamsMu.Unlock()
 	if h == nil {
-		return nil, nil, func() {}, true, func() bool { return false }
+		return nil, nil, func() {}, true, false, func() bool { return false }
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -993,7 +993,7 @@ func (r *Runtime) subscribeRunEventsWithStatus(runID string, afterSeq uint64) ([
 		}
 	}
 	if h.closed {
-		return backlog, nil, func() {}, true, func() bool { return false }
+		return backlog, nil, func() {}, true, true, func() bool { return false }
 	}
 	sub := &runStreamSub{ch: make(chan RunStreamEvent, 128)}
 	h.subs[sub] = struct{}{}
@@ -1005,7 +1005,7 @@ func (r *Runtime) subscribeRunEventsWithStatus(runID string, afterSeq uint64) ([
 		}
 		h.mu.Unlock()
 	}
-	return backlog, sub.ch, unsub, false, sub.evicted.Load
+	return backlog, sub.ch, unsub, false, true, sub.evicted.Load
 }
 
 // ============================================================================

@@ -291,4 +291,83 @@ func TestHeadlessRunsAuthSessionAPIKeyAndOIDC(t *testing.T) {
 	if cst, gst, rid := createAndFetchRun("Bearer " + workloadJWT); cst != http.StatusCreated || gst != http.StatusOK || rid == "" {
 		t.Fatalf("expected workload OIDC JWT 201/200, got %d/%d run=%q", cst, gst, rid)
 	}
+
+	// 6. Organization API key created by Alice gets its own isolated workload identity:
+	//    cannot access Alice's private threads or runs, while succeeding on its own runs.
+	aliceChat, err := app.ThreadsStore.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(alice): %v", err)
+	}
+	_, _, aliceRunID := createAndFetchRun("Bearer " + sessTok)
+	if aliceRunID == "" {
+		t.Fatal("expected Alice run ID")
+	}
+
+	_, rawOrgKey, err := app.Auth.Store().CreateAPIKey(ctx, orgID, aliceID, "org-automation-key", nil, nil)
+	if err != nil {
+		t.Fatalf("CreateAPIKey(org): %v", err)
+	}
+	orgAuth := "Bearer " + rawOrgKey
+
+	// 6a. Org key CANNOT submit a run into Alice's private thread.
+	privReqBody, _ := json.Marshal(map[string]any{
+		"thread_id": aliceChat.ID,
+		"input":     map[string]any{"text": "hijack private thread"},
+	})
+	privReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/runs", bytes.NewReader(privReqBody))
+	privReq.Header.Set("Content-Type", "application/json")
+	privReq.Header.Set("Authorization", orgAuth)
+	privResp, err := http.DefaultClient.Do(privReq)
+	if err != nil {
+		t.Fatalf("POST /api/v1/runs with private thread: %v", err)
+	}
+	_ = privResp.Body.Close()
+	if privResp.StatusCode != http.StatusNotFound && privResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected org API key targeting creator's private thread to be rejected (403/404), got %d", privResp.StatusCode)
+	}
+
+	// 6b. Org key CANNOT read, stream, steer, or cancel Alice's private run.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/v1/runs/" + aliceRunID, ""},
+		{http.MethodGet, "/api/v1/runs/" + aliceRunID + "/events", ""},
+		{http.MethodPost, "/api/v1/runs/" + aliceRunID + "/steer", `{"text":"hijack"}`},
+		{http.MethodPost, "/api/v1/runs/" + aliceRunID + "/cancel", `{}`},
+	} {
+		var bodyReader *bytes.Reader
+		if tc.body != "" {
+			bodyReader = bytes.NewReader([]byte(tc.body))
+		} else {
+			bodyReader = bytes.NewReader(nil)
+		}
+		req, _ := http.NewRequestWithContext(ctx, tc.method, srv.URL+tc.path, bodyReader)
+		req.Header.Set("Authorization", orgAuth)
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected org API key %s %s on creator's run to be rejected (403/404), got %d", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+
+	// 6c. Org key succeeds on its own isolated headless run, owned by a distinct workload user (not Alice).
+	cst, gst, orgRunID := createAndFetchRun(orgAuth)
+	if cst != http.StatusCreated || gst != http.StatusOK || orgRunID == "" {
+		t.Fatalf("expected org API key own run 201/200, got %d/%d run=%q", cst, gst, orgRunID)
+	}
+	var orgRunOwnerID string
+	if err := pool.QueryRow(ctx, `SELECT user_id::text FROM turn_commands WHERE id = $1::uuid`, orgRunID).Scan(&orgRunOwnerID); err != nil {
+		t.Fatalf("query org run owner: %v", err)
+	}
+	if orgRunOwnerID == aliceID {
+		t.Fatalf("expected org API key run owner to be isolated workload user, got creator aliceID %s", aliceID)
+	}
 }

@@ -596,7 +596,7 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 
 	wantsSSE := body.Stream || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
 	if wantsSSE {
-		h.serveRunSSE(w, r, cmd.ID, 0)
+		h.serveRunSSE(w, r, cmd.ID, 0, nil)
 		return
 	}
 
@@ -643,7 +643,7 @@ func (h *Handler) handleStreamRunEvents(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, ErrBadRequest("invalid run id"))
 		return
 	}
-	_, ownerUserID, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID)
+	view, ownerUserID, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -659,17 +659,39 @@ func (h *Handler) handleStreamRunEvents(w http.ResponseWriter, r *http.Request) 
 			afterSeq = n
 		}
 	}
-	h.serveRunSSE(w, r, runID, afterSeq)
+	h.serveRunSSE(w, r, runID, afterSeq, view)
 }
 
-func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID string, afterSeq uint64) {
+func normalizeRunStreamStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "succeeded", "completed":
+		return "completed"
+	case "failed":
+		return "failed"
+	case "cancelled", "canceled":
+		return "cancelled"
+	default:
+		return strings.TrimSpace(status)
+	}
+}
+
+func isTerminalRunStreamStatus(status string) bool {
+	switch normalizeRunStreamStatus(status) {
+	case "completed", "failed", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID string, afterSeq uint64, summary *HeadlessRunView) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, ErrInternal("streaming unsupported"))
 		return
 	}
 
-	backlog, ch, unsub, closed, evicted := h.runtime.subscribeRunEventsWithStatus(runID, afterSeq)
+	backlog, ch, unsub, closed, found, evicted := h.runtime.subscribeRunEventsWithStatus(runID, afterSeq)
 	defer unsub()
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -686,6 +708,42 @@ func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID stri
 		}
 		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, string(data))
 		flusher.Flush()
+	}
+
+	if !found {
+		if summary == nil {
+			if user := auth.UserFromContext(r.Context()); user != nil && h.store != nil {
+				if fetched, _, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID); err == nil {
+					summary = fetched
+				}
+			}
+		}
+		resyncData := map[string]any{
+			"reason": "replay_unavailable",
+			"run_id": runID,
+		}
+		if summary != nil {
+			resyncData["status"] = normalizeRunStreamStatus(summary.Status)
+			if summary.ThreadID != "" {
+				resyncData["thread_id"] = summary.ThreadID
+			}
+		}
+		writeEvent(RunStreamEvent{
+			Event: "resync",
+			Data:  resyncData,
+		})
+		if summary != nil && isTerminalRunStreamStatus(summary.Status) {
+			writeEvent(RunStreamEvent{
+				Event: "completed",
+				Data: map[string]any{
+					"status":        normalizeRunStreamStatus(summary.Status),
+					"final_text":    summary.FinalText,
+					"error_message": summary.ErrorMessage,
+					"reconstructed": true,
+				},
+			})
+		}
+		return
 	}
 
 	for _, ev := range backlog {

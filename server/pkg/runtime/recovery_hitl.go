@@ -227,14 +227,17 @@ func (r *Runtime) restorePendingHITL(turn *activeTurn) {
 	// Rehydrate approvals.
 	for _, req := range approvalReqs {
 		if dec, ok := approvalDecs[req.callID]; ok && dec.seq > req.seq {
-			if consumedApprovals[req.evID] {
-				continue
-			}
 			approved := dec.approved && !dec.expired
-			_, _ = r.store.ResolveDispatchApproval(context.Background(), req.evID, approved, nil, dec.reason)
-			if approved && !r.isServerConsumedApprovalTool(context.Background(), turn.cmd.OrgID, req.serverName, req.toolName) {
-				_, _ = r.store.ClaimDispatchApproval(context.Background(), req.evID)
+			if !consumedApprovals[req.evID] {
+				_, _ = r.store.ResolveDispatchApproval(context.Background(), req.evID, approved, nil, dec.reason)
+				if approved && !r.isServerConsumedApprovalTool(context.Background(), turn.cmd.OrgID, req.serverName, req.toolName) {
+					_, _ = r.store.ClaimDispatchApproval(context.Background(), req.evID)
+				}
 			}
+			// Always replay the resolved ApprovalDecision to the reconnected harness even
+			// when consumed_at is already set: ClaimDispatchApproval commits before the
+			// ClientFrame reaches the harness, and harnesses ignore duplicates for
+			// already-resolved approval IDs cleanly.
 			_ = turn.sendFrame(&harnesspb.ClientFrame{
 				Frame: &harnesspb.ClientFrame_ApprovalDecision{
 					ApprovalDecision: &harnesspb.ApprovalDecision{

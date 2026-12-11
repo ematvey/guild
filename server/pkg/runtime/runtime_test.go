@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
@@ -10376,4 +10377,221 @@ func TestCancelSubagentDuringInFlightProvisioning(t *testing.T) {
 	t.Run("provision_completed_racing_cancel", func(t *testing.T) {
 		runCase(t, true)
 	})
+}
+
+func TestRunSSEReconnectAfterReplayEvictionEmitsResyncAndTerminal(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{Delta: "durable output after restart"}},
+		})
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "durable output after restart",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "complete then simulate server restart",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Simulate server restart / in-memory hub eviction with a fresh Runtime whose runStreams map is empty.
+	rtRestarted := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rtRestarted.Close() })
+
+	h := runtime.NewHandler(rtRestarted, f.store, f.threadsStore)
+	mux := http.NewServeMux()
+	withAlice := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	h.RegisterRoutes(mux, withAlice, withAlice, withAlice)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	for _, lastEventID := range []string{"", "1"} {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/runs/"+cmd.ID+"/events", nil)
+		if lastEventID != "" {
+			req.Header.Set("Last-Event-ID", lastEventID)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET /events (Last-Event-ID=%q): %v", lastEventID, err)
+		}
+		rawBody, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d body=%s", resp.StatusCode, string(rawBody))
+		}
+		body := string(rawBody)
+		if strings.TrimSpace(body) == "" {
+			t.Fatalf("expected non-empty SSE fallback stream for evicted run (Last-Event-ID=%q)", lastEventID)
+		}
+		if !strings.Contains(body, "event: resync\n") || !strings.Contains(body, `"reason":"replay_unavailable"`) {
+			t.Fatalf("expected resync replay_unavailable event (Last-Event-ID=%q), got:\n%s", lastEventID, body)
+		}
+		if !strings.Contains(body, "event: completed\n") || !strings.Contains(body, `"status":"completed"`) || !strings.Contains(body, `"reconstructed":true`) || !strings.Contains(body, "durable output after restart") {
+			t.Fatalf("expected reconstructed terminal completed event (Last-Event-ID=%q), got:\n%s", lastEventID, body)
+		}
+	}
+}
+
+func TestRecoveryReplaysConsumedApprovalDecisionToHarness(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var attempts atomic.Int32
+	var harnessReceivedApproved atomic.Bool
+	approvalPersisted := make(chan struct{})
+	var persistedOnce sync.Once
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		attempt := attempts.Add(1)
+		if st.GetResumeAfterSeq() < 1 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ApprovalRequest{
+					ApprovalRequest: &harnesspb.ApprovalRequest{
+						ApprovalId:    "appr-consumed-1",
+						CallId:        "call-consumed-1",
+						ServerName:    "guild-personal",
+						ToolName:      "personal_write",
+						ArgumentsJson: `{"path":"/tmp/note.txt"}`,
+					},
+				},
+			})
+		}
+		if attempt == 1 {
+			persistedOnce.Do(func() { close(approvalPersisted) })
+			// Hold stream open while rt1 crashes before ApprovalDecision is sent.
+			<-stream.Context().Done()
+			return stream.Context().Err()
+		}
+		// Recovered attempt: block waiting for replayed ApprovalDecision on the stream.
+		frame, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		dec := frame.GetApprovalDecision()
+		if dec != nil && dec.GetApprovalId() == "appr-consumed-1" && dec.GetApproved() {
+			harnessReceivedApproved.Store(true)
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "unblocked after consumed approval",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "run personal tool requiring approval",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	select {
+	case <-approvalPersisted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ApprovalRequest")
+	}
+
+	// Wait until approval_request + dispatch_approvals + last_harness_seq>=1 are committed.
+	var reqEvID, scopedCallID string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var seq int64
+		_ = f.pool.QueryRow(ctx, `SELECT last_harness_seq FROM turn_commands WHERE id = $1::uuid`, cmd.ID).Scan(&seq)
+		err := f.pool.QueryRow(ctx,
+			`SELECT id::text, payload->>'call_id' FROM thread_events WHERE chat_id = $1::uuid AND type = 'approval_request' LIMIT 1`,
+			chat.ID,
+		).Scan(&reqEvID, &scopedCallID)
+		if err == nil && reqEvID != "" && seq >= 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if reqEvID == "" || scopedCallID == "" {
+		t.Fatal("expected durable approval_request event in thread_events")
+	}
+
+	// Simulate crash right after decision + ClaimDispatchApproval (consumed_at != nil),
+	// BEFORE ApprovalDecision was sent over the harness stream.
+	_ = f.rt.Close()
+	decBytes, _ := json.Marshal(map[string]any{
+		"type":     "approval_decision",
+		"call_id":  scopedCallID,
+		"approved": true,
+		"reason":   "user approved",
+	})
+	if err := db.WithTx(ctx, f.pool, func(tx pgx.Tx) error {
+		_, _, err := threads.AppendEventTx(ctx, tx, chat.ID, crypto.UUIDv7(), "approval_decision", decBytes)
+		return err
+	}); err != nil {
+		t.Fatalf("append approval_decision: %v", err)
+	}
+	if _, err := f.store.ResolveDispatchApproval(ctx, reqEvID, true, &f.alice.ID, "user approved"); err != nil {
+		t.Fatalf("ResolveDispatchApproval: %v", err)
+	}
+	claimed, err := f.store.ClaimDispatchApproval(ctx, reqEvID)
+	if err != nil || claimed == nil || claimed.ConsumedAt == nil {
+		t.Fatalf("ClaimDispatchApproval: claimed=%+v err=%v", claimed, err)
+	}
+
+	// Restart Runtime and recover: recovery MUST still replay ApprovalDecision to unblock harness.
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+	if !harnessReceivedApproved.Load() {
+		t.Fatal("expected recovery to replay ApprovalDecision even though dispatch_approvals.consumed_at was already set")
+	}
 }

@@ -1287,14 +1287,22 @@ func buildHeadlessAuthMiddleware(
 					}
 					u = liveUser
 				} else {
-					u = &auth.User{
-						ID:           keyID.CreatedBy,
-						OrgID:        keyID.OrgID,
-						Email:        keyID.Email,
-						Role:         "bot",
-						IdentityType: "workload",
-						OIDCRoles:    append([]string(nil), keyID.Roles...),
+					workloadUser, werr := authStore.EnsureWorkloadUser(
+						r.Context(),
+						keyID.OrgID,
+						"guild:org-api-key:"+keyID.OrgID,
+						keyID.KeyID,
+						"Org API Key",
+					)
+					if werr != nil || workloadUser == nil || workloadUser.OrgID != keyID.OrgID {
+						WriteError(w, http.StatusUnauthorized, "unauthorized", "api key workload identity is unavailable")
+						return
 					}
+					copyUser := *workloadUser
+					copyUser.Role = "bot"
+					copyUser.IdentityType = "workload"
+					copyUser.OIDCRoles = append([]string(nil), keyID.Roles...)
+					u = &copyUser
 				}
 				next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
 				return
