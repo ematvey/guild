@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1347,4 +1348,158 @@ func TestPrimeTruncatedWorkingStreamRequiresTerminalState(t *testing.T) {
 	if getTaskCalls.Load() != 2 {
 		t.Fatalf("expected 2 GetTask reconciliation calls, got %d", getTaskCalls.Load())
 	}
+}
+
+func TestModelProxyParsesUsageBeyond512KiBSSEStream(t *testing.T) {
+	// Build >640 KiB of SSE delta padding followed by a terminal usage chunk so any
+	// fixed 512 KiB prefix buffer would truncate and miss the usage event.
+	chunkText := strings.Repeat("x", 1024)
+	buildLargeOpenAISSE := func() string {
+		var sb strings.Builder
+		for i := 0; i < 640; i++ {
+			sb.WriteString(`data: {"id":"cmpl-1","model":"gpt-5","choices":[{"index":0,"delta":{"content":"`)
+			sb.WriteString(chunkText)
+			sb.WriteString(`"}}]}` + "\n\n")
+		}
+		sb.WriteString(`data: {"id":"cmpl-1","model":"gpt-5","choices":[],"usage":{"prompt_tokens":4321,"completion_tokens":987,"prompt_tokens_details":{"cached_tokens":200},"completion_tokens_details":{"reasoning_tokens":150}}}` + "\n\n")
+		sb.WriteString("data: [DONE]\n\n")
+		return sb.String()
+	}
+	buildLargeAnthropicSSE := func() string {
+		var sb strings.Builder
+		sb.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-fixture\",\"usage\":{\"input_tokens\":3000,\"cache_read_input_tokens\":400,\"output_tokens\":10}}}\n\n")
+		for i := 0; i < 640; i++ {
+			sb.WriteString(`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"`)
+			sb.WriteString(chunkText)
+			sb.WriteString(`"}}` + "\n\n")
+		}
+		sb.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":777}}\n\n")
+		sb.WriteString("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		return sb.String()
+	}
+
+	largeOpenAI := buildLargeOpenAISSE()
+	largeAnthropic := buildLargeAnthropicSSE()
+	if len(largeOpenAI) <= maxUsageCaptureBytes || len(largeAnthropic) <= maxUsageCaptureBytes {
+		t.Fatalf("test fixtures must exceed maxUsageCaptureBytes (%d): openai=%d anthropic=%d", maxUsageCaptureBytes, len(largeOpenAI), len(largeAnthropic))
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, largeOpenAI)
+		case "/v1/chat/completions-gzip":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Content-Encoding", "gzip")
+			gz := gzip.NewWriter(w)
+			_, _ = io.WriteString(gz, largeOpenAI)
+			_ = gz.Close()
+		case "/v1/messages":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, largeAnthropic)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	proxy, err := newModelContextProxy(upstream.URL, "openai-completions")
+	if err != nil {
+		t.Fatalf("newModelContextProxy: %v", err)
+	}
+	t.Cleanup(func() { _ = proxy.Close(context.Background()) })
+
+	t.Run("openai-completions >640KiB uncompressed SSE", func(t *testing.T) {
+		var got modelUsage
+		var calls atomic.Int32
+		turn := &modelTurn{
+			onUsage: func(u modelUsage) {
+				got = u
+				calls.Add(1)
+			},
+		}
+		proxy.SetTurn(turn)
+		defer proxy.ClearTurn(turn)
+
+		req, _ := http.NewRequest(http.MethodPost, proxy.Address()+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-5","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /v1/chat/completions: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		turn.waitInFlight()
+		if len(body) != len(largeOpenAI) {
+			t.Fatalf("proxied body length = %d, want %d", len(body), len(largeOpenAI))
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("expected onUsage to be called once, got %d", calls.Load())
+		}
+		if got.InputTokens != 4321 || got.OutputTokens != 987 || got.CachedTokens != 200 || got.ReasoningTokens != 150 || got.Model != "gpt-5" {
+			t.Fatalf("unexpected usage parsed past 512KiB: %+v", got)
+		}
+	})
+
+	t.Run("openai-completions >640KiB gzip SSE", func(t *testing.T) {
+		var got modelUsage
+		var calls atomic.Int32
+		turn := &modelTurn{
+			onUsage: func(u modelUsage) {
+				got = u
+				calls.Add(1)
+			},
+		}
+		proxy.SetTurn(turn)
+		defer proxy.ClearTurn(turn)
+
+		req, _ := http.NewRequest(http.MethodPost, proxy.Address()+"/v1/chat/completions-gzip", strings.NewReader(`{"model":"gpt-5","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /v1/chat/completions-gzip: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		turn.waitInFlight()
+		if calls.Load() != 1 {
+			t.Fatalf("expected onUsage to be called once for gzipped >640KiB stream, got %d", calls.Load())
+		}
+		if got.InputTokens != 4321 || got.OutputTokens != 987 {
+			t.Fatalf("unexpected gzip usage parsed past 512KiB: %+v", got)
+		}
+	})
+
+	t.Run("anthropic-messages >640KiB SSE preserves message_start input + terminal output", func(t *testing.T) {
+		if err := proxy.UpdateTarget(upstream.URL, "anthropic-messages"); err != nil {
+			t.Fatalf("UpdateTarget: %v", err)
+		}
+		var got modelUsage
+		var calls atomic.Int32
+		turn := &modelTurn{
+			onUsage: func(u modelUsage) {
+				got = u
+				calls.Add(1)
+			},
+		}
+		proxy.SetTurn(turn)
+		defer proxy.ClearTurn(turn)
+
+		req, _ := http.NewRequest(http.MethodPost, proxy.Address()+"/v1/messages", strings.NewReader(`{"model":"claude-fixture","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /v1/messages: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		turn.waitInFlight()
+		if calls.Load() != 1 {
+			t.Fatalf("expected onUsage to be called once for anthropic >640KiB stream, got %d", calls.Load())
+		}
+		if got.InputTokens != 3400 || got.OutputTokens != 777 || got.CachedTokens != 400 || got.Model != "claude-fixture" {
+			t.Fatalf("unexpected anthropic usage parsed past 512KiB: %+v", got)
+		}
+	})
 }

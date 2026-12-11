@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -432,29 +431,241 @@ func updateAnthropicSystemField(request map[string]json.RawMessage, turnInstruct
 	return true
 }
 
-type cappedModelCapture struct {
-	mu    sync.Mutex
-	buf   bytes.Buffer
-	limit int
+// providerUsageObserver incrementally parses SSE `data:` frames across the entire
+// upstream response stream (even well beyond maxUsageCaptureBytes) with strictly
+// bounded memory, while still capturing non-SSE JSON responses up to limit bytes.
+type providerUsageObserver struct {
+	mu      sync.Mutex
+	api     string
+	limit   int
+	last    modelUsage
+	found   bool
+	sawSSE  bool
+	lineBuf bytes.Buffer
+	lineBad bool
+	jsonBuf bytes.Buffer
+	jsonBad bool
 }
 
-func (b *cappedModelCapture) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	remaining := b.limit - b.buf.Len()
-	if remaining > 0 {
-		n := min(len(p), remaining)
-		_, _ = b.buf.Write(p[:n])
+func newProviderUsageObserver(api string, limit int) *providerUsageObserver {
+	if limit <= 0 {
+		limit = maxUsageCaptureBytes
+	}
+	return &providerUsageObserver{
+		api:   api,
+		limit: limit,
+	}
+}
+
+func (o *providerUsageObserver) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if !o.sawSSE && !o.jsonBad {
+		if o.jsonBuf.Len()+len(p) <= o.limit {
+			_, _ = o.jsonBuf.Write(p)
+		} else {
+			o.jsonBuf.Reset()
+			o.jsonBad = true
+		}
+	}
+
+	remaining := p
+	for len(remaining) > 0 {
+		nl := bytes.IndexByte(remaining, '\n')
+		if nl < 0 {
+			o.appendLineChunk(remaining)
+			break
+		}
+		o.appendLineChunk(remaining[:nl])
+		o.flushLineLocked()
+		remaining = remaining[nl+1:]
 	}
 	return len(p), nil
 }
 
-func (b *cappedModelCapture) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := make([]byte, b.buf.Len())
-	copy(out, b.buf.Bytes())
-	return out
+func (o *providerUsageObserver) appendLineChunk(chunk []byte) {
+	if o.lineBad || len(chunk) == 0 {
+		return
+	}
+	if o.lineBuf.Len()+len(chunk) > o.limit {
+		o.lineBuf.Reset()
+		o.lineBad = true
+		return
+	}
+	_, _ = o.lineBuf.Write(chunk)
+}
+
+func (o *providerUsageObserver) flushLineLocked() {
+	if o.lineBad {
+		o.lineBad = false
+		o.lineBuf.Reset()
+		return
+	}
+	line := bytes.TrimSuffix(o.lineBuf.Bytes(), []byte{'\r'})
+	if frame, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+		o.sawSSE = true
+		o.jsonBuf.Reset()
+		o.jsonBad = true
+		o.consumePayloadLocked(bytes.TrimSpace(frame))
+	}
+	o.lineBuf.Reset()
+}
+
+func (o *providerUsageObserver) Result() (modelUsage, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if o.lineBuf.Len() > 0 || o.lineBad {
+		o.flushLineLocked()
+	}
+	if !o.sawSSE && !o.jsonBad && o.jsonBuf.Len() > 0 && json.Valid(o.jsonBuf.Bytes()) {
+		o.consumePayloadLocked(o.jsonBuf.Bytes())
+		o.jsonBuf.Reset()
+	}
+	return o.last, o.found
+}
+
+func (o *providerUsageObserver) consumePayloadLocked(payload []byte) {
+	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+		return
+	}
+	switch o.api {
+	case "openai-completions":
+		var chunk struct {
+			Model string `json:"model"`
+			Usage *struct {
+				PromptTokens        int64 `json:"prompt_tokens"`
+				CompletionTokens    int64 `json:"completion_tokens"`
+				PromptTokensDetails *struct {
+					CachedTokens int64 `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
+				CompletionTokensDetails *struct {
+					ReasoningTokens int64 `json:"reasoning_tokens"`
+				} `json:"completion_tokens_details"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal(payload, &chunk) != nil {
+			return
+		}
+		if chunk.Model != "" {
+			o.last.Model = chunk.Model
+		}
+		if chunk.Usage != nil && (chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0) {
+			o.last.InputTokens = chunk.Usage.PromptTokens
+			o.last.OutputTokens = chunk.Usage.CompletionTokens
+			if chunk.Usage.PromptTokensDetails != nil {
+				o.last.CachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
+			}
+			if chunk.Usage.CompletionTokensDetails != nil {
+				o.last.ReasoningTokens = chunk.Usage.CompletionTokensDetails.ReasoningTokens
+			}
+			o.last.OccupiedTokens = int32(o.last.InputTokens + o.last.OutputTokens)
+			o.found = true
+		}
+
+	case "openai-responses":
+		type respUsage struct {
+			InputTokens        int64 `json:"input_tokens"`
+			OutputTokens       int64 `json:"output_tokens"`
+			InputTokensDetails *struct {
+				CachedTokens int64 `json:"cached_tokens"`
+			} `json:"input_tokens_details"`
+			OutputTokensDetails *struct {
+				ReasoningTokens int64 `json:"reasoning_tokens"`
+			} `json:"output_tokens_details"`
+		}
+		applyRespUsage := func(u *respUsage) {
+			if u == nil || (u.InputTokens == 0 && u.OutputTokens == 0) {
+				return
+			}
+			o.last.InputTokens = u.InputTokens
+			o.last.OutputTokens = u.OutputTokens
+			if u.InputTokensDetails != nil {
+				o.last.CachedTokens = u.InputTokensDetails.CachedTokens
+			}
+			if u.OutputTokensDetails != nil {
+				o.last.ReasoningTokens = u.OutputTokensDetails.ReasoningTokens
+			}
+			o.last.OccupiedTokens = int32(o.last.InputTokens + o.last.OutputTokens)
+			o.found = true
+		}
+		var evt struct {
+			Type     string     `json:"type"`
+			Model    string     `json:"model"`
+			Usage    *respUsage `json:"usage"`
+			Response *struct {
+				Model string     `json:"model"`
+				Usage *respUsage `json:"usage"`
+			} `json:"response"`
+		}
+		if json.Unmarshal(payload, &evt) != nil {
+			return
+		}
+		if evt.Model != "" {
+			o.last.Model = evt.Model
+		}
+		applyRespUsage(evt.Usage)
+		if evt.Response != nil {
+			if evt.Response.Model != "" {
+				o.last.Model = evt.Response.Model
+			}
+			applyRespUsage(evt.Response.Usage)
+		}
+
+	case "anthropic-messages":
+		type anthropicUsage struct {
+			InputTokens              int64 `json:"input_tokens"`
+			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+			OutputTokens             int64 `json:"output_tokens"`
+		}
+		var evt struct {
+			Type    string          `json:"type"`
+			Model   string          `json:"model"`
+			Usage   *anthropicUsage `json:"usage"`
+			Message *struct {
+				Model string          `json:"model"`
+				Usage *anthropicUsage `json:"usage"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(payload, &evt) != nil {
+			return
+		}
+		if evt.Model != "" {
+			o.last.Model = evt.Model
+		}
+		if evt.Message != nil {
+			if evt.Message.Model != "" {
+				o.last.Model = evt.Message.Model
+			}
+			if evt.Message.Usage != nil {
+				in := evt.Message.Usage.InputTokens + evt.Message.Usage.CacheCreationInputTokens + evt.Message.Usage.CacheReadInputTokens
+				if in > 0 || evt.Message.Usage.OutputTokens > 0 {
+					o.last.InputTokens = in
+					o.last.OutputTokens = evt.Message.Usage.OutputTokens
+					o.last.CachedTokens = evt.Message.Usage.CacheReadInputTokens
+					o.last.OccupiedTokens = int32(o.last.InputTokens + o.last.OutputTokens)
+					o.found = true
+				}
+			}
+		}
+		if evt.Usage != nil {
+			in := evt.Usage.InputTokens + evt.Usage.CacheCreationInputTokens + evt.Usage.CacheReadInputTokens
+			if in > 0 {
+				o.last.InputTokens = in
+				o.last.CachedTokens = evt.Usage.CacheReadInputTokens
+				o.found = true
+			}
+			if evt.Usage.OutputTokens > 0 {
+				o.last.OutputTokens = evt.Usage.OutputTokens
+				o.found = true
+			}
+			if o.found {
+				o.last.OccupiedTokens = int32(o.last.InputTokens + o.last.OutputTokens)
+			}
+		}
+	}
 }
 
 type usageObserveBody struct {
@@ -484,17 +695,18 @@ func observeModelUsage(w http.ResponseWriter, r *http.Request, proxy *httputil.R
 	observed := *proxy
 
 	var (
-		encoding string
-		capture  = cappedModelCapture{limit: maxUsageCaptureBytes}
+		observer = newProviderUsageObserver(api, maxUsageCaptureBytes)
+		gzPW     *io.PipeWriter
+		gzDone   chan struct{}
 		once     sync.Once
 	)
 	finalize := func() {
 		once.Do(func() {
-			data := capture.Bytes()
-			if strings.EqualFold(encoding, "gzip") {
-				data = decodeGzipCapture(data, capture.limit)
+			if gzPW != nil {
+				_ = gzPW.Close()
+				<-gzDone
 			}
-			if usage, ok := extractProviderUsage(api, data); ok {
+			if usage, ok := observer.Result(); ok {
 				turn.recordUsage(usage)
 			}
 		})
@@ -502,9 +714,26 @@ func observeModelUsage(w http.ResponseWriter, r *http.Request, proxy *httputil.R
 
 	observed.ModifyResponse = func(response *http.Response) error {
 		if response.StatusCode == http.StatusOK {
-			encoding = response.Header.Get("Content-Encoding")
+			var sink io.Writer = observer
+			if strings.EqualFold(response.Header.Get("Content-Encoding"), "gzip") {
+				pr, pw := io.Pipe()
+				gzPW = pw
+				gzDone = make(chan struct{})
+				go func() {
+					defer close(gzDone)
+					defer pr.Close()
+					gr, err := gzip.NewReader(pr)
+					if err == nil {
+						_, _ = io.Copy(observer, gr)
+						_ = gr.Close()
+					}
+					// Drain any trailing bytes so TeeReader never blocks on pw.Write.
+					_, _ = io.Copy(io.Discard, pr)
+				}()
+				sink = pw
+			}
 			response.Body = &usageObserveBody{
-				reader:   io.TeeReader(response.Body, &capture),
+				reader:   io.TeeReader(response.Body, sink),
 				closer:   response.Body,
 				finalize: finalize,
 			}
@@ -515,16 +744,6 @@ func observeModelUsage(w http.ResponseWriter, r *http.Request, proxy *httputil.R
 	finalize()
 }
 
-func decodeGzipCapture(data []byte, limit int) []byte {
-	reader, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return nil
-	}
-	defer reader.Close()
-	decoded, _ := io.ReadAll(io.LimitReader(reader, int64(limit)))
-	return decoded
-}
-
 // extractProviderUsage parses token metrics from streaming SSE or non-streaming
 // JSON responses across OpenAI Chat Completions, OpenAI Responses, and
 // Anthropic Messages.
@@ -532,163 +751,11 @@ func extractProviderUsage(api string, data []byte) (modelUsage, bool) {
 	if len(data) == 0 {
 		return modelUsage{}, false
 	}
-	var (
-		last  modelUsage
-		found bool
-	)
-
-	consume := func(payload []byte) {
-		if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
-			return
-		}
-		switch api {
-		case "openai-completions":
-			var chunk struct {
-				Model string `json:"model"`
-				Usage *struct {
-					PromptTokens        int64 `json:"prompt_tokens"`
-					CompletionTokens    int64 `json:"completion_tokens"`
-					PromptTokensDetails *struct {
-						CachedTokens int64 `json:"cached_tokens"`
-					} `json:"prompt_tokens_details"`
-					CompletionTokensDetails *struct {
-						ReasoningTokens int64 `json:"reasoning_tokens"`
-					} `json:"completion_tokens_details"`
-				} `json:"usage"`
-			}
-			if json.Unmarshal(payload, &chunk) != nil {
-				return
-			}
-			if chunk.Model != "" {
-				last.Model = chunk.Model
-			}
-			if chunk.Usage != nil && (chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0) {
-				last.InputTokens = chunk.Usage.PromptTokens
-				last.OutputTokens = chunk.Usage.CompletionTokens
-				if chunk.Usage.PromptTokensDetails != nil {
-					last.CachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
-				}
-				if chunk.Usage.CompletionTokensDetails != nil {
-					last.ReasoningTokens = chunk.Usage.CompletionTokensDetails.ReasoningTokens
-				}
-				last.OccupiedTokens = int32(last.InputTokens + last.OutputTokens)
-				found = true
-			}
-
-		case "openai-responses":
-			type respUsage struct {
-				InputTokens        int64 `json:"input_tokens"`
-				OutputTokens       int64 `json:"output_tokens"`
-				InputTokensDetails *struct {
-					CachedTokens int64 `json:"cached_tokens"`
-				} `json:"input_tokens_details"`
-				OutputTokensDetails *struct {
-					ReasoningTokens int64 `json:"reasoning_tokens"`
-				} `json:"output_tokens_details"`
-			}
-			applyRespUsage := func(u *respUsage) {
-				if u == nil || (u.InputTokens == 0 && u.OutputTokens == 0) {
-					return
-				}
-				last.InputTokens = u.InputTokens
-				last.OutputTokens = u.OutputTokens
-				if u.InputTokensDetails != nil {
-					last.CachedTokens = u.InputTokensDetails.CachedTokens
-				}
-				if u.OutputTokensDetails != nil {
-					last.ReasoningTokens = u.OutputTokensDetails.ReasoningTokens
-				}
-				last.OccupiedTokens = int32(last.InputTokens + last.OutputTokens)
-				found = true
-			}
-			var evt struct {
-				Type     string     `json:"type"`
-				Model    string     `json:"model"`
-				Usage    *respUsage `json:"usage"`
-				Response *struct {
-					Model string     `json:"model"`
-					Usage *respUsage `json:"usage"`
-				} `json:"response"`
-			}
-			if json.Unmarshal(payload, &evt) != nil {
-				return
-			}
-			if evt.Model != "" {
-				last.Model = evt.Model
-			}
-			applyRespUsage(evt.Usage)
-			if evt.Response != nil {
-				if evt.Response.Model != "" {
-					last.Model = evt.Response.Model
-				}
-				applyRespUsage(evt.Response.Usage)
-			}
-
-		case "anthropic-messages":
-			type anthropicUsage struct {
-				InputTokens              int64 `json:"input_tokens"`
-				CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-				CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-				OutputTokens             int64 `json:"output_tokens"`
-			}
-			var evt struct {
-				Type    string          `json:"type"`
-				Model   string          `json:"model"`
-				Usage   *anthropicUsage `json:"usage"`
-				Message *struct {
-					Model string          `json:"model"`
-					Usage *anthropicUsage `json:"usage"`
-				} `json:"message"`
-			}
-			if json.Unmarshal(payload, &evt) != nil {
-				return
-			}
-			if evt.Model != "" {
-				last.Model = evt.Model
-			}
-			if evt.Message != nil {
-				if evt.Message.Model != "" {
-					last.Model = evt.Message.Model
-				}
-				if evt.Message.Usage != nil {
-					in := evt.Message.Usage.InputTokens + evt.Message.Usage.CacheCreationInputTokens + evt.Message.Usage.CacheReadInputTokens
-					if in > 0 || evt.Message.Usage.OutputTokens > 0 {
-						last.InputTokens = in
-						last.OutputTokens = evt.Message.Usage.OutputTokens
-						last.CachedTokens = evt.Message.Usage.CacheReadInputTokens
-						last.OccupiedTokens = int32(last.InputTokens + last.OutputTokens)
-						found = true
-					}
-				}
-			}
-			if evt.Usage != nil {
-				in := evt.Usage.InputTokens + evt.Usage.CacheCreationInputTokens + evt.Usage.CacheReadInputTokens
-				if in > 0 {
-					last.InputTokens = in
-					last.CachedTokens = evt.Usage.CacheReadInputTokens
-					found = true
-				}
-				if evt.Usage.OutputTokens > 0 {
-					last.OutputTokens = evt.Usage.OutputTokens
-					found = true
-				}
-				if found {
-					last.OccupiedTokens = int32(last.InputTokens + last.OutputTokens)
-				}
-			}
-		}
+	limit := maxUsageCaptureBytes
+	if len(data) > limit {
+		limit = len(data)
 	}
-
-	if json.Valid(data) {
-		consume(data)
-	} else {
-		scanner := bufio.NewScanner(bytes.NewReader(data))
-		scanner.Buffer(make([]byte, 4096), len(data)+1)
-		for scanner.Scan() {
-			if frame, ok := bytes.CutPrefix(scanner.Bytes(), []byte("data:")); ok {
-				consume(bytes.TrimSpace(frame))
-			}
-		}
-	}
-	return last, found
+	obs := newProviderUsageObserver(api, limit)
+	_, _ = obs.Write(data)
+	return obs.Result()
 }

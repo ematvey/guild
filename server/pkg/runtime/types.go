@@ -471,6 +471,7 @@ type UsageCheckpoint struct {
 	CostMicros      int64  `json:"cost_micros,omitempty"`
 	Model           string `json:"model,omitempty"`
 	Known           bool   `json:"known,omitempty"`
+	UsageSeq        uint64 `json:"usage_seq,omitempty"`
 }
 
 // AdmittedTurn represents one claimed running Turn command from turn_commands.

@@ -2039,6 +2039,7 @@ type usageAccumulator struct {
 	CostMicros      int64
 	Model           string
 	Known           bool
+	UsageSeq        uint64
 }
 
 func (u *usageAccumulator) add(rep *harnesspb.UsageReport) {
@@ -2054,6 +2055,20 @@ func (u *usageAccumulator) add(rep *harnesspb.UsageReport) {
 		u.Model = strings.TrimSpace(rep.GetModel())
 	}
 	u.Known = true
+}
+
+func (u *usageAccumulator) addAtSeq(seq uint64, rep *harnesspb.UsageReport) bool {
+	if rep == nil {
+		return false
+	}
+	if seq > 0 && seq <= u.UsageSeq {
+		return false
+	}
+	u.add(rep)
+	if seq > u.UsageSeq {
+		u.UsageSeq = seq
+	}
+	return true
 }
 
 func (u usageAccumulator) totalTokens() int64 {
@@ -2088,6 +2103,7 @@ func (u usageAccumulator) toCheckpoint() *UsageCheckpoint {
 		CostMicros:      u.CostMicros,
 		Model:           u.Model,
 		Known:           true,
+		UsageSeq:        u.UsageSeq,
 	}
 }
 
@@ -2103,6 +2119,7 @@ func usageFromCheckpoint(cp *UsageCheckpoint) usageAccumulator {
 		CostMicros:      cp.CostMicros,
 		Model:           cp.Model,
 		Known:           true,
+		UsageSeq:        cp.UsageSeq,
 	}
 }
 
@@ -2751,20 +2768,24 @@ func (r *Runtime) runTurnStream(
 			)
 
 		case *harnesspb.ServerFrame_UsageReport:
-			usage.add(ev.UsageReport)
-			checkpoint(seq)
-			r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
-				Seq:   seq,
-				Event: "usage",
-				Data: map[string]any{
-					"input_tokens":     ev.UsageReport.GetInputTokens(),
-					"output_tokens":    ev.UsageReport.GetOutputTokens(),
-					"cached_tokens":    ev.UsageReport.GetCachedTokens(),
-					"reasoning_tokens": ev.UsageReport.GetReasoningTokens(),
-					"model":            ev.UsageReport.GetModel(),
-					"cost_micros":      ev.UsageReport.GetCostMicros(),
-				},
-			})
+			if usage.addAtSeq(seq, ev.UsageReport) {
+				// Persist accumulated usage (with UsageSeq deduplication watermark) WITHOUT
+				// advancing last_harness_seq so any pending uncommitted TextDelta/ThinkingDelta
+				// frames prior to StepCommit are still replayed cleanly after a crash.
+				checkpoint(0)
+				r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
+					Seq:   seq,
+					Event: "usage",
+					Data: map[string]any{
+						"input_tokens":     ev.UsageReport.GetInputTokens(),
+						"output_tokens":    ev.UsageReport.GetOutputTokens(),
+						"cached_tokens":    ev.UsageReport.GetCachedTokens(),
+						"reasoning_tokens": ev.UsageReport.GetReasoningTokens(),
+						"model":            ev.UsageReport.GetModel(),
+						"cost_micros":      ev.UsageReport.GetCostMicros(),
+					},
+				})
+			}
 
 		case *harnesspb.ServerFrame_ArtifactEmitted:
 			if art := ev.ArtifactEmitted.GetArtifact(); art != nil {

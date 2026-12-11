@@ -12066,3 +12066,245 @@ func TestSteerJournalsDurableUserMessageAndBroadcasts(t *testing.T) {
 	close(releaseTurn)
 	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
 }
+
+func TestRecoveryReplaysPendingTextAfterUsageReportWithoutDoubleCountingUsage(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var attempt atomic.Int32
+	var recoveredResumeSeq atomic.Uint64
+	usagePersisted := make(chan struct{})
+	var usagePersistedOnce sync.Once
+	holdAttempt1 := make(chan struct{})
+
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		n := attempt.Add(1)
+		if n == 1 {
+			// Emit uncommitted thinking + text deltas, then UsageReport, then pause before StepCommit.
+			for _, frame := range []*harnesspb.ServerFrame{
+				{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_ThinkingDelta{
+						ThinkingDelta: &harnesspb.ThinkingDelta{Delta: "checking logs first"},
+					},
+				},
+				{
+					Seq:    2,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_TextDelta{
+						TextDelta: &harnesspb.TextDelta{Delta: "Let me inspect the service logs."},
+					},
+				},
+				{
+					Seq:    3,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_UsageReport{
+						UsageReport: &harnesspb.UsageReport{
+							InputTokens:  120,
+							OutputTokens: 30,
+							Model:        "gpt-5",
+						},
+					},
+				},
+			} {
+				if err := stream.Send(frame); err != nil {
+					return err
+				}
+			}
+			usagePersistedOnce.Do(func() { close(usagePersisted) })
+			<-holdAttempt1
+			return status.Error(codes.Unavailable, "simulated server crash before StepCommit")
+		}
+
+		// Recovery attempt: record ResumeAfterSeq and replay frames > ResumeAfterSeq plus completion.
+		recoveredResumeSeq.Store(st.GetResumeAfterSeq())
+		replayFrames := []*harnesspb.ServerFrame{
+			{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ThinkingDelta{
+					ThinkingDelta: &harnesspb.ThinkingDelta{Delta: "checking logs first"},
+				},
+			},
+			{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TextDelta{
+					TextDelta: &harnesspb.TextDelta{Delta: "Let me inspect the service logs."},
+				},
+			},
+			{
+				Seq:    3,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_UsageReport{
+					UsageReport: &harnesspb.UsageReport{
+						InputTokens:  120,
+						OutputTokens: 30,
+						Model:        "gpt-5",
+					},
+				},
+			},
+			{
+				Seq:    4,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_StepCommit{
+					StepCommit: &harnesspb.StepCommit{StepId: "step-1"},
+				},
+			},
+			{
+				Seq:    5,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_UsageReport{
+					UsageReport: &harnesspb.UsageReport{
+						InputTokens:  200,
+						OutputTokens: 50,
+						Model:        "gpt-5",
+					},
+				},
+			},
+			{
+				Seq:    6,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "All clear.",
+					},
+				},
+			},
+		}
+		for _, frame := range replayFrames {
+			if frame.GetSeq() <= st.GetResumeAfterSeq() {
+				continue
+			}
+			if err := stream.Send(frame); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	f.harnessSrv.mu.Unlock()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		Content:  "inspect logs",
+		SendMode: "queue",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	select {
+	case <-usagePersisted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for UsageReport frame")
+	}
+
+	// Wait until payload.usage is durably written, then verify last_harness_seq is STILL 0.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var lastSeq int64
+		var usageSeq int64
+		_ = f.pool.QueryRow(ctx, `
+			SELECT last_harness_seq, COALESCE((payload->'usage'->>'usage_seq')::bigint, 0)
+			FROM turn_commands WHERE id = $1::uuid
+		`, cmd.ID).Scan(&lastSeq, &usageSeq)
+		if usageSeq == 3 {
+			if lastSeq != 0 {
+				t.Fatalf("UsageReport must NOT advance last_harness_seq past uncommitted deltas; got last_harness_seq=%d", lastSeq)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for payload.usage.usage_seq=3 (lastSeq=%d usageSeq=%d)", lastSeq, usageSeq)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Simulate abrupt Guild Server restart right between UsageReport and StepCommit.
+	close(holdAttempt1)
+	_ = f.rt.Close()
+
+	// Ensure turn_commands remains running with last_harness_seq=0 for recovery.
+	var cmdStatus string
+	var lastSeq int64
+	if err := f.pool.QueryRow(ctx, `SELECT status, last_harness_seq FROM turn_commands WHERE id = $1::uuid`, cmd.ID).Scan(&cmdStatus, &lastSeq); err != nil {
+		t.Fatalf("query turn_commands: %v", err)
+	}
+	if cmdStatus != "running" || lastSeq != 0 {
+		t.Fatalf("expected running turn with last_harness_seq=0 before recovery, got status=%q last_harness_seq=%d", cmdStatus, lastSeq)
+	}
+
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	if got := recoveredResumeSeq.Load(); got != 0 {
+		t.Fatalf("expected recovery ResumeAfterSeq=0 so pending deltas are replayed, got %d", got)
+	}
+
+	// Verify BOTH pending reasoning + text were preserved in the committed step event,
+	// AND final usage totals equal round1 (120+30) + round2 (200+50) = 400 (no double counting!).
+	rows, err := f.pool.Query(ctx, `
+		SELECT payload::text FROM thread_events
+		WHERE chat_id = $1::uuid AND type = 'assistant_message'
+		ORDER BY seq ASC
+	`, chat.ID)
+	if err != nil {
+		t.Fatalf("query assistant_message events: %v", err)
+	}
+	defer rows.Close()
+	var sawStepReasoning, sawStepText bool
+	var finalIn, finalOut int64
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("scan event: %v", err)
+		}
+		if strings.Contains(raw, "checking logs first") {
+			sawStepReasoning = true
+		}
+		if strings.Contains(raw, "Let me inspect the service logs.") {
+			sawStepText = true
+		}
+		var doc struct {
+			Usage struct {
+				TokensIn  int64 `json:"tokens_in"`
+				TokensOut int64 `json:"tokens_out"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal([]byte(raw), &doc) == nil && (doc.Usage.TokensIn > 0 || doc.Usage.TokensOut > 0) {
+			finalIn = doc.Usage.TokensIn
+			finalOut = doc.Usage.TokensOut
+		}
+	}
+	if !sawStepReasoning || !sawStepText {
+		t.Fatalf("expected recovered StepCommit to preserve both reasoning and text deltas; sawReasoning=%v sawText=%v", sawStepReasoning, sawStepText)
+	}
+	if finalIn != 320 || finalOut != 80 {
+		t.Fatalf("expected deduplicated combined usage tokens_in=320 tokens_out=80, got in=%d out=%d", finalIn, finalOut)
+	}
+	var runTokens int64
+	if err := f.pool.QueryRow(ctx, `SELECT tokens FROM agent_runs WHERE id = $1::uuid`, cmd.ID).Scan(&runTokens); err != nil {
+		t.Fatalf("query agent_runs.tokens: %v", err)
+	}
+	if runTokens != 400 {
+		t.Fatalf("expected agent_runs.tokens=400 (no double counting), got %d", runTokens)
+	}
+}
