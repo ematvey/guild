@@ -67,7 +67,7 @@ export function OnboardingConnectionsDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && dismiss()}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="flex max-h-[min(85dvh,42rem)] max-w-lg flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Plug className="size-4 text-primary" /> Connect your team integrations
@@ -78,7 +78,7 @@ export function OnboardingConnectionsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-2.5 py-2">
+        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto py-1 pr-1">
           {missing.map((conn) => (
             <div
               key={conn.integration}
