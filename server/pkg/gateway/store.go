@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -1303,6 +1304,73 @@ func (s *Store) UpsertMemberConnection(
 	return err
 }
 
+type memberConnQuerier interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func (s *Store) memberConnExecer(conn *pgxpool.Conn) memberConnQuerier {
+	if conn != nil {
+		return conn
+	}
+	return s.pool
+}
+
+// UpdateMemberConnectionIfUnchangedOnConn updates an existing Member personal connection row
+// ONLY if it still exists (not disconnected) and still holds expectedOAuthEnc (the encrypted
+// OAuth payload observed before an in-flight refresh). It never inserts a new row, preventing
+// an in-flight refresh from recreating a disconnected account or overwriting a re-authenticated
+// one. When conn is non-nil, the UPDATE runs on that connection so advisory-lock holders do not
+// borrow a second pool connection.
+func (s *Store) UpdateMemberConnectionIfUnchangedOnConn(
+	ctx context.Context,
+	conn *pgxpool.Conn,
+	orgID, userID, integrationName string,
+	expectedOAuthEnc []byte,
+	status, accountLabel, lastError string,
+	oauthJSON []byte,
+	headers map[string]string,
+) (bool, error) {
+	var oauthEnc, headersEnc []byte
+	if len(oauthJSON) > 0 {
+		enc, err := crypto.EncryptSecret(s.masterKey, string(oauthJSON))
+		if err != nil {
+			return false, err
+		}
+		oauthEnc = []byte(enc)
+	}
+	if len(headers) > 0 {
+		raw, _ := json.Marshal(headers)
+		enc, err := crypto.EncryptSecret(s.masterKey, string(raw))
+		if err != nil {
+			return false, err
+		}
+		headersEnc = []byte(enc)
+	}
+	tag, err := s.memberConnExecer(conn).Exec(ctx, `
+		UPDATE member_integration_connections
+		SET status = $5,
+		    account_label = COALESCE(NULLIF($6, ''), account_label),
+		    oauth_enc = COALESCE($7, oauth_enc),
+		    headers_enc = COALESCE($8, headers_enc),
+		    last_error = $9,
+		    connected_at = CASE WHEN $5 = 'connected' THEN now() ELSE connected_at END,
+		    updated_at = now()
+		WHERE org_id = $1::uuid
+		  AND user_id = $2::uuid
+		  AND integration_name = $3
+		  AND status <> 'disconnected'
+		  AND oauth_enc IS NOT DISTINCT FROM $4
+	`, orgID, userID, integrationName, expectedOAuthEnc, status, accountLabel, oauthEnc, headersEnc, lastError)
+	if err == nil {
+		s.InvalidateMemberConnections(orgID, userID)
+	}
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // DeleteMemberConnection disconnects a Member's personal account for an Integration
 // and immediately invalidates the Member's RAM connection cache.
 func (s *Store) DeleteMemberConnection(ctx context.Context, orgID, userID, integrationName string) error {
@@ -1340,9 +1408,15 @@ func (s *Store) UpdateMemberConnectionTools(ctx context.Context, orgID, userID, 
 
 // GetMemberConnection returns a Member's connection row for one Integration from PostgreSQL.
 func (s *Store) GetMemberConnection(ctx context.Context, orgID, userID, integrationName string) (*MemberConnectionRow, error) {
+	return s.GetMemberConnectionOnConn(ctx, nil, orgID, userID, integrationName)
+}
+
+// GetMemberConnectionOnConn returns a Member's connection row using conn when non-nil so callers
+// holding a session-level advisory lock reuse that connection without borrowing a second one.
+func (s *Store) GetMemberConnectionOnConn(ctx context.Context, conn *pgxpool.Conn, orgID, userID, integrationName string) (*MemberConnectionRow, error) {
 	var r MemberConnectionRow
 	var toolsRaw []byte
-	err := s.pool.QueryRow(ctx, `
+	err := s.memberConnExecer(conn).QueryRow(ctx, `
 		SELECT org_id::text, user_id::text, integration_name, status, account_label,
 		       oauth_enc, headers_enc, discovered_tools, last_error, connected_at, updated_at
 		FROM member_integration_connections

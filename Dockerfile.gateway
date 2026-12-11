@@ -25,7 +25,7 @@ COPY --from=gobuild /out/guild-gateway /app/guild-gateway
 
 ENV GUILD_GATEWAY_BIND_ADDR=0.0.0.0:8081
 
-USER nonroot:nonroot
+USER 65532:65532
 EXPOSE 8081
 
 ENTRYPOINT ["/app/guild-gateway"]

@@ -70,11 +70,12 @@ type runtimeFixture struct {
 type mockHarnessServer struct {
 	harnesspb.UnimplementedHarnessServiceServer
 
-	mu         sync.Mutex
-	caps       *harnesspb.CapabilitiesResponse
-	configs    []*harnesspb.ConfigureSessionRequest
-	startTurns []*harnesspb.StartTurn
-	onRunTurn  func(stream harnesspb.HarnessService_RunTurnServer, target string, first *harnesspb.ClientFrame) error
+	mu                 sync.Mutex
+	caps               *harnesspb.CapabilitiesResponse
+	configs            []*harnesspb.ConfigureSessionRequest
+	startTurns         []*harnesspb.StartTurn
+	onConfigureSession func(ctx context.Context, req *harnesspb.ConfigureSessionRequest) (*harnesspb.ConfigureSessionResponse, error)
+	onRunTurn          func(stream harnesspb.HarnessService_RunTurnServer, target string, first *harnesspb.ClientFrame) error
 }
 
 func newMockHarnessServer() *mockHarnessServer {
@@ -99,10 +100,14 @@ func (m *mockHarnessServer) GetCapabilities(_ context.Context, _ *harnesspb.GetC
 	return m.caps, nil
 }
 
-func (m *mockHarnessServer) ConfigureSession(_ context.Context, req *harnesspb.ConfigureSessionRequest) (*harnesspb.ConfigureSessionResponse, error) {
+func (m *mockHarnessServer) ConfigureSession(ctx context.Context, req *harnesspb.ConfigureSessionRequest) (*harnesspb.ConfigureSessionResponse, error) {
 	m.mu.Lock()
 	m.configs = append(m.configs, req)
+	fn := m.onConfigureSession
 	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
 	return &harnesspb.ConfigureSessionResponse{
 		Ok:                   true,
 		ResumedExistingState: true,
@@ -11723,4 +11728,167 @@ func TestSubmitHeadlessRunValidatesAttachments(t *testing.T) {
 		t.Fatalf("expected headless run with valid thread attachment to succeed, got %v", err)
 	}
 	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+}
+
+func TestRecoveryPreservesRecalledMemoryContextAfterHookAdmission(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+	_ = f.rt.Close()
+
+	var hookCalls atomic.Int32
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hookCalls.Add(1)
+		var rpcReq struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpcReq)
+		w.Header().Set("Content-Type", "application/json")
+		switch rpcReq.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpcReq.ID,
+				"result": map[string]any{
+					"protocolVersion": "2025-03-26",
+					"serverInfo":      map[string]any{"name": "memory", "version": "1.0"},
+				},
+			})
+		case "tools/call":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpcReq.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "UNEXPECTED_SECOND_HOOK_RUN"}},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	t.Cleanup(hookSrv.Close)
+
+	failOpenFalse := false
+	profWithHook, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "recall-recovery-profile",
+		Label:      "Recall Recovery",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		HooksConfig: &runtime.HooksConfig{
+			Hooks: []runtime.LifecycleHook{
+				{
+					ID:       "recall-mem",
+					Event:    runtime.HookEventSessionStart,
+					MCPURL:   hookSrv.URL,
+					ToolName: "recall",
+					FailOpen: &failOpenFalse,
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmdID := crypto.UUIDv7()
+	payloadBytes, _ := json.Marshal(map[string]any{
+		"user_message": "use my recalled memory",
+		"send_mode":    "queue",
+	})
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id, stop_and_send, kind, profile_id)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{}'::jsonb, $5::jsonb, 'running', $6, $7, false, 'user_message', $8::uuid)
+	`, cmdID, f.orgID, f.alice.ID, chat.ID, string(payloadBytes), "runtime:1", cmdID, profWithHook.ID); err != nil {
+		t.Fatalf("insert running turn_command: %v", err)
+	}
+	// Simulate crash AFTER MarkTurnHooksAdmitted persisted hooks_admitted + recalled memory_context,
+	// and BEFORE StartTurn was ever sent (last_harness_seq == 0).
+	const recalled = "PROJECT_MEM_ALPHA: deploy freezes on Fridays"
+	if err := f.store.MarkTurnHooksAdmitted(ctx, cmdID, recalled); err != nil {
+		t.Fatalf("MarkTurnHooksAdmitted: %v", err)
+	}
+
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmdID, chat.ID, "completed")
+
+	if got := hookCalls.Load(); got != 0 {
+		t.Fatalf("expected recovery NOT to re-run already-admitted recall hook, got %d calls", got)
+	}
+	f.harnessSrv.mu.Lock()
+	starts := append([]*harnesspb.StartTurn(nil), f.harnessSrv.startTurns...)
+	f.harnessSrv.mu.Unlock()
+	if len(starts) == 0 {
+		t.Fatal("expected recovered turn to send StartTurn")
+	}
+	if !strings.Contains(starts[0].GetTurnInstructions(), recalled) {
+		t.Fatalf("expected recovered StartTurn instructions to retain persisted recalled memory %q, got:\n%s", recalled, starts[0].GetTurnInstructions())
+	}
+}
+
+func TestCancelRegularTurnDuringPreStreamSetupPreventsStartTurn(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	cfgStarted := make(chan struct{})
+	var cfgOnce sync.Once
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.onConfigureSession = func(cfgCtx context.Context, _ *harnesspb.ConfigureSessionRequest) (*harnesspb.ConfigureSessionResponse, error) {
+		cfgOnce.Do(func() { close(cfgStarted) })
+		<-cfgCtx.Done()
+		return nil, cfgCtx.Err()
+	}
+	f.harnessSrv.mu.Unlock()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		Content:  "cancel me while configuring session",
+		SendMode: "queue",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	select {
+	case <-cfgStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for turn to reach ConfigureSession")
+	}
+
+	stopStart := time.Now()
+	stopCtx, stopCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer stopCancel()
+	if err := f.rt.Stop(stopCtx, f.orgID, f.alice.ID, chat.ID); err != nil {
+		t.Fatalf("Stop during pre-stream ConfigureSession failed: %v", err)
+	}
+	if elapsed := time.Since(stopStart); elapsed > 1500*time.Millisecond {
+		t.Fatalf("Stop took too long (%v); should cancel pre-stream setup immediately without waiting CancelGracePeriod", elapsed)
+	}
+
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "cancelled")
+
+	f.harnessSrv.mu.Lock()
+	startCount := len(f.harnessSrv.startTurns)
+	f.harnessSrv.mu.Unlock()
+	if startCount != 0 {
+		t.Fatalf("expected StartTurn NEVER to be sent when cancelled during pre-stream setup, got %d StartTurn frames", startCount)
+	}
 }

@@ -57,7 +57,7 @@ ENV GUILD_BIND_ADDR=0.0.0.0:8080 \
     GUILD_CONTROL_DIST=/app/controlcenter/dist \
     GUILD_EXEC_POLICY_RULES=/app/assets/exec_policy_base.rules
 
-USER nonroot:nonroot
+USER 65532:65532
 EXPOSE 8080
 
 ENTRYPOINT ["/app/guild-server"]

@@ -1796,6 +1796,7 @@ type runtimeTurnPayload struct {
 	PrincipalEmail string                  `json:"principal_email,omitempty"`
 	OIDCRoles      []string                `json:"oidc_roles,omitempty"`
 	HooksAdmitted  bool                    `json:"hooks_admitted,omitempty"`
+	MemoryContext  string                  `json:"memory_context,omitempty"`
 	Usage          *UsageCheckpoint        `json:"usage,omitempty"`
 }
 
@@ -2108,6 +2109,7 @@ func (s *Store) AdmitNextTurn(ctx context.Context, chatID string) (*AdmittedTurn
 		cmd.PrincipalEmail = p.PrincipalEmail
 		cmd.OIDCRoles = p.OIDCRoles
 		cmd.HooksAdmitted = p.HooksAdmitted
+		cmd.MemoryContext = p.MemoryContext
 		cmd.Usage = p.Usage
 
 		if len(projectCtxBytes) > 0 {
@@ -2193,17 +2195,45 @@ func (s *Store) UpdateTurnCheckpoint(ctx context.Context, commandID string, seq 
 	return err
 }
 
-// MarkTurnHooksAdmitted durably records that recall/admission hooks have succeeded for commandID.
-func (s *Store) MarkTurnHooksAdmitted(ctx context.Context, commandID string) error {
+// MarkTurnHooksAdmitted durably records that recall/admission hooks have succeeded for commandID
+// along with any recalled memory context so crash recovery before StartTurn preserves it.
+func (s *Store) MarkTurnHooksAdmitted(ctx context.Context, commandID, memoryContext string) error {
 	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx, `
+	patch, err := json.Marshal(struct {
+		HooksAdmitted bool   `json:"hooks_admitted"`
+		MemoryContext string `json:"memory_context,omitempty"`
+	}{
+		HooksAdmitted: true,
+		MemoryContext: memoryContext,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal hook admission patch: %w", err)
+	}
+	_, err = s.pool.Exec(ctx, `
 		UPDATE turn_commands
-		SET payload = COALESCE(payload, '{}'::jsonb) || '{"hooks_admitted": true}'::jsonb
+		SET payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb
 		WHERE id = $1::uuid
-	`, commandID)
+	`, commandID, string(patch))
 	return err
+}
+
+// IsTurnStopRequested reports whether commandID has stop_requested = true in PostgreSQL.
+func (s *Store) IsTurnStopRequested(ctx context.Context, commandID string) (bool, error) {
+	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
+		return false, nil
+	}
+	var stopRequested bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT stop_requested
+		FROM turn_commands
+		WHERE id = $1::uuid
+	`, commandID).Scan(&stopRequested)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return stopRequested, err
 }
 
 // RequestStopTurn durably marks any active running command on chatID as stop_requested.
@@ -2239,6 +2269,8 @@ func (s *Store) RequestStopTurn(ctx context.Context, chatID string) (*AdmittedTu
 			cmd.MemberText = p.UserMessage
 			cmd.AttachmentIDs = p.AttachmentIDs
 			cmd.Unattended = p.Unattended
+			cmd.HooksAdmitted = p.HooksAdmitted
+			cmd.MemoryContext = p.MemoryContext
 			cmd.Usage = p.Usage
 			running = &cmd
 		} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -2308,6 +2340,8 @@ func (s *Store) MarkStopAndSendTurn(ctx context.Context, chatID, messageID strin
 			cmd.MemberText = p.UserMessage
 			cmd.AttachmentIDs = p.AttachmentIDs
 			cmd.Unattended = p.Unattended
+			cmd.HooksAdmitted = p.HooksAdmitted
+			cmd.MemoryContext = p.MemoryContext
 			cmd.Usage = p.Usage
 			running = &cmd
 		} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -2377,6 +2411,7 @@ func (s *Store) ActiveRunningTurns(ctx context.Context, chatID string) ([]Admitt
 		cmd.PrincipalEmail = p.PrincipalEmail
 		cmd.OIDCRoles = p.OIDCRoles
 		cmd.HooksAdmitted = p.HooksAdmitted
+		cmd.MemoryContext = p.MemoryContext
 		cmd.Usage = p.Usage
 		out = append(out, cmd)
 	}

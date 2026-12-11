@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/mcp"
@@ -671,5 +672,304 @@ func TestConcurrentForceRefreshReloadsCredentialsSingleUseRefreshToken(t *testin
 	conn, err := store.GetMemberConnection(ctx, orgID, userID, "tracker")
 	if err != nil || conn == nil || conn.Status != "connected" {
 		t.Fatalf("expected connected status after concurrent forceRefresh, got conn=%+v err=%v", conn, err)
+	}
+}
+
+func TestOAuthRefreshDoesNotRecreateDisconnectedOrReauthedAccount(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	var (
+		mode           atomic.Int32 // 0 = succeed, 1 = fail
+		refreshStarted chan struct{}
+		releaseRefresh chan struct{}
+		mu             sync.Mutex
+	)
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		started := refreshStarted
+		release := releaseRefresh
+		mu.Unlock()
+		if started != nil {
+			close(started)
+		}
+		if release != nil {
+			<-release
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if mode.Load() == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "stale-refreshed-access",
+			"refresh_token": "stale-refreshed-rt",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	t.Cleanup(tokenSrv.Close)
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "crm",
+		Kind:    "custom",
+		Label:   "CRM",
+		Mode:    "per_user_oauth",
+		URL:     tokenSrv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed crm integration: %v", err)
+	}
+
+	seedExpired := func(rt string) {
+		t.Helper()
+		b := MemberOAuthBundle{
+			ClientID:     "client-1",
+			ClientSecret: "secret-1",
+			TokenURL:     tokenSrv.URL + "/token",
+			AccessToken:  "expired-access",
+			RefreshToken: rt,
+			TokenType:    "Bearer",
+			ExpiresAt:    time.Now().Unix() - 120,
+		}
+		raw, _ := json.Marshal(b)
+		if err := store.UpsertMemberConnection(ctx, orgID, userID, "crm", "connected", "alice@example.com", "", raw, nil); err != nil {
+			t.Fatalf("seed expired connection: %v", err)
+		}
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+
+	// Subcase 1: Member disconnects while a successful OAuth refresh is in flight.
+	seedExpired("rt-disconnect-success")
+	mode.Store(0)
+	mu.Lock()
+	refreshStarted = make(chan struct{})
+	releaseRefresh = make(chan struct{})
+	started1, release1 := refreshStarted, releaseRefresh
+	mu.Unlock()
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "crm", false)
+		errCh <- err
+	}()
+	<-started1
+	if err := store.DeleteMemberConnection(ctx, orgID, userID, "crm"); err != nil {
+		t.Fatalf("DeleteMemberConnection: %v", err)
+	}
+	close(release1)
+	if err := <-errCh; err == nil {
+		t.Fatal("expected error when account was disconnected during OAuth refresh")
+	}
+	conn, err := store.GetMemberConnection(ctx, orgID, userID, "crm")
+	if err != nil {
+		t.Fatalf("GetMemberConnection: %v", err)
+	}
+	if conn != nil {
+		t.Fatalf("disconnected account must NOT be recreated by in-flight refresh, got %+v", conn)
+	}
+
+	// Subcase 2: Member disconnects while a failing OAuth refresh is in flight.
+	seedExpired("rt-disconnect-fail")
+	mode.Store(1)
+	mu.Lock()
+	refreshStarted = make(chan struct{})
+	releaseRefresh = make(chan struct{})
+	started2, release2 := refreshStarted, releaseRefresh
+	mu.Unlock()
+
+	go func() {
+		_, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "crm", false)
+		errCh <- err
+	}()
+	<-started2
+	if err := store.DeleteMemberConnection(ctx, orgID, userID, "crm"); err != nil {
+		t.Fatalf("DeleteMemberConnection(fail case): %v", err)
+	}
+	close(release2)
+	if err := <-errCh; err == nil {
+		t.Fatal("expected error on failing OAuth refresh")
+	}
+	conn, err = store.GetMemberConnection(ctx, orgID, userID, "crm")
+	if err != nil {
+		t.Fatalf("GetMemberConnection(fail case): %v", err)
+	}
+	if conn != nil {
+		t.Fatalf("disconnected account must NOT be recreated as expired by failing refresh, got %+v", conn)
+	}
+
+	// Subcase 3: Member re-authenticates while an older refresh is in flight.
+	seedExpired("rt-old-session")
+	mode.Store(0)
+	mu.Lock()
+	refreshStarted = make(chan struct{})
+	releaseRefresh = make(chan struct{})
+	started3, release3 := refreshStarted, releaseRefresh
+	mu.Unlock()
+
+	hdrCh := make(chan map[string]string, 1)
+	go func() {
+		hdrs, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "crm", false)
+		hdrCh <- hdrs
+		errCh <- err
+	}()
+	<-started3
+	reauthedBundle := MemberOAuthBundle{
+		ClientID:     "client-1",
+		ClientSecret: "secret-1",
+		TokenURL:     tokenSrv.URL + "/token",
+		AccessToken:  "fresh-reauthed-access",
+		RefreshToken: "fresh-reauthed-rt",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Unix() + 3600,
+	}
+	rawReauthed, _ := json.Marshal(reauthedBundle)
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "crm", "connected", "alice-new@example.com", "", rawReauthed, nil); err != nil {
+		t.Fatalf("re-auth UpsertMemberConnection: %v", err)
+	}
+	close(release3)
+	hdrs := <-hdrCh
+	if err := <-errCh; err != nil {
+		t.Fatalf("expected re-authenticated credentials to be returned, got err: %v", err)
+	}
+	if got := hdrs["Authorization"]; got != "Bearer fresh-reauthed-access" {
+		t.Fatalf("expected re-authenticated access token, got %q", got)
+	}
+	conn, err = store.GetMemberConnection(ctx, orgID, userID, "crm")
+	if err != nil || conn == nil {
+		t.Fatalf("GetMemberConnection(reauth): conn=%+v err=%v", conn, err)
+	}
+	bundle, err := mgr.decodeMemberOAuthBundle(conn)
+	if err != nil {
+		t.Fatalf("decodeMemberOAuthBundle: %v", err)
+	}
+	if bundle.AccessToken != "fresh-reauthed-access" {
+		t.Fatalf("stale refresh overwrote re-authenticated DB tokens: got %q", bundle.AccessToken)
+	}
+}
+
+func TestOAuthRefreshReusesAdvisoryLockConnectionOnSingleConnPool(t *testing.T) {
+	pool, dsn := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, err := crypto.RandomToken()
+	if err != nil {
+		t.Fatalf("random master key: %v", err)
+	}
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key bytes: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Single Pool Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	userID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, org_id, email, password_hash, display_name, role, identity_type, oidc_issuer, oidc_subject)
+		VALUES ($1, $2, 'single-conn@example.com', '', 'Single', 'member', 'oidc', 'https://idp.example.com', 'sub-single')
+	`, userID, orgID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	var failToken atomic.Bool
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if failToken.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "single-conn-fresh-access",
+			"refresh_token": "single-conn-fresh-rt",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	t.Cleanup(tokenSrv.Close)
+
+	// Open a strictly 1-connection pool to prove refreshMemberBundle NEVER borrows a second
+	// connection while holding the session-level advisory lock.
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	poolCfg.MaxConns = 1
+	singlePool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		t.Fatalf("create single-conn pool: %v", err)
+	}
+	t.Cleanup(singlePool.Close)
+
+	store := NewStore(singlePool, masterKey)
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "drive",
+		Kind:    "custom",
+		Label:   "Drive",
+		Mode:    "per_user_oauth",
+		URL:     tokenSrv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed drive integration: %v", err)
+	}
+	expiredBundle := MemberOAuthBundle{
+		ClientID:     "client-1",
+		ClientSecret: "secret-1",
+		TokenURL:     tokenSrv.URL + "/token",
+		AccessToken:  "old-access",
+		RefreshToken: "old-rt",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Unix() - 120,
+	}
+	rawBundle, _ := json.Marshal(expiredBundle)
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "drive", "connected", "single@example.com", "", rawBundle, nil); err != nil {
+		t.Fatalf("seed expired connection: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+
+	// 1. Successful refresh must complete cleanly within 5s on the 1-connection pool.
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	hdrs, err := mgr.ResolveMemberHeaders(reqCtx, orgID, userID, "drive", false)
+	if err != nil {
+		t.Fatalf("ResolveMemberHeaders on MaxConns=1 pool failed (possible pool deadlock): %v", err)
+	}
+	if got := hdrs["Authorization"]; got != "Bearer single-conn-fresh-access" {
+		t.Fatalf("expected refreshed token, got %q", got)
+	}
+
+	// 2. Failed force-refresh must also update status='expired' cleanly on the 1-connection pool.
+	failToken.Store(true)
+	reqCtx2, cancel2 := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel2()
+	if _, err := mgr.ResolveMemberHeaders(reqCtx2, orgID, userID, "drive", true); err == nil {
+		t.Fatal("expected error on failing token refresh")
+	}
+	conn, err := store.GetMemberConnection(ctx, orgID, userID, "drive")
+	if err != nil || conn == nil || conn.Status != "expired" {
+		t.Fatalf("expected status='expired' after failing refresh on 1-conn pool, got conn=%+v err=%v", conn, err)
 	}
 }

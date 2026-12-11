@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/mcp"
 )
@@ -530,20 +531,20 @@ func (m *OAuthManager) decodeMemberOAuthBundle(conn *MemberConnectionRow) (*Memb
 	return &bundle, nil
 }
 
-func (m *OAuthManager) acquireRefreshAdvisoryLock(ctx context.Context, key string) (func(), error) {
+func (m *OAuthManager) acquireRefreshAdvisoryLock(ctx context.Context, key string) (*pgxpool.Conn, func(), error) {
 	if m.store == nil || m.store.Pool() == nil {
-		return func() {}, nil
+		return nil, func() {}, nil
 	}
 	pgConn, err := m.store.Pool().Acquire(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	lockKey := "guild-gateway-oauth-refresh:" + key
 	if _, err := pgConn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 0))", lockKey); err != nil {
 		pgConn.Release()
-		return nil, err
+		return nil, nil, err
 	}
-	return func() {
+	return pgConn, func() {
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if _, uerr := pgConn.Exec(unlockCtx, "SELECT pg_advisory_unlock(hashtextextended($1, 0))", lockKey); uerr != nil {
@@ -564,16 +565,17 @@ func (m *OAuthManager) refreshMemberBundle(
 	mu.Lock()
 	defer mu.Unlock()
 
-	unlockAdvisory, err := m.acquireRefreshAdvisoryLock(ctx, key)
+	pgConn, unlockAdvisory, err := m.acquireRefreshAdvisoryLock(ctx, key)
 	if err != nil {
 		return nil, nil, fmt.Errorf("acquire OAuth refresh lock: %w", err)
 	}
 	defer unlockAdvisory()
 
-	// Re-read the latest persisted credentials from PostgreSQL after acquiring the lock so
-	// concurrent callers or replicas reuse a newly refreshed token instead of replaying an
-	// already-rotated single-use refresh token.
-	conn, err := m.store.GetMemberConnection(ctx, orgID, userID, integrationName)
+	// Re-read the latest persisted credentials from PostgreSQL on the SAME advisory-lock
+	// connection so concurrent callers or replicas reuse a newly refreshed token instead of
+	// replaying an already-rotated single-use refresh token, and without borrowing a second
+	// pool connection.
+	conn, err := m.store.GetMemberConnectionOnConn(ctx, pgConn, orgID, userID, integrationName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -591,6 +593,7 @@ func (m *OAuthManager) refreshMemberBundle(
 	if len(conn.OAuthEnc) == 0 {
 		return headers, nil, nil
 	}
+	observedOAuthEnc := append([]byte(nil), conn.OAuthEnc...)
 
 	bundle, err := m.decodeMemberOAuthBundle(conn)
 	if err != nil {
@@ -621,7 +624,10 @@ func (m *OAuthManager) refreshMemberBundle(
 	}
 	tokResp, rerr := mcp.OAuthPostForm(ctx, bundle.TokenURL, form, m.httpClient, m.policy)
 	if rerr != nil {
-		_ = m.store.UpsertMemberConnection(ctx, orgID, userID, integrationName, "expired", conn.AccountLabel, rerr.Error(), nil, nil)
+		_, _ = m.store.UpdateMemberConnectionIfUnchangedOnConn(
+			ctx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
+			"expired", conn.AccountLabel, rerr.Error(), nil, nil,
+		)
 		return nil, nil, fmt.Errorf("OAuth token refresh failed for %q (reconnect required): %w", integrationName, rerr)
 	}
 	if newAT, _ := tokResp["access_token"].(string); newAT != "" {
@@ -638,8 +644,30 @@ func (m *OAuthManager) refreshMemberBundle(
 			bundle.ExpiresAt = 0
 		}
 		raw, _ := json.Marshal(bundle)
-		if uerr := m.store.UpsertMemberConnection(ctx, orgID, userID, integrationName, "connected", conn.AccountLabel, "", raw, nil); uerr != nil {
+		updated, uerr := m.store.UpdateMemberConnectionIfUnchangedOnConn(
+			ctx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
+			"connected", conn.AccountLabel, "", raw, nil,
+		)
+		if uerr != nil {
 			return nil, nil, uerr
+		}
+		if !updated {
+			latest, lerr := m.store.GetMemberConnectionOnConn(ctx, pgConn, orgID, userID, integrationName)
+			if lerr != nil {
+				return nil, nil, lerr
+			}
+			if latest == nil || latest.Status == "disconnected" {
+				return nil, nil, fmt.Errorf("personal connection required for %s", integrationName)
+			}
+			latestHeaders, herr := m.decodeMemberHeaders(latest)
+			if herr != nil {
+				return nil, nil, herr
+			}
+			latestBundle, berr := m.decodeMemberOAuthBundle(latest)
+			if berr != nil {
+				return nil, nil, berr
+			}
+			return latestHeaders, latestBundle, nil
 		}
 	}
 	return headers, bundle, nil

@@ -67,9 +67,13 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: logs
+              mountPath: /logs
             - name: tmp
               mountPath: /tmp
       volumes:
+        - name: logs
+          emptyDir: {}
         - name: tmp
           emptyDir: {}
   volumeClaimTemplates:

@@ -501,6 +501,7 @@ type AdmittedTurn struct {
 	PrincipalEmail string
 	OIDCRoles      []string
 	HooksAdmitted  bool
+	MemoryContext  string
 	Usage          *UsageCheckpoint
 }
 

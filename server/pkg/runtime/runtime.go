@@ -1890,8 +1890,27 @@ func (r *Runtime) cancelActiveTurn(ctx context.Context, turn *activeTurn, reason
 	if turn == nil {
 		return nil
 	}
+	turn.sendMu.Lock()
 	turn.cancelRequested.Store(true)
-	if turn.provisioning.Load() {
+	hasStream := turn.stream != nil
+	provisioning := turn.provisioning.Load()
+	if hasStream {
+		graceMs := int32(r.cfg.CancelGracePeriod.Milliseconds())
+		if graceMs <= 0 {
+			graceMs = 5000
+		}
+		_ = turn.stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_CancelTurn{
+				CancelTurn: &harnesspb.CancelTurn{
+					Reason:        reason,
+					GracePeriodMs: graceMs,
+				},
+			},
+		})
+	}
+	turn.sendMu.Unlock()
+
+	if !hasStream && provisioning {
 		if turn.cancel != nil {
 			turn.cancel()
 		}
@@ -1902,18 +1921,6 @@ func (r *Runtime) cancelActiveTurn(ctx context.Context, turn *activeTurn, reason
 			return ctx.Err()
 		}
 	}
-	graceMs := int32(r.cfg.CancelGracePeriod.Milliseconds())
-	if graceMs <= 0 {
-		graceMs = 5000
-	}
-	_ = turn.sendFrame(&harnesspb.ClientFrame{
-		Frame: &harnesspb.ClientFrame_CancelTurn{
-			CancelTurn: &harnesspb.CancelTurn{
-				Reason:        reason,
-				GracePeriodMs: graceMs,
-			},
-		},
-	})
 
 	timer := time.NewTimer(r.cfg.CancelGracePeriod)
 	defer timer.Stop()
@@ -2086,6 +2093,10 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		cancel:           turnCancel,
 		doneCh:           make(chan struct{}),
 	}
+	// Mark pre-stream setup active BEFORE registering in activeByChat/activeByRunID so
+	// Stop/CancelRun arriving during actor provisioning, ConfigureSession, or recall hooks
+	// cancels turnCtx immediately instead of waiting for CancelGracePeriod.
+	turn.provisioning.Store(true)
 
 	r.activeMu.Lock()
 	r.activeByChat[cmd.ChatID] = turn
@@ -2134,29 +2145,50 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	// assistant_message share the exact same turn number.
 	turnNum := r.nextTurnNumber(turnCtx, cmd.ChatID)
 
+	preStreamCancelled := func() bool {
+		return turn.cancelRequested.Load() || turnCtx.Err() != nil
+	}
+	settlePreStreamCancelled := func(profile *ProfileRow, actorUID string) {
+		r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, turnOutcome{
+			Status: "cancelled", RunStatus: "cancelled", Interrupted: true,
+		}, usageAccumulator{})
+	}
+	settlePreStreamErr := func(profile *ProfileRow, actorUID, errMsg string) {
+		if preStreamCancelled() {
+			settlePreStreamCancelled(profile, actorUID)
+			return
+		}
+		r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, turnOutcome{
+			Status: "failed", RunStatus: "failed", Failed: true,
+			ErrorMessage: errMsg,
+		}, usageAccumulator{})
+	}
+	if preStreamCancelled() {
+		settlePreStreamCancelled(nil, "")
+		return
+	}
+	if r.store != nil {
+		if stopReq, _ := r.store.IsTurnStopRequested(turnCtx, cmd.ID); stopReq {
+			turn.cancelRequested.Store(true)
+			settlePreStreamCancelled(nil, "")
+			return
+		}
+	}
+
 	// 3. Resolve Profile, Harness, and Principal.
 	binding, err := r.store.GetChatBinding(turnCtx, cmd.ChatID)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, nil, "", turnNum, turnOutcome{
-			Status: "failed", RunStatus: "failed", Failed: true,
-			ErrorMessage: fmt.Sprintf("load thread binding: %v", err),
-		}, usageAccumulator{})
+		settlePreStreamErr(nil, "", fmt.Sprintf("load thread binding: %v", err))
 		return
 	}
 	profile, err := r.resolveProfileForTurn(turnCtx, cmd, binding)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, nil, "", turnNum, turnOutcome{
-			Status: "failed", RunStatus: "failed", Failed: true,
-			ErrorMessage: err.Error(),
-		}, usageAccumulator{})
+		settlePreStreamErr(nil, "", err.Error())
 		return
 	}
 	harness, err := r.store.GetHarnessByID(turnCtx, profile.HarnessID)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, profile, "", turnNum, turnOutcome{
-			Status: "failed", RunStatus: "failed", Failed: true,
-			ErrorMessage: fmt.Sprintf("resolve harness: %v", err),
-		}, usageAccumulator{})
+		settlePreStreamErr(profile, "", fmt.Sprintf("resolve harness: %v", err))
 		return
 	}
 	principal := r.resolvePrincipalForTurn(turnCtx, cmd)
@@ -2180,10 +2212,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		actorUID, actorName, restoredFromTranscript, err = r.ensureThreadActor(turnCtx, binding, profile, harness, principal)
 	}
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, profile, "", turnNum, turnOutcome{
-			Status: "failed", RunStatus: "failed", Failed: true,
-			ErrorMessage: fmt.Sprintf("provision substrate actor: %v", err),
-		}, usageAccumulator{})
+		settlePreStreamErr(profile, "", fmt.Sprintf("provision substrate actor: %v", err))
 		return
 	}
 	if ephemeralRoutineActor {
@@ -2195,34 +2224,34 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	turn.actorUID = actorUID
 	turn.actorName = actorName
 
+	if preStreamCancelled() {
+		settlePreStreamCancelled(profile, actorUID)
+		return
+	}
+
 	// Project running agent_runs row with v0.9 profile_id and actor_uid.
 	_ = r.projectAgentRun(turnCtx, cmd, profile.ID, actorUID, nil, nil)
 
 	// 5. Dial Harness over atenet-router and call idempotent ConfigureSession.
 	client, dialCtx, err := r.subMgr.DialHarness(turnCtx, r.cfg.Atespace, actorName)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
-			Status: "failed", RunStatus: "failed", Failed: true,
-			ErrorMessage: fmt.Sprintf("dial harness: %v", err),
-		}, usageAccumulator{})
+		settlePreStreamErr(profile, actorUID, fmt.Sprintf("dial harness: %v", err))
 		return
 	}
 	dialCtx = r.withTraceMetadata(dialCtx, cmd.ID)
 
 	cfgReq, err := r.buildConfigureSessionRequest(turnCtx, cmd.OrgID, cmd.ChatID, actorUID, profile, harness, 0)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
-			Status: "failed", RunStatus: "failed", Failed: true,
-			ErrorMessage: fmt.Sprintf("configure session: %v", err),
-		}, usageAccumulator{})
+		settlePreStreamErr(profile, actorUID, fmt.Sprintf("configure session: %v", err))
 		return
 	}
 	cfgResp, err := client.ConfigureSession(dialCtx, cfgReq)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
-			Status: "failed", RunStatus: "failed", Failed: true,
-			ErrorMessage: fmt.Sprintf("configure session: %v", err),
-		}, usageAccumulator{})
+		settlePreStreamErr(profile, actorUID, fmt.Sprintf("configure session: %v", err))
+		return
+	}
+	if preStreamCancelled() {
+		settlePreStreamCancelled(profile, actorUID)
 		return
 	}
 	if cfgResp != nil && cfgResp.GetCapabilities() != nil {
@@ -2247,7 +2276,9 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 
 	alreadyAdmitted := isRecovery && (cmd.HooksAdmitted || cmd.LastHarnessSeq > 0)
 	var memoryContext string
-	if !alreadyAdmitted {
+	if alreadyAdmitted {
+		memoryContext = cmd.MemoryContext
+	} else {
 		if hooksCfg != nil && len(hooksCfg.HooksForEvent(hookEvent)) > 0 {
 			r.setLivePhase(cmd.ChatID, cmd.ID, "recalling_memory")
 			r.publishRunEvent(cmd.ID, RunStreamEvent{
@@ -2264,16 +2295,29 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 				Metadata:    cmd.Metadata,
 			})
 			if err != nil {
-				// Fail-closed hook rejected turn admission.
-				r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
-					Status: "failed", RunStatus: "failed", Failed: true,
-					ErrorMessage: err.Error(),
-				}, usageAccumulator{})
+				// Fail-closed hook rejected turn admission (or turn was cancelled during hooks).
+				settlePreStreamErr(profile, actorUID, err.Error())
 				return
 			}
 		}
+		if preStreamCancelled() {
+			settlePreStreamCancelled(profile, actorUID)
+			return
+		}
 		if r.store != nil {
-			_ = r.store.MarkTurnHooksAdmitted(turnCtx, cmd.ID)
+			_ = r.store.MarkTurnHooksAdmitted(turnCtx, cmd.ID, memoryContext)
+		}
+	}
+
+	if preStreamCancelled() {
+		settlePreStreamCancelled(profile, actorUID)
+		return
+	}
+	if r.store != nil {
+		if stopReq, _ := r.store.IsTurnStopRequested(turnCtx, cmd.ID); stopReq {
+			turn.cancelRequested.Store(true)
+			settlePreStreamCancelled(profile, actorUID)
+			return
 		}
 	}
 
@@ -2391,6 +2435,9 @@ func (r *Runtime) runTurnStream(
 	}
 
 	openStream := func(resumeSeq uint64) (harnesspb.HarnessService_RunTurnClient, error) {
+		if turn.cancelRequested.Load() || turn.ctx.Err() != nil {
+			return nil, context.Canceled
+		}
 		stream, err := client.RunTurn(dialCtx)
 		if err != nil {
 			return nil, err
@@ -2406,20 +2453,37 @@ func (r *Runtime) runTurnStream(
 			UploadUrl:        startReq.GetUploadUrl(),
 			Metadata:         startReq.GetMetadata(),
 		}
-		// Bind stream BEFORE sending StartTurn so concurrent Steer/Cancel calls
-		// arriving as soon as the harness starts processing never observe a nil stream.
-		turn.setStream(stream)
+		// Atomically check cancellation, clear pre-stream flag, bind stream, and send StartTurn
+		// under sendMu so a concurrent cancelActiveTurn either aborts pre-stream (preventing
+		// StartTurn) or sends CancelTurn strictly after StartTurn.
+		turn.sendMu.Lock()
+		if turn.cancelRequested.Load() || turn.ctx.Err() != nil {
+			turn.sendMu.Unlock()
+			_ = stream.CloseSend()
+			return nil, context.Canceled
+		}
+		turn.provisioning.Store(false)
+		turn.stream = stream
 		if err := stream.Send(&harnesspb.ClientFrame{
 			Frame: &harnesspb.ClientFrame_StartTurn{StartTurn: reqCopy},
 		}); err != nil {
-			turn.setStream(nil)
+			turn.stream = nil
+			turn.sendMu.Unlock()
 			return nil, err
 		}
+		turn.sendMu.Unlock()
 		return stream, nil
 	}
 
 	stream, err := openStream(lastSeq)
 	if err != nil {
+		if turn.cancelRequested.Load() || turn.ctx.Err() != nil {
+			return turnOutcome{
+				Status:      "cancelled",
+				RunStatus:   "cancelled",
+				Interrupted: true,
+			}, usage
+		}
 		return turnOutcome{
 			Status: "failed", RunStatus: "failed", Failed: true,
 			ErrorMessage: fmt.Sprintf("open RunTurn stream: %v", err),
