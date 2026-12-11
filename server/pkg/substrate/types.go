@@ -37,7 +37,7 @@ const (
 	DefaultContainerName             = "harness"
 	DefaultActorNamePrefix           = "thread"
 	DefaultDataMountPath             = "/data"
-	DefaultSystemInfoMountPath       = "/var/run/ate/system-info"
+	DefaultSystemInfoMountPath       = "/run/ate/system-info"
 	DefaultWakeupProbePath           = "/readyz"
 	DefaultWakeupProbePort           = int32(8081)
 	DefaultWakeupProbeTimeoutSeconds = int32(30)
