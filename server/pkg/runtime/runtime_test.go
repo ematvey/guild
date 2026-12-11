@@ -2168,3 +2168,876 @@ func TestSettleTurnExportsOTLPSpan(t *testing.T) {
 		t.Fatal("timed out waiting for OTLP span export after turn settlement")
 	}
 }
+
+// ============================================================================
+// 8. Regression Tests: Deny-All Allowlists, Subagent Control Authz, Single Turn
+// ============================================================================
+
+func TestSubagentDisjointAllowlistPersistsDenyAllSentinel(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Create a parent profile restricted to ["docs_read"] with MaxDepth=2 so we can test
+	// both disjoint child allowlist AND grandchild inheritance of the deny-all sentinel.
+	restrictedProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:        f.orgID,
+		Slug:         "restricted-parent",
+		Label:        "Restricted Parent",
+		HarnessID:    f.harness.ID,
+		ModelRoute:   "claude-sonnet-4",
+		SystemPrompt: "Restricted assistant.",
+		MCPPolicy: runtime.MCPPolicy{
+			Mode:          "allowlist",
+			ToolAllowlist: []string{"docs_read"},
+		},
+		SubagentPolicy: runtime.SubagentPolicy{
+			Enabled:               true,
+			MaxDepth:              2,
+			MaxConcurrent:         4,
+			MaxTotalPerTurn:       8,
+			AllowedProfiles:       []string{"restricted-parent"},
+			DefaultTimeoutSeconds: 30,
+			MaxTimeoutSeconds:     60,
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+
+	var childRunID, grandchildRunID atomic.Value
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, target string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if strings.Contains(target, "/sub-") {
+			if st.GetUserText() == "Child disjoint task" {
+				// Spawn a grandchild with NO requested allowlist restriction; it MUST still
+				// inherit the parent child's deny-all sentinel and never widen to unrestricted.
+				if err := stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+						SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+							RequestId: "req-grandchild-deny",
+							Role:      "Grandchild",
+							Prompt:    "Grandchild task",
+							Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+						},
+					},
+				}); err != nil {
+					return err
+				}
+				cf1, err := stream.Recv()
+				if err != nil {
+					return err
+				}
+				if sp := cf1.GetSubagentSpawned(); sp == nil || !sp.GetAccepted() {
+					return fmt.Errorf("grandchild spawn rejected: %+v", sp)
+				} else {
+					grandchildRunID.Store(sp.GetSubagentRunId())
+				}
+				if _, err := stream.Recv(); err != nil { // terminal SubagentUpdate
+					return err
+				}
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    2,
+					TurnId: st.GetTurnId(),
+					Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "child done"}},
+				})
+			}
+			// Grandchild turn completes immediately.
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "grandchild done"}},
+			})
+		}
+
+		// Parent turn spawns child with a disjoint allowlist ["mail_send"] vs parent ["docs_read"].
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+				SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+					RequestId:     "req-disjoint-1",
+					Role:          "Disjoint Child",
+					Prompt:        "Child disjoint task",
+					Mode:          harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					ToolAllowlist: []string{"mail_send"},
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		cf1, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		if sp := cf1.GetSubagentSpawned(); sp == nil || !sp.GetAccepted() {
+			return fmt.Errorf("child spawn rejected: %+v", sp)
+		} else {
+			childRunID.Store(sp.GetSubagentRunId())
+		}
+		if _, err := stream.Recv(); err != nil { // terminal SubagentUpdate
+			return err
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "parent done"}},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, chat.ID, restrictedProf.ID); err != nil {
+		t.Fatalf("SetChatProfile: %v", err)
+	}
+
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Spawn disjoint child",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	checkDenyAll := func(label, subID string) {
+		t.Helper()
+		if subID == "" {
+			t.Fatalf("%s: expected non-empty subagent_run_id", label)
+		}
+		sub, err := f.store.GetSubagentRun(ctx, subID)
+		if err != nil {
+			t.Fatalf("%s: GetSubagentRun: %v", label, err)
+		}
+		if len(sub.ToolAllowlist) != 1 || sub.ToolAllowlist[0] != runtime.DenyAllToolAllowlistSentinel {
+			t.Fatalf("%s: expected subagent_runs.tool_allowlist=[%q], got %v", label, runtime.DenyAllToolAllowlistSentinel, sub.ToolAllowlist)
+		}
+		if sub.ActorUID == nil || *sub.ActorUID == "" {
+			t.Fatalf("%s: expected actor_uid on subagent_run", label)
+		}
+		var bindTools []string
+		if err := f.pool.QueryRow(ctx, `SELECT tool_allowlist FROM actor_bindings WHERE actor_uid = $1`, *sub.ActorUID).Scan(&bindTools); err != nil {
+			t.Fatalf("%s: query actor_bindings.tool_allowlist: %v", label, err)
+		}
+		if len(bindTools) != 1 || bindTools[0] != runtime.DenyAllToolAllowlistSentinel {
+			t.Fatalf("%s: expected actor_bindings.tool_allowlist=[%q], got %v", label, runtime.DenyAllToolAllowlistSentinel, bindTools)
+		}
+		// Verify ConfigureSessionRequest sent to this child actor also carried the deny-all sentinel on all MCP servers.
+		f.harnessSrv.mu.Lock()
+		configs := append([]*harnesspb.ConfigureSessionRequest(nil), f.harnessSrv.configs...)
+		f.harnessSrv.mu.Unlock()
+		var matched *harnesspb.ConfigureSessionRequest
+		for _, cfg := range configs {
+			if cfg.GetSessionId() == *sub.ActorUID {
+				matched = cfg
+				break
+			}
+		}
+		if matched == nil {
+			t.Fatalf("%s: expected ConfigureSessionRequest for actor %s", label, *sub.ActorUID)
+		}
+		for _, srv := range matched.GetMcpServers() {
+			if len(srv.GetAllowedTools()) != 1 || srv.GetAllowedTools()[0] != runtime.DenyAllToolAllowlistSentinel {
+				t.Fatalf("%s: expected MCP server %q AllowedTools=[%q], got %v", label, srv.GetName(), runtime.DenyAllToolAllowlistSentinel, srv.GetAllowedTools())
+			}
+		}
+	}
+
+	cID, _ := childRunID.Load().(string)
+	gcID, _ := grandchildRunID.Load().(string)
+	checkDenyAll("disjoint-child", cID)
+	checkDenyAll("grandchild-inherited", gcID)
+}
+
+func TestHarnessSubagentControlAuthorization(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Create a second member (Bob) in the same org to verify cross-member AND cross-thread rejection.
+	bobID := crypto.UUIDv7()
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO users (id, org_id, email, password_hash, role, identity_type, oidc_roles)
+		VALUES ($1, $2, 'bob@example.com', '', 'member', 'oidc', ARRAY['eng'])
+	`, bobID, f.orgID); err != nil {
+		t.Fatalf("insert bob: %v", err)
+	}
+
+	chatBob, err := f.threadsStore.CreateChat(ctx, f.orgID, bobID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(bob): %v", err)
+	}
+	chatAlice1, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(alice1): %v", err)
+	}
+	chatAlice2, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(alice2): %v", err)
+	}
+
+	// Seed a DB-backed (non-active-in-memory) spawning subagent on Bob's thread with an active actor_binding.
+	dbSubID := crypto.UUIDv7()
+	dbActorUID := crypto.UUIDv7()
+	if _, _, err := f.store.CreateSubagentRun(ctx, runtime.SubagentRunRow{
+		ID:           dbSubID,
+		OrgID:        f.orgID,
+		ParentChatID: chatBob.ID,
+		ProfileID:    &f.profile.ID,
+		Role:         "Bob DB Child",
+		Prompt:       "Spawning in DB",
+		Mode:         "async",
+		Depth:        1,
+		Status:       "spawning",
+		ModelRoute:   f.profile.ModelRoute,
+	}); err != nil {
+		t.Fatalf("CreateSubagentRun(bob db): %v", err)
+	}
+	dbChildChatID, err := f.store.CreateChildChat(ctx, f.orgID, bobID, chatBob.ID, dbSubID, f.profile.ID, "Bob DB Child")
+	if err != nil {
+		t.Fatalf("CreateChildChat(bob db): %v", err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE subagent_runs SET child_chat_id = $2::uuid WHERE id = $1::uuid`, dbSubID, dbChildChatID); err != nil {
+		t.Fatalf("link db subagent child_chat_id: %v", err)
+	}
+	if _, err := f.store.CreateActorBinding(ctx, runtime.ActorBindingRow{
+		ActorUID:      dbActorUID,
+		Atespace:      "guild",
+		ActorName:     "sub-bob-db",
+		OrgID:         f.orgID,
+		UserID:        &bobID,
+		PrincipalKind: "human",
+		Email:         "bob@example.com",
+		Role:          "member",
+		ChatID:        &dbChildChatID,
+		SubagentRunID: &dbSubID,
+		ProfileID:     &f.profile.ID,
+	}); err != nil {
+		t.Fatalf("CreateActorBinding(bob db): %v", err)
+	}
+
+	// Coordination channels across turns/subagents.
+	bobSubIDCh := make(chan string, 1)
+	bobSubStarted := make(chan struct{}, 1)
+	bobSubSteered := atomic.Bool{}
+	bobSubCancelled := atomic.Bool{}
+	releaseBobSub := make(chan struct{})
+
+	alice1SubIDCh := make(chan string, 1)
+	alice1SubStarted := make(chan struct{}, 1)
+	alice1SubSteered := make(chan string, 2)
+	alice1SubCancelled := make(chan string, 1)
+	alice1SiblingSteered := atomic.Bool{}
+	alice1SiblingCancelled := atomic.Bool{}
+	alice1GrandchildStarted := make(chan struct{})
+	alice1GrandchildSteered := make(chan string, 1)
+	alice1GrandchildCancelled := make(chan string, 1)
+	alice1Sub2IDCh := make(chan string, 1)
+	alice1Sub2Started := make(chan struct{}, 1)
+	releaseAlice1Sub2 := make(chan struct{})
+	attackerCanFinish := make(chan struct{})
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, target string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		prompt := st.GetUserText()
+
+		switch prompt {
+		case "Bob parent":
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "req-bob-child",
+						Role:      "Bob Worker",
+						Prompt:    "Bob active child",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC,
+					},
+				},
+			})
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			bobSubIDCh <- cf.GetSubagentSpawned().GetSubagentRunId()
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Bob spawned"}},
+			})
+
+		case "Bob active child":
+			close(bobSubStarted)
+			errCh := make(chan error, 1)
+			go func() {
+				for {
+					cf, err := stream.Recv()
+					if err != nil {
+						errCh <- err
+						return
+					}
+					if cf.GetSteerTurn() != nil {
+						bobSubSteered.Store(true)
+					}
+					if cf.GetCancelTurn() != nil {
+						bobSubCancelled.Store(true)
+						errCh <- nil
+						return
+					}
+				}
+			}()
+			select {
+			case <-releaseBobSub:
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Bob child survived"}},
+				})
+			case <-errCh:
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_CANCELLED}},
+				})
+			}
+
+		case "Alice thread 1 parent":
+			// Spawn two children: Sub1 (which spawns a grandchild and tests subagent-loop authz)
+			// and Sub2 (sibling of Sub1).
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "req-alice1-sub2",
+						Role:      "Alice Sibling",
+						Prompt:    "Alice1 sibling child",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC,
+					},
+				},
+			})
+			cfSib, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			sub2ID := cfSib.GetSubagentSpawned().GetSubagentRunId()
+			alice1Sub2IDCh <- sub2ID
+			<-alice1Sub2Started
+
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "req-alice1-sub1",
+						Role:      "Alice Main Child",
+						Prompt:    "Alice1 main child:" + sub2ID,
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC,
+					},
+				},
+			})
+			cf1, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			sub1ID := cf1.GetSubagentSpawned().GetSubagentRunId()
+			alice1SubIDCh <- sub1ID
+			<-alice1SubStarted
+
+			// Wait until Alice Thread 2 attacker has attempted cross-thread/cross-member attacks.
+			<-attackerCanFinish
+
+			// Authorized controls from parent Thread 1 on its own child Sub1 MUST succeed!
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    3,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SteerSubagentRequest{
+					SteerSubagentRequest: &harnesspb.SteerSubagentRequest{
+						SubagentRunId: sub1ID,
+						SteerId:       "ok-steer-1",
+						Text:          "legit parent steer",
+					},
+				},
+			})
+			select {
+			case <-alice1SubSteered:
+			case <-time.After(3 * time.Second):
+				return errors.New("timed out waiting for authorized steer on own child")
+			}
+
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    4,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_CancelSubagentRequest{
+					CancelSubagentRequest: &harnesspb.CancelSubagentRequest{
+						SubagentRunId: sub1ID,
+						Reason:        "legit parent cancel",
+					},
+				},
+			})
+			select {
+			case <-alice1SubCancelled:
+			case <-time.After(3 * time.Second):
+				return errors.New("timed out waiting for authorized cancel on own child")
+			}
+
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    5,
+				TurnId: st.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Alice1 done"}},
+			})
+
+		case "Alice1 sibling child":
+			close(alice1Sub2Started)
+			errCh := make(chan error, 1)
+			go func() {
+				for {
+					cf, err := stream.Recv()
+					if err != nil {
+						errCh <- err
+						return
+					}
+					if cf.GetSteerTurn() != nil {
+						alice1SiblingSteered.Store(true)
+					}
+					if cf.GetCancelTurn() != nil {
+						alice1SiblingCancelled.Store(true)
+						errCh <- nil
+						return
+					}
+				}
+			}()
+			select {
+			case <-releaseAlice1Sub2:
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Sibling survived"}},
+				})
+			case <-errCh:
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_CANCELLED}},
+				})
+			}
+
+		case "Alice1 grandchild":
+			close(alice1GrandchildStarted)
+			for {
+				cf, err := stream.Recv()
+				if err != nil {
+					return err
+				}
+				if steer := cf.GetSteerTurn(); steer != nil {
+					alice1GrandchildSteered <- steer.GetText()
+				}
+				if cancel := cf.GetCancelTurn(); cancel != nil {
+					alice1GrandchildCancelled <- cancel.GetReason()
+					return stream.Send(&harnesspb.ServerFrame{
+						Seq:    1,
+						TurnId: st.GetTurnId(),
+						Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_CANCELLED}},
+					})
+				}
+			}
+
+		default:
+			if strings.HasPrefix(prompt, "Alice1 main child:") {
+				siblingID := strings.TrimPrefix(prompt, "Alice1 main child:")
+				// Spawn a grandchild and test subagent receive loop authorization:
+				// 1. Sub1 tries to steer/cancel its SIBLING Sub2 -> MUST BE REJECTED!
+				// 2. Sub1 steers and cancels its own GRANDCHILD -> MUST SUCCEED!
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+						SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+							RequestId: "req-alice1-gc",
+							Role:      "Alice Grandchild",
+							Prompt:    "Alice1 grandchild",
+							Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC,
+						},
+					},
+				})
+				cfGC, err := stream.Recv()
+				if err != nil {
+					return err
+				}
+				gcID := cfGC.GetSubagentSpawned().GetSubagentRunId()
+
+				// Unauthorized sibling steer & cancel from subagent receive loop.
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    2,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_SteerSubagentRequest{
+						SteerSubagentRequest: &harnesspb.SteerSubagentRequest{SubagentRunId: siblingID, Text: "unauthorized sibling steer"},
+					},
+				})
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    3,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_CancelSubagentRequest{
+						CancelSubagentRequest: &harnesspb.CancelSubagentRequest{SubagentRunId: siblingID, Reason: "unauthorized sibling cancel"},
+					},
+				})
+
+				// Authorized grandchild steer & cancel from subagent receive loop.
+				// Wait deterministically for grandchild RunTurn to be active before steering/cancelling.
+				<-alice1GrandchildStarted
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    4,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_SteerSubagentRequest{
+						SteerSubagentRequest: &harnesspb.SteerSubagentRequest{SubagentRunId: gcID, Text: "legit grandchild steer"},
+					},
+				})
+				select {
+				case txt := <-alice1GrandchildSteered:
+					if txt != "legit grandchild steer" {
+						return fmt.Errorf("unexpected grandchild steer: %q", txt)
+					}
+				case <-time.After(3 * time.Second):
+					return errors.New("timed out waiting for grandchild steer")
+				}
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    5,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_CancelSubagentRequest{
+						CancelSubagentRequest: &harnesspb.CancelSubagentRequest{SubagentRunId: gcID, Reason: "legit grandchild cancel"},
+					},
+				})
+				select {
+				case <-alice1GrandchildCancelled:
+				case <-time.After(3 * time.Second):
+					return errors.New("timed out waiting for grandchild cancel")
+				}
+
+				close(alice1SubStarted)
+				for {
+					cf, err := stream.Recv()
+					if err != nil {
+						return err
+					}
+					if steer := cf.GetSteerTurn(); steer != nil {
+						alice1SubSteered <- steer.GetText()
+					}
+					if cancel := cf.GetCancelTurn(); cancel != nil {
+						alice1SubCancelled <- cancel.GetReason()
+						return stream.Send(&harnesspb.ServerFrame{
+							Seq:    6,
+							TurnId: st.GetTurnId(),
+							Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_CANCELLED}},
+						})
+					}
+				}
+			}
+
+			if strings.HasPrefix(prompt, "Attacker:") {
+				// Payload format: "Attacker:<bobActiveID>|<bobDBID>|<alice1SubID>"
+				parts := strings.Split(strings.TrimPrefix(prompt, "Attacker:"), "|")
+				bobActiveID, bobDBID, alice1SubID := parts[0], parts[1], parts[2]
+				// Attempt unauthorized steer & cancel on Bob's active subagent, Bob's DB-backed
+				// subagent, and Alice's OTHER thread's active subagent!
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_SteerSubagentRequest{
+						SteerSubagentRequest: &harnesspb.SteerSubagentRequest{SubagentRunId: bobActiveID, Text: "hijack bob"},
+					},
+				})
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    2,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_CancelSubagentRequest{
+						CancelSubagentRequest: &harnesspb.CancelSubagentRequest{SubagentRunId: bobActiveID, Reason: "kill bob"},
+					},
+				})
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    3,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_CancelSubagentRequest{
+						CancelSubagentRequest: &harnesspb.CancelSubagentRequest{SubagentRunId: bobDBID, Reason: "kill bob db"},
+					},
+				})
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    4,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_SteerSubagentRequest{
+						SteerSubagentRequest: &harnesspb.SteerSubagentRequest{SubagentRunId: alice1SubID, Text: "hijack other thread"},
+					},
+				})
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq:    5,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_CancelSubagentRequest{
+						CancelSubagentRequest: &harnesspb.CancelSubagentRequest{SubagentRunId: alice1SubID, Reason: "kill other thread"},
+					},
+				})
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    6,
+					TurnId: st.GetTurnId(),
+					Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "attacker done"}},
+				})
+			}
+
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "ok"}},
+			})
+		}
+	}
+
+	// 1. Start Bob's thread and wait for Bob's active child subagent to be running.
+	bobCmd, err := f.rt.Submit(ctx, f.orgID, bobID, chatBob.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Bob parent",
+	})
+	if err != nil {
+		t.Fatalf("Submit(bob): %v", err)
+	}
+	bobActiveSubID := <-bobSubIDCh
+	<-bobSubStarted
+	waitForTurnStatus(t, f.threadsStore, bobCmd.ID, chatBob.ID, "completed")
+
+	// 2. Start Alice Thread 1 (spawns Sub1 + Sibling Sub2 + Grandchild).
+	alice1Cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chatAlice1.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Alice thread 1 parent",
+	})
+	if err != nil {
+		t.Fatalf("Submit(alice1): %v", err)
+	}
+	alice1Sub2ID := <-alice1Sub2IDCh
+	alice1SubID := <-alice1SubIDCh
+	<-alice1SubStarted
+
+	// 3. Run Alice Thread 2 attacker turn trying to steer/cancel Bob's active subagent,
+	//    Bob's DB-backed subagent, and Alice Thread 1's active subagent.
+	attackerCmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chatAlice2.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   fmt.Sprintf("Attacker:%s|%s|%s", bobActiveSubID, dbSubID, alice1SubID),
+	})
+	if err != nil {
+		t.Fatalf("Submit(attacker): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, attackerCmd.ID, chatAlice2.ID, "completed")
+
+	// 4. Verify NONE of the unauthorized targets were steered, cancelled, or modified!
+	if bobSubSteered.Load() || bobSubCancelled.Load() {
+		t.Fatalf("Bob's active subagent must NOT be steered/cancelled by Alice (steered=%v cancelled=%v)", bobSubSteered.Load(), bobSubCancelled.Load())
+	}
+	if alice1SiblingSteered.Load() || alice1SiblingCancelled.Load() {
+		t.Fatalf("Alice's sibling subagent must NOT be steered/cancelled by sibling (steered=%v cancelled=%v)", alice1SiblingSteered.Load(), alice1SiblingCancelled.Load())
+	}
+	dbSubRow, err := f.store.GetSubagentRun(ctx, dbSubID)
+	if err != nil || dbSubRow.Status != "spawning" {
+		t.Fatalf("Bob's DB-backed subagent must remain status=spawning, got %+v err=%v", dbSubRow, err)
+	}
+	activeDBBinding, err := f.store.GetActiveByUID(ctx, dbActorUID)
+	if err != nil || activeDBBinding == nil {
+		t.Fatalf("Bob's DB-backed subagent actor_binding must remain active, got %+v err=%v", activeDBBinding, err)
+	}
+	select {
+	case txt := <-alice1SubSteered:
+		t.Fatalf("Alice Thread 1 child must NOT receive cross-thread steer from Thread 2, got %q", txt)
+	default:
+	}
+
+	// 5. Now let Alice Thread 1 execute its OWN authorized steer & cancel on Sub1!
+	close(attackerCanFinish)
+	waitForTurnStatus(t, f.threadsStore, alice1Cmd.ID, chatAlice1.ID, "completed")
+
+	sub1Row, err := f.store.GetSubagentRun(ctx, alice1SubID)
+	if err != nil || sub1Row.Status != "cancelled" {
+		t.Fatalf("expected Alice's own cancelled subagent status=cancelled, got %+v err=%v", sub1Row, err)
+	}
+
+	// 6. Cleanly release surviving subagents (Bob's child & Alice's sibling) and wait for completion.
+	close(releaseBobSub)
+	close(releaseAlice1Sub2)
+
+	// Wait until Bob's child and Alice's sibling finish and their idle-parent wakeup turns settle cleanly.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		r1, _ := f.store.GetSubagentRun(ctx, bobActiveSubID)
+		r2, _ := f.store.GetSubagentRun(ctx, alice1Sub2ID)
+		if r1 != nil && r1.Status == "completed" && r2 != nil && r2.Status == "completed" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	waitForTurnStatus(t, f.threadsStore, runtime.RuntimeEventID("subagent-wakeup:"+bobActiveSubID), chatBob.ID, "completed")
+	waitForTurnStatus(t, f.threadsStore, runtime.RuntimeEventID("subagent-wakeup:"+alice1Sub2ID), chatAlice1.ID, "completed")
+}
+
+func TestMultiStepTurnPersistsSingleTurnNumberForCollapsing(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var turnCount atomic.Int32
+	var childChatIDVal atomic.Value
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, target string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if strings.Contains(target, "/sub-") {
+			// Multi-step child subagent turn.
+			_ = stream.Send(&harnesspb.ServerFrame{Seq: 1, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "sp1", Delta: "Child step 1..."}}})
+			_ = stream.Send(&harnesspb.ServerFrame{Seq: 2, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_StepCommit{StepCommit: &harnesspb.StepCommit{StepId: "child-s1"}}})
+			_ = stream.Send(&harnesspb.ServerFrame{Seq: 3, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_ToolCallStarted{ToolCallStarted: &harnesspb.ToolCallStarted{CallId: "child-c1", ToolName: "docs_read", ArgumentsJson: `{"id":"1"}`}}})
+			_ = stream.Send(&harnesspb.ServerFrame{Seq: 4, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_ToolCallCompleted{ToolCallCompleted: &harnesspb.ToolCallCompleted{CallId: "child-c1", ResultSummary: "doc body"}}})
+			_ = stream.Send(&harnesspb.ServerFrame{Seq: 5, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "sp2", Delta: "Child final answer."}}})
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    6,
+				TurnId: st.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Child final answer."}},
+			})
+		}
+
+		n := turnCount.Add(1)
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 1, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p1", Delta: fmt.Sprintf("Turn %d step 1...", n)}}})
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 2, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_StepCommit{StepCommit: &harnesspb.StepCommit{StepId: "s1"}}})
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 3, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_ToolCallStarted{ToolCallStarted: &harnesspb.ToolCallStarted{CallId: fmt.Sprintf("call-%d-1", n), ToolName: "docs_read", ArgumentsJson: `{"id":"123"}`}}})
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 4, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_ToolCallCompleted{ToolCallCompleted: &harnesspb.ToolCallCompleted{CallId: fmt.Sprintf("call-%d-1", n), ResultSummary: "ok-1"}}})
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 5, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p2", Delta: fmt.Sprintf("Turn %d step 2...", n)}}})
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 6, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_StepCommit{StepCommit: &harnesspb.StepCommit{StepId: "s2"}}})
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 7, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_ToolCallStarted{ToolCallStarted: &harnesspb.ToolCallStarted{CallId: fmt.Sprintf("call-%d-2", n), ToolName: "docs_search", ArgumentsJson: `{"q":"abc"}`}}})
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 8, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_ToolCallCompleted{ToolCallCompleted: &harnesspb.ToolCallCompleted{CallId: fmt.Sprintf("call-%d-2", n), ResultSummary: "ok-2"}}})
+		if n == 1 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    9,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "req-multi-step-sub",
+						Role:      "Multi-Step Child",
+						Prompt:    "Do multi-step work",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			})
+			cf1, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			childChatIDVal.Store(cf1.GetSubagentSpawned().GetChildChatId())
+			if _, err := stream.Recv(); err != nil { // terminal SubagentUpdate
+				return err
+			}
+		}
+		_ = stream.Send(&harnesspb.ServerFrame{Seq: 10, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p3", Delta: fmt.Sprintf("Turn %d final answer.", n)}}})
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    11,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: fmt.Sprintf("Turn %d final answer.", n)}},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	type persistedEv struct {
+		evType string
+		turn   int
+		step   int
+	}
+	loadEvents := func(chatID string) []persistedEv {
+		t.Helper()
+		rows, err := f.pool.Query(ctx, `
+			SELECT type,
+			       COALESCE((payload->>'turn')::int, -1),
+			       COALESCE((payload->>'step')::int, -1)
+			FROM thread_events
+			WHERE chat_id = $1::uuid
+			  AND type IN ('assistant_message', 'tool_result')
+			ORDER BY seq ASC
+		`, chatID)
+		if err != nil {
+			t.Fatalf("query thread_events: %v", err)
+		}
+		defer rows.Close()
+		var out []persistedEv
+		for rows.Next() {
+			var e persistedEv
+			if err := rows.Scan(&e.evType, &e.turn, &e.step); err != nil {
+				t.Fatalf("scan thread_event: %v", err)
+			}
+			out = append(out, e)
+		}
+		return out
+	}
+
+	// Turn 1: all 7 persisted events (step1, tool1 call, tool1 result, step2, tool2 call, tool2 result, final)
+	// MUST share turn == 1 with cleanly incrementing steps [1, 1, 1, 2, 2, 2, 3].
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "First multi-step turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit 1: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+
+	evs1 := loadEvents(chat.ID)
+	wantSteps := []int{1, 1, 1, 2, 2, 2, 3}
+	if len(evs1) != len(wantSteps) {
+		t.Fatalf("turn 1: expected %d assistant/tool events, got %d: %+v", len(wantSteps), len(evs1), evs1)
+	}
+	for i, ev := range evs1 {
+		if ev.turn != 1 {
+			t.Fatalf("turn 1 event[%d] (%s): expected turn=1, got turn=%d (all=%+v)", i, ev.evType, ev.turn, evs1)
+		}
+		if ev.step != wantSteps[i] {
+			t.Fatalf("turn 1 event[%d] (%s): expected step=%d, got step=%d (all=%+v)", i, ev.evType, wantSteps[i], ev.step, evs1)
+		}
+	}
+
+	// Child subagent chat: all 4 events (step1, tool call, tool result, final) MUST share turn == 1
+	// with steps [1, 1, 1, 2].
+	childChatID, _ := childChatIDVal.Load().(string)
+	if childChatID == "" {
+		t.Fatal("expected childChatID to be captured")
+	}
+	childEvs := loadEvents(childChatID)
+	wantChildSteps := []int{1, 1, 1, 2}
+	if len(childEvs) != len(wantChildSteps) {
+		t.Fatalf("child turn: expected %d assistant/tool events, got %d: %+v", len(wantChildSteps), len(childEvs), childEvs)
+	}
+	for i, ev := range childEvs {
+		if ev.turn != 1 {
+			t.Fatalf("child event[%d] (%s): expected turn=1, got turn=%d (all=%+v)", i, ev.evType, ev.turn, childEvs)
+		}
+		if ev.step != wantChildSteps[i] {
+			t.Fatalf("child event[%d] (%s): expected step=%d, got step=%d (all=%+v)", i, ev.evType, wantChildSteps[i], ev.step, childEvs)
+		}
+	}
+
+	// Turn 2 on the same chat: all 7 new events MUST share turn == 2 with steps [1, 1, 1, 2, 2, 2, 3].
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Second multi-step turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit 2: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+
+	allEvs := loadEvents(chat.ID)
+	if len(allEvs) != 2*len(wantSteps) {
+		t.Fatalf("expected %d total events across 2 turns, got %d: %+v", 2*len(wantSteps), len(allEvs), allEvs)
+	}
+	for i, ev := range allEvs[len(wantSteps):] {
+		if ev.turn != 2 {
+			t.Fatalf("turn 2 event[%d] (%s): expected turn=2, got turn=%d (all=%+v)", i, ev.evType, ev.turn, allEvs)
+		}
+		if ev.step != wantSteps[i] {
+			t.Fatalf("turn 2 event[%d] (%s): expected step=%d, got step=%d (all=%+v)", i, ev.evType, wantSteps[i], ev.step, allEvs)
+		}
+	}
+}

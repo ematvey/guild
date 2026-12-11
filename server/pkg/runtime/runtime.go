@@ -1184,7 +1184,7 @@ func (r *Runtime) recoverRunningTurn(cmd *AdmittedTurn) {
 		return
 	}
 	if cmd.StopRequested {
-		r.settleTurn(r.ctx, cmd, nil, "", turnOutcome{
+		r.settleTurn(r.ctx, cmd, nil, "", 0, turnOutcome{
 			Status:      "cancelled",
 			RunStatus:   "cancelled",
 			Interrupted: true,
@@ -1242,6 +1242,7 @@ type turnOutcome struct {
 	RunStatus    string // "succeeded" | "failed" | "cancelled"
 	FinalText    string
 	Reasoning    string
+	FinalStep    int
 	ErrorCode    string
 	ErrorMessage string
 	Failed       bool
@@ -1290,11 +1291,14 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	if !isRecovery && (cmd.Kind == "user_message" || cmd.Kind == "headless_run") {
 		r.persistUserMessage(turnCtx, cmd, attachments)
 	}
+	// Allocate turnNum ONCE per turn so intermediate step/tool events and final settled
+	// assistant_message share the exact same turn number.
+	turnNum := r.nextTurnNumber(turnCtx, cmd.ChatID)
 
 	// 3. Resolve Profile, Harness, and Principal.
 	binding, err := r.store.GetChatBinding(turnCtx, cmd.ChatID)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, nil, "", turnOutcome{
+		r.settleTurn(r.ctx, cmd, nil, "", turnNum, turnOutcome{
 			Status: "failed", RunStatus: "failed", Failed: true,
 			ErrorMessage: fmt.Sprintf("load thread binding: %v", err),
 		}, usageAccumulator{})
@@ -1302,7 +1306,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	}
 	profile, err := r.resolveProfileForTurn(turnCtx, cmd, binding)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, nil, "", turnOutcome{
+		r.settleTurn(r.ctx, cmd, nil, "", turnNum, turnOutcome{
 			Status: "failed", RunStatus: "failed", Failed: true,
 			ErrorMessage: err.Error(),
 		}, usageAccumulator{})
@@ -1310,7 +1314,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	}
 	harness, err := r.store.GetHarnessByID(turnCtx, profile.HarnessID)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, profile, "", turnOutcome{
+		r.settleTurn(r.ctx, cmd, profile, "", turnNum, turnOutcome{
 			Status: "failed", RunStatus: "failed", Failed: true,
 			ErrorMessage: fmt.Sprintf("resolve harness: %v", err),
 		}, usageAccumulator{})
@@ -1321,7 +1325,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	turn.profile = profile
 	turn.harness = harness
 	turn.principal = principal
-	turn.toolAllowlist = append([]string(nil), profile.MCPPolicy.ToolAllowlist...)
+	turn.toolAllowlist = narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
 
 	// 4. Provision or reuse Substrate Actor (persisting actor_bindings inside OnCreated BEFORE egress & Resume).
 	// If an unattended Routine turn targets a different Profile than the delivery Thread's bound Profile,
@@ -1337,7 +1341,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		actorUID, actorName, restoredFromTranscript, err = r.ensureThreadActor(turnCtx, binding, profile, harness, principal)
 	}
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, profile, "", turnOutcome{
+		r.settleTurn(r.ctx, cmd, profile, "", turnNum, turnOutcome{
 			Status: "failed", RunStatus: "failed", Failed: true,
 			ErrorMessage: fmt.Sprintf("provision substrate actor: %v", err),
 		}, usageAccumulator{})
@@ -1358,7 +1362,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	// 5. Dial Harness over atenet-router and call idempotent ConfigureSession.
 	client, dialCtx, err := r.subMgr.DialHarness(turnCtx, r.cfg.Atespace, actorName)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, profile, actorUID, turnOutcome{
+		r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
 			Status: "failed", RunStatus: "failed", Failed: true,
 			ErrorMessage: fmt.Sprintf("dial harness: %v", err),
 		}, usageAccumulator{})
@@ -1369,7 +1373,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	cfgReq := r.buildConfigureSessionRequest(turnCtx, cmd.OrgID, cmd.ChatID, actorUID, profile, harness, 0)
 	cfgResp, err := client.ConfigureSession(dialCtx, cfgReq)
 	if err != nil {
-		r.settleTurn(r.ctx, cmd, profile, actorUID, turnOutcome{
+		r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
 			Status: "failed", RunStatus: "failed", Failed: true,
 			ErrorMessage: fmt.Sprintf("configure session: %v", err),
 		}, usageAccumulator{})
@@ -1410,7 +1414,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		})
 		if err != nil {
 			// Fail-closed hook rejected turn admission.
-			r.settleTurn(r.ctx, cmd, profile, actorUID, turnOutcome{
+			r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
 				Status: "failed", RunStatus: "failed", Failed: true,
 				ErrorMessage: err.Error(),
 			}, usageAccumulator{})
@@ -1438,7 +1442,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	}
 
 	// 7. Execute bidirectional RunTurn stream (with automatic reconnect on transient drops).
-	outcome, usage := r.runTurnStream(turn, client, dialCtx, cfgReq, startFrame)
+	outcome, usage := r.runTurnStream(turn, turnNum, client, dialCtx, cfgReq, startFrame)
 
 	// 8. If cancelled or failed, cascade cancellation to any active subagents before settling.
 	if outcome.Failed || outcome.Interrupted {
@@ -1453,7 +1457,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	}
 
 	// 9. Persist durable settlement (thread_events, agent_runs, usage_events, FinishCommand).
-	r.settleTurn(r.ctx, cmd, profile, actorUID, outcome, usage)
+	r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, outcome, usage)
 
 	// 10. Post-commit async actions: after_turn retain hooks, title generation, turnEnded callback.
 	if !outcome.Failed && !outcome.Interrupted && hooksCfg != nil {
@@ -1487,6 +1491,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 
 func (r *Runtime) runTurnStream(
 	turn *activeTurn,
+	turnNum int,
 	client harnesspb.HarnessServiceClient,
 	dialCtx context.Context,
 	cfgReq *harnesspb.ConfigureSessionRequest,
@@ -1498,12 +1503,19 @@ func (r *Runtime) runTurnStream(
 		currentText     strings.Builder
 		currentThinking strings.Builder
 		thinkingAllowed = turn.harness == nil || turn.harness.Capabilities.HarnessID == "" || turn.harness.Capabilities.SupportsThinking
-		turnNum         = r.nextTurnNumber(turn.ctx, turn.cmd.ChatID)
 		stepIndex       = 0
+		maxStep         = 0
 		toolNames       = make(map[string]string)
+		toolSteps       = make(map[string]int)
 		completed       *harnesspb.TurnCompleted
 		streamErr       error
 	)
+	finalStep := func() int {
+		if maxStep > 0 {
+			return maxStep + 1
+		}
+		return 0
+	}
 
 	openStream := func(resumeSeq uint64) (harnesspb.HarnessService_RunTurnClient, error) {
 		stream, err := client.RunTurn(dialCtx)
@@ -1553,6 +1565,7 @@ func (r *Runtime) runTurnStream(
 					RunStatus:   "cancelled",
 					FinalText:   currentText.String(),
 					Reasoning:   currentThinking.String(),
+					FinalStep:   finalStep(),
 					Interrupted: true,
 				}, usage
 			}
@@ -1564,7 +1577,7 @@ func (r *Runtime) runTurnStream(
 					"attempt", reconnectAttempts, "after_seq", lastSeq, "err", recvErr)
 
 				if !sleepWithContext(turn.ctx, backoff) {
-					return turnOutcome{Status: "cancelled", RunStatus: "cancelled", Interrupted: true}, usage
+					return turnOutcome{Status: "cancelled", RunStatus: "cancelled", FinalStep: finalStep(), Interrupted: true}, usage
 				}
 				backoff = min(backoff*2, maxStreamReconnectBackoff)
 
@@ -1642,6 +1655,9 @@ func (r *Runtime) runTurnStream(
 
 		case *harnesspb.ServerFrame_StepCommit:
 			stepIndex++
+			if stepIndex > maxStep {
+				maxStep = stepIndex
+			}
 			stepID := ev.StepCommit.GetStepId()
 			if stepID == "" {
 				stepID = fmt.Sprintf("step-%d", stepIndex)
@@ -1649,7 +1665,7 @@ func (r *Runtime) runTurnStream(
 			txt := currentText.String()
 			thk := currentThinking.String()
 			if txt != "" || thk != "" {
-				r.persistStepMessage(turn.ctx, turn.cmd, turnNum, stepID, thk, txt)
+				r.persistStepMessage(turn.ctx, turn.cmd, turnNum, stepIndex, stepID, thk, txt)
 				currentText.Reset()
 				currentThinking.Reset()
 				r.resetLiveTextBuffers(turn.cmd.ChatID, turn.cmd.ID)
@@ -1659,8 +1675,16 @@ func (r *Runtime) runTurnStream(
 		case *harnesspb.ServerFrame_ToolCallStarted:
 			tc := ev.ToolCallStarted
 			toolNames[tc.GetCallId()] = tc.GetToolName()
+			toolStep := stepIndex
+			if toolStep == 0 {
+				toolStep = 1
+			}
+			if toolStep > maxStep {
+				maxStep = toolStep
+			}
+			toolSteps[tc.GetCallId()] = toolStep
 			argsJSON := canonicalArgsJSON(tc.GetArgumentsJson())
-			r.persistToolCallStarted(turn.ctx, turn.cmd, turnNum, tc.GetCallId(), tc.GetToolName(), argsJSON)
+			r.persistToolCallStarted(turn.ctx, turn.cmd, turnNum, toolStep, tc.GetCallId(), tc.GetToolName(), argsJSON)
 			if r.streamSink != nil {
 				r.streamSink.OnLiveToolStarted(turn.cmd.ChatID, turn.cmd.ID, tc.GetCallId(), tc.GetToolName(), argsJSON, toolExecutorFor(tc.GetToolName()))
 			}
@@ -1680,7 +1704,14 @@ func (r *Runtime) runTurnStream(
 		case *harnesspb.ServerFrame_ToolCallCompleted:
 			tc := ev.ToolCallCompleted
 			name := toolNames[tc.GetCallId()]
-			r.persistToolCallCompleted(turn.ctx, turn.cmd, turnNum, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
+			toolStep := toolSteps[tc.GetCallId()]
+			if toolStep == 0 {
+				toolStep = stepIndex
+				if toolStep == 0 {
+					toolStep = 1
+				}
+			}
+			r.persistToolCallCompleted(turn.ctx, turn.cmd, turnNum, toolStep, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
 			if r.streamSink != nil {
 				r.streamSink.OnLiveToolCompleted(turn.cmd.ChatID, turn.cmd.ID, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
 			}
@@ -1711,12 +1742,10 @@ func (r *Runtime) runTurnStream(
 			r.handleSpawnSubagent(turn, ev.SpawnSubagentRequest)
 
 		case *harnesspb.ServerFrame_SteerSubagentRequest:
-			req := ev.SteerSubagentRequest
-			_ = r.SteerSubagent(turn.ctx, req.GetSubagentRunId(), req.GetText())
+			r.handleHarnessSteerSubagent(turn.ctx, turn, ev.SteerSubagentRequest)
 
 		case *harnesspb.ServerFrame_CancelSubagentRequest:
-			req := ev.CancelSubagentRequest
-			_ = r.CancelSubagent(turn.ctx, req.GetSubagentRunId(), req.GetReason())
+			r.handleHarnessCancelSubagent(turn.ctx, turn, ev.CancelSubagentRequest)
 
 		case *harnesspb.ServerFrame_ContextOccupancy:
 			occ := ev.ContextOccupancy
@@ -1775,6 +1804,7 @@ func (r *Runtime) runTurnStream(
 			return turnOutcome{
 				Status: "cancelled", RunStatus: "cancelled",
 				FinalText: currentText.String(), Reasoning: currentThinking.String(),
+				FinalStep:   finalStep(),
 				Interrupted: true,
 			}, usage
 		}
@@ -1785,6 +1815,7 @@ func (r *Runtime) runTurnStream(
 		return turnOutcome{
 			Status: "failed", RunStatus: "failed", Failed: true,
 			FinalText: currentText.String(), Reasoning: currentThinking.String(),
+			FinalStep:    finalStep(),
 			ErrorMessage: errMsg,
 		}, usage
 	}
@@ -1799,6 +1830,7 @@ func (r *Runtime) runTurnStream(
 		RunStatus:    "succeeded",
 		FinalText:    finalText,
 		Reasoning:    currentThinking.String(),
+		FinalStep:    finalStep(),
 		ErrorCode:    completed.GetErrorCode(),
 		ErrorMessage: completed.GetErrorMessage(),
 	}
@@ -2255,10 +2287,7 @@ func (r *Runtime) ensureThreadActor(
 	}
 	chatIDCopy := binding.ChatID
 	profIDCopy := profile.ID
-	var allowlist []string
-	if len(profile.MCPPolicy.ToolAllowlist) > 0 {
-		allowlist = append([]string(nil), profile.MCPPolicy.ToolAllowlist...)
-	}
+	allowlist := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
 
 	var createdActorUID string
 	var chatBound bool
@@ -2346,10 +2375,7 @@ func (r *Runtime) provisionEphemeralActor(
 	}
 	chatIDCopy := binding.ChatID
 	profIDCopy := profile.ID
-	var allowlist []string
-	if len(profile.MCPPolicy.ToolAllowlist) > 0 {
-		allowlist = append([]string(nil), profile.MCPPolicy.ToolAllowlist...)
-	}
+	allowlist := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
 	var createdActorUID string
 	handle, err := r.subMgr.ProvisionActor(ctx, substrate.ActorSpec{
 		Atespace:     atespace,
@@ -2408,43 +2434,53 @@ func (r *Runtime) buildConfigureSessionRequest(
 		}
 	}
 
+	effectiveAllowed := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
+	var extraServerAllowed []string
+	if isDenyAllToolAllowlist(effectiveAllowed) {
+		extraServerAllowed = []string{DenyAllToolAllowlistSentinel}
+	}
+
 	mcpServers := []*harnesspb.McpServerConfig{
 		{
 			Name:                  "guild-gateway",
 			Url:                   r.cfg.GatewayMCPURL,
 			Headers:               map[string]string{"Authorization": "actor"},
 			ApprovalRequiredTools: append([]string(nil), profile.MCPPolicy.ApprovalRequiredTools...),
-			AllowedTools:          append([]string(nil), profile.MCPPolicy.ToolAllowlist...),
+			AllowedTools:          append([]string(nil), effectiveAllowed...),
 		},
 	}
 	includeHistory := profile.MCPPolicy.IncludeGuildHistoryTools == nil || *profile.MCPPolicy.IncludeGuildHistoryTools
 	if includeHistory && r.cfg.GuildToolsMCPURL != "" {
 		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
-			Name:    "guild-tools",
-			Url:     r.cfg.GuildToolsMCPURL,
-			Headers: map[string]string{"Authorization": "actor"},
+			Name:         "guild-tools",
+			Url:          r.cfg.GuildToolsMCPURL,
+			Headers:      map[string]string{"Authorization": "actor"},
+			AllowedTools: append([]string(nil), extraServerAllowed...),
 		})
 	}
 	includeMachine := profile.MCPPolicy.IncludeMachineTools == nil || *profile.MCPPolicy.IncludeMachineTools
 	if includeMachine && r.cfg.MachineToolsMCPURL != "" {
 		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
-			Name:    "guild-machine",
-			Url:     r.cfg.MachineToolsMCPURL,
-			Headers: map[string]string{"Authorization": "actor"},
+			Name:         "guild-machine",
+			Url:          r.cfg.MachineToolsMCPURL,
+			Headers:      map[string]string{"Authorization": "actor"},
+			AllowedTools: append([]string(nil), extraServerAllowed...),
 		})
 	}
 	if includeMachine && r.cfg.MachineWriteToolsMCPURL != "" {
 		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
-			Name:    "guild-machine-write",
-			Url:     r.cfg.MachineWriteToolsMCPURL,
-			Headers: map[string]string{"Authorization": "actor"},
+			Name:         "guild-machine-write",
+			Url:          r.cfg.MachineWriteToolsMCPURL,
+			Headers:      map[string]string{"Authorization": "actor"},
+			AllowedTools: append([]string(nil), extraServerAllowed...),
 		})
 	}
 	if r.cfg.PersonalMCPURL != "" {
 		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
-			Name:    "guild-personal",
-			Url:     r.cfg.PersonalMCPURL,
-			Headers: map[string]string{"Authorization": "actor"},
+			Name:         "guild-personal",
+			Url:          r.cfg.PersonalMCPURL,
+			Headers:      map[string]string{"Authorization": "actor"},
+			AllowedTools: append([]string(nil), extraServerAllowed...),
 		})
 	}
 
@@ -2514,9 +2550,12 @@ func (r *Runtime) persistUserMessage(ctx context.Context, cmd *AdmittedTurn, all
 	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, cmd.ID, "user_message", payload)
 }
 
-func (r *Runtime) persistStepMessage(ctx context.Context, cmd *AdmittedTurn, turnNum int, stepID, thinking, text string) {
+func (r *Runtime) persistStepMessage(ctx context.Context, cmd *AdmittedTurn, turnNum, stepNum int, stepID, thinking, text string) {
 	if r.threadsStore == nil || (thinking == "" && text == "") {
 		return
+	}
+	if stepNum <= 0 {
+		stepNum = 1
 	}
 	blocks := make([]map[string]any, 0, 2)
 	if thinking != "" {
@@ -2529,22 +2568,25 @@ func (r *Runtime) persistStepMessage(ctx context.Context, cmd *AdmittedTurn, tur
 	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, evID, "assistant_message", map[string]any{
 		"type":   "assistant_message",
 		"turn":   turnNum,
-		"step":   1,
+		"step":   stepNum,
 		"blocks": blocks,
 		"usage":  map[string]any{"tokens_in": 0, "tokens_out": 0, "cost_usd": 0},
 		"model":  "",
 	})
 }
 
-func (r *Runtime) persistToolCallStarted(ctx context.Context, cmd *AdmittedTurn, turnNum int, callID, name, argsJSON string) {
+func (r *Runtime) persistToolCallStarted(ctx context.Context, cmd *AdmittedTurn, turnNum, stepNum int, callID, name, argsJSON string) {
 	if r.threadsStore == nil || callID == "" {
 		return
+	}
+	if stepNum <= 0 {
+		stepNum = 1
 	}
 	evID := RuntimeEventID("tool_call:" + cmd.ID + ":" + callID)
 	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, evID, "assistant_message", map[string]any{
 		"type": "assistant_message",
 		"turn": turnNum,
-		"step": 1,
+		"step": stepNum,
 		"blocks": []map[string]any{{
 			"type":      "tool_call",
 			"id":        callID,
@@ -2556,15 +2598,18 @@ func (r *Runtime) persistToolCallStarted(ctx context.Context, cmd *AdmittedTurn,
 	})
 }
 
-func (r *Runtime) persistToolCallCompleted(ctx context.Context, cmd *AdmittedTurn, turnNum int, callID, name, content string, isError bool) {
+func (r *Runtime) persistToolCallCompleted(ctx context.Context, cmd *AdmittedTurn, turnNum, stepNum int, callID, name, content string, isError bool) {
 	if r.threadsStore == nil || callID == "" {
 		return
+	}
+	if stepNum <= 0 {
+		stepNum = 1
 	}
 	evID := RuntimeEventID("tool_result:" + cmd.ID + ":" + callID)
 	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, evID, "tool_result", map[string]any{
 		"type":     "tool_result",
 		"turn":     turnNum,
-		"step":     1,
+		"step":     stepNum,
 		"call_id":  callID,
 		"name":     name,
 		"content":  content,
@@ -2670,11 +2715,14 @@ func (r *Runtime) settleTurn(
 	cmd *AdmittedTurn,
 	profile *ProfileRow,
 	actorUID string,
+	turnNum int,
 	outcome turnOutcome,
 	usage usageAccumulator,
 ) {
 	resultEventID := RuntimeEventID("result:" + cmd.ID)
-	turnNum := r.nextTurnNumber(ctx, cmd.ChatID)
+	if turnNum <= 0 {
+		turnNum = r.nextTurnNumber(ctx, cmd.ChatID)
+	}
 	profileID := ""
 	if profile != nil {
 		profileID = profile.ID
@@ -2740,7 +2788,7 @@ func (r *Runtime) settleTurn(
 			ev := map[string]any{
 				"type":   "assistant_message",
 				"turn":   turnNum,
-				"step":   0,
+				"step":   outcome.FinalStep,
 				"blocks": blocks,
 				"usage":  usageMap,
 				"model":  usage.Model,

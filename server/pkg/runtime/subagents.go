@@ -129,13 +129,12 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	}
 
 	var parentTurnPtr, parentSubPtr *string
-	if crypto.IsUUID(parentTurn.cmd.ID) {
-		pt := parentTurn.cmd.ID
-		parentTurnPtr = &pt
-	}
 	if parentTurn.subagentRunID != "" {
 		ps := parentTurn.subagentRunID
 		parentSubPtr = &ps
+	} else if crypto.IsUUID(parentTurn.cmd.ID) {
+		pt := parentTurn.cmd.ID
+		parentTurnPtr = &pt
 	}
 	profID := targetProfile.ID
 	reqIDCopy := reqID
@@ -416,6 +415,7 @@ func (r *Runtime) runSubagentExecution(
 
 	// Persist initial user_message prompt on child Thread.
 	r.persistUserMessage(subCtx, childCmd, nil)
+	childTurnNum := r.nextTurnNumber(subCtx, childChatID)
 
 	// Dial child Actor and ConfigureSession.
 	client, dialCtx, err := r.subMgr.DialHarness(subCtx, handle.Atespace, handle.Name)
@@ -473,9 +473,11 @@ func (r *Runtime) runSubagentExecution(
 		currentText     strings.Builder
 		currentThinking strings.Builder
 		toolNames       = make(map[string]string)
+		toolSteps       = make(map[string]int)
 		artifacts       []*harnesspb.ArtifactRef
 		completed       *harnesspb.TurnCompleted
 		stepIndex       = 0
+		maxStep         = 0
 		recvErr         error
 	)
 
@@ -536,11 +538,14 @@ func (r *Runtime) runSubagentExecution(
 
 		case *harnesspb.ServerFrame_StepCommit:
 			stepIndex++
+			if stepIndex > maxStep {
+				maxStep = stepIndex
+			}
 			stepID := ev.StepCommit.GetStepId()
 			if stepID == "" {
 				stepID = fmt.Sprintf("step-%d", stepIndex)
 			}
-			r.persistStepMessage(subCtx, childCmd, 1, stepID, currentThinking.String(), currentText.String())
+			r.persistStepMessage(subCtx, childCmd, childTurnNum, stepIndex, stepID, currentThinking.String(), currentText.String())
 			currentText.Reset()
 			currentThinking.Reset()
 			r.resetLiveTextBuffers(childChatID, childCmdID)
@@ -548,8 +553,16 @@ func (r *Runtime) runSubagentExecution(
 		case *harnesspb.ServerFrame_ToolCallStarted:
 			tc := ev.ToolCallStarted
 			toolNames[tc.GetCallId()] = tc.GetToolName()
+			toolStep := stepIndex
+			if toolStep == 0 {
+				toolStep = 1
+			}
+			if toolStep > maxStep {
+				maxStep = toolStep
+			}
+			toolSteps[tc.GetCallId()] = toolStep
 			argsJSON := canonicalArgsJSON(tc.GetArgumentsJson())
-			r.persistToolCallStarted(subCtx, childCmd, 1, tc.GetCallId(), tc.GetToolName(), argsJSON)
+			r.persistToolCallStarted(subCtx, childCmd, childTurnNum, toolStep, tc.GetCallId(), tc.GetToolName(), argsJSON)
 			if r.streamSink != nil {
 				r.streamSink.OnLiveToolStarted(childChatID, childCmdID, tc.GetCallId(), tc.GetToolName(), argsJSON, toolExecutorFor(tc.GetToolName()))
 			}
@@ -565,7 +578,14 @@ func (r *Runtime) runSubagentExecution(
 		case *harnesspb.ServerFrame_ToolCallCompleted:
 			tc := ev.ToolCallCompleted
 			name := toolNames[tc.GetCallId()]
-			r.persistToolCallCompleted(subCtx, childCmd, 1, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
+			toolStep := toolSteps[tc.GetCallId()]
+			if toolStep == 0 {
+				toolStep = stepIndex
+				if toolStep == 0 {
+					toolStep = 1
+				}
+			}
+			r.persistToolCallCompleted(subCtx, childCmd, childTurnNum, toolStep, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
 			if r.streamSink != nil {
 				r.streamSink.OnLiveToolCompleted(childChatID, childCmdID, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
 			}
@@ -585,10 +605,10 @@ func (r *Runtime) runSubagentExecution(
 			r.handleSpawnSubagent(childTurn, ev.SpawnSubagentRequest)
 
 		case *harnesspb.ServerFrame_SteerSubagentRequest:
-			_ = r.SteerSubagent(subCtx, ev.SteerSubagentRequest.GetSubagentRunId(), ev.SteerSubagentRequest.GetText())
+			r.handleHarnessSteerSubagent(subCtx, childTurn, ev.SteerSubagentRequest)
 
 		case *harnesspb.ServerFrame_CancelSubagentRequest:
-			_ = r.CancelSubagent(subCtx, ev.CancelSubagentRequest.GetSubagentRunId(), ev.CancelSubagentRequest.GetReason())
+			r.handleHarnessCancelSubagent(subCtx, childTurn, ev.CancelSubagentRequest)
 
 		case *harnesspb.ServerFrame_UsageReport:
 			usage.add(ev.UsageReport)
@@ -655,10 +675,14 @@ func (r *Runtime) runSubagentExecution(
 			if finalOutput != "" {
 				blocks = append(blocks, map[string]any{"type": "text", "text": finalOutput})
 			}
+			finalStep := 0
+			if maxStep > 0 {
+				finalStep = maxStep + 1
+			}
 			_, _, _ = r.threadsStore.AppendEvent(context.Background(), childChatID, evID, "assistant_message", map[string]any{
 				"type":   "assistant_message",
-				"turn":   1,
-				"step":   0,
+				"turn":   childTurnNum,
+				"step":   finalStep,
 				"blocks": blocks,
 				"model":  usage.Model,
 			})
@@ -919,14 +943,182 @@ func principalSatisfiesRoles(p PrincipalInfo, allowedRoles []string) bool {
 	return false
 }
 
+// DenyAllToolAllowlistSentinel is persisted on actor_bindings.tool_allowlist and
+// subagent_runs.tool_allowlist whenever allowlist narrowing produces an empty
+// intersection, preserving fail-closed deny-all semantics instead of widening to
+// an empty (unrestricted) allowlist.
+const DenyAllToolAllowlistSentinel = "__guild_deny_all__"
+
+func callerChatID(caller *activeTurn) string {
+	if caller == nil || caller.cmd == nil {
+		return ""
+	}
+	return caller.cmd.ChatID
+}
+
+func callerSubagentID(caller *activeTurn) string {
+	if caller == nil {
+		return ""
+	}
+	return caller.subagentRunID
+}
+
+// authorizeHarnessSubagentControl verifies that a harness-supplied subagent_run_id
+// belongs to the caller's organization, owning member, and thread/subagent tree before
+// forwarding steer or cancel controls.
+func (r *Runtime) authorizeHarnessSubagentControl(ctx context.Context, caller *activeTurn, subagentRunID string) error {
+	if caller == nil || caller.cmd == nil {
+		return ErrForbidden("caller turn context is unavailable")
+	}
+	subagentRunID = strings.TrimSpace(subagentRunID)
+	if !crypto.IsUUID(subagentRunID) {
+		return ErrBadRequest("invalid subagent_run_id")
+	}
+	callerRootChatID := caller.rootParentChatID
+	if callerRootChatID == "" {
+		callerRootChatID = caller.cmd.ChatID
+	}
+
+	// Fast check against in-memory active subagents if present.
+	r.activeMu.RLock()
+	activeTarget := r.activeSubagents[subagentRunID]
+	r.activeMu.RUnlock()
+	if activeTarget != nil {
+		if activeTarget.cmd == nil ||
+			activeTarget.cmd.OrgID != caller.cmd.OrgID ||
+			activeTarget.cmd.UserID != caller.cmd.UserID ||
+			activeTarget.rootParentChatID != callerRootChatID {
+			return ErrForbidden("subagent does not belong to caller thread tree")
+		}
+	}
+
+	// Authoritative check against persisted subagent_runs and owning thread bindings
+	// (covers both active subagents and DB-backed spawning/lingering rows).
+	subRun, err := r.store.GetSubagentRun(ctx, subagentRunID)
+	if err != nil {
+		return err
+	}
+	if subRun.OrgID != caller.cmd.OrgID || subRun.ParentChatID != callerRootChatID {
+		return ErrForbidden("subagent does not belong to caller thread tree")
+	}
+	parentBinding, err := r.store.GetChatBinding(ctx, subRun.ParentChatID)
+	if err != nil || parentBinding == nil {
+		return ErrForbidden("subagent parent thread unavailable")
+	}
+	if parentBinding.OrgID != caller.cmd.OrgID || parentBinding.UserID != caller.cmd.UserID {
+		return ErrForbidden("subagent does not belong to caller member")
+	}
+	if subRun.ChildChatID != nil && *subRun.ChildChatID != "" {
+		childBinding, err := r.store.GetChatBinding(ctx, *subRun.ChildChatID)
+		if err != nil || childBinding == nil || childBinding.OrgID != caller.cmd.OrgID || childBinding.UserID != caller.cmd.UserID {
+			return ErrForbidden("subagent child thread does not belong to caller member")
+		}
+	}
+
+	// When the caller is itself a subagent, require strict descendant ancestry via
+	// parent_subagent_id so sibling or ancestor subagents cannot be controlled.
+	if caller.subagentRunID != "" {
+		if subRun.ID == caller.subagentRunID {
+			return ErrForbidden("subagent cannot control itself")
+		}
+		cur := subRun
+		isDescendant := false
+		visited := map[string]struct{}{cur.ID: {}}
+		for cur.ParentSubagentID != nil && *cur.ParentSubagentID != "" {
+			parentID := *cur.ParentSubagentID
+			if parentID == caller.subagentRunID {
+				isDescendant = true
+				break
+			}
+			if _, seen := visited[parentID]; seen {
+				break
+			}
+			visited[parentID] = struct{}{}
+			next, err := r.store.GetSubagentRun(ctx, parentID)
+			if err != nil || next == nil || next.OrgID != caller.cmd.OrgID || next.ParentChatID != callerRootChatID {
+				break
+			}
+			cur = next
+		}
+		if !isDescendant {
+			return ErrForbidden("subagent is not a descendant of caller subagent")
+		}
+	}
+
+	return nil
+}
+
+func (r *Runtime) handleHarnessSteerSubagent(ctx context.Context, caller *activeTurn, req *harnesspb.SteerSubagentRequest) {
+	if req == nil {
+		return
+	}
+	subID := strings.TrimSpace(req.GetSubagentRunId())
+	if err := r.authorizeHarnessSubagentControl(ctx, caller, subID); err != nil {
+		r.logger.Warn("rejected unauthorized harness steer_subagent request",
+			"caller_chat_id", callerChatID(caller),
+			"caller_subagent_id", callerSubagentID(caller),
+			"target_subagent_id", subID,
+			"err", err,
+		)
+		return
+	}
+	if err := r.SteerSubagent(ctx, subID, req.GetText()); err != nil {
+		r.logger.Warn("harness steer_subagent failed",
+			"caller_chat_id", callerChatID(caller),
+			"caller_subagent_id", callerSubagentID(caller),
+			"target_subagent_id", subID,
+			"err", err,
+		)
+	}
+}
+
+func (r *Runtime) handleHarnessCancelSubagent(ctx context.Context, caller *activeTurn, req *harnesspb.CancelSubagentRequest) {
+	if req == nil {
+		return
+	}
+	subID := strings.TrimSpace(req.GetSubagentRunId())
+	if err := r.authorizeHarnessSubagentControl(ctx, caller, subID); err != nil {
+		r.logger.Warn("rejected unauthorized harness cancel_subagent request",
+			"caller_chat_id", callerChatID(caller),
+			"caller_subagent_id", callerSubagentID(caller),
+			"target_subagent_id", subID,
+			"err", err,
+		)
+		return
+	}
+	if err := r.CancelSubagent(ctx, subID, req.GetReason()); err != nil {
+		r.logger.Warn("harness cancel_subagent failed",
+			"caller_chat_id", callerChatID(caller),
+			"caller_subagent_id", callerSubagentID(caller),
+			"target_subagent_id", subID,
+			"err", err,
+		)
+	}
+}
+
+func isDenyAllToolAllowlist(allowlist []string) bool {
+	for _, entry := range allowlist {
+		if strings.TrimSpace(entry) == DenyAllToolAllowlistSentinel {
+			return true
+		}
+	}
+	return false
+}
+
 // narrowToolAllowlist computes the strict set intersection across non-empty allowlist layers
 // so a child subagent can never widen privileges beyond its parent or target profile.
+// If any input layer contains DenyAllToolAllowlistSentinel or intersecting non-empty layers
+// produces an empty set, it returns []string{DenyAllToolAllowlistSentinel} instead of an
+// empty slice (which would otherwise be interpreted as unrestricted).
 func narrowToolAllowlist(layers ...[]string) []string {
 	var result map[string]struct{}
 	for _, layer := range layers {
 		clean := cleanNonEmpty(layer)
 		if len(clean) == 0 {
 			continue
+		}
+		if slices.Contains(clean, DenyAllToolAllowlistSentinel) {
+			return []string{DenyAllToolAllowlistSentinel}
 		}
 		if result == nil {
 			result = make(map[string]struct{}, len(clean))
@@ -945,6 +1137,9 @@ func narrowToolAllowlist(layers ...[]string) []string {
 	}
 	if result == nil {
 		return nil
+	}
+	if len(result) == 0 {
+		return []string{DenyAllToolAllowlistSentinel}
 	}
 	out := make([]string, 0, len(result))
 	for t := range result {

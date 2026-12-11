@@ -2944,3 +2944,133 @@ func TestLLMGatewayCrossProtocolRouteFieldsAndTokenMetrics(t *testing.T) {
 		t.Fatalf("unexpected token metrics: in=%d out=%d reason=%d cached=%d", sumIn, sumOut, sumReason, sumCached)
 	}
 }
+
+func TestHumanActorBindingUsesCurrentUserRolesAfterRevocation(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	// Give admin user initial OIDC roles matching the provisioning snapshot on actor_bindings.
+	if _, err := pool.Exec(ctx, `UPDATE users SET role = 'admin', oidc_roles = $1 WHERE id = $2`,
+		[]string{"mcp:secret", "guild-admin"}, org.adminID); err != nil {
+		t.Fatalf("seed admin oidc_roles: %v", err)
+	}
+
+	const humanActorUID = "actor-uid-human-revocation-1"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO actor_bindings (actor_uid, atespace, actor_name, org_id, user_id, principal_kind, email, role, oidc_roles)
+		VALUES ($1, 'guild', 'thread-admin-1', $2, $3, 'human', 'admin@example.com', 'admin', $4)
+	`, humanActorUID, org.orgID, org.adminID, []string{"mcp:secret", "guild-admin"}); err != nil {
+		t.Fatalf("insert human actor_binding: %v", err)
+	}
+
+	const botActorUID = "actor-uid-bot-snapshot-1"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO actor_bindings (actor_uid, atespace, actor_name, org_id, principal_kind, role, oidc_roles)
+		VALUES ($1, 'guild', 'routine-bot-1', $2, 'bot', 'bot', $3)
+	`, botActorUID, org.orgID, []string{"mcp:routine"}); err != nil {
+		t.Fatalf("insert bot actor_binding: %v", err)
+	}
+
+	// Initially, human actor resolves admin + current OIDC roles.
+	caller, err := store.ResolveActorBinding(ctx, humanActorUID)
+	if err != nil {
+		t.Fatalf("ResolveActorBinding initial: %v", err)
+	}
+	if caller.Role != "admin" {
+		t.Fatalf("expected initial role=admin, got %q", caller.Role)
+	}
+	if len(caller.Roles) != 2 {
+		t.Fatalf("expected 2 initial roles, got %v", caller.Roles)
+	}
+
+	// Revoke admin status and all OIDC roles on users; actor_bindings still holds the old snapshot.
+	if _, err := pool.Exec(ctx, `UPDATE users SET role = 'member', oidc_roles = '{}' WHERE id = $1`, org.adminID); err != nil {
+		t.Fatalf("demote user: %v", err)
+	}
+	store.InvalidateActorBinding(humanActorUID)
+
+	afterDemote, err := store.ResolveActorBinding(ctx, humanActorUID)
+	if err != nil {
+		t.Fatalf("ResolveActorBinding after demotion: %v", err)
+	}
+	if afterDemote.Role != "member" {
+		t.Fatalf("expected demoted human actor role=member (not snapshot admin), got %q", afterDemote.Role)
+	}
+	if len(afterDemote.Roles) != 0 {
+		t.Fatalf("expected revoked human actor to inherit NO snapshot oidc_roles, got %v", afterDemote.Roles)
+	}
+
+	// Grant a different single role in users and verify only that current role is returned.
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = $1 WHERE id = $2`, []string{"mcp:docs"}, org.adminID); err != nil {
+		t.Fatalf("update user oidc_roles: %v", err)
+	}
+	store.InvalidateActorBinding(humanActorUID)
+
+	afterGrant, err := store.ResolveActorBinding(ctx, humanActorUID)
+	if err != nil {
+		t.Fatalf("ResolveActorBinding after role update: %v", err)
+	}
+	if len(afterGrant.Roles) != 1 || afterGrant.Roles[0] != "mcp:docs" {
+		t.Fatalf("expected only current user oidc_roles [mcp:docs], got %v", afterGrant.Roles)
+	}
+
+	// Non-human / service actor (no user_id) still uses its actor_bindings snapshot roles.
+	botCaller, err := store.ResolveActorBinding(ctx, botActorUID)
+	if err != nil {
+		t.Fatalf("ResolveActorBinding bot: %v", err)
+	}
+	if !botCaller.IsBot || botCaller.Role != "bot" || len(botCaller.Roles) != 1 || botCaller.Roles[0] != "mcp:routine" {
+		t.Fatalf("expected bot actor to preserve snapshot roles [mcp:routine], got %+v", botCaller)
+	}
+}
+
+func TestToolAllowedByAllowlistDenyAllSentinel(t *testing.T) {
+	if gateway.DenyAllToolAllowlistSentinel != "__guild_deny_all__" {
+		t.Fatalf("unexpected DenyAllToolAllowlistSentinel: %q", gateway.DenyAllToolAllowlistSentinel)
+	}
+
+	// nil / empty remains unrestricted for backwards compatibility.
+	if !gateway.ToolAllowedByAllowlist(nil, "docs", "list_items") {
+		t.Fatal("expected nil allowlist to be unrestricted")
+	}
+	if !gateway.ToolAllowedByAllowlist([]string{}, "docs", "delete_item") {
+		t.Fatal("expected empty allowlist to be unrestricted")
+	}
+
+	// Sentinel denies every tool, even if wildcard or matching tool name is also present.
+	denyAllCases := [][]string{
+		{gateway.DenyAllToolAllowlistSentinel},
+		{" " + gateway.DenyAllToolAllowlistSentinel + " "},
+		{"*", gateway.DenyAllToolAllowlistSentinel},
+		{"docs_list_items", gateway.DenyAllToolAllowlistSentinel},
+	}
+	for _, allowlist := range denyAllCases {
+		if gateway.ToolAllowedByAllowlist(allowlist, "docs", "list_items") {
+			t.Fatalf("expected allowlist %v to deny docs/list_items", allowlist)
+		}
+		if gateway.ToolAllowedByAllowlist(allowlist, "grafana", "query") {
+			t.Fatalf("expected allowlist %v to deny grafana/query", allowlist)
+		}
+		if gateway.ToolAllowedByAllowlist(allowlist, "", gateway.DenyAllToolAllowlistSentinel) {
+			t.Fatalf("expected allowlist %v to deny literal sentinel tool name", allowlist)
+		}
+	}
+
+	// Normal allowlists continue to match permitted tools and deny others.
+	if !gateway.ToolAllowedByAllowlist([]string{"docs_list_items"}, "docs", "list_items") {
+		t.Fatal("expected docs_list_items to be allowed")
+	}
+	if gateway.ToolAllowedByAllowlist([]string{"docs_list_items"}, "docs", "delete_item") {
+		t.Fatal("expected docs_delete_item to be denied")
+	}
+}

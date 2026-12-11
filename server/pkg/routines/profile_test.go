@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/org"
 	"guild.dev/server/pkg/routines"
 )
 
@@ -195,5 +197,145 @@ func TestRoutinesProfileSelectionAndAuthorization(t *testing.T) {
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid profile_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRoutineDispatchHonorsRoutineSpecificProfile(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = $1 WHERE id = $2`, []string{"eng"}, userID); err != nil {
+		t.Fatalf("update oidc_roles: %v", err)
+	}
+
+	harnessID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO harnesses (id, org_id, slug, label, image_ref)
+		 VALUES ($1, NULL, 'general', 'General', 'registry.example.com/guild/harness@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef')`,
+		harnessID,
+	); err != nil {
+		t.Fatalf("insert harness: %v", err)
+	}
+
+	defaultProfID := crypto.UUIDv7()
+	engProfID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO profiles (id, org_id, slug, label, harness_id, allowed_roles, available_in_work, is_default_routine)
+		 VALUES
+		   ($1, $3, 'default-routine', 'Default Routine', $4, '{}', true, true),
+		   ($2, $3, 'eng-runner', 'Eng Runner', $4, ARRAY['eng'], true, false)`,
+		defaultProfID, engProfID, orgID, harnessID,
+	); err != nil {
+		t.Fatalf("insert profiles: %v", err)
+	}
+
+	// Set org_kv override too so we verify routine.ProfileID beats BOTH org_kv and is_default_routine.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO org_kv (org_id, key, value) VALUES ($1, $2, 'org-kv-default')`,
+		orgID, org.KVRoutineKagentAgent,
+	); err != nil {
+		t.Fatalf("insert org_kv: %v", err)
+	}
+
+	baseTime := time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC)
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return baseTime })
+
+	runner := &recordingRunner{}
+	sched := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "fallback-agent",
+		Now:                func() time.Time { return baseTime },
+	})
+	defer sched.Close()
+
+	// Routine A: explicit non-default profile_id ("eng-runner").
+	routineA, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:      "Eng Routine",
+		Schedule:  "0 * * * *",
+		Timezone:  "UTC",
+		Prompt:    "Check builds",
+		ProfileID: &engProfID,
+	})
+	if err != nil {
+		t.Fatalf("create routineA: %v", err)
+	}
+
+	// Routine B: nil profile_id (must fall back to org-wide default).
+	routineB, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Default Routine",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Check inbox",
+	})
+	if err != nil {
+		t.Fatalf("create routineB: %v", err)
+	}
+
+	// 1. Manual RunNow on Routine A must dispatch with "eng-runner", NOT org default.
+	if _, err := sched.RunNow(ctx, orgID, userID, routineA.ID); err != nil {
+		t.Fatalf("RunNow(routineA): %v", err)
+	}
+	sched.Wait()
+	if got := runner.last().KagentAgent; got != "eng-runner" {
+		t.Fatalf("RunNow(routineA): expected KagentAgent=%q, got %q", "eng-runner", got)
+	}
+
+	// 2. Manual RunNow on Routine B (ProfileID == nil) must fall back to org_kv default.
+	if _, err := sched.RunNow(ctx, orgID, userID, routineB.ID); err != nil {
+		t.Fatalf("RunNow(routineB): %v", err)
+	}
+	sched.Wait()
+	if got := runner.last().KagentAgent; got != "org-kv-default" {
+		t.Fatalf("RunNow(routineB): expected KagentAgent=%q, got %q", "org-kv-default", got)
+	}
+
+	// 3. Scheduled Tick for both routines (after clearing org_kv so fallback hits is_default_routine).
+	if _, err := pool.Exec(ctx, `DELETE FROM org_kv WHERE org_id = $1 AND key = $2`, orgID, org.KVRoutineKagentAgent); err != nil {
+		t.Fatalf("delete org_kv: %v", err)
+	}
+
+	// Also delete Routine A's delivery chat so ensureDeliveryChat recreates it and preserves profile_id.
+	if _, err := pool.Exec(ctx, `UPDATE chats SET deleted_at = now() WHERE id = $1::uuid`, *routineA.DeliveryChatID); err != nil {
+		t.Fatalf("soft-delete delivery chat: %v", err)
+	}
+
+	dueTime := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	countBefore := runner.count()
+	n, err := sched.Tick(ctx, dueTime)
+	if err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("expected 2 scheduled dispatches, got %d", n)
+	}
+	sched.Wait()
+
+	runner.mu.Lock()
+	dispatched := append([]routines.TaskRequest(nil), runner.requests[countBefore:]...)
+	runner.mu.Unlock()
+	if len(dispatched) != 2 {
+		t.Fatalf("expected 2 scheduled TaskRequests, got %d", len(dispatched))
+	}
+
+	gotByRoutine := map[string]routines.TaskRequest{}
+	for _, req := range dispatched {
+		gotByRoutine[req.RoutineID] = req
+	}
+	if reqA, ok := gotByRoutine[routineA.ID]; !ok || reqA.KagentAgent != "eng-runner" || !reqA.Scheduled {
+		t.Fatalf("scheduled routineA expected KagentAgent=eng-runner, got %+v", reqA)
+	} else {
+		var recreatedProfID *string
+		if err := pool.QueryRow(ctx, `SELECT profile_id::text FROM chats WHERE id = $1::uuid`, reqA.DeliveryChatID).Scan(&recreatedProfID); err != nil {
+			t.Fatalf("query recreated delivery chat profile_id: %v", err)
+		}
+		if recreatedProfID == nil || *recreatedProfID != engProfID {
+			t.Fatalf("expected recreated delivery chat profile_id=%s, got %v", engProfID, recreatedProfID)
+		}
+	}
+	if reqB, ok := gotByRoutine[routineB.ID]; !ok || reqB.KagentAgent != "default-routine" || !reqB.Scheduled {
+		t.Fatalf("scheduled routineB expected KagentAgent=default-routine, got %+v", reqB)
 	}
 }

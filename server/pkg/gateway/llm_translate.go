@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -554,11 +555,35 @@ func streamAnthropicToOpenAIChatSSE(body io.Reader, w io.Writer, flusher http.Fl
 		sentRole        bool
 		sentFinish      bool
 		sentDone        bool
+		gotMessageStop  bool
+		streamFailed    bool
 		hasToolCalls    bool
 		nextToolCallIdx int
 		toolCallIndices = map[int]int{}
 		eventName       string
 	)
+
+	emitError := func(errType, errMsg string) {
+		if errType == "" {
+			errType = "api_error"
+		}
+		if errMsg == "" {
+			errMsg = "upstream stream error"
+		}
+		b, err := json.Marshal(map[string]any{
+			"error": map[string]any{
+				"message": errMsg,
+				"type":    errType,
+			},
+		})
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(w, "data: "+string(b)+"\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
 
 	emitChunk := func(choices []map[string]any, u map[string]any) {
 		chunk := map[string]any{
@@ -641,8 +666,10 @@ func streamAnthropicToOpenAIChatSSE(body io.Reader, w io.Writer, flusher http.Fl
 		usage.merge(extractUsageFromMap(doc))
 
 		evType, _ := doc["type"].(string)
-		if evType == "" {
-			evType = eventName
+		if evType == "" || eventName == "error" {
+			if eventName != "" {
+				evType = eventName
+			}
 		}
 
 		switch evType {
@@ -767,12 +794,36 @@ func streamAnthropicToOpenAIChatSSE(body io.Reader, w io.Writer, flusher http.Fl
 				}
 			}
 
+		case "error":
+			streamFailed = true
+			var errType, errMsg string
+			if errObj, ok := doc["error"].(map[string]any); ok {
+				errType, _ = errObj["type"].(string)
+				errMsg, _ = errObj["message"].(string)
+			} else {
+				if t, _ := doc["type"].(string); t != "" && t != "error" {
+					errType = t
+				}
+				errMsg, _ = doc["message"].(string)
+			}
+			emitError(errType, errMsg)
+			return usage
+
 		case "message_stop":
+			gotMessageStop = true
 			emitFinishAndDone()
 		}
 	}
 
-	emitFinishAndDone()
+	if !streamFailed {
+		if err := scanner.Err(); err != nil {
+			emitError("api_error", fmt.Sprintf("upstream stream read error: %v", err))
+		} else if gotMessageStop || sentFinish {
+			emitFinishAndDone()
+		} else {
+			emitError("api_error", "upstream stream terminated before completion")
+		}
+	}
 	return usage
 }
 
@@ -1103,10 +1154,13 @@ func translateOpenAIChatToAnthropicResponse(raw []byte, requestedModel string) (
 
 func streamOpenAIChatToAnthropicSSE(body io.Reader, w io.Writer, flusher http.Flusher, requestedModel string) llmUsageCounts {
 	type toolBlockState struct {
-		blockIdx int
-		id       string
-		name     string
-		started  bool
+		oaIdx       int
+		blockIdx    int
+		id          string
+		name        string
+		started     bool
+		stopped     bool
+		pendingArgs []string
 	}
 	var (
 		usage           llmUsageCounts
@@ -1164,8 +1218,67 @@ func streamOpenAIChatToAnthropicSSE(body io.Reader, w io.Writer, flusher http.Fl
 			"type":  "content_block_stop",
 			"index": activeBlockIdx,
 		})
+		if activeKind == "tool_use" {
+			if tb := toolBlocks[activeToolOAIdx]; tb != nil {
+				tb.stopped = true
+			}
+		}
 		activeKind = ""
 		activeToolOAIdx = -1
+	}
+
+	// flushBufferedToolBlocks closes any active block and emits all buffered parallel tool calls
+	// cleanly as complete start -> delta* -> stop sequences in deterministic OpenAI tool index order.
+	flushBufferedToolBlocks := func() {
+		closeActiveBlock()
+		if len(toolBlocks) == 0 {
+			return
+		}
+		oaIndices := make([]int, 0, len(toolBlocks))
+		for oaIdx, tb := range toolBlocks {
+			if !tb.started {
+				oaIndices = append(oaIndices, oaIdx)
+			}
+		}
+		sort.Ints(oaIndices)
+		for _, oaIdx := range oaIndices {
+			tb := toolBlocks[oaIdx]
+			tb.blockIdx = nextBlockIdx
+			nextBlockIdx++
+			tb.started = true
+			if tb.id == "" {
+				tb.id = fmt.Sprintf("toolu_%d", tb.blockIdx+1)
+			}
+			emitEvent("content_block_start", map[string]any{
+				"type":  "content_block_start",
+				"index": tb.blockIdx,
+				"content_block": map[string]any{
+					"type":  "tool_use",
+					"id":    tb.id,
+					"name":  tb.name,
+					"input": map[string]any{},
+				},
+			})
+			for _, argsChunk := range tb.pendingArgs {
+				if argsChunk == "" {
+					continue
+				}
+				emitEvent("content_block_delta", map[string]any{
+					"type":  "content_block_delta",
+					"index": tb.blockIdx,
+					"delta": map[string]any{
+						"type":         "input_json_delta",
+						"partial_json": argsChunk,
+					},
+				})
+			}
+			tb.pendingArgs = nil
+			emitEvent("content_block_stop", map[string]any{
+				"type":  "content_block_stop",
+				"index": tb.blockIdx,
+			})
+			tb.stopped = true
+		}
 	}
 
 	finishStream := func() {
@@ -1174,7 +1287,7 @@ func streamOpenAIChatToAnthropicSSE(body io.Reader, w io.Writer, flusher http.Fl
 		}
 		finished = true
 		ensureMessageStart()
-		closeActiveBlock()
+		flushBufferedToolBlocks()
 		sr := stopReason
 		if sr == "" {
 			if len(toolBlocks) > 0 {
@@ -1319,7 +1432,7 @@ func streamOpenAIChatToAnthropicSSE(body io.Reader, w io.Writer, flusher http.Fl
 					}
 					tb := toolBlocks[oaIdx]
 					if tb == nil {
-						tb = &toolBlockState{}
+						tb = &toolBlockState{oaIdx: oaIdx}
 						toolBlocks[oaIdx] = tb
 					}
 					if id, _ := tc["id"].(string); id != "" {
@@ -1329,7 +1442,22 @@ func streamOpenAIChatToAnthropicSSE(body io.Reader, w io.Writer, flusher http.Fl
 					if name, _ := fn["name"].(string); name != "" {
 						tb.name = name
 					}
-					if !tb.started {
+					argsChunk, _ := fn["arguments"].(string)
+
+					if tb.started && !tb.stopped && activeKind == "tool_use" && activeToolOAIdx == oaIdx {
+						// Active tool block: stream argument deltas immediately.
+						if argsChunk != "" {
+							emitEvent("content_block_delta", map[string]any{
+								"type":  "content_block_delta",
+								"index": tb.blockIdx,
+								"delta": map[string]any{
+									"type":         "input_json_delta",
+									"partial_json": argsChunk,
+								},
+							})
+						}
+					} else if !tb.started && activeKind != "tool_use" && tb.name != "" {
+						// No tool block currently open: open this tool block live.
 						closeActiveBlock()
 						tb.blockIdx = nextBlockIdx
 						nextBlockIdx++
@@ -1350,32 +1478,46 @@ func streamOpenAIChatToAnthropicSSE(body io.Reader, w io.Writer, flusher http.Fl
 								"input": map[string]any{},
 							},
 						})
-					} else if activeKind != "tool_use" || activeToolOAIdx != oaIdx {
-						// In case a provider jumps across tool indices, only switch if active block is different.
-						// Note: Anthropic blocks cannot be reopened once stopped, so normally sequential indices match.
-						if activeKind != "tool_use" {
-							activeKind = "tool_use"
-							activeBlockIdx = tb.blockIdx
-							activeToolOAIdx = oaIdx
+						for _, pending := range tb.pendingArgs {
+							if pending == "" {
+								continue
+							}
+							emitEvent("content_block_delta", map[string]any{
+								"type":  "content_block_delta",
+								"index": tb.blockIdx,
+								"delta": map[string]any{
+									"type":         "input_json_delta",
+									"partial_json": pending,
+								},
+							})
+						}
+						tb.pendingArgs = nil
+						if argsChunk != "" {
+							emitEvent("content_block_delta", map[string]any{
+								"type":  "content_block_delta",
+								"index": tb.blockIdx,
+								"delta": map[string]any{
+									"type":         "input_json_delta",
+									"partial_json": argsChunk,
+								},
+							})
+						}
+					} else if !tb.started {
+						// Another tool block is still open (parallel interleaved tool calls) or name
+						// has not arrived yet: buffer deltas instead of prematurely closing the active block.
+						if argsChunk != "" {
+							tb.pendingArgs = append(tb.pendingArgs, argsChunk)
 						}
 					}
-					if argsChunk, _ := fn["arguments"].(string); argsChunk != "" {
-						emitEvent("content_block_delta", map[string]any{
-							"type":  "content_block_delta",
-							"index": tb.blockIdx,
-							"delta": map[string]any{
-								"type":         "input_json_delta",
-								"partial_json": argsChunk,
-							},
-						})
-					}
+					// If tb.stopped is already true, ignore late deltas rather than emitting
+					// invalid content_block_delta events for a stopped Anthropic block index.
 				}
 			}
 		}
 
 		if fr, _ := ch["finish_reason"].(string); fr != "" {
 			stopReason = mapOpenAIFinishReasonToAnthropic(fr, len(toolBlocks) > 0)
-			closeActiveBlock()
+			flushBufferedToolBlocks()
 		}
 	}
 

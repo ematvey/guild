@@ -2961,21 +2961,24 @@ func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*Call
 	if isBot {
 		role = "bot"
 		roles = mergeUniqueStrings(bindingRoles)
-	} else {
-		role = strings.TrimSpace(bindingRole)
-		if role == "" {
-			role = strings.TrimSpace(userRole)
-		}
-		if userRole == "admin" {
-			role = "admin"
-		}
+	} else if userID != "" {
+		// Human actor bound to a user row: authorize strictly from current users.role
+		// and users.oidc_roles so IdP role revocation or admin demotion takes effect
+		// on long-lived thread actors once the binding cache refreshes/expires.
+		role = strings.TrimSpace(userRole)
 		if role == "" {
 			role = "member"
 		}
-		roles = mergeUniqueStrings(bindingRoles, userRoles)
-		if userID != "" && orgID != "" {
+		roles = mergeUniqueStrings(userRoles)
+		if orgID != "" {
 			teams, _ = s.MemberTeams(ctx, orgID, userID)
 		}
+	} else {
+		role = strings.TrimSpace(bindingRole)
+		if role == "" {
+			role = "member"
+		}
+		roles = mergeUniqueStrings(bindingRoles)
 	}
 
 	caller := CallerIdentity{

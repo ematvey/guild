@@ -425,3 +425,218 @@ func TestTranslateOpenAIChatToAnthropicResponseAndSSE(t *testing.T) {
 		t.Fatalf("unexpected SSE usage: %+v", sseUsage)
 	}
 }
+
+func TestStreamOpenAIChatToAnthropicSSEInterleavedParallelToolCalls(t *testing.T) {
+	// OpenAI upstream declares both parallel tool calls first, then interleaves
+	// argument deltas between tool index 0 and tool index 1.
+	sseIn := strings.Join([]string{
+		`data: {"id":"chatcmpl-par1","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"search","arguments":""}},{"index":1,"id":"call_2","type":"function","function":{"name":"fetch","arguments":""}}]}}]}`,
+		``,
+		`data: {"id":"chatcmpl-par1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"q\":"}}]}}]}`,
+		``,
+		`data: {"id":"chatcmpl-par1","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"url\":"}}]}}]}`,
+		``,
+		`data: {"id":"chatcmpl-par1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"guild\"}"}}]}}]}`,
+		``,
+		`data: {"id":"chatcmpl-par1","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\"https://example.com\"}"}}]}}]}`,
+		``,
+		`data: {"id":"chatcmpl-par1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+
+	rec := httptest.NewRecorder()
+	streamOpenAIChatToAnthropicSSE(strings.NewReader(sseIn), rec, rec, "deepseek-v4.1-flash")
+	outSSE := rec.Body.String()
+
+	type parsedBlock struct {
+		id      string
+		name    string
+		started bool
+		stopped bool
+		args    strings.Builder
+	}
+	blocks := map[int]*parsedBlock{}
+	openIdx := -1
+	var stopReason string
+	var sawMessageStop bool
+
+	for _, frame := range strings.Split(outSSE, "\n\n") {
+		frame = strings.TrimSpace(frame)
+		if frame == "" {
+			continue
+		}
+		var evName, dataLine string
+		for _, line := range strings.Split(frame, "\n") {
+			if strings.HasPrefix(line, "event:") {
+				evName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			} else if strings.HasPrefix(line, "data:") {
+				dataLine = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			}
+		}
+		if dataLine == "" {
+			continue
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(dataLine), &doc); err != nil {
+			t.Fatalf("invalid JSON in event %q: %v (%s)", evName, err, dataLine)
+		}
+		switch evName {
+		case "content_block_start":
+			idx := int(doc["index"].(float64))
+			if openIdx != -1 {
+				t.Fatalf("block %d started while block %d was still open:\n%s", idx, openIdx, outSSE)
+			}
+			if _, exists := blocks[idx]; exists {
+				t.Fatalf("duplicate content_block_start for index %d:\n%s", idx, outSSE)
+			}
+			cb := doc["content_block"].(map[string]any)
+			blocks[idx] = &parsedBlock{
+				id:      cb["id"].(string),
+				name:    cb["name"].(string),
+				started: true,
+			}
+			openIdx = idx
+
+		case "content_block_delta":
+			idx := int(doc["index"].(float64))
+			blk := blocks[idx]
+			if blk == nil || !blk.started {
+				t.Fatalf("content_block_delta for unstarted block %d:\n%s", idx, outSSE)
+			}
+			if blk.stopped {
+				t.Fatalf("content_block_delta emitted for already-stopped block %d:\n%s", idx, outSSE)
+			}
+			if openIdx != idx {
+				t.Fatalf("content_block_delta for block %d while active open block is %d:\n%s", idx, openIdx, outSSE)
+			}
+			delta := doc["delta"].(map[string]any)
+			if delta["type"] == "input_json_delta" {
+				blk.args.WriteString(delta["partial_json"].(string))
+			}
+
+		case "content_block_stop":
+			idx := int(doc["index"].(float64))
+			blk := blocks[idx]
+			if blk == nil || !blk.started || blk.stopped || openIdx != idx {
+				t.Fatalf("unexpected content_block_stop for block %d (openIdx=%d):\n%s", idx, openIdx, outSSE)
+			}
+			blk.stopped = true
+			openIdx = -1
+
+		case "message_delta":
+			if delta, ok := doc["delta"].(map[string]any); ok {
+				stopReason, _ = delta["stop_reason"].(string)
+			}
+
+		case "message_stop":
+			sawMessageStop = true
+		}
+	}
+
+	if openIdx != -1 {
+		t.Fatalf("block %d was never closed:\n%s", openIdx, outSSE)
+	}
+	if len(blocks) != 2 {
+		t.Fatalf("expected 2 tool_use blocks, got %d:\n%s", len(blocks), outSSE)
+	}
+	if !blocks[0].stopped || blocks[0].id != "call_1" || blocks[0].name != "search" || blocks[0].args.String() != `{"q":"guild"}` {
+		t.Fatalf("unexpected block 0: id=%q name=%q stopped=%v args=%q", blocks[0].id, blocks[0].name, blocks[0].stopped, blocks[0].args.String())
+	}
+	if !blocks[1].stopped || blocks[1].id != "call_2" || blocks[1].name != "fetch" || blocks[1].args.String() != `{"url":"https://example.com"}` {
+		t.Fatalf("unexpected block 1: id=%q name=%q stopped=%v args=%q", blocks[1].id, blocks[1].name, blocks[1].stopped, blocks[1].args.String())
+	}
+	if stopReason != "tool_use" || !sawMessageStop {
+		t.Fatalf("expected stop_reason=tool_use and message_stop, got stopReason=%q sawMessageStop=%v", stopReason, sawMessageStop)
+	}
+}
+
+func TestStreamAnthropicToOpenAIChatSSEErrorPropagation(t *testing.T) {
+	t.Run("overloaded_error_event", func(t *testing.T) {
+		sseIn := strings.Join([]string{
+			`event: message_start`,
+			`data: {"type":"message_start","message":{"id":"msg_err1","model":"claude-sonnet-4","usage":{"input_tokens":50,"output_tokens":1}}}`,
+			``,
+			`event: content_block_start`,
+			`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			``,
+			`event: content_block_delta`,
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Partial "}}`,
+			``,
+			`event: error`,
+			`data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
+			``,
+		}, "\n")
+
+		rec := httptest.NewRecorder()
+		streamAnthropicToOpenAIChatSSE(strings.NewReader(sseIn), rec, rec, "org-claude")
+		outSSE := rec.Body.String()
+
+		if !strings.Contains(outSSE, `"overloaded_error"`) || !strings.Contains(outSSE, `"Overloaded"`) {
+			t.Fatalf("expected overloaded_error payload in SSE output:\n%s", outSSE)
+		}
+		if strings.Contains(outSSE, `"finish_reason":"stop"`) {
+			t.Fatalf("must not emit synthetic finish_reason=stop on overloaded_error:\n%s", outSSE)
+		}
+		if strings.Contains(outSSE, "data: [DONE]") {
+			t.Fatalf("must not emit data: [DONE] after SSE error:\n%s", outSSE)
+		}
+	})
+
+	t.Run("abnormal_eof_without_message_stop", func(t *testing.T) {
+		sseIn := strings.Join([]string{
+			`event: message_start`,
+			`data: {"type":"message_start","message":{"id":"msg_trunc1","model":"claude-sonnet-4","usage":{"input_tokens":20,"output_tokens":1}}}`,
+			``,
+			`event: content_block_start`,
+			`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			``,
+			`event: content_block_delta`,
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Truncated"}}`,
+			``,
+		}, "\n")
+
+		rec := httptest.NewRecorder()
+		streamAnthropicToOpenAIChatSSE(strings.NewReader(sseIn), rec, rec, "org-claude")
+		outSSE := rec.Body.String()
+
+		if !strings.Contains(outSSE, `"error"`) {
+			t.Fatalf("expected error payload on abnormal stream truncation:\n%s", outSSE)
+		}
+		if strings.Contains(outSSE, `"finish_reason":"stop"`) {
+			t.Fatalf("must not emit synthetic finish_reason=stop on abnormal truncation:\n%s", outSSE)
+		}
+		if strings.Contains(outSSE, "data: [DONE]") {
+			t.Fatalf("must not emit data: [DONE] on abnormal truncation:\n%s", outSSE)
+		}
+	})
+
+	t.Run("clean_message_delta_stop_reason_without_message_stop", func(t *testing.T) {
+		sseIn := strings.Join([]string{
+			`event: message_start`,
+			`data: {"type":"message_start","message":{"id":"msg_ok1","model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":1}}}`,
+			``,
+			`event: content_block_start`,
+			`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			``,
+			`event: content_block_delta`,
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"All done"}}`,
+			``,
+			`event: message_delta`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`,
+			``,
+		}, "\n")
+
+		rec := httptest.NewRecorder()
+		streamAnthropicToOpenAIChatSSE(strings.NewReader(sseIn), rec, rec, "org-claude")
+		outSSE := rec.Body.String()
+
+		if strings.Contains(outSSE, `"error"`) {
+			t.Fatalf("unexpected error payload on clean message_delta completion:\n%s", outSSE)
+		}
+		if !strings.Contains(outSSE, `"finish_reason":"stop"`) || !strings.Contains(outSSE, "data: [DONE]") {
+			t.Fatalf("expected normal finish_reason=stop and [DONE] on clean message_delta:\n%s", outSSE)
+		}
+	})
+}

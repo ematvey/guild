@@ -919,6 +919,35 @@ func (s *Store) GetRunByOccurrence(ctx context.Context, occurrenceID string) (*R
 	return rr, err
 }
 
+// ResolveRoutineExecutionTarget resolves the execution target slug for a specific
+// Routine: if r.ProfileID is set, it resolves that Profile within r.OrgID FIRST,
+// falling back to the org-wide routine target only when r.ProfileID is nil/empty.
+func (s *Store) ResolveRoutineExecutionTarget(ctx context.Context, r Routine, fallbackAgent string) (string, error) {
+	if r.ProfileID != nil && strings.TrimSpace(*r.ProfileID) != "" {
+		pid := strings.TrimSpace(*r.ProfileID)
+		if !crypto.IsUUID(pid) {
+			return "", fmt.Errorf("routine execution profile %q is invalid", pid)
+		}
+		var profileSlug string
+		err := s.pool.QueryRow(ctx,
+			`SELECT slug FROM profiles WHERE id = $1::uuid AND org_id = $2::uuid`,
+			pid, r.OrgID,
+		).Scan(&profileSlug)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", fmt.Errorf("routine execution profile %s not found in organization", pid)
+		}
+		if err != nil {
+			return "", err
+		}
+		profileSlug = strings.TrimSpace(profileSlug)
+		if profileSlug == "" {
+			return "", fmt.Errorf("routine execution profile %s has empty slug", pid)
+		}
+		return profileSlug, nil
+	}
+	return s.ResolveRoutineKagentAgent(ctx, r.OrgID, fallbackAgent)
+}
+
 // ResolveRoutineKagentAgent resolves the Routine execution target for orgID from
 // org_kv['routine_kagent_agent'], the org's default routine Profile slug (v0.9),
 // or fallbackAgent.

@@ -769,7 +769,7 @@ func (sc *Scheduler) RunNow(ctx context.Context, orgID, userID, routineID string
 	chatIDCopy := deliveryChatID
 	occ.DeliveryChatID = &chatIDCopy
 
-	targetAgent, err := sc.store.ResolveRoutineKagentAgent(ctx, r.OrgID, sc.defaultKagentAgent)
+	targetAgent, err := sc.store.ResolveRoutineExecutionTarget(ctx, *r, sc.defaultKagentAgent)
 	if err != nil {
 		sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer sCancel()
@@ -875,8 +875,8 @@ func (sc *Scheduler) ensureDeliveryChat(ctx context.Context, r *Routine) (string
 			}
 			cid := crypto.UUIDv7()
 			if _, err := tx.Exec(ctx,
-				`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
-				cid, r.OrgID, r.OwnerUserID, r.Name,
+				`INSERT INTO chats (id, org_id, user_id, title, profile_id) VALUES ($1, $2, $3, $4, $5)`,
+				cid, r.OrgID, r.OwnerUserID, r.Name, r.ProfileID,
 			); err != nil {
 				return err
 			}
@@ -984,11 +984,11 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		}
 	}
 
-	// Resolve target kagent Agent from Control Center org_kv (fallback GUILD_KAGENT_PERSONAL_AGENT).
+	// Resolve routine-specific Profile first, falling back to Control Center org_kv / org default.
 	targetAgent := job.targetAgent
 	if targetAgent == "" {
 		var err error
-		targetAgent, err = sc.store.ResolveRoutineKagentAgent(ctx, r.OrgID, sc.defaultKagentAgent)
+		targetAgent, err = sc.store.ResolveRoutineExecutionTarget(ctx, r, sc.defaultKagentAgent)
 		if err != nil {
 			sCtx, sCancel := settleCtx()
 			defer sCancel()

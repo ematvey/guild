@@ -805,12 +805,23 @@ func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg stri
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// toolAllowedByAllowlist restricts exposed/callable tools to caller's ToolAllowlist when non-empty.
+// DenyAllToolAllowlistSentinel is persisted in actor_bindings.tool_allowlist when
+// intersecting parent/child allowlists yields an empty set, preserving empty slice
+// semantics ("unrestricted") while explicitly denying every tool.
+const DenyAllToolAllowlistSentinel = "__guild_deny_all__"
+
+// ToolAllowedByAllowlist restricts exposed/callable tools to caller's ToolAllowlist when non-empty.
 // Entries match "<slug>_<tool>", "<slug>__<tool>", "<slug>.<tool>", "<slug>:<tool>",
 // raw "<tool>", "<slug>:*", "<slug>_*", "<slug>.*", or "*".
-func toolAllowedByAllowlist(allowlist []string, slug, rawTool string) bool {
+// If allowlist contains DenyAllToolAllowlistSentinel, every tool is denied regardless of other entries.
+func ToolAllowedByAllowlist(allowlist []string, slug, rawTool string) bool {
 	if len(allowlist) == 0 {
 		return true
+	}
+	for _, rawEntry := range allowlist {
+		if strings.TrimSpace(rawEntry) == DenyAllToolAllowlistSentinel {
+			return false
+		}
 	}
 	qualifiedUnderscore := slug + "_" + rawTool
 	qualifiedDoubleUnderscore := slug + "__" + rawTool
@@ -838,4 +849,8 @@ func toolAllowedByAllowlist(allowlist []string, slug, rawTool string) bool {
 		}
 	}
 	return false
+}
+
+func toolAllowedByAllowlist(allowlist []string, slug, rawTool string) bool {
+	return ToolAllowedByAllowlist(allowlist, slug, rawTool)
 }
