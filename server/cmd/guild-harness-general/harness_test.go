@@ -3653,3 +3653,68 @@ func TestUnattendedToolApprovalDelegatesToRuntime(t *testing.T) {
 		t.Fatalf("expected MCP tool NOT to execute on Runtime denial, got %d", mcpExecCount.Load())
 	}
 }
+
+func TestSandboxReadFileBoundedLargeAndOversizedLine(t *testing.T) {
+	dataDir := t.TempDir()
+	srv := NewHarnessServer(ServerConfig{DataDir: dataDir})
+	ctx := context.Background()
+
+	// 1. Multi-MB file (>8 MiB): reading start_line=1, end_line=2 returns cleanly within budget.
+	largePath := filepath.Join(srv.workspaceDir, "large.log")
+	if err := os.MkdirAll(filepath.Dir(largePath), 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+	f, err := os.Create(largePath)
+	if err != nil {
+		t.Fatalf("create large.log: %v", err)
+	}
+	_, _ = f.WriteString("first-line-alpha\nsecond-line-beta\n")
+	chunk := strings.Repeat("0123456789abcdef", 64) + "\n" // 1025 bytes per line
+	for i := 0; i < 8200; i++ {                            // ~8.4 MiB
+		if _, err := f.WriteString(chunk); err != nil {
+			t.Fatalf("write large.log: %v", err)
+		}
+	}
+	_ = f.Close()
+
+	turn1 := newTurnExecution("t-large-1")
+	out1, _ := srv.executeToolCall(ctx, turn1, false, false, LLMToolCall{
+		ID:       "c-large-1",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "read_file", Arguments: `{"path":"large.log","start_line":1,"end_line":2}`},
+	}, nil)
+	if comp := lastToolCompleted(turn1); comp == nil || comp.GetIsError() {
+		t.Fatalf("expected non-error read_file on large file, got comp=%+v out=%s", comp, out1)
+	}
+	for _, want := range []string{"lines 1-2, more lines follow", "1: first-line-alpha", "2: second-line-beta"} {
+		if !strings.Contains(out1, want) {
+			t.Fatalf("large read_file output missing %q:\n%s", want, out1)
+		}
+	}
+	if len(out1) > 1024 {
+		t.Fatalf("expected bounded read_file output for 2 lines, got %d bytes", len(out1))
+	}
+
+	// 2. Oversized single line (>128 KiB, no newline): succeeds without scanner error and truncates cleanly.
+	widePath := filepath.Join(srv.workspaceDir, "wide.txt")
+	wideContent := strings.Repeat("W", 160*1024)
+	if err := os.WriteFile(widePath, []byte(wideContent), 0o600); err != nil {
+		t.Fatalf("write wide.txt: %v", err)
+	}
+
+	turn2 := newTurnExecution("t-wide-1")
+	out2, _ := srv.executeToolCall(ctx, turn2, false, false, LLMToolCall{
+		ID:       "c-wide-1",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "read_file", Arguments: `{"path":"wide.txt","start_line":1,"end_line":1}`},
+	}, nil)
+	if comp := lastToolCompleted(turn2); comp == nil || comp.GetIsError() {
+		t.Fatalf("expected non-error read_file on oversized single line, got comp=%+v", comp)
+	}
+	if !strings.Contains(out2, "[truncated]") {
+		t.Fatalf("expected truncation notice on oversized single line, got tail:\n%s", out2[max(0, len(out2)-200):])
+	}
+	if len(out2) > maxSandboxOutputBytes+512 {
+		t.Fatalf("expected oversized single line output capped near %d bytes, got %d", maxSandboxOutputBytes, len(out2))
+	}
+}

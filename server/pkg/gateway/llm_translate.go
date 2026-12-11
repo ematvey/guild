@@ -1303,6 +1303,28 @@ func streamOpenAIChatToAnthropicSSE(body io.Reader, w io.Writer, flusher http.Fl
 		})
 	}
 
+	emitStreamError := func(msg string) {
+		if finished {
+			return
+		}
+		finished = true
+		if started {
+			closeActiveBlock()
+		}
+		if strings.TrimSpace(msg) == "" {
+			msg = "upstream stream ended before completion"
+		}
+		emitEvent("error", map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    "api_error",
+				"message": msg,
+			},
+		})
+	}
+
+	sawFinishReason := false
+	sawUpstreamError := false
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
@@ -1315,7 +1337,11 @@ func streamOpenAIChatToAnthropicSSE(body io.Reader, w io.Writer, flusher http.Fl
 			continue
 		}
 		if raw == "[DONE]" {
-			finishStream()
+			if sawFinishReason {
+				finishStream()
+			} else if !sawUpstreamError {
+				emitStreamError("upstream stream ended before completion")
+			}
 			return usage
 		}
 		var doc map[string]any
@@ -1332,6 +1358,7 @@ func streamOpenAIChatToAnthropicSSE(body io.Reader, w io.Writer, flusher http.Fl
 		}
 
 		if errBlk, ok := doc["error"].(map[string]any); ok {
+			sawUpstreamError = true
 			ensureMessageStart()
 			closeActiveBlock()
 			msg, _ := errBlk["message"].(string)
@@ -1510,11 +1537,23 @@ func streamOpenAIChatToAnthropicSSE(body io.Reader, w io.Writer, flusher http.Fl
 		}
 
 		if fr, _ := ch["finish_reason"].(string); fr != "" {
+			sawFinishReason = true
 			stopReason = mapOpenAIFinishReasonToAnthropic(fr, len(toolBlocks) > 0)
 			flushBufferedToolBlocks()
 		}
 	}
 
+	if scanErr := scanner.Err(); scanErr != nil {
+		emitStreamError(fmt.Sprintf("upstream stream interrupted: %v", scanErr))
+		return usage
+	}
+	if sawUpstreamError {
+		return usage
+	}
+	if !sawFinishReason {
+		emitStreamError("upstream stream ended before completion")
+		return usage
+	}
 	finishStream()
 	return usage
 }

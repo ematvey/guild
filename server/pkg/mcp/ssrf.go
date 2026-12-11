@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -129,11 +130,14 @@ func ValidateURL(ctx context.Context, raw string, policy URLPolicy) (*url.URL, e
 	return u, nil
 }
 
-// cleanValidatedURL constructs a normalized copy of an already SSRF-validated URL
-// with an explicit http/https scheme allowlist and no embedded userinfo or fragment.
-func cleanValidatedURL(u *url.URL) (*url.URL, error) {
+var safeHTTPURLPattern = regexp.MustCompile(`^https?://[^\x00-\x20\x7f@/#?]+(?:/[^\x00-\x20\x7f#]*)?(?:\?[^\x00-\x20\x7f#]*)?$`)
+
+// cleanValidatedURL constructs a normalized URL string from an already SSRF-validated
+// URL with an explicit http/https scheme allowlist, no embedded userinfo or fragment,
+// and strict RFC 3986 syntax validation.
+func cleanValidatedURL(u *url.URL) (string, error) {
 	if u == nil {
-		return nil, errBadRequest("url is required")
+		return "", errBadRequest("url is required")
 	}
 	var scheme string
 	switch u.Scheme {
@@ -142,22 +146,29 @@ func cleanValidatedURL(u *url.URL) (*url.URL, error) {
 	case "https":
 		scheme = "https"
 	default:
-		return nil, errBadRequest("url must be http(s)")
+		return "", errBadRequest("url must be http(s)")
 	}
 	host := u.Hostname()
 	if host == "" {
-		return nil, errBadRequest("url must carry a host")
+		return "", errBadRequest("url must carry a host")
 	}
 	if port := u.Port(); port != "" {
 		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
 	}
-	return &url.URL{
+	clean := &url.URL{
 		Scheme:   scheme,
 		Host:     host,
 		Path:     u.Path,
 		RawPath:  u.RawPath,
 		RawQuery: u.RawQuery,
-	}, nil
+	}
+	target := clean.String()
+	if !safeHTTPURLPattern.MatchString(target) {
+		return "", errBadRequest("invalid MCP endpoint URL")
+	}
+	return target, nil
 }
 
 // ValidateOAuthURL validates an OAuth discovery/authorization/token endpoint URL.

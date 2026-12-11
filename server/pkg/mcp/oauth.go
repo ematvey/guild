@@ -192,16 +192,17 @@ func fetchOAuthMetadata(ctx context.Context, rawURL string, httpClient *http.Cli
 	if err != nil {
 		return nil, err
 	}
-	safeURL, err := cleanValidatedURL(u)
+	targetURL, err := cleanValidatedURL(u)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "", nil)
+	if !safeHTTPURLPattern.MatchString(targetURL) {
+		return nil, errBadRequest("invalid MCP endpoint URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.URL = safeURL
-	req.Host = safeURL.Host
 	req.Header.Set("Accept", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -225,11 +226,15 @@ func OAuthPostJSON(ctx context.Context, rawURL string, payload any, httpClient *
 	if err != nil {
 		return nil, err
 	}
+	targetURL, err := cleanValidatedURL(u)
+	if err != nil {
+		return nil, err
+	}
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	return oauthPostRaw(ctx, u.String(), "application/json", b, httpClient)
+	return oauthPostRaw(ctx, targetURL, "application/json", b, httpClient)
 }
 
 // OAuthPostForm sends an SSRF-validated form-encoded POST request to an OAuth token endpoint.
@@ -238,10 +243,17 @@ func OAuthPostForm(ctx context.Context, rawURL string, form url.Values, httpClie
 	if err != nil {
 		return nil, err
 	}
-	return oauthPostRaw(ctx, u.String(), "application/x-www-form-urlencoded", []byte(form.Encode()), httpClient)
+	targetURL, err := cleanValidatedURL(u)
+	if err != nil {
+		return nil, err
+	}
+	return oauthPostRaw(ctx, targetURL, "application/x-www-form-urlencoded", []byte(form.Encode()), httpClient)
 }
 
 func oauthPostRaw(ctx context.Context, targetURL, contentType string, body []byte, httpClient *http.Client) (map[string]any, error) {
+	if !safeHTTPURLPattern.MatchString(targetURL) {
+		return nil, errBadRequest("invalid MCP endpoint URL")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

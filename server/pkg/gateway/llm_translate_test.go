@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -656,6 +657,82 @@ func TestStreamAnthropicToOpenAIChatSSEErrorPropagation(t *testing.T) {
 		}
 		if !strings.Contains(outSSE, `"finish_reason":"stop"`) || !strings.Contains(outSSE, "data: [DONE]") {
 			t.Fatalf("expected normal finish_reason=stop and [DONE] on clean message_delta:\n%s", outSSE)
+		}
+	})
+}
+
+type failAfterReader struct {
+	data []byte
+	pos  int
+	err  error
+}
+
+func (r *failAfterReader) Read(p []byte) (int, error) {
+	if r.pos < len(r.data) {
+		n := copy(p, r.data[r.pos:])
+		r.pos += n
+		return n, nil
+	}
+	return 0, r.err
+}
+
+func TestStreamOpenAIChatToAnthropicSSERejectsTruncatedStreams(t *testing.T) {
+	t.Run("premature_eof_without_finish_reason", func(t *testing.T) {
+		sseIn := strings.Join([]string{
+			`data: {"id":"chatcmpl-trunc1","choices":[{"index":0,"delta":{"role":"assistant","content":"Partial answer"}}]}`,
+			``,
+		}, "\n")
+
+		rec := httptest.NewRecorder()
+		streamOpenAIChatToAnthropicSSE(strings.NewReader(sseIn), rec, rec, "gpt-5")
+		outSSE := rec.Body.String()
+
+		if !strings.Contains(outSSE, "event: error") || !strings.Contains(outSSE, `"api_error"`) {
+			t.Fatalf("expected Anthropic error event on premature EOF:\n%s", outSSE)
+		}
+		if strings.Contains(outSSE, "event: message_stop") || strings.Contains(outSSE, `"end_turn"`) {
+			t.Fatalf("must not synthesize message_stop/end_turn on premature EOF:\n%s", outSSE)
+		}
+	})
+
+	t.Run("mid_stream_read_error", func(t *testing.T) {
+		sseIn := strings.Join([]string{
+			`data: {"id":"chatcmpl-trunc2","choices":[{"index":0,"delta":{"role":"assistant","content":"Partial"}}]}`,
+			``,
+		}, "\n")
+
+		rec := httptest.NewRecorder()
+		r := &failAfterReader{data: []byte(sseIn), err: io.ErrUnexpectedEOF}
+		streamOpenAIChatToAnthropicSSE(r, rec, rec, "gpt-5")
+		outSSE := rec.Body.String()
+
+		if !strings.Contains(outSSE, "event: error") || !strings.Contains(outSSE, `"api_error"`) {
+			t.Fatalf("expected Anthropic error event on mid-stream read error:\n%s", outSSE)
+		}
+		if strings.Contains(outSSE, "event: message_stop") || strings.Contains(outSSE, `"end_turn"`) {
+			t.Fatalf("must not synthesize message_stop/end_turn on mid-stream read error:\n%s", outSSE)
+		}
+	})
+
+	t.Run("normal_completion_with_finish_reason_stop", func(t *testing.T) {
+		sseIn := strings.Join([]string{
+			`data: {"id":"chatcmpl-ok1","choices":[{"index":0,"delta":{"role":"assistant","content":"Complete answer"}}]}`,
+			``,
+			`data: {"id":"chatcmpl-ok1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}, "\n")
+
+		rec := httptest.NewRecorder()
+		streamOpenAIChatToAnthropicSSE(strings.NewReader(sseIn), rec, rec, "gpt-5")
+		outSSE := rec.Body.String()
+
+		if strings.Contains(outSSE, "event: error") {
+			t.Fatalf("unexpected error event on normal completion:\n%s", outSSE)
+		}
+		if !strings.Contains(outSSE, "event: message_delta") || !strings.Contains(outSSE, `"stop_reason":"end_turn"`) || !strings.Contains(outSSE, "event: message_stop") {
+			t.Fatalf("expected normal message_delta + message_stop on clean completion:\n%s", outSSE)
 		}
 	})
 }

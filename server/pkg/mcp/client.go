@@ -250,20 +250,21 @@ func (c *Client) postRPC(
 	if err != nil {
 		return nil, "", err
 	}
-	safeURL, err := cleanValidatedURL(validatedURL)
+	targetURL, err := cleanValidatedURL(validatedURL)
 	if err != nil {
 		return nil, "", err
+	}
+	if !safeHTTPURLPattern.MatchString(targetURL) {
+		return nil, "", errBadRequest("invalid MCP endpoint URL")
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "", bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, "", err
 	}
-	req.URL = safeURL
-	req.Host = safeURL.Host
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	if sessionID != "" {

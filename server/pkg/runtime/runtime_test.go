@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"guild.dev/server/pkg/analytics"
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
@@ -7766,4 +7767,216 @@ func TestSessionEndHooksDispatchedOnArchiveDeleteAndActorRetirement(t *testing.T
 	}
 	waitForTurnStatus(t, f.threadsStore, cmd4.ID, chatRetire.ID, "completed")
 	waitForSessionEndCalls(3)
+}
+
+func TestSubagentRunsProjectedIntoActivityLedger(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	prof := *f.profile
+	prof.SubagentPolicy = runtime.SubagentPolicy{
+		Enabled:         true,
+		MaxDepth:        2,
+		MaxConcurrent:   4,
+		MaxTotalPerTurn: 4,
+	}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+
+	var completedChildSubID atomic.Value
+	var failedChildSubID atomic.Value
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		meta := st.GetMetadata()
+		role := meta["subagent_role"]
+		switch role {
+		case "researcher":
+			completedChildSubID.Store(meta["subagent_run_id"])
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq: 1,
+				Event: &harnesspb.ServerFrame_UsageReport{
+					UsageReport: &harnesspb.UsageReport{
+						InputTokens:     1200,
+						OutputTokens:    300,
+						ReasoningTokens: 60,
+						Model:           "gpt-5",
+					},
+				},
+			})
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq: 2,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "research complete",
+					},
+				},
+			})
+			return nil
+		case "failing-worker":
+			failedChildSubID.Store(meta["subagent_run_id"])
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq: 1,
+				Event: &harnesspb.ServerFrame_UsageReport{
+					UsageReport: &harnesspb.UsageReport{
+						InputTokens:  400,
+						OutputTokens: 50,
+						Model:        "gpt-5",
+					},
+				},
+			})
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq: 2,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+						ErrorMessage: "simulated child failure",
+					},
+				},
+			})
+			return nil
+		default:
+			// Parent turn spawns one sync researcher (succeeds) and one async failing-worker (fails).
+			if strings.Contains(st.GetUserText(), "run subagents") {
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq: 1,
+					Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+						SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+							RequestId: "req-sync-ok",
+							Role:      "researcher",
+							Prompt:    "gather facts",
+							Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+						},
+					},
+				})
+				// Wait for sync SubagentUpdate terminal frame.
+				for {
+					fIn, err := stream.Recv()
+					if err != nil {
+						return err
+					}
+					if u := fIn.GetSubagentUpdate(); u != nil && u.GetTerminal() {
+						break
+					}
+				}
+				_ = stream.Send(&harnesspb.ServerFrame{
+					Seq: 2,
+					Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+						SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+							RequestId: "req-async-fail",
+							Role:      "failing-worker",
+							Prompt:    "do background check",
+							Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC,
+						},
+					},
+				})
+				// Wait for SubagentSpawned ack for async subagent.
+				for {
+					fIn, err := stream.Recv()
+					if err != nil {
+						return err
+					}
+					if fIn.GetSubagentSpawned() != nil {
+						break
+					}
+				}
+			}
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq: 3,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "parent done",
+					},
+				},
+			})
+			return nil
+		}
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "run subagents",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Wait for both subagent_runs rows to reach terminal state and project into agent_runs.
+	analyticsStore := analytics.NewStore(f.pool)
+	var okRun, failRun *analytics.RunRow
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		runs, lerr := analyticsStore.ListRuns(ctx, analytics.RunFilters{
+			OrgID:   f.orgID,
+			IsAdmin: true,
+			Trigger: "delegation",
+			Limit:   50,
+		})
+		if lerr != nil {
+			t.Fatalf("ListRuns: %v", lerr)
+		}
+		okRun, failRun = nil, nil
+		for i := range runs {
+			r := runs[i]
+			switch r.Status {
+			case "succeeded":
+				okRun = &runs[i]
+			case "failed":
+				failRun = &runs[i]
+			}
+		}
+		if okRun != nil && failRun != nil {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if okRun == nil || failRun == nil {
+		t.Fatalf("expected both succeeded and failed delegation runs in analytics.ListRuns, got ok=%+v fail=%+v", okRun, failRun)
+	}
+	// Completed child had 1200 in + 300 out (with 60 reasoning): total MUST be 1500, not 1560.
+	if okRun.Tokens != 1500 {
+		t.Fatalf("expected succeeded child run tokens=1500 (no reasoning double-count), got %d", okRun.Tokens)
+	}
+	if failRun.Tokens != 450 {
+		t.Fatalf("expected failed child run tokens=450, got %d", failRun.Tokens)
+	}
+	if okRun.ChatID == nil || failRun.ChatID == nil {
+		t.Fatalf("expected child run ChatIDs to be populated, got ok=%v fail=%v", okRun.ChatID, failRun.ChatID)
+	}
+
+	// Verify analytics.ListConversations aggregates runs and failed_runs on both child conversations.
+	convs, _, _, err := analyticsStore.ListConversations(ctx, analytics.ConversationFilters{
+		OrgID:             f.orgID,
+		IncludeBackground: true,
+		Limit:             50,
+	})
+	if err != nil {
+		t.Fatalf("ListConversations: %v", err)
+	}
+	convByID := make(map[string]analytics.ActivityConversationRow, len(convs))
+	for _, c := range convs {
+		convByID[c.ID] = c
+	}
+	okConv, exists := convByID[*okRun.ChatID]
+	if !exists {
+		t.Fatalf("expected completed child conversation %s in ListConversations", *okRun.ChatID)
+	}
+	if okConv.Runs != 1 || okConv.FailedRuns != 0 {
+		t.Fatalf("expected completed child conversation runs=1 failed=0, got runs=%d failed=%d", okConv.Runs, okConv.FailedRuns)
+	}
+	failConv, exists := convByID[*failRun.ChatID]
+	if !exists {
+		t.Fatalf("expected failed child conversation %s in ListConversations", *failRun.ChatID)
+	}
+	if failConv.Runs != 1 || failConv.FailedRuns != 1 {
+		t.Fatalf("expected failed child conversation runs=1 failed=1, got runs=%d failed=%d", failConv.Runs, failConv.FailedRuns)
+	}
 }

@@ -530,9 +530,12 @@ func (r *Runtime) runSubagentExecution(
 	// hosted-file staging/uploads work seamlessly while the child subagent is running.
 	if err := r.persistRunningSubagentCommand(subCtx, childCmd, profile, subRun, parentTurn.principal); err != nil {
 		cleanupActor()
-		r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("persist subagent turn command: %v", err), nil, usageAccumulator{})
+		r.finalizeSubagent(parentTurn, subRun, childCmd, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("persist subagent turn command: %v", err), nil, usageAccumulator{})
 		return
 	}
+
+	// Project child subagent start into the Activity run ledger (agent_runs).
+	_ = r.projectAgentRun(subCtx, childCmd, profile.ID, handle.UID, &subRunID, nil)
 
 	// Persist initial user_message prompt on child Thread.
 	r.persistUserMessage(subCtx, childCmd, nil)
@@ -543,7 +546,7 @@ func (r *Runtime) runSubagentExecution(
 	if err != nil {
 		finishChildCommand("failed")
 		cleanupActor()
-		r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("dial subagent harness: %v", err), nil, usageAccumulator{})
+		r.finalizeSubagent(parentTurn, subRun, childCmd, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("dial subagent harness: %v", err), nil, usageAccumulator{})
 		return
 	}
 	dialCtx = r.withTraceMetadata(dialCtx, childCmdID)
@@ -562,7 +565,7 @@ func (r *Runtime) runSubagentExecution(
 	if _, err := client.ConfigureSession(dialCtx, cfgReq); err != nil {
 		finishChildCommand("failed")
 		cleanupActor()
-		r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("configure subagent session: %v", err), nil, usageAccumulator{})
+		r.finalizeSubagent(parentTurn, subRun, childCmd, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("configure subagent session: %v", err), nil, usageAccumulator{})
 		return
 	}
 
@@ -570,7 +573,7 @@ func (r *Runtime) runSubagentExecution(
 	if err != nil {
 		finishChildCommand("failed")
 		cleanupActor()
-		r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("open subagent stream: %v", err), nil, usageAccumulator{})
+		r.finalizeSubagent(parentTurn, subRun, childCmd, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("open subagent stream: %v", err), nil, usageAccumulator{})
 		return
 	}
 	childTurn.setStream(stream)
@@ -599,7 +602,7 @@ func (r *Runtime) runSubagentExecution(
 	}); err != nil {
 		finishChildCommand("failed")
 		cleanupActor()
-		r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("send subagent StartTurn: %v", err), nil, usageAccumulator{})
+		r.finalizeSubagent(parentTurn, subRun, childCmd, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("send subagent StartTurn: %v", err), nil, usageAccumulator{})
 		return
 	}
 
@@ -877,16 +880,17 @@ func (r *Runtime) runSubagentExecution(
 	// BEFORE delivering terminal update to parent.
 	finishChildCommand(finalStatus)
 	cleanupActor()
-	r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, finalStatus, finalOutput, errText, artifacts, usage)
+	r.finalizeSubagent(parentTurn, subRun, childCmd, childChatID, profile, harness, handle, finalStatus, finalOutput, errText, artifacts, usage)
 }
 
 func (r *Runtime) finalizeSubagent(
 	parentTurn *activeTurn,
 	subRun *SubagentRunRow,
+	childCmd *AdmittedTurn,
 	childChatID string,
 	profile *ProfileRow,
 	_ *HarnessRow,
-	_ *substrate.ActorHandle,
+	handle *substrate.ActorHandle,
 	finalStatus, finalOutput, errText string,
 	artifacts []*harnesspb.ArtifactRef,
 	usage usageAccumulator,
@@ -906,8 +910,41 @@ func (r *Runtime) finalizeSubagent(
 		usageBytes, _ = json.Marshal(usageMap)
 	}
 
-	// 1. Update subagent_runs row terminally.
+	// 1. Update subagent_runs row terminally and project into the Activity run ledger (agent_runs).
 	_ = r.store.CompleteSubagentRun(ctx, subRun.ID, finalStatus, finalOutput, errText, usageBytes)
+	if childCmd != nil {
+		runStatus := "failed"
+		failed := true
+		switch finalStatus {
+		case "completed":
+			runStatus = "succeeded"
+			failed = false
+		case "cancelled":
+			runStatus = "cancelled"
+			failed = false
+		}
+		actorUID := ""
+		if handle != nil {
+			actorUID = handle.UID
+		}
+		profileID := ""
+		if profile != nil {
+			profileID = profile.ID
+		}
+		subID := subRun.ID
+		outcome := turnOutcome{
+			Status:       finalStatus,
+			RunStatus:    runStatus,
+			FinalText:    finalOutput,
+			ErrorMessage: errText,
+			Failed:       failed,
+		}
+		if err := db.WithTx(ctx, r.store.Pool(), func(tx pgx.Tx) error {
+			return r.projectAgentRunTx(ctx, tx, childCmd, profileID, actorUID, &subID, &outcome, usage.totalTokens())
+		}); err != nil {
+			r.logger.Error("project subagent agent_runs failed", "subagent_run_id", subRun.ID, "child_chat_id", childChatID, "err", err)
+		}
+	}
 
 	summary := truncateRunes(strings.TrimSpace(finalOutput), 300)
 	if summary == "" && errText != "" {

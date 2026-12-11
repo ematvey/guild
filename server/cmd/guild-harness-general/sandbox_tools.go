@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -462,62 +463,109 @@ func (s *HarnessServer) handleReadFileTool(turn *turnExecution, tc LLMToolCall) 
 		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("path %q is a directory, not a file", fullPath), nil)
 	}
 
-	raw, err := os.ReadFile(fullPath)
-	if err != nil {
-		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("read_file %q: %v", fullPath, err), nil)
+	startLine := parsed.StartLine
+	if startLine <= 0 {
+		startLine = 1
+	}
+	endLine := parsed.EndLine
+	if endLine <= 0 {
+		endLine = startLine + defaultReadFileLines - 1
+	}
+	if endLine < startLine {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("end_line (%d) must be >= start_line (%d)", endLine, startLine), nil)
 	}
 
 	var result string
-	if len(raw) == 0 {
+	if info.Size() == 0 {
 		result = fmt.Sprintf("File: %s (0 lines, empty)\n", fullPath)
 	} else {
-		text := string(raw)
-		lines := strings.Split(text, "\n")
-		if len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
+		f, err := os.Open(fullPath)
+		if err != nil {
+			return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("read_file %q: %v", fullPath, err), nil)
 		}
-		totalLines := len(lines)
+		defer f.Close()
 
-		startLine := parsed.StartLine
-		if startLine <= 0 {
-			startLine = 1
-		}
-		endLine := parsed.EndLine
-		if endLine <= 0 {
-			endLine = startLine + defaultReadFileLines - 1
-		}
-		if endLine < startLine {
-			return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("end_line (%d) must be >= start_line (%d)", endLine, startLine), nil)
-		}
-		if startLine > totalLines {
-			result = fmt.Sprintf("File: %s (total %d lines; start_line %d is past end of file)\n", fullPath, totalLines, startLine)
-		} else {
-			if endLine > totalLines {
-				endLine = totalLines
+		br := bufio.NewReaderSize(f, 32*1024)
+		lineNo := 0
+		for lineNo < startLine-1 {
+			_, _, eof, err := readNextLineBounded(br, 0)
+			if err != nil {
+				return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("read_file %q: %v", fullPath, err), nil)
 			}
-			var body strings.Builder
-			truncated := false
-			shownEnd := startLine - 1
-			for lineNo := startLine; lineNo <= endLine; lineNo++ {
-				line := strings.TrimSuffix(lines[lineNo-1], "\r")
-				formatted := fmt.Sprintf("%d: %s\n", lineNo, line)
+			if eof {
+				break
+			}
+			lineNo++
+		}
+
+		var body strings.Builder
+		truncated := false
+		shownEnd := startLine - 1
+		reachedEOF := false
+
+		if lineNo < startLine-1 {
+			reachedEOF = true
+		} else {
+			for cur := startLine; cur <= endLine; cur++ {
+				remBudget := maxSandboxOutputBytes - body.Len()
+				if remBudget <= 0 {
+					truncated = true
+					break
+				}
+				line, lineTruncated, eof, err := readNextLineBounded(br, remBudget)
+				if err != nil {
+					return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("read_file %q: %v", fullPath, err), nil)
+				}
+				if eof {
+					reachedEOF = true
+					break
+				}
+				lineNo = cur
+				var formatted string
+				if lineTruncated {
+					formatted = fmt.Sprintf("%d: %s... [line truncated]\n", cur, line)
+					truncated = true
+				} else {
+					formatted = fmt.Sprintf("%d: %s\n", cur, line)
+				}
 				if body.Len()+len(formatted) > maxSandboxOutputBytes {
 					if body.Len() == 0 {
 						rem := maxSandboxOutputBytes
 						if rem > len(formatted) {
 							rem = len(formatted)
 						}
-						body.WriteString(formatted[:rem])
-						shownEnd = lineNo
+						chunk := formatted[:rem]
+						if !strings.HasSuffix(chunk, "\n") {
+							chunk += "\n"
+						}
+						body.WriteString(chunk)
+						shownEnd = cur
 					}
 					truncated = true
 					break
 				}
 				body.WriteString(formatted)
-				shownEnd = lineNo
+				shownEnd = cur
+				if lineTruncated {
+					break
+				}
+			}
+		}
+
+		if shownEnd < startLine {
+			result = fmt.Sprintf("File: %s (total %d lines; start_line %d is past end of file)\n", fullPath, lineNo, startLine)
+		} else {
+			if !reachedEOF && !truncated {
+				if _, peekErr := br.Peek(1); errors.Is(peekErr, io.EOF) {
+					reachedEOF = true
+				}
 			}
 			var out strings.Builder
-			fmt.Fprintf(&out, "File: %s (lines %d-%d of %d)\n", fullPath, startLine, shownEnd, totalLines)
+			if reachedEOF {
+				fmt.Fprintf(&out, "File: %s (lines %d-%d of %d)\n", fullPath, startLine, shownEnd, lineNo)
+			} else {
+				fmt.Fprintf(&out, "File: %s (lines %d-%d, more lines follow)\n", fullPath, startLine, shownEnd)
+			}
 			out.WriteString(body.String())
 			if truncated {
 				out.WriteString("[truncated]\n")
@@ -535,6 +583,64 @@ func (s *HarnessServer) handleReadFileTool(turn *turnExecution, tc LLMToolCall) 
 		},
 	}})
 	return result
+}
+
+// readNextLineBounded streams a single line from br using ReadSlice('\n'), retaining at most
+// maxLineBytes in memory and discarding any excess bytes on oversized lines without allocating.
+// When maxLineBytes <= 0, the line is skipped with zero buffering.
+func readNextLineBounded(br *bufio.Reader, maxLineBytes int) (line string, lineTruncated bool, eof bool, err error) {
+	var buf strings.Builder
+	sawAnyBytes := false
+
+	for {
+		frag, rerr := br.ReadSlice('\n')
+		if len(frag) > 0 {
+			sawAnyBytes = true
+			data := frag
+			hasLF := false
+			if rerr == nil && data[len(data)-1] == '\n' {
+				hasLF = true
+				data = data[:len(data)-1]
+			}
+			if maxLineBytes > 0 && len(data) > 0 {
+				if !lineTruncated {
+					rem := maxLineBytes - buf.Len()
+					if rem > 0 {
+						if len(data) <= rem {
+							buf.Write(data)
+						} else {
+							buf.Write(data[:rem])
+							lineTruncated = true
+						}
+					} else {
+						lineTruncated = true
+					}
+				}
+			}
+			_ = hasLF
+		}
+		if rerr == nil {
+			s := buf.String()
+			if !lineTruncated {
+				s = strings.TrimSuffix(s, "\r")
+			}
+			return s, lineTruncated, false, nil
+		}
+		if errors.Is(rerr, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(rerr, io.EOF) {
+			if !sawAnyBytes {
+				return "", false, true, nil
+			}
+			s := buf.String()
+			if !lineTruncated {
+				s = strings.TrimSuffix(s, "\r")
+			}
+			return s, lineTruncated, false, nil
+		}
+		return "", false, false, rerr
+	}
 }
 
 func (s *HarnessServer) handleWriteFileTool(turn *turnExecution, tc LLMToolCall) string {
