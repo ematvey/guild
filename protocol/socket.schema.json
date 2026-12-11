@@ -53,6 +53,7 @@
     "AppList": { "$ref": "#/$defs/AppList" },
     "MemberConnections": { "$ref": "#/$defs/MemberConnections" },
     "Profiles": { "$ref": "#/$defs/Profiles" },
+    "Harnesses": { "$ref": "#/$defs/Harnesses" },
     "ChatTreeFrame": { "$ref": "#/$defs/ChatTreeFrame" },
     "ChatRow": { "$ref": "#/$defs/ChatRow" },
     "ContextUsage": { "$ref": "#/$defs/ContextUsage" },
@@ -89,7 +90,7 @@
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
@@ -143,6 +144,7 @@
         { "$ref": "#/$defs/AppList" },
         { "$ref": "#/$defs/MemberConnections" },
         { "$ref": "#/$defs/Profiles" },
+        { "$ref": "#/$defs/Harnesses" },
         { "$ref": "#/$defs/ChatTreeFrame" },
         { "$ref": "#/$defs/ChatRow" },
         { "$ref": "#/$defs/ContextUsage" }
@@ -685,6 +687,19 @@
         "profiles": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/WorkProfile" }
+        }
+      }
+    },
+    "Harnesses": {
+      "description": "Registered Substrate Harnesses visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever harnesses or their discovered capabilities change.",
+      "type": "object",
+      "required": ["type", "harnesses"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "harnesses" },
+        "harnesses": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/HarnessRow" }
         }
       }
     },

@@ -2242,3 +2242,127 @@ func TestFeedForwarderPushesExecutionProfilesOnSyncNotifyAndRoleChange(t *testin
 		t.Fatalf("expected profiles frame on HandleReconnect, got %v", got)
 	}
 }
+
+func TestFeedForwarderPushesHarnessesOnSyncNotifyRoleAndReconnect(t *testing.T) {
+	ctx := context.Background()
+	pool, connStr := testutil.NewTestDB(t)
+
+	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(notifyHub.Close)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	if err := notifyHub.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	memberID := crypto.UUIDv7()
+	var currentHarnesses atomic.Value
+	currentHarnesses.Store(json.RawMessage(`[{"id":"h1","slug":"guild-general","label":"Guild General"}]`))
+
+	liveHub := hub.NewLiveHub()
+	providers := hub.SnapshotProviders{
+		Harnesses: func(_ context.Context, _, uid string) (json.RawMessage, error) {
+			if uid != adminID {
+				return json.RawMessage("[]"), nil
+			}
+			return currentHarnesses.Load().(json.RawMessage), nil
+		},
+	}
+	feed := hub.NewFeedForwarder(liveHub, nil, notifyHub, providers, nil)
+	feed.Start()
+	defer feed.Close()
+
+	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+	controlSink := hub.NewSocketSink("control", nil)
+	controlMember := &hub.LiveMember{
+		ConnID: "conn-control-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   controlSink,
+	}
+	controlMember.SetUser(adminUser)
+	liveHub.RegisterMember(controlMember)
+	defer liveHub.UnregisterMember(adminID, "conn-control-1")
+
+	// Also register a Work surface socket to verify harnesses frames stay Control-only.
+	workUser := &auth.User{ID: memberID, OrgID: orgID, Email: "member@example.com", Role: "member"}
+	workSink := hub.NewSocketSink("work", nil)
+	workMember := &hub.LiveMember{
+		ConnID: "conn-work-1",
+		UserID: memberID,
+		OrgID:  orgID,
+		Sink:   workSink,
+	}
+	workMember.SetUser(workUser)
+	liveHub.RegisterMember(workMember)
+	defer liveHub.UnregisterMember(memberID, "conn-work-1")
+
+	drainHarnesses := func(s *hub.SocketSink) []string {
+		var out []string
+		items, _, _, _, _, _ := s.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "harnesses" {
+				out = append(out, string(it.Frame.Harnesses))
+			}
+		}
+		return out
+	}
+
+	// 1. Initial SyncMember pushes harnesses snapshot to Control socket, NOT Work socket.
+	if err := feed.SyncMember(ctx, controlMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(control): %v", err)
+	}
+	if err := feed.SyncMember(ctx, workMember, workUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(work): %v", err)
+	}
+	got := drainHarnesses(controlSink)
+	if len(got) != 1 || !strings.Contains(got[0], `"slug":"guild-general"`) {
+		t.Fatalf("expected initial harnesses frame on Control SyncMember, got %v", got)
+	}
+	if gotWork := drainHarnesses(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected 0 harnesses frames on Work socket, got %v", gotWork)
+	}
+
+	// 2. Real PostgreSQL NOTIFY guild_harnesses pushes updated harnesses immediately.
+	currentHarnesses.Store(json.RawMessage(`[{"id":"h1","slug":"guild-general","label":"Guild General"},{"id":"h2","slug":"custom-py","label":"Custom Python"}]`))
+	if err := db.Notify(ctx, pool, "guild_harnesses", `{"org_id":"`+orgID+`","harness_id":"h2"}`); err != nil {
+		t.Fatalf("db.Notify: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var notified []string
+	for time.Now().Before(deadline) {
+		notified = append(notified, drainHarnesses(controlSink)...)
+		if len(notified) > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(notified) == 0 || !strings.Contains(notified[len(notified)-1], `"slug":"custom-py"`) {
+		t.Fatalf("expected updated harnesses frame on guild_harnesses NOTIFY, got %v", notified)
+	}
+	if gotWork := drainHarnesses(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket not to receive harnesses NOTIFY, got %v", gotWork)
+	}
+
+	// 3. HandleRoleChange demotion clears harnesses on Control socket; promotion restores them.
+	demoted := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "member"}
+	feed.HandleRoleChange(ctx, controlMember, adminUser, demoted)
+	got = drainHarnesses(controlSink)
+	if len(got) != 1 || got[0] != "[]" {
+		t.Fatalf("expected empty harnesses frame on admin demotion, got %v", got)
+	}
+	feed.HandleRoleChange(ctx, controlMember, demoted, adminUser)
+	got = drainHarnesses(controlSink)
+	if len(got) != 1 || !strings.Contains(got[0], `"slug":"custom-py"`) {
+		t.Fatalf("expected restored harnesses frame on admin promotion, got %v", got)
+	}
+
+	// 4. HandleReconnect republishes harnesses snapshot.
+	feed.HandleReconnect()
+	got = drainHarnesses(controlSink)
+	if len(got) != 1 || !strings.Contains(got[0], `"slug":"custom-py"`) {
+		t.Fatalf("expected harnesses frame on HandleReconnect, got %v", got)
+	}
+}

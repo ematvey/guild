@@ -239,14 +239,14 @@ func ParseBundle(bundle []byte) (*ParsedBundle, error) {
 			entries = append(entries, BundleEntry{Path: norm, IsFile: false})
 		case tar.TypeReg, tar.TypeRegA:
 			if hdr.Size > MaxBundleFileBytes {
-				return nil, errBadRequest(fmt.Sprintf("invalid bundle: bundle entry '%s' exceeds the %d-byte read cap", norm, MaxBundleFileBytes))
+				return nil, errBadRequest(fmt.Sprintf("invalid bundle: bundle entry %q exceeds the %d-byte read cap", norm, MaxBundleFileBytes))
 			}
 			data, err := io.ReadAll(io.LimitReader(tr, MaxBundleFileBytes+1))
 			if err != nil {
-				return nil, errBadRequest(fmt.Sprintf("invalid bundle: read entry '%s': %v", norm, err))
+				return nil, errBadRequest(fmt.Sprintf("invalid bundle: read entry %q: %v", norm, err))
 			}
 			if int64(len(data)) > MaxBundleFileBytes {
-				return nil, errBadRequest(fmt.Sprintf("invalid bundle: bundle entry '%s' exceeds the %d-byte read cap", norm, MaxBundleFileBytes))
+				return nil, errBadRequest(fmt.Sprintf("invalid bundle: bundle entry %q exceeds the %d-byte read cap", norm, MaxBundleFileBytes))
 			}
 			totalBytes += int64(len(data))
 			if totalBytes > MaxBundleTotalBytes {

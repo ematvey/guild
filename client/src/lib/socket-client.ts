@@ -12,6 +12,7 @@ import type {
   ChatTree,
   EventRow,
   MemberConnection,
+  HarnessRow,
   SkillCatalogItem,
   SkillInstall,
   UserInfo,
@@ -93,6 +94,8 @@ export interface SocketHandlers {
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** The member's authorized Execution Profiles available in Work. */
   onProfiles?: (profiles: WorkProfile[]) => void;
+  /** Registered Substrate Harnesses pushed to Control Center admins. */
+  onHarnesses?: (harnesses: HarnessRow[]) => void;
   /** One chat's tree facts for its header. */
   onChatTree?: (tree: ChatTree) => void;
   /** The workspace's identity (name, logo, telemetry switch, served web
@@ -235,6 +238,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "profiles":
       handlers.onProfiles?.(message.profiles);
+      return;
+    case "harnesses":
+      handlers.onHarnesses?.(message.harnesses);
       return;
     case "chat_tree":
       handlers.onChatTree?.(message.tree);

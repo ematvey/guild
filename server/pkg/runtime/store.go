@@ -293,7 +293,11 @@ func (s *Store) UpsertHarness(ctx context.Context, in HarnessRow) (*HarnessRow, 
 				if errors.Is(err, pgx.ErrNoRows) {
 					return ErrNotFound("no such harness")
 				}
-				return err
+				if err != nil {
+					return err
+				}
+				notifyPayload, _ := json.Marshal(map[string]string{"org_id": orgID, "harness_id": out.ID})
+				return db.Notify(ctx, tx, "guild_harnesses", string(notifyPayload))
 			}
 			out, err = scanHarnessRow(tx.QueryRow(ctx, fmt.Sprintf(`
 				UPDATE harnesses
@@ -324,7 +328,11 @@ func (s *Store) UpsertHarness(ctx context.Context, in HarnessRow) (*HarnessRow, 
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound("no such harness")
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			notifyPayload, _ := json.Marshal(map[string]string{"org_id": "", "harness_id": out.ID})
+			return db.Notify(ctx, tx, "guild_harnesses", string(notifyPayload))
 		}
 
 		out, err = scanHarnessRow(tx.QueryRow(ctx, fmt.Sprintf(`
@@ -342,7 +350,11 @@ func (s *Store) UpsertHarness(ctx context.Context, in HarnessRow) (*HarnessRow, 
 			in.WakeupProbePort, in.WakeupProbePath, in.WorkerPool, in.IdleTimeoutSeconds,
 			string(envBytes), in.Builtin, in.Enabled,
 		))
-		return err
+		if err != nil {
+			return err
+		}
+		notifyPayload, _ := json.Marshal(map[string]string{"org_id": orgID, "harness_id": out.ID})
+		return db.Notify(ctx, tx, "guild_harnesses", string(notifyPayload))
 	})
 	if err != nil {
 		return nil, err
@@ -356,11 +368,25 @@ func (s *Store) UpdateHarnessCapabilities(ctx context.Context, id string, caps H
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx,
-		`UPDATE harnesses SET capabilities = $2::jsonb, updated_at = now() WHERE id = $1::uuid`,
-		id, string(b),
-	)
-	return err
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var ownerOrgID *string
+		err := tx.QueryRow(ctx,
+			`UPDATE harnesses SET capabilities = $2::jsonb, updated_at = now() WHERE id = $1::uuid RETURNING org_id::text`,
+			id, string(b),
+		).Scan(&ownerOrgID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		orgID := ""
+		if ownerOrgID != nil {
+			orgID = *ownerOrgID
+		}
+		notifyPayload, _ := json.Marshal(map[string]string{"org_id": orgID, "harness_id": id})
+		return db.Notify(ctx, tx, "guild_harnesses", string(notifyPayload))
+	})
 }
 
 // DeleteHarness deletes an org-owned harness by id. Returns 404 if absent or owned by another org,
@@ -398,7 +424,8 @@ func (s *Store) DeleteHarness(ctx context.Context, orgID, id string) error {
 		if tag.RowsAffected() == 0 {
 			return ErrNotFound("no such harness")
 		}
-		return nil
+		notifyPayload, _ := json.Marshal(map[string]string{"org_id": orgID, "harness_id": id})
+		return db.Notify(ctx, tx, "guild_harnesses", string(notifyPayload))
 	})
 }
 
@@ -1544,6 +1571,47 @@ func (s *Store) ClaimDispatchApproval(ctx context.Context, requestEventID string
 // ============================================================================
 // 6. Runtime Chat, Turn Command, Occupancy & Principal Helpers
 // ============================================================================
+
+// IdlePersistentChatActor represents a non-archived persistent thread with a bound Substrate Actor.
+type IdlePersistentChatActor struct {
+	ChatID       string
+	ActorName    string
+	LastActiveAt time.Time
+}
+
+// ListIdlePersistentChatActors lists active persistent threads with a bound Substrate Actor
+// that are not currently generating, along with their last activity timestamp.
+func (s *Store) ListIdlePersistentChatActors(ctx context.Context) ([]IdlePersistentChatActor, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT c.id::text,
+		       c.active_actor_name,
+		       COALESCE(
+		         (SELECT MAX(COALESCE(tc.finished_at, tc.created_at)) FROM turn_commands tc WHERE tc.chat_id = c.id),
+		         c.created_at
+		       ) AS last_active_at
+		FROM chats c
+		WHERE c.archived_at IS NULL
+		  AND c.deleted_at IS NULL
+		  AND c.subagent_run_id IS NULL
+		  AND c.generating = false
+		  AND c.active_actor_name IS NOT NULL
+		  AND c.active_actor_name <> ''
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]IdlePersistentChatActor, 0)
+	for rows.Next() {
+		var item IdlePersistentChatActor
+		if err := rows.Scan(&item.ChatID, &item.ActorName, &item.LastActiveAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
 
 // GetChatBinding loads a Thread's v0.9 Profile and Substrate Actor binding columns.
 func (s *Store) GetChatBinding(ctx context.Context, chatID string) (*ChatBinding, error) {

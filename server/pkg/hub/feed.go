@@ -34,6 +34,7 @@ type SnapshotProviders struct {
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	Harnesses            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Agents               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Routines             func(ctx context.Context, orgID, userID, agentID string) (json.RawMessage, error)
 	MemberRoutines       func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -235,6 +236,19 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 				raw = json.RawMessage("[]")
 			}
 			member.Sink.Send(ServerFrame{Type: "profiles", Profiles: raw})
+		}
+	}
+	// Refresh Control Center harness registry on admin promotion or demotion.
+	if f.providers.Harnesses != nil && sinkAllows(member.Sink, "harnesses") {
+		if newUser.Role == "admin" {
+			if raw, err := f.providers.Harnesses(ctx, member.OrgID, member.UserID); err == nil {
+				if len(raw) == 0 {
+					raw = json.RawMessage("[]")
+				}
+				member.Sink.Send(ServerFrame{Type: "harnesses", Harnesses: raw})
+			}
+		} else {
+			member.Sink.Send(ServerFrame{Type: "harnesses", Harnesses: json.RawMessage("[]")})
 		}
 	}
 	wasAdmin := prevUser != nil && prevUser.Role == "admin"
@@ -545,6 +559,21 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 						raw = json.RawMessage("[]")
 					}
 					f.sendToUser(uid, ServerFrame{Type: "profiles", Profiles: raw})
+				}
+			}
+		}
+	case "guild_harnesses":
+		orgID := parseOrgNotifyPayload(payload)
+		if f.providers.Harnesses != nil {
+			for _, m := range f.hub.MembersOfOrg(orgID) {
+				if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "harnesses") {
+					continue
+				}
+				if raw, err := f.providers.Harnesses(ctx, m.OrgID, m.UserID); err == nil {
+					if len(raw) == 0 {
+						raw = json.RawMessage("[]")
+					}
+					m.Sink.Send(ServerFrame{Type: "harnesses", Harnesses: raw})
 				}
 			}
 		}
@@ -1063,6 +1092,14 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 				raw = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "profiles", Profiles: raw})
+		}
+	}
+	if f.providers.Harnesses != nil && sinkAllows(sink, "harnesses") {
+		if raw, err := f.providers.Harnesses(ctx, member.OrgID, member.UserID); err == nil {
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "harnesses", Harnesses: raw})
 		}
 	}
 	if f.providers.Agents != nil && sinkAllows(sink, "agent_list") {

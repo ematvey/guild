@@ -194,6 +194,10 @@ type Runtime struct {
 	runStreamsMu sync.Mutex
 	runStreams   map[string]*runStreamHub
 
+	idleUnit   time.Duration
+	idleMu     sync.Mutex
+	idleTimers map[string]*time.Timer
+
 	atespaceEnsured atomic.Bool
 }
 
@@ -232,6 +236,13 @@ func WithModelRouteLookup(fn ModelRouteLookup) RuntimeOption   { return func(r *
 func WithPrincipalResolver(fn PrincipalResolver) RuntimeOption { return func(r *Runtime) { r.principalFn = fn } }
 func WithTelemetryEmitter(e *telemetry.Emitter) RuntimeOption  { return func(r *Runtime) { r.emitter = e } }
 func WithLogger(l *slog.Logger) RuntimeOption                  { return func(r *Runtime) { r.logger = l } }
+func WithIdleTimeoutUnit(d time.Duration) RuntimeOption {
+	return func(r *Runtime) {
+		if d > 0 {
+			r.idleUnit = d
+		}
+	}
+}
 
 // NewRuntime creates a Direct-Substrate Guild v0.9 TurnRuntime.
 func NewRuntime(
@@ -261,6 +272,8 @@ func NewRuntime(
 		recordedApprovals: make(map[string]recordedApprovalDecision),
 		compactionCache:   make(map[string]*threads.CompactionResult),
 		runStreams:        make(map[string]*runStreamHub),
+		idleUnit:          time.Second,
+		idleTimers:        make(map[string]*time.Timer),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -281,14 +294,105 @@ func NewRuntime(
 // Store returns the runtime Store.
 func (r *Runtime) Store() *Store { return r.store }
 
-// Close cancels background goroutines, waits for active turns and async retain hooks to settle.
+// Close cancels background goroutines, stops idle timers, and waits for active turns and async retain hooks to settle.
 func (r *Runtime) Close() error {
+	r.cancelAllIdleTimers()
 	r.cancel()
 	r.wg.Wait()
 	if r.hookRunner != nil {
 		r.hookRunner.Wait()
 	}
 	return nil
+}
+
+func (r *Runtime) cancelIdleTimer(chatID string) {
+	if chatID == "" {
+		return
+	}
+	r.idleMu.Lock()
+	if t, ok := r.idleTimers[chatID]; ok {
+		t.Stop()
+		delete(r.idleTimers, chatID)
+	}
+	r.idleMu.Unlock()
+}
+
+func (r *Runtime) cancelAllIdleTimers() {
+	r.idleMu.Lock()
+	for chatID, t := range r.idleTimers {
+		t.Stop()
+		delete(r.idleTimers, chatID)
+	}
+	r.idleMu.Unlock()
+}
+
+func (r *Runtime) scheduleIdleSuspend(chatID, actorName string, delay time.Duration) {
+	chatID = strings.TrimSpace(chatID)
+	actorName = strings.TrimSpace(actorName)
+	if chatID == "" || actorName == "" || delay < 0 || r.subMgr == nil {
+		return
+	}
+	if r.ctx.Err() != nil {
+		return
+	}
+	r.cancelIdleTimer(chatID)
+	if delay == 0 {
+		r.spawn(func() {
+			r.suspendActorIfIdle(chatID, actorName)
+		})
+		return
+	}
+	r.idleMu.Lock()
+	defer r.idleMu.Unlock()
+	if r.ctx.Err() != nil {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		r.idleMu.Lock()
+		if r.idleTimers[chatID] == timer {
+			delete(r.idleTimers, chatID)
+		}
+		r.idleMu.Unlock()
+		if r.ctx.Err() != nil {
+			return
+		}
+		r.spawn(func() {
+			r.suspendActorIfIdle(chatID, actorName)
+		})
+	})
+	r.idleTimers[chatID] = timer
+}
+
+func (r *Runtime) suspendActorIfIdle(chatID, actorName string) {
+	if r.ctx.Err() != nil {
+		return
+	}
+	r.activeMu.RLock()
+	busy := r.activeByChat[chatID] != nil
+	r.activeMu.RUnlock()
+	if busy {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
+	defer cancel()
+
+	if r.store != nil {
+		binding, err := r.store.GetChatBinding(ctx, chatID)
+		if err != nil || binding == nil || binding.Generating {
+			return
+		}
+		if binding.ActiveActorName == nil || strings.TrimSpace(*binding.ActiveActorName) != actorName {
+			return
+		}
+	}
+	info, err := r.subMgr.GetActor(ctx, r.cfg.Atespace, actorName)
+	if err != nil || info == nil || info.State != ateapipb.ActorState_ACTOR_STATE_RUNNING {
+		return
+	}
+	if err := r.subMgr.SuspendActor(ctx, r.cfg.Atespace, actorName, false); err != nil {
+		r.logger.Warn("idle suspend actor failed", "chat_id", chatID, "actor", actorName, "err", err)
+	}
 }
 
 func (r *Runtime) spawn(fn func()) {
@@ -429,9 +533,6 @@ func (t *activeTurn) registerApproval(p *pendingApproval) {
 	if p.callID != "" {
 		t.pendingApprovals[p.callID] = p
 	}
-	if p.approvalID != "" {
-		t.pendingApprovals[p.approvalID] = p
-	}
 	if p.requestEventID != "" {
 		t.pendingApprovals[p.requestEventID] = p
 	}
@@ -441,7 +542,6 @@ func (t *activeTurn) registerApproval(p *pendingApproval) {
 func (t *activeTurn) unregisterApproval(p *pendingApproval) {
 	t.pendingMu.Lock()
 	delete(t.pendingApprovals, p.callID)
-	delete(t.pendingApprovals, p.approvalID)
 	delete(t.pendingApprovals, p.requestEventID)
 	t.pendingMu.Unlock()
 }
@@ -451,9 +551,16 @@ func (t *activeTurn) hasPendingApproval(id string) bool {
 		return false
 	}
 	t.pendingMu.Lock()
-	_, ok := t.pendingApprovals[id]
-	t.pendingMu.Unlock()
-	return ok
+	defer t.pendingMu.Unlock()
+	if _, ok := t.pendingApprovals[id]; ok {
+		return true
+	}
+	for _, p := range t.pendingApprovals {
+		if p != nil && p.approvalID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *activeTurn) deliverApproval(id string, dec recordedApprovalDecision) bool {
@@ -1178,6 +1285,12 @@ func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*t
 	if binding.ActiveActorUID != nil {
 		actorUID = *binding.ActiveActorUID
 	}
+	r.cancelIdleTimer(chatID)
+	if harness.IdleTimeoutSeconds > 0 {
+		defer func() {
+			r.scheduleIdleSuspend(chatID, actorName, time.Duration(harness.IdleTimeoutSeconds)*r.idleUnit)
+		}()
+	}
 
 	// Ensure Actor is awake before dialing.
 	if info, err := r.subMgr.GetActor(ctx, atespace, actorName); err == nil && info != nil {
@@ -1356,11 +1469,41 @@ func (r *Runtime) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	queuedSet := make(map[string]bool, len(queuedChats))
 	for _, chatID := range queuedChats {
+		queuedSet[chatID] = true
 		if recoveringChats[chatID] {
 			continue
 		}
 		r.drainAsync(chatID)
+	}
+
+	// 3. Restore idle-suspension timers for idle persistent thread actors.
+	if idleActors, err := r.store.ListIdlePersistentChatActors(ctx); err == nil {
+		now := time.Now().UTC()
+		for _, item := range idleActors {
+			if recoveringChats[item.ChatID] || queuedSet[item.ChatID] {
+				continue
+			}
+			binding, berr := r.store.GetChatBinding(ctx, item.ChatID)
+			if berr != nil || binding == nil || binding.Generating {
+				continue
+			}
+			profile, perr := r.resolveProfileForChat(ctx, binding)
+			if perr != nil || profile == nil {
+				continue
+			}
+			harness, herr := r.store.GetHarnessByID(ctx, profile.HarnessID)
+			if herr != nil || harness == nil || harness.IdleTimeoutSeconds <= 0 {
+				continue
+			}
+			timeout := time.Duration(harness.IdleTimeoutSeconds) * r.idleUnit
+			remaining := timeout - now.Sub(item.LastActiveAt)
+			if remaining < 0 {
+				remaining = 0
+			}
+			r.scheduleIdleSuspend(item.ChatID, item.ActorName, remaining)
+		}
 	}
 	return nil
 }
@@ -1550,6 +1693,7 @@ type turnOutcome struct {
 }
 
 func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
+	r.cancelIdleTimer(cmd.ChatID)
 	turnStartedAt := time.Now().UTC()
 	turnCtx, turnCancel := context.WithCancel(r.ctx)
 	turn := &activeTurn{
@@ -1569,6 +1713,10 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 
 	// Cancel turnCtx BEFORE waiting on HITL goroutines so pending approval/question
 	// waiters unblock cleanly if the harness stream disconnects mid-pause.
+	// Schedule idle suspension AFTER clearing activeByChat so the timer never races
+	// with post-turn hooks or active-turn cleanup.
+	var idleSuspendActor string
+	var idleSuspendDelay time.Duration
 	defer func() {
 		turnCancel()
 		turn.waitersWG.Wait()
@@ -1582,6 +1730,9 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		r.activeMu.Unlock()
 		close(turn.doneCh)
 		r.finishRunStream(cmd.ID)
+		if idleSuspendActor != "" && idleSuspendDelay > 0 {
+			r.scheduleIdleSuspend(cmd.ChatID, idleSuspendActor, idleSuspendDelay)
+		}
 	}()
 
 	// 1. Check whether this is the first turn on the thread (before journaling user_message).
@@ -1763,6 +1914,12 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 
 	// 9. Persist durable settlement (thread_events, agent_runs, usage_events, FinishCommand).
 	r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, outcome, usage)
+
+	// 9b. Arm idle suspension (executed in defer once activeByChat is cleared) when configured on the harness.
+	if !ephemeralRoutineActor && actorName != "" && harness != nil && harness.IdleTimeoutSeconds > 0 {
+		idleSuspendActor = actorName
+		idleSuspendDelay = time.Duration(harness.IdleTimeoutSeconds) * r.idleUnit
+	}
 
 	// 10. Post-commit async actions: after_turn retain hooks, title generation, turnEnded callback.
 	if !outcome.Failed && !outcome.Interrupted && hooksCfg != nil {
@@ -2201,14 +2358,18 @@ func (r *Runtime) handleApprovalRequest(
 		return
 	}
 	approvalID := req.GetApprovalId()
-	callID := req.GetCallId()
-	if callID == "" {
-		callID = approvalID
+	rawCallID := req.GetCallId()
+	if rawCallID == "" {
+		rawCallID = approvalID
 	}
 	if approvalID == "" {
-		approvalID = callID
+		approvalID = rawCallID
 	}
-	if turn.hasPendingApproval(approvalID) || turn.hasPendingApproval(callID) {
+	// Scope durable call_id to the originating turn/command so repeated harness
+	// call IDs (e.g. "call_1") across turns or concurrent subagents never collide
+	// with earlier settled decisions in thread_events / dispatch_approvals.
+	callID := scopedApprovalCallID(turn.cmd, rawCallID)
+	if turn.hasPendingApproval(callID) || turn.hasPendingApproval(approvalID) {
 		return
 	}
 	toolName := req.GetToolName()
@@ -2229,11 +2390,6 @@ func (r *Runtime) handleApprovalRequest(
 
 	persistApprovalReceipt := func(approved bool, reason string) error {
 		receiptCallID := callID
-		if turn.cmd != nil && turn.cmd.ID != "" &&
-			!strings.HasPrefix(receiptCallID, "runtime:") &&
-			!strings.HasPrefix(receiptCallID, "kagent:") {
-			receiptCallID = "runtime:" + turn.cmd.ID + ":" + receiptCallID
-		}
 		reqEventID := RuntimeEventID("approval-request:" + surfaceChatID + ":" + receiptCallID)
 		payload := map[string]any{
 			"type":        "approval_request",
@@ -3370,6 +3526,16 @@ func (r *Runtime) settleTurnWithStart(
 		}
 		// Skip inserting a duplicate turn-level usage_events row when Guild Gateway
 		// already recorded authoritative per-request usage for this turn.
+		// Acquire the same per-chat advisory lock used by gateway.Store.RecordLLMUsageForChat
+		// so concurrent commits cannot leave both a fallback row and a gateway row.
+		if crypto.IsUUID(cmd.ChatID) {
+			if _, err := tx.Exec(ctx,
+				`SELECT pg_advisory_xact_lock(hashtextextended('usage_reconcile:' || $1, 0))`,
+				cmd.ChatID,
+			); err != nil {
+				return err
+			}
+		}
 		var gatewayUsageCount int
 		if runIDPtr != nil {
 			_ = tx.QueryRow(ctx, `
@@ -3454,6 +3620,15 @@ func (r *Runtime) settleTurnWithStart(
 // ============================================================================
 // Small Utility Helpers
 // ============================================================================
+
+func scopedApprovalCallID(cmd *AdmittedTurn, rawCallID string) string {
+	if cmd != nil && cmd.ID != "" && rawCallID != "" &&
+		!strings.HasPrefix(rawCallID, "runtime:") &&
+		!strings.HasPrefix(rawCallID, "kagent:") {
+		return "runtime:" + cmd.ID + ":" + rawCallID
+	}
+	return rawCallID
+}
 
 func buildGuildToolsMCPURL(baseURL string, includeHistory, includeApps bool) string {
 	if includeHistory && includeApps {

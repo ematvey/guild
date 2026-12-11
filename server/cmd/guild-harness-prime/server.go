@@ -84,8 +84,8 @@ func NewHarnessServer(cfg primeConfig, version string, logger *slog.Logger) (*Ha
 		rootCancel: rootCancel,
 	}
 
-	if envWindow := envPositiveInt("GUILD_MODEL_CONTEXT_WINDOW", envPositiveInt("PRIME_CONTEXT_WINDOW", 0)); envWindow > 0 {
-		srv.occupancy.configure(int32(envWindow), "")
+	if envWindow := envPositiveInt32("GUILD_MODEL_CONTEXT_WINDOW", envPositiveInt32("PRIME_CONTEXT_WINDOW", 0)); envWindow > 0 {
+		srv.occupancy.configure(envWindow, "")
 	}
 	return srv, nil
 }
@@ -674,7 +674,7 @@ func (s *HarnessServer) executeCompaction(
 
 	res := evaluatePrimeCompaction(lastState, answer.String(), upstreamMeta, priorOccupied, proxyIn, proxyOut, streamErr)
 	if res.Compacted {
-		occ := s.occupancy.record(sessionID, int32(res.AfterTokens), modelName)
+		occ := s.occupancy.record(sessionID, clampInt32(res.AfterTokens), modelName)
 		rec.emit(&harnesspb.ServerFrame{
 			Event: &harnesspb.ServerFrame_ContextOccupancy{
 				ContextOccupancy: occ,

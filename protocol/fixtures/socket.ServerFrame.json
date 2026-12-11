@@ -687,5 +687,43 @@
         "updated_at": "2026-01-01T00:00:00Z"
       }
     ]
+  },
+  {
+    "type": "harnesses",
+    "harnesses": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000090",
+        "org_id": null,
+        "slug": "guild-general",
+        "label": "Guild General",
+        "description": "Built-in general-purpose Substrate harness",
+        "image_ref": "ghcr.io/example/guild-harness-general@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "capabilities": {
+          "harness_id": "guild-general",
+          "harness_version": "0.9.0",
+          "supports_thinking": true,
+          "supports_compaction": true,
+          "compaction_command": "/compact",
+          "supports_steering": true,
+          "supports_approvals": true,
+          "supports_ask_user": true,
+          "supports_subagents": true,
+          "context_window_tokens": 128000,
+          "supported_protocols": ["openai_chat", "anthropic_messages"]
+        },
+        "default_cpu_millicores": 1000,
+        "default_memory_bytes": 1073741824,
+        "snapshot_fidelity": "volumes",
+        "wakeup_probe_port": 8081,
+        "wakeup_probe_path": "/readyz",
+        "worker_pool": "",
+        "idle_timeout_seconds": 300,
+        "default_env": {},
+        "builtin": true,
+        "enabled": true,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    ]
   }
 ]

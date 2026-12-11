@@ -95,6 +95,10 @@ func encryptWebPushWithParams(
 	nonce := hkdfExpand(prk, []byte("Content-Encoding: nonce\x00"), 12)
 
 	// RFC 8188 Section 2: single final record terminated with 0x02 delimiter.
+	const maxPushPlaintextBytes = 1 << 20
+	if len(plaintext) > maxPushPlaintextBytes {
+		return nil, fmt.Errorf("plaintext length %d exceeds maximum %d bytes", len(plaintext), maxPushPlaintextBytes)
+	}
 	padded := make([]byte, len(plaintext)+1)
 	copy(padded, plaintext)
 	padded[len(plaintext)] = 0x02

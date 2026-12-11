@@ -80,6 +80,7 @@ type ServerFrame struct {
 	RequiredMissingCount *int            `json:"required_missing_count,omitempty"`
 	Connections          json.RawMessage `json:"connections,omitempty"`
 	Profiles             json.RawMessage `json:"profiles,omitempty"`
+	Harnesses            json.RawMessage `json:"harnesses,omitempty"`
 	Tree                 json.RawMessage `json:"tree,omitempty"`
 	User                 json.RawMessage `json:"user,omitempty"`
 
@@ -192,6 +193,10 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 	case "profiles":
 		if _, ok := m["profiles"]; !ok {
 			m["profiles"] = json.RawMessage("[]")
+		}
+	case "harnesses":
+		if _, ok := m["harnesses"]; !ok {
+			m["harnesses"] = json.RawMessage("[]")
 		}
 	}
 	if f.hasNullPayload {
@@ -364,6 +369,7 @@ var DeferredUntilSync = map[string]bool{
 	"workspace_identity":        false,
 	"member_profile":            false,
 	"profiles":                  false,
+	"harnesses":                 false,
 	"agent_list":                false,
 	"agent_run":                 false,
 	"activity_run":              false,

@@ -1351,6 +1351,23 @@ func buildSnapshotProviders(
 			}
 			return json.Marshal(out)
 		},
+		Harnesses: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+			if runtimeStore == nil || authStore == nil {
+				return json.RawMessage("[]"), nil
+			}
+			u, err := authStore.GetUser(ctx, userID)
+			if err != nil || u == nil || u.Role != "admin" {
+				return json.RawMessage("[]"), nil
+			}
+			rows, err := runtimeStore.ListHarnesses(ctx, orgID, true)
+			if err != nil {
+				return nil, err
+			}
+			if rows == nil {
+				rows = []runtime.HarnessRow{}
+			}
+			return json.Marshal(rows)
+		},
 		Projects: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, error) {
 			if projectsStore == nil {
 				return json.RawMessage("[]"), json.RawMessage("[]"), nil

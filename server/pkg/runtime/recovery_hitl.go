@@ -138,6 +138,10 @@ func (r *Runtime) restorePendingHITL(turn *activeTurn) {
 			if callID == "" {
 				continue
 			}
+			// Ignore approval requests explicitly namespaced to an earlier turn on the same chat.
+			if strings.HasPrefix(callID, "runtime:") && runID != "" && !strings.HasPrefix(callID, "runtime:"+runID+":") {
+				continue
+			}
 			approvalReqs = append(approvalReqs, recoveredApprovalReq{
 				evID:       evID,
 				seq:        seq,

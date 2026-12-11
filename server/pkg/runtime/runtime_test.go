@@ -705,20 +705,21 @@ func TestInteractiveHITLApprovalAndAskUser(t *testing.T) {
 		t.Fatalf("Submit: %v", err)
 	}
 
-	// Wait until approval_request event is persisted.
+	// Wait until approval_request event is persisted under the turn-scoped call_id.
+	scopedCallID := "runtime:" + cmd.ID + ":call-write-1"
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		ok, _ := f.threadsStore.HasApprovalRequest(ctx, chat.ID, "call-write-1")
+		ok, _ := f.threadsStore.HasApprovalRequest(ctx, chat.ID, scopedCallID)
 		if ok {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	if err := f.rt.RecordApproval(ctx, chat.ID, "call-write-1", true); err != nil {
+	if err := f.rt.RecordApproval(ctx, chat.ID, scopedCallID, true); err != nil {
 		t.Fatalf("RecordApproval: %v", err)
 	}
-	if err := f.rt.ResolveApproval(ctx, chat.ID, "call-write-1"); err != nil {
+	if err := f.rt.ResolveApproval(ctx, chat.ID, scopedCallID); err != nil {
 		t.Fatalf("ResolveApproval: %v", err)
 	}
 
@@ -4031,14 +4032,15 @@ func TestAlwaysAskCuratedIntegrationToolIncludedInConfigureSessionAndClaimableRe
 	}
 
 	// Wait until approval_request event is registered, then approve it.
+	scopedSecretCallID := "runtime:" + cmd.ID + ":call-secret-1"
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if ok, _ := f.threadsStore.HasApprovalRequest(ctx, chat.ID, "call-secret-1"); ok {
+		if ok, _ := f.threadsStore.HasApprovalRequest(ctx, chat.ID, scopedSecretCallID); ok {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := f.rt.SubmitApprovalDecision(ctx, chat.ID, "call-secret-1", true, "approved by alice", ""); err != nil {
+	if err := f.rt.SubmitApprovalDecision(ctx, chat.ID, scopedSecretCallID, true, "approved by alice", ""); err != nil {
 		t.Fatalf("SubmitApprovalDecision: %v", err)
 	}
 
@@ -4444,7 +4446,7 @@ func TestLateSSESubscriberReceivesAlreadyPublishedApprovalRequest(t *testing.T) 
 	}
 
 	// Approve and verify subsequent completion event has strictly greater monotonic Seq.
-	if err := f.rt.SubmitApprovalDecision(ctx, chat.ID, "call-headless-sse-1", true, "ship it", ""); err != nil {
+	if err := f.rt.SubmitApprovalDecision(ctx, chat.ID, "runtime:"+cmd.ID+":call-headless-sse-1", true, "ship it", ""); err != nil {
 		t.Fatalf("SubmitApprovalDecision: %v", err)
 	}
 	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
@@ -5094,7 +5096,7 @@ func TestRecoverRestoresPendingApprovalAndQuestionWaiters(t *testing.T) {
 		// Give restorePendingHITL a brief moment to register the recovered waiter, then submit decision/answer!
 		time.Sleep(50 * time.Millisecond)
 		if mode == "approval" {
-			if err := rt2.SubmitApprovalDecision(ctx, chat.ID, "call-recover-1", true, "approved post-restart", ""); err != nil {
+			if err := rt2.SubmitApprovalDecision(ctx, chat.ID, "runtime:"+cmd.ID+":call-recover-1", true, "approved post-restart", ""); err != nil {
 				t.Fatalf("SubmitApprovalDecision after recover: %v", err)
 			}
 		} else {
@@ -6234,7 +6236,7 @@ func TestRunStreamHubRollingBufferRetainsRecentApprovalAndTerminalEvents(t *test
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := f.rt.SubmitApprovalDecision(ctx, cmd.ChatID, "call-rolling-1", true, "ok", ""); err != nil {
+	if err := f.rt.SubmitApprovalDecision(ctx, cmd.ChatID, "runtime:"+cmd.ID+":call-rolling-1", true, "ok", ""); err != nil {
 		t.Fatalf("SubmitApprovalDecision: %v", err)
 	}
 	<-approvalReleased
@@ -6978,5 +6980,330 @@ func TestManualCompactionConfiguresResumedHarnessBeforeCompact(t *testing.T) {
 	f.harnessSrv.mu.Unlock()
 	if cfgCount == 0 {
 		t.Fatalf("expected Compact to call ConfigureSession before CompactSession")
+	}
+}
+
+func TestInteractiveApprovalIDsScopedPerTurn(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var turnCount atomic.Int32
+	decisionsCh := make(chan *harnesspb.ApprovalDecision, 2)
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		turnID := st.GetTurnId()
+		n := turnCount.Add(1)
+		// Both turns intentionally reuse the identical raw approval/call ID "call_1".
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: turnID,
+			Event: &harnesspb.ServerFrame_ApprovalRequest{
+				ApprovalRequest: &harnesspb.ApprovalRequest{
+					ApprovalId:    "call_1",
+					CallId:        "call_1",
+					ToolName:      "write_file",
+					ArgumentsJson: fmt.Sprintf(`{"path":"file-%d.txt"}`, n),
+					Reason:        "needs approval",
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		cf, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		dec := cf.GetApprovalDecision()
+		decisionsCh <- dec
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: turnID,
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: fmt.Sprintf("turn-%d-approved=%v", n, dec.GetApproved()),
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// Turn 1: emits raw approval_id="call_1", approved via its turn-scoped call_id.
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "first edit",
+	})
+	if err != nil {
+		t.Fatalf("Submit turn 1: %v", err)
+	}
+	scoped1 := "runtime:" + cmd1.ID + ":call_1"
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok, _ := f.threadsStore.HasApprovalRequest(ctx, chat.ID, scoped1); ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := f.rt.SubmitApprovalDecision(ctx, chat.ID, scoped1, true, "allow first", ""); err != nil {
+		t.Fatalf("SubmitApprovalDecision turn 1: %v", err)
+	}
+	dec1 := <-decisionsCh
+	if dec1.GetApprovalId() != "call_1" || !dec1.GetApproved() {
+		t.Fatalf("unexpected turn 1 decision: %+v", dec1)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+
+	// Turn 2: ALSO emits raw approval_id="call_1". MUST create a fresh approval_request event
+	// under "runtime:<cmd2>:call_1" and MUST NOT inherit Turn 1's settled decision.
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "second edit",
+	})
+	if err != nil {
+		t.Fatalf("Submit turn 2: %v", err)
+	}
+	scoped2 := "runtime:" + cmd2.ID + ":call_1"
+	deadline = time.Now().Add(5 * time.Second)
+	found2 := false
+	for time.Now().Before(deadline) {
+		if ok, _ := f.threadsStore.HasApprovalRequest(ctx, chat.ID, scoped2); ok {
+			found2 = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !found2 {
+		t.Fatalf("expected fresh approval_request for scoped call_id %q", scoped2)
+	}
+	// Verify Turn 2 is still paused waiting (not auto-decided by Turn 1's approval).
+	select {
+	case unexpected := <-decisionsCh:
+		t.Fatalf("turn 2 should wait for fresh approval, got premature decision %+v", unexpected)
+	case <-time.After(80 * time.Millisecond):
+	}
+	// Deny Turn 2 explicitly via its own scoped call_id and verify raw "call_1" is sent back.
+	if err := f.rt.SubmitApprovalDecision(ctx, chat.ID, scoped2, false, "deny second", ""); err != nil {
+		t.Fatalf("SubmitApprovalDecision turn 2: %v", err)
+	}
+	dec2 := <-decisionsCh
+	if dec2.GetApprovalId() != "call_1" || dec2.GetApproved() {
+		t.Fatalf("expected turn 2 denial with raw ApprovalId=call_1, got %+v", dec2)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+}
+
+func TestUsageReconciliationWhenSettlementPrecedesGatewayCommit(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_UsageReport{
+				UsageReport: &harnesspb.UsageReport{
+					InputTokens:  120,
+					OutputTokens: 30,
+					Model:        "gpt-5",
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "streamed reply",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "race test",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	// Turn settles BEFORE gateway's RecordLLMUsageForChat commits — fallback substrate:<cmdID> row is written first.
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	var fallbackCount int
+	if err := f.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM usage_events WHERE org_id = $1::uuid AND execution_key = $2
+	`, f.orgID, "substrate:"+cmd.ID).Scan(&fallbackCount); err != nil {
+		t.Fatalf("query fallback row: %v", err)
+	}
+	if fallbackCount != 1 {
+		t.Fatalf("expected 1 fallback substrate usage row before gateway commit, got %d", fallbackCount)
+	}
+
+	// Now gateway commits its authoritative usage row for the same chat after settlement completed.
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, _ := crypto.MasterKeyBytes(masterKeyHex)
+	gwStore := gateway.NewStore(f.pool, masterKey)
+	inTok, outTok := int64(120), int64(30)
+	cost := 0.0025
+	if err := gwStore.RecordLLMUsageForChat(ctx, f.orgID, f.alice.ID, chat.ID, "openai", "gpt-5", &inTok, &outTok, nil, nil, &cost); err != nil {
+		t.Fatalf("RecordLLMUsageForChat: %v", err)
+	}
+
+	// Verify the fallback substrate row was atomically reconciled and ONLY the single gateway row remains.
+	var totalRows, gatewayRows int
+	var sumIn, sumOut int64
+	if err := f.pool.QueryRow(ctx, `
+		SELECT COUNT(*),
+		       COUNT(*) FILTER (WHERE source = 'gateway'),
+		       COALESCE(SUM(input_tokens), 0),
+		       COALESCE(SUM(output_tokens), 0)
+		FROM usage_events
+		WHERE org_id = $1::uuid AND chat_id = $2::uuid
+	`, f.orgID, chat.ID).Scan(&totalRows, &gatewayRows, &sumIn, &sumOut); err != nil {
+		t.Fatalf("query usage_events totals: %v", err)
+	}
+	if totalRows != 1 || gatewayRows != 1 || sumIn != 120 || sumOut != 30 {
+		t.Fatalf("expected exactly 1 authoritative gateway usage row (120/30), got total=%d gateway=%d in=%d out=%d",
+			totalRows, gatewayRows, sumIn, sumOut)
+	}
+}
+
+func TestIdleSuspensionForPersistentThreadActorsAndRecovery(t *testing.T) {
+	f := setupRuntimeTest(t, runtime.WithIdleTimeoutUnit(3*time.Millisecond))
+	ctx := context.Background()
+
+	// Configure minimum valid idle timeout (30 units * 3ms = 90ms) on the fixture harness.
+	h := *f.harness
+	h.IdleTimeoutSeconds = 30
+	if _, err := f.store.UpsertHarness(ctx, h); err != nil {
+		t.Fatalf("UpsertHarness idle timeout: %v", err)
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "first turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit 1: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+
+	binding, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || binding.ActiveActorName == nil {
+		t.Fatalf("GetChatBinding: %v %+v", err, binding)
+	}
+	actorName := *binding.ActiveActorName
+
+	// 1. After idle timeout elapses, persistent thread actor MUST be suspended automatically.
+	deadline := time.Now().Add(3 * time.Second)
+	suspended := false
+	for time.Now().Before(deadline) {
+		if info, gerr := f.mockSub.GetActor(ctx, "guild", actorName); gerr == nil && info.State == ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+			suspended = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !suspended {
+		t.Fatalf("expected actor %q to be suspended after idle timeout", actorName)
+	}
+
+	// 2. Starting a new turn cancels/resets any pending idle timer so an active turn is never suspended mid-flight.
+	turn2Started := make(chan struct{})
+	releaseTurn2 := make(chan struct{})
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if st.GetUserText() == "hold active turn" {
+			close(turn2Started)
+			<-releaseTurn2
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "ok",
+				},
+			},
+		})
+	}
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "hold active turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit 2: %v", err)
+	}
+	<-turn2Started
+	// Wait longer than the 90ms idle timeout while turn 2 is actively executing.
+	time.Sleep(160 * time.Millisecond)
+	if info, gerr := f.mockSub.GetActor(ctx, "guild", actorName); gerr != nil || info.State != ateapipb.ActorState_ACTOR_STATE_RUNNING {
+		t.Fatalf("expected actor %q to remain RUNNING during active turn, got state=%v err=%v", actorName, info, gerr)
+	}
+	close(releaseTurn2)
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+
+	// Wait for post-turn2 idle suspension.
+	deadline = time.Now().Add(3 * time.Second)
+	suspended = false
+	for time.Now().Before(deadline) {
+		if info, gerr := f.mockSub.GetActor(ctx, "guild", actorName); gerr == nil && info.State == ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+			suspended = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !suspended {
+		t.Fatalf("expected actor %q to be suspended after turn 2 idled", actorName)
+	}
+
+	// 3. Recover restores idle suspension deadlines for running persistent thread actors after server restart.
+	if _, err := f.mockSub.ResumeActor(ctx, "guild", actorName); err != nil {
+		t.Fatalf("ResumeActor: %v", err)
+	}
+	// Backdate last turn_commands.finished_at so the idle deadline is already elapsed on Recover.
+	if _, err := f.pool.Exec(ctx, `UPDATE turn_commands SET finished_at = now() - interval '10 seconds', created_at = now() - interval '10 seconds' WHERE chat_id = $1::uuid`, chat.ID); err != nil {
+		t.Fatalf("backdate turn_commands: %v", err)
+	}
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithIdleTimeoutUnit(3*time.Millisecond),
+	)
+	defer rt2.Close()
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("rt2.Recover: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	suspended = false
+	for time.Now().Before(deadline) {
+		if info, gerr := f.mockSub.GetActor(ctx, "guild", actorName); gerr == nil && info.State == ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+			suspended = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !suspended {
+		t.Fatalf("expected Recover to suspend elapsed idle actor %q", actorName)
 	}
 }

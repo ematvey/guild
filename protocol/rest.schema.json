@@ -80,6 +80,8 @@
     "AppParam": { "$ref": "#/$defs/AppParam" },
     "MemberConnection": { "$ref": "#/$defs/MemberConnection" },
     "WorkProfile": { "$ref": "#/$defs/WorkProfile" },
+    "HarnessCapabilities": { "$ref": "#/$defs/HarnessCapabilities" },
+    "HarnessRow": { "$ref": "#/$defs/HarnessRow" },
     "UserInfo": { "$ref": "#/$defs/UserInfo" },
     "PairRequest": { "$ref": "#/$defs/PairRequest" },
     "PairResponse": { "$ref": "#/$defs/PairResponse" },
@@ -1433,6 +1435,77 @@
         "is_default_thread": { "type": "boolean" },
         "is_default_routine": { "type": "boolean" },
         "revision": { "type": "integer", "minimum": 1 },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "HarnessCapabilities": {
+      "description": "Discovered runtime capabilities cached for a Substrate Harness.",
+      "type": "object",
+      "required": ["supports_thinking", "supports_compaction", "supports_steering", "supports_approvals", "supports_ask_user", "supports_subagents"],
+      "additionalProperties": false,
+      "properties": {
+        "harness_id": { "type": "string" },
+        "harness_version": { "type": "string" },
+        "supports_thinking": { "type": "boolean" },
+        "supports_compaction": { "type": "boolean" },
+        "compaction_command": { "type": "string" },
+        "supports_steering": { "type": "boolean" },
+        "supports_approvals": { "type": "boolean" },
+        "supports_ask_user": { "type": "boolean" },
+        "supports_subagents": { "type": "boolean" },
+        "context_window_tokens": { "type": "integer" },
+        "supported_protocols": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "HarnessRow": {
+      "description": "Containerized Substrate Harness registry entry pushed to Control Center admins.",
+      "type": "object",
+      "required": [
+        "id",
+        "slug",
+        "label",
+        "description",
+        "image_ref",
+        "capabilities",
+        "default_cpu_millicores",
+        "default_memory_bytes",
+        "snapshot_fidelity",
+        "wakeup_probe_port",
+        "wakeup_probe_path",
+        "worker_pool",
+        "idle_timeout_seconds",
+        "default_env",
+        "builtin",
+        "enabled",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "anyOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] },
+        "slug": { "type": "string" },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "image_ref": { "type": "string" },
+        "capabilities": { "$ref": "#/$defs/HarnessCapabilities" },
+        "default_cpu_millicores": { "type": "integer" },
+        "default_memory_bytes": { "type": "integer" },
+        "snapshot_fidelity": { "type": "string" },
+        "wakeup_probe_port": { "type": "integer" },
+        "wakeup_probe_path": { "type": "string" },
+        "worker_pool": { "type": "string" },
+        "idle_timeout_seconds": { "type": "integer" },
+        "default_env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "builtin": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
         "created_at": { "$ref": "#/$defs/DateTime" },
         "updated_at": { "$ref": "#/$defs/DateTime" }
       }

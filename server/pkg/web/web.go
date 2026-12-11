@@ -1,6 +1,7 @@
 package web
 
 import (
+	"io"
 	"net/http"
 	"os"
 	"path"
@@ -109,23 +110,25 @@ func serveStaticFile(w http.ResponseWriter, r *http.Request, rootDir, relPath st
 	if rootDir == "" {
 		return false
 	}
-	absRoot, err := filepath.Abs(rootDir)
-	if err != nil {
-		return false
-	}
 	cleaned := filepath.Clean(relPath)
 	if cleaned == "." || strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
 		return false
 	}
-	fullPath := filepath.Join(absRoot, cleaned)
-	if fullPath != absRoot && !strings.HasPrefix(fullPath, absRoot+string(os.PathSeparator)) {
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
 		return false
 	}
-	info, err := os.Stat(fullPath)
+	defer root.Close()
+	info, err := root.Stat(cleaned)
 	if err != nil || info.IsDir() {
 		return false
 	}
-	data, err := os.ReadFile(fullPath)
+	f, err := root.Open(cleaned)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return false
 	}

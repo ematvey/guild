@@ -538,8 +538,8 @@ func NewApp(
 				gwBaseURL = raw + "/v1"
 				gwMCPURL = raw + "/mcp"
 				gwHost = u.Hostname()
-				if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
-					gwPort = p
+				if p, err := strconv.ParseInt(u.Port(), 10, 32); err == nil && p > 0 && p <= 65535 {
+					gwPort = int(p)
 				}
 			}
 		}
@@ -550,8 +550,8 @@ func NewApp(
 		if u, err := url.Parse(selfBase); err == nil && isLoopbackHost(u.Hostname()) {
 			actorSelfBase = selfBase
 			srvHost = u.Hostname()
-			if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
-				srvPort = p
+			if p, err := strconv.ParseInt(u.Port(), 10, 32); err == nil && p > 0 && p <= 65535 {
+				srvPort = int(p)
 			}
 		}
 	}
@@ -584,9 +584,9 @@ func NewApp(
 		GatewayBaseURL:          gwBaseURL,
 		GatewayMCPURL:           gwMCPURL,
 		GatewayHost:             gwHost,
-		GatewayPort:             int32(gwPort),
+		GatewayPort:             clampPortInt32(gwPort, config.DefaultGuildGatewayPort),
 		ServerHost:              srvHost,
-		ServerPort:              int32(srvPort),
+		ServerPort:              clampPortInt32(srvPort, config.DefaultGuildInternalPort),
 		SelfBaseURL:             cfg.SelfBaseURL,
 		HostedFilesBaseURL:      hostedFilesBase,
 		GuildToolsMCPURL:        guildToolsURL,
@@ -1214,6 +1214,13 @@ func isLoopbackHost(host string) bool {
 		return ip.IsLoopback()
 	}
 	return false
+}
+
+func clampPortInt32(port int, fallback int32) int32 {
+	if port <= 0 || port > 65535 {
+		return fallback
+	}
+	return int32(port)
 }
 
 func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {

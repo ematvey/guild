@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
 )
 
 var reIntegrationSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -2880,8 +2881,9 @@ func (s *Store) RecordLLMUsage(
 }
 
 // RecordLLMUsageForChat records one authoritative LLM request usage and cost row in PostgreSQL,
-// associating team_id, chat_id, and the active running agent_run (when invoked by a hosted Actor)
-// so org/team/conversation analytics remain exact without double-counting at turn settlement.
+// associating team_id, chat_id, and the active/recently-settled agent_run (when invoked by a hosted Actor)
+// and reconciling any fallback `substrate:<runID>` row written by turn settlement so org/team/conversation
+// analytics remain exact without double-counting under any commit ordering.
 func (s *Store) RecordLLMUsageForChat(
 	ctx context.Context,
 	orgID, userID, chatID, provider, model string,
@@ -2904,33 +2906,89 @@ func (s *Store) RecordLLMUsageForChat(
 		}
 	}
 	var chatPtr *string
-	var runPtr *string
 	if crypto.IsUUID(chatID) {
 		cid := strings.TrimSpace(chatID)
 		chatPtr = &cid
-		if crypto.IsUUID(orgID) {
-			var activeRunID string
-			if err := s.pool.QueryRow(ctx, `
-				SELECT id::text
-				FROM agent_runs
-				WHERE org_id = $1::uuid
-				  AND chat_id = $2::uuid
-				  AND status IN ('running', 'queued')
-				ORDER BY created_at DESC, id DESC
-				LIMIT 1
-			`, orgID, cid).Scan(&activeRunID); err == nil && activeRunID != "" {
-				runPtr = &activeRunID
+	}
+
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var runPtr *string
+		if chatPtr != nil {
+			// Serialize usage reconciliation with runtime turn settlement for this chat
+			// so concurrent commits cannot leave both a fallback substrate row and a gateway row.
+			if _, err := tx.Exec(ctx,
+				`SELECT pg_advisory_xact_lock(hashtextextended('usage_reconcile:' || $1, 0))`,
+				*chatPtr,
+			); err != nil {
+				return err
+			}
+			if crypto.IsUUID(orgID) {
+				var activeRunID string
+				if err := tx.QueryRow(ctx, `
+					SELECT id::text
+					FROM agent_runs
+					WHERE org_id = $1::uuid
+					  AND chat_id = $2::uuid
+					  AND status IN ('running', 'queued')
+					ORDER BY created_at DESC, id DESC
+					LIMIT 1
+				`, orgID, *chatPtr).Scan(&activeRunID); err == nil && activeRunID != "" {
+					runPtr = &activeRunID
+				}
+				// If turn settlement already completed ahead of this gateway commit,
+				// locate the recently-settled run carrying a substrate fallback row (or most recent run).
+				if runPtr == nil {
+					var settledFallbackRunID string
+					if err := tx.QueryRow(ctx, `
+						SELECT ar.id::text
+						FROM agent_runs ar
+						JOIN usage_events ue
+						  ON ue.org_id = ar.org_id
+						 AND ue.execution_key = 'substrate:' || ar.id::text
+						WHERE ar.org_id = $1::uuid
+						  AND ar.chat_id = $2::uuid
+						  AND ue.created_at >= now() - interval '60 seconds'
+						ORDER BY ue.created_at DESC, ar.created_at DESC
+						LIMIT 1
+					`, orgID, *chatPtr).Scan(&settledFallbackRunID); err == nil && settledFallbackRunID != "" {
+						runPtr = &settledFallbackRunID
+					}
+				}
+				if runPtr == nil {
+					var recentRunID string
+					if err := tx.QueryRow(ctx, `
+						SELECT id::text
+						FROM agent_runs
+						WHERE org_id = $1::uuid
+						  AND chat_id = $2::uuid
+						  AND created_at >= now() - interval '60 seconds'
+						ORDER BY created_at DESC, id DESC
+						LIMIT 1
+					`, orgID, *chatPtr).Scan(&recentRunID); err == nil && recentRunID != "" {
+						runPtr = &recentRunID
+					}
+				}
+				if runPtr != nil && *runPtr != "" {
+					if _, err := tx.Exec(ctx, `
+						DELETE FROM usage_events
+						WHERE org_id = $1::uuid
+						  AND execution_key = 'substrate:' || $2
+					`, orgID, *runPtr); err != nil {
+						return err
+					}
+				}
 			}
 		}
-	}
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO usage_events (
-			id, org_id, user_id, team_id, chat_id, run_id, model, provider, source,
-			input_tokens, output_tokens, reasoning_tokens, cached_tokens, cost_usd, token_known
-		)
-		VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, 'gateway', $9, $10, $11, $12, $13, $14)
-	`, uuid.NewString(), orgID, userID, teamID, chatPtr, runPtr, model, provider, inTok, outTok, reasoningTok, cachedTok, costUSD, tokenKnown)
-	return err
+
+		_, err := tx.Exec(ctx, `
+			INSERT INTO usage_events (
+				id, org_id, user_id, team_id, chat_id, run_id, model, provider, source,
+				input_tokens, output_tokens, reasoning_tokens, cached_tokens, cost_usd, token_known
+			)
+			VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, 'gateway', $9, $10, $11, $12, $13, $14)
+		`, uuid.NewString(), orgID, userID, teamID, chatPtr, runPtr, model, provider, inTok, outTok, reasoningTok, cachedTok, costUSD, tokenKnown)
+		return err
+	})
 }
 
 func derefStr(p *string) string {

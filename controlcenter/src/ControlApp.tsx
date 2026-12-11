@@ -68,6 +68,7 @@ import {
 } from "../../client/src/views/thread/route";
 import { routePath, useThreadRoute } from "../../client/src/views/thread/hooks/use-thread-route";
 import { ControlSettings } from "./ControlSettings";
+import { applyHarnesses } from "./runtime/harnesses-store";
 import { IntegrationsSection } from "./integrations/IntegrationsSection";
 
 const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
@@ -129,6 +130,7 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
       onOrgEvent: applyOrgEvent,
       onAppList: applyAppList,
+      onHarnesses: applyHarnesses,
       onThreadList: () => {},
       onChatStatus: () => {},
       onFrame: () => {},

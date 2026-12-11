@@ -609,6 +609,44 @@ export interface WorkProfile {
   updated_at: string;
 }
 
+/** Discovered runtime capabilities cached for a Substrate Harness. */
+export interface HarnessCapabilities {
+  harness_id?: string;
+  harness_version?: string;
+  supports_thinking: boolean;
+  supports_compaction: boolean;
+  compaction_command?: string;
+  supports_steering: boolean;
+  supports_approvals: boolean;
+  supports_ask_user: boolean;
+  supports_subagents: boolean;
+  context_window_tokens?: number;
+  supported_protocols?: string[];
+}
+
+/** Containerized Substrate Harness registry entry pushed to Control Center admins. */
+export interface HarnessRow {
+  id: string;
+  org_id?: string | null;
+  slug: string;
+  label: string;
+  description: string;
+  image_ref: string;
+  capabilities: HarnessCapabilities;
+  default_cpu_millicores: number;
+  default_memory_bytes: number;
+  snapshot_fidelity: string;
+  wakeup_probe_port: number;
+  wakeup_probe_path: string;
+  worker_pool: string;
+  idle_timeout_seconds: number;
+  default_env: Record<string, string>;
+  builtin: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 /** One blocking tool in an App owner's Team access simulation. */
 export interface ToolCheckFailure {
   integration: string;

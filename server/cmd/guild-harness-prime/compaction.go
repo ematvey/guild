@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -30,12 +31,22 @@ type compactionResult struct {
 	Reason       string `json:"reason,omitempty"`
 }
 
+func clampInt32(n int) int32 {
+	if n <= 0 {
+		return 0
+	}
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(n)
+}
+
 func (r compactionResult) toProto() *harnesspb.CompactionCompleted {
 	return &harnesspb.CompactionCompleted{
 		Compacted:    r.Compacted,
 		Summary:      r.Summary,
-		TokensBefore: int32(max(r.BeforeTokens, 0)),
-		TokensAfter:  int32(max(r.AfterTokens, 0)),
+		TokensBefore: clampInt32(r.BeforeTokens),
+		TokensAfter:  clampInt32(r.AfterTokens),
 		Reason:       r.Reason,
 	}
 }
@@ -43,11 +54,11 @@ func (r compactionResult) toProto() *harnesspb.CompactionCompleted {
 var tokenTransitionRegex = regexp.MustCompile(`(?i)(\d[\d,]*)\s*(?:tokens?)?\s*(?:->|→|to)\s*(\d[\d,]*)\s*(?:tokens?)?`)
 
 func parseIntWithCommas(s string) int {
-	n, err := strconv.Atoi(strings.ReplaceAll(strings.TrimSpace(s), ",", ""))
+	n, err := strconv.ParseInt(strings.ReplaceAll(strings.TrimSpace(s), ",", ""), 10, 32)
 	if err != nil || n < 0 {
 		return 0
 	}
-	return n
+	return int(n)
 }
 
 func boundedSummary(s string) string {

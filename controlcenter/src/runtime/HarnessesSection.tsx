@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -22,11 +22,11 @@ import { SkeletonForm, SkeletonRows } from "@guild/ui/components/skeleton";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { PageHeader } from "../../../client/src/components/page-header";
 import { Field } from "../../../client/src/views/settings/components/field";
+import { useHarnesses } from "./harnesses-store";
 import {
   createHarness,
   deleteHarness,
   isDigestPinnedImage,
-  listHarnesses,
   updateHarness,
   type HarnessCapabilities,
   type HarnessRow,
@@ -173,9 +173,7 @@ export function HarnessesSection({
   detail?: string | null;
   onDetailChange?: (detail: string | null) => void;
 }) {
-  const [harnesses, setHarnesses] = useState<HarnessRow[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const { harnesses, loaded } = useHarnesses();
   const [localDetail, setLocalDetail] = useState<string | null>(null);
 
   const activeDetail = onDetailChange ? detail : localDetail;
@@ -187,27 +185,10 @@ export function HarnessesSection({
     [onDetailChange],
   );
 
-  const loadHarnesses = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const res = await listHarnesses();
-      setHarnesses(res.harnesses ?? []);
-    } catch (cause) {
-      setLoadError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadHarnesses();
-  }, [loadHarnesses]);
-
   const editingHarness = useMemo(() => {
-    if (!activeDetail || activeDetail === "new" || !harnesses) return null;
+    if (!activeDetail || activeDetail === "new" || !loaded) return null;
     return harnesses.find((h) => h.id === activeDetail || h.slug === activeDetail) ?? null;
-  }, [activeDetail, harnesses]);
+  }, [activeDetail, harnesses, loaded]);
 
   const handleDelete = async (harness: HarnessRow) => {
     if (harness.builtin) return;
@@ -216,7 +197,6 @@ export function HarnessesSection({
       await deleteHarness(harness.id);
       toast.success("Harness deleted", { description: harness.label || harness.slug });
       if (activeDetail === harness.id || activeDetail === harness.slug) setDetail(null);
-      await loadHarnesses();
     } catch (cause) {
       toast.error("Could not delete harness", {
         description: cause instanceof Error ? cause.message : String(cause),
@@ -225,7 +205,7 @@ export function HarnessesSection({
   };
 
   if (activeDetail !== null) {
-    if (loading && harnesses === null) {
+    if (!loaded) {
       return (
         <section>
           <PageHeader
@@ -261,7 +241,6 @@ export function HarnessesSection({
         existing={editingHarness}
         onBack={() => setDetail(null)}
         onSaved={async () => {
-          await loadHarnesses();
           setDetail(null);
         }}
         onDelete={editingHarness && !editingHarness.builtin ? () => void handleDelete(editingHarness) : undefined}
@@ -281,23 +260,13 @@ export function HarnessesSection({
         }
       />
 
-      {loading && harnesses === null && (
+      {!loaded && (
         <div className="console-panel p-5">
           <SkeletonRows rows={4} />
         </div>
       )}
 
-      {loadError && !harnesses && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
-        >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
-          <span>{loadError}</span>
-        </div>
-      )}
-
-      {harnesses && harnesses.length === 0 && (
+      {loaded && harnesses.length === 0 && (
         <EmptyState
           icon={Layers}
           title="No harnesses registered"
@@ -311,7 +280,7 @@ export function HarnessesSection({
         />
       )}
 
-      {harnesses && harnesses.length > 0 && (
+      {loaded && harnesses.length > 0 && (
         <div className="console-panel divide-y divide-border overflow-hidden">
           {harnesses.map((harness) => {
             const activeCaps = CAPABILITY_ITEMS.filter((item) => Boolean(harness.capabilities?.[item.key]));

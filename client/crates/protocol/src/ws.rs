@@ -347,6 +347,11 @@ pub enum WsServerMsg {
     Profiles {
         profiles: Vec<serde_json::Value>,
     },
+    /// Registered Substrate Harnesses pushed to Control Center admins. Daemons
+    /// tag-peek and ignore it.
+    Harnesses {
+        harnesses: Vec<serde_json::Value>,
+    },
     /// One chat's tree facts for its header: sent inside the chat's sync
     /// bracket and whenever its title, run status, parent or flags change.
     /// Daemons tag-peek and ignore it.

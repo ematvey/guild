@@ -398,6 +398,10 @@ func updateAnthropicSystemField(request map[string]json.RawMessage, turnInstruct
 	if json.Unmarshal(request["system"], &blocks) != nil {
 		return false
 	}
+	const maxAnthropicSystemBlocks = 4096
+	if len(blocks) > maxAnthropicSystemBlocks {
+		return false
+	}
 	replaced := false
 	changed := false
 	out := make([]map[string]any, 0, len(blocks)+1)

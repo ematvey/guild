@@ -226,7 +226,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		}
 	}
 
-	poolMax, err := positiveInt(lookup, "GUILD_POOL_MAX", 10)
+	poolMax, err := positiveInt32(lookup, "GUILD_POOL_MAX", 10)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +321,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		LogLevel:            getOr("GUILD_LOG_LEVEL", DefaultLogLevel),
 		DevMode:             devMode,
 		DatabaseURL:         dbURL,
-		PoolMax:             int32(poolMax),
+		PoolMax:             poolMax,
 		MasterKeyHex:        masterKeyHex,
 		JWTSecret:           jwtSecret,
 		APIURL:              apiURL,
@@ -395,6 +395,18 @@ func positiveInt(lookup func(string) (string, bool), name string, fallback int) 
 		return 0, fmt.Errorf("%s must be a positive integer, got %q", name, raw)
 	}
 	return v, nil
+}
+
+func positiveInt32(lookup func(string) (string, bool), name string, fallback int32) (int32, error) {
+	raw, ok := lookup(name)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || v < 1 {
+		return 0, fmt.Errorf("%s must be a positive 32-bit integer, got %q", name, raw)
+	}
+	return int32(v), nil
 }
 
 func nonNegativeInt(lookup func(string) (string, bool), name string, fallback int) (int, error) {

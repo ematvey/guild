@@ -1,47 +1,14 @@
 // Control Center REST client for Guild v0.9 Runtime: Harnesses and Stateless Execution Profiles.
 // Paths use /api/v1/... which clientApiPath() rewrites to /api/v1/control/... in Control Center builds.
 
+import type { HarnessCapabilities, HarnessRow } from "@guild/wire/rest";
 import { request } from "../../../client/src/lib/api/request";
+
+export type { HarnessCapabilities, HarnessRow };
 
 export type SnapshotFidelity = "none" | "volumes" | "disk" | "memory";
 
 export type HookEvent = "on_session_start" | "before_turn" | "after_turn" | "on_subagent_complete" | "on_session_end";
-
-export interface HarnessCapabilities {
-  harness_id?: string;
-  harness_version?: string;
-  supports_thinking: boolean;
-  supports_compaction: boolean;
-  compaction_command?: string;
-  supports_steering: boolean;
-  supports_approvals: boolean;
-  supports_ask_user: boolean;
-  supports_subagents: boolean;
-  context_window_tokens?: number;
-  supported_protocols?: string[];
-}
-
-export interface HarnessRow {
-  id: string;
-  org_id?: string | null;
-  slug: string;
-  label: string;
-  description: string;
-  image_ref: string;
-  capabilities: HarnessCapabilities;
-  default_cpu_millicores: number;
-  default_memory_bytes: number;
-  snapshot_fidelity: SnapshotFidelity | string;
-  wakeup_probe_port: number;
-  wakeup_probe_path: string;
-  worker_pool: string;
-  idle_timeout_seconds: number;
-  default_env: Record<string, string>;
-  builtin: boolean;
-  enabled: boolean;
-  created_at: string;
-  updated_at: string;
-}
 
 export interface UpsertHarnessInput {
   slug: string;

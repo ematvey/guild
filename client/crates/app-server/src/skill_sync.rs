@@ -294,7 +294,7 @@ mod tests {
         let dir = root.join(".agents/skills/demo-skill");
         assert_eq!(
             std::fs::read_to_string(dir.join("SKILL.md")).unwrap(),
-            format!("---\nname: demo-skill\ndescription: t\n---\ntwo")
+            "---\nname: demo-skill\ndescription: t\n---\ntwo"
         );
         assert!(
             sidecar_of(&dir).is_some_and(|s| s.contains("slug: demo-skill")),

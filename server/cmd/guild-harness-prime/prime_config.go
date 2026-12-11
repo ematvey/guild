@@ -525,3 +525,15 @@ func envPositiveInt(key string, fallback int) int {
 	}
 	return n
 }
+
+func envPositiveInt32(key string, fallback int32) int32 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return int32(n)
+}
