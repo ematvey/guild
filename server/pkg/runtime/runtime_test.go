@@ -12308,3 +12308,296 @@ func TestRecoveryReplaysPendingTextAfterUsageReportWithoutDoubleCountingUsage(t 
 		t.Fatalf("expected agent_runs.tokens=400 (no double counting), got %d", runTokens)
 	}
 }
+
+func TestRecoveryDeliversAsyncSubagentFailureToSettledParent(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+	_ = f.rt.Close()
+
+	parentChat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(parent): %v", err)
+	}
+	// Seed a parent turn that has ALREADY settled (completed) before restart.
+	parentTurnID := crypto.UUIDv7()
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id, stop_and_send, kind, profile_id, finished_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{}'::jsonb, '{}'::jsonb, 'completed', $5, $6, false, 'user_message', $7::uuid, now())
+	`, parentTurnID, f.orgID, f.alice.ID, parentChat.ID, "runtime:"+parentTurnID, parentTurnID, f.profile.ID); err != nil {
+		t.Fatalf("insert settled parent turn: %v", err)
+	}
+
+	// 1. Orphaned running async subagent (with running child command) whose parent already settled.
+	orphanRunning, _, err := f.store.ReserveSubagentRun(ctx, runtime.SubagentRunRow{
+		OrgID:        f.orgID,
+		ParentChatID: parentChat.ID,
+		ParentTurnID: &parentTurnID,
+		ProfileID:    &f.profile.ID,
+		Role:         "NightlyAuditor",
+		Prompt:       "audit logs in background",
+		Mode:         "async",
+		Depth:        1,
+		Status:       "running",
+	}, parentTurnID, 10, 10)
+	if err != nil {
+		t.Fatalf("ReserveSubagentRun(orphanRunning): %v", err)
+	}
+	childChatID, err := f.store.CreateChildChat(ctx, f.orgID, f.alice.ID, parentChat.ID, orphanRunning.ID, f.profile.ID, "NightlyAuditor")
+	if err != nil {
+		t.Fatalf("CreateChildChat: %v", err)
+	}
+	childCmdID := crypto.UUIDv7()
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id, stop_and_send, kind, profile_id, subagent_run_id)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{}'::jsonb, '{}'::jsonb, 'running', $5, $6, false, 'user_message', $7::uuid, $8::uuid)
+	`, childCmdID, f.orgID, f.alice.ID, childChatID, "runtime:"+childCmdID, childCmdID, f.profile.ID, orphanRunning.ID); err != nil {
+		t.Fatalf("insert running child cmd: %v", err)
+	}
+
+	// 2. Previously completed async subagent whose wakeup was never delivered before crash.
+	undeliveredCompleted, _, err := f.store.ReserveSubagentRun(ctx, runtime.SubagentRunRow{
+		OrgID:        f.orgID,
+		ParentChatID: parentChat.ID,
+		ParentTurnID: &parentTurnID,
+		ProfileID:    &f.profile.ID,
+		Role:         "MetricsCollector",
+		Prompt:       "collect metrics",
+		Mode:         "async",
+		Depth:        1,
+		Status:       "running",
+	}, parentTurnID, 10, 10)
+	if err != nil {
+		t.Fatalf("ReserveSubagentRun(undeliveredCompleted): %v", err)
+	}
+	if err := f.store.CompleteSubagentRun(ctx, undeliveredCompleted.ID, "completed", "Q3 metrics ready: +18% ARR", "", nil); err != nil {
+		t.Fatalf("CompleteSubagentRun: %v", err)
+	}
+
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	wakeup1ID := runtime.RuntimeEventID("subagent-wakeup:" + orphanRunning.ID)
+	wakeup2ID := runtime.RuntimeEventID("subagent-wakeup:" + undeliveredCompleted.ID)
+	waitForTurnStatus(t, f.threadsStore, wakeup1ID, parentChat.ID, "completed")
+	waitForTurnStatus(t, f.threadsStore, wakeup2ID, parentChat.ID, "completed")
+
+	for _, id := range []string{orphanRunning.ID, undeliveredCompleted.ID} {
+		sr, gerr := f.store.GetSubagentRun(ctx, id)
+		if gerr != nil {
+			t.Fatalf("GetSubagentRun(%s): %v", id, gerr)
+		}
+		if sr.DeliveredAt == nil {
+			t.Fatalf("expected subagent %s to have delivered_at set after recovery wakeup", id)
+		}
+	}
+
+	f.harnessSrv.mu.Lock()
+	starts := append([]*harnesspb.StartTurn(nil), f.harnessSrv.startTurns...)
+	f.harnessSrv.mu.Unlock()
+	var sawOrphanFailure, sawMetricsResult bool
+	for _, st := range starts {
+		if strings.Contains(st.GetUserText(), "NightlyAuditor") && strings.Contains(st.GetUserText(), "server restarted") {
+			sawOrphanFailure = true
+		}
+		if strings.Contains(st.GetUserText(), "MetricsCollector") && strings.Contains(st.GetUserText(), "Q3 metrics ready: +18% ARR") {
+			sawMetricsResult = true
+		}
+	}
+	if !sawOrphanFailure || !sawMetricsResult {
+		t.Fatalf("expected settled parent to receive both async wakeups; sawOrphanFailure=%v sawMetricsResult=%v", sawOrphanFailure, sawMetricsResult)
+	}
+}
+
+func TestToolEventPersistFailureFreezesReplayCursorUntilRecovered(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// Inject a real PostgreSQL failure ONLY for assistant_message tool_call inserts on this chat.
+	if _, err := f.pool.Exec(ctx, fmt.Sprintf(`
+		CREATE OR REPLACE FUNCTION fail_tool_call_insert_test() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.chat_id = '%s'::uuid AND NEW.type = 'assistant_message' AND NEW.payload::text LIKE '%%"tool_call"%%' THEN
+				RAISE EXCEPTION 'injected transient tool_call insert failure' USING ERRCODE = 'P0001';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+		DROP TRIGGER IF EXISTS trg_fail_tool_call_insert_test ON thread_events;
+		CREATE TRIGGER trg_fail_tool_call_insert_test
+			BEFORE INSERT ON thread_events
+			FOR EACH ROW EXECUTE FUNCTION fail_tool_call_insert_test();
+	`, chat.ID)); err != nil {
+		t.Fatalf("create fault-injection trigger: %v", err)
+	}
+	dropTrigger := func() {
+		_, _ = f.pool.Exec(ctx, `
+			DROP TRIGGER IF EXISTS trg_fail_tool_call_insert_test ON thread_events;
+			DROP FUNCTION IF EXISTS fail_tool_call_insert_test();
+		`)
+	}
+	t.Cleanup(dropTrigger)
+
+	var attempt atomic.Int32
+	var recoveredResumeSeq atomic.Uint64
+	seq3Sent := make(chan struct{})
+	var seq3Once sync.Once
+	holdAttempt1 := make(chan struct{})
+
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		n := attempt.Add(1)
+		frames := []*harnesspb.ServerFrame{
+			{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_StepCommit{StepCommit: &harnesspb.StepCommit{StepId: "step-init"}},
+			},
+			{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ToolCallStarted{
+					ToolCallStarted: &harnesspb.ToolCallStarted{
+						CallId:        "call_freeze_1",
+						ToolName:      "shell",
+						ArgumentsJson: `{"cmd":"ls"}`,
+					},
+				},
+			},
+			{
+				Seq:    3,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ToolCallCompleted{
+					ToolCallCompleted: &harnesspb.ToolCallCompleted{
+						CallId:        "call_freeze_1",
+						ResultSummary: "file1.txt",
+					},
+				},
+			},
+		}
+		if n == 1 {
+			for _, frame := range frames {
+				if err := stream.Send(frame); err != nil {
+					return err
+				}
+			}
+			seq3Once.Do(func() { close(seq3Sent) })
+			<-holdAttempt1
+			return status.Error(codes.Unavailable, "simulated crash after tool event failure")
+		}
+
+		recoveredResumeSeq.Store(st.GetResumeAfterSeq())
+		frames = append(frames, &harnesspb.ServerFrame{
+			Seq:    4,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "Listed directory.",
+				},
+			},
+		})
+		for _, frame := range frames {
+			if frame.GetSeq() <= st.GetResumeAfterSeq() {
+				continue
+			}
+			if err := stream.Send(frame); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	f.harnessSrv.mu.Unlock()
+
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		Content:  "list files",
+		SendMode: "queue",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	select {
+	case <-seq3Sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for seq=3 ToolCallCompleted to be sent")
+	}
+
+	// Wait until seq=3's tool_result row IS written to thread_events, then assert
+	// last_harness_seq stayed frozen at 1 (before the failed seq=2 ToolCallStarted).
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var resCount int
+		_ = f.pool.QueryRow(ctx, `
+			SELECT COUNT(*) FROM thread_events
+			WHERE chat_id = $1::uuid AND type = 'tool_result' AND payload::text LIKE '%call_freeze_1%'
+		`, chat.ID).Scan(&resCount)
+		if resCount == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for seq=3 tool_result event to be processed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	var lastSeq int64
+	if err := f.pool.QueryRow(ctx, `SELECT last_harness_seq FROM turn_commands WHERE id = $1::uuid`, cmd.ID).Scan(&lastSeq); err != nil {
+		t.Fatalf("query last_harness_seq: %v", err)
+	}
+	if lastSeq != 1 {
+		t.Fatalf("expected last_harness_seq to stay frozen at 1 after seq=2 ToolCallStarted failure (even after seq=3 succeeded), got %d", lastSeq)
+	}
+
+	// Simulate crash, remove DB fault, and recover.
+	close(holdAttempt1)
+	_ = f.rt.Close()
+	dropTrigger()
+
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	if got := recoveredResumeSeq.Load(); got != 1 {
+		t.Fatalf("expected recovery ResumeAfterSeq=1 so seq=2 ToolCallStarted is replayed, got %d", got)
+	}
+
+	var toolCallCount, toolResultCount int
+	if err := f.pool.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE type = 'assistant_message' AND payload::text LIKE '%call_freeze_1%'),
+			COUNT(*) FILTER (WHERE type = 'tool_result' AND payload::text LIKE '%call_freeze_1%')
+		FROM thread_events
+		WHERE chat_id = $1::uuid
+	`, chat.ID).Scan(&toolCallCount, &toolResultCount); err != nil {
+		t.Fatalf("count tool events after recovery: %v", err)
+	}
+	if toolCallCount != 1 || toolResultCount != 1 {
+		t.Fatalf("expected exactly 1 tool_call and 1 tool_result after recovery, got tool_call=%d tool_result=%d", toolCallCount, toolResultCount)
+	}
+}

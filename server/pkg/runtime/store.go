@@ -1390,6 +1390,54 @@ func (s *Store) ListUndeliveredTerminalSubagentsByParentTurn(ctx context.Context
 	return out, rows.Err()
 }
 
+// ListUndeliveredTerminalAsyncSubagents returns terminal non-cancelled async subagent runs
+// whose durable parent wakeup has not yet been delivered.
+func (s *Store) ListUndeliveredTerminalAsyncSubagents(ctx context.Context) ([]SubagentRunRow, error) {
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT %s FROM subagent_runs
+		WHERE mode = 'async'
+		  AND status IN ('completed', 'failed', 'timed_out')
+		  AND delivered_at IS NULL
+		ORDER BY created_at ASC
+	`, subagentRunSelectCols))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SubagentRunRow, 0)
+	for rows.Next() {
+		r, err := scanSubagentRunRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+// GetTurnCommandOrigin loads minimal metadata for a parent turn_commands row so restart recovery
+// can distinguish running vs settled parents and construct accurate async subagent wakeups.
+func (s *Store) GetTurnCommandOrigin(ctx context.Context, commandID string) (userID string, profileID *string, unattended bool, status string, err error) {
+	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
+		return "", nil, false, "", pgx.ErrNoRows
+	}
+	var payloadBytes []byte
+	err = s.pool.QueryRow(ctx, `
+		SELECT user_id::text, profile_id::text, status, payload
+		FROM turn_commands
+		WHERE id = $1::uuid
+	`, commandID).Scan(&userID, &profileID, &status, &payloadBytes)
+	if err != nil {
+		return "", nil, false, "", err
+	}
+	var p runtimeTurnPayload
+	if len(payloadBytes) > 0 {
+		_ = json.Unmarshal(payloadBytes, &p)
+		unattended = p.Unattended
+	}
+	return userID, profileID, unattended, status, nil
+}
+
 // FailOrphanedActiveSubagentRuns marks any active subagent_runs left behind by a server restart
 // as failed and returns the rows that transitioned.
 func (s *Store) FailOrphanedActiveSubagentRuns(ctx context.Context, reason string) ([]SubagentRunRow, error) {

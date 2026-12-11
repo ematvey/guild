@@ -394,6 +394,67 @@ func (r *Runtime) restorePendingHITL(turn *activeTurn) {
 	}
 }
 
+func (r *Runtime) buildRecoveredAsyncSubagentWakeup(ctx context.Context, sr *SubagentRunRow) (pendingAsyncWakeup, bool) {
+	if sr == nil || sr.Mode != "async" || sr.Status == "cancelled" || sr.ParentChatID == "" {
+		return pendingAsyncWakeup{}, false
+	}
+	var finalOutput, errText string
+	if sr.ResultText != nil {
+		finalOutput = *sr.ResultText
+	}
+	if sr.ErrorText != nil {
+		errText = *sr.ErrorText
+	}
+	var (
+		userID     string
+		profileID  *string
+		unattended bool
+	)
+	if sr.ParentTurnID != nil && *sr.ParentTurnID != "" {
+		if u, pid, unatt, _, err := r.store.GetTurnCommandOrigin(ctx, *sr.ParentTurnID); err == nil {
+			userID = u
+			profileID = pid
+			unattended = unatt
+		}
+	}
+	if userID == "" || profileID == nil {
+		if binding, err := r.store.GetChatBinding(ctx, sr.ParentChatID); err == nil && binding != nil {
+			if userID == "" {
+				userID = binding.UserID
+			}
+			if profileID == nil {
+				profileID = binding.ProfileID
+			}
+		}
+	}
+	if userID == "" {
+		return pendingAsyncWakeup{}, false
+	}
+	wakeupText := formatSubagentWakeupMessage(sr.Role, sr.ID, sr.Status, finalOutput, errText)
+	subIDCopy := sr.ID
+	return pendingAsyncWakeup{
+		subagentRunID: sr.ID,
+		parentChatID:  sr.ParentChatID,
+		input: RuntimeTurnInput{
+			CommandID:     RuntimeEventID("subagent-wakeup:" + sr.ID),
+			OrgID:         sr.OrgID,
+			UserID:        userID,
+			ChatID:        sr.ParentChatID,
+			Kind:          "subagent_result",
+			ProfileID:     profileID,
+			SubagentRunID: &subIDCopy,
+			UserText:      wakeupText,
+			Unattended:    unattended,
+			Request: map[string]any{
+				"kind":            "subagent_result",
+				"subagent_run_id": sr.ID,
+				"role":            sr.Role,
+				"status":          sr.Status,
+			},
+		},
+	}, true
+}
+
 func (r *Runtime) sendRecoveredSubagentUpdateToTurn(ctx context.Context, parentTurn *activeTurn, sr *SubagentRunRow) {
 	if parentTurn == nil || sr == nil {
 		return
@@ -418,6 +479,27 @@ func (r *Runtime) sendRecoveredSubagentUpdateToTurn(ctx context.Context, parentT
 		FinalOutput:   finalOutput,
 		ErrorMessage:  errText,
 	}
+	// For async subagents, track unconsumed wakeups on the reattached parent turn so if
+	// the parent settles without consuming the live SubagentUpdate, flushUnconsumedAsyncWakeups
+	// automatically enqueues the durable subagent_result wakeup command.
+	if sr.Mode == "async" && sr.Status != "cancelled" {
+		if wakeup, ok := r.buildRecoveredAsyncSubagentWakeup(ctx, sr); ok {
+			if parentTurn.trackAsyncWakeup(wakeup) {
+				if err := parentTurn.sendFrame(&harnesspb.ClientFrame{
+					Frame: &harnesspb.ClientFrame_SubagentUpdate{
+						SubagentUpdate: update,
+					},
+				}); err == nil {
+					return
+				}
+				if !parentTurn.untrackAsyncWakeup(sr.ID) {
+					return
+				}
+			}
+			r.deliverAsyncSubagentWakeup(ctx, wakeup)
+			return
+		}
+	}
 	if err := parentTurn.sendFrame(&harnesspb.ClientFrame{
 		Frame: &harnesspb.ClientFrame_SubagentUpdate{
 			SubagentUpdate: update,
@@ -428,16 +510,29 @@ func (r *Runtime) sendRecoveredSubagentUpdateToTurn(ctx context.Context, parentT
 }
 
 // deliverRecoveredSubagentUpdate delivers a terminal SubagentUpdate immediately if
-// the originating parent turn is already attached to its harness stream.
+// the originating parent turn is already attached to its harness stream, or enqueues a
+// durable async wakeup when an async child's parent turn has already settled.
 func (r *Runtime) deliverRecoveredSubagentUpdate(ctx context.Context, sr *SubagentRunRow) {
-	if sr == nil || sr.ParentTurnID == nil || *sr.ParentTurnID == "" || sr.DeliveredAt != nil {
+	if sr == nil || sr.DeliveredAt != nil {
 		return
 	}
-	r.activeMu.RLock()
-	parentTurn := r.activeByRunID[*sr.ParentTurnID]
-	r.activeMu.RUnlock()
-	if parentTurn == nil {
-		return
+	if sr.ParentTurnID != nil && *sr.ParentTurnID != "" {
+		r.activeMu.RLock()
+		parentTurn := r.activeByRunID[*sr.ParentTurnID]
+		r.activeMu.RUnlock()
+		if parentTurn != nil {
+			r.sendRecoveredSubagentUpdateToTurn(ctx, parentTurn, sr)
+			return
+		}
+		// If the parent turn is still running (about to reattach during Recover step 2),
+		// let restorePendingHITL deliver the update to the reattached parent stream.
+		if _, _, _, parentStatus, err := r.store.GetTurnCommandOrigin(ctx, *sr.ParentTurnID); err == nil && parentStatus == "running" {
+			return
+		}
 	}
-	r.sendRecoveredSubagentUpdateToTurn(ctx, parentTurn, sr)
+	if sr.Mode == "async" && sr.Status != "cancelled" {
+		if wakeup, ok := r.buildRecoveredAsyncSubagentWakeup(ctx, sr); ok {
+			r.deliverAsyncSubagentWakeup(ctx, wakeup)
+		}
+	}
 }

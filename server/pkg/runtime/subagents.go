@@ -883,7 +883,9 @@ func (r *Runtime) runSubagentExecution(
 			if stepID == "" {
 				stepID = fmt.Sprintf("step-%d", stepIndex)
 			}
-			r.persistStepMessage(subCtx, childCmd, childTurnNum, stepIndex, stepID, currentThinking.String(), currentText.String())
+			if err := r.persistStepMessage(subCtx, childCmd, childTurnNum, stepIndex, stepID, currentThinking.String(), currentText.String()); err != nil {
+				r.logger.Warn("failed to persist child step_commit event", "child_chat_id", childChatID, "subagent_run_id", subRunID, "err", err)
+			}
 			currentText.Reset()
 			currentThinking.Reset()
 			r.resetLiveTextBuffers(childChatID, childCmdID)
@@ -900,7 +902,9 @@ func (r *Runtime) runSubagentExecution(
 			}
 			toolSteps[tc.GetCallId()] = toolStep
 			argsJSON := canonicalArgsJSON(tc.GetArgumentsJson())
-			r.persistToolCallStarted(subCtx, childCmd, childTurnNum, toolStep, tc.GetCallId(), tc.GetToolName(), argsJSON)
+			if err := r.persistToolCallStarted(subCtx, childCmd, childTurnNum, toolStep, tc.GetCallId(), tc.GetToolName(), argsJSON); err != nil {
+				r.logger.Warn("failed to persist child tool_call started event", "child_chat_id", childChatID, "subagent_run_id", subRunID, "call_id", tc.GetCallId(), "err", err)
+			}
 			if r.streamSink != nil {
 				r.streamSink.OnLiveToolStarted(childChatID, childCmdID, tc.GetCallId(), tc.GetToolName(), argsJSON, toolExecutorFor(tc.GetToolName()))
 			}
@@ -923,7 +927,9 @@ func (r *Runtime) runSubagentExecution(
 					toolStep = 1
 				}
 			}
-			r.persistToolCallCompleted(subCtx, childCmd, childTurnNum, toolStep, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
+			if err := r.persistToolCallCompleted(subCtx, childCmd, childTurnNum, toolStep, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError()); err != nil {
+				r.logger.Warn("failed to persist child tool_call completed event", "child_chat_id", childChatID, "subagent_run_id", subRunID, "call_id", tc.GetCallId(), "err", err)
+			}
 			if r.streamSink != nil {
 				r.streamSink.OnLiveToolCompleted(childChatID, childCmdID, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
 			}

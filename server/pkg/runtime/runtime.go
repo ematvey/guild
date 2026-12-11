@@ -1769,6 +1769,7 @@ func (r *Runtime) Recover(ctx context.Context) error {
 		return err
 	}
 	recoveringChats := make(map[string]bool, len(running))
+	recoveringTurns := make(map[string]bool, len(running))
 	var subagentTurns, parentTurns []AdmittedTurn
 	for i := range running {
 		cmd := running[i]
@@ -1776,6 +1777,7 @@ func (r *Runtime) Recover(ctx context.Context) error {
 		if cmd.SubagentRunID != nil && *cmd.SubagentRunID != "" && cmd.Kind != "subagent_result" {
 			subagentTurns = append(subagentTurns, cmd)
 		} else {
+			recoveringTurns[cmd.ID] = true
 			parentTurns = append(parentTurns, cmd)
 		}
 	}
@@ -1790,6 +1792,26 @@ func (r *Runtime) Recover(ctx context.Context) error {
 		for _, sr := range orphaned {
 			r.cleanupOrphanedSubagentActor(ctx, &sr)
 			r.deliverRecoveredSubagentUpdate(ctx, &sr)
+		}
+	}
+	// 1b. Sweep any remaining undelivered terminal async subagents whose originating parent turn
+	// has already settled (not recovering) and enqueue their durable parent wakeups.
+	if undeliveredAsync, err := r.store.ListUndeliveredTerminalAsyncSubagents(ctx); err == nil {
+		for i := range undeliveredAsync {
+			sr := undeliveredAsync[i]
+			if sr.ParentTurnID != nil && recoveringTurns[*sr.ParentTurnID] {
+				continue
+			}
+			if wakeup, ok := r.buildRecoveredAsyncSubagentWakeup(ctx, &sr); ok {
+				_, delivered, derr := r.store.DeliverAsyncSubagentWakeup(ctx, wakeup.subagentRunID, wakeup.input)
+				if derr != nil {
+					r.logger.Warn("recovery async subagent wakeup delivery failed",
+						"subagent_run_id", sr.ID, "parent_chat_id", sr.ParentChatID, "err", derr)
+				} else if delivered && !recoveringChats[sr.ParentChatID] {
+					// Will also be picked up by QueuedChats below; drainAsync deduplicates per chat.
+					r.drainAsync(sr.ParentChatID)
+				}
+			}
 		}
 	}
 
@@ -2479,7 +2501,17 @@ func (r *Runtime) runTurnStream(
 	if turn.cmd != nil && turn.cmd.Usage != nil {
 		usage = usageFromCheckpoint(turn.cmd.Usage)
 	}
+	// Once any durable transcript/control event fails to persist on this stream,
+	// freeze last_harness_seq so subsequent frames cannot advance the replay cursor
+	// past the unpersisted event.
+	cursorFrozen := false
 	checkpoint := func(seq uint64) {
+		if seq > 0 && cursorFrozen {
+			if usage.Known {
+				r.recordCheckpoint(turn.ctx, turn.cmd.ID, 0, usage)
+			}
+			return
+		}
 		r.recordCheckpoint(turn.ctx, turn.cmd.ID, seq, usage)
 	}
 	finalStep := func() int {
@@ -2665,12 +2697,19 @@ func (r *Runtime) runTurnStream(
 			txt := currentText.String()
 			thk := currentThinking.String()
 			if txt != "" || thk != "" {
-				r.persistStepMessage(turn.ctx, turn.cmd, turnNum, stepIndex, stepID, thk, txt)
-				currentText.Reset()
-				currentThinking.Reset()
-				r.resetLiveTextBuffers(turn.cmd.ChatID, turn.cmd.ID)
+				if err := r.persistStepMessage(turn.ctx, turn.cmd, turnNum, stepIndex, stepID, thk, txt); err != nil {
+					r.logger.Warn("failed to persist step_commit event; freezing replay cursor",
+						"chat_id", turn.cmd.ChatID, "turn_id", turn.cmd.ID, "seq", seq, "err", err)
+					cursorFrozen = true
+				} else {
+					currentText.Reset()
+					currentThinking.Reset()
+					r.resetLiveTextBuffers(turn.cmd.ChatID, turn.cmd.ID)
+					checkpoint(seq)
+				}
+			} else {
+				checkpoint(seq)
 			}
-			checkpoint(seq)
 
 		case *harnesspb.ServerFrame_ToolCallStarted:
 			tc := ev.ToolCallStarted
@@ -2684,7 +2723,7 @@ func (r *Runtime) runTurnStream(
 			}
 			toolSteps[tc.GetCallId()] = toolStep
 			argsJSON := canonicalArgsJSON(tc.GetArgumentsJson())
-			r.persistToolCallStarted(turn.ctx, turn.cmd, turnNum, toolStep, tc.GetCallId(), tc.GetToolName(), argsJSON)
+			persistErr := r.persistToolCallStarted(turn.ctx, turn.cmd, turnNum, toolStep, tc.GetCallId(), tc.GetToolName(), argsJSON)
 			if r.streamSink != nil {
 				r.streamSink.OnLiveToolStarted(turn.cmd.ChatID, turn.cmd.ID, tc.GetCallId(), tc.GetToolName(), argsJSON, toolExecutorFor(tc.GetToolName()))
 			}
@@ -2699,7 +2738,13 @@ func (r *Runtime) runTurnStream(
 					"arguments":   argsJSON,
 				},
 			})
-			checkpoint(seq)
+			if persistErr != nil {
+				r.logger.Warn("failed to persist tool_call started event; freezing replay cursor",
+					"chat_id", turn.cmd.ChatID, "turn_id", turn.cmd.ID, "call_id", tc.GetCallId(), "seq", seq, "err", persistErr)
+				cursorFrozen = true
+			} else {
+				checkpoint(seq)
+			}
 
 		case *harnesspb.ServerFrame_ToolCallCompleted:
 			tc := ev.ToolCallCompleted
@@ -2711,7 +2756,7 @@ func (r *Runtime) runTurnStream(
 					toolStep = 1
 				}
 			}
-			r.persistToolCallCompleted(turn.ctx, turn.cmd, turnNum, toolStep, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
+			persistErr := r.persistToolCallCompleted(turn.ctx, turn.cmd, turnNum, toolStep, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
 			if r.streamSink != nil {
 				r.streamSink.OnLiveToolCompleted(turn.cmd.ChatID, turn.cmd.ID, tc.GetCallId(), name, tc.GetResultSummary(), tc.GetIsError())
 			}
@@ -2727,21 +2772,33 @@ func (r *Runtime) runTurnStream(
 					"duration_ms":    tc.GetDurationMs(),
 				},
 			})
-			checkpoint(seq)
+			if persistErr != nil {
+				r.logger.Warn("failed to persist tool_call completed event; freezing replay cursor",
+					"chat_id", turn.cmd.ChatID, "turn_id", turn.cmd.ID, "call_id", tc.GetCallId(), "seq", seq, "err", persistErr)
+				cursorFrozen = true
+			} else {
+				checkpoint(seq)
+			}
 
 		case *harnesspb.ServerFrame_ApprovalRequest:
 			if r.handleApprovalRequest(turn, ev.ApprovalRequest, turn.cmd.ChatID, "") {
 				checkpoint(seq)
+			} else {
+				cursorFrozen = true
 			}
 
 		case *harnesspb.ServerFrame_AskUserRequest:
 			if r.handleAskUserRequest(turn, ev.AskUserRequest) {
 				checkpoint(seq)
+			} else {
+				cursorFrozen = true
 			}
 
 		case *harnesspb.ServerFrame_SpawnSubagentRequest:
 			if r.handleSpawnSubagent(turn, ev.SpawnSubagentRequest) {
 				checkpoint(seq)
+			} else {
+				cursorFrozen = true
 			}
 
 		case *harnesspb.ServerFrame_SteerSubagentRequest:
@@ -2808,6 +2865,8 @@ func (r *Runtime) runTurnStream(
 			if comp != nil && comp.GetCompacted() {
 				if r.persistAutoCompaction(turn, seq, comp, lastContextLimit, lastContextModel) {
 					checkpoint(seq)
+				} else {
+					cursorFrozen = true
 				}
 			} else {
 				checkpoint(seq)
@@ -3907,9 +3966,33 @@ func (r *Runtime) persistSteeringMessage(ctx context.Context, chatID, steerID, t
 	return err
 }
 
-func (r *Runtime) persistStepMessage(ctx context.Context, cmd *AdmittedTurn, turnNum, stepNum int, stepID, thinking, text string) {
+func (r *Runtime) appendEventWithRetry(ctx context.Context, chatID, eventID, eventType string, payload any) error {
+	if r.threadsStore == nil {
+		return nil
+	}
+	const maxAttempts = 3
+	backoff := 25 * time.Millisecond
+	var err error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		_, _, err = r.threadsStore.AppendEvent(ctx, chatID, eventID, eventType, payload)
+		if err == nil {
+			return nil
+		}
+		if attempt < maxAttempts && isRetryableSettlementError(err) {
+			if !sleepWithContext(ctx, backoff) {
+				return err
+			}
+			backoff *= 3
+			continue
+		}
+		return err
+	}
+	return err
+}
+
+func (r *Runtime) persistStepMessage(ctx context.Context, cmd *AdmittedTurn, turnNum, stepNum int, stepID, thinking, text string) error {
 	if r.threadsStore == nil || (thinking == "" && text == "") {
-		return
+		return nil
 	}
 	if stepNum <= 0 {
 		stepNum = 1
@@ -3922,7 +4005,7 @@ func (r *Runtime) persistStepMessage(ctx context.Context, cmd *AdmittedTurn, tur
 		blocks = append(blocks, map[string]any{"type": "text", "text": text})
 	}
 	evID := RuntimeEventID("step:" + cmd.ID + ":" + stepID)
-	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, evID, "assistant_message", map[string]any{
+	return r.appendEventWithRetry(ctx, cmd.ChatID, evID, "assistant_message", map[string]any{
 		"type":   "assistant_message",
 		"turn":   turnNum,
 		"step":   stepNum,
@@ -3932,15 +4015,15 @@ func (r *Runtime) persistStepMessage(ctx context.Context, cmd *AdmittedTurn, tur
 	})
 }
 
-func (r *Runtime) persistToolCallStarted(ctx context.Context, cmd *AdmittedTurn, turnNum, stepNum int, callID, name, argsJSON string) {
+func (r *Runtime) persistToolCallStarted(ctx context.Context, cmd *AdmittedTurn, turnNum, stepNum int, callID, name, argsJSON string) error {
 	if r.threadsStore == nil || callID == "" {
-		return
+		return nil
 	}
 	if stepNum <= 0 {
 		stepNum = 1
 	}
 	evID := RuntimeEventID("tool_call:" + cmd.ID + ":" + callID)
-	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, evID, "assistant_message", map[string]any{
+	return r.appendEventWithRetry(ctx, cmd.ChatID, evID, "assistant_message", map[string]any{
 		"type": "assistant_message",
 		"turn": turnNum,
 		"step": stepNum,
@@ -3955,15 +4038,15 @@ func (r *Runtime) persistToolCallStarted(ctx context.Context, cmd *AdmittedTurn,
 	})
 }
 
-func (r *Runtime) persistToolCallCompleted(ctx context.Context, cmd *AdmittedTurn, turnNum, stepNum int, callID, name, content string, isError bool) {
+func (r *Runtime) persistToolCallCompleted(ctx context.Context, cmd *AdmittedTurn, turnNum, stepNum int, callID, name, content string, isError bool) error {
 	if r.threadsStore == nil || callID == "" {
-		return
+		return nil
 	}
 	if stepNum <= 0 {
 		stepNum = 1
 	}
 	evID := RuntimeEventID("tool_result:" + cmd.ID + ":" + callID)
-	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, evID, "tool_result", map[string]any{
+	return r.appendEventWithRetry(ctx, cmd.ChatID, evID, "tool_result", map[string]any{
 		"type":     "tool_result",
 		"turn":     turnNum,
 		"step":     stepNum,
