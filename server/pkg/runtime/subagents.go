@@ -486,9 +486,11 @@ func (r *Runtime) runSubagentExecution(
 	}
 
 	// Always guarantee terminal cleanup before signaling doneCh.
+	// Cancel subCtx BEFORE waiting on HITL goroutines so pending approval/question
+	// waiters unblock cleanly if the harness stream disconnects mid-pause.
 	defer func() {
-		childTurn.waitersWG.Wait()
 		subCancel()
+		childTurn.waitersWG.Wait()
 		finishChildCommand("failed")
 		cleanupActor()
 		r.activeMu.Lock()

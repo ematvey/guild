@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/s3"
@@ -59,6 +61,8 @@ type RuntimeConfig struct {
 	MachineToolsMCPURL         string
 	MachineWriteToolsMCPURL    string
 	PersonalMCPURL             string
+	GatewayInternalURL         string
+	GatewayInternalKey         string
 	TitleModel                 *config.TitleModelConfig
 	ApprovalJudgeModel         *config.TitleModelConfig
 	CancelGracePeriod          time.Duration
@@ -486,6 +490,7 @@ func (t *activeTurn) deliverQuestion(id string, answers [][]string) bool {
 
 type runStreamHub struct {
 	mu          sync.Mutex
+	lastSeq     uint64
 	events      []RunStreamEvent
 	subs        map[chan RunStreamEvent]struct{}
 	closed      bool
@@ -550,6 +555,12 @@ func (r *Runtime) publishRunEvent(runID string, ev RunStreamEvent) {
 	if h.closed {
 		h.mu.Unlock()
 		return
+	}
+	if ev.Seq <= h.lastSeq {
+		h.lastSeq++
+		ev.Seq = h.lastSeq
+	} else {
+		h.lastSeq = ev.Seq
 	}
 	if len(h.events) < 4096 {
 		h.events = append(h.events, ev)
@@ -1331,6 +1342,7 @@ type turnOutcome struct {
 }
 
 func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
+	turnStartedAt := time.Now().UTC()
 	turnCtx, turnCancel := context.WithCancel(r.ctx)
 	turn := &activeTurn{
 		cmd:              cmd,
@@ -1347,9 +1359,11 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	r.activeMu.Unlock()
 	r.getOrCreateRunStream(cmd.ID)
 
+	// Cancel turnCtx BEFORE waiting on HITL goroutines so pending approval/question
+	// waiters unblock cleanly if the harness stream disconnects mid-pause.
 	defer func() {
-		turn.waitersWG.Wait()
 		turnCancel()
+		turn.waitersWG.Wait()
 		r.activeMu.Lock()
 		if r.activeByChat[cmd.ChatID] == turn {
 			delete(r.activeByChat, cmd.ChatID)
@@ -1539,7 +1553,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	}
 
 	// 9. Persist durable settlement (thread_events, agent_runs, usage_events, FinishCommand).
-	r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, outcome, usage)
+	r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, outcome, usage)
 
 	// 10. Post-commit async actions: after_turn retain hooks, title generation, turnEnded callback.
 	if !outcome.Failed && !outcome.Interrupted && hooksCfg != nil {
@@ -1685,10 +1699,6 @@ func (r *Runtime) runTurnStream(
 			break
 		}
 
-		// Successful receive resets reconnect counters.
-		reconnectAttempts = 0
-		backoff = r.cfg.StreamReconnectBaseBackoff
-
 		seq := frame.GetSeq()
 		if seq > 0 {
 			if seq <= lastSeq {
@@ -1696,6 +1706,10 @@ func (r *Runtime) runTurnStream(
 			}
 			lastSeq = seq
 		}
+
+		// Successful non-duplicate receive resets reconnect counters.
+		reconnectAttempts = 0
+		backoff = r.cfg.StreamReconnectBaseBackoff
 
 		switch ev := frame.GetEvent().(type) {
 		case *harnesspb.ServerFrame_PhaseChanged:
@@ -2070,7 +2084,7 @@ func (r *Runtime) handleApprovalRequest(
 			}); err != nil {
 				return err
 			}
-			if approved && !isGuildSingleUseApprovalTool(toolName) {
+			if approved && !r.isServerConsumedApprovalTool(turn.ctx, turn.cmd.OrgID, req.GetServerName(), toolName) {
 				_, _ = r.store.ClaimDispatchApproval(turn.ctx, reqEventID)
 			}
 		}
@@ -2138,7 +2152,15 @@ func (r *Runtime) handleApprovalRequest(
 		if r.approvalJudge != nil {
 			verdict, err = r.approvalJudge(turn.ctx, toolName, argsJSON, policyPrompt, r.traceparentFor(turn.cmd.ID))
 		} else if r.cfg.ApprovalJudgeModel != nil {
-			verdict, err = JudgeToolApproval(turn.ctx, r.cfg.ApprovalJudgeModel, r.cfg.HTTPClient, toolName, argsJSON, policyPrompt, r.traceparentFor(turn.cmd.ID))
+			judgeClient := r.gatewayModelHTTPClient(r.cfg.ApprovalJudgeModel.URL, approvalJudgeTimeout, true, gateway.CallerIdentity{
+				OrgID:  turn.cmd.OrgID,
+				UserID: turn.cmd.UserID,
+				Email:  turn.principal.Email,
+				Role:   turn.principal.Role,
+				Teams:  turn.principal.Teams,
+				Roles:  turn.principal.OIDCRoles,
+			})
+			verdict, err = JudgeToolApproval(turn.ctx, r.cfg.ApprovalJudgeModel, judgeClient, toolName, argsJSON, policyPrompt, r.traceparentFor(turn.cmd.ID))
 		}
 		if err == nil && verdict != nil && verdict.Approve {
 			if err := persistApprovalReceipt(true, verdict.Reason); err != nil {
@@ -2234,8 +2256,18 @@ func (r *Runtime) handleApprovalRequest(
 		defer turn.unregisterApproval(pending)
 		select {
 		case dec := <-pending.ch:
-			if dec.Approved && !isGuildSingleUseApprovalTool(toolName) {
-				_, _ = r.store.ClaimDispatchApproval(context.Background(), reqEventID)
+			if r.store != nil {
+				_, _ = r.store.ResolveDispatchApproval(context.Background(), reqEventID, dec.Approved, nil, dec.Reason)
+				if dec.Approved && strings.TrimSpace(dec.ModifiedArgsJSON) != "" {
+					_, modHash := canonicalApprovalArgs(dec.ModifiedArgsJSON)
+					_ = r.store.UpdateDispatchApprovalArgsHash(context.Background(), reqEventID, modHash)
+				}
+				if dec.Approved && !r.isServerConsumedApprovalTool(context.Background(), turn.cmd.OrgID, req.GetServerName(), toolName) {
+					_, _ = r.store.ClaimDispatchApproval(context.Background(), reqEventID)
+				}
+				if turn.subagentRunID != "" {
+					_ = r.store.UpdateSubagentStatus(context.Background(), turn.subagentRunID, "running")
+				}
 			}
 			r.setLivePhase(surfaceChatID, turn.cmd.ID, "working")
 			sendDecision(dec.Approved, dec.Reason, dec.ModifiedArgsJSON)
@@ -2430,8 +2462,13 @@ func (r *Runtime) ensureThreadActor(
 ) (actorUID, actorName string, restored bool, err error) {
 	atespace := r.cfg.Atespace
 	replaced := false
+	tmplSpec := r.buildTemplateSpec(harness, profile, false)
+	wantTemplateName := tmplSpec.TemplateName()
+	allowlist := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
 
-	// 1. Try to reuse active Substrate Actor bound to this Thread.
+	// 1. Try to reuse active Substrate Actor bound to this Thread, validating that its
+	// immutable provisioning configuration (ActorTemplate, profile binding, allowlist)
+	// still matches the resolved Harness & Profile.
 	if binding.ActiveActorUID != nil && *binding.ActiveActorUID != "" &&
 		binding.ActiveActorName != nil && *binding.ActiveActorName != "" {
 		existingUID := *binding.ActiveActorUID
@@ -2439,23 +2476,34 @@ func (r *Runtime) ensureThreadActor(
 
 		info, gerr := r.subMgr.GetActor(ctx, atespace, existingName)
 		if gerr == nil && info != nil {
-			switch info.State {
-			case ateapipb.ActorState_ACTOR_STATE_RUNNING:
-				return existingUID, existingName, false, nil
-			case ateapipb.ActorState_ACTOR_STATE_SUSPENDED:
-				if _, rerr := r.subMgr.ResumeActor(ctx, atespace, existingName); rerr == nil {
+			activeBinding, _ := r.store.GetActiveByUID(ctx, existingUID)
+			configMatches := activeBinding != nil &&
+				info.TemplateName == wantTemplateName &&
+				activeBinding.ProfileID != nil && *activeBinding.ProfileID == profile.ID &&
+				slices.Equal(activeBinding.ToolAllowlist, allowlist)
+			if configMatches {
+				switch info.State {
+				case ateapipb.ActorState_ACTOR_STATE_RUNNING:
 					return existingUID, existingName, false, nil
-				}
-			case ateapipb.ActorState_ACTOR_STATE_CRASHED:
-				r.logger.Warn("thread actor is crashed; attempting RevertActor + ResumeActor",
-					"chat_id", binding.ChatID, "actor", existingName, "crash", info.CrashMessage)
-				if revErr := r.subMgr.RevertActor(ctx, atespace, existingName); revErr == nil {
+				case ateapipb.ActorState_ACTOR_STATE_SUSPENDED:
 					if _, rerr := r.subMgr.ResumeActor(ctx, atespace, existingName); rerr == nil {
 						return existingUID, existingName, false, nil
 					}
+				case ateapipb.ActorState_ACTOR_STATE_CRASHED:
+					r.logger.Warn("thread actor is crashed; attempting RevertActor + ResumeActor",
+						"chat_id", binding.ChatID, "actor", existingName, "crash", info.CrashMessage)
+					if revErr := r.subMgr.RevertActor(ctx, atespace, existingName); revErr == nil {
+						if _, rerr := r.subMgr.ResumeActor(ctx, atespace, existingName); rerr == nil {
+							return existingUID, existingName, false, nil
+						}
+					}
 				}
+			} else {
+				r.logger.Info("replacing thread actor because provisioning configuration changed",
+					"chat_id", binding.ChatID, "actor", existingName,
+					"existing_template", info.TemplateName, "want_template", wantTemplateName)
 			}
-			// Actor could not recover: tear down and replace cleanly.
+			// Actor could not recover or provisioning config drifted: tear down and replace cleanly.
 			_ = r.store.RevokeActorBinding(ctx, existingUID)
 			_ = r.subMgr.DeleteActor(ctx, atespace, existingName)
 			_ = r.store.ClearChatActor(ctx, binding.ChatID)
@@ -2472,7 +2520,6 @@ func (r *Runtime) ensureThreadActor(
 	if err := r.ensureAtespace(ctx); err != nil {
 		return "", "", false, err
 	}
-	tmplSpec := r.buildTemplateSpec(harness, profile, false)
 	tmplName, err := r.subMgr.EnsureActorTemplate(ctx, tmplSpec)
 	if err != nil {
 		return "", "", false, fmt.Errorf("ensure actor template: %w", err)
@@ -2490,7 +2537,6 @@ func (r *Runtime) ensureThreadActor(
 	}
 	chatIDCopy := binding.ChatID
 	profIDCopy := profile.ID
-	allowlist := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
 
 	var createdActorUID string
 	var chatBound bool
@@ -2643,12 +2689,19 @@ func (r *Runtime) buildConfigureSessionRequest(
 		extraServerAllowed = []string{DenyAllToolAllowlistSentinel}
 	}
 
+	approvalRequired := mergeUniqueStrings(profile.MCPPolicy.ApprovalRequiredTools)
+	if r.store != nil {
+		if alwaysAskTools, err := r.store.ListAlwaysAskIntegrationTools(ctx, orgID); err == nil && len(alwaysAskTools) > 0 {
+			approvalRequired = mergeUniqueStrings(approvalRequired, alwaysAskTools)
+		}
+	}
+
 	mcpServers := []*harnesspb.McpServerConfig{
 		{
 			Name:                  "guild-gateway",
 			Url:                   r.cfg.GatewayMCPURL,
 			Headers:               map[string]string{"Authorization": "actor"},
-			ApprovalRequiredTools: append([]string(nil), profile.MCPPolicy.ApprovalRequiredTools...),
+			ApprovalRequiredTools: approvalRequired,
 			AllowedTools:          append([]string(nil), effectiveAllowed...),
 		},
 	}
@@ -2922,6 +2975,23 @@ func (r *Runtime) settleTurn(
 	outcome turnOutcome,
 	usage usageAccumulator,
 ) {
+	startedAt := cmd.CreatedAt
+	if startedAt.IsZero() {
+		startedAt = time.Now().UTC()
+	}
+	r.settleTurnWithStart(ctx, cmd, profile, actorUID, turnNum, startedAt, outcome, usage)
+}
+
+func (r *Runtime) settleTurnWithStart(
+	ctx context.Context,
+	cmd *AdmittedTurn,
+	profile *ProfileRow,
+	actorUID string,
+	turnNum int,
+	turnStartedAt time.Time,
+	outcome turnOutcome,
+	usage usageAccumulator,
+) {
 	resultEventID := RuntimeEventID("result:" + cmd.ID)
 	if turnNum <= 0 {
 		turnNum = r.nextTurnNumber(ctx, cmd.ChatID)
@@ -3027,8 +3097,34 @@ func (r *Runtime) settleTurn(
 		if err := r.projectAgentRunTx(ctx, tx, cmd, profileID, actorUID, cmd.SubagentRunID, &outcome, usage.totalTokens()); err != nil {
 			return err
 		}
-		if _, err := threads.RecordUsageEventTx(ctx, tx, usageIn); err != nil {
-			return err
+		// Skip inserting a duplicate turn-level usage_events row when Guild Gateway
+		// already recorded authoritative per-request usage for this turn.
+		var gatewayUsageCount int
+		if runIDPtr != nil {
+			_ = tx.QueryRow(ctx, `
+				SELECT COUNT(*)
+				FROM usage_events
+				WHERE org_id = $1::uuid
+				  AND source = 'gateway'
+				  AND (
+				    run_id = $2::uuid
+				    OR (chat_id = $3::uuid AND created_at >= $4)
+				  )
+			`, cmd.OrgID, *runIDPtr, cmd.ChatID, turnStartedAt).Scan(&gatewayUsageCount)
+		} else {
+			_ = tx.QueryRow(ctx, `
+				SELECT COUNT(*)
+				FROM usage_events
+				WHERE org_id = $1::uuid
+				  AND source = 'gateway'
+				  AND chat_id = $2::uuid
+				  AND created_at >= $3
+			`, cmd.OrgID, cmd.ChatID, turnStartedAt).Scan(&gatewayUsageCount)
+		}
+		if gatewayUsageCount == 0 {
+			if _, err := threads.RecordUsageEventTx(ctx, tx, usageIn); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -3303,13 +3399,79 @@ func (r *Runtime) maybeNameThread(cmd *AdmittedTurn) {
 	if err != nil || first == "" {
 		return
 	}
-	title, err := GenerateThreadTitle(r.ctx, first, r.cfg.TitleModel, r.cfg.HTTPClient)
+	var titleClient *http.Client = r.cfg.HTTPClient
+	if r.cfg.TitleModel != nil && strings.TrimSpace(r.cfg.TitleModel.URL) != "" {
+		principal := r.resolvePrincipalForTurn(r.ctx, cmd)
+		titleClient = r.gatewayModelHTTPClient(r.cfg.TitleModel.URL, 12*time.Second, false, gateway.CallerIdentity{
+			OrgID:  cmd.OrgID,
+			UserID: cmd.UserID,
+			Email:  principal.Email,
+			Role:   principal.Role,
+			Teams:  principal.Teams,
+			Roles:  principal.OIDCRoles,
+		})
+	}
+	title, err := GenerateThreadTitle(r.ctx, first, r.cfg.TitleModel, titleClient)
 	if err != nil || title == "" {
 		title = DeriveTitleFromMessage(first)
 	}
 	if title != "" {
 		_, _ = r.threadsStore.SetGeneratedTitle(r.ctx, cmd.OrgID, cmd.ChatID, title)
 	}
+}
+
+func (r *Runtime) gatewayModelHTTPClient(targetURL string, timeout time.Duration, disallowRedirects bool, caller gateway.CallerIdentity) *http.Client {
+	return NewGatewayAuthHTTPClient(
+		r.cfg.HTTPClient,
+		targetURL,
+		timeout,
+		disallowRedirects,
+		r.cfg.GatewayInternalKey,
+		[]string{r.cfg.GatewayInternalURL, r.cfg.GatewayBaseURL},
+		caller,
+	)
+}
+
+func (r *Runtime) isServerConsumedApprovalTool(ctx context.Context, orgID, serverName, toolName string) bool {
+	if isGuildSingleUseApprovalTool(toolName) {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(serverName), "guild-gateway") {
+		return true
+	}
+	if r.store == nil || !crypto.IsUUID(orgID) || strings.TrimSpace(toolName) == "" {
+		return false
+	}
+	alwaysAsk, err := r.store.ListAlwaysAskIntegrationTools(ctx, orgID)
+	if err != nil {
+		return false
+	}
+	clean := strings.TrimSpace(toolName)
+	for _, t := range alwaysAsk {
+		if t == clean || "guild-gateway__"+t == clean || "guild-gateway."+t == clean {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeUniqueStrings(lists ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, list := range lists {
+		for _, raw := range list {
+			s := strings.TrimSpace(raw)
+			if s == "" {
+				continue
+			}
+			if _, dup := seen[s]; dup {
+				continue
+			}
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func toolExecutorFor(name string) string {

@@ -937,7 +937,18 @@
         "status": {
           "description": "Always serialized. null before the thread's first run.",
           "type": ["string", "null"]
-        }
+        },
+        "run_id": { "$ref": "#/$defs/Uuid" },
+        "role": { "type": "string" },
+        "mode": { "type": "string" },
+        "run_status": { "type": "string" },
+        "child_chat_id": { "$ref": "#/$defs/Uuid" },
+        "prompt": { "type": "string" },
+        "result_summary": { "type": "string" },
+        "error_message": { "type": "string" },
+        "started_at": { "$ref": "#/$defs/DateTime" },
+        "finished_at": { "$ref": "#/$defs/DateTime" },
+        "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
     "EventRow": {

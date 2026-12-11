@@ -1102,6 +1102,17 @@ type wireSubagentNode struct {
 	Title          string  `json:"title"`
 	Depth          int     `json:"depth"`
 	Status         *string `json:"status"`
+	RunID          *string `json:"run_id,omitempty"`
+	Role           *string `json:"role,omitempty"`
+	Mode           *string `json:"mode,omitempty"`
+	RunStatus      *string `json:"run_status,omitempty"`
+	ChildChatID    *string `json:"child_chat_id,omitempty"`
+	Prompt         *string `json:"prompt,omitempty"`
+	ResultSummary  *string `json:"result_summary,omitempty"`
+	ErrorMessage   *string `json:"error_message,omitempty"`
+	StartedAt      *string `json:"started_at,omitempty"`
+	FinishedAt     *string `json:"finished_at,omitempty"`
+	CreatedAt      *string `json:"created_at,omitempty"`
 }
 
 type wireChatTreeLink struct {
@@ -1465,7 +1476,9 @@ func buildSnapshotProviders(
 				   WHERE c.id = $1::uuid AND ($2::text = '' OR c.org_id = $2::uuid)
 				 ),
 				 start_sr AS (
-				   SELECT sr.id, sr.parent_chat_id, sr.parent_subagent_id, sr.profile_id, sr.role, sr.depth, sr.status, sr.created_at
+				   SELECT sr.id, sr.parent_chat_id, sr.child_chat_id, sr.parent_subagent_id, sr.profile_id,
+				          sr.role, sr.mode, sr.prompt, sr.result_text, sr.error_text,
+				          sr.depth, sr.status, sr.started_at, sr.completed_at, sr.created_at
 				   FROM subagent_runs sr
 				   JOIN start_chat sc ON sr.id = sc.subagent_run_id OR sr.child_chat_id = sc.id
 				   ORDER BY (sr.id = sc.subagent_run_id) DESC, sr.created_at DESC
@@ -1473,7 +1486,8 @@ func buildSnapshotProviders(
 				 ),
 				 sr_desc AS (
 				   SELECT sr.id, sr.parent_chat_id, sr.child_chat_id, sr.parent_subagent_id,
-				          sr.profile_id, sr.role, sr.depth, sr.status, sr.created_at, 1 AS hop
+				          sr.profile_id, sr.role, sr.mode, sr.prompt, sr.result_text, sr.error_text,
+				          sr.depth, sr.status, sr.started_at, sr.completed_at, sr.created_at, 1 AS hop
 				   FROM subagent_runs sr
 				   JOIN start_chat sc ON true
 				   LEFT JOIN start_sr ssr ON true
@@ -1484,7 +1498,8 @@ func buildSnapshotProviders(
 				   )
 				   UNION ALL
 				   SELECT child.id, child.parent_chat_id, child.child_chat_id, child.parent_subagent_id,
-				          child.profile_id, child.role, child.depth, child.status, child.created_at, p.hop + 1
+				          child.profile_id, child.role, child.mode, child.prompt, child.result_text, child.error_text,
+				          child.depth, child.status, child.started_at, child.completed_at, child.created_at, p.hop + 1
 				   FROM subagent_runs child
 				   JOIN sr_desc p ON child.parent_subagent_id = p.id
 				   WHERE p.hop < 8
@@ -1507,7 +1522,10 @@ func buildSnapshotProviders(
 				     AND cd.depth < 8
 				     AND NOT EXISTS (SELECT 1 FROM subagent_runs srx WHERE srx.child_chat_id = c.id)
 				 )
-				 SELECT node_thread_id, node_chat_id, node_parent_thread_id, node_agent_name, node_title, node_depth, node_status
+				 SELECT node_thread_id, node_chat_id, node_parent_thread_id, node_agent_name, node_title, node_depth, node_status,
+				        node_run_id, node_role, node_mode, node_run_status, node_child_chat_id,
+				        node_prompt, node_result_summary, node_error_message,
+				        node_started_at, node_finished_at, node_created_at
 				 FROM (
 				   SELECT sc.id::text AS node_thread_id,
 				          sc.id::text AS node_chat_id,
@@ -1525,6 +1543,17 @@ func buildSnapshotProviders(
 				            WHEN ssr.id IS NOT NULL THEN ssr.status
 				            ELSE CASE WHEN sc.generating THEN 'running' ELSE NULL END
 				          END AS node_status,
+				          ssr.id::text AS node_run_id,
+				          NULLIF(ssr.role, '') AS node_role,
+				          NULLIF(ssr.mode, '') AS node_mode,
+				          ssr.status AS node_run_status,
+				          COALESCE(ssr.child_chat_id, CASE WHEN ssr.id IS NOT NULL THEN sc.id ELSE NULL END)::text AS node_child_chat_id,
+				          NULLIF(LEFT(COALESCE(ssr.prompt, ''), 500), '') AS node_prompt,
+				          NULLIF(LEFT(COALESCE(ssr.result_text, ''), 500), '') AS node_result_summary,
+				          NULLIF(LEFT(COALESCE(ssr.error_text, ''), 500), '') AS node_error_message,
+				          ssr.started_at AS node_started_at,
+				          ssr.completed_at AS node_finished_at,
+				          ssr.created_at AS node_created_at,
 				          sc.id::text AS sort_id
 				   FROM start_chat sc
 				   LEFT JOIN start_sr ssr ON true
@@ -1544,6 +1573,17 @@ func buildSnapshotProviders(
 				          COALESCE(NULLIF(cc.title, ''), NULLIF(sd.role, ''), '') AS node_title,
 				          sd.depth AS node_depth,
 				          CASE WHEN cc.deleted_at IS NOT NULL THEN 'cancelled' ELSE sd.status END AS node_status,
+				          sd.id::text AS node_run_id,
+				          NULLIF(sd.role, '') AS node_role,
+				          NULLIF(sd.mode, '') AS node_mode,
+				          CASE WHEN cc.deleted_at IS NOT NULL THEN 'cancelled' ELSE sd.status END AS node_run_status,
+				          COALESCE(sd.child_chat_id, cc.id)::text AS node_child_chat_id,
+				          NULLIF(LEFT(COALESCE(sd.prompt, ''), 500), '') AS node_prompt,
+				          NULLIF(LEFT(COALESCE(sd.result_text, ''), 500), '') AS node_result_summary,
+				          NULLIF(LEFT(COALESCE(sd.error_text, ''), 500), '') AS node_error_message,
+				          sd.started_at AS node_started_at,
+				          sd.completed_at AS node_finished_at,
+				          sd.created_at AS node_created_at,
 				          COALESCE(sd.child_chat_id, cc.id, sd.id)::text AS sort_id
 				   FROM sr_desc sd
 				   LEFT JOIN LATERAL (
@@ -1564,6 +1604,17 @@ func buildSnapshotProviders(
 				          COALESCE(cd.title, '') AS node_title,
 				          cd.depth AS node_depth,
 				          CASE WHEN cd.generating THEN 'running' ELSE NULL END AS node_status,
+				          NULL::text AS node_run_id,
+				          NULL::text AS node_role,
+				          NULL::text AS node_mode,
+				          NULL::text AS node_run_status,
+				          NULL::text AS node_child_chat_id,
+				          NULL::text AS node_prompt,
+				          NULL::text AS node_result_summary,
+				          NULL::text AS node_error_message,
+				          NULL::timestamptz AS node_started_at,
+				          NULL::timestamptz AS node_finished_at,
+				          NULL::timestamptz AS node_created_at,
 				          cd.id::text AS sort_id
 				   FROM chat_desc cd
 				   LEFT JOIN profiles cp ON cp.id = cd.profile_id
@@ -1577,9 +1628,27 @@ func buildSnapshotProviders(
 			v09Nodes := make([]wireSubagentNode, 0)
 			for v09Rows.Next() {
 				var n wireSubagentNode
-				if err := v09Rows.Scan(&n.ThreadID, &n.ChatID, &n.ParentThreadID, &n.AgentName, &n.Title, &n.Depth, &n.Status); err != nil {
+				var startedAt, finishedAt, createdAt *time.Time
+				if err := v09Rows.Scan(
+					&n.ThreadID, &n.ChatID, &n.ParentThreadID, &n.AgentName, &n.Title, &n.Depth, &n.Status,
+					&n.RunID, &n.Role, &n.Mode, &n.RunStatus, &n.ChildChatID,
+					&n.Prompt, &n.ResultSummary, &n.ErrorMessage,
+					&startedAt, &finishedAt, &createdAt,
+				); err != nil {
 					v09Rows.Close()
 					return nil, err
+				}
+				if startedAt != nil {
+					s := startedAt.UTC().Format(time.RFC3339)
+					n.StartedAt = &s
+				}
+				if finishedAt != nil {
+					s := finishedAt.UTC().Format(time.RFC3339)
+					n.FinishedAt = &s
+				}
+				if createdAt != nil {
+					s := createdAt.UTC().Format(time.RFC3339)
+					n.CreatedAt = &s
 				}
 				n.Status = mapV09SubagentStatus(n.Status)
 				v09Nodes = append(v09Nodes, n)

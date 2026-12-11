@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
 )
 
@@ -475,14 +476,20 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 			if onlySlug == "" {
 				toolName = it.Name + "_" + dt.Name
 			}
+			annotations := map[string]any{
+				"guildClass":      res.ToolClass,
+				"guildConnection": res.ConnectionLabel,
+			}
+			if res.AlwaysAsk {
+				annotations["guildAlwaysAsk"] = true
+				annotations["requireApproval"] = true
+				annotations["readOnlyHint"] = false
+			}
 			out = append(out, mcp.Tool{
 				Name:        toolName,
 				Description: fmt.Sprintf("[%s] %s", it.Label, dt.Description),
 				InputSchema: schema,
-				Annotations: map[string]any{
-					"guildClass":      res.ToolClass,
-					"guildConnection": res.ConnectionLabel,
-				},
+				Annotations: annotations,
 			})
 		}
 	}
@@ -588,6 +595,47 @@ func (r *MCPRouter) callToolForCaller(
 			}, 0, ""
 		}
 		return nil, -32602, resolution.Reason
+	}
+
+	// Enforce admin-curated always_ask server-side for hosted Substrate Actor calls:
+	// require an unused, exact-argument approved dispatch_approvals receipt.
+	if resolution.AlwaysAsk && (caller.ActorUID != "" || via == "actor_mcp") {
+		argsForHash := args
+		if argsForHash == nil {
+			argsForHash = map[string]any{}
+		}
+		_, argsHash, hashErr := machines.ArgsHash(argsForHash)
+		var claimed bool
+		var claimErr error
+		if hashErr == nil {
+			claimed, claimErr = r.store.ClaimActorToolApproval(ctx, caller, it.Name, rawTool, namespacedName, argsHash)
+		}
+		if hashErr != nil || claimErr != nil || !claimed {
+			var uidPtr *string
+			if caller.UserID != "" {
+				uid := caller.UserID
+				uidPtr = &uid
+			}
+			errText := "approval_required"
+			if hashErr != nil {
+				errText = hashErr.Error()
+			} else if claimErr != nil {
+				errText = claimErr.Error()
+			}
+			r.store.RecordAudit(ctx, AuditEventRow{
+				OrgID: caller.OrgID, UserID: uidPtr, IntegrationName: it.Name,
+				ConnectionName: resolution.ConnectionLabel, ToolName: rawTool,
+				Via: via, Outcome: "approval_required", LatencyMs: int(time.Since(start).Milliseconds()),
+				ErrorText: errText,
+			})
+			return map[string]any{
+				"content": []mcp.ContentBlock{{
+					Type: "text",
+					Text: fmt.Sprintf("approval_required: tool %q requires explicit approval for these exact arguments", namespacedName),
+				}},
+				"isError": true,
+			}, 0, ""
+		}
 	}
 
 	targetURL := resolution.UpstreamURL

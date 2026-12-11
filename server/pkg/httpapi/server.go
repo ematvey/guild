@@ -593,6 +593,8 @@ func NewApp(
 		MachineToolsMCPURL:      machineToolsURL,
 		MachineWriteToolsMCPURL: machineWriteToolsURL,
 		PersonalMCPURL:          personalMCPURL,
+		GatewayInternalURL:      cfg.GatewayURL,
+		GatewayInternalKey:      cfg.GatewayInternalKey,
 		TitleModel:              cfg.TitleModel,
 		ApprovalJudgeModel:      cfg.TitleModel,
 	}

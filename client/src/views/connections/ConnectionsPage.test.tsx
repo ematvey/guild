@@ -24,10 +24,24 @@ import { OnboardingConnectionsDialog } from "./OnboardingConnectionsDialog";
 import { applyMemberConnections, resetMemberConnections } from "./connections-store";
 
 let fetchMock: ReturnType<typeof vi.fn>;
+let localStore: Map<string, string>;
 
 beforeEach(() => {
   fetchMock = vi.fn();
+  localStore = new Map<string, string>();
   vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => localStore.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      localStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      localStore.delete(k);
+    },
+    clear: () => {
+      localStore.clear();
+    },
+  });
   openExternalMock.mockReset();
   resetMemberConnections();
   window.sessionStorage.clear();
@@ -288,5 +302,62 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     expect(screen.getByRole("button", { name: "Add token" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Token" })).toBeNull();
     expect(container.querySelector("[data-scrollable]")).toBeTruthy();
+  });
+
+  it("shows OnboardingConnectionsDialog only once and only after onboarding suppression clears", () => {
+    const requiredStripe: MemberConnection = {
+      integration: "stripe",
+      kind: "stripe",
+      label: "Stripe",
+      mode: "per_user_oauth",
+      auth_method: "oauth_dcr",
+      required: true,
+      required_teams: ["engineering"],
+      status: "not_connected",
+      ceiling: "write",
+      tool_count: 8,
+      oauth_configured: true,
+    };
+    applyMemberConnections(1, [requiredStripe]);
+
+    const onOpenConnections = vi.fn();
+
+    // 1. While onboarding (or another overlay) is active, suppress=true keeps dialog hidden
+    //    and MUST NOT consume the one-time localStorage flag.
+    const { rerender, unmount } = render(
+      <OnboardingConnectionsDialog
+        accountKey="alice@example.com"
+        onOpenConnections={onOpenConnections}
+        suppress={true}
+      />,
+    );
+    expect(screen.queryByText("Connect your team integrations")).toBeNull();
+    expect(localStorage.getItem("guild.onboarding.connections.dismissed:alice@example.com")).toBeNull();
+
+    // 2. Once onboarding closes (suppress flips to false), the dialog appears once.
+    rerender(
+      <OnboardingConnectionsDialog
+        accountKey="alice@example.com"
+        onOpenConnections={onOpenConnections}
+        suppress={false}
+      />,
+    );
+    expect(screen.getByText("Connect your team integrations")).toBeTruthy();
+    expect(screen.getByText("Stripe")).toBeTruthy();
+    expect(localStorage.getItem("guild.onboarding.connections.dismissed:alice@example.com")).toBe("1");
+
+    // 3. Dismissing closes the dialog and remounting (new reload/session) never shows it again.
+    fireEvent.click(screen.getByRole("button", { name: "Remind me later" }));
+    expect(screen.queryByText("Connect your team integrations")).toBeNull();
+    unmount();
+
+    render(
+      <OnboardingConnectionsDialog
+        accountKey="alice@example.com"
+        onOpenConnections={onOpenConnections}
+        suppress={false}
+      />,
+    );
+    expect(screen.queryByText("Connect your team integrations")).toBeNull();
   });
 });

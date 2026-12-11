@@ -145,6 +145,17 @@ export interface SubagentNode {
   depth: number;
   /** Always serialized. null before the thread's first run. */
   status: string | null;
+  run_id?: string;
+  role?: string;
+  mode?: string;
+  run_status?: string;
+  child_chat_id?: string;
+  prompt?: string;
+  result_summary?: string;
+  error_message?: string;
+  started_at?: string;
+  finished_at?: string;
+  created_at?: string;
 }
 
 /** One org-scoped event row, as the `org_event` frame carries it. */

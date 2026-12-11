@@ -25,6 +25,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/testutil"
 )
@@ -3072,5 +3073,222 @@ func TestToolAllowedByAllowlistDenyAllSentinel(t *testing.T) {
 	}
 	if gateway.ToolAllowedByAllowlist([]string{"docs_list_items"}, "docs", "delete_item") {
 		t.Fatal("expected docs_delete_item to be denied")
+	}
+}
+
+func TestCuratedAlwaysAskPropagatedAndEnforcedForActors(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	masterKey := make([]byte, 32)
+	for i := range masterKey {
+		masterKey[i] = byte(i + 1)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	var upstreamCalls atomic.Int32
+	upstreamMCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{}},
+			})
+		case "tools/call":
+			upstreamCalls.Add(1)
+			name, _ := req.Params["name"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "ok:" + name}},
+					"isError": false,
+				},
+			})
+		}
+	}))
+	defer upstreamMCP.Close()
+
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:           org.orgID,
+		Name:            "docs",
+		Kind:            "custom",
+		Label:           "Docs",
+		Mode:            "shared",
+		URL:             upstreamMCP.URL,
+		Enabled:         true,
+		AudienceMode:    "org",
+		AudienceCeiling: "read",
+		ToolCuration: map[string]gateway.ToolCuration{
+			"read_secret": {Class: "read", AlwaysAsk: true},
+		},
+	}); err != nil {
+		t.Fatalf("upsert docs: %v", err)
+	}
+	if err := store.UpdateProbeResult(ctx, org.orgID, "docs", "ok", "", []gateway.DiscoveredTool{
+		{Name: "list_items", Description: "List items", Class: "read"},
+		{Name: "read_secret", Description: "Read sensitive doc", Class: "read"},
+	}); err != nil {
+		t.Fatalf("update probe result: %v", err)
+	}
+
+	// Create a chat and active actor binding for Alice.
+	chatID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO chats (id, org_id, user_id, title) VALUES ($1::uuid, $2::uuid, $3::uuid, 'AlwaysAsk Test')`,
+		chatID, org.orgID, org.aliceID); err != nil {
+		t.Fatalf("insert chat: %v", err)
+	}
+	const actorUID = "actor-uid-always-ask-1"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO actor_bindings (actor_uid, atespace, actor_name, org_id, user_id, principal_kind, email, role, chat_id)
+		VALUES ($1, 'guild', 'thread-always-ask-1', $2::uuid, $3::uuid, 'human', 'alice@example.com', 'member', $4::uuid)
+	`, actorUID, org.orgID, org.aliceID, chatID); err != nil {
+		t.Fatalf("insert actor_binding: %v", err)
+	}
+
+	gwServer := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "gw-always-ask-test-key",
+		PublicOrigin: "http://localhost",
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+		ActorResolver: func(ctx context.Context, bearer string) (*gateway.CallerIdentity, error) {
+			if bearer == "actor-token" {
+				return store.ResolveActorBinding(ctx, actorUID)
+			}
+			return nil, fmt.Errorf("unexpected token")
+		},
+	})
+	gwSrv := httptest.NewServer(gwServer)
+	defer gwSrv.Close()
+
+	actorRPC := func(method string, params any) map[string]any {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/internal/actor-mcp", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer actor-token")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("actor rpc %s: %v", method, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode rpc %s: %v", method, err)
+		}
+		return out
+	}
+
+	// 1. tools/list must propagate always_ask on docs_read_secret and leave docs_list_items unannotated.
+	listResp := actorRPC("tools/list", map[string]any{})
+	tools := listResp["result"].(map[string]any)["tools"].([]any)
+	foundSecret, foundList := false, false
+	for _, raw := range tools {
+		tm := raw.(map[string]any)
+		name := tm["name"].(string)
+		ann, _ := tm["annotations"].(map[string]any)
+		switch name {
+		case "docs_read_secret":
+			foundSecret = true
+			if ann["guildAlwaysAsk"] != true || ann["requireApproval"] != true || ann["readOnlyHint"] != false {
+				t.Fatalf("expected docs_read_secret annotations to mark always_ask/requireApproval/readOnlyHint=false, got %+v", ann)
+			}
+		case "docs_list_items":
+			foundList = true
+			if ann["guildAlwaysAsk"] == true || ann["requireApproval"] == true {
+				t.Fatalf("did not expect docs_list_items to require approval, got %+v", ann)
+			}
+		}
+	}
+	if !foundSecret || !foundList {
+		t.Fatalf("expected both docs_read_secret and docs_list_items in tools/list, got %+v", tools)
+	}
+
+	// 2. Unapproved actor call to docs_read_secret is rejected with approval_required (upstream NOT called).
+	unapproved := actorRPC("tools/call", map[string]any{
+		"name":      "docs_read_secret",
+		"arguments": map[string]any{"doc_id": "sec-42"},
+	})
+	unapprovedRes := unapproved["result"].(map[string]any)
+	if unapprovedRes["isError"] != true {
+		t.Fatalf("expected unapproved always_ask tool call to return isError=true, got %+v", unapproved)
+	}
+	if !strings.Contains(fmt.Sprint(unapprovedRes["content"]), "approval_required") {
+		t.Fatalf("expected approval_required message, got %+v", unapprovedRes)
+	}
+	if upstreamCalls.Load() != 0 {
+		t.Fatalf("expected 0 upstream calls before approval, got %d", upstreamCalls.Load())
+	}
+
+	// 3. Normal non-always_ask read tool still executes without confirmation.
+	normalRes := actorRPC("tools/call", map[string]any{
+		"name":      "docs_list_items",
+		"arguments": map[string]any{},
+	})["result"].(map[string]any)
+	if normalRes["isError"] == true || upstreamCalls.Load() != 1 {
+		t.Fatalf("expected docs_list_items to succeed immediately, got %+v calls=%d", normalRes, upstreamCalls.Load())
+	}
+
+	// 4. Persist an approved dispatch_approvals receipt bound to exact arguments {"doc_id":"sec-42"}.
+	reqEvID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO thread_events (id, chat_id, seq, type, payload)
+		VALUES ($1::uuid, $2::uuid, 1, 'approval_request', '{}'::jsonb)
+	`, reqEvID, chatID); err != nil {
+		t.Fatalf("insert thread_events approval_request: %v", err)
+	}
+	_, argsHash, err := machines.ArgsHash(map[string]any{"doc_id": "sec-42"})
+	if err != nil {
+		t.Fatalf("ArgsHash: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO dispatch_approvals (request_event_id, org_id, chat_id, actor_uid, tool_name, arguments_hash, approved)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, 'docs_read_secret', $5, true)
+	`, reqEvID, org.orgID, chatID, actorUID, argsHash); err != nil {
+		t.Fatalf("insert dispatch_approvals: %v", err)
+	}
+
+	// 4a. Mismatched arguments must NOT consume the receipt and must fail with approval_required.
+	mismatch := actorRPC("tools/call", map[string]any{
+		"name":      "docs_read_secret",
+		"arguments": map[string]any{"doc_id": "sec-99"},
+	})["result"].(map[string]any)
+	if mismatch["isError"] != true || !strings.Contains(fmt.Sprint(mismatch["content"]), "approval_required") {
+		t.Fatalf("expected mismatched args to fail approval_required, got %+v", mismatch)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("expected upstream calls to remain 1 after mismatched args, got %d", upstreamCalls.Load())
+	}
+
+	// 4b. Exact matching arguments consume the single-use receipt and invoke upstream!
+	approved := actorRPC("tools/call", map[string]any{
+		"name":      "docs_read_secret",
+		"arguments": map[string]any{"doc_id": "sec-42"},
+	})["result"].(map[string]any)
+	if approved["isError"] == true {
+		t.Fatalf("expected approved always_ask call to succeed, got %+v", approved)
+	}
+	if upstreamCalls.Load() != 2 {
+		t.Fatalf("expected upstream calls=2 after approved call, got %d", upstreamCalls.Load())
+	}
+
+	// 4c. Replaying the same call a second time fails (single-use receipt already consumed).
+	replay := actorRPC("tools/call", map[string]any{
+		"name":      "docs_read_secret",
+		"arguments": map[string]any{"doc_id": "sec-42"},
+	})["result"].(map[string]any)
+	if replay["isError"] != true || !strings.Contains(fmt.Sprint(replay["content"]), "approval_required") {
+		t.Fatalf("expected replay of consumed always_ask approval to fail, got %+v", replay)
+	}
+	if upstreamCalls.Load() != 2 {
+		t.Fatalf("expected upstream calls to stay 2 on replay, got %d", upstreamCalls.Load())
 	}
 }

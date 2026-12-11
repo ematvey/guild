@@ -21,8 +21,10 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
@@ -3903,5 +3905,865 @@ func TestRunStreamHubRetentionTTLAndMaxCap(t *testing.T) {
 	time.Sleep(160 * time.Millisecond)
 	if got := rt.RunStreamCount(); got != 0 {
 		t.Fatalf("expected all completed hubs evicted after TTL, got %d", got)
+	}
+}
+
+func TestAlwaysAskCuratedIntegrationToolIncludedInConfigureSessionAndClaimableReceipt(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Seed an org integration with a read-class tool curated as always_ask=true.
+	gwKey := make([]byte, 32)
+	for i := range gwKey {
+		gwKey[i] = byte(i + 5)
+	}
+	gwStore := gateway.NewStore(f.pool, gwKey)
+	if _, err := gwStore.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:           f.orgID,
+		Name:            "docs",
+		Kind:            "custom",
+		Label:           "Docs",
+		Mode:            "shared",
+		URL:             "http://127.0.0.1:9999/mcp",
+		Enabled:         true,
+		AudienceMode:    "org",
+		AudienceCeiling: "read",
+		ToolCuration: map[string]gateway.ToolCuration{
+			"read_secret": {Class: "read", AlwaysAsk: true},
+		},
+	}); err != nil {
+		t.Fatalf("UpsertIntegration: %v", err)
+	}
+
+	approvalSent := make(chan struct{})
+	claimResult := make(chan error, 1)
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_ApprovalRequest{
+				ApprovalRequest: &harnesspb.ApprovalRequest{
+					ApprovalId:    "apr-always-ask-1",
+					CallId:        "call-secret-1",
+					ToolName:      "docs_read_secret",
+					ServerName:    "guild-gateway",
+					ArgumentsJson: `{"doc_id":"sec-1"}`,
+					Reason:        "approval_required",
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		close(approvalSent)
+
+		cf, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		dec := cf.GetApprovalDecision()
+		if dec == nil || !dec.GetApproved() {
+			claimResult <- fmt.Errorf("expected approved decision, got %+v", dec)
+			return nil
+		}
+
+		// Verify guild-gateway can atomically claim the exact-call receipt once (and replay fails).
+		chatBinding, berr := f.store.GetChatBinding(context.Background(), f.storeChatIDForRun(st.GetTurnId()))
+		if berr != nil || chatBinding == nil || chatBinding.ActiveActorUID == nil {
+			claimResult <- fmt.Errorf("load chat binding: %v", berr)
+			return nil
+		}
+		caller, cerr := gwStore.ResolveActorBinding(context.Background(), *chatBinding.ActiveActorUID)
+		if cerr != nil {
+			claimResult <- fmt.Errorf("ResolveActorBinding: %v", cerr)
+			return nil
+		}
+		_, argsHash, _ := machines.ArgsHash(map[string]any{"doc_id": "sec-1"})
+		claimed1, err1 := gwStore.ClaimActorToolApproval(context.Background(), caller, "docs", "read_secret", "docs_read_secret", argsHash)
+		claimed2, err2 := gwStore.ClaimActorToolApproval(context.Background(), caller, "docs", "read_secret", "docs_read_secret", argsHash)
+		if err1 != nil || !claimed1 || err2 != nil || claimed2 {
+			claimResult <- fmt.Errorf("expected single-use claim true/false, got (%v,%v) (%v,%v)", claimed1, err1, claimed2, err2)
+		} else {
+			claimResult <- nil
+		}
+
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "Secret read after approval",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	askMode := "ask"
+	if err := f.threadsStore.SetApprovalPolicy(ctx, f.orgID, chat.ID, f.alice, &askMode); err != nil {
+		t.Fatalf("SetApprovalPolicy: %v", err)
+	}
+
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Read secret doc",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	select {
+	case <-approvalSent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ApprovalRequest")
+	}
+
+	// Wait until approval_request event is registered, then approve it.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok, _ := f.threadsStore.HasApprovalRequest(ctx, chat.ID, "call-secret-1"); ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := f.rt.SubmitApprovalDecision(ctx, chat.ID, "call-secret-1", true, "approved by alice", ""); err != nil {
+		t.Fatalf("SubmitApprovalDecision: %v", err)
+	}
+
+	select {
+	case err := <-claimResult:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for gateway receipt claim")
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	f.harnessSrv.mu.Lock()
+	var gotTools []string
+	for _, cfg := range f.harnessSrv.configs {
+		for _, srv := range cfg.GetMcpServers() {
+			if srv.GetName() == "guild-gateway" {
+				gotTools = append([]string(nil), srv.GetApprovalRequiredTools()...)
+			}
+		}
+	}
+	f.harnessSrv.mu.Unlock()
+	found := false
+	for _, name := range gotTools {
+		if name == "docs_read_secret" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected ConfigureSession guild-gateway ApprovalRequiredTools to include docs_read_secret, got %v", gotTools)
+	}
+}
+
+func (f *runtimeFixture) storeChatIDForRun(runID string) string {
+	var chatID string
+	_ = f.pool.QueryRow(context.Background(), `SELECT chat_id::text FROM turn_commands WHERE id = $1::uuid`, runID).Scan(&chatID)
+	return chatID
+}
+
+func TestDisconnectMidApprovalDoesNotDeadlockTurnOrSubagent(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Use fast reconnect settings so a permanent disconnect settles quickly.
+	rt := runtime.NewRuntime(
+		runtime.RuntimeConfig{
+			Atespace:                   "guild-test",
+			GatewayBaseURL:             "http://127.0.0.1:9999/v1",
+			SelfBaseURL:                "http://127.0.0.1:8080",
+			StreamReconnectMaxAttempts: 1,
+			StreamReconnectBaseBackoff: 5 * time.Millisecond,
+		},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+
+	// Part 1: Main turn harness disconnects immediately after emitting ApprovalRequest.
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if st.GetResumeAfterSeq() == 0 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ApprovalRequest{
+					ApprovalRequest: &harnesspb.ApprovalRequest{
+						ApprovalId:    "apr-disconnect-main",
+						CallId:        "call-disconnect-main",
+						ToolName:      "docs_read_secret",
+						ServerName:    "guild-gateway",
+						ArgumentsJson: `{"id":1}`,
+						Reason:        "approval_required",
+					},
+				},
+			})
+		}
+		// Disconnect immediately without ever receiving ApprovalDecision!
+		return errors.New("simulated harness crash mid-approval")
+	}
+
+	chat1, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(1): %v", err)
+	}
+	askMode := "ask"
+	if err := f.threadsStore.SetApprovalPolicy(ctx, f.orgID, chat1.ID, f.alice, &askMode); err != nil {
+		t.Fatalf("SetApprovalPolicy(1): %v", err)
+	}
+	cmd1, err := rt.Submit(ctx, f.orgID, f.alice.ID, chat1.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Disconnect mid approval",
+	})
+	if err != nil {
+		t.Fatalf("Submit(1): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat1.ID, "failed")
+
+	// Part 2: SYNC child subagent disconnects immediately after emitting ApprovalRequest.
+	var childUpdate atomic.Value
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, target string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if strings.Contains(target, "/sub-") {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ApprovalRequest{
+					ApprovalRequest: &harnesspb.ApprovalRequest{
+						ApprovalId:    "apr-disconnect-sub",
+						CallId:        "call-disconnect-sub",
+						ToolName:      "docs_read_secret",
+						ServerName:    "guild-gateway",
+						ArgumentsJson: `{"id":2}`,
+						Reason:        "approval_required",
+					},
+				},
+			})
+			return errors.New("simulated subagent harness disconnect mid-approval")
+		}
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+				SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+					RequestId: "req-sub-disconnect-approval",
+					Role:      "Approval Worker",
+					Prompt:    "Trigger approval and disconnect",
+					Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		if _, err := stream.Recv(); err != nil {
+			return err
+		}
+		cf2, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		childUpdate.Store(cf2.GetSubagentUpdate())
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "parent recovered cleanly",
+				},
+			},
+		})
+	}
+
+	chat2, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(2): %v", err)
+	}
+	if err := f.threadsStore.SetApprovalPolicy(ctx, f.orgID, chat2.ID, f.alice, &askMode); err != nil {
+		t.Fatalf("SetApprovalPolicy(2): %v", err)
+	}
+	cmd2, err := rt.Submit(ctx, f.orgID, f.alice.ID, chat2.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Spawn child that disconnects mid approval",
+	})
+	if err != nil {
+		t.Fatalf("Submit(2): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat2.ID, "completed")
+
+	upd, _ := childUpdate.Load().(*harnesspb.SubagentUpdate)
+	if upd == nil || upd.GetStatus() != harnesspb.SubagentStatus_SUBAGENT_STATUS_FAILED {
+		t.Fatalf("expected child subagent to terminate FAILED without deadlocking, got %+v", upd)
+	}
+
+	// Verify rt.Close() returns promptly (proving neither executeTurn nor runSubagentExecution
+	// deadlocked inside deferred HITL waiter cleanup!).
+	closedCh := make(chan struct{})
+	go func() {
+		_ = rt.Close()
+		close(closedCh)
+	}()
+	select {
+	case <-closedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("rt.Close() deadlocked waiting on turn/subagent HITL cleanup")
+	}
+}
+
+func TestEnsureThreadActorReplacesActorOnHarnessImageOrSwitch(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.caps = &harnesspb.CapabilitiesResponse{
+		HarnessId:        "harness-v1",
+		SupportsThinking: true,
+	}
+	f.harnessSrv.mu.Unlock()
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "ok"},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// Turn 1: Provisions initial Actor A using harness v1 image.
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Turn 1",
+	})
+	if err != nil {
+		t.Fatalf("Submit(1): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+
+	b1, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || b1.ActiveActorUID == nil || b1.ActiveActorName == nil {
+		t.Fatalf("GetChatBinding(1): %+v err=%v", b1, err)
+	}
+	actorUID1, actorName1 := *b1.ActiveActorUID, *b1.ActiveActorName
+
+	// Turn 2: Update harness image_ref to a new digest -> Actor A must be replaced by Actor B.
+	updatedImage := "registry.example.com/guild/harness-general@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	h1Update := *f.harness
+	h1Update.ImageRef = updatedImage
+	if _, err := f.store.UpsertHarness(ctx, h1Update); err != nil {
+		t.Fatalf("UpsertHarness(image): %v", err)
+	}
+
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Turn 2 after image update",
+	})
+	if err != nil {
+		t.Fatalf("Submit(2): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+
+	b2, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || b2.ActiveActorUID == nil || b2.ActiveActorName == nil {
+		t.Fatalf("GetChatBinding(2): %+v err=%v", b2, err)
+	}
+	actorUID2, actorName2 := *b2.ActiveActorUID, *b2.ActiveActorName
+	if actorUID2 == actorUID1 || actorName2 == actorName1 {
+		t.Fatalf("expected actor replacement after harness image_ref change, still reusing %s (%s)", actorUID2, actorName2)
+	}
+	if oldBinding, _ := f.store.GetActiveByUID(ctx, actorUID1); oldBinding != nil {
+		t.Fatalf("expected old actor binding %s to be revoked", actorUID1)
+	}
+
+	// Turn 3: Switch profile.harness_id to a brand-new Harness H2 -> Actor B must be replaced by Actor C,
+	// and H2's capabilities are populated from Actor C.
+	h2Image := "registry.example.com/guild/harness-alt@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	h2, err := f.store.UpsertHarness(ctx, runtime.HarnessRow{
+		OrgID:                &f.orgID,
+		Slug:                 "alt-harness",
+		Label:                "Alt Harness",
+		ImageRef:             h2Image,
+		DefaultCPUMillicores: 2000,
+		DefaultMemoryBytes:   2 * 1024 * 1024 * 1024,
+		SnapshotFidelity:     "volumes",
+		WakeupProbePort:      8081,
+		WakeupProbePath:      "/readyz",
+		WorkerPool:           runtime.DefaultWorkerPool,
+		IdleTimeoutSeconds:   600,
+		Enabled:              true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertHarness(h2): %v", err)
+	}
+	profCopy := *f.profile
+	profCopy.HarnessID = h2.ID
+	if _, err := f.store.UpsertProfile(ctx, profCopy); err != nil {
+		t.Fatalf("UpsertProfile(harness_id): %v", err)
+	}
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.caps = &harnesspb.CapabilitiesResponse{
+		HarnessId:        "alt-harness-v2",
+		SupportsThinking: false,
+	}
+	f.harnessSrv.mu.Unlock()
+
+	cmd3, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Turn 3 after harness switch",
+	})
+	if err != nil {
+		t.Fatalf("Submit(3): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd3.ID, chat.ID, "completed")
+
+	b3, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || b3.ActiveActorUID == nil {
+		t.Fatalf("GetChatBinding(3): %+v err=%v", b3, err)
+	}
+	if *b3.ActiveActorUID == actorUID2 {
+		t.Fatalf("expected actor replacement after profile harness_id switch, still reusing %s", *b3.ActiveActorUID)
+	}
+	h2Reloaded, err := f.store.GetHarnessByID(ctx, h2.ID)
+	if err != nil || h2Reloaded.Capabilities.HarnessID != "alt-harness-v2" {
+		t.Fatalf("expected new harness capabilities to be updated from fresh actor, got %+v err=%v", h2Reloaded, err)
+	}
+}
+
+func TestLateSSESubscriberReceivesAlreadyPublishedApprovalRequest(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	approvalPublished := make(chan struct{})
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_ApprovalRequest{
+				ApprovalRequest: &harnesspb.ApprovalRequest{
+					ApprovalId:    "apr-headless-sse-1",
+					CallId:        "call-headless-sse-1",
+					ToolName:      "deploy_release",
+					ServerName:    "guild-gateway",
+					ArgumentsJson: `{"env":"prod"}`,
+					Reason:        "approval_required",
+				},
+			},
+		})
+		close(approvalPublished)
+		cf, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		if dec := cf.GetApprovalDecision(); dec == nil || !dec.GetApproved() {
+			return fmt.Errorf("expected approved decision, got %+v", dec)
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "deployed",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	askMode := "ask"
+	if err := f.threadsStore.SetApprovalPolicy(ctx, f.orgID, chat.ID, f.alice, &askMode); err != nil {
+		t.Fatalf("SetApprovalPolicy: %v", err)
+	}
+
+	// Start interactive headless run (unattended=false so approval pauses and publishes approval_request).
+	cmd, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, chat.ID, "", "Deploy to prod", nil, false, nil, nil)
+	if err != nil {
+		t.Fatalf("SubmitHeadlessRun: %v", err)
+	}
+
+	select {
+	case <-approvalPublished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for approval request frame")
+	}
+
+	// Poll briefly until the approval_request event is recorded, then subscribe LATE with afterSeq=0!
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok, _ := f.threadsStore.HasApprovalRequest(ctx, chat.ID, "call-headless-sse-1"); ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	backlog, ch, unsub, closed := f.rt.SubscribeRunEvents(cmd.ID, 0)
+	defer unsub()
+	if closed || ch == nil {
+		t.Fatalf("expected active run stream, got closed=%v ch=%v", closed, ch != nil)
+	}
+	var approvalSeq uint64
+	for _, ev := range backlog {
+		if ev.Event == "approval_request" {
+			approvalSeq = ev.Seq
+		}
+	}
+	if approvalSeq == 0 {
+		t.Fatalf("expected late SSE subscriber (afterSeq=0) to receive already-published approval_request with Seq > 0, got backlog=%+v", backlog)
+	}
+
+	// Approve and verify subsequent completion event has strictly greater monotonic Seq.
+	if err := f.rt.SubmitApprovalDecision(ctx, chat.ID, "call-headless-sse-1", true, "ship it", ""); err != nil {
+		t.Fatalf("SubmitApprovalDecision: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	replayAfter, _, unsub2, _ := f.rt.SubscribeRunEvents(cmd.ID, approvalSeq)
+	unsub2()
+	sawCompleted := false
+	prev := approvalSeq
+	for _, ev := range replayAfter {
+		if ev.Seq <= prev {
+			t.Fatalf("expected strictly increasing Seq after %d, got %d (%+v)", prev, ev.Seq, ev)
+		}
+		prev = ev.Seq
+		if ev.Event == "completed" {
+			sawCompleted = true
+		}
+	}
+	if !sawCompleted {
+		t.Fatalf("expected completed event replayed after approvalSeq=%d, got %+v", approvalSeq, replayAfter)
+	}
+}
+
+func TestSettleTurnDoesNotDoubleCountGatewayUsage(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	gwKey := make([]byte, 32)
+	for i := range gwKey {
+		gwKey[i] = byte(i + 9)
+	}
+	gwStore := gateway.NewStore(f.pool, gwKey)
+
+	// Turn 1: Gateway-routed turn (Guild Gateway LLMProxy records usage_events with source='gateway').
+	chat1, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(1): %v", err)
+	}
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		inTok, outTok := int64(700), int64(250)
+		cost := 0.0042
+		if err := gwStore.RecordLLMUsageForChat(context.Background(), f.orgID, f.alice.ID, chat1.ID, "openai", "gpt-5", &inTok, &outTok, nil, nil, &cost); err != nil {
+			return err
+		}
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_UsageReport{
+				UsageReport: &harnesspb.UsageReport{
+					InputTokens:  700,
+					OutputTokens: 250,
+					Model:        "gpt-5",
+				},
+			},
+		})
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "gateway turn"},
+			},
+		})
+	}
+
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat1.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Gateway routed turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit(1): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat1.ID, "completed")
+
+	var gwRowCount int
+	var sumIn, sumOut int64
+	if err := f.pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+		FROM usage_events WHERE chat_id = $1::uuid
+	`, chat1.ID).Scan(&gwRowCount, &sumIn, &sumOut); err != nil {
+		t.Fatalf("query gateway usage_events: %v", err)
+	}
+	if gwRowCount != 1 || sumIn != 700 || sumOut != 250 {
+		t.Fatalf("expected exactly 1 gateway usage_events row (700/250) without double counting, got count=%d in=%d out=%d", gwRowCount, sumIn, sumOut)
+	}
+	var runTokens int64
+	if err := f.pool.QueryRow(ctx, `SELECT tokens FROM agent_runs WHERE id = $1::uuid`, cmd1.ID).Scan(&runTokens); err != nil || runTokens != 950 {
+		t.Fatalf("expected agent_runs.tokens=950 to remain populated, got %d err=%v", runTokens, err)
+	}
+
+	// Turn 2: Direct/non-gateway turn (no source='gateway' rows recorded) -> settleTurn records substrate:<cmd.ID>.
+	chat2, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(2): %v", err)
+	}
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_UsageReport{
+				UsageReport: &harnesspb.UsageReport{
+					InputTokens:  400,
+					OutputTokens: 120,
+					Model:        "direct-model",
+				},
+			},
+		})
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "direct turn"},
+			},
+		})
+	}
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat2.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Direct non-gateway turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit(2): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat2.ID, "completed")
+
+	var directCount int
+	if err := f.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM usage_events WHERE chat_id = $1::uuid AND execution_key = $2 AND input_tokens = 400 AND output_tokens = 120
+	`, chat2.ID, "substrate:"+cmd2.ID).Scan(&directCount); err != nil || directCount != 1 {
+		t.Fatalf("expected 1 direct substrate usage_events row, got %d err=%v", directCount, err)
+	}
+}
+
+func TestTitleAndApprovalJudgeAuthenticateToGuildGateway(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+	pool := f.pool
+	orgID := f.orgID
+	aliceID := f.alice.ID
+	gwKey := make([]byte, 32)
+	for i := range gwKey {
+		gwKey[i] = byte(i + 11)
+	}
+	const internalKey = "test-gw-internal-secret-key"
+
+	upstreamLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		reply := "Gateway Authenticated Title"
+		if len(body.Messages) > 0 && strings.Contains(body.Messages[0].Content, "proposed tool call") {
+			reply = `{"approve":true,"reason":"safe read-only query"}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "chatcmpl-1",
+			"choices": []map[string]any{{
+				"index":         0,
+				"finish_reason": "stop",
+				"message":       map[string]any{"role": "assistant", "content": reply},
+			}},
+		})
+	}))
+	defer upstreamLLM.Close()
+
+	gwStore := gateway.NewStore(pool, gwKey)
+	if _, err := gwStore.UpsertProvider(ctx, orgID, "mock-openai", "openai", upstreamLLM.URL, "sk-test"); err != nil {
+		t.Fatalf("UpsertProvider: %v", err)
+	}
+	if _, err := gwStore.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:         orgID,
+		Model:         "title-fast",
+		UpstreamModel: "title-fast",
+		Provider:      "mock-openai",
+		Enabled:       true,
+		ContextWindow: 16000,
+	}); err != nil {
+		t.Fatalf("UpsertModelRoute: %v", err)
+	}
+
+	var sawSignedHeaders atomic.Int32
+	gwServer := gateway.NewServer(gwStore, gateway.ServerConfig{
+		InternalKey:  internalKey,
+		PublicOrigin: "http://localhost",
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	})
+	gwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Guild-Gateway-Key") == internalKey &&
+			r.Header.Get("X-Guild-Gateway-Sig") != "" &&
+			r.Header.Get("X-Guild-Org-ID") == orgID &&
+			r.Header.Get("X-Guild-User-ID") == aliceID {
+			sawSignedHeaders.Add(1)
+		}
+		gwServer.ServeHTTP(w, r)
+	}))
+	defer gwSrv.Close()
+
+	modelCfg := &config.TitleModelConfig{
+		URL:   gwSrv.URL + "/v1/chat/completions",
+		Model: "title-fast",
+	}
+
+	// Verify unauthenticated request against Guild Gateway fails with 401.
+	if _, err := runtime.GenerateThreadTitle(ctx, "Quarterly roadmap planning", modelCfg, nil); err == nil {
+		t.Fatal("expected unauthenticated GenerateThreadTitle against Guild Gateway to fail with 401")
+	}
+
+	// 1. Authenticated GenerateThreadTitle succeeds with signed gateway caller headers.
+	caller := gateway.CallerIdentity{
+		OrgID:  orgID,
+		UserID: aliceID,
+		Email:  "alice@example.com",
+		Role:   "member",
+	}
+	authTitleClient := runtime.NewGatewayAuthHTTPClient(nil, modelCfg.URL, 10*time.Second, false, internalKey, []string{gwSrv.URL}, caller)
+	title, err := runtime.GenerateThreadTitle(ctx, "Quarterly roadmap planning", modelCfg, authTitleClient)
+	if err != nil {
+		t.Fatalf("authenticated GenerateThreadTitle: %v", err)
+	}
+	if title != "Gateway Authenticated Title" {
+		t.Fatalf("unexpected generated title: %q", title)
+	}
+
+	// 2. Authenticated JudgeToolApproval succeeds with signed gateway caller headers.
+	authJudgeClient := runtime.NewGatewayAuthHTTPClient(nil, modelCfg.URL, 10*time.Second, true, internalKey, []string{gwSrv.URL}, caller)
+	verdict, err := runtime.JudgeToolApproval(ctx, modelCfg, authJudgeClient, "docs_read_secret", `{"id":"1"}`, "", "")
+	if err != nil {
+		t.Fatalf("authenticated JudgeToolApproval: %v", err)
+	}
+	if verdict == nil || !verdict.Approve || verdict.Reason != "safe read-only query" {
+		t.Fatalf("unexpected judge verdict: %+v", verdict)
+	}
+	if sawSignedHeaders.Load() != 2 {
+		t.Fatalf("expected 2 direct requests with valid signed gateway caller headers, got %d", sawSignedHeaders.Load())
+	}
+
+	// 3. End-to-end Runtime wiring: Runtime uses GatewayInternalURL + GatewayInternalKey for BOTH
+	//    approve_for_me JudgeToolApproval and async post-turn GenerateThreadTitle!
+	rtAuth := runtime.NewRuntime(
+		runtime.RuntimeConfig{
+			Atespace:           "guild-test",
+			GatewayBaseURL:     gwSrv.URL + "/v1",
+			GatewayInternalURL: gwSrv.URL,
+			GatewayInternalKey: internalKey,
+			SelfBaseURL:        "http://127.0.0.1:8080",
+			TitleModel:         modelCfg,
+			ApprovalJudgeModel: modelCfg,
+		},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	defer rtAuth.Close()
+
+	var judgeApproved atomic.Bool
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_ApprovalRequest{
+				ApprovalRequest: &harnesspb.ApprovalRequest{
+					ApprovalId:    "apr-gw-judge-1",
+					CallId:        "call-gw-judge-1",
+					ToolName:      "docs_read_secret",
+					ServerName:    "guild-gateway",
+					ArgumentsJson: `{"id":"1"}`,
+					Reason:        "approval_required",
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		cf, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		if dec := cf.GetApprovalDecision(); dec != nil && dec.GetApproved() {
+			judgeApproved.Store(true)
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "done",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := rtAuth.Submit(ctx, orgID, aliceID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Run authenticated judge and title generation",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	if !judgeApproved.Load() {
+		t.Fatal("expected Runtime approve_for_me judge to authenticate to Guild Gateway and approve the tool call")
+	}
+
+	// Wait briefly for async maybeNameThread to persist the generated title.
+	deadline := time.Now().Add(3 * time.Second)
+	var gotTitle string
+	for time.Now().Before(deadline) {
+		_ = pool.QueryRow(ctx, `SELECT COALESCE(title, '') FROM chats WHERE id = $1::uuid`, chat.ID).Scan(&gotTitle)
+		if gotTitle == "Gateway Authenticated Title" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if gotTitle != "Gateway Authenticated Title" {
+		t.Fatalf("expected async Runtime maybeNameThread to generate title via authenticated Guild Gateway, got %q", gotTitle)
+	}
+	if sawSignedHeaders.Load() < 4 {
+		t.Fatalf("expected >=4 signed gateway requests (2 direct + 1 runtime judge + 1 runtime title), got %d", sawSignedHeaders.Load())
 	}
 }

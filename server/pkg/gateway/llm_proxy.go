@@ -302,9 +302,9 @@ func (p *LLMProxy) recordUsage(ctx context.Context, caller *CallerIdentity, rout
 		c := (inVal/1_000_000.0)*route.PricePerMTokInUSD + (outVal/1_000_000.0)*route.PricePerMTokOutUSD
 		cost = &c
 	}
-	_ = p.store.RecordLLMUsage(
+	_ = p.store.RecordLLMUsageForChat(
 		context.WithoutCancel(ctx),
-		caller.OrgID, caller.UserID, route.Provider, route.Model,
+		caller.OrgID, caller.UserID, caller.ChatID, route.Provider, route.Model,
 		usage.InputTokens, usage.OutputTokens, usage.ReasoningTokens, usage.CachedTokens,
 		cost,
 	)

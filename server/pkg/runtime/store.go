@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -1058,6 +1059,84 @@ func (s *Store) ResolveDispatchApproval(ctx context.Context, requestEventID stri
 		return nil, ErrNotFound("no such dispatch approval")
 	}
 	return d, err
+}
+
+// UpdateDispatchApprovalArgsHash updates the canonical arguments_hash on an unconsumed
+// dispatch_approvals row when the approver supplies modified tool arguments.
+func (s *Store) UpdateDispatchApprovalArgsHash(ctx context.Context, requestEventID, argsHash string) error {
+	if s == nil || s.pool == nil || !crypto.IsUUID(requestEventID) || strings.TrimSpace(argsHash) == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE dispatch_approvals
+		SET arguments_hash = $2
+		WHERE request_event_id = $1::uuid AND consumed_at IS NULL
+	`, requestEventID, argsHash)
+	return err
+}
+
+// ListAlwaysAskIntegrationTools returns sorted, deduplicated Guild Gateway namespaced tool names
+// ("<integration_slug>_<tool_name>") curated with always_ask=true on enabled integrations for orgID.
+func (s *Store) ListAlwaysAskIntegrationTools(ctx context.Context, orgID string) ([]string, error) {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT name, tool_curation
+		FROM integrations
+		WHERE org_id = $1::uuid
+		  AND enabled = true
+		  AND tool_curation IS NOT NULL
+		  AND tool_curation <> '{}'::jsonb
+		ORDER BY name ASC
+	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type curationEntry struct {
+		Enabled   *bool `json:"enabled"`
+		AlwaysAsk bool  `json:"always_ask"`
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for rows.Next() {
+		var slug string
+		var rawCuration []byte
+		if err := rows.Scan(&slug, &rawCuration); err != nil {
+			return nil, err
+		}
+		if len(rawCuration) == 0 {
+			continue
+		}
+		var curation map[string]curationEntry
+		if err := json.Unmarshal(rawCuration, &curation); err != nil {
+			continue
+		}
+		for toolName, cur := range curation {
+			if !cur.AlwaysAsk {
+				continue
+			}
+			if cur.Enabled != nil && !*cur.Enabled {
+				continue
+			}
+			t := strings.TrimSpace(toolName)
+			if t == "" {
+				continue
+			}
+			namespaced := slug + "_" + t
+			if _, dup := seen[namespaced]; !dup {
+				seen[namespaced] = struct{}{}
+				out = append(out, namespaced)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // ClaimDispatchApproval atomically consumes an approved dispatch_approvals row exactly once.

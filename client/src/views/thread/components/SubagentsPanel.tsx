@@ -1,30 +1,38 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, ExternalLink, GitBranch, Loader2, Send, Square } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
-import {
-  cancelSubagent,
-  isActiveSubagentStatus,
-  listThreadSubagents,
-  steerSubagent,
-  type SubagentRunRow,
-} from "../../../lib/api/runtime";
+import type { ChatSubagentNode } from "../../../lib/api/chats";
+import { cancelSubagent, isActiveSubagentStatus, steerSubagent } from "../../../lib/api/runtime";
 import { CHAT_COLUMN_CLASS } from "../blocks";
 
-const POLL_INTERVAL_MS = 3000;
+interface SubagentPanelItem {
+  id: string;
+  role: string;
+  mode: string;
+  status: string;
+  depth: number;
+  childChatId: string | null;
+  prompt: string;
+  resultSummary?: string;
+  errorMessage?: string;
+  createdAt?: string;
+}
 
 function statusDotClass(status: string): string {
   switch (status) {
     case "spawning":
     case "running":
     case "pending":
+    case "queued":
       return "bg-primary animate-pulse";
     case "waiting_approval":
       return "bg-amber-500 animate-pulse";
     case "completed":
+    case "succeeded":
       return "bg-emerald-500";
     case "failed":
     case "timed_out":
@@ -43,8 +51,10 @@ function statusLabel(status: string): string {
     case "running":
       return "Running";
     case "pending":
+    case "queued":
       return "Pending";
     case "completed":
+    case "succeeded":
       return "Completed";
     case "failed":
       return "Failed";
@@ -57,72 +67,81 @@ function statusLabel(status: string): string {
   }
 }
 
-function previewText(sub: SubagentRunRow): string {
-  if ((sub.status === "failed" || sub.status === "timed_out") && sub.error_text?.trim()) {
-    return stripMarkdown(sub.error_text);
+function previewText(sub: SubagentPanelItem): string {
+  if ((sub.status === "failed" || sub.status === "timed_out") && sub.errorMessage?.trim()) {
+    return stripMarkdown(sub.errorMessage);
   }
-  if (sub.status === "completed" && sub.result_text?.trim()) return stripMarkdown(sub.result_text);
+  if ((sub.status === "completed" || sub.status === "succeeded") && sub.resultSummary?.trim()) {
+    return stripMarkdown(sub.resultSummary);
+  }
   return stripMarkdown(sub.prompt);
+}
+
+function normalizeStatus(node: ChatSubagentNode): string {
+  const raw = node.run_status?.trim() || node.status?.trim() || "";
+  if (raw === "succeeded") return "completed";
+  if (raw === "queued") return "pending";
+  return raw || "running";
+}
+
+function toPanelItems(chatId: string | null, nodes: readonly ChatSubagentNode[]): SubagentPanelItem[] {
+  if (!chatId || nodes.length === 0) return [];
+  const items: SubagentPanelItem[] = [];
+  for (const node of nodes) {
+    if (!node.run_id) continue;
+    // Skip the open thread's own root node (e.g. when viewing a child subagent thread).
+    if (node.thread_id === chatId || node.child_chat_id === chatId) continue;
+    const childChatId = node.child_chat_id ?? (node.chat_id && node.chat_id !== chatId ? node.chat_id : null);
+    items.push({
+      id: node.run_id,
+      role: node.role?.trim() || node.agent_name?.trim() || "subagent",
+      mode: node.mode?.trim() || "sync",
+      status: normalizeStatus(node),
+      depth: node.depth,
+      childChatId,
+      prompt: node.prompt?.trim() || node.title?.trim() || "",
+      resultSummary: node.result_summary,
+      errorMessage: node.error_message,
+      createdAt: node.created_at,
+    });
+  }
+  items.sort((a, b) => {
+    if (a.createdAt && b.createdAt && a.createdAt !== b.createdAt) {
+      return b.createdAt.localeCompare(a.createdAt);
+    }
+    if (a.depth !== b.depth) return a.depth - b.depth;
+    return a.id.localeCompare(b.id);
+  });
+  return items;
 }
 
 export function SubagentsPanel({
   chatId,
-  busy = false,
-  refreshSignal = 0,
+  nodes,
   readOnly = false,
   onOpenChat,
 }: {
   chatId: string | null;
-  busy?: boolean;
-  refreshSignal?: number;
+  nodes: readonly ChatSubagentNode[];
   readOnly?: boolean;
   onOpenChat: (childChatId: string) => void;
 }) {
-  const [subagents, setSubagents] = useState<SubagentRunRow[]>([]);
   const [expanded, setExpanded] = useState(true);
   const [steerTargetId, setSteerTargetId] = useState<string | null>(null);
   const [steerDraft, setSteerDraft] = useState("");
   const [steeringId, setSteeringId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
-  const activeChatRef = useRef<string | null>(chatId);
-  activeChatRef.current = chatId;
 
-  const fetchSubagents = useCallback(async (targetChatId: string) => {
-    try {
-      const res = await listThreadSubagents(targetChatId);
-      if (activeChatRef.current !== targetChatId) return;
-      setSubagents(Array.isArray(res?.subagents) ? res.subagents : []);
-    } catch {
-      // Quietly ignore transient errors or threads that do not exist yet.
-    }
-  }, []);
-
-  // Clear stale rows when switching threads.
+  // Clear local draft state when switching threads.
   useEffect(() => {
     setSteerTargetId(null);
     setSteerDraft("");
-    setSubagents([]);
   }, [chatId]);
 
-  // Fetch on mount, chat switch, or when turn/subagent activity changes.
-  useEffect(() => {
-    if (!chatId) return;
-    void fetchSubagents(chatId);
-  }, [chatId, busy, refreshSignal, fetchSubagents]);
-
+  const subagents = useMemo(() => toPanelItems(chatId, nodes), [chatId, nodes]);
   const activeCount = subagents.filter((s) => isActiveSubagentStatus(s.status)).length;
-  const hasActive = activeCount > 0;
 
-  // Poll every 3s ONLY while at least one subagent is active (spawning, running, waiting_approval, or pending).
-  useEffect(() => {
-    if (!chatId || !hasActive) return;
-    const timer = window.setInterval(() => {
-      void fetchSubagents(chatId);
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [chatId, hasActive, fetchSubagents]);
-
-  const handleSteer = async (sub: SubagentRunRow) => {
+  const handleSteer = async (sub: SubagentPanelItem) => {
     const text = steerDraft.trim();
     if (!text || steeringId) return;
     setSteeringId(sub.id);
@@ -131,7 +150,6 @@ export function SubagentsPanel({
       setSteerDraft("");
       setSteerTargetId(null);
       toast.success("Steer sent", { description: sub.role || "Subagent" });
-      if (chatId) void fetchSubagents(chatId);
     } catch (cause) {
       toast.error("Could not steer subagent", {
         description: cause instanceof Error ? cause.message : String(cause),
@@ -141,13 +159,12 @@ export function SubagentsPanel({
     }
   };
 
-  const handleCancel = async (sub: SubagentRunRow) => {
+  const handleCancel = async (sub: SubagentPanelItem) => {
     if (cancellingId) return;
     setCancellingId(sub.id);
     try {
       await cancelSubagent(sub.id);
       toast.success("Subagent cancelled", { description: sub.role || "Subagent" });
-      if (chatId) await fetchSubagents(chatId);
     } catch (cause) {
       toast.error("Could not cancel subagent", {
         description: cause instanceof Error ? cause.message : String(cause),
@@ -194,7 +211,7 @@ export function SubagentsPanel({
               const isActive = isActiveSubagentStatus(sub.status);
               const isSteeringThis = steerTargetId === sub.id;
               const preview = previewText(sub);
-              const transcriptHref = sub.child_chat_id ? `/thread/${encodeURIComponent(sub.child_chat_id)}` : null;
+              const transcriptHref = sub.childChatId ? `/thread/${encodeURIComponent(sub.childChatId)}` : null;
               const friendlyStatus = statusLabel(sub.status);
 
               return (
@@ -229,7 +246,7 @@ export function SubagentsPanel({
                     {sub.depth > 1 && <span className="text-2xs text-muted-foreground">depth {sub.depth}</span>}
 
                     <div className="ml-auto flex shrink-0 items-center gap-1">
-                      {transcriptHref && sub.child_chat_id && (
+                      {transcriptHref && sub.childChatId && (
                         <a
                           href={transcriptHref}
                           onClick={(event) => {
@@ -243,7 +260,7 @@ export function SubagentsPanel({
                               return;
                             }
                             event.preventDefault();
-                            onOpenChat(sub.child_chat_id!);
+                            onOpenChat(sub.childChatId!);
                           }}
                           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                         >

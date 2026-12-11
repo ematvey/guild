@@ -2876,14 +2876,60 @@ func (s *Store) RecordLLMUsage(
 	inTok, outTok, reasoningTok, cachedTok *int64,
 	costUSD *float64,
 ) error {
+	return s.RecordLLMUsageForChat(ctx, orgID, userID, "", provider, model, inTok, outTok, reasoningTok, cachedTok, costUSD)
+}
+
+// RecordLLMUsageForChat records one authoritative LLM request usage and cost row in PostgreSQL,
+// associating team_id, chat_id, and the active running agent_run (when invoked by a hosted Actor)
+// so org/team/conversation analytics remain exact without double-counting at turn settlement.
+func (s *Store) RecordLLMUsageForChat(
+	ctx context.Context,
+	orgID, userID, chatID, provider, model string,
+	inTok, outTok, reasoningTok, cachedTok *int64,
+	costUSD *float64,
+) error {
 	tokenKnown := inTok != nil || outTok != nil
+	var teamID *string
+	if crypto.IsUUID(userID) && crypto.IsUUID(orgID) {
+		var resolvedTeamID string
+		if err := s.pool.QueryRow(ctx, `
+			SELECT t.id::text
+			FROM teams t
+			JOIN team_members m ON m.team_id = t.id
+			WHERE m.user_id = $1::uuid AND t.org_id = $2::uuid
+			ORDER BY t.created_at ASC, t.id ASC
+			LIMIT 1
+		`, userID, orgID).Scan(&resolvedTeamID); err == nil && resolvedTeamID != "" {
+			teamID = &resolvedTeamID
+		}
+	}
+	var chatPtr *string
+	var runPtr *string
+	if crypto.IsUUID(chatID) {
+		cid := strings.TrimSpace(chatID)
+		chatPtr = &cid
+		if crypto.IsUUID(orgID) {
+			var activeRunID string
+			if err := s.pool.QueryRow(ctx, `
+				SELECT id::text
+				FROM agent_runs
+				WHERE org_id = $1::uuid
+				  AND chat_id = $2::uuid
+				  AND status IN ('running', 'queued')
+				ORDER BY created_at DESC, id DESC
+				LIMIT 1
+			`, orgID, cid).Scan(&activeRunID); err == nil && activeRunID != "" {
+				runPtr = &activeRunID
+			}
+		}
+	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO usage_events (
-			id, org_id, user_id, model, provider, source,
+			id, org_id, user_id, team_id, chat_id, run_id, model, provider, source,
 			input_tokens, output_tokens, reasoning_tokens, cached_tokens, cost_usd, token_known
 		)
-		VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4, $5, 'gateway', $6, $7, $8, $9, $10, $11)
-	`, uuid.NewString(), orgID, userID, model, provider, inTok, outTok, reasoningTok, cachedTok, costUSD, tokenKnown)
+		VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, 'gateway', $9, $10, $11, $12, $13, $14)
+	`, uuid.NewString(), orgID, userID, teamID, chatPtr, runPtr, model, provider, inTok, outTok, reasoningTok, cachedTok, costUSD, tokenKnown)
 	return err
 }
 
@@ -3020,4 +3066,88 @@ func (s *Store) RevokeActorBinding(ctx context.Context, actorUID string) error {
 	`, actorUID)
 	s.InvalidateActorBinding(actorUID)
 	return err
+}
+
+// ClaimActorToolApproval atomically consumes one unused, approved dispatch_approvals row
+// matching the caller's exact actor/chat scope, tool name, and canonical arguments hash.
+// Returns true iff a fresh single-use approval receipt was claimed.
+func (s *Store) ClaimActorToolApproval(
+	ctx context.Context,
+	caller *CallerIdentity,
+	integrationSlug, rawTool, namespacedName, argsHash string,
+) (bool, error) {
+	if s == nil || s.pool == nil || caller == nil || !crypto.IsUUID(caller.OrgID) || strings.TrimSpace(argsHash) == "" {
+		return false, nil
+	}
+	actorUID := strings.TrimSpace(caller.ActorUID)
+	chatID := strings.TrimSpace(caller.ChatID)
+	if chatID != "" && !crypto.IsUUID(chatID) {
+		chatID = ""
+	}
+	subRunID := strings.TrimSpace(caller.SubagentRunID)
+	if subRunID != "" && !crypto.IsUUID(subRunID) {
+		subRunID = ""
+	}
+	if actorUID == "" && chatID == "" {
+		return false, nil
+	}
+
+	seen := make(map[string]struct{}, 5)
+	candidates := make([]string, 0, 5)
+	addCandidate := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if _, dup := seen[name]; dup {
+			return
+		}
+		seen[name] = struct{}{}
+		candidates = append(candidates, name)
+	}
+	addCandidate(namespacedName)
+	if integrationSlug != "" && rawTool != "" {
+		addCandidate(integrationSlug + "_" + rawTool)
+		addCandidate(integrationSlug + "__" + rawTool)
+		addCandidate("guild-gateway__" + integrationSlug + "_" + rawTool)
+		addCandidate("guild-gateway." + integrationSlug + "_" + rawTool)
+	}
+	if len(candidates) == 0 {
+		return false, nil
+	}
+
+	var claimedID string
+	err := s.pool.QueryRow(ctx, `
+		UPDATE dispatch_approvals
+		SET consumed_at = now()
+		WHERE request_event_id = (
+			SELECT da.request_event_id
+			FROM dispatch_approvals da
+			WHERE da.org_id = $1::uuid
+			  AND da.approved = true
+			  AND da.consumed_at IS NULL
+			  AND da.arguments_hash = $2
+			  AND da.tool_name = ANY($3::text[])
+			  AND (
+			    ($4 <> '' AND da.actor_uid = $4)
+			    OR ($5 <> '' AND da.chat_id = $5::uuid AND COALESCE(da.actor_uid, '') = '')
+			  )
+			  AND (
+			    $6 = ''
+			    OR da.subagent_run_id IS NULL
+			    OR da.subagent_run_id = $6::uuid
+			  )
+			ORDER BY da.created_at DESC
+			LIMIT 1
+			FOR UPDATE SKIP LOCKED
+		)
+		RETURNING request_event_id::text
+	`, caller.OrgID, argsHash, candidates, actorUID, chatID, subRunID).Scan(&claimedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return claimedID != "", nil
 }

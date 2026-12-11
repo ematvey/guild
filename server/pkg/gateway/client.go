@@ -63,6 +63,42 @@ func NewClient(baseURL, internalKey, publicOrigin string) *Client {
 	}
 }
 
+// StampCallerHeaders attaches authenticated internal gateway headers and HMAC signature
+// for caller onto h. Existing gateway caller headers are cleared first.
+func StampCallerHeaders(h http.Header, internalKey string, caller CallerIdentity) {
+	if h == nil {
+		return
+	}
+	h.Del("X-Guild-Gateway-Key")
+	h.Del("X-Guild-Gateway-Sig")
+	h.Del("X-Guild-Org-ID")
+	h.Del("X-Guild-User-ID")
+	h.Del("X-Guild-User-Email")
+	h.Del("X-Guild-User-Role")
+	h.Del("X-Guild-User-Teams")
+	h.Del("X-Guild-Roles")
+	if internalKey != "" {
+		h.Set("X-Guild-Gateway-Key", internalKey)
+	}
+	teamsHdr := strings.Join(caller.Teams, ",")
+	rolesHdr := strings.Join(caller.Roles, ",")
+	h.Set("X-Guild-Org-ID", caller.OrgID)
+	h.Set("X-Guild-User-ID", caller.UserID)
+	h.Set("X-Guild-User-Email", caller.Email)
+	h.Set("X-Guild-User-Role", caller.Role)
+	if teamsHdr != "" {
+		h.Set("X-Guild-User-Teams", teamsHdr)
+	}
+	if rolesHdr != "" {
+		h.Set("X-Guild-Roles", rolesHdr)
+	}
+	if internalKey != "" {
+		h.Set("X-Guild-Gateway-Sig", signCallerHeaders(
+			internalKey, caller.OrgID, caller.UserID, caller.Email, caller.Role, teamsHdr, rolesHdr,
+		))
+	}
+}
+
 // ProxyRequest forwards an HTTP request to guild-gateway at targetPath, stamping verified caller headers.
 func (c *Client) ProxyRequest(w http.ResponseWriter, r *http.Request, targetPath string, caller *CallerIdentity) {
 	clone := r.Clone(r.Context())
@@ -80,26 +116,7 @@ func (c *Client) ProxyRequest(w http.ResponseWriter, r *http.Request, targetPath
 		clone.Header.Set("X-Guild-Public-Origin", c.publicOrigin)
 	}
 	if caller != nil {
-		if c.internalKey != "" {
-			clone.Header.Set("X-Guild-Gateway-Key", c.internalKey)
-		}
-		teamsHdr := strings.Join(caller.Teams, ",")
-		rolesHdr := strings.Join(caller.Roles, ",")
-		clone.Header.Set("X-Guild-Org-ID", caller.OrgID)
-		clone.Header.Set("X-Guild-User-ID", caller.UserID)
-		clone.Header.Set("X-Guild-User-Email", caller.Email)
-		clone.Header.Set("X-Guild-User-Role", caller.Role)
-		if teamsHdr != "" {
-			clone.Header.Set("X-Guild-User-Teams", teamsHdr)
-		}
-		if rolesHdr != "" {
-			clone.Header.Set("X-Guild-Roles", rolesHdr)
-		}
-		if c.internalKey != "" {
-			clone.Header.Set("X-Guild-Gateway-Sig", signCallerHeaders(
-				c.internalKey, caller.OrgID, caller.UserID, caller.Email, caller.Role, teamsHdr, rolesHdr,
-			))
-		}
+		StampCallerHeaders(clone.Header, c.internalKey, *caller)
 	}
 	c.proxy.ServeHTTP(w, clone)
 }
@@ -196,26 +213,7 @@ func (c *Client) MemberConnections(ctx context.Context, caller CallerIdentity) (
 	if err != nil {
 		return nil, err
 	}
-	if c.internalKey != "" {
-		req.Header.Set("X-Guild-Gateway-Key", c.internalKey)
-	}
-	teamsHdr := strings.Join(caller.Teams, ",")
-	rolesHdr := strings.Join(caller.Roles, ",")
-	req.Header.Set("X-Guild-Org-ID", caller.OrgID)
-	req.Header.Set("X-Guild-User-ID", caller.UserID)
-	req.Header.Set("X-Guild-User-Email", caller.Email)
-	req.Header.Set("X-Guild-User-Role", caller.Role)
-	if teamsHdr != "" {
-		req.Header.Set("X-Guild-User-Teams", teamsHdr)
-	}
-	if rolesHdr != "" {
-		req.Header.Set("X-Guild-Roles", rolesHdr)
-	}
-	if c.internalKey != "" {
-		req.Header.Set("X-Guild-Gateway-Sig", signCallerHeaders(
-			c.internalKey, caller.OrgID, caller.UserID, caller.Email, caller.Role, teamsHdr, rolesHdr,
-		))
-	}
+	StampCallerHeaders(req.Header, c.internalKey, caller)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, err

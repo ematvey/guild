@@ -1094,8 +1094,7 @@ function ThreadView(props: ThreadProps) {
 
                 <SubagentsPanel
                   chatId={viewChatId}
-                  busy={busy}
-                  refreshSignal={subagentNodes.length}
+                  nodes={subagentNodes}
                   readOnly={access === "readonly"}
                   onOpenChat={openChildChat}
                 />
@@ -1237,8 +1236,16 @@ function ThreadView(props: ThreadProps) {
         pushRoute={pushRoute}
       />
       <OnboardingConnectionsDialog
+        accountKey={email}
         onOpenConnections={openConnections}
-        suppress={route.connectionsPage === true || route.overlay !== null}
+        suppress={
+          route.connectionsPage === true ||
+          route.overlay !== null ||
+          !onboarded ||
+          createProjectOpen ||
+          route.searchOpen === true ||
+          route.settingsSection !== null
+        }
       />
     </div>
   );
