@@ -106,6 +106,9 @@ func (m *OAuthManager) StartOAuth(
 	if it == nil || !it.Enabled {
 		return "", errors.New("integration is not enabled")
 	}
+	if !integrationAllowsMemberAuth(it) {
+		return "", errors.New("This integration only supports shared organization connections")
+	}
 	if !it.MemberAuth.Enabled {
 		return "", errors.New("integration does not have personal authentication enabled")
 	}

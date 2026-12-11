@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronRight, Search } from "lucide-react";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import {
   ACTIVITY_CONVERSATION_PAGE,
   ACTIVITY_LIST_MAX,
@@ -152,7 +153,9 @@ export function ActivityPage({
                     onClick={() => onNavigate({ view: "chat", chatId: row.id, activityReturn })}
                   >
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">{row.title || "Untitled thread"}</span>
+                      <span className="block truncate text-sm font-medium">
+                        {stripMarkdown(row.title) || "Untitled thread"}
+                      </span>
                       <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                         <Avatar
                           src={row.owner.avatar_url}
@@ -336,7 +339,7 @@ export function ConversationPage({
           <ArrowLeft />
         </Button>
         <div className="min-w-0">
-          <h1 className="truncate text-base font-medium">{row?.title || "Conversation"}</h1>
+          <h1 className="truncate text-base font-medium">{stripMarkdown(row?.title) || "Conversation"}</h1>
           {row && (
             <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
               <Avatar
@@ -359,7 +362,7 @@ export function ConversationPage({
             <SelectContent>
               {detail.related_threads.map((thread) => (
                 <SelectItem key={thread.id} value={thread.id}>
-                  {thread.title || "Untitled thread"}
+                  {stripMarkdown(thread.title) || "Untitled thread"}
                 </SelectItem>
               ))}
             </SelectContent>

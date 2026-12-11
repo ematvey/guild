@@ -6,6 +6,7 @@ import { useState } from "react";
 import { ArrowUp, Check, CornerDownRight, Loader2, Navigation, Plus, ShieldCheck, Square, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -338,73 +339,79 @@ export function ThreadComposer({
           />
           {queuedChips.length > 0 && (
             <div className="space-y-1.5 px-1 pb-2">
-              {queuedChips.map((b) => (
-                <div key={b.key} className="flex items-center gap-2 rounded-xl bg-background/40 px-3 py-2 text-sm">
-                  <CornerDownRight className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate" title={b.text}>
-                    {b.text}
-                  </span>
-                  {b.attachments && b.attachments.length > 0 && (
-                    <span className="shrink-0 text-xs text-muted-foreground">+{b.attachments.length}</span>
-                  )}
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {b.queuedKind === "child_result"
-                      ? "Subagent result"
-                      : b.queuedKind === "turn"
-                        ? "Queued turn"
-                        : b.queuedMode === "stop_and_send"
-                          ? "Stop and send"
-                          : "Queued"}
-                  </span>
-                  {b.queuedMode !== "stop_and_send" && b.eventId && (
-                    <button
-                      type="button"
-                      disabled={stoppingAndSendingMessage === b.eventId}
-                      className="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-                      onClick={() => void stopAndSendChip(b)}
-                      title="Stop the active turn and send this message next"
-                    >
-                      {stoppingAndSendingMessage === b.eventId ? "Stopping…" : "Stop and send"}
-                    </button>
-                  )}
-                  {b.eventId && (
-                    <button
-                      type="button"
-                      aria-label="Remove queued message"
-                      className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                      onClick={() => void withdrawChip(b)}
-                    >
-                      <Trash2 className="size-3.5" />
-                    </button>
-                  )}
-                </div>
-              ))}
+              {queuedChips.map((b) => {
+                const chipPreview = stripMarkdown(b.text);
+                return (
+                  <div key={b.key} className="flex items-center gap-2 rounded-xl bg-background/40 px-3 py-2 text-sm">
+                    <CornerDownRight className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate" title={chipPreview}>
+                      {chipPreview}
+                    </span>
+                    {b.attachments && b.attachments.length > 0 && (
+                      <span className="shrink-0 text-xs text-muted-foreground">+{b.attachments.length}</span>
+                    )}
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {b.queuedKind === "child_result"
+                        ? "Subagent result"
+                        : b.queuedKind === "turn"
+                          ? "Queued turn"
+                          : b.queuedMode === "stop_and_send"
+                            ? "Stop and send"
+                            : "Queued"}
+                    </span>
+                    {b.queuedMode !== "stop_and_send" && b.eventId && (
+                      <button
+                        type="button"
+                        disabled={stoppingAndSendingMessage === b.eventId}
+                        className="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                        onClick={() => void stopAndSendChip(b)}
+                        title="Stop the active turn and send this message next"
+                      >
+                        {stoppingAndSendingMessage === b.eventId ? "Stopping…" : "Stop and send"}
+                      </button>
+                    )}
+                    {b.eventId && (
+                      <button
+                        type="button"
+                        aria-label="Remove queued message"
+                        className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                        onClick={() => void withdrawChip(b)}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
           {[...outgoingRef.current.values()]
             .filter((c) => c.error && (c.chatId ?? c.originChatId) === viewChatId)
-            .map((command) => (
-              <div key={command.id} className="px-2 pb-2 text-sm text-muted-foreground">
-                <div className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate" title={command.text}>
-                    Send needs retry: {command.text || "attachments"}
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={command.running}
-                    onClick={() => void deliverOutgoing(command)}
-                  >
-                    Retry send
-                  </Button>
-                </div>
-                {command.error && (
-                  <div className="truncate text-xs text-muted-foreground/80" title={command.error}>
-                    {command.error}
+            .map((command) => {
+              const commandPreview = stripMarkdown(command.text);
+              return (
+                <div key={command.id} className="px-2 pb-2 text-sm text-muted-foreground">
+                  <div className="flex items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate" title={commandPreview}>
+                      Send needs retry: {commandPreview || "attachments"}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={command.running}
+                      onClick={() => void deliverOutgoing(command)}
+                    >
+                      Retry send
+                    </Button>
                   </div>
-                )}
-              </div>
-            ))}
+                  {command.error && (
+                    <div className="truncate text-xs text-muted-foreground/80" title={command.error}>
+                      {command.error}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           {pending.length > 0 && (
             <div className="flex flex-wrap items-start gap-2 px-1 pb-2">
               {pending
@@ -438,8 +445,8 @@ export function ThreadComposer({
                   <span className="text-sm font-medium">/{sk.name}</span>
                   <span className="line-clamp-1 text-xs text-muted-foreground">
                     {sk.builtin
-                      ? sk.description
-                      : `${sk.description || "Installed org skill"} — the skill's instructions are attached when you send`}
+                      ? stripMarkdown(sk.description)
+                      : `${stripMarkdown(sk.description) || "Installed org skill"} — the skill's instructions are attached when you send`}
                   </span>
                 </button>
               ))}

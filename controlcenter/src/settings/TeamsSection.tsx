@@ -1,7 +1,7 @@
 //! TeamsSection — Identity-provider-owned organization groups (read-only directory)
 //! plus per-team required personal integrations for Member onboarding.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Info, Plug, UsersRound } from "lucide-react";
 import { toast } from "sonner";
@@ -18,8 +18,11 @@ import { rowDetailCodec } from "../../../client/src/views/settings/section-nav";
 import { useCachedGet } from "../../../client/src/views/settings/use-cached-api";
 import {
   getTeamOnboarding,
+  isMemberAuthAllowed,
+  listIntegrations,
+  memberAuthMethodSummary,
   setTeamOnboarding,
-  type MemberAuthMethod,
+  type IntegrationRow,
   type TeamOnboardingOption,
 } from "../integrations/gateway-api";
 
@@ -37,10 +40,19 @@ interface UserRow {
   avatar_url?: string | null;
 }
 
-function authMethodBadge(method: MemberAuthMethod): string {
-  if (method === "oauth_static") return "OAuth App";
-  if (method === "personal_token") return "Personal token";
-  return "OAuth DCR";
+function filterMemberAuthOptions(
+  raw: TeamOnboardingOption[],
+  byName: Map<string, IntegrationRow>,
+): TeamOnboardingOption[] {
+  return raw.filter((opt) => {
+    if (opt.allow_member_auth === false) return false;
+    const row = byName.get(opt.name);
+    if (row) {
+      if (!isMemberAuthAllowed(row)) return false;
+      if (!row.member_auth?.enabled) return false;
+    }
+    return true;
+  });
 }
 
 export default function TeamsSection({ detail = null, onDetailChange }: SectionDetailProps) {
@@ -138,14 +150,24 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const integrationsByNameRef = useRef<Map<string, IntegrationRow>>(new Map());
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await getTeamOnboarding(teamName);
-      const avail = res.available_integrations ?? [];
-      const req = [...(res.integrations ?? [])].sort();
+      const [res, intRes] = await Promise.all([
+        getTeamOnboarding(teamName),
+        listIntegrations().catch(() => ({ integrations: [] as IntegrationRow[] })),
+      ]);
+      const byName = new Map<string, IntegrationRow>();
+      for (const it of intRes.integrations ?? []) {
+        byName.set(it.name, it);
+      }
+      integrationsByNameRef.current = byName;
+      const avail = filterMemberAuthOptions(res.available_integrations ?? [], byName);
+      const allowedNames = new Set(avail.map((o) => o.name));
+      const req = [...(res.integrations ?? [])].filter((slug) => allowedNames.has(slug)).sort();
       setOptions(avail);
       setSelected(req);
       setSavedSelected(req);
@@ -175,9 +197,15 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
   const save = async () => {
     setSaving(true);
     try {
-      const res = await setTeamOnboarding(teamName, selected);
-      const next = [...(res.integrations ?? [])].sort();
-      setOptions(res.available_integrations ?? options);
+      const allowedNames = new Set((options ?? []).map((o) => o.name));
+      const filteredSelected = selected.filter((slug) => allowedNames.has(slug));
+      const res = await setTeamOnboarding(teamName, filteredSelected);
+      const nextAvail = res.available_integrations
+        ? filterMemberAuthOptions(res.available_integrations, integrationsByNameRef.current)
+        : options;
+      const nextAllowed = new Set((nextAvail ?? []).map((o) => o.name));
+      const next = [...(res.integrations ?? [])].filter((slug) => nextAllowed.has(slug)).sort();
+      setOptions(nextAvail);
       setSelected(next);
       setSavedSelected(next);
       toast.success(`Saved onboarding requirements for ${teamName}`);
@@ -237,7 +265,7 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
                   </div>
                 </label>
                 <Badge variant="outline" className="shrink-0 text-xs">
-                  {authMethodBadge(opt.method)}
+                  {memberAuthMethodSummary(opt.method)}
                 </Badge>
               </li>
             );

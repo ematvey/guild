@@ -576,6 +576,7 @@ export interface MemberConnection {
   connected_at?: string | null;
   ceiling: string;
   tool_count: number;
+  allow_member_auth?: boolean;
   static_oauth_required?: boolean;
   oauth_configured: boolean;
 }

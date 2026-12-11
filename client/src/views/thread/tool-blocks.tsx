@@ -15,6 +15,7 @@ import {
   Wrench,
 } from "lucide-react";
 import Markdown from "react-markdown";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Frame } from "../frame";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
 import { highlightJs } from "../js-highlight";
@@ -249,6 +250,8 @@ function ToolBody({ t }: { t: ToolBlock }) {
       <div className="space-y-2">
         {sources.map((s, i) => {
           const href = safeUrl(s.url);
+          const title = stripMarkdown(s.title) || s.url;
+          const snippet = stripMarkdown(s.snippet);
           return (
             <div key={i}>
               {href ? (
@@ -260,12 +263,12 @@ function ToolBody({ t }: { t: ToolBlock }) {
                     openExternal(href);
                   }}
                 >
-                  {s.title || s.url}
+                  {title}
                 </a>
               ) : (
-                <span className="break-all font-medium">{s.title || s.url}</span>
+                <span className="break-all font-medium">{title}</span>
               )}
-              {s.snippet && <p className="mt-0.5 text-muted-foreground">{s.snippet}</p>}
+              {snippet && <p className="mt-0.5 text-muted-foreground">{snippet}</p>}
             </div>
           );
         })}

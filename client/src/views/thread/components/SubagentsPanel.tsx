@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import {
   cancelSubagent,
   isActiveSubagentStatus,
@@ -30,9 +31,9 @@ function statusDotClass(status: string): string {
 }
 
 function previewText(sub: SubagentRunRow): string {
-  if (sub.status === "failed" && sub.error_text?.trim()) return sub.error_text.trim();
-  if (sub.status === "completed" && sub.result_text?.trim()) return sub.result_text.trim();
-  return sub.prompt?.trim() ?? "";
+  if (sub.status === "failed" && sub.error_text?.trim()) return stripMarkdown(sub.error_text);
+  if (sub.status === "completed" && sub.result_text?.trim()) return stripMarkdown(sub.result_text);
+  return stripMarkdown(sub.prompt);
 }
 
 export function SubagentsPanel({

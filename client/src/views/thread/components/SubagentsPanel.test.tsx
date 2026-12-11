@@ -153,4 +153,30 @@ describe("SubagentsPanel", () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("strips markdown syntax from subagent preview summaries", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        subagents: [
+          {
+            id: SUB_ID,
+            org_id: "00000000-0000-4000-8000-000000000001",
+            parent_chat_id: CHAT_ID,
+            role: "runner",
+            prompt: "Check python version",
+            mode: "sync",
+            depth: 1,
+            status: "completed",
+            result_text: "**Command:** `python3 --version` **stdout:** ``` Python 3.11.2 ``` **stderr:** *(empty)*",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:05Z",
+          },
+        ],
+      }),
+    );
+
+    render(<SubagentsPanel chatId={CHAT_ID} onOpenChat={() => {}} />);
+
+    expect(await screen.findByText("Command: python3 --version stdout: Python 3.11.2 stderr: (empty)")).toBeTruthy();
+  });
 });

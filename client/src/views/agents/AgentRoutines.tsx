@@ -23,6 +23,7 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { EmptyState } from "@guild/ui/components/empty-state";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { nextRunLabel } from "../../lib/relative-time";
 import { createChat, sendChatNoStream } from "../../lib/api/chats";
 import {
@@ -389,6 +390,7 @@ function RoutineList({
           <div className="overflow-hidden rounded-xl border border-border bg-card">
             {routines.map((routine) => {
               const autoPaused = isAutoPaused(routine);
+              const lastRunPreview = stripMarkdown(routine.last_run?.error_message || routine.last_run?.summary);
               return (
                 <button
                   key={routine.id}
@@ -421,6 +423,16 @@ function RoutineList({
                       {scheduleLabel(routine)}
                       {routine.enabled && routine.next_run_at ? ` · next ${nextRunLabel(routine.next_run_at)}` : ""}
                     </span>
+                    {lastRunPreview && (
+                      <span
+                        className={`mt-0.5 block truncate text-xs ${
+                          routine.last_run?.status === "failed" ? "text-destructive" : "text-muted-foreground/80"
+                        }`}
+                        title={lastRunPreview}
+                      >
+                        {lastRunPreview}
+                      </span>
+                    )}
                   </span>
                   {routine.last_run && routine.last_run.status !== "succeeded" && (
                     <RunStatusBadge status={routine.last_run.status} />
@@ -793,6 +805,7 @@ function RoutineDetail({
             <ul className="divide-y divide-border">
               {runs.map((run) => {
                 const date = run.started_at ?? run.created_at;
+                const runPreview = stripMarkdown(run.error_message || run.summary);
                 return (
                   <li key={run.id}>
                     <button
@@ -806,7 +819,21 @@ function RoutineDetail({
                         )
                       }
                     >
-                      <time dateTime={date}>{formatDate(date)}</time>
+                      <span className="min-w-0 flex-1">
+                        <time className="block" dateTime={date}>
+                          {formatDate(date)}
+                        </time>
+                        {runPreview && (
+                          <span
+                            className={`mt-0.5 block truncate text-xs ${
+                              run.status === "failed" ? "text-destructive" : "text-muted-foreground"
+                            }`}
+                            title={runPreview}
+                          >
+                            {runPreview}
+                          </span>
+                        )}
+                      </span>
                       {run.status !== "succeeded" && <RunStatusBadge status={run.status} />}
                     </button>
                   </li>

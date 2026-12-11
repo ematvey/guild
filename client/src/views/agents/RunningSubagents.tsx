@@ -5,6 +5,7 @@
 // member socket (the sync bracket plus the guild_subagent_tree push), so the
 // tree is always the current server state.
 
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChatSubagentNode } from "../../lib/api/chats";
 import { Frame } from "../frame";
 
@@ -53,7 +54,8 @@ export function runningSubagentTree(nodes: readonly ChatSubagentNode[]): Running
 }
 
 function label(node: ChatSubagentNode): string {
-  return node.title.trim() === "" ? node.agent_name : `${node.agent_name} · ${node.title}`;
+  const title = stripMarkdown(node.title);
+  return title === "" ? node.agent_name : `${node.agent_name} · ${title}`;
 }
 
 /** How many nodes in the kept tree are still live. A finished parent kept for

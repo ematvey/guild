@@ -122,7 +122,7 @@ func EffectiveMemberRoles(rolePrefix, slug string, ma *MemberAuthConfig) []strin
 // DeriveIntegrationMode returns "both", "per_user_oauth", or "shared" based on configured connections.
 func DeriveIntegrationMode(it *IntegrationRow) string {
 	hasShared := len(it.SharedConnections) > 0
-	hasMember := it.MemberAuth.Enabled
+	hasMember := integrationAllowsMemberAuth(it) && it.MemberAuth.Enabled
 	switch {
 	case hasShared && hasMember:
 		return "both"
@@ -131,15 +131,16 @@ func DeriveIntegrationMode(it *IntegrationRow) string {
 	case hasShared:
 		return "shared"
 	default:
-		if it.Mode == "per_user_oauth" {
+		if integrationAllowsMemberAuth(it) && it.Mode == "per_user_oauth" {
 			return "per_user_oauth"
 		}
 		return "shared"
 	}
 }
 
-// populateEffectiveRoles computes EffectiveRoles and derived Mode on an IntegrationRow in place.
+// populateEffectiveRoles computes capabilities, EffectiveRoles, and derived Mode on an IntegrationRow in place.
 func populateEffectiveRoles(it *IntegrationRow, rolePrefix string) {
+	populateCapabilities(it)
 	if it.SharedConnections == nil {
 		it.SharedConnections = []SharedConnectionRow{}
 	}
@@ -232,7 +233,7 @@ func legacyTeamGrantCeiling(it *IntegrationRow, teams []string) (bool, string) {
 // RequiredTeamsForMember returns whether any of caller's teams require personal onboarding
 // for this integration, plus the matching team names.
 func RequiredTeamsForMember(it *IntegrationRow, teams []string) (bool, []string) {
-	if !it.MemberAuth.Enabled || len(teams) == 0 {
+	if !integrationAllowsMemberAuth(it) || !it.MemberAuth.Enabled || len(teams) == 0 {
 		return false, nil
 	}
 	teamSet := make(map[string]struct{}, len(teams))
@@ -337,7 +338,7 @@ func EvaluateMemberAuth(
 	caller *CallerIdentity,
 	rolePrefix string,
 ) (qualified bool, ceiling string, reason string, adminOverride bool) {
-	if !it.MemberAuth.Enabled {
+	if !integrationAllowsMemberAuth(it) || !it.MemberAuth.Enabled {
 		return false, "", "personal authentication is not enabled", false
 	}
 	if caller == nil || caller.IsBot {
@@ -427,7 +428,7 @@ func SelectWinningConnection(
 	var pendingPersonalCeil string
 
 	// Priority #0: Personal Member Auth (exclusively wins when enabled, qualified, and connected).
-	if caller != nil && !caller.IsBot && it.MemberAuth.Enabled {
+	if caller != nil && !caller.IsBot && integrationAllowsMemberAuth(it) && it.MemberAuth.Enabled {
 		mQual, mCeil, _, mAdminOvr := EvaluateMemberAuth(it, caller, rolePrefix)
 		if mQual {
 			effCeil := mCeil
@@ -678,7 +679,7 @@ func EvaluateIntegrationForCaller(
 	}
 
 	// Candidate #0: Personal Member Auth (always listed first when enabled).
-	if it.MemberAuth.Enabled {
+	if integrationAllowsMemberAuth(it) && it.MemberAuth.Enabled {
 		mQual, mCeil, mReason, mAdminOvr := EvaluateMemberAuth(it, caller, rolePrefix)
 		st := memberConnStatus(memberConn)
 		personalStatus = st

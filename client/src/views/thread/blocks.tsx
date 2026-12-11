@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Brain, Check, Copy } from "lucide-react";
 import Markdown from "react-markdown";
 import { Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { FadeTitle } from "../sidebar/chrome";
 import { Frame } from "../frame";
 import { PayloadPre } from "../payload-pre";
@@ -54,7 +55,8 @@ export function ThreadTitle({ chatId, title, loading }: { chatId: string | null;
   // An empty title is a chat that has not been named yet — a fresh thread
   // stays that way until its first message, so it says so instead of
   // holding a skeleton open forever.
-  if (title === "") {
+  const displayTitle = stripMarkdown(title);
+  if (displayTitle === "") {
     return (
       <span className="flex min-w-0 font-bold text-muted-foreground">
         <FadeTitle text="New thread" />
@@ -63,7 +65,7 @@ export function ThreadTitle({ chatId, title, loading }: { chatId: string | null;
   }
   return (
     <span className="flex min-w-0 font-bold">
-      <FadeTitle text={title} />
+      <FadeTitle text={displayTitle} />
     </span>
   );
 }
@@ -75,7 +77,7 @@ export function ReasoningFrame({ text, live }: { text: string; live: boolean }) 
   // truncates to whatever fits on the line); the full text opens below.
   // Normalizing the live buffer on every delta is pure waste: it changes
   // only when the text changes.
-  const head = useMemo(() => text.replace(/\s+/g, " ").trim(), [text]);
+  const head = useMemo(() => stripMarkdown(text), [text]);
   return (
     <Frame
       icon={<Brain className="size-3 shrink-0 text-muted-foreground" />}

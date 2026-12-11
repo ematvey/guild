@@ -163,6 +163,62 @@ def fetch_yaml(folder: str, filename: str) -> dict | None:
     }
 
 
+ORG_ONLY_KEYS = {
+    "firecrawl", "grafana", "grafana-cloud", "postgres", "postgresql", "postgres-analytics",
+    "clickhouse", "mysql", "mariadb", "mongodb", "mongodb-database", "redis", "snowflake",
+    "bigquery", "bigquery-toolbox", "databricks", "duckdb", "sqlite", "elasticsearch",
+    "opensearch", "prometheus", "datadog", "new-relic", "dynatrace", "splunk", "sumo-logic",
+    "aws", "gcp", "azure", "kubernetes", "terraform", "cloudflare", "fastly",
+    "tavily", "tavily-search", "exa", "exa-search", "perplexity", "brave-search",
+    "duckduckgo-search", "serpapi", "browserbase", "browserless", "playwright",
+    "apify", "brightdata", "scrapingbee", "zyte", "google-maps-grounding-lite",
+}
+
+USER_IDENTITY_KEYS = {
+    "github", "github-enterprise", "gitlab", "bitbucket", "jira", "confluence", "atlassian",
+    "linear", "notion", "slack", "hubspot", "salesforce", "zendesk", "intercom", "stripe",
+    "posthog", "google", "google-workspace", "figma", "asana", "trello", "airtable",
+    "dropbox", "box", "microsoft-365", "outlook", "teams", "gmail", "calendar", "drive",
+}
+
+
+def classify_capabilities(entry: dict) -> dict:
+    key = str(entry.get("key") or "").lower()
+    if key == "custom-mcp":
+        entry["allow_member_auth"] = True
+        entry["supported_member_auth_modes"] = ["oauth_dcr", "oauth_static", "personal_token"]
+        entry["auth_summary"] = "Custom"
+        return entry
+    is_org_only = (
+        key in ORG_ONLY_KEYS
+        or key.startswith(("aws-", "databricks-", "clickhouse-", "postgres"))
+        or (entry.get("default_mode") == "shared" and entry.get("runtime") == "containerized" and key not in USER_IDENTITY_KEYS)
+    )
+    if is_org_only:
+        entry["allow_member_auth"] = False
+        entry["supported_member_auth_modes"] = []
+        entry["auth_summary"] = "Shared only"
+    elif entry.get("default_mode") == "per_user_oauth":
+        entry["allow_member_auth"] = True
+        if entry.get("static_oauth_required"):
+            entry["supported_member_auth_modes"] = ["oauth_static"]
+            entry["auth_summary"] = "OAuth App required"
+        else:
+            modes = ["oauth_dcr"]
+            if entry.get("headers"):
+                modes.append("personal_token")
+            entry["supported_member_auth_modes"] = modes
+            entry["auth_summary"] = "App-less OAuth"
+    else:
+        entry["allow_member_auth"] = True
+        if key in ("github", "github-enterprise", "gitlab"):
+            entry["supported_member_auth_modes"] = ["personal_token", "oauth_static"]
+        else:
+            entry["supported_member_auth_modes"] = ["personal_token"]
+        entry["auth_summary"] = "Personal token"
+    return entry
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
@@ -194,7 +250,7 @@ def main() -> int:
     for b in BUILTIN_SELF_HOSTED:
         entries_by_key.setdefault(b["key"], b)
 
-    catalog = sorted(entries_by_key.values(), key=lambda e: (e["name"].lower(), e["key"]))
+    catalog = sorted((classify_capabilities(e) for e in entries_by_key.values()), key=lambda e: (e["name"].lower(), e["key"]))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps({"version": 1, "entries": catalog}, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {len(catalog)} catalog entries to {args.out}")

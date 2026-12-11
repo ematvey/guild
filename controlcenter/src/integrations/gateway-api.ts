@@ -24,6 +24,9 @@ export interface CatalogEntry {
   default_mode: "shared" | "per_user_oauth";
   fixed_url?: string;
   static_oauth_required: boolean;
+  allow_member_auth?: boolean;
+  supported_member_auth_modes?: MemberAuthMethod[];
+  auth_summary?: string;
   headers?: string[];
   tool_preview?: CatalogToolPreview[];
   source: string;
@@ -120,6 +123,9 @@ export interface IntegrationRow {
   mode: IntegrationMode;
   url: string;
   enabled: boolean;
+  allow_member_auth?: boolean;
+  supported_member_auth_modes?: MemberAuthMethod[];
+  auth_summary?: string;
   config: Record<string, unknown>;
   oauth_config?: OAuthClientConfig;
   audience_mode?: "admins" | "org" | "team";
@@ -256,6 +262,7 @@ export interface TeamOnboardingOption {
   kind: string;
   method: MemberAuthMethod;
   required: boolean;
+  allow_member_auth?: boolean;
 }
 
 export interface TeamOnboardingResponse {
@@ -320,6 +327,122 @@ export function defaultSharedRole(rolePrefix: string, slug: string, connName: st
 
 export function defaultMemberRole(rolePrefix: string, slug: string): string {
   return `${normalizeRolePrefix(rolePrefix)}${slug}:personal`;
+}
+
+export const ALL_MEMBER_AUTH_METHODS: readonly MemberAuthMethod[] = ["oauth_dcr", "oauth_static", "personal_token"];
+
+export const MEMBER_AUTH_GUIDANCE: Record<MemberAuthMethod, string> = {
+  oauth_dcr: "App-less OAuth — members sign in directly with zero OAuth app registration required.",
+  oauth_static: "Requires registering an OAuth app with the provider (Client ID + Client Secret).",
+  personal_token: "Members paste their own personal API key / access token.",
+};
+
+export function isMemberAuthAllowed(item?: { allow_member_auth?: boolean } | null): boolean {
+  return item?.allow_member_auth !== false;
+}
+
+export function getSupportedMemberAuthModes(
+  item?: {
+    allow_member_auth?: boolean;
+    supported_member_auth_modes?: MemberAuthMethod[];
+  } | null,
+): MemberAuthMethod[] {
+  if (item?.allow_member_auth === false) return [];
+  const raw = item?.supported_member_auth_modes;
+  if (raw && raw.length > 0) {
+    const seen = new Set<MemberAuthMethod>();
+    const out: MemberAuthMethod[] = [];
+    for (const m of raw) {
+      if ((m === "oauth_dcr" || m === "oauth_static" || m === "personal_token") && !seen.has(m)) {
+        seen.add(m);
+        out.push(m);
+      }
+    }
+    if (out.length > 0) return out;
+  }
+  return [...ALL_MEMBER_AUTH_METHODS];
+}
+
+export function getDefaultMemberAuthMethod(
+  item?: {
+    supported_member_auth_modes?: MemberAuthMethod[];
+    static_oauth_required?: boolean;
+  } | null,
+): MemberAuthMethod {
+  const raw = item?.supported_member_auth_modes;
+  if (raw && raw.length > 0) {
+    const first = raw[0];
+    if (first === "oauth_dcr" || first === "oauth_static" || first === "personal_token") {
+      return first;
+    }
+  }
+  return item?.static_oauth_required ? "oauth_static" : "oauth_dcr";
+}
+
+export function memberAuthMethodSummary(method: MemberAuthMethod): string {
+  if (method === "oauth_static") return "OAuth App required";
+  if (method === "personal_token") return "Personal token";
+  return "App-less OAuth";
+}
+
+export function getAuthCapabilityLabel(
+  item?: {
+    auth_summary?: string;
+    allow_member_auth?: boolean;
+    supported_member_auth_modes?: MemberAuthMethod[];
+    default_mode?: "shared" | "per_user_oauth";
+    static_oauth_required?: boolean;
+    member_auth?: MemberAuthConfig;
+    mode?: IntegrationMode;
+    kind?: string;
+  } | null,
+  fallbackCatalog?: CatalogEntry | null,
+): string {
+  const summary = item?.auth_summary?.trim() || fallbackCatalog?.auth_summary?.trim();
+  if (summary) return summary;
+
+  const allowMember =
+    item?.allow_member_auth !== undefined ? item.allow_member_auth : fallbackCatalog?.allow_member_auth;
+  if (allowMember === false) return "Shared only";
+
+  const modes = item?.supported_member_auth_modes?.length
+    ? item.supported_member_auth_modes
+    : fallbackCatalog?.supported_member_auth_modes;
+  if (modes && modes.length > 0) {
+    return memberAuthMethodSummary(modes[0]);
+  }
+
+  const defaultMode = item?.default_mode ?? fallbackCatalog?.default_mode;
+  const staticReq = item?.static_oauth_required ?? fallbackCatalog?.static_oauth_required;
+  if (defaultMode === "per_user_oauth") {
+    return staticReq ? "OAuth App required" : "App-less OAuth";
+  }
+
+  if (item?.member_auth?.enabled) {
+    return memberAuthMethodSummary(item.member_auth.method);
+  }
+
+  if (defaultMode === "shared") return "Shared only";
+  if (item?.kind === "custom") return "Custom";
+  return item?.mode === "per_user_oauth" ? "App-less OAuth" : "Shared only";
+}
+
+export function getMemberAuthCapabilityLabel(
+  item: {
+    auth_summary?: string;
+    supported_member_auth_modes?: MemberAuthMethod[];
+    member_auth?: MemberAuthConfig;
+  },
+  activeMethod?: MemberAuthMethod,
+): string {
+  const summary = item.auth_summary?.trim();
+  if (summary && summary !== "Shared only" && summary !== "Custom") {
+    return summary;
+  }
+  if (item.supported_member_auth_modes && item.supported_member_auth_modes.length > 0) {
+    return memberAuthMethodSummary(item.supported_member_auth_modes[0]);
+  }
+  return memberAuthMethodSummary(activeMethod ?? item.member_auth?.method ?? "oauth_dcr");
 }
 
 export function toMemberAuthInput(ma?: MemberAuthConfig): MemberAuthInput {

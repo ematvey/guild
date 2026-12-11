@@ -16,6 +16,7 @@ import { Avatar } from "@guild/ui/components/avatar";
 import { Badge } from "@guild/ui/components/badge";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { SkillDetail, editAccess, editAccessLabel } from "./SkillDetail";
 import { compareVersions } from "./version";
 import { count } from "../../lib/format";
@@ -443,7 +444,9 @@ export function SkillsPanel({
                               </Badge>
                             )}
                           </div>
-                          <p className="mt-0.5 line-clamp-3 text-sm text-muted-foreground">{row.description}</p>
+                          <p className="mt-0.5 line-clamp-3 text-sm text-muted-foreground">
+                            {stripMarkdown(row.description)}
+                          </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-3 text-sm text-muted-foreground">
                           {row.ownerLabel !== "" && (

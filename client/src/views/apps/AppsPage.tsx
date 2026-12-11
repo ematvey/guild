@@ -22,6 +22,7 @@ import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -148,7 +149,7 @@ function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onCli
             )}
           </span>
           <span className="block truncate text-xs text-muted-foreground">
-            {app.description !== "" ? app.description : `by ${app.owner_label}`}
+            {stripMarkdown(app.description) || `by ${app.owner_label}`}
           </span>
         </span>
       </button>
@@ -549,7 +550,9 @@ export function AppsPage({
         <div className="min-w-0">
           <span className="font-medium text-primary [overflow-wrap:anywhere]">{row.original.name}</span>
           {row.original.description && (
-            <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{row.original.description}</p>
+            <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+              {stripMarkdown(row.original.description)}
+            </p>
           )}
         </div>
       ),

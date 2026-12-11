@@ -562,7 +562,7 @@ func NewApp(
 		hostedFilesBase = actorSelfBase + threads.HostedFilesPath
 	}
 	personalMCPURL := ""
-	if gwClient == nil && actorSelfBase != "" {
+	if actorSelfBase != "" {
 		personalMCPURL = actorSelfBase + "/api/v1/internal/personal-mcp"
 	}
 	guildToolsURL := ""

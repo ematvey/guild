@@ -478,10 +478,10 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 		t.Fatalf("Work surface must reject /api/v1/gateway/integrations with 404, got %d", st)
 	}
 
-	// Configure `gitlab` integration + `extended` & `basic` shared connections + `oauth_dcr` Member Auth
+	// Configure custom self-hosted `gitlab` integration + `extended` & `basic` shared connections + `oauth_dcr` Member Auth
 	// completely through guild-server's Control Center routes!
 	st, _, raw = doJSONWithHeaders(t, http.MethodPut, guildSrv.URL+"/api/v1/control/gateway/integrations/gitlab", adminTok, nil, map[string]any{
-		"kind":    "gitlab",
+		"kind":    "custom-mcp",
 		"label":   "GitLab MCP",
 		"url":     basicMCP.URL,
 		"enabled": true,
@@ -949,7 +949,7 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 
 	// Now perform a write-through mutation via Control Center API and verify Snapshot() + /mcp reflect it immediately.
 	st, _, raw = doJSONWithHeaders(t, http.MethodPut, guildSrv.URL+"/api/v1/control/gateway/integrations/gitlab", adminTok, nil, map[string]any{
-		"kind":    "gitlab",
+		"kind":    "custom-mcp",
 		"label":   "GitLab Enterprise",
 		"url":     basicMCP.URL,
 		"enabled": true,

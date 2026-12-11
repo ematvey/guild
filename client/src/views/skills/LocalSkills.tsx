@@ -20,6 +20,7 @@ import { Badge } from "@guild/ui/components/badge";
 import { Input } from "@guild/ui/components/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@guild/ui/components/dialog";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 
 /** One local skill row (the rpc list's entry, shaped for the UI). */
 export interface LocalSkillRow {
@@ -276,7 +277,7 @@ export default function LocalSkills() {
                     </Badge>
                   )}
                 </div>
-                <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">{row.description}</p>
+                <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">{stripMarkdown(row.description)}</p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 <Button

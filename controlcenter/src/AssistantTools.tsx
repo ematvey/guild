@@ -36,6 +36,7 @@ import {
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { getAssistantToolCatalog, setAssistantTools, type inspectAssistant } from "../../client/src/lib/api/settings";
 
 type Agent = Awaited<ReturnType<typeof inspectAssistant>>;
@@ -853,8 +854,8 @@ function ServerTools({
                         )}
                       </span>
                       {description && (
-                        <span className="mt-1 block max-w-2xl whitespace-pre-line text-xs leading-relaxed text-muted-foreground">
-                          {description}
+                        <span className="mt-1 block max-w-2xl text-xs leading-relaxed text-muted-foreground">
+                          {stripMarkdown(description)}
                         </span>
                       )}
                     </span>

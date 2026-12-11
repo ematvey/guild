@@ -1,0 +1,225 @@
+// @vitest-environment happy-dom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MemberConnection } from "@guild/wire/rest";
+
+vi.mock("../../lib/session", () => ({
+  HAS_SHELL: false,
+  HAS_ENGINE: false,
+  apiUrl: (path: string) => path,
+  serverUrl: () => "http://localhost:18080",
+  serverBase: () => "",
+  getToken: () => null,
+  guildSurfaceHeaders: () => ({}),
+  refreshSession: async () => false,
+}));
+
+const openExternalMock = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/open-external", () => ({
+  openExternal: openExternalMock,
+}));
+
+import { ConnectionsPage } from "./ConnectionsPage";
+import { OnboardingConnectionsDialog } from "./OnboardingConnectionsDialog";
+import { applyMemberConnections, resetMemberConnections } from "./connections-store";
+
+let fetchMock: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  openExternalMock.mockReset();
+  resetMemberConnections();
+  window.sessionStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  resetMemberConnections();
+  vi.unstubAllGlobals();
+});
+
+const SERVER_ID = "00000000-0000-4000-8000-000000000901";
+
+describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
+  it("never shows org-only integrations (allow_member_auth: false) as personal-connectable or required", async () => {
+    const orgOnly = {
+      integration: "corp-jira",
+      kind: "mcp",
+      label: "Corp Jira",
+      mode: "per_user_oauth",
+      auth_method: "oauth_dcr",
+      allow_member_auth: false,
+      required: true,
+      required_teams: ["engineering"],
+      status: "not_connected",
+      ceiling: "read",
+      tool_count: 5,
+      oauth_configured: true,
+    } as MemberConnection & { allow_member_auth: boolean };
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/v1/connections") {
+        return Response.json({ required_missing_count: 1, connections: [orgOnly] });
+      }
+      if (url === "/api/v1/mcp/servers") {
+        return Response.json({ servers: [] });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    render(<ConnectionsPage />);
+
+    expect(await screen.findByText("Corp Jira")).toBeTruthy();
+    expect(screen.getByText("Shared by your organization")).toBeTruthy();
+    expect(screen.queryByText("Required for your teams")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Token" })).toBeNull();
+    expect(screen.queryByText(/required team/i)).toBeNull();
+
+    // Onboarding dialog must also stay closed for allow_member_auth === false.
+    applyMemberConnections(1, [orgOnly]);
+    const { container } = render(<OnboardingConnectionsDialog onOpenConnections={() => {}} />);
+    expect(container.textContent).toBe("");
+  });
+
+  it("lists custom personal integrations and supports toggle, probe, and delete", async () => {
+    const server = {
+      id: SERVER_ID,
+      name: "my-linear",
+      url: "https://mcp.linear.app/mcp",
+      enabled: true,
+      oauth: false,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      headers: [{ name: "Authorization", masked: "Bearer ••••••••" }],
+    };
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/connections") {
+        return Response.json({ required_missing_count: 0, connections: [] });
+      }
+      if (url === "/api/v1/mcp/servers" && (!init?.method || init.method === "GET")) {
+        return Response.json({ servers: [server] });
+      }
+      if (url === `/api/v1/mcp/servers/${SERVER_ID}/probe` && init?.method === "POST") {
+        return Response.json({
+          ok: true,
+          name: "my-linear",
+          tools: [
+            { name: "list_issues", call_name: "my-linear__list_issues", description: "List issues" },
+            { name: "create_issue", call_name: "my-linear__create_issue", description: "Create issue" },
+          ],
+        });
+      }
+      if (url === `/api/v1/mcp/servers/${SERVER_ID}` && init?.method === "PATCH") {
+        return Response.json({ server: { ...server, enabled: false } });
+      }
+      if (url === `/api/v1/mcp/servers/${SERVER_ID}` && init?.method === "DELETE") {
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected fetch: ${init?.method ?? "GET"} ${url}`);
+    });
+
+    render(<ConnectionsPage />);
+
+    expect(await screen.findByText("my-linear")).toBeTruthy();
+    expect(screen.getByText("https://mcp.linear.app/mcp")).toBeTruthy();
+
+    // Probe server and display discovered tool count
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    expect(await screen.findByText(/2 tools/)).toBeTruthy();
+
+    // Toggle enabled off
+    fireEvent.click(screen.getByRole("switch", { name: "Enable my-linear" }));
+    expect(await screen.findByText("Disabled")).toBeTruthy();
+
+    // Delete server
+    fireEvent.click(screen.getByRole("button", { name: "Delete my-linear" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByText("my-linear")).toBeNull());
+  });
+
+  it("supports adding a custom integration with Bearer token and with Automatic OAuth", async () => {
+    const createdBearer = {
+      id: "00000000-0000-4000-8000-000000000902",
+      name: "personal-mcp",
+      url: "https://mcp.example.com/mcp",
+      enabled: true,
+      oauth: false,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      headers: [{ name: "Authorization", masked: "Bearer ••••••••" }],
+    };
+    const createdOAuth = {
+      id: "00000000-0000-4000-8000-000000000903",
+      name: "oauth-mcp",
+      url: "https://oauth.example.com/mcp",
+      enabled: true,
+      oauth: true,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      headers: [],
+    };
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/connections") {
+        return Response.json({ required_missing_count: 0, connections: [] });
+      }
+      if (url === "/api/v1/mcp/servers" && (!init?.method || init.method === "GET")) {
+        return Response.json({ servers: [] });
+      }
+      if (url === "/api/v1/mcp/servers" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        expect(body).toEqual({
+          name: "personal-mcp",
+          url: "https://mcp.example.com/mcp",
+          headers: { Authorization: "Bearer secret-token-123" },
+        });
+        return Response.json({
+          server: createdBearer,
+          probe: { ok: true, name: "personal-mcp", tools: [{ name: "ping", call_name: "ping", description: "" }] },
+        });
+      }
+      if (url === "/api/v1/mcp/oauth/start" && init?.method === "POST") {
+        return Response.json({ authorizationUrl: "https://auth.example.com/authorize?state=abc" });
+      }
+      if (url === "/api/v1/mcp/oauth/complete" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        expect(body).toEqual({ completion: "one-time-code-xyz123456" });
+        return Response.json({
+          server: createdOAuth,
+          probe: { ok: true, name: "oauth-mcp", tools: [{ name: "search", call_name: "search", description: "" }] },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${init?.method ?? "GET"} ${url}`);
+    });
+
+    render(<ConnectionsPage />);
+    await screen.findByText("Custom integrations");
+
+    // 1. Add Bearer token integration
+    fireEvent.click(screen.getAllByRole("button", { name: /Add custom integration/i })[0]!);
+    fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: "personal-mcp" } });
+    fireEvent.change(screen.getByLabelText(/Server URL/i), { target: { value: "https://mcp.example.com/mcp" } });
+    fireEvent.click(screen.getByRole("radio", { name: /Bearer token/i }));
+    fireEvent.change(screen.getByLabelText(/Bearer token/i), { target: { value: "secret-token-123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add integration" }));
+
+    expect(await screen.findByText("personal-mcp")).toBeTruthy();
+    expect(screen.getByText(/1 tool/)).toBeTruthy();
+
+    // 2. Add Automatic OAuth integration
+    fireEvent.click(screen.getAllByRole("button", { name: /Add custom integration/i })[0]!);
+    fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: "oauth-mcp" } });
+    fireEvent.change(screen.getByLabelText(/Server URL/i), { target: { value: "https://oauth.example.com/mcp" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect(await screen.findByText("Finish signing in")).toBeTruthy();
+    expect(openExternalMock).toHaveBeenCalledWith("https://auth.example.com/authorize?state=abc", { link: true });
+    fireEvent.change(screen.getByLabelText(/One-time code/i), { target: { value: "one-time-code-xyz123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Finish connecting" }));
+
+    expect(await screen.findByText("oauth-mcp")).toBeTruthy();
+  });
+});

@@ -22,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 
 /** Inline rename field: Enter or blur commits, Esc cancels; `onDone(null)`
  * means "no change". */
@@ -222,6 +223,7 @@ export function ChatListItem({
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const hasActions = Boolean(onRename || onArchive || onDelete || onPin);
+  const displayTitle = stripMarkdown(title);
   if (editing) {
     return (
       <div className="flex h-8 w-full items-center gap-2 rounded-md px-2">
@@ -254,7 +256,7 @@ export function ChatListItem({
       <button
         {...dragProps}
         onClick={onClick}
-        title={title}
+        title={displayTitle}
         aria-current={active ? "page" : undefined}
         type="button"
         className="flex h-8 min-w-0 flex-1 items-center gap-1.5 pl-2 text-left outline-none"
@@ -262,12 +264,12 @@ export function ChatListItem({
         {showChatIcon && <MessageCircle aria-hidden="true" className="mr-0.5 size-4 shrink-0 text-muted-foreground" />}
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
           <span className="flex min-w-0">
-            {title === "" ? (
+            {displayTitle === "" ? (
               <span data-title-placeholder className="truncate text-muted-foreground">
                 New thread
               </span>
             ) : (
-              <FadeTitle text={title} fadeWidth={10} />
+              <FadeTitle text={displayTitle} fadeWidth={10} />
             )}
           </span>
         </span>

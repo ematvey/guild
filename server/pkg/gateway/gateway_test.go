@@ -2027,3 +2027,259 @@ func TestPersonalConnectionDistinctToolsAndSchemas(t *testing.T) {
 		t.Fatalf("expected handleSaveMemberToken to eagerly probe 2 personal tools, got %+v err=%v", mcAfterToken, err)
 	}
 }
+
+func TestIntegrationCapabilityMatrixAndEnforcement(t *testing.T) {
+	// 1. Verify catalog capability matrix entries directly.
+	assertCatalogCaps := func(key string, wantAllow bool, wantModes []string, wantSummary string) {
+		t.Helper()
+		entry, ok := gateway.LookupCatalog(key)
+		if !ok {
+			t.Fatalf("expected catalog entry %q to exist", key)
+		}
+		if entry.AllowMemberAuth != wantAllow {
+			t.Fatalf("catalog %q: allow_member_auth=%v, want %v", key, entry.AllowMemberAuth, wantAllow)
+		}
+		if entry.AuthSummary != wantSummary {
+			t.Fatalf("catalog %q: auth_summary=%q, want %q", key, entry.AuthSummary, wantSummary)
+		}
+		if len(entry.SupportedMemberAuthModes) != len(wantModes) {
+			t.Fatalf("catalog %q: supported_member_auth_modes=%v, want %v", key, entry.SupportedMemberAuthModes, wantModes)
+		}
+		for i := range wantModes {
+			if entry.SupportedMemberAuthModes[i] != wantModes[i] {
+				t.Fatalf("catalog %q: supported_member_auth_modes=%v, want %v", key, entry.SupportedMemberAuthModes, wantModes)
+			}
+		}
+	}
+
+	for _, k := range []string{"firecrawl", "grafana", "postgres", "postgresql", "clickhouse"} {
+		assertCatalogCaps(k, false, nil, "Shared only")
+	}
+	for _, k := range []string{"atlassian", "stripe", "posthog", "linear", "notion", "sentry"} {
+		assertCatalogCaps(k, true, []string{"oauth_dcr"}, "App-less OAuth")
+	}
+	for _, k := range []string{"slack", "hubspot", "google"} {
+		assertCatalogCaps(k, true, []string{"oauth_static"}, "OAuth App required")
+	}
+	for _, k := range []string{"github", "gitlab"} {
+		assertCatalogCaps(k, true, []string{"personal_token", "oauth_static"}, "Personal token")
+	}
+
+	// Prefix/alias resolution checks.
+	for _, slug := range []string{"clickhouse-au", "clickhouse_eu", "analytics-db", "postgres-prod"} {
+		caps := gateway.ResolveIntegrationCapabilities("", slug)
+		if caps.AllowMemberAuth || caps.AuthSummary != "Shared only" {
+			t.Fatalf("ResolveIntegrationCapabilities('', %q) = %+v, want Shared only", slug, caps)
+		}
+	}
+	customCaps := gateway.ResolveIntegrationCapabilities("custom", "internal-crm")
+	if !customCaps.AllowMemberAuth || customCaps.AuthSummary != "Custom" || len(customCaps.SupportedMemberAuthModes) != 3 {
+		t.Fatalf("expected full Custom capabilities, got %+v", customCaps)
+	}
+
+	// 2. End-to-end HTTP + Store enforcement tests.
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(context.Background(), pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:     "cap-test-internal-key",
+		PublicOrigin:    "https://guild.example.com",
+		DefaultOrgID:    org.orgID,
+		OIDCIssuer:      iss,
+		OIDCJWKSURL:     jwksURL,
+		OIDCRolesClaim:  "realm_access.roles",
+		OIDCAdminRole:   "guild-admin",
+		OIDCGroupsClaim: "groups",
+		URLPolicy:       mcp.URLPolicy{AllowPrivate: true},
+		StateSecret:     "cap-test-state-secret",
+	})
+	gwSrv := httptest.NewServer(gw)
+	t.Cleanup(gwSrv.Close)
+
+	adminJWT := signToken(map[string]any{
+		"sub":          "sub-admin",
+		"email":        "admin@example.com",
+		"realm_access": map[string]any{"roles": []string{"guild-admin"}},
+		"groups":       []string{"/engineering"},
+	})
+	aliceJWT := signToken(map[string]any{
+		"sub":    "sub-alice",
+		"email":  "alice@example.com",
+		"groups": []string{"/engineering"},
+	})
+	ctx := context.Background()
+
+	doJSON := func(method, path, jwt string, payload any) (int, map[string]any) {
+		t.Helper()
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequestWithContext(ctx, method, gwSrv.URL+path, body)
+		req.Header.Set("Authorization", "Bearer "+jwt)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// firecrawl and grafana MUST reject member_auth.enabled == true with HTTP 400.
+	for _, slug := range []string{"firecrawl", "grafana"} {
+		st, body := doJSON(http.MethodPut, "/api/v1/gateway/integrations/"+slug, adminJWT, map[string]any{
+			"kind":    slug,
+			"label":   strings.ToUpper(slug),
+			"url":     "https://mcp.example.com/" + slug,
+			"enabled": true,
+			"member_auth": map[string]any{
+				"enabled":       true,
+				"method":        "personal_token",
+				"ceiling":       "read",
+				"audience_mode": "org",
+			},
+		})
+		if st != http.StatusBadRequest {
+			t.Fatalf("expected 400 when enabling member_auth on %s, got %d (%v)", slug, st, body)
+		}
+	}
+
+	// firecrawl and grafana succeed as shared-only and expose AllowMemberAuth=false + AuthSummary="Shared only".
+	for _, slug := range []string{"firecrawl", "grafana"} {
+		st, body := doJSON(http.MethodPut, "/api/v1/gateway/integrations/"+slug, adminJWT, map[string]any{
+			"kind":    slug,
+			"label":   strings.ToUpper(slug),
+			"mode":    "shared",
+			"url":     "https://mcp.example.com/" + slug,
+			"enabled": true,
+			"shared_connections": []map[string]any{
+				{"name": "default", "label": "Default", "ceiling": "read", "audience_mode": "org"},
+			},
+		})
+		if st != http.StatusOK {
+			t.Fatalf("expected 200 creating shared %s, got %d (%v)", slug, st, body)
+		}
+		itMap := body["integration"].(map[string]any)
+		if itMap["allow_member_auth"] != false || itMap["auth_summary"] != "Shared only" {
+			t.Fatalf("expected %s IntegrationRow capabilities Shared only, got %+v", slug, itMap)
+		}
+	}
+
+	// slack rejects oauth_dcr with 400 and accepts oauth_static with 200.
+	st, body := doJSON(http.MethodPut, "/api/v1/gateway/integrations/slack", adminJWT, map[string]any{
+		"kind":    "slack",
+		"label":   "Slack",
+		"url":     "https://mcp.slack.com/mcp",
+		"enabled": true,
+		"member_auth": map[string]any{
+			"enabled":       true,
+			"method":        "oauth_dcr",
+			"ceiling":       "write",
+			"audience_mode": "org",
+		},
+	})
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 for slack with oauth_dcr, got %d (%v)", st, body)
+	}
+	st, body = doJSON(http.MethodPut, "/api/v1/gateway/integrations/slack", adminJWT, map[string]any{
+		"kind":    "slack",
+		"label":   "Slack",
+		"url":     "https://mcp.slack.com/mcp",
+		"enabled": true,
+		"member_auth": map[string]any{
+			"enabled":       true,
+			"method":        "oauth_static",
+			"ceiling":       "write",
+			"audience_mode": "org",
+		},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("expected 200 for slack with oauth_static, got %d (%v)", st, body)
+	}
+	slackRow := body["integration"].(map[string]any)
+	if slackRow["allow_member_auth"] != true || slackRow["auth_summary"] != "OAuth App required" {
+		t.Fatalf("unexpected slack capabilities: %+v", slackRow)
+	}
+
+	// stripe and atlassian accept oauth_dcr with 200.
+	for _, slug := range []string{"stripe", "atlassian"} {
+		st, body = doJSON(http.MethodPut, "/api/v1/gateway/integrations/"+slug, adminJWT, map[string]any{
+			"kind":    slug,
+			"label":   strings.ToUpper(slug),
+			"url":     "https://mcp." + slug + ".com",
+			"enabled": true,
+			"member_auth": map[string]any{
+				"enabled":       true,
+				"method":        "oauth_dcr",
+				"ceiling":       "write",
+				"audience_mode": "org",
+			},
+		})
+		if st != http.StatusOK {
+			t.Fatalf("expected 200 for %s with oauth_dcr, got %d (%v)", slug, st, body)
+		}
+		rowMap := body["integration"].(map[string]any)
+		if rowMap["allow_member_auth"] != true || rowMap["auth_summary"] != "App-less OAuth" {
+			t.Fatalf("unexpected %s capabilities: %+v", slug, rowMap)
+		}
+		modes, _ := rowMap["supported_member_auth_modes"].([]any)
+		if len(modes) != 1 || modes[0] != "oauth_dcr" {
+			t.Fatalf("expected %s supported_member_auth_modes=[oauth_dcr], got %+v", slug, rowMap["supported_member_auth_modes"])
+		}
+	}
+
+	// SetTeamOnboarding rejects firecrawl with 400 and accepts stripe with 200.
+	st, body = doJSON(http.MethodPut, "/api/v1/gateway/teams/engineering/onboarding", adminJWT, map[string]any{
+		"integrations": []string{"firecrawl"},
+	})
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 for SetTeamOnboarding([firecrawl]), got %d (%v)", st, body)
+	}
+	st, body = doJSON(http.MethodPut, "/api/v1/gateway/teams/engineering/onboarding", adminJWT, map[string]any{
+		"integrations": []string{"stripe"},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("expected 200 for SetTeamOnboarding([stripe]), got %d (%v)", st, body)
+	}
+
+	// Even if a legacy DB row has member_auth_enabled=true & required_teams=['engineering'] on firecrawl,
+	// GET /api/v1/gateway/connections MUST NOT surface firecrawl as personal-connectable or required!
+	if _, err := pool.Exec(ctx, `
+		UPDATE integrations
+		SET member_auth_enabled = true, required_teams = ARRAY['engineering']
+		WHERE org_id = $1::uuid AND name = 'firecrawl'
+	`, org.orgID); err != nil {
+		t.Fatalf("seed legacy firecrawl row: %v", err)
+	}
+	if err := store.RefreshCache(ctx); err != nil {
+		t.Fatalf("refresh cache: %v", err)
+	}
+	st, connBody := doJSON(http.MethodGet, "/api/v1/gateway/connections", aliceJWT, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /api/v1/gateway/connections failed: %d (%v)", st, connBody)
+	}
+	for _, raw := range connBody["connections"].([]any) {
+		v := raw.(map[string]any)
+		if v["integration"] == "firecrawl" {
+			if v["mode"] != "shared" || v["required"] == true || v["status"] != "org_managed" {
+				t.Fatalf("firecrawl must never be personal-connectable or required, got %+v", v)
+			}
+		}
+	}
+}

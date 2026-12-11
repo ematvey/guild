@@ -21,6 +21,7 @@ import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonForm, SkeletonRows } from "@guild/ui/components/skeleton";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { PageHeader } from "../../../client/src/components/page-header";
 import { Field } from "../../../client/src/views/settings/components/field";
 import { listLLMRoutes, type LLMModelRouteRow } from "../integrations/gateway-api";
@@ -408,7 +409,7 @@ export function ProfilesSection({
                   </div>
 
                   {profile.description && (
-                    <p className="line-clamp-2 text-xs text-muted-foreground">{profile.description}</p>
+                    <p className="line-clamp-2 text-xs text-muted-foreground">{stripMarkdown(profile.description)}</p>
                   )}
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">

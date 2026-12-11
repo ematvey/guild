@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -701,9 +702,14 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 		in.ToolCuration = map[string]ToolCuration{}
 	}
 
+	caps := ResolveIntegrationCapabilities(in.Kind, in.Name)
+
 	// Resolve Member Auth columns.
 	maEnabled := false
 	maMethod := "oauth_dcr"
+	if len(caps.SupportedMemberAuthModes) > 0 {
+		maMethod = caps.SupportedMemberAuthModes[0]
+	}
 	maURLOverride := ""
 	maCeiling := "write"
 	maAudMode := "org"
@@ -765,6 +771,17 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 			}
 		}
 		sort.Strings(maRequiredTeams)
+	}
+
+	if maEnabled {
+		if !caps.AllowMemberAuth {
+			return nil, errors.New("This integration only supports shared organization connections")
+		}
+		if len(caps.SupportedMemberAuthModes) > 0 && !slices.Contains(caps.SupportedMemberAuthModes, maMethod) {
+			return nil, fmt.Errorf("Auth method %q is not supported by this integration (supported: %s)", maMethod, strings.Join(caps.SupportedMemberAuthModes, ", "))
+		}
+	} else if !caps.AllowMemberAuth && len(maRequiredTeams) > 0 {
+		return nil, errors.New("This integration only supports shared organization connections")
 	}
 
 	cfgJSON, _ := json.Marshal(in.Config)
@@ -1541,7 +1558,7 @@ func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, call
 			RequiredTeams: reqTeams,
 		}
 
-		if mQual && it.MemberAuth.Enabled {
+		if mQual && integrationAllowsMemberAuth(it) && it.MemberAuth.Enabled {
 			view.Mode = "per_user_oauth"
 			view.AuthMethod = normalizeMemberAuthMethod(it.MemberAuth.Method)
 			view.Required = required
@@ -1973,6 +1990,9 @@ func (s *Store) GetTeamOnboarding(ctx context.Context, orgID, team string) (*Tea
 	avail := []TeamOnboardingOption{}
 	teamLow := strings.ToLower(team)
 	for _, it := range integrations {
+		if !integrationAllowsMemberAuth(it) {
+			continue
+		}
 		isReq := false
 		for _, rt := range it.MemberAuth.RequiredTeams {
 			if strings.ToLower(strings.TrimSpace(rt)) == teamLow {
@@ -2030,7 +2050,7 @@ func (s *Store) SetTeamOnboarding(ctx context.Context, orgID, team string, requi
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	rows, err := tx.Query(ctx, `
-		SELECT name, COALESCE(required_teams, '{}'), team_grants
+		SELECT name, kind, COALESCE(required_teams, '{}'), team_grants
 		FROM integrations
 		WHERE org_id = $1::uuid
 		FOR UPDATE
@@ -2040,14 +2060,16 @@ func (s *Store) SetTeamOnboarding(ctx context.Context, orgID, team string, requi
 	}
 	type intRow struct {
 		name          string
+		kind          string
 		requiredTeams []string
 		teamGrants    map[string]TeamGrant
 	}
 	var all []intRow
+	byName := map[string]intRow{}
 	for rows.Next() {
 		var ir intRow
 		var tgRaw []byte
-		if err := rows.Scan(&ir.name, &ir.requiredTeams, &tgRaw); err != nil {
+		if err := rows.Scan(&ir.name, &ir.kind, &ir.requiredTeams, &tgRaw); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -2056,10 +2078,24 @@ func (s *Store) SetTeamOnboarding(ctx context.Context, orgID, team string, requi
 			_ = json.Unmarshal(tgRaw, &ir.teamGrants)
 		}
 		all = append(all, ir)
+		byName[ir.name] = ir
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+
+	// Reject any requested integration that does not support member authentication.
+	for slug := range wanted {
+		var caps IntegrationCapabilities
+		if ir, ok := byName[slug]; ok {
+			caps = ResolveIntegrationCapabilities(ir.kind, ir.name)
+		} else {
+			caps = ResolveIntegrationCapabilities("", slug)
+		}
+		if !caps.AllowMemberAuth {
+			return nil, fmt.Errorf("integration %q only supports shared organization connections and cannot require personal onboarding", slug)
+		}
 	}
 
 	for _, ir := range all {
@@ -2373,7 +2409,7 @@ func (s *Store) EvaluateAccessTestTeam(ctx context.Context, orgID, slug, teamQue
 	var repMC *MemberConnectionRow
 	personalStatus := "not_applicable"
 	var summary *AccessTestMemberSummary
-	if it.MemberAuth.Enabled {
+	if integrationAllowsMemberAuth(it) && it.MemberAuth.Enabled {
 		summary = &AccessTestMemberSummary{
 			Total:     len(members),
 			Connected: connectedCount,

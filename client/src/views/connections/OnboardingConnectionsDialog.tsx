@@ -17,7 +17,10 @@ import { useMemberConnections } from "./connections-store";
 
 const DISMISS_KEY = "guild.onboarding.connections.dismissed";
 
-function isPersonalCapable(conn: MemberConnection): boolean {
+type MemberConnectionWithPolicy = MemberConnection & { allow_member_auth?: boolean };
+
+function isPersonalCapable(conn: MemberConnectionWithPolicy): boolean {
+  if (conn.allow_member_auth === false) return false;
   return (
     conn.mode === "per_user_oauth" ||
     (conn.mode as string) === "both" ||
@@ -73,8 +76,8 @@ export function OnboardingConnectionsDialog({
             <Plug className="size-4 text-primary" /> Connect your team integrations
           </DialogTitle>
           <DialogDescription>
-            Connect {requiredMissingCount} required {requiredMissingCount === 1 ? "account" : "accounts"} for your team
-            so assistants and apps can act on your behalf.
+            Connect {missing.length} required {missing.length === 1 ? "account" : "accounts"} for your team so
+            assistants and apps can act on your behalf.
           </DialogDescription>
         </DialogHeader>
 

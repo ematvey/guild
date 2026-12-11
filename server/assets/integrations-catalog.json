@@ -13,7 +13,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://adisinsight-mcp.springer.com/favicon.ico"
+      "icon_url": "https://adisinsight-mcp.springer.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "adobe-customer-journey-analytics",
@@ -27,7 +32,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://developer.adobe.com/analytics-mcp/docs/media_159286763908121791f6dd8285c6873c881a77f03.png?width=1200&format=pjpg&optimize=medium"
+      "icon_url": "https://developer.adobe.com/analytics-mcp/docs/media_159286763908121791f6dd8285c6873c881a77f03.png?width=1200&format=pjpg&optimize=medium",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "adobe-experience-manager",
@@ -41,7 +51,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg"
+      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "adobe-journey-optimizer",
@@ -55,7 +70,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg"
+      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "adobe-marketing-agent",
@@ -69,7 +89,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg"
+      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "adobe-workfront",
@@ -83,7 +108,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg"
+      "icon_url": "https://developer.adobe.com/internals/mcp-registry-web-app/v1.11.0/default_card_icon.6bb9c3a2.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "affinity",
@@ -99,7 +129,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://developer.affinity.co/mintlify-assets/_mintlify/favicons/affinityco/CXvLshWNfONUoQ_Z/_generated/favicon/android-chrome-192x192.png"
+      "icon_url": "https://developer.affinity.co/mintlify-assets/_mintlify/favicons/affinityco/CXvLshWNfONUoQ_Z/_generated/favicon/android-chrome-192x192.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "ahrefs",
@@ -113,7 +148,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://ahrefs.com/favicon.ico"
+      "icon_url": "https://ahrefs.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "airtable",
@@ -127,7 +167,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://airtable.com/favicon.ico"
+      "icon_url": "https://airtable.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "alltrails",
@@ -141,7 +186,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.alltrails.com/app-icon-96.png"
+      "icon_url": "https://www.alltrails.com/app-icon-96.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "alpha-vantage",
@@ -155,7 +205,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://cdn.alphavantage.co/logo.png"
+      "icon_url": "https://cdn.alphavantage.co/logo.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "apollo",
@@ -169,7 +224,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.apollo.io/favicon.ico"
+      "icon_url": "https://www.apollo.io/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "asana",
@@ -232,7 +292,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/1472111?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/1472111?s=200&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "ashby",
@@ -246,7 +311,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.ashbyhq.com/favicon.png"
+      "icon_url": "https://www.ashbyhq.com/favicon.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "atlassian",
@@ -309,7 +379,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/168166?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/168166?s=200&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "attio",
@@ -323,7 +398,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mcp.attio.com/favicon.ico"
+      "icon_url": "https://mcp.attio.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "aws-api",
@@ -346,7 +426,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "aws-documentation",
@@ -377,7 +460,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "aws-eks",
@@ -440,7 +526,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "aws-kendra",
@@ -463,7 +552,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "aws-knowledge",
@@ -498,7 +590,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "aws-marketplace",
@@ -512,7 +609,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://docs.aws.amazon.com/assets/images/favicon.ico"
+      "icon_url": "https://docs.aws.amazon.com/assets/images/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "aws-redshift",
@@ -551,7 +653,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/3299148?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "azure",
@@ -614,7 +719,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/6844498?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/6844498?s=200&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "base44",
@@ -628,7 +736,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://app.base44.com/favicon.ico"
+      "icon_url": "https://app.base44.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "bigdata-com",
@@ -644,7 +757,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mintcdn.com/ravenpackinternational/O1z6qnY-XMCwjEFX/logo/bigdata_logo_v3c_dark.svg?fit=max&auto=format&n=O1z6qnY-XMCwjEFX&q=85&s=946489fc058b9cc72700f20c4a07234d"
+      "icon_url": "https://mintcdn.com/ravenpackinternational/O1z6qnY-XMCwjEFX/logo/bigdata_logo_v3c_dark.svg?fit=max&auto=format&n=O1z6qnY-XMCwjEFX&q=85&s=946489fc058b9cc72700f20c4a07234d",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "bigquery-toolbox",
@@ -683,7 +801,10 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.svgrepo.com/show/375551/bigquery.svg"
+      "icon_url": "https://www.svgrepo.com/show/375551/bigquery.svg",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "box",
@@ -697,7 +818,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.box.com/favicon.ico"
+      "icon_url": "https://www.box.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "brevo",
@@ -713,7 +839,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://corp-backend.brevo.com/wp-content/uploads/2025/07/Brevo_logo.svg"
+      "icon_url": "https://corp-backend.brevo.com/wp-content/uploads/2025/07/Brevo_logo.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "brighthire",
@@ -727,7 +858,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://brighthire.com/wp-content/uploads/2026/02/BrightHire-favicon.png"
+      "icon_url": "https://brighthire.com/wp-content/uploads/2026/02/BrightHire-favicon.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "calendly",
@@ -741,7 +877,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://calendly.com/favicon.ico"
+      "icon_url": "https://calendly.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "canva",
@@ -755,7 +896,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.canva.com/favicon.ico"
+      "icon_url": "https://www.canva.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "carta",
@@ -769,7 +915,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://d2kxkmjle793l.cloudfront.net/static/lib/eshares/img/favicon.ico"
+      "icon_url": "https://d2kxkmjle793l.cloudfront.net/static/lib/eshares/img/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "circle",
@@ -783,7 +934,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://circle.so/favicon.ico"
+      "icon_url": "https://circle.so/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "clay",
@@ -797,7 +953,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://clay.com&size=256"
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://clay.com&size=256",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "clickhouse",
@@ -809,7 +970,10 @@
       "fixed_url": "",
       "static_oauth_required": false,
       "source": "builtin",
-      "icon_url": ""
+      "icon_url": "",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "clickup",
@@ -823,7 +987,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://clickup.com/favicon.ico"
+      "icon_url": "https://clickup.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "cloudflare",
@@ -852,7 +1021,10 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/314135?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/314135?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "composio",
@@ -868,7 +1040,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://composio.dev/favicon.ico"
+      "icon_url": "https://composio.dev/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "consensus",
@@ -882,7 +1059,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://consensus.app/favicon.ico"
+      "icon_url": "https://consensus.app/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "context7",
@@ -907,7 +1089,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/74989412?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/74989412?v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "cortellis-regulatory-intelligence",
@@ -921,7 +1108,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://api.clarivate.com/lifesciences/mcp-regulatory/static/favicon.ico"
+      "icon_url": "https://api.clarivate.com/lifesciences/mcp-regulatory/static/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "courtlistener",
@@ -935,7 +1127,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mcp.courtlistener.com/favicon.svg"
+      "icon_url": "https://mcp.courtlistener.com/favicon.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "crypto-com-market-data",
@@ -949,7 +1146,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mcp.crypto.com/docs/favicon.ico"
+      "icon_url": "https://mcp.crypto.com/docs/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "custom-mcp",
@@ -961,7 +1163,14 @@
       "fixed_url": "",
       "static_oauth_required": false,
       "source": "builtin",
-      "icon_url": ""
+      "icon_url": "",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr",
+        "oauth_static",
+        "personal_token"
+      ],
+      "auth_summary": "Custom"
     },
     {
       "key": "daloopa",
@@ -975,7 +1184,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://files.readme.io/6508faf2043972e99abbd21f82d5a0f01f0ca937b01370d7bbd7546be4c6e5f1-symbol_Inverse_1.png"
+      "icon_url": "https://files.readme.io/6508faf2043972e99abbd21f82d5a0f01f0ca937b01370d7bbd7546be4c6e5f1-symbol_Inverse_1.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "databricks-genie-spaces",
@@ -991,7 +1205,10 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/4998052?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/4998052?s=200&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "databricks-unity-catalog-functions",
@@ -1007,7 +1224,10 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/4998052?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/4998052?s=200&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "databricks-vector-search",
@@ -1023,7 +1243,10 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/4998052?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/4998052?s=200&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "datadog",
@@ -1088,7 +1311,10 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/365230?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/365230?s=200&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "deepwiki",
@@ -1115,7 +1341,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mintcdn.com/cognitionai/k89q9Lsp7DOurdC0/logo/devin.png?fit=max&auto=format&n=k89q9Lsp7DOurdC0&q=85&s=e83fbc727ea2cae8f1b80442fa772c50"
+      "icon_url": "https://mintcdn.com/cognitionai/k89q9Lsp7DOurdC0/logo/devin.png?fit=max&auto=format&n=k89q9Lsp7DOurdC0&q=85&s=e83fbc727ea2cae8f1b80442fa772c50",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "descript",
@@ -1129,7 +1360,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://static-cdn.descript.com/web/icons/favicon.svg"
+      "icon_url": "https://static-cdn.descript.com/web/icons/favicon.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "dice",
@@ -1143,7 +1379,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.dice.com/webfiles/1770241131432/favicon/dice/favicon-194x194.png"
+      "icon_url": "https://www.dice.com/webfiles/1770241131432/favicon/dice/favicon-194x194.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "digitalocean",
@@ -1159,7 +1400,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://cdn.brandfetch.io/idvF37rNoN/theme/dark/symbol.svg?c=1dxbfHSJFAPEGdCLU4o5B"
+      "icon_url": "https://cdn.brandfetch.io/idvF37rNoN/theme/dark/symbol.svg?c=1dxbfHSJFAPEGdCLU4o5B",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "docusign",
@@ -1173,7 +1419,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.docusign.com/favicon.ico"
+      "icon_url": "https://www.docusign.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "dovetail",
@@ -1187,7 +1438,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://files.readme.io/1de29ed6dd08440231b8155c4071c6939625ffa5952f8b41b6094d518a5a4de9-favicon.svg"
+      "icon_url": "https://files.readme.io/1de29ed6dd08440231b8155c4071c6939625ffa5952f8b41b6094d518a5a4de9-favicon.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "dropbox",
@@ -1201,7 +1457,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://dropbox.com&size=256"
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://dropbox.com&size=256",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "duckduckgo-search",
@@ -1224,7 +1485,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://img.icons8.com/?size=100&id=63778&format=png&color=000000"
+      "icon_url": "https://img.icons8.com/?size=100&id=63778&format=png&color=000000",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "dynatrace",
@@ -1289,7 +1553,10 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/58178984?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/58178984?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "egnyte",
@@ -1303,7 +1570,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.egnyte.com/sites/default/files/2020-03/favicon-96x96.png"
+      "icon_url": "https://www.egnyte.com/sites/default/files/2020-03/favicon-96x96.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "elasticsearch",
@@ -1368,7 +1640,10 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/6764390?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/6764390?v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "elicit",
@@ -1382,7 +1657,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/143827874?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/143827874?v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "era-context",
@@ -1396,7 +1676,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://era.app/favicon.ico"
+      "icon_url": "https://era.app/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "exa-search",
@@ -1429,7 +1714,10 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/77906174?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/77906174?v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "excalidraw",
@@ -1443,7 +1731,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://excalidraw.com/favicon.ico"
+      "icon_url": "https://excalidraw.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "factset-ai-ready-data",
@@ -1457,7 +1750,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.factset.com/favicon.ico"
+      "icon_url": "https://www.factset.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "fathom",
@@ -1471,7 +1769,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://fathom.ai&size=256"
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://fathom.ai&size=256",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "fellow-ai",
@@ -1485,7 +1788,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://cdn.fellow.app/static/images/favicon/favicon.6ab6c0047b33.svg?v=Omr4b3q9Op"
+      "icon_url": "https://cdn.fellow.app/static/images/favicon/favicon.6ab6c0047b33.svg?v=Omr4b3q9Op",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "files-dot-com",
@@ -1550,7 +1858,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/59619169?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/59619169?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "firecrawl",
@@ -1615,7 +1928,10 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/135057108?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/135057108?v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "fireflies",
@@ -1629,7 +1945,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://fireflies.ai/favicon.ico"
+      "icon_url": "https://fireflies.ai/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "gamma",
@@ -1643,7 +1964,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://gamma.app/favicon.ico"
+      "icon_url": "https://gamma.app/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "github",
@@ -1708,7 +2034,13 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/9919?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token",
+        "oauth_static"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "github-enterprise",
@@ -1771,7 +2103,13 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/9919?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token",
+        "oauth_static"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "github-enterprise-cloud",
@@ -1836,7 +2174,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/9919?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "gitlab",
@@ -1899,7 +2242,13 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://img.icons8.com/?size=100&id=34886&format=png&color=000000"
+      "icon_url": "https://img.icons8.com/?size=100&id=34886&format=png&color=000000",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token",
+        "oauth_static"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "gitmcp",
@@ -1930,7 +2279,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/182288589?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/182288589?v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "godaddy",
@@ -1944,7 +2298,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://developer.godaddy.com/images/brand/icon.png"
+      "icon_url": "https://developer.godaddy.com/images/brand/icon.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "goodnotes",
@@ -1958,7 +2317,30 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://cdn.prod.website-files.com/6978a92a56d24460cdf7442e/69ddf4810777de072d94b23f_68dff59f6dde021933bb00b3_Goodnotes-icon-256.png"
+      "icon_url": "https://cdn.prod.website-files.com/6978a92a56d24460cdf7442e/69ddf4810777de072d94b23f_68dff59f6dde021933bb00b3_Goodnotes-icon-256.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
+    },
+    {
+      "key": "google",
+      "name": "Google",
+      "short_description": "Connect Gmail, Google Drive, Calendar, and Docs via Google OAuth",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "",
+      "static_oauth_required": true,
+      "headers": [],
+      "source": "builtin",
+      "icon_url": "",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "google-cloud-run",
@@ -1993,7 +2375,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/2810941?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/2810941?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "google-compute-engine",
@@ -2007,7 +2394,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/2810941?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/2810941?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "google-maps-grounding-lite",
@@ -2036,7 +2428,10 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://img.icons8.com/?size=100&id=DcygmpZqBEd9&format=png&color=000000"
+      "icon_url": "https://img.icons8.com/?size=100&id=DcygmpZqBEd9&format=png&color=000000",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "google-workspace",
@@ -2048,7 +2443,12 @@
       "fixed_url": "",
       "static_oauth_required": true,
       "source": "builtin",
-      "icon_url": ""
+      "icon_url": "",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "grafana",
@@ -2111,7 +2511,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/7195757?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/7195757?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "grafana-cloud",
@@ -2176,7 +2579,10 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/7195757?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/7195757?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "granola",
@@ -2190,7 +2596,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://granola.ai&size=256"
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://granola.ai&size=256",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "guru",
@@ -2204,7 +2615,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://files.readme.io/98745dc-small-1_Guru_G-Logo.png"
+      "icon_url": "https://files.readme.io/98745dc-small-1_Guru_G-Logo.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "gusto",
@@ -2218,7 +2634,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://files.readme.io/1708f28-gusto-logo.svg"
+      "icon_url": "https://files.readme.io/1708f28-gusto-logo.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "harvey",
@@ -2232,7 +2653,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mintcdn.com/counselai/MseNlCOSIs-6XLeD/Harvey_Glyph.svg"
+      "icon_url": "https://mintcdn.com/counselai/MseNlCOSIs-6XLeD/Harvey_Glyph.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "hubspot",
@@ -2295,7 +2721,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://img.icons8.com/?size=100&id=Xq3RA1kWzz3X&format=png&color=000000"
+      "icon_url": "https://img.icons8.com/?size=100&id=Xq3RA1kWzz3X&format=png&color=000000",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "hugging-face",
@@ -2309,7 +2740,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://huggingface.co/favicon.ico"
+      "icon_url": "https://huggingface.co/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "hyperframes",
@@ -2323,7 +2759,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.heygen.com/favicon.ico"
+      "icon_url": "https://www.heygen.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "incident-io",
@@ -2337,7 +2778,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mintcdn.com/incidentio-18bb4170/wAjjotZaBNBJxKDy/incident-icon-alarmalade-light.svg"
+      "icon_url": "https://mintcdn.com/incidentio-18bb4170/wAjjotZaBNBJxKDy/incident-icon-alarmalade-light.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "interactive-brokers",
@@ -2351,7 +2797,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.interactivebrokers.com/images/web/favicons/home-screen-icon-192x192.png"
+      "icon_url": "https://www.interactivebrokers.com/images/web/favicons/home-screen-icon-192x192.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "intercom",
@@ -2367,7 +2818,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://intercom.com&size=256"
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://intercom.com&size=256",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "jam",
@@ -2381,7 +2837,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://framerusercontent.com/images/PJzGWvCk8HH9Ho4kUWVsQtYI.png"
+      "icon_url": "https://framerusercontent.com/images/PJzGWvCk8HH9Ho4kUWVsQtYI.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "jotform",
@@ -2395,21 +2856,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.jotform.com/favicon.ico"
-    },
-    {
-      "key": "sp-global-deterministic-retrieval",
-      "name": "Kensho by S&P Global",
-      "short_description": "Retrieve structured S&P Global company and financial data",
-      "category": "Finance",
-      "runtime": "remote",
-      "default_mode": "per_user_oauth",
-      "fixed_url": "https://kfinance.kensho.com/integrations/mcp",
-      "static_oauth_required": false,
-      "headers": [],
-      "tool_preview": [],
-      "source": "obot-catalog/remotes",
-      "icon_url": "https://images.squarespace-cdn.com/content/v1/6970e57a847a982ccab43554/a2fbb6b0-b249-49c4-a6e8-b4a348c748a7/favicon.ico?format=300w"
+      "icon_url": "https://www.jotform.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "kiwi-com",
@@ -2423,7 +2875,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://images.kiwi.com/favicons/icons/kiwicom/android-icon-192x192.png"
+      "icon_url": "https://images.kiwi.com/favicons/icons/kiwicom/android-icon-192x192.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "klaviyo",
@@ -2437,7 +2894,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://developers.klaviyo.com/favicon.ico"
+      "icon_url": "https://developers.klaviyo.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "legal-data-hunter",
@@ -2451,7 +2913,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://legaldatahunter.com/static/favicon.svg"
+      "icon_url": "https://legaldatahunter.com/static/favicon.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "linear",
@@ -2514,7 +2981,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/46686594?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/46686594?s=200&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "lovable",
@@ -2528,7 +3000,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://lovable.dev/favicon.ico"
+      "icon_url": "https://lovable.dev/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "lucid",
@@ -2542,7 +3019,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://lucid.co/favicon.ico"
+      "icon_url": "https://lucid.co/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "lunarcrush",
@@ -2558,7 +3040,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://lunarcrush.com/api/og/en/developers/mcp"
+      "icon_url": "https://lunarcrush.com/api/og/en/developers/mcp",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "lusha",
@@ -2574,7 +3061,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.lusha.com/favicon.ico"
+      "icon_url": "https://www.lusha.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "mailerlite",
@@ -2588,7 +3080,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://assets.mailerlite.com/images/favicon-32x32.png"
+      "icon_url": "https://assets.mailerlite.com/images/favicon-32x32.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "make",
@@ -2602,7 +3099,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.make.com/favicon.ico"
+      "icon_url": "https://www.make.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "mercury",
@@ -2616,7 +3118,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mercury.com/apple-icon.png?e5cbb3efa4b20928"
+      "icon_url": "https://mercury.com/apple-icon.png?e5cbb3efa4b20928",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "mermaid-chart",
@@ -2632,7 +3139,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://raw.githubusercontent.com/Mermaid-Chart/vscode-mermaid-chart/main/images/mermaid-chart.png"
+      "icon_url": "https://raw.githubusercontent.com/Mermaid-Chart/vscode-mermaid-chart/main/images/mermaid-chart.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "microsoft-learn",
@@ -2659,7 +3171,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/22479449?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/22479449?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "miro",
@@ -2673,7 +3190,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://miro.com/favicon.ico"
+      "icon_url": "https://miro.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "mixpanel",
@@ -2687,7 +3209,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mixpanel.com/favicon.ico"
+      "icon_url": "https://mixpanel.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "mobbin",
@@ -2701,7 +3228,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://storage.googleapis.com/assets.mobbin.com/claude.ai/logo.svg"
+      "icon_url": "https://storage.googleapis.com/assets.mobbin.com/claude.ai/logo.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "monday-dot-com",
@@ -2764,7 +3296,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/61420283?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/61420283?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "mongodb-database",
@@ -2827,7 +3364,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/45120?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/45120?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "monte-carlo",
@@ -2841,7 +3381,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://files.readme.io/5ae79ed-small-apple-touch-icon.png"
+      "icon_url": "https://files.readme.io/5ae79ed-small-apple-touch-icon.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "morningstar",
@@ -2880,7 +3425,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.morningstar.com/favicon.ico"
+      "icon_url": "https://www.morningstar.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "motion-creative-analytics",
@@ -2894,7 +3444,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://cdn.prod.website-files.com/61ba3b439a672312697272c7/62193dfca2d19738b5c6da9d_motion-favicon-256x256.png"
+      "icon_url": "https://cdn.prod.website-files.com/61ba3b439a672312697272c7/62193dfca2d19738b5c6da9d_motion-favicon-256x256.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "mysql",
@@ -2908,7 +3463,10 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/25017723?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/25017723?v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "neon",
@@ -2971,7 +3529,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/183852044?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/183852044?v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "netlify",
@@ -2985,7 +3548,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.netlify.com/favicon.ico"
+      "icon_url": "https://www.netlify.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "nimble",
@@ -2999,7 +3567,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mintlify.s3.us-west-1.amazonaws.com/nimble-f5a8283f/images/icons/ogx.svg"
+      "icon_url": "https://mintlify.s3.us-west-1.amazonaws.com/nimble-f5a8283f/images/icons/ogx.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "notion",
@@ -3062,7 +3635,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/4792552?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/4792552?v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "omni-analytics",
@@ -3076,7 +3654,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://omni.co/favicon.ico"
+      "icon_url": "https://omni.co/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "onelogin",
@@ -3139,7 +3722,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/263373?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/263373?v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "open-targets",
@@ -3153,7 +3739,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/8728108?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/8728108?v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "otter-ai",
@@ -3167,7 +3758,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://help.otter.ai/hc/en-us/article_attachments/36000030648855"
+      "icon_url": "https://help.otter.ai/hc/en-us/article_attachments/36000030648855",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "outreach",
@@ -3181,7 +3777,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://cdn.prod.website-files.com/696ea7504e736c595e9a2313/699fa86f95fdd7f81f024bc5_favicon.png"
+      "icon_url": "https://cdn.prod.website-files.com/696ea7504e736c595e9a2313/699fa86f95fdd7f81f024bc5_favicon.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "pagerduty",
@@ -3246,7 +3847,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/766800?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/766800?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "pandadoc",
@@ -3260,7 +3866,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://files.readme.io/6ffa2ec-small-icon-192-e5478bae7f.png"
+      "icon_url": "https://files.readme.io/6ffa2ec-small-icon-192-e5478bae7f.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "paypal",
@@ -3323,7 +3934,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.paypal.com/favicon.ico"
+      "icon_url": "https://www.paypal.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "peec-ai",
@@ -3337,7 +3953,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mintcdn.com/peecai-b61a1960/BVQQX1wLWNjFOa_V/images/logo-white.svg?fit=max&auto=format&n=BVQQX1wLWNjFOa_V&q=85&s=5d3f30a498a2c71a875226adc1a9de52"
+      "icon_url": "https://mintcdn.com/peecai-b61a1960/BVQQX1wLWNjFOa_V/images/logo-white.svg?fit=max&auto=format&n=BVQQX1wLWNjFOa_V&q=85&s=5d3f30a498a2c71a875226adc1a9de52",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "pipedrive",
@@ -3351,7 +3972,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://cdn.cmh-1.pipedriveassets.com/www-main-renderer/_next/static/media/favicon-96x96.9c93b075.png"
+      "icon_url": "https://cdn.cmh-1.pipedriveassets.com/www-main-renderer/_next/static/media/favicon-96x96.9c93b075.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "plaud",
@@ -3365,7 +3991,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mintcdn.com/plaud/NcIGXAbuUj5XMDGP/assets/logo/light.svg"
+      "icon_url": "https://mintcdn.com/plaud/NcIGXAbuUj5XMDGP/assets/logo/light.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "playmcp",
@@ -3379,7 +4010,43 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://t1.kakaocdn.net/komi/assets/playmcp/maintenance/PlayMCP_favicon_32x32.png"
+      "icon_url": "https://t1.kakaocdn.net/komi/assets/playmcp/maintenance/PlayMCP_favicon_32x32.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
+    },
+    {
+      "key": "postgres",
+      "name": "PostgreSQL",
+      "short_description": "Query and inspect PostgreSQL databases via shared read-only or managed MCP",
+      "category": "Databases",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "headers": [],
+      "source": "builtin",
+      "icon_url": "https://avatars.githubusercontent.com/u/177543?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
+    },
+    {
+      "key": "postgres-analytics",
+      "name": "PostgreSQL Analytics",
+      "short_description": "Query read-only PostgreSQL databases via self-hosted DBHub MCP",
+      "category": "Databases",
+      "runtime": "containerized",
+      "default_mode": "shared",
+      "fixed_url": "",
+      "static_oauth_required": false,
+      "source": "builtin",
+      "icon_url": "",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "postgresql",
@@ -3430,19 +4097,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/177543?s=48&v=4"
-    },
-    {
-      "key": "postgres-analytics",
-      "name": "PostgreSQL Analytics",
-      "short_description": "Query read-only PostgreSQL databases via self-hosted DBHub MCP",
-      "category": "Databases",
-      "runtime": "containerized",
-      "default_mode": "shared",
-      "fixed_url": "",
-      "static_oauth_required": false,
-      "source": "builtin",
-      "icon_url": ""
+      "icon_url": "https://avatars.githubusercontent.com/u/177543?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "posthog",
@@ -3456,7 +4114,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://posthog.com&size=256"
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://posthog.com&size=256",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "posthog-self-hosted",
@@ -3468,7 +4131,12 @@
       "fixed_url": "",
       "static_oauth_required": false,
       "source": "builtin",
-      "icon_url": ""
+      "icon_url": "",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "postman",
@@ -3484,7 +4152,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/10251060?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/10251060?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "pylon",
@@ -3498,7 +4171,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://d3vl36l12sfx26.cloudfront.net/6e227170-1068-46ce-9820-5286999d3672%2F1719558753406-Group1727.png?Expires=253370764800&Signature=LLArv-oXnlgH4X-mBYyQPk5P~caYaQPJTRNC8QEA8szf3elSKEUlxf~jJjimocPXl8OlaretdOnFdpIXUsGIWRUf~ShV6dZojuXsz0kRwlppSoSpiAoNNIs3fkGdZxjwbQ~1m3ks6L3sjui9otkJjbfKk1P0WI8vh5d7h2VAEFZ1Y-3W8SIraJWsarqdd9cHmFs8QvVoSQE~mtKM5HUN5sR~Mwzn~u~Ox6Do5d6umC9X8RPqYVIdK0uZBzSR7EvtK1himWa6ao9D9uQXzzDBQWdZ-yodh7krI1KELS8kdxBXmTLIZfs52SYP9J0LJW~yiVOQF10nRXE54zEH54jsPw__&Key-Pair-Id=K3NV4LZ47N8M46"
+      "icon_url": "https://d3vl36l12sfx26.cloudfront.net/6e227170-1068-46ce-9820-5286999d3672%2F1719558753406-Group1727.png?Expires=253370764800&Signature=LLArv-oXnlgH4X-mBYyQPk5P~caYaQPJTRNC8QEA8szf3elSKEUlxf~jJjimocPXl8OlaretdOnFdpIXUsGIWRUf~ShV6dZojuXsz0kRwlppSoSpiAoNNIs3fkGdZxjwbQ~1m3ks6L3sjui9otkJjbfKk1P0WI8vh5d7h2VAEFZ1Y-3W8SIraJWsarqdd9cHmFs8QvVoSQE~mtKM5HUN5sR~Mwzn~u~Ox6Do5d6umC9X8RPqYVIdK0uZBzSR7EvtK1himWa6ao9D9uQXzzDBQWdZ-yodh7krI1KELS8kdxBXmTLIZfs52SYP9J0LJW~yiVOQF10nRXE54zEH54jsPw__&Key-Pair-Id=K3NV4LZ47N8M46",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "quartr",
@@ -3512,7 +4190,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mcp.quartr.com/favicon.svg"
+      "icon_url": "https://mcp.quartr.com/favicon.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "railway",
@@ -3526,7 +4209,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://og.railway.com/api/image?fileType=png&layoutName=Docs&Theme=Night&URL=&Page=Documentation&Eyebrow=Railway%20MCP%20Server"
+      "icon_url": "https://og.railway.com/api/image?fileType=png&layoutName=Docs&Theme=Night&URL=&Page=Documentation&Eyebrow=Railway%20MCP%20Server",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "ramp",
@@ -3540,7 +4228,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://ramp.com/favicon.ico"
+      "icon_url": "https://ramp.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "ramp-data",
@@ -3554,7 +4247,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://docs.ramp.com/favicon-32x32.png"
+      "icon_url": "https://docs.ramp.com/favicon-32x32.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "read-ai",
@@ -3568,7 +4266,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://cdn.prod.website-files.com/614e5e239ea0f25fe5b6a797/615f71de842b191ea061fda6_ReadLogomark_256x256.png"
+      "icon_url": "https://cdn.prod.website-files.com/614e5e239ea0f25fe5b6a797/615f71de842b191ea061fda6_ReadLogomark_256x256.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "redis",
@@ -3631,7 +4334,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/1529926?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/1529926?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "ref",
@@ -3656,7 +4362,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/210568548?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/210568548?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "render",
@@ -3721,7 +4432,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/36424661?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/36424661?s=200&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "replit",
@@ -3735,7 +4451,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/983194?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/983194?v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "resend",
@@ -3749,7 +4470,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mcp.resend.com/icon.svg"
+      "icon_url": "https://mcp.resend.com/icon.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "salesforce",
@@ -3763,7 +4489,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://img.icons8.com/?size=100&id=38804&format=png&color=000000"
+      "icon_url": "https://img.icons8.com/?size=100&id=38804&format=png&color=000000",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "sanity",
@@ -3777,7 +4508,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.sanity.io/docs/static/images/favicons/favicon-96x96.png"
+      "icon_url": "https://www.sanity.io/docs/static/images/favicons/favicon-96x96.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "scholar-gateway",
@@ -3791,7 +4527,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://docs.scholargateway.ai/images/apple-touch-icon.png"
+      "icon_url": "https://docs.scholargateway.ai/images/apple-touch-icon.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "scite",
@@ -3805,7 +4546,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://cdn.scite.ai/assets/images/favicon.ico"
+      "icon_url": "https://cdn.scite.ai/assets/images/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "semrush",
@@ -3819,7 +4565,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://oauth.semrush.com/favicon-light.svg"
+      "icon_url": "https://oauth.semrush.com/favicon-light.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "sentry",
@@ -3833,7 +4584,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://sentry.io/favicon.ico"
+      "icon_url": "https://sentry.io/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "similarweb",
@@ -3849,7 +4605,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.similarweb.com/favicon.ico"
+      "icon_url": "https://www.similarweb.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "slack",
@@ -3904,7 +4665,7 @@
         },
         {
           "name": "slack_schedule_message",
-          "description": "Schedules a message for future delivery to a Slack channel. Does NOT send immediately \u2014 use slack_send_message for that.\n\npost_at must be a Unix timestamp at least 2 minutes in the future, max 120 day"
+          "description": "Schedules a message for future delivery to a Slack channel. Does NOT send immediately — use slack_send_message for that.\n\npost_at must be a Unix timestamp at least 2 minutes in the future, max 120 day"
         },
         {
           "name": "slack_search_channels",
@@ -3912,7 +4673,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://img.icons8.com/?size=100&id=OXVeOEj6qZqX&format=png&color=000000"
+      "icon_url": "https://img.icons8.com/?size=100&id=OXVeOEj6qZqX&format=png&color=000000",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "slidesgpt",
@@ -3926,7 +4692,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://slidesgpt.com/favicon-48x48.png"
+      "icon_url": "https://slidesgpt.com/favicon-48x48.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "snowflake",
@@ -3940,7 +4711,29 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/6453780?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/6453780?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
+    },
+    {
+      "key": "sp-global-deterministic-retrieval",
+      "name": "Kensho by S&P Global",
+      "short_description": "Retrieve structured S&P Global company and financial data",
+      "category": "Finance",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://kfinance.kensho.com/integrations/mcp",
+      "static_oauth_required": false,
+      "headers": [],
+      "tool_preview": [],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://images.squarespace-cdn.com/content/v1/6970e57a847a982ccab43554/a2fbb6b0-b249-49c4-a6e8-b4a348c748a7/favicon.ico?format=300w",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "square",
@@ -3967,7 +4760,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/82592?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/82592?s=200&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "strava",
@@ -3981,7 +4779,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://d3nn82uaxijpm6.cloudfront.net/favicon-96x96.png?v=dLlWydWlG8"
+      "icon_url": "https://d3nn82uaxijpm6.cloudfront.net/favicon-96x96.png?v=dLlWydWlG8",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "stripe",
@@ -4044,7 +4847,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/856813?s=200&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/856813?s=200&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "supabase",
@@ -4109,7 +4917,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://supabase.com/favicon/favicon-96x96.png"
+      "icon_url": "https://supabase.com/favicon/favicon-96x96.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "superhuman-docs",
@@ -4123,7 +4936,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://cdn.coda.io/icons/png/color/superhuman-docs-128.png"
+      "icon_url": "https://cdn.coda.io/icons/png/color/superhuman-docs-128.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "superhuman-mail",
@@ -4137,7 +4955,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mcp.mail.superhuman.com/favicon.ico"
+      "icon_url": "https://mcp.mail.superhuman.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "supermetrics-marketing-analytics",
@@ -4151,7 +4974,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://supermetrics.com/favicon.ico"
+      "icon_url": "https://supermetrics.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "surfer",
@@ -4165,7 +4993,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://marketing-assets.surferseo.art/wf-cdn/62666115cfab458794bd512f/65eafaead35ce9113800c953_favicon-32.ico"
+      "icon_url": "https://marketing-assets.surferseo.art/wf-cdn/62666115cfab458794bd512f/65eafaead35ce9113800c953_favicon-32.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "surveymonkey",
@@ -4179,7 +5012,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://prod.smassets.net/us/uploads/prod/developerweb/pie/developerweb/33033ee2-4dee-406e-b8aa-cada65157026.png"
+      "icon_url": "https://prod.smassets.net/us/uploads/prod/developerweb/pie/developerweb/33033ee2-4dee-406e-b8aa-cada65157026.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "synapse-org",
@@ -4193,7 +5031,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://python-docs.synapse.org/en/v4.13.1-develop.1/assets/favicon.png"
+      "icon_url": "https://python-docs.synapse.org/en/v4.13.1-develop.1/assets/favicon.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "tableau",
@@ -4256,7 +5099,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://avatars.githubusercontent.com/u/828667?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/828667?s=48&v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "tableau-cloud",
@@ -4319,7 +5165,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/828667?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/828667?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "tavily-search",
@@ -4352,7 +5203,10 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/170207473?v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/170207473?v=4",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "terraform",
@@ -4415,7 +5269,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://raw.githubusercontent.com/hashicorp/terraform-mcp-server/5530ac1e1bc26b0e863fcd55634ea550bea18883/public/images/Terraform-LogoMark_onDark.svg"
+      "icon_url": "https://raw.githubusercontent.com/hashicorp/terraform-mcp-server/5530ac1e1bc26b0e863fcd55634ea550bea18883/public/images/Terraform-LogoMark_onDark.svg",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "ticktick",
@@ -4429,7 +5286,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://d107mjio2rjf74.cloudfront.net/web/static/img/apple-touch-icon-120x120.png"
+      "icon_url": "https://d107mjio2rjf74.cloudfront.net/web/static/img/apple-touch-icon-120x120.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "tldraw",
@@ -4443,7 +5305,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.tldraw.com/favicon.svg"
+      "icon_url": "https://www.tldraw.com/favicon.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "todoist",
@@ -4506,7 +5373,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://img.icons8.com/?size=100&id=MFaX6nJlDgiU&format=png&color=000000"
+      "icon_url": "https://img.icons8.com/?size=100&id=MFaX6nJlDgiU&format=png&color=000000",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "trello",
@@ -4520,7 +5392,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://images.ctfassets.net/zsv3d0ugroxu/1j6nvsJ8txgcxgy3Vmk4aO/e3b6d56c299ae744c2f4b8109cf1a482/logo-light_Trello_mark_brand_RGB.svg"
+      "icon_url": "https://images.ctfassets.net/zsv3d0ugroxu/1j6nvsJ8txgcxgy3Vmk4aO/e3b6d56c299ae744c2f4b8109cf1a482/logo-light_Trello_mark_brand_RGB.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "trivago",
@@ -4534,7 +5411,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://mcp.trivago.com/favicon.ico"
+      "icon_url": "https://mcp.trivago.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "twilio-docs",
@@ -4548,7 +5430,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://avatars.githubusercontent.com/u/109142?s=48&v=4"
+      "icon_url": "https://avatars.githubusercontent.com/u/109142?s=48&v=4",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "udemy-business",
@@ -4562,7 +5449,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://frontends.udemycdn.com/frontends-homepage/staticx/udemy/images/v7/apple-touch-icon.png"
+      "icon_url": "https://frontends.udemycdn.com/frontends-homepage/staticx/udemy/images/v7/apple-touch-icon.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "webflow",
@@ -4576,7 +5468,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://webflow.com/favicon.ico"
+      "icon_url": "https://webflow.com/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "windsor-ai",
@@ -4590,7 +5487,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://windsor.ai&size=256"
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://windsor.ai&size=256",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "wispr-flow",
@@ -4604,7 +5506,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://wisprflow.ai&size=256"
+      "icon_url": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://wisprflow.ai&size=256",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "wix",
@@ -4667,7 +5574,12 @@
         }
       ],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://img.icons8.com/?size=100&id=SfMKoUjPsT1Z&format=png&color=000000"
+      "icon_url": "https://img.icons8.com/?size=100&id=SfMKoUjPsT1Z&format=png&color=000000",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "wordpress",
@@ -4730,7 +5642,10 @@
         }
       ],
       "source": "obot-catalog/obot-images",
-      "icon_url": "https://img.icons8.com/?size=100&id=13664&format=png&color=000000"
+      "icon_url": "https://img.icons8.com/?size=100&id=13664&format=png&color=000000",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "wrike",
@@ -4746,7 +5661,12 @@
       ],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://files.readme.io/21b8754e56ae8da22cfbd215f3a87dc9b493a9a8390ad65e90c9f152c1df11c2-faviconV2.png"
+      "icon_url": "https://files.readme.io/21b8754e56ae8da22cfbd215f3a87dc9b493a9a8390ad65e90c9f152c1df11c2-faviconV2.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "zapier",
@@ -4760,7 +5680,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://img.icons8.com/?size=100&id=by7K6EO4PeHT&format=png&color=000000"
+      "icon_url": "https://img.icons8.com/?size=100&id=by7K6EO4PeHT&format=png&color=000000",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "personal_token"
+      ],
+      "auth_summary": "Personal token"
     },
     {
       "key": "ziprecruiter",
@@ -4774,7 +5699,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://www.ziprecruiter.com/favicon-144x144.png"
+      "icon_url": "https://www.ziprecruiter.com/favicon-144x144.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "zoom",
@@ -4788,7 +5718,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://zoom.us/favicon.ico"
+      "icon_url": "https://zoom.us/favicon.ico",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "zoominfo",
@@ -4802,7 +5737,12 @@
       "headers": [],
       "tool_preview": [],
       "source": "obot-catalog/remotes",
-      "icon_url": "https://raw.githubusercontent.com/Zoominfo/zoominfo-mcp-plugin/main/assets/zoominfo-logomark-red.svg"
+      "icon_url": "https://raw.githubusercontent.com/Zoominfo/zoominfo-mcp-plugin/main/assets/zoominfo-logomark-red.svg",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_dcr"
+      ],
+      "auth_summary": "App-less OAuth"
     }
   ]
 }

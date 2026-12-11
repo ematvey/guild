@@ -30,18 +30,24 @@ import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Field } from "../../../client/src/views/settings/components/field";
 import { AccessTesterTab } from "./AccessTesterTab";
-import { ConnectionsTab, CopyableCode, parseRolesInput } from "./ConnectionsTab";
+import { CapabilityBadge, ConnectionsTab, CopyableCode, parseRolesInput } from "./ConnectionsTab";
 import {
   defaultMemberRole,
   defaultSharedRole,
   deleteIntegration,
   getAccessMatrix,
+  getAuthCapabilityLabel,
+  getDefaultMemberAuthMethod,
+  getSupportedMemberAuthModes,
+  isMemberAuthAllowed,
   listAudit,
   listCatalog,
   listIntegrations,
   listOrgTeams,
+  MEMBER_AUTH_GUIDANCE,
   normalizeRolePrefix,
   probeIntegration,
   toMemberAuthInput,
@@ -117,14 +123,14 @@ function StatusDot({ row }: { row: IntegrationRow }) {
 }
 
 function connectorsSummary(row: IntegrationRow): string {
-  const hasPersonal = Boolean(row.member_auth?.enabled);
+  const hasPersonal = isMemberAuthAllowed(row) && Boolean(row.member_auth?.enabled);
   const activeShared = (row.shared_connections ?? []).filter((c) => c.enabled).length;
   const totalShared = (row.shared_connections ?? []).length;
   if (hasPersonal && activeShared > 0) return `Personal + ${activeShared} shared`;
   if (hasPersonal) return "Personal";
   if (activeShared > 0) return `${activeShared} shared`;
   if (totalShared > 0) return `${totalShared} shared (disabled)`;
-  return row.mode === "per_user_oauth" ? "Personal" : "No connections";
+  return isMemberAuthAllowed(row) && row.mode === "per_user_oauth" ? "Personal" : "No connections";
 }
 
 function statusSummary(row: IntegrationRow): string {
@@ -442,7 +448,7 @@ export function IntegrationsSection({
                       onClick={() => onDetailChange(`catalog/${entry.key}`)}
                       iconUrl={entry.icon_url}
                       title={entry.name}
-                      line={entry.default_mode === "per_user_oauth" ? "Per-user OAuth" : "Shared org key"}
+                      line={<CapabilityBadge label={getAuthCapabilityLabel(entry)} compact />}
                     />
                   ))}
                 </ul>
@@ -482,6 +488,7 @@ export function IntegrationsSection({
       const seed = parsed.seedKey ? (catalogByKey.get(parsed.seedKey) ?? null) : null;
       return (
         <CreateIntegrationForm
+          key={seed?.key ?? "custom"}
           seed={seed}
           rolePrefix={rolePrefix}
           teams={teams}
@@ -512,12 +519,26 @@ export function IntegrationsSection({
       );
     }
     if (selectedInstalled) {
+      const catalogEntry = catalogByKey.get(selectedInstalled.kind);
+      const effectiveRow: IntegrationRow = catalogEntry
+        ? {
+            ...selectedInstalled,
+            allow_member_auth:
+              selectedInstalled.allow_member_auth !== undefined
+                ? selectedInstalled.allow_member_auth
+                : catalogEntry.allow_member_auth,
+            supported_member_auth_modes: selectedInstalled.supported_member_auth_modes?.length
+              ? selectedInstalled.supported_member_auth_modes
+              : catalogEntry.supported_member_auth_modes,
+            auth_summary: selectedInstalled.auth_summary || catalogEntry.auth_summary,
+          }
+        : selectedInstalled;
       return (
         <InstalledDetail
-          row={selectedInstalled}
+          row={effectiveRow}
           tab={parsed.tab}
           rolePrefix={rolePrefix}
-          iconUrl={catalogByKey.get(selectedInstalled.kind)?.icon_url}
+          iconUrl={catalogEntry?.icon_url}
           teams={teams}
           onTabChange={(nextTab) => onDetailChange(`${selectedInstalled.name}/${nextTab}`)}
           onChanged={load}
@@ -649,6 +670,7 @@ function InstalledDetail({
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">{row.label || row.name}</h1>
               <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{row.name}</code>
+              <CapabilityBadge label={getAuthCapabilityLabel(row)} />
             </div>
             <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
               <StatusDot row={row} />
@@ -740,7 +762,7 @@ function OverviewTab({
   };
 
   const priorityItems: PriorityPreviewItem[] = [];
-  if (ma?.enabled) {
+  if (isMemberAuthAllowed(row) && ma?.enabled) {
     const roles = ma.effective_roles?.length ? ma.effective_roles : [defaultMemberRole(rolePrefix, row.name)];
     priorityItems.push({
       key: "personal",
@@ -847,7 +869,9 @@ function OverviewTab({
 
         {priorityItems.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-5 text-center text-xs text-muted-foreground">
-            No connections configured yet. Open the Connections tab to add a shared connection or enable Member Auth.
+            {isMemberAuthAllowed(row)
+              ? "No connections configured yet. Open the Connections tab to add a shared connection or enable Member Auth."
+              : "No connections configured yet. Open the Connections tab to add a shared connection."}
           </div>
         ) : (
           <ol className="divide-y divide-border rounded-lg border border-border bg-card">
@@ -1005,7 +1029,7 @@ function ToolsTab({
             <li key={tl.name} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
               <div className="min-w-0 flex-1">
                 <div className="font-mono font-medium text-foreground">{tl.name}</div>
-                {tl.description && <p className="mt-0.5 text-muted-foreground">{tl.description}</p>}
+                {tl.description && <p className="mt-0.5 text-muted-foreground">{stripMarkdown(tl.description)}</p>}
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="flex items-center gap-1.5">
@@ -1054,15 +1078,35 @@ function CatalogLanding({
   alreadyInstalled: boolean;
   onInstall: () => void;
 }) {
+  const capabilityLabel = getAuthCapabilityLabel(entry);
+  const memberAuthAllowed = isMemberAuthAllowed(entry);
+  const supportedModes = getSupportedMemberAuthModes(entry);
+  const defaultAuthDescription = !memberAuthAllowed
+    ? "Organization shared integration only — personal member accounts are not supported."
+    : entry.supported_member_auth_modes && entry.supported_member_auth_modes.length > 0
+      ? supportedModes[0] === "oauth_dcr"
+        ? "Automatic OAuth 2.1 (Dynamic Client Registration) — App-less OAuth"
+        : supportedModes[0] === "oauth_static"
+          ? "OAuth App (Static Client ID & Secret)"
+          : "Personal API key / access token (with optional shared connection)"
+      : entry.default_mode === "per_user_oauth"
+        ? entry.static_oauth_required
+          ? "OAuth App (Static Client ID & Secret)"
+          : "Automatic OAuth 2.1 (Dynamic Client Registration)"
+        : "Shared organization credentials (with optional Member Auth)";
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3">
           <BrandMark iconUrl={entry.icon_url} label={entry.name} size="size-11" />
           <div>
-            <h1 className="text-lg font-semibold tracking-tight text-foreground">{entry.name}</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg font-semibold tracking-tight text-foreground">{entry.name}</h1>
+              <CapabilityBadge label={capabilityLabel} />
+            </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {entry.category} · {entry.default_mode === "per_user_oauth" ? "Per-user OAuth 2.1" : "Shared org key"}
+              {entry.category} · {capabilityLabel}
             </p>
           </div>
         </div>
@@ -1071,7 +1115,7 @@ function CatalogLanding({
         </Button>
       </div>
 
-      <p className="text-sm text-muted-foreground">{entry.short_description}</p>
+      <p className="text-sm text-muted-foreground">{stripMarkdown(entry.short_description)}</p>
 
       <dl className="grid gap-4 rounded-lg border border-border bg-card p-4 text-xs sm:grid-cols-2">
         <div>
@@ -1080,13 +1124,7 @@ function CatalogLanding({
         </div>
         <div>
           <dt className="text-muted-foreground">Default authentication</dt>
-          <dd className="mt-1 text-foreground">
-            {entry.default_mode === "per_user_oauth"
-              ? entry.static_oauth_required
-                ? "OAuth App (Static Client ID & Secret)"
-                : "Automatic OAuth 2.1 (Dynamic Client Registration)"
-              : "Shared organization credentials (with optional Member Auth)"}
-          </dd>
+          <dd className="mt-1 text-foreground">{defaultAuthDescription}</dd>
         </div>
       </dl>
 
@@ -1097,7 +1135,7 @@ function CatalogLanding({
             {entry.tool_preview.map((t) => (
               <li key={t.name} className="px-3.5 py-2 text-xs">
                 <div className="font-mono font-medium text-foreground">{t.name}</div>
-                {t.description && <p className="mt-0.5 text-muted-foreground">{t.description}</p>}
+                {t.description && <p className="mt-0.5 text-muted-foreground">{stripMarkdown(t.description)}</p>}
               </li>
             ))}
           </ul>
@@ -1108,6 +1146,12 @@ function CatalogLanding({
 }
 
 /* ---------- Create / Install Form ---------- */
+
+const INSTALL_MEMBER_AUTH_OPTIONS: readonly { id: MemberAuthMethod; title: string }[] = [
+  { id: "oauth_dcr", title: "Automatic OAuth (DCR)" },
+  { id: "oauth_static", title: "OAuth App (Static)" },
+  { id: "personal_token", title: "Personal API token" },
+];
 
 function CreateIntegrationForm({
   seed,
@@ -1122,8 +1166,10 @@ function CreateIntegrationForm({
   onCancel: () => void;
   onCreated: (slug: string) => Promise<void>;
 }) {
-  const isPersonalDefault = seed?.default_mode === "per_user_oauth";
-  const initialMaMethod: MemberAuthMethod = seed?.static_oauth_required ? "oauth_static" : "oauth_dcr";
+  const memberAuthAllowed = isMemberAuthAllowed(seed);
+  const supportedModes = getSupportedMemberAuthModes(seed);
+  const isPersonalDefault = memberAuthAllowed && seed?.default_mode === "per_user_oauth";
+  const initialMaMethod: MemberAuthMethod = getDefaultMemberAuthMethod(seed);
 
   const [slug, setSlug] = useState(seed?.key ?? "");
   const [label, setLabel] = useState(seed?.name ?? "");
@@ -1140,7 +1186,7 @@ function CreateIntegrationForm({
   const [oauthClientSecret, setOauthClientSecret] = useState("");
 
   // Initial shared connection state
-  const [addShared, setAddShared] = useState<boolean>(!isPersonalDefault);
+  const [addShared, setAddShared] = useState<boolean>(!memberAuthAllowed || !isPersonalDefault);
   const [sharedCeiling, setSharedCeiling] = useState<ToolCeiling>("read");
   const [sharedAudience, setSharedAudience] = useState<AudienceMode>("roles");
   const [sharedRolesText, setSharedRolesText] = useState("");
@@ -1153,18 +1199,24 @@ function CreateIntegrationForm({
   const callbackUrl = `${window.location.origin}/oauth/mcp/callback`;
   const defSharedRole = defaultSharedRole(rolePrefix, cleanSlug || "integration", "default");
   const defMemberRole = defaultMemberRole(rolePrefix, cleanSlug || "integration");
+  const availableModeOptions = INSTALL_MEMBER_AUTH_OPTIONS.filter((opt) => supportedModes.includes(opt.id));
 
   const toggleReqTeam = (teamName: string, checked: boolean) => {
     setMaRequiredTeams((prev) => (checked ? [...prev, teamName].sort() : prev.filter((t) => t !== teamName)));
   };
 
   const submit = async () => {
+    const effectiveEnableMemberAuth = memberAuthAllowed && enableMemberAuth;
     if (!cleanSlug || !url.trim()) {
       toast.error("Slug and upstream MCP URL are required");
       return;
     }
-    if (!enableMemberAuth && !addShared) {
-      toast.error("Enable Member Auth or add an initial shared connection");
+    if (!effectiveEnableMemberAuth && !addShared) {
+      toast.error(
+        memberAuthAllowed
+          ? "Enable Member Auth or add an initial shared connection"
+          : "Add an initial shared connection for this integration",
+      );
       return;
     }
     setSaving(true);
@@ -1174,11 +1226,12 @@ function CreateIntegrationForm({
         sharedSecrets[headerName.trim()] = headerValue.trim();
       }
       const memberSecrets: Record<string, string> = {};
-      if (enableMemberAuth && maMethod !== "personal_token" && oauthClientSecret.trim()) {
+      if (effectiveEnableMemberAuth && maMethod !== "personal_token" && oauthClientSecret.trim()) {
         memberSecrets.oauth_client_secret = oauthClientSecret.trim();
       }
 
-      const mode = enableMemberAuth && addShared ? "both" : enableMemberAuth ? "per_user_oauth" : "shared";
+      const mode =
+        effectiveEnableMemberAuth && addShared ? "both" : effectiveEnableMemberAuth ? "per_user_oauth" : "shared";
 
       await upsertIntegration(cleanSlug, {
         kind: seed?.key ?? "custom",
@@ -1188,14 +1241,14 @@ function CreateIntegrationForm({
         mode,
         tool_curation: {},
         member_auth: {
-          enabled: enableMemberAuth,
+          enabled: effectiveEnableMemberAuth,
           method: maMethod,
           ceiling: maCeiling,
           audience_mode: maAudienceMode,
           allowed_roles: maAudienceMode === "roles" ? parseRolesInput(maRolesText) : [],
-          required_teams: enableMemberAuth ? maRequiredTeams : [],
+          required_teams: effectiveEnableMemberAuth ? maRequiredTeams : [],
           oauth_config:
-            enableMemberAuth && maMethod !== "personal_token"
+            effectiveEnableMemberAuth && maMethod !== "personal_token"
               ? {
                   client_id: oauthClientId.trim() || undefined,
                   static_oauth_required: maMethod === "oauth_static",
@@ -1234,9 +1287,12 @@ function CreateIntegrationForm({
         <div className="flex items-center gap-3">
           <BrandMark iconUrl={seed?.icon_url} label={seed?.name ?? "Custom MCP"} size="size-10" />
           <div>
-            <h1 className="text-lg font-semibold tracking-tight text-foreground">
-              {seed ? `Install ${seed.name}` : "Connect custom MCP server"}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg font-semibold tracking-tight text-foreground">
+                {seed ? `Install ${seed.name}` : "Connect custom MCP server"}
+              </h1>
+              {seed && <CapabilityBadge label={getAuthCapabilityLabel(seed)} />}
+            </div>
             <p className="text-xs text-muted-foreground">
               Credentials are encrypted inside guild-gateway and never exposed to guild-server.
             </p>
@@ -1263,139 +1319,153 @@ function CreateIntegrationForm({
       </div>
 
       {/* Member Auth section */}
-      <div className="space-y-4 rounded-lg border border-border bg-card p-4">
-        <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground">
-          <input type="checkbox" checked={enableMemberAuth} onChange={(e) => setEnableMemberAuth(e.target.checked)} />
-          <span>Enable Member Auth (members connect their own personal account)</span>
-        </label>
+      {!memberAuthAllowed ? (
+        <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
+          <Info className="mt-0.5 size-4 shrink-0" />
+          <span>Organization shared integration only — personal member accounts are not supported.</span>
+        </div>
+      ) : (
+        <div className="space-y-4 rounded-lg border border-border bg-card p-4">
+          <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground">
+            <input type="checkbox" checked={enableMemberAuth} onChange={(e) => setEnableMemberAuth(e.target.checked)} />
+            <span>Enable Member Auth (members connect their own personal account)</span>
+          </label>
 
-        {enableMemberAuth && (
-          <div className="space-y-4 border-t border-border pt-3">
-            <div className="grid gap-2 sm:grid-cols-3">
-              {(
-                [
-                  { id: "oauth_dcr", title: "Automatic OAuth (DCR)" },
-                  { id: "oauth_static", title: "OAuth App (Static)" },
-                  { id: "personal_token", title: "Personal API token" },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setMaMethod(opt.id)}
-                  className={`rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors ${
-                    maMethod === opt.id
-                      ? "border-foreground bg-accent/60 text-foreground"
-                      : "border-border bg-background text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {opt.title}
-                </button>
-              ))}
-            </div>
-
-            {maMethod === "oauth_dcr" && (
-              <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
-                <Info className="mt-0.5 size-3.5 shrink-0" />
-                <span>
-                  Automatic OAuth 2.1 discovery &amp; Dynamic Client Registration — no OAuth app registration required.
-                </span>
+          {enableMemberAuth && (
+            <div className="space-y-4 border-t border-border pt-3">
+              <div
+                className={`grid gap-2 ${
+                  availableModeOptions.length === 1
+                    ? "max-w-xs sm:grid-cols-1"
+                    : availableModeOptions.length === 2
+                      ? "sm:grid-cols-2"
+                      : "sm:grid-cols-3"
+                }`}
+              >
+                {availableModeOptions.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={maMethod === opt.id}
+                    onClick={() => setMaMethod(opt.id)}
+                    className={`rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                      maMethod === opt.id
+                        ? "border-foreground bg-accent/60 text-foreground"
+                        : "border-border bg-background text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {opt.title}
+                  </button>
+                ))}
               </div>
-            )}
 
-            {maMethod === "oauth_static" && (
-              <div className="space-y-3 rounded-md border border-border bg-background/60 p-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span>Callback URL:</span>
-                  <CopyableCode value={callbackUrl} label="OAuth callback URL" />
+              {maMethod === "oauth_dcr" && (
+                <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
+                  <Info className="mt-0.5 size-3.5 shrink-0" />
+                  <span>{MEMBER_AUTH_GUIDANCE.oauth_dcr}</span>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label="OAuth Client ID">
-                    <Input value={oauthClientId} onChange={(e) => setOauthClientId(e.target.value)} />
-                  </Field>
-                  <Field label="OAuth Client Secret (write-only)">
-                    <Input
-                      type="password"
-                      value={oauthClientSecret}
-                      onChange={(e) => setOauthClientSecret(e.target.value)}
-                    />
-                  </Field>
-                </div>
-              </div>
-            )}
+              )}
 
-            {maMethod === "personal_token" && (
-              <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
-                <Info className="mt-0.5 size-3.5 shrink-0" />
-                <span>Each member pastes their own personal token in Work → Connections.</span>
-              </div>
-            )}
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Member ceiling">
-                <Select value={maCeiling} onValueChange={(v) => setMaCeiling(v as ToolCeiling)}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="read">Read only</SelectItem>
-                    <SelectItem value="write">Read &amp; write</SelectItem>
-                    <SelectItem value="admin">Admin (all tools)</SelectItem>
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field label="Who can connect">
-                <Select value={maAudienceMode} onValueChange={(v) => setMaAudienceMode(v as AudienceMode)}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="org">Everyone in org</SelectItem>
-                    <SelectItem value="roles">Identity provider roles</SelectItem>
-                    <SelectItem value="admins">Admins only</SelectItem>
-                  </SelectContent>
-                </Select>
-              </Field>
-            </div>
-
-            {maAudienceMode === "roles" && (
-              <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
-                <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-                  <span>Default role:</span>
-                  <CopyableCode value={defMemberRole} label="default Member Auth role" />
-                </div>
-                <Input
-                  value={maRolesText}
-                  onChange={(e) => setMaRolesText(e.target.value)}
-                  placeholder={`Optional override (${defMemberRole})`}
-                  className="font-mono text-xs"
-                />
-              </div>
-            )}
-
-            {teams.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-xs font-medium text-muted-foreground">Required for team onboarding (optional)</div>
-                <div className="flex flex-wrap gap-2">
-                  {teams.map((t) => (
-                    <label
-                      key={t.id}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-border bg-background px-2.5 py-1 text-xs"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={maRequiredTeams.includes(t.name)}
-                        onChange={(e) => toggleReqTeam(t.name, e.target.checked)}
+              {maMethod === "oauth_static" && (
+                <div className="space-y-3 rounded-md border border-border bg-background/60 p-3">
+                  <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                    <Info className="mt-0.5 size-3.5 shrink-0" />
+                    <span>{MEMBER_AUTH_GUIDANCE.oauth_static}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <span>Callback URL:</span>
+                    <CopyableCode value={callbackUrl} label="OAuth callback URL" />
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="OAuth Client ID">
+                      <Input value={oauthClientId} onChange={(e) => setOauthClientId(e.target.value)} />
+                    </Field>
+                    <Field label="OAuth Client Secret (write-only)">
+                      <Input
+                        type="password"
+                        value={oauthClientSecret}
+                        onChange={(e) => setOauthClientSecret(e.target.value)}
                       />
-                      <span>{t.name}</span>
-                    </label>
-                  ))}
+                    </Field>
+                  </div>
                 </div>
+              )}
+
+              {maMethod === "personal_token" && (
+                <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
+                  <Info className="mt-0.5 size-3.5 shrink-0" />
+                  <span>{MEMBER_AUTH_GUIDANCE.personal_token}</span>
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Member ceiling">
+                  <Select value={maCeiling} onValueChange={(v) => setMaCeiling(v as ToolCeiling)}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="read">Read only</SelectItem>
+                      <SelectItem value="write">Read &amp; write</SelectItem>
+                      <SelectItem value="admin">Admin (all tools)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Who can connect">
+                  <Select value={maAudienceMode} onValueChange={(v) => setMaAudienceMode(v as AudienceMode)}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="org">Everyone in org</SelectItem>
+                      <SelectItem value="roles">Identity provider roles</SelectItem>
+                      <SelectItem value="admins">Admins only</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
               </div>
-            )}
-          </div>
-        )}
-      </div>
+
+              {maAudienceMode === "roles" && (
+                <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                    <span>Default role:</span>
+                    <CopyableCode value={defMemberRole} label="default Member Auth role" />
+                  </div>
+                  <Input
+                    value={maRolesText}
+                    onChange={(e) => setMaRolesText(e.target.value)}
+                    placeholder={`Optional override (${defMemberRole})`}
+                    className="font-mono text-xs"
+                  />
+                </div>
+              )}
+
+              {teams.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    Required for team onboarding (optional)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {teams.map((t) => (
+                      <label
+                        key={t.id}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-border bg-background px-2.5 py-1 text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={maRequiredTeams.includes(t.name)}
+                          onChange={(e) => toggleReqTeam(t.name, e.target.checked)}
+                        />
+                        <span>{t.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Initial Shared Connection section */}
       <div className="space-y-4 rounded-lg border border-border bg-card p-4">

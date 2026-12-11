@@ -22,9 +22,12 @@ type CatalogEntry struct {
 	FixedURL            string               `json:"fixed_url,omitempty"`
 	StaticOAuthRequired bool                 `json:"static_oauth_required"`
 	Headers             []string             `json:"headers,omitempty"`
-	ToolPreview         []CatalogToolPreview `json:"tool_preview,omitempty"`
-	Source              string               `json:"source"`
-	IconURL             string               `json:"icon_url,omitempty"`
+	ToolPreview              []CatalogToolPreview `json:"tool_preview,omitempty"`
+	Source                   string               `json:"source"`
+	IconURL                  string               `json:"icon_url,omitempty"`
+	AllowMemberAuth          bool                 `json:"allow_member_auth"`
+	SupportedMemberAuthModes []string             `json:"supported_member_auth_modes,omitempty"` // subset of "oauth_dcr" | "oauth_static" | "personal_token"
+	AuthSummary              string               `json:"auth_summary,omitempty"`                // e.g. "App-less OAuth" | "OAuth App required" | "Personal token" | "Shared only"
 }
 
 // TeamGrant controls one Keycloak Team's access ceiling and whether Members of
@@ -114,9 +117,12 @@ type IntegrationRow struct {
 	ToolCuration      map[string]ToolCuration `json:"tool_curation"`
 	DiscoveredTools   []DiscoveredTool        `json:"discovered_tools"`
 	SecretKeys        []string                `json:"secret_keys"` // names only, never values
-	SharedConnections []SharedConnectionRow   `json:"shared_connections"`
-	MemberAuth        MemberAuthConfig        `json:"member_auth"`
-	LastProbeStatus   string                  `json:"last_probe_status"`
+	SharedConnections        []SharedConnectionRow   `json:"shared_connections"`
+	MemberAuth               MemberAuthConfig        `json:"member_auth"`
+	AllowMemberAuth          bool                    `json:"allow_member_auth"`
+	SupportedMemberAuthModes []string                `json:"supported_member_auth_modes,omitempty"`
+	AuthSummary              string                  `json:"auth_summary,omitempty"`
+	LastProbeStatus          string                  `json:"last_probe_status"`
 	LastProbeError    string                  `json:"last_probe_error,omitempty"`
 	LastProbedAt      *time.Time              `json:"last_probed_at,omitempty"`
 	UpdatedAt         time.Time               `json:"updated_at"`

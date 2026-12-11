@@ -642,6 +642,12 @@ func (s *Server) handleSaveMemberToken(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 	slug := r.PathValue("slug")
+	if it, ierr := s.store.CachedIntegration(r.Context(), c.OrgID, slug); ierr == nil && it != nil {
+		if !integrationAllowsMemberAuth(it) {
+			writeJSONError(w, http.StatusBadRequest, "bad_request", "This integration only supports shared organization connections")
+			return
+		}
+	}
 	if err := s.store.UpsertMemberConnection(r.Context(), c.OrgID, c.UserID, slug, "connected", body.AccountLabel, "", nil, headers); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
 		return

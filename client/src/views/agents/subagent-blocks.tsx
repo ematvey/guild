@@ -3,6 +3,7 @@
 // collapsible Frame — and each one opens the child thread it names.
 
 import { Bot, CircleSlash, CornerUpRight, SquareArrowOutUpRight } from "lucide-react";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Frame, FRAME_ROW_CLASS } from "../frame";
 import { PayloadPre } from "../payload-pre";
 import type { ChildClosedBlock, ChildResultBlock, ChildSpawnBlock } from "../../lib/thread-reducer";
@@ -36,6 +37,7 @@ function OpenThreadButton({
  *  parent sent. */
 export function SubagentSpawnRecord({ block, onOpen }: { block: ChildSpawnBlock; onOpen: (chatId: string) => void }) {
   const task = (block.task ?? "").trim();
+  const title = stripMarkdown(block.title);
   return (
     <Frame
       icon={<Bot className="size-3 shrink-0 text-muted-foreground" />}
@@ -44,7 +46,7 @@ export function SubagentSpawnRecord({ block, onOpen }: { block: ChildSpawnBlock;
           <span className="mr-3 font-medium text-foreground/80">Created a subagent</span>
           <span>
             {block.agentName}
-            {block.title ? ` · ${block.title}` : ""}
+            {title ? ` · ${title}` : ""}
           </span>
         </>
       }
@@ -61,6 +63,7 @@ export function SubagentSpawnRecord({ block, onOpen }: { block: ChildSpawnBlock;
 export function SubagentResultRecord({ block, onOpen }: { block: ChildResultBlock; onOpen: (chatId: string) => void }) {
   const returned = (block.finalText ?? "").trim();
   const failed = block.status !== "succeeded";
+  const title = stripMarkdown(block.title);
   return (
     <Frame
       icon={<CornerUpRight className="size-3 shrink-0 text-muted-foreground" />}
@@ -69,7 +72,7 @@ export function SubagentResultRecord({ block, onOpen }: { block: ChildResultBloc
           <span className="mr-3 font-medium text-foreground/80">Subagent finished</span>
           <span>
             {block.agentName}
-            {block.title ? ` · ${block.title}` : ""}
+            {title ? ` · ${title}` : ""}
             {failed ? ` · ${block.status}` : ""}
           </span>
         </>
@@ -86,12 +89,13 @@ export function SubagentResultRecord({ block, onOpen }: { block: ChildResultBloc
 /** The close record: the thread is gone from the running tree, and the
  *  transcript keeps the fact. */
 export function SubagentClosedRecord({ block, onOpen }: { block: ChildClosedBlock; onOpen: (chatId: string) => void }) {
+  const title = stripMarkdown(block.title);
   return (
     <div className={`${FRAME_ROW_CLASS} text-sm text-muted-foreground`}>
       <CircleSlash className="size-3 shrink-0" />
       <span className="min-w-0 flex-1 truncate">
         Closed subagent {block.agentName}
-        {block.title ? ` · ${block.title}` : ""}
+        {title ? ` · ${title}` : ""}
       </span>
       <OpenThreadButton chatId={block.chatId} agentName={block.agentName} onOpen={onOpen} />
     </div>
