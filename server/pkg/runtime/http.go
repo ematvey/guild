@@ -508,17 +508,22 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Enforce Profile allowed_roles for the caller before creating Thread/Run.
+	// Resolve the effective Profile (explicit slug or org default) and enforce
+	// allowed_roles unconditionally before creating Thread/Run.
+	var prof *ProfileRow
+	var err error
 	if slug := strings.TrimSpace(body.Profile); slug != "" {
-		prof, err := h.store.GetProfileBySlug(r.Context(), user.OrgID, slug)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		if !userAllowedForProfile(user, prof.AllowedRoles) {
-			writeErr(w, ErrForbidden("caller is not authorized for this profile"))
-			return
-		}
+		prof, err = h.store.GetProfileBySlug(r.Context(), user.OrgID, slug)
+	} else {
+		prof, err = h.store.GetDefaultThreadProfile(r.Context(), user.OrgID)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !userAllowedForProfile(user, prof.AllowedRoles) {
+		writeErr(w, ErrForbidden("caller is not authorized for this profile"))
+		return
 	}
 
 	isBot := user.Role == "bot" || user.IdentityType == "workload" || user.IdentityType == "client_credentials"
@@ -544,7 +549,7 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		user.OrgID,
 		user.ID,
 		body.ThreadID,
-		body.Profile,
+		prof.Slug,
 		text,
 		attachmentIDs,
 		unattended,

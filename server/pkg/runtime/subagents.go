@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/substrate"
 )
@@ -328,6 +332,69 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	})
 }
 
+func (r *Runtime) persistRunningSubagentCommand(
+	ctx context.Context,
+	childCmd *AdmittedTurn,
+	profile *ProfileRow,
+	subRun *SubagentRunRow,
+	principal PrincipalInfo,
+) error {
+	if r.store == nil || r.store.pool == nil || childCmd == nil {
+		return nil
+	}
+	reqBytes, err := json.Marshal(map[string]any{
+		"content":         childCmd.MemberText,
+		"subagent_run_id": subRun.ID,
+		"role":            subRun.Role,
+	})
+	if err != nil {
+		return err
+	}
+	payloadBytes, err := json.Marshal(runtimeTurnPayload{
+		UserMessage:    childCmd.MemberText,
+		Unattended:     childCmd.Unattended,
+		PrincipalKind:  principal.PrincipalKind,
+		PrincipalRole:  principal.Role,
+		PrincipalEmail: principal.Email,
+		OIDCRoles:      principal.OIDCRoles,
+	})
+	if err != nil {
+		return err
+	}
+	var profileID *string
+	if profile != nil && crypto.IsUUID(profile.ID) {
+		pid := profile.ID
+		profileID = &pid
+	}
+	return db.WithTx(ctx, r.store.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1::uuid FOR UPDATE`, childCmd.ChatID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO turn_commands (
+				id, org_id, user_id, chat_id, request, payload, status,
+				invocation_id, runtime_run_id, stop_and_send, kind, profile_id, subagent_run_id
+			)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::jsonb, $6::jsonb, 'running',
+			        $7, $8, false, 'user_message', $9::uuid, $10::uuid)
+			ON CONFLICT (id) DO NOTHING
+		`, childCmd.ID, childCmd.OrgID, childCmd.UserID, childCmd.ChatID, string(reqBytes), string(payloadBytes),
+			childCmd.InvocationID, childCmd.RuntimeRunID, profileID, subRun.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE chats
+			SET generating = true,
+			    state_seq = GREATEST(
+			      state_seq,
+			      COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+			    ) + 1
+			WHERE id = $1::uuid
+		`, childCmd.ChatID)
+		return err
+	})
+}
+
 func (r *Runtime) runSubagentExecution(
 	parentTurn *activeTurn,
 	subRun *SubagentRunRow,
@@ -358,7 +425,7 @@ func (r *Runtime) runSubagentExecution(
 		ChatID:        childChatID,
 		OrgID:         subRun.OrgID,
 		UserID:        parentTurn.cmd.UserID,
-		InvocationID:  "subagent:" + subRunID,
+		InvocationID:  "runtime:" + childCmdID,
 		RuntimeRunID:  childCmdID,
 		Kind:          "user_message",
 		SubagentRunID: &subRunID,
@@ -388,7 +455,26 @@ func (r *Runtime) runSubagentExecution(
 	r.activeByChat[childChatID] = childTurn
 	r.activeMu.Unlock()
 
-	// Cleanup helper executed once BEFORE delivering SubagentUpdate to parent (and as defer safety net).
+	// Cleanup helpers executed once BEFORE delivering SubagentUpdate to parent (and as defer safety net).
+	var finishCmdOnce sync.Once
+	finishChildCommand := func(status string) {
+		finishCmdOnce.Do(func() {
+			if r.threadsStore == nil {
+				return
+			}
+			term := status
+			if term == "timed_out" {
+				term = "failed"
+			}
+			if term != "completed" && term != "failed" && term != "cancelled" {
+				term = "failed"
+			}
+			finishCtx, finishCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer finishCancel()
+			_, _ = r.threadsStore.FinishCommand(finishCtx, childChatID, subRun.OrgID, parentTurn.cmd.UserID, childCmdID, childCmd.InvocationID, term)
+		})
+	}
+
 	var cleanupOnce sync.Once
 	cleanupActor := func() {
 		cleanupOnce.Do(func() {
@@ -403,6 +489,7 @@ func (r *Runtime) runSubagentExecution(
 	defer func() {
 		childTurn.waitersWG.Wait()
 		subCancel()
+		finishChildCommand("failed")
 		cleanupActor()
 		r.activeMu.Lock()
 		delete(r.activeSubagents, subRunID)
@@ -413,6 +500,14 @@ func (r *Runtime) runSubagentExecution(
 		close(childTurn.doneCh)
 	}()
 
+	// Persist a running turn_commands row on childChatID so ActiveMemberForSession and
+	// hosted-file staging/uploads work seamlessly while the child subagent is running.
+	if err := r.persistRunningSubagentCommand(subCtx, childCmd, profile, subRun, parentTurn.principal); err != nil {
+		cleanupActor()
+		r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("persist subagent turn command: %v", err), nil, usageAccumulator{})
+		return
+	}
+
 	// Persist initial user_message prompt on child Thread.
 	r.persistUserMessage(subCtx, childCmd, nil)
 	childTurnNum := r.nextTurnNumber(subCtx, childChatID)
@@ -420,6 +515,7 @@ func (r *Runtime) runSubagentExecution(
 	// Dial child Actor and ConfigureSession.
 	client, dialCtx, err := r.subMgr.DialHarness(subCtx, handle.Atespace, handle.Name)
 	if err != nil {
+		finishChildCommand("failed")
 		cleanupActor()
 		r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("dial subagent harness: %v", err), nil, usageAccumulator{})
 		return
@@ -435,6 +531,7 @@ func (r *Runtime) runSubagentExecution(
 	}
 	cfgReq := r.buildConfigureSessionRequest(subCtx, subRun.OrgID, childChatID, handle.UID, &childProfileCopy, harness, subRun.Depth)
 	if _, err := client.ConfigureSession(dialCtx, cfgReq); err != nil {
+		finishChildCommand("failed")
 		cleanupActor()
 		r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("configure subagent session: %v", err), nil, usageAccumulator{})
 		return
@@ -442,12 +539,17 @@ func (r *Runtime) runSubagentExecution(
 
 	stream, err := client.RunTurn(dialCtx)
 	if err != nil {
+		finishChildCommand("failed")
 		cleanupActor()
 		r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("open subagent stream: %v", err), nil, usageAccumulator{})
 		return
 	}
 	childTurn.setStream(stream)
 
+	uploadURL := ""
+	if r.cfg.HostedFilesBaseURL != "" {
+		uploadURL = strings.TrimRight(r.cfg.HostedFilesBaseURL, "/") + "/" + url.PathEscape(childCmdID)
+	}
 	if err := stream.Send(&harnesspb.ClientFrame{
 		Frame: &harnesspb.ClientFrame_StartTurn{
 			StartTurn: &harnesspb.StartTurn{
@@ -455,6 +557,7 @@ func (r *Runtime) runSubagentExecution(
 				MessageId:  childCmdID,
 				UserText:   subRun.Prompt,
 				Unattended: unattended,
+				UploadUrl:  uploadURL,
 				Metadata: map[string]string{
 					"subagent_run_id": subRunID,
 					"subagent_role":   subRun.Role,
@@ -463,6 +566,7 @@ func (r *Runtime) runSubagentExecution(
 			},
 		},
 	}); err != nil {
+		finishChildCommand("failed")
 		cleanupActor()
 		r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("send subagent StartTurn: %v", err), nil, usageAccumulator{})
 		return
@@ -484,10 +588,14 @@ func (r *Runtime) runSubagentExecution(
 	for {
 		frame, err := stream.Recv()
 		if err != nil {
-			if completed != nil || errors.Is(err, io.EOF) {
+			if completed != nil {
 				break
 			}
-			recvErr = err
+			if errors.Is(err, io.EOF) {
+				recvErr = fmt.Errorf("subagent harness stream closed before completion: %w", err)
+			} else {
+				recvErr = err
+			}
 			break
 		}
 
@@ -657,6 +765,9 @@ func (r *Runtime) runSubagentExecution(
 	} else if recvErr != nil {
 		finalStatus = "failed"
 		errText = recvErr.Error()
+	} else {
+		finalStatus = "failed"
+		errText = "subagent harness stream closed without TurnCompleted"
 	}
 
 	// Persist final assistant_message on child Thread transcript.
@@ -694,7 +805,9 @@ func (r *Runtime) runSubagentExecution(
 		r.cancelChildSubagentsRecursive(context.Background(), subRunID, "parent_subagent_"+finalStatus)
 	}
 
-	// Revoke actor_bindings and destroy ephemeral child Actor BEFORE delivering terminal update to parent.
+	// Close child turn_commands row, revoke actor_bindings, and destroy ephemeral child Actor
+	// BEFORE delivering terminal update to parent.
+	finishChildCommand(finalStatus)
 	cleanupActor()
 	r.finalizeSubagent(parentTurn, subRun, childChatID, profile, harness, handle, finalStatus, finalOutput, errText, artifacts, usage)
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,12 @@ import (
 
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/mcp"
+)
+
+const (
+	oauthStateVersion   = "v1."
+	oauthStateTTL       = 10 * time.Minute
+	oauthStateClockSkew = 10 * time.Second
 )
 
 // MemberOAuthBundle is stored AES-256-GCM encrypted in member_integration_connections.oauth_enc.
@@ -31,13 +38,17 @@ type MemberOAuthBundle struct {
 	ExpiresAt    int64  `json:"expires_at,omitempty"`
 }
 
+// pendingOAuthState is serialized and AES-256-GCM encrypted into the OAuth state parameter.
+// Static OAuth client secrets are never stored in pendingOAuthState; they are loaded from
+// the gateway Store during CompleteOAuth.
 type pendingOAuthState struct {
 	OrgID           string `json:"org_id"`
 	UserID          string `json:"user_id"`
 	IntegrationName string `json:"integration_name"`
 	CodeVerifier    string `json:"code_verifier"`
 	ClientID        string `json:"client_id"`
-	ClientSecret    string `json:"client_secret,omitempty"`
+	StaticClient    bool   `json:"static_client,omitempty"`
+	DCRClientSecret string `json:"dcr_client_secret,omitempty"`
 	TokenURL        string `json:"token_url"`
 	Resource        string `json:"resource,omitempty"`
 	RedirectURI     string `json:"redirect_uri"`
@@ -53,6 +64,7 @@ type OAuthManager struct {
 	policy      mcp.URLPolicy
 	stateSecret string
 	publicBase  string
+	now         func() time.Time
 
 	refreshMu sync.Mutex
 	inFlight  map[string]*sync.Mutex
@@ -70,8 +82,77 @@ func NewOAuthManager(store *Store, mcpClient *mcp.Client, policy mcp.URLPolicy, 
 		policy:      policy,
 		stateSecret: stateSecret,
 		publicBase:  strings.TrimRight(publicBase, "/"),
+		now:         time.Now,
 		inFlight:    make(map[string]*sync.Mutex),
 	}
+}
+
+func (m *OAuthManager) nowTime() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+func (m *OAuthManager) stateEncryptionKey() ([]byte, error) {
+	var ikm []byte
+	if m.store != nil && len(m.store.masterKey) == crypto.MasterKeyLen {
+		ikm = append(ikm, m.store.masterKey...)
+	}
+	if m.stateSecret != "" {
+		ikm = append(ikm, 0x00)
+		ikm = append(ikm, []byte(m.stateSecret)...)
+	}
+	if len(ikm) == 0 {
+		return nil, errors.New("OAuth state encryption key is not configured")
+	}
+	return crypto.HMACSHA256(ikm, []byte("guild-gateway-oauth-state-v1")), nil
+}
+
+func (m *OAuthManager) encryptState(st pendingOAuthState) (string, error) {
+	key, err := m.stateEncryptionKey()
+	if err != nil {
+		return "", err
+	}
+	rawJSON, err := json.Marshal(st)
+	if err != nil {
+		return "", err
+	}
+	hexCT, err := crypto.EncryptSecret(key, string(rawJSON))
+	if err != nil {
+		return "", err
+	}
+	ctBytes, err := hex.DecodeString(hexCT)
+	if err != nil {
+		return "", err
+	}
+	return oauthStateVersion + crypto.Base64URLEncode(ctBytes), nil
+}
+
+func (m *OAuthManager) decryptState(stateToken string) (*pendingOAuthState, error) {
+	if !strings.HasPrefix(stateToken, oauthStateVersion) {
+		return nil, errors.New("invalid OAuth state format")
+	}
+	key, err := m.stateEncryptionKey()
+	if err != nil {
+		return nil, err
+	}
+	ctBytes, err := crypto.Base64URLDecode(strings.TrimPrefix(stateToken, oauthStateVersion))
+	if err != nil {
+		return nil, errors.New("invalid OAuth state encoding")
+	}
+	plain, err := crypto.DecryptSecret(key, hex.EncodeToString(ctBytes))
+	if err != nil {
+		return nil, errors.New("invalid OAuth state")
+	}
+	var st pendingOAuthState
+	if err := json.Unmarshal([]byte(plain), &st); err != nil {
+		return nil, errors.New("invalid OAuth state payload")
+	}
+	if st.Exp <= 0 || m.nowTime().After(time.Unix(st.Exp, 0).Add(oauthStateClockSkew)) {
+		return nil, errors.New("expired OAuth state")
+	}
+	return &st, nil
 }
 
 func (m *OAuthManager) callbackURL(reqOrigin string) string {
@@ -153,14 +234,9 @@ func (m *OAuthManager) StartOAuth(
 	}
 
 	clientID := strings.TrimSpace(oauthCfg.ClientID)
-	clientSecret := ""
-	if clientID != "" {
-		var serr error
-		clientSecret, serr = m.store.CachedMemberOAuthSecret(ctx, orgID, it.Name)
-		if serr != nil {
-			return "", serr
-		}
-	} else {
+	staticClient := clientID != ""
+	dcrClientSecret := ""
+	if !staticClient {
 		if it.MemberAuth.Method == "oauth_static" || oauthCfg.StaticOAuthRequired {
 			return "", errors.New("administrator must configure static OAuth client credentials before connecting")
 		}
@@ -178,7 +254,7 @@ func (m *OAuthManager) StartOAuth(
 			return "", fmt.Errorf("OAuth dynamic client registration failed: %w", err)
 		}
 		clientID, _ = regResp["client_id"].(string)
-		clientSecret, _ = regResp["client_secret"].(string)
+		dcrClientSecret, _ = regResp["client_secret"].(string)
 		if clientID == "" {
 			return "", errors.New("OAuth registration response missing client_id")
 		}
@@ -191,16 +267,17 @@ func (m *OAuthManager) StartOAuth(
 		IntegrationName: it.Name,
 		CodeVerifier:    verifier,
 		ClientID:        clientID,
-		ClientSecret:    clientSecret,
+		StaticClient:    staticClient,
+		DCRClientSecret: dcrClientSecret,
 		TokenURL:        tokenEndpoint,
 		Resource:        resource,
 		RedirectURI:     redirectURI,
 		ReturnTo:        returnTo,
-		Exp:             time.Now().Unix() + 600,
+		Exp:             m.nowTime().Add(oauthStateTTL).Unix(),
 	}
-	stateToken, err := crypto.SignHS256JWT(m.stateSecret, statePayload)
+	stateToken, err := m.encryptState(statePayload)
 	if err != nil {
-		return "", fmt.Errorf("sign OAuth state: %w", err)
+		return "", fmt.Errorf("encrypt OAuth state: %w", err)
 	}
 
 	u, err := url.Parse(authEndpoint)
@@ -224,15 +301,15 @@ func (m *OAuthManager) StartOAuth(
 	return u.String(), nil
 }
 
-// CompleteOAuth verifies the signed OAuth state, exchanges the authorization code for tokens,
+// CompleteOAuth decrypts and verifies the encrypted OAuth state, exchanges the authorization code for tokens,
 // stores the encrypted bundle in member_integration_connections, and returns the redirect path,
 // integration slug, orgID, and userID.
 func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oauthErr string) (returnTo string, integrationName string, orgID string, userID string, err error) {
 	if stateToken == "" {
 		return "", "", "", "", errors.New("missing OAuth state")
 	}
-	var st pendingOAuthState
-	if err := crypto.VerifyHS256JWT(m.stateSecret, stateToken, 10*time.Second, &st); err != nil {
+	st, err := m.decryptState(stateToken)
+	if err != nil {
 		return "", "", "", "", errors.New("invalid or expired OAuth state")
 	}
 	returnTo = st.ReturnTo
@@ -247,14 +324,40 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 		return returnTo, st.IntegrationName, st.OrgID, st.UserID, errors.New("missing OAuth authorization code")
 	}
 
+	clientID := st.ClientID
+	clientSecret := ""
+	if st.StaticClient {
+		it, ierr := m.store.CachedIntegration(ctx, st.OrgID, st.IntegrationName)
+		if ierr != nil {
+			return returnTo, st.IntegrationName, st.OrgID, st.UserID, ierr
+		}
+		if it == nil || !it.Enabled || !integrationAllowsMemberAuth(it) || !it.MemberAuth.Enabled {
+			return returnTo, st.IntegrationName, st.OrgID, st.UserID, errors.New("integration is not enabled")
+		}
+		oauthCfg := it.MemberAuth.OAuthConfig
+		if oauthCfg.ClientID == "" && oauthCfg.AuthorizationURL == "" && oauthCfg.TokenURL == "" && len(oauthCfg.Scopes) == 0 {
+			oauthCfg = it.OAuthConfig
+		}
+		if cfgClientID := strings.TrimSpace(oauthCfg.ClientID); cfgClientID != "" {
+			clientID = cfgClientID
+		}
+		var serr error
+		clientSecret, serr = m.store.CachedMemberOAuthSecret(ctx, st.OrgID, st.IntegrationName)
+		if serr != nil {
+			return returnTo, st.IntegrationName, st.OrgID, st.UserID, serr
+		}
+	} else {
+		clientSecret = st.DCRClientSecret
+	}
+
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
 	form.Set("redirect_uri", st.RedirectURI)
-	form.Set("client_id", st.ClientID)
+	form.Set("client_id", clientID)
 	form.Set("code_verifier", st.CodeVerifier)
-	if st.ClientSecret != "" {
-		form.Set("client_secret", st.ClientSecret)
+	if clientSecret != "" {
+		form.Set("client_secret", clientSecret)
 	}
 	if st.Resource != "" {
 		form.Set("resource", st.Resource)
@@ -277,12 +380,12 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 	scope, _ := tokResp["scope"].(string)
 	var expiresAt int64
 	if expIn, ok := tokResp["expires_in"].(float64); ok && expIn > 0 {
-		expiresAt = time.Now().Unix() + int64(expIn)
+		expiresAt = m.nowTime().Unix() + int64(expIn)
 	}
 
 	bundle := MemberOAuthBundle{
-		ClientID:     st.ClientID,
-		ClientSecret: st.ClientSecret,
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
 		TokenURL:     st.TokenURL,
 		Resource:     st.Resource,
 		AccessToken:  accessToken,
@@ -299,7 +402,8 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 }
 
 // ResolveMemberHeaders returns decrypted Authorization / custom headers for one Member's personal connection,
-// automatically refreshing expired OAuth access tokens under a per-(user, integration) mutex.
+// automatically refreshing expired OAuth access tokens under a per-(org, user, integration) lock
+// (in-process mutex plus PostgreSQL advisory lock when a DB pool is available).
 func (m *OAuthManager) ResolveMemberHeaders(
 	ctx context.Context,
 	orgID, userID, integrationName string,
@@ -326,13 +430,9 @@ func (m *OAuthManager) ResolveMemberHeaders(
 		}
 	}
 
-	headers := map[string]string{}
-	if len(conn.HeadersEnc) > 0 {
-		plain, err := m.store.DecryptMemberSecret(conn.HeadersEnc)
-		if err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal([]byte(plain), &headers)
+	headers, err := m.decodeMemberHeaders(conn)
+	if err != nil {
+		return nil, err
 	}
 	if len(conn.OAuthEnc) == 0 {
 		if len(headers) == 0 {
@@ -341,42 +441,32 @@ func (m *OAuthManager) ResolveMemberHeaders(
 		return headers, nil
 	}
 
-	plain, err := m.store.DecryptMemberSecret(conn.OAuthEnc)
+	bundle, err := m.decodeMemberOAuthBundle(conn)
 	if err != nil {
 		return nil, err
 	}
-	var bundle MemberOAuthBundle
-	if err := json.Unmarshal([]byte(plain), &bundle); err != nil {
-		return nil, err
-	}
-	needsRefresh := forceRefresh || (bundle.ExpiresAt > 0 && time.Now().Unix() >= bundle.ExpiresAt-60)
+	needsRefresh := forceRefresh || m.bundleExpiring(bundle)
 	if needsRefresh && bundle.RefreshToken != "" && bundle.TokenURL != "" {
-		mu := m.lockFor(orgID + ":" + userID + ":" + integrationName)
-		mu.Lock()
-		defer mu.Unlock()
-		form := url.Values{}
-		form.Set("grant_type", "refresh_token")
-		form.Set("refresh_token", bundle.RefreshToken)
-		form.Set("client_id", bundle.ClientID)
-		if bundle.ClientSecret != "" {
-			form.Set("client_secret", bundle.ClientSecret)
+		refreshedHeaders, refreshedBundle, err := m.refreshMemberBundle(
+			ctx,
+			orgID,
+			userID,
+			integrationName,
+			forceRefresh,
+			bundle.AccessToken,
+			bundle.RefreshToken,
+		)
+		if err != nil {
+			return nil, err
 		}
-		tokResp, rerr := mcp.OAuthPostForm(ctx, bundle.TokenURL, form, m.httpClient, m.policy)
-		if rerr != nil {
-			_ = m.store.UpsertMemberConnection(ctx, orgID, userID, integrationName, "expired", conn.AccountLabel, rerr.Error(), nil, nil)
-			return nil, fmt.Errorf("OAuth token refresh failed for %q (reconnect required): %w", integrationName, rerr)
+		headers = refreshedHeaders
+		bundle = refreshedBundle
+	}
+	if bundle == nil {
+		if len(headers) == 0 {
+			return nil, fmt.Errorf("no credentials stored for %q", integrationName)
 		}
-		if newAT, _ := tokResp["access_token"].(string); newAT != "" {
-			bundle.AccessToken = newAT
-			if newRT, _ := tokResp["refresh_token"].(string); newRT != "" {
-				bundle.RefreshToken = newRT
-			}
-			if expIn, ok := tokResp["expires_in"].(float64); ok && expIn > 0 {
-				bundle.ExpiresAt = time.Now().Unix() + int64(expIn)
-			}
-			raw, _ := json.Marshal(bundle)
-			_ = m.store.UpsertMemberConnection(ctx, orgID, userID, integrationName, "connected", conn.AccountLabel, "", raw, nil)
-		}
+		return headers, nil
 	}
 	if bundle.AccessToken == "" {
 		return nil, fmt.Errorf("personal connection for %q needs re-authorization", integrationName)
@@ -387,6 +477,153 @@ func (m *OAuthManager) ResolveMemberHeaders(
 	}
 	headers["Authorization"] = tt + " " + bundle.AccessToken
 	return headers, nil
+}
+
+func (m *OAuthManager) bundleExpiring(bundle *MemberOAuthBundle) bool {
+	return bundle != nil && bundle.ExpiresAt > 0 && m.nowTime().Unix() >= bundle.ExpiresAt-60
+}
+
+func (m *OAuthManager) decodeMemberHeaders(conn *MemberConnectionRow) (map[string]string, error) {
+	headers := map[string]string{}
+	if conn == nil || len(conn.HeadersEnc) == 0 {
+		return headers, nil
+	}
+	plain, err := m.store.DecryptMemberSecret(conn.HeadersEnc)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(plain), &headers)
+	return headers, nil
+}
+
+func (m *OAuthManager) decodeMemberOAuthBundle(conn *MemberConnectionRow) (*MemberOAuthBundle, error) {
+	if conn == nil || len(conn.OAuthEnc) == 0 {
+		return nil, nil
+	}
+	plain, err := m.store.DecryptMemberSecret(conn.OAuthEnc)
+	if err != nil {
+		return nil, err
+	}
+	var bundle MemberOAuthBundle
+	if err := json.Unmarshal([]byte(plain), &bundle); err != nil {
+		return nil, err
+	}
+	return &bundle, nil
+}
+
+func (m *OAuthManager) acquireRefreshAdvisoryLock(ctx context.Context, key string) (func(), error) {
+	if m.store == nil || m.store.Pool() == nil {
+		return func() {}, nil
+	}
+	pgConn, err := m.store.Pool().Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	lockKey := "guild-gateway-oauth-refresh:" + key
+	if _, err := pgConn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 0))", lockKey); err != nil {
+		pgConn.Release()
+		return nil, err
+	}
+	return func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, uerr := pgConn.Exec(unlockCtx, "SELECT pg_advisory_unlock(hashtextextended($1, 0))", lockKey); uerr != nil {
+			_ = pgConn.Conn().Close(unlockCtx)
+		}
+		pgConn.Release()
+	}, nil
+}
+
+func (m *OAuthManager) refreshMemberBundle(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	forceRefresh bool,
+	origAccessToken, origRefreshToken string,
+) (map[string]string, *MemberOAuthBundle, error) {
+	key := orgID + ":" + userID + ":" + integrationName
+	mu := m.lockFor(key)
+	mu.Lock()
+	defer mu.Unlock()
+
+	unlockAdvisory, err := m.acquireRefreshAdvisoryLock(ctx, key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("acquire OAuth refresh lock: %w", err)
+	}
+	defer unlockAdvisory()
+
+	// Re-read the latest persisted credentials from PostgreSQL after acquiring the lock so
+	// concurrent callers or replicas reuse a newly refreshed token instead of replaying an
+	// already-rotated single-use refresh token.
+	conn, err := m.store.GetMemberConnection(ctx, orgID, userID, integrationName)
+	if err != nil {
+		return nil, nil, err
+	}
+	if conn == nil || conn.Status == "disconnected" {
+		return nil, nil, fmt.Errorf("personal connection required for %s", integrationName)
+	}
+	if (conn.Status == "expired" || conn.Status == "error") && len(conn.OAuthEnc) == 0 {
+		return nil, nil, fmt.Errorf("reconnect personal %s", integrationName)
+	}
+
+	headers, err := m.decodeMemberHeaders(conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(conn.OAuthEnc) == 0 {
+		return headers, nil, nil
+	}
+
+	bundle, err := m.decodeMemberOAuthBundle(conn)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	latestExpiring := m.bundleExpiring(bundle)
+	alreadyRefreshed := conn.Status == "connected" &&
+		bundle.AccessToken != "" &&
+		!latestExpiring &&
+		(bundle.AccessToken != origAccessToken ||
+			(origRefreshToken != "" && bundle.RefreshToken != origRefreshToken))
+
+	stillNeedsRefresh := latestExpiring || (forceRefresh && !alreadyRefreshed)
+	if !stillNeedsRefresh || bundle.RefreshToken == "" || bundle.TokenURL == "" {
+		if !stillNeedsRefresh {
+			m.store.InvalidateMemberConnections(orgID, userID)
+		}
+		return headers, bundle, nil
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", bundle.RefreshToken)
+	form.Set("client_id", bundle.ClientID)
+	if bundle.ClientSecret != "" {
+		form.Set("client_secret", bundle.ClientSecret)
+	}
+	tokResp, rerr := mcp.OAuthPostForm(ctx, bundle.TokenURL, form, m.httpClient, m.policy)
+	if rerr != nil {
+		_ = m.store.UpsertMemberConnection(ctx, orgID, userID, integrationName, "expired", conn.AccountLabel, rerr.Error(), nil, nil)
+		return nil, nil, fmt.Errorf("OAuth token refresh failed for %q (reconnect required): %w", integrationName, rerr)
+	}
+	if newAT, _ := tokResp["access_token"].(string); newAT != "" {
+		bundle.AccessToken = newAT
+		if newRT, _ := tokResp["refresh_token"].(string); newRT != "" {
+			bundle.RefreshToken = newRT
+		}
+		if newTT, _ := tokResp["token_type"].(string); newTT != "" {
+			bundle.TokenType = newTT
+		}
+		if expIn, ok := tokResp["expires_in"].(float64); ok && expIn > 0 {
+			bundle.ExpiresAt = m.nowTime().Unix() + int64(expIn)
+		} else {
+			bundle.ExpiresAt = 0
+		}
+		raw, _ := json.Marshal(bundle)
+		if uerr := m.store.UpsertMemberConnection(ctx, orgID, userID, integrationName, "connected", conn.AccountLabel, "", raw, nil); uerr != nil {
+			return nil, nil, uerr
+		}
+	}
+	return headers, bundle, nil
 }
 
 func (m *OAuthManager) lockFor(key string) *sync.Mutex {

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,8 @@ const (
 	defaultStreamReconnectMax     = 5
 	defaultStreamReconnectBackoff = 100 * time.Millisecond
 	maxStreamReconnectBackoff     = 2 * time.Second
+	defaultRunStreamRetention     = 10 * time.Minute
+	defaultMaxCompletedStreams    = 256
 	inlineAttachmentMaxBytes      = 256 * 1024
 	inlineTextExcerptMaxRunes     = 32_000
 )
@@ -61,6 +64,8 @@ type RuntimeConfig struct {
 	CancelGracePeriod          time.Duration
 	StreamReconnectMaxAttempts int
 	StreamReconnectBaseBackoff time.Duration
+	RunStreamRetention         time.Duration
+	MaxCompletedStreams        int
 	HTTPClient                 *http.Client
 }
 
@@ -105,6 +110,12 @@ func (c RuntimeConfig) normalized() RuntimeConfig {
 	}
 	if out.StreamReconnectBaseBackoff <= 0 {
 		out.StreamReconnectBaseBackoff = defaultStreamReconnectBackoff
+	}
+	if out.RunStreamRetention <= 0 {
+		out.RunStreamRetention = defaultRunStreamRetention
+	}
+	if out.MaxCompletedStreams <= 0 {
+		out.MaxCompletedStreams = defaultMaxCompletedStreams
 	}
 	return out
 }
@@ -474,15 +485,49 @@ func (t *activeTurn) deliverQuestion(id string, answers [][]string) bool {
 }
 
 type runStreamHub struct {
-	mu     sync.Mutex
-	events []RunStreamEvent
-	subs   map[chan RunStreamEvent]struct{}
-	closed bool
+	mu          sync.Mutex
+	events      []RunStreamEvent
+	subs        map[chan RunStreamEvent]struct{}
+	closed      bool
+	completedAt time.Time // guarded by Runtime.runStreamsMu
+}
+
+func (r *Runtime) pruneCompletedRunStreamsLocked(now time.Time) {
+	ttl := r.cfg.RunStreamRetention
+	maxCompleted := r.cfg.MaxCompletedStreams
+	type completedEntry struct {
+		id          string
+		completedAt time.Time
+	}
+	var retained []completedEntry
+	for id, h := range r.runStreams {
+		if h == nil || h.completedAt.IsZero() {
+			continue
+		}
+		if ttl > 0 && now.Sub(h.completedAt) >= ttl {
+			delete(r.runStreams, id)
+			continue
+		}
+		retained = append(retained, completedEntry{id: id, completedAt: h.completedAt})
+	}
+	if maxCompleted > 0 && len(retained) > maxCompleted {
+		sort.Slice(retained, func(i, j int) bool {
+			if !retained[i].completedAt.Equal(retained[j].completedAt) {
+				return retained[i].completedAt.Before(retained[j].completedAt)
+			}
+			return retained[i].id < retained[j].id
+		})
+		excess := len(retained) - maxCompleted
+		for i := 0; i < excess; i++ {
+			delete(r.runStreams, retained[i].id)
+		}
+	}
 }
 
 func (r *Runtime) getOrCreateRunStream(runID string) *runStreamHub {
 	r.runStreamsMu.Lock()
 	defer r.runStreamsMu.Unlock()
+	r.pruneCompletedRunStreamsLocked(time.Now())
 	h := r.runStreams[runID]
 	if h == nil {
 		h = &runStreamHub{subs: make(map[chan RunStreamEvent]struct{})}
@@ -495,7 +540,12 @@ func (r *Runtime) publishRunEvent(runID string, ev RunStreamEvent) {
 	if runID == "" {
 		return
 	}
-	h := r.getOrCreateRunStream(runID)
+	r.runStreamsMu.Lock()
+	h := r.runStreams[runID]
+	r.runStreamsMu.Unlock()
+	if h == nil {
+		return
+	}
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -517,8 +567,13 @@ func (r *Runtime) finishRunStream(runID string) {
 	if runID == "" {
 		return
 	}
+	now := time.Now()
 	r.runStreamsMu.Lock()
 	h := r.runStreams[runID]
+	if h != nil && h.completedAt.IsZero() {
+		h.completedAt = now
+	}
+	r.pruneCompletedRunStreamsLocked(now)
 	r.runStreamsMu.Unlock()
 	if h == nil {
 		return
@@ -534,9 +589,24 @@ func (r *Runtime) finishRunStream(runID string) {
 	h.mu.Unlock()
 }
 
+// RunStreamCount prunes expired completed run stream hubs and returns the number
+// of currently retained hubs (active plus recently completed).
+func (r *Runtime) RunStreamCount() int {
+	r.runStreamsMu.Lock()
+	defer r.runStreamsMu.Unlock()
+	r.pruneCompletedRunStreamsLocked(time.Now())
+	return len(r.runStreams)
+}
+
 // SubscribeRunEvents subscribes to live Server-Sent Events for runID (used by Headless Run API).
 func (r *Runtime) SubscribeRunEvents(runID string, afterSeq uint64) ([]RunStreamEvent, <-chan RunStreamEvent, func(), bool) {
-	h := r.getOrCreateRunStream(runID)
+	r.runStreamsMu.Lock()
+	r.pruneCompletedRunStreamsLocked(time.Now())
+	h := r.runStreams[runID]
+	r.runStreamsMu.Unlock()
+	if h == nil {
+		return nil, nil, func() {}, true
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -656,6 +726,9 @@ func (r *Runtime) SubmitHeadlessRun(
 		if err != nil {
 			return nil, nil, err
 		}
+	}
+	if principal != nil && !principalSatisfiesRoles(*principal, profile.AllowedRoles) {
+		return nil, nil, ErrForbidden("caller is not authorized for this profile")
 	}
 
 	if threadID == "" {
@@ -1183,6 +1256,14 @@ func (r *Runtime) recoverRunningTurn(cmd *AdmittedTurn) {
 	if cmd == nil {
 		return
 	}
+	if cmd.SubagentRunID != nil && *cmd.SubagentRunID != "" && cmd.Kind != "subagent_result" {
+		_ = r.store.CompleteSubagentRun(r.ctx, *cmd.SubagentRunID, "failed", "", "server restarted during subagent execution", nil)
+		_ = r.store.RevokeActorBindingsBySubagent(r.ctx, *cmd.SubagentRunID)
+		if r.threadsStore != nil {
+			_, _ = r.threadsStore.FinishCommand(r.ctx, cmd.ChatID, cmd.OrgID, cmd.UserID, cmd.ID, cmd.InvocationID, "failed")
+		}
+		return
+	}
 	if cmd.StopRequested {
 		r.settleTurn(r.ctx, cmd, nil, "", 0, turnOutcome{
 			Status:      "cancelled",
@@ -1264,6 +1345,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	r.activeByChat[cmd.ChatID] = turn
 	r.activeByRunID[cmd.ID] = turn
 	r.activeMu.Unlock()
+	r.getOrCreateRunStream(cmd.ID)
 
 	defer func() {
 		turn.waitersWG.Wait()
@@ -1865,6 +1947,23 @@ func (r *Runtime) runTurnStream(
 // HITL Approvals & AskUser Handlers
 // ============================================================================
 
+func canonicalApprovalArgs(raw string) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		trimmed = "{}"
+	}
+	var parsed any
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&parsed); err == nil {
+		if canonical, hash, err := machines.ArgsHash(parsed); err == nil {
+			return canonical, hash
+		}
+	}
+	canonical := canonicalArgsJSON(trimmed)
+	return canonical, hashArguments(canonical)
+}
+
 func (r *Runtime) handleApprovalRequest(
 	turn *activeTurn,
 	req *harnesspb.ApprovalRequest,
@@ -1883,7 +1982,7 @@ func (r *Runtime) handleApprovalRequest(
 		approvalID = callID
 	}
 	toolName := req.GetToolName()
-	argsJSON := canonicalArgsJSON(req.GetArgumentsJson())
+	argsJSON, argsHash := canonicalApprovalArgs(req.GetArgumentsJson())
 
 	sendDecision := func(approved bool, reason, modifiedArgs string) {
 		_ = turn.sendFrame(&harnesspb.ClientFrame{
@@ -1896,6 +1995,86 @@ func (r *Runtime) handleApprovalRequest(
 				},
 			},
 		})
+	}
+
+	persistApprovalReceipt := func(approved bool, reason string) error {
+		receiptCallID := callID
+		if turn.cmd != nil && turn.cmd.ID != "" &&
+			!strings.HasPrefix(receiptCallID, "runtime:") &&
+			!strings.HasPrefix(receiptCallID, "kagent:") {
+			receiptCallID = "runtime:" + turn.cmd.ID + ":" + receiptCallID
+		}
+		reqEventID := RuntimeEventID("approval-request:" + surfaceChatID + ":" + receiptCallID)
+		payload := map[string]any{
+			"type":        "approval_request",
+			"approval_id": approvalID,
+			"call_id":     receiptCallID,
+			"name":        toolName,
+			"server_name": req.GetServerName(),
+			"arguments":   argsJSON,
+			"args_hash":   argsHash,
+			"reason":      req.GetReason(),
+		}
+		if turn.cmd != nil && turn.cmd.MachineBinding != nil {
+			payload["project_id"] = turn.cmd.MachineBinding.ProjectID
+			payload["machine_id"] = turn.cmd.MachineBinding.MachineID
+			payload["folder_path"] = turn.cmd.MachineBinding.FolderPath
+		}
+		if turn.subagentRunID != "" {
+			payload["subagent_run_id"] = turn.subagentRunID
+			payload["subagent_role"] = subagentRole
+		}
+		if r.threadsStore != nil {
+			if _, _, err := r.threadsStore.AppendEvent(turn.ctx, surfaceChatID, reqEventID, "approval_request", payload); err != nil {
+				return err
+			}
+			var reasonPtr *string
+			if trimmed := strings.TrimSpace(reason); trimmed != "" {
+				reasonPtr = &trimmed
+			}
+			if _, _, err := r.threadsStore.SettleApproval(turn.ctx, surfaceChatID, receiptCallID, func(_ bool) threads.ApprovalDecision {
+				return threads.ApprovalDecision{
+					CallID:   receiptCallID,
+					Approved: approved,
+					Expired:  false,
+					Reason:   reasonPtr,
+				}
+			}); err != nil {
+				return err
+			}
+		}
+		if r.store != nil && turn.cmd != nil {
+			orgID := turn.cmd.OrgID
+			chatID := surfaceChatID
+			runID := turn.cmd.ID
+			var actorPtr, subPtr *string
+			if turn.actorUID != "" {
+				a := turn.actorUID
+				actorPtr = &a
+			}
+			if turn.subagentRunID != "" {
+				s := turn.subagentRunID
+				subPtr = &s
+			}
+			if _, err := r.store.CreateDispatchApproval(turn.ctx, DispatchApprovalRow{
+				RequestEventID: reqEventID,
+				OrgID:          &orgID,
+				ChatID:         &chatID,
+				RuntimeRunID:   &runID,
+				ActorUID:       actorPtr,
+				SubagentRunID:  subPtr,
+				ToolName:       toolName,
+				ArgumentsHash:  argsHash,
+				Approved:       approved,
+				Reason:         reason,
+			}); err != nil {
+				return err
+			}
+			if approved && !isGuildSingleUseApprovalTool(toolName) {
+				_, _ = r.store.ClaimDispatchApproval(turn.ctx, reqEventID)
+			}
+		}
+		return nil
 	}
 
 	// 1. Static ExecPolicy forbids take absolute precedence.
@@ -1912,7 +2091,20 @@ func (r *Runtime) handleApprovalRequest(
 		}
 	}
 
-	// 2. App read-only auto-allow classifier.
+	// 2. Resolve effective approval mode so explicit deny policies cannot be bypassed.
+	var policy *threads.EffectiveApprovalPolicy
+	if r.threadsStore != nil {
+		policy, _ = r.threadsStore.ApprovalPolicyOf(turn.ctx, surfaceChatID)
+	}
+	mode := strings.ToLower(strings.TrimSpace(EffectiveApprovalMode(policy, toolName)))
+	if mode == "never" || mode == "deny" {
+		reason := "denied by approval policy"
+		_ = persistApprovalReceipt(false, reason)
+		sendDecision(false, reason, "")
+		return
+	}
+
+	// 3. App read-only auto-allow classifier.
 	if r.appClassifier != nil && toolName == "app_call_function" {
 		var m map[string]any
 		if json.Unmarshal([]byte(argsJSON), &m) == nil {
@@ -1927,13 +2119,19 @@ func (r *Runtime) handleApprovalRequest(
 		}
 	}
 
-	// 3. Evaluate effective approval mode & optional approval judge.
-	var policy *threads.EffectiveApprovalPolicy
-	if r.threadsStore != nil {
-		policy, _ = r.threadsStore.ApprovalPolicyOf(turn.ctx, surfaceChatID)
-	}
-	mode := EffectiveApprovalMode(policy, toolName)
-	if mode == "approve_for_me" {
+	// 4. Evaluate explicit allow policy or approval judge before interactive HITL fallback.
+	switch mode {
+	case "full_access", "allow":
+		reason := "auto-approved by approval policy"
+		if err := persistApprovalReceipt(true, reason); err != nil {
+			r.logger.Warn("failed to persist auto-approval receipt; denying fail-closed", "chat_id", surfaceChatID, "tool", toolName, "err", err)
+			sendDecision(false, "failed to persist approval receipt", "")
+			return
+		}
+		sendDecision(true, reason, "")
+		return
+
+	case "approve_for_me":
 		var verdict *JudgeVerdict
 		var err error
 		policyPrompt := r.approvalPolicyPrompt(turn.ctx, turn.cmd.OrgID)
@@ -1943,18 +2141,23 @@ func (r *Runtime) handleApprovalRequest(
 			verdict, err = JudgeToolApproval(turn.ctx, r.cfg.ApprovalJudgeModel, r.cfg.HTTPClient, toolName, argsJSON, policyPrompt, r.traceparentFor(turn.cmd.ID))
 		}
 		if err == nil && verdict != nil && verdict.Approve {
+			if err := persistApprovalReceipt(true, verdict.Reason); err != nil {
+				r.logger.Warn("failed to persist judge approval receipt; denying fail-closed", "chat_id", surfaceChatID, "tool", toolName, "err", err)
+				sendDecision(false, "failed to persist approval receipt", "")
+				return
+			}
 			sendDecision(true, verdict.Reason, "")
 			return
 		}
 	}
 
-	// 4. Unattended execution (routines, async subagents, client_credentials runs): never block!
+	// 5. Unattended execution (routines, async subagents, client_credentials runs): never block!
 	if turn.cmd.Unattended {
 		sendDecision(false, "unattended_execution_requires_human_approval", "")
 		return
 	}
 
-	// 5. Interactive HITL pause: register waiter BEFORE persisting/publishing so an immediate
+	// 6. Interactive HITL pause: register waiter BEFORE persisting/publishing so an immediate
 	// ResolveApproval call never races ahead of pending approval registration.
 	reqEventID := RuntimeEventID("approval-request:" + surfaceChatID + ":" + callID)
 	pending := &pendingApproval{
@@ -1974,7 +2177,7 @@ func (r *Runtime) handleApprovalRequest(
 		"name":        toolName,
 		"server_name": req.GetServerName(),
 		"arguments":   argsJSON,
-		"args_hash":   hashArguments(argsJSON),
+		"args_hash":   argsHash,
 		"reason":      req.GetReason(),
 	}
 	if turn.cmd != nil && turn.cmd.MachineBinding != nil {
@@ -2009,7 +2212,7 @@ func (r *Runtime) handleApprovalRequest(
 		ActorUID:       actorPtr,
 		SubagentRunID:  subPtr,
 		ToolName:       toolName,
-		ArgumentsHash:  hashArguments(argsJSON),
+		ArgumentsHash:  argsHash,
 		Approved:       false,
 		Reason:         req.GetReason(),
 	})
