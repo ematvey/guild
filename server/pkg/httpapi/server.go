@@ -530,19 +530,22 @@ func NewApp(
 
 	gwBaseURL := fmt.Sprintf("http://%s:%d/v1", gwHost, gwPort)
 	gwMCPURL := fmt.Sprintf("http://%s:%d/mcp", gwHost, gwPort)
-	if raw := strings.TrimRight(strings.TrimSpace(cfg.GatewayURL), "/"); raw != "" {
-		if u, err := url.Parse(raw); err == nil && isLoopbackHost(u.Hostname()) {
-			gwBaseURL = raw + "/v1"
-			gwMCPURL = raw + "/mcp"
-			gwHost = u.Hostname()
-			if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
-				gwPort = p
+	inClusterSubstrate := strings.TrimSpace(cfg.Substrate.APIAddr) != ""
+	if !inClusterSubstrate {
+		if raw := strings.TrimRight(strings.TrimSpace(cfg.GatewayURL), "/"); raw != "" {
+			if u, err := url.Parse(raw); err == nil && isLoopbackHost(u.Hostname()) {
+				gwBaseURL = raw + "/v1"
+				gwMCPURL = raw + "/mcp"
+				gwHost = u.Hostname()
+				if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
+					gwPort = p
+				}
 			}
 		}
 	}
 	selfBase := strings.TrimRight(strings.TrimSpace(cfg.SelfBaseURL), "/")
 	actorSelfBase := fmt.Sprintf("http://%s:%d", srvHost, srvPort)
-	if selfBase != "" {
+	if !inClusterSubstrate && selfBase != "" {
 		if u, err := url.Parse(selfBase); err == nil && isLoopbackHost(u.Hostname()) {
 			actorSelfBase = selfBase
 			srvHost = u.Hostname()
