@@ -81,6 +81,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/usage", h.requireUser(http.HandlerFunc(h.handleUsageBreakdown)))
 	mux.Handle("GET /api/v1/usage/summary", h.requireUser(http.HandlerFunc(h.handleUsageSummary)))
 	mux.Handle("GET /api/v1/usage/series", h.requireUser(http.HandlerFunc(h.handleUsageSeries)))
+	mux.Handle("GET /api/v1/me/usage", h.requireUser(http.HandlerFunc(h.handleMyUsageSummary)))
 
 	// Activity Conversations (PostgreSQL-only, G17)
 	mux.Handle("GET /api/v1/activity/conversations", h.requireUser(http.HandlerFunc(h.handleListConversations)))
@@ -183,6 +184,20 @@ func (h *Handler) handleUsageSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	summary, err := h.store.UsageSummary(r.Context(), usageScopeOf(c))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
+}
+
+func (h *Handler) handleMyUsageSummary(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	summary, err := h.store.UsageSummary(r.Context(), UsageScope{OrgID: c.OrgID, UserID: c.UserID})
 	if err != nil {
 		writeError(w, err)
 		return

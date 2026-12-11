@@ -218,7 +218,7 @@ describe("work and Control Center addresses", () => {
     expect(routePath(parseChatRoute("/control/agents/a1/settings"))).toBe("/control/agents/a1/settings");
     expect(isControlRoute(parseChatRoute("/control"))).toBe(false);
     expect(isControlRoute(parseChatRoute("/control/"))).toBe(false);
-    for (const name of ["gateway", "models", "sso", "security", "assistant", "telemetry", "general", "registry"]) {
+    for (const name of ["models", "sso", "security", "assistant", "telemetry", "general", "registry"]) {
       const route = parseChatRoute(`/settings/${name}`);
       const patch = canonicalRoute(route, { role: "admin", hasEngine: false, pathname: `/settings/${name}` });
       expect(routePath(applyRoutePatch(route, patch ?? {}))).toBe("/settings/account");
@@ -242,6 +242,21 @@ describe("work and Control Center addresses", () => {
     expect(routePath(parseChatRoute("/routines/a1/r1/runs/run1"))).toBe("/routines/a1/r1/runs/run1");
     expect(routePath(parseChatRoute("/agents/a1/routines/r1"))).toBe("/control/agents/a1/routines/r1");
     expect(routePath(parseChatRoute("/settings/appearance"))).toBe("/settings/appearance");
+    expect(routePath(parseChatRoute("/settings/gateway"))).toBe("/settings/gateway");
+    expect(
+      canonicalRoute(parseChatRoute("/settings/gateway"), {
+        role: "member",
+        hasEngine: false,
+        pathname: "/settings/gateway",
+      }),
+    ).toBeNull();
+    expect(
+      canonicalRoute(parseChatRoute("/settings/gateway"), {
+        role: "admin",
+        hasEngine: false,
+        pathname: "/settings/gateway",
+      }),
+    ).toBeNull();
     expect(routePath(parseChatRoute("/thread/c1"))).toBe("/thread/c1");
   });
 });

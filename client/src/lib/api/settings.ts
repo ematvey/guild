@@ -12,7 +12,50 @@ export const SETTINGS_PATHS = {
   teams: "/api/v1/admin/teams",
   mcpServers: "/api/v1/mcp/servers",
   usageSummary: "/api/v1/usage/summary",
+  apiKeys: "/api/v1/api-keys",
+  models: "/api/v1/models",
+  myUsage: "/api/v1/me/usage",
 } as const;
+
+export interface ApiKeyInfo {
+  id: string;
+  org_id?: string;
+  name: string;
+  /** Key prefix (`gk_...`) — the only non-secret fragment stored. */
+  prefix: string;
+  created_at: string;
+  revoked_at?: string | null;
+}
+
+export interface AvailableModelRoute {
+  model: string;
+  alias: string;
+  context_window: number;
+  monthly_spend_limit_usd?: number | null;
+}
+
+export interface AvailableModelsResponse {
+  models: string[];
+  aliases: Record<string, string>;
+  routes?: AvailableModelRoute[];
+}
+
+export interface PersonalUsageSummary {
+  today_tokens: number;
+  today_requests: number;
+  today_cost_usd: number | null;
+  month_tokens: number;
+  month_requests: number;
+  month_cost_usd: number | null;
+}
+
+export function createMyApiKey(name: string): Promise<{ key: ApiKeyInfo; plaintext: string }> {
+  return request<{ key: ApiKeyInfo; plaintext: string }>("POST", SETTINGS_PATHS.apiKeys, { name });
+}
+
+export function revokeMyApiKey(id: string): Promise<void> {
+  return request<void>("DELETE", `${SETTINGS_PATHS.apiKeys}/${encodeURIComponent(id)}`);
+}
 
 export const teamMembersPath = (teamId: string) => `/api/v1/admin/teams/${teamId}/members`;
 

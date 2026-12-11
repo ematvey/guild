@@ -5,6 +5,7 @@ import { useTheme, useWorkAppearance, workFonts, workPalettes, type Theme } from
 import { PageHeader } from "../../components/page-header";
 import { MachineSection } from "./sections/MachineSection";
 import { AboutSection } from "./sections/AboutSection";
+import { GatewaySection } from "./sections/GatewaySection";
 import { NotificationsSection } from "./sections/NotificationsSection";
 
 import McpSection from "./sections/McpSection";
@@ -32,6 +33,7 @@ export function SettingsSectionPane({
     account: <AccountSection email={email} displayName={displayName} avatarUrl={avatarUrl} role={role} />,
     appearance: <AppearanceSection />,
     notifications: <NotificationsSection />,
+    gateway: <GatewaySection />,
     mcp: onDetailChange ? <McpSection detail={detail} onDetailChange={onDetailChange} /> : null,
     machine: <MachineSection onSetupDevice={onSetupDevice} />,
     about: <AboutSection />,

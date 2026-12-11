@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -127,18 +128,26 @@ func (s *Server) registerRoutes() {
 	})
 
 	// --- Hosted LLM Gateway (OpenAI & Anthropic compatible) ---
-	s.mux.HandleFunc("GET /v1/models", s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	handleModels := s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 		s.llm.HandleModels(w, r, c)
-	}))
-	s.mux.HandleFunc("POST /v1/chat/completions", s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	})
+	handleChat := s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 		s.llm.HandleProxy(w, r, c, "/chat/completions")
-	}))
-	s.mux.HandleFunc("POST /v1/responses", s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	})
+	handleResponses := s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 		s.llm.HandleProxy(w, r, c, "/responses")
-	}))
-	s.mux.HandleFunc("POST /v1/messages", s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	})
+	handleMessages := s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 		s.llm.HandleProxy(w, r, c, "/messages")
-	}))
+	})
+	s.mux.HandleFunc("GET /v1/models", handleModels)
+	s.mux.HandleFunc("POST /v1/chat/completions", handleChat)
+	s.mux.HandleFunc("POST /v1/responses", handleResponses)
+	s.mux.HandleFunc("POST /v1/messages", handleMessages)
+	s.mux.HandleFunc("GET /openai/v1/models", handleModels)
+	s.mux.HandleFunc("POST /openai/v1/chat/completions", handleChat)
+	s.mux.HandleFunc("POST /openai/v1/responses", handleResponses)
+	s.mux.HandleFunc("POST /anthropic/v1/messages", handleMessages)
 
 	// --- Client-neutral Direct OIDC MCP endpoints (Cursor, Claude Code, Codex, external clients) ---
 	s.mux.HandleFunc("POST /mcp", s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
@@ -265,20 +274,28 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 		}, nil
 	}
 
-	scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") || tok == "" {
-		if xk := r.Header.Get("x-api-key"); xk != "" {
-			tok = xk
-		} else {
-			return nil, http.ErrNoCookie
-		}
+	var tok string
+	fromXAPIKey := false
+	scheme, bearer, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if ok && strings.EqualFold(scheme, "Bearer") && bearer != "" {
+		tok = bearer
+	} else if xk := strings.TrimSpace(r.Header.Get("x-api-key")); xk != "" {
+		tok = xk
+		fromXAPIKey = true
+	} else {
+		return nil, http.ErrNoCookie
 	}
 
-	// 2. Guild API key lookup (hashed in api_keys table).
-	if strings.HasPrefix(tok, "gk_") || strings.HasPrefix(tok, "guild_") {
+	// 2. Guild API key lookup (hashed in api_keys table). Fail closed when an API
+	// key token or x-api-key header was supplied so revoked keys never fall back to JWTs.
+	if fromXAPIKey || strings.HasPrefix(tok, "gk_") || strings.HasPrefix(tok, "guild_") {
+		if !strings.HasPrefix(tok, "gk_") && !strings.HasPrefix(tok, "guild_") {
+			return nil, errUnauthorizedAPIKey
+		}
 		if caller := s.resolveAPIKey(r.Context(), tok); caller != nil {
 			return caller, nil
 		}
+		return nil, errUnauthorizedAPIKey
 	}
 
 	// 3. Substrate ActorJWT (direct ate-idp-server ES256 verification + actor_bindings lookup).
@@ -368,6 +385,8 @@ func (s *Server) resolveActorJWT(ctx context.Context, rawToken string) (*CallerI
 	return s.store.ResolveActorBinding(ctx, claims.ActorUID)
 }
 
+var errUnauthorizedAPIKey = errors.New("invalid or revoked api key")
+
 func (s *Server) resolveAPIKey(ctx context.Context, rawKey string) *CallerIdentity {
 	hash := crypto.SHA256HexString(rawKey)
 	var orgID string
@@ -378,8 +397,11 @@ func (s *Server) resolveAPIKey(ctx context.Context, rawKey string) *CallerIdenti
 	err := s.store.Pool().QueryRow(ctx, `
 		SELECT k.org_id::text, k.user_id::text, COALESCE(u.role, 'bot'), COALESCE(u.email, ''), COALESCE(u.oidc_roles, '{}')
 		FROM api_keys k
+		JOIN users creator ON creator.id = k.created_by
 		LEFT JOIN users u ON u.id = k.user_id
-		WHERE k.key_hash = $1 AND k.revoked_at IS NULL
+		WHERE k.key_hash = $1
+		  AND k.revoked_at IS NULL
+		  AND k.auth_generation = creator.auth_generation
 		LIMIT 1
 	`, hash).Scan(&orgID, &userID, &role, &email, &roles)
 	if err != nil {

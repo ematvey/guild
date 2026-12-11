@@ -2332,3 +2332,273 @@ func TestIntegrationCapabilityMatrixAndEnforcement(t *testing.T) {
 		t.Fatalf("expected upstream x-posthog-upstream-token='phx_alice_secret' (no Bearer prefix), got %q", gotHeader)
 	}
 }
+
+func TestLLMGatewayPersonalAPIKeysAndProtocols(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	// Mock OpenAI upstream supporting /chat/completions and /responses (JSON + SSE).
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer upstream-openai-secret" {
+			http.Error(w, "bad openai key", http.StatusUnauthorized)
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req["model"] != "gpt-4o-mini" {
+			http.Error(w, fmt.Sprintf("unexpected upstream model: %v", req["model"]), http.StatusBadRequest)
+			return
+		}
+		stream, _ := req["stream"].(bool)
+		switch r.URL.Path {
+		case "/chat/completions":
+			if stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi \"}}]}\n\n")
+				fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":50}}\n\n")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":      "cmpl-1",
+				"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "ok"}}},
+				"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 40},
+			})
+		case "/responses":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "resp-1",
+				"response": map[string]any{
+					"usage": map[string]any{"input_tokens": 300, "output_tokens": 80},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockOpenAI.Close)
+
+	// Mock Anthropic upstream verifying x-api-key + SSE message_start/message_delta token preservation.
+	mockAnthropic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") != "upstream-anthropic-secret" || r.Header.Get("anthropic-version") == "" {
+			http.Error(w, "bad anthropic headers", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/messages" {
+			http.NotFound(w, r)
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req["model"] != "claude-sonnet-4" {
+			http.Error(w, fmt.Sprintf("unexpected upstream model: %v", req["model"]), http.StatusBadRequest)
+			return
+		}
+		if stream, _ := req["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":400,\"output_tokens\":10}}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n")
+			// Simulate final message_delta carrying input_tokens=0 and total output_tokens=150:
+			// earlier positive input_tokens=400 MUST NOT be overwritten by 0.
+			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":0,\"output_tokens\":150}}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "msg-1",
+			"content": []map[string]any{{"type": "text", "text": "hello"}},
+			"usage":   map[string]any{"input_tokens": 250, "output_tokens": 60},
+		})
+	}))
+	t.Cleanup(mockAnthropic.Close)
+
+	if _, err := store.UpsertProvider(ctx, org.orgID, "openai", "openai", mockOpenAI.URL, "upstream-openai-secret"); err != nil {
+		t.Fatalf("upsert openai provider: %v", err)
+	}
+	if _, err := store.UpsertProvider(ctx, org.orgID, "anthropic", "anthropic", mockAnthropic.URL, "upstream-anthropic-secret"); err != nil {
+		t.Fatalf("upsert anthropic provider: %v", err)
+	}
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID: org.orgID, Model: "org-chat", Alias: "Org Chat", UpstreamModel: "gpt-4o-mini",
+		Provider: "openai", Enabled: true, ContextWindow: 128000,
+		PricePerMTokInUSD: 1.0, PricePerMTokOutUSD: 2.0,
+	}); err != nil {
+		t.Fatalf("upsert org-chat: %v", err)
+	}
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID: org.orgID, Model: "org-claude", Alias: "Org Claude", UpstreamModel: "claude-sonnet-4",
+		Provider: "anthropic", Enabled: true, ContextWindow: 200000,
+		PricePerMTokInUSD: 3.0, PricePerMTokOutUSD: 15.0,
+	}); err != nil {
+		t.Fatalf("upsert org-claude: %v", err)
+	}
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID: org.orgID, Model: "org-disabled", Alias: "Disabled", UpstreamModel: "gpt-4o",
+		Provider: "openai", Enabled: false, ContextWindow: 128000,
+	}); err != nil {
+		t.Fatalf("upsert org-disabled: %v", err)
+	}
+
+	const (
+		aliceRawKey   = "gk_aliceactive0000000000000000000000"
+		revokedRawKey = "gk_alicerevoked00000000000000000000"
+		staleGenKey   = "gk_bobstalegen0000000000000000000000"
+	)
+	if _, err := pool.Exec(ctx, `UPDATE users SET auth_generation = 2 WHERE id = $1`, org.bobID); err != nil {
+		t.Fatalf("bump bob generation: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO api_keys (id, org_id, created_by, user_id, name, prefix, key_hash, auth_generation, revoked_at)
+		VALUES
+		  ($1, $4, $5, $5, 'Alice CLI', 'gk_aliceac', $7, 0, NULL),
+		  ($2, $4, $5, $5, 'Alice Revoked', 'gk_alicere', $8, 0, now()),
+		  ($3, $4, $6, $6, 'Bob Stale Gen', 'gk_bobstal', $9, 1, NULL)
+	`,
+		crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(),
+		org.orgID, org.aliceID, org.bobID,
+		crypto.SHA256HexString(aliceRawKey),
+		crypto.SHA256HexString(revokedRawKey),
+		crypto.SHA256HexString(staleGenKey),
+	); err != nil {
+		t.Fatalf("seed api_keys: %v", err)
+	}
+
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "test-gw-key",
+		PublicOrigin: "https://guild.example.com",
+		DefaultOrgID: org.orgID,
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	})
+	gwSrv := httptest.NewServer(gw)
+	t.Cleanup(gwSrv.Close)
+
+	doReq := func(method, path string, headers map[string]string, body any) (int, []byte) {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			reader = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequestWithContext(ctx, method, gwSrv.URL+path, reader)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// 1. Auth rejections (revoked key, stale auth_generation key, bogus x-api-key).
+	for _, tc := range []struct {
+		name    string
+		path    string
+		method  string
+		headers map[string]string
+		body    any
+	}{
+		{"revoked bearer", "/v1/models", http.MethodGet, map[string]string{"Authorization": "Bearer " + revokedRawKey}, nil},
+		{"stale auth_generation bearer", "/v1/models", http.MethodGet, map[string]string{"Authorization": "Bearer " + staleGenKey}, nil},
+		{"bogus x-api-key", "/v1/messages", http.MethodPost, map[string]string{"x-api-key": "sk-not-guild"}, map[string]any{"model": "org-claude", "messages": []any{}}},
+	} {
+		st, raw := doReq(tc.method, tc.path, tc.headers, tc.body)
+		if st != http.StatusUnauthorized {
+			t.Fatalf("%s expected 401, got %d (%s)", tc.name, st, string(raw))
+		}
+	}
+
+	// 2. GET /v1/models and /openai/v1/models expose model wire IDs and display alias (excluding disabled routes).
+	for _, modPath := range []string{"/v1/models", "/openai/v1/models"} {
+		st, raw := doReq(http.MethodGet, modPath, map[string]string{"Authorization": "Bearer " + aliceRawKey}, nil)
+		if st != http.StatusOK {
+			t.Fatalf("GET %s expected 200, got %d (%s)", modPath, st, string(raw))
+		}
+		var out struct {
+			Data []struct {
+				ID    string `json:"id"`
+				Alias string `json:"alias"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("decode %s: %v", modPath, err)
+		}
+		if len(out.Data) != 2 || out.Data[0].ID != "org-chat" || out.Data[0].Alias != "Org Chat" || out.Data[1].ID != "org-claude" {
+			t.Fatalf("unexpected %s payload: %+v", modPath, out)
+		}
+	}
+
+	// 3. Disabled route rejected 404.
+	st, raw := doReq(http.MethodPost, "/v1/chat/completions", map[string]string{"Authorization": "Bearer " + aliceRawKey}, map[string]any{
+		"model":    "org-disabled",
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	if st != http.StatusNotFound {
+		t.Fatalf("expected 404 for disabled route, got %d (%s)", st, string(raw))
+	}
+
+	// 4. OpenAI /v1/chat/completions (non-streaming + SSE) and /v1/responses.
+	st, raw = doReq(http.MethodPost, "/v1/chat/completions", map[string]string{"Authorization": "Bearer " + aliceRawKey}, map[string]any{
+		"model": "org-chat", "messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("chat completions JSON failed: %d (%s)", st, string(raw))
+	}
+	st, raw = doReq(http.MethodPost, "/v1/chat/completions", map[string]string{"Authorization": "Bearer " + aliceRawKey}, map[string]any{
+		"model": "org-chat", "stream": true, "messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	if st != http.StatusOK || !strings.Contains(string(raw), "[DONE]") {
+		t.Fatalf("chat completions SSE failed: %d (%s)", st, string(raw))
+	}
+	st, raw = doReq(http.MethodPost, "/v1/responses", map[string]string{"Authorization": "Bearer " + aliceRawKey}, map[string]any{
+		"model": "org-chat", "input": "hello",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("/v1/responses failed: %d (%s)", st, string(raw))
+	}
+
+	// 5. Anthropic /v1/messages & /anthropic/v1/messages via x-api-key header (streaming + non-streaming).
+	st, raw = doReq(http.MethodPost, "/v1/messages", map[string]string{"x-api-key": aliceRawKey}, map[string]any{
+		"model": "org-claude", "stream": true, "messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	if st != http.StatusOK || !strings.Contains(string(raw), "message_delta") {
+		t.Fatalf("/v1/messages SSE failed: %d (%s)", st, string(raw))
+	}
+	st, raw = doReq(http.MethodPost, "/anthropic/v1/messages", map[string]string{"x-api-key": aliceRawKey}, map[string]any{
+		"model": "org-claude", "messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("/anthropic/v1/messages JSON failed: %d (%s)", st, string(raw))
+	}
+
+	// 6. Verify all 5 calls recorded usage_events attributed to Alice.
+	var totalReqs int
+	var sumIn, sumOut int64
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+		FROM usage_events
+		WHERE org_id = $1 AND user_id = $2 AND source = 'gateway'
+	`, org.orgID, org.aliceID).Scan(&totalReqs, &sumIn, &sumOut); err != nil {
+		t.Fatalf("query usage_events: %v", err)
+	}
+	// Expected tokens: 100+200+300+400+250 = 1250 in; 40+50+80+150+60 = 380 out.
+	if totalReqs != 5 || sumIn != 1250 || sumOut != 380 {
+		t.Fatalf("unexpected usage_events totals for Alice: reqs=%d in=%d out=%d", totalReqs, sumIn, sumOut)
+	}
+}

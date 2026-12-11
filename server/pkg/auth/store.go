@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -732,6 +733,64 @@ func (s *Store) RevokeUserAPIKey(ctx context.Context, userID, id string) error {
 		return errNotFound("api key not found")
 	}
 	return nil
+}
+
+// ValidateAPIKey validates a raw Guild API key (`gk_...` or `guild_...`),
+// verifying that the key is unrevoked and matches its creator's current auth_generation.
+func (s *Store) ValidateAPIKey(ctx context.Context, rawKey string) (*APIKeyIdentity, error) {
+	if !strings.HasPrefix(rawKey, "gk_") && !strings.HasPrefix(rawKey, "guild_") {
+		return nil, errUnauthorized("invalid api key")
+	}
+	hash := crypto.SHA256HexString(rawKey)
+	var id APIKeyIdentity
+	var userID *string
+	err := s.pool.QueryRow(ctx, `
+		SELECT k.id::text,
+		       k.org_id::text,
+		       k.user_id::text,
+		       COALESCE(u.role, 'bot'),
+		       COALESCE(u.email, ''),
+		       COALESCE(u.oidc_roles, '{}')
+		FROM api_keys k
+		JOIN users creator ON creator.id = k.created_by
+		LEFT JOIN users u ON u.id = k.user_id
+		WHERE k.key_hash = $1
+		  AND k.revoked_at IS NULL
+		  AND k.auth_generation = creator.auth_generation
+		LIMIT 1
+	`, hash).Scan(&id.KeyID, &id.OrgID, &userID, &id.Role, &id.Email, &id.Roles)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errUnauthorized("invalid or revoked api key")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if userID != nil {
+		id.UserID = *userID
+	}
+	id.IsBot = id.UserID == ""
+	if id.Roles == nil {
+		id.Roles = []string{}
+	}
+	if id.UserID != "" {
+		rows, terr := s.pool.Query(ctx, `
+			SELECT t.name
+			FROM teams t
+			JOIN team_members tm ON tm.team_id = t.id
+			WHERE t.org_id = $1::uuid AND tm.user_id = $2::uuid
+			ORDER BY t.name ASC
+		`, id.OrgID, id.UserID)
+		if terr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var teamName string
+				if rows.Scan(&teamName) == nil && teamName != "" {
+					id.Teams = append(id.Teams, teamName)
+				}
+			}
+		}
+	}
+	return &id, nil
 }
 
 // ListUsers returns the read-only org member directory.

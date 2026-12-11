@@ -40,6 +40,7 @@ const SECTION_DETAILS = {
   appearance: null,
   notifications: null,
   machine: null,
+  gateway: null,
   workspace: null,
   usage: null,
   profiles: entityDetailCodec,

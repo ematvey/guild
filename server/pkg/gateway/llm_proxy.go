@@ -43,17 +43,17 @@ func (p *LLMProxy) HandleModels(w http.ResponseWriter, r *http.Request, caller *
 	data := make([]map[string]any, 0, len(routes))
 	now := time.Now().Unix()
 	for _, rt := range routes {
-		id := rt.Alias
-		if id == "" {
-			id = rt.Model
-		}
-		data = append(data, map[string]any{
-			"id":             id,
+		item := map[string]any{
+			"id":             rt.Model,
 			"object":         "model",
 			"created":        now,
 			"owned_by":       "guild-gateway",
 			"context_window": rt.ContextWindow,
-		})
+		}
+		if rt.Alias != "" && rt.Alias != rt.Model {
+			item["alias"] = rt.Alias
+		}
+		data = append(data, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
@@ -92,8 +92,12 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 	if route.MonthlySpendLimitUSD != nil && *route.MonthlySpendLimitUSD > 0 {
 		spent, serr := p.store.MonthlySpendUSD(r.Context(), caller.OrgID, route.Model)
 		if serr == nil && spent >= *route.MonthlySpendLimitUSD {
+			modelLabel := route.Alias
+			if modelLabel == "" {
+				modelLabel = route.Model
+			}
 			writeJSONError(w, http.StatusTooManyRequests, "spend_limit_exceeded",
-				fmt.Sprintf("monthly spend limit ($%.2f) reached for model %q", *route.MonthlySpendLimitUSD, route.Alias))
+				fmt.Sprintf("monthly spend limit ($%.2f) reached for model %q", *route.MonthlySpendLimitUSD, modelLabel))
 			return
 		}
 	}
@@ -110,7 +114,7 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 		bodyBytes, _ = json.Marshal(payload)
 	}
 
-	upstreamURL := strings.TrimRight(baseURL, "/") + endpointPath
+	upstreamURL := normalizeProviderBaseURL(baseURL) + endpointPath
 	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upstreamURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "upstream_error", err.Error())
@@ -159,6 +163,7 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 
 	// Streaming SSE pass-through while observing usage chunks.
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(upResp.StatusCode)
 	flusher, _ := w.(http.Flusher)
 
@@ -175,10 +180,10 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 			raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 			if raw != "" && raw != "[DONE]" {
 				i, o := extractUsageFromJSON([]byte(raw))
-				if i != nil {
+				if i != nil && (*i > 0 || inTok == nil) {
 					inTok = i
 				}
-				if o != nil {
+				if o != nil && (*o > 0 || outTok == nil) {
 					outTok = o
 				}
 			}
@@ -205,6 +210,19 @@ func (p *LLMProxy) recordUsage(ctx context.Context, caller *CallerIdentity, rout
 	_ = p.store.RecordLLMUsage(context.WithoutCancel(ctx), caller.OrgID, caller.UserID, route.Provider, route.Model, inTok, outTok, cost)
 }
 
+func normalizeProviderBaseURL(baseURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	switch strings.ToLower(trimmed) {
+	case "https://api.openai.com",
+		"https://api.anthropic.com",
+		"https://openrouter.ai/api",
+		"https://api.groq.com/openai":
+		return trimmed + "/v1"
+	default:
+		return trimmed
+	}
+}
+
 func extractUsageFromJSON(raw []byte) (inTok, outTok *int64) {
 	var doc map[string]any
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -214,6 +232,8 @@ func extractUsageFromJSON(raw []byte) (inTok, outTok *int64) {
 	if !ok {
 		if msg, ok := doc["message"].(map[string]any); ok {
 			u, _ = msg["usage"].(map[string]any)
+		} else if resp, ok := doc["response"].(map[string]any); ok {
+			u, _ = resp["usage"].(map[string]any)
 		}
 	}
 	if u == nil {
@@ -222,6 +242,12 @@ func extractUsageFromJSON(raw []byte) (inTok, outTok *int64) {
 	if v, ok := numToInt64(u["prompt_tokens"]); ok {
 		inTok = &v
 	} else if v, ok := numToInt64(u["input_tokens"]); ok {
+		if cc, ok := numToInt64(u["cache_creation_input_tokens"]); ok {
+			v += cc
+		}
+		if cr, ok := numToInt64(u["cache_read_input_tokens"]); ok {
+			v += cr
+		}
 		inTok = &v
 	}
 	if v, ok := numToInt64(u["completion_tokens"]); ok {

@@ -857,8 +857,16 @@ func NewApp(
 			faroHandler.ServeHTTP(w, r)
 			return
 		}
-		if gwClient != nil && isPublicGatewayPath(r.URL.Path) {
-			gwClient.ProxyRequest(w, r, r.URL.Path, nil)
+		if isPublicGatewayPath(r.URL.Path) {
+			if gwClient == nil {
+				WriteError(w, http.StatusServiceUnavailable, "gateway_unavailable", "guild-gateway is not configured")
+				return
+			}
+			caller, handled := resolvePublicAPIKeyCaller(w, r, authStore)
+			if handled {
+				return
+			}
+			gwClient.ProxyRequest(w, r, normalizePublicGatewayPath(r.URL.Path), caller)
 			return
 		}
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
@@ -1161,6 +1169,11 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func bodyLimitMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && isPublicLLMGatewayPath(r.URL.Path) {
+			r.Body = http.MaxBytesReader(w, r.Body, 16*1024*1024)
+			next.ServeHTTP(w, r)
+			return
+		}
 		// Upload and internal MCP routes enforce their own specific body limits.
 		if r.Body != nil &&
 			!strings.HasSuffix(r.URL.Path, "/logo") &&

@@ -53,6 +53,7 @@ func NewClient(baseURL, internalKey, publicOrigin string) *Client {
 		return nil
 	}
 	rp := httputil.NewSingleHostReverseProxy(parsed)
+	rp.FlushInterval = -1
 	return &Client{
 		baseURL:      baseURL,
 		internalKey:  internalKey,

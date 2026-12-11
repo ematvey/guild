@@ -2760,7 +2760,7 @@ func (s *Store) MonthlySpendUSD(ctx context.Context, orgID, model string) (float
 		FROM usage_events
 		WHERE org_id = $1::uuid
 		  AND model = $2
-		  AND created_at >= date_trunc('month', now())
+		  AND created_at >= (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
 	`, orgID, model).Scan(&total)
 	return total, err
 }

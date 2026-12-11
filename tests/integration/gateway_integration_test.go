@@ -978,3 +978,246 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 		t.Fatalf("expected /mcp tools/list to immediately reflect write-through label ([GitLab Enterprise]), got %q", freshDesc)
 	}
 }
+
+func TestWorkUserLLMGatewayEndToEndWithAPIKey(t *testing.T) {
+	pool, connStr := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	masterKey, err := crypto.MasterKeyBytes(testMasterKeyHex)
+	if err != nil {
+		t.Fatalf("MasterKeyBytes: %v", err)
+	}
+
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer upstream-openai-secret" {
+			http.Error(w, "bad openai key", http.StatusUnauthorized)
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if stream, _ := req["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"stream-ok\"}}]}\n\n")
+			fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":500,\"completion_tokens\":250}}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "chatcmpl-int",
+			"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "json-ok"}}},
+			"usage":   map[string]any{"prompt_tokens": 1000, "completion_tokens": 500},
+		})
+	}))
+	defer mockOpenAI.Close()
+
+	mockAnthropic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") != "upstream-anthropic-secret" {
+			http.Error(w, "bad anthropic key", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":800,\"output_tokens\":10}}}\n\n")
+		fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":0,\"output_tokens\":200}}\n\n")
+	}))
+	defer mockAnthropic.Close()
+
+	oidcSrv := testutil.NewMockOIDCServer("guild-client", "guild-secret", testutil.MockOIDCProfile{
+		Subject:       "kc-llm-alice",
+		Email:         "alice@example.com",
+		EmailVerified: true,
+		Name:          "Alice Member",
+		Roles:         []string{},
+		Groups:        []string{"/engineering"},
+	})
+	defer oidcSrv.Close()
+
+	const internalKey = "test-llm-gateway-internal-key"
+	gwStore := gateway.NewStore(pool, masterKey)
+	gw := gateway.NewServer(gwStore, gateway.ServerConfig{
+		InternalKey: internalKey,
+		URLPolicy:   mcp.URLPolicy{AllowPrivate: true},
+	})
+	gwSrv := httptest.NewServer(gw)
+	defer gwSrv.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	guildPublicURL := "http://" + ln.Addr().String()
+
+	cfg := newTestConfig(connStr, guildPublicURL, oidcSrv)
+	cfg.GatewayURL = gwSrv.URL
+	cfg.GatewayInternalKey = internalKey
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: "0.9.0-llm-int", Commit: "0000001"},
+		pool,
+		s3.NewMemoryStore(),
+		masterKey,
+		nil,
+		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
+	)
+	orgID, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName)
+	if err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+	guildSrv := &httptest.Server{
+		Listener: ln,
+		Config:   &http.Server{Handler: app},
+	}
+	guildSrv.Start()
+	defer guildSrv.Close()
+
+	// Seed providers and model routes.
+	if _, err := gwStore.UpsertProvider(ctx, orgID, "openai", "openai", mockOpenAI.URL, "upstream-openai-secret"); err != nil {
+		t.Fatalf("UpsertProvider(openai): %v", err)
+	}
+	if _, err := gwStore.UpsertProvider(ctx, orgID, "anthropic", "anthropic", mockAnthropic.URL, "upstream-anthropic-secret"); err != nil {
+		t.Fatalf("UpsertProvider(anthropic): %v", err)
+	}
+	capUSD := 25.0
+	if _, err := gwStore.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID: orgID, Model: "org-default", Alias: "Org Default", UpstreamModel: "gpt-4o-mini",
+		Provider: "openai", Enabled: true, ContextWindow: 128000,
+		PricePerMTokInUSD: 2.0, PricePerMTokOutUSD: 4.0, MonthlySpendLimitUSD: &capUSD,
+	}); err != nil {
+		t.Fatalf("UpsertModelRoute(org-default): %v", err)
+	}
+	if _, err := gwStore.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID: orgID, Model: "org-claude", Alias: "Org Claude", UpstreamModel: "claude-sonnet-4",
+		Provider: "anthropic", Enabled: true, ContextWindow: 200000,
+		PricePerMTokInUSD: 3.0, PricePerMTokOutUSD: 15.0,
+	}); err != nil {
+		t.Fatalf("UpsertModelRoute(org-claude): %v", err)
+	}
+	if _, err := gwStore.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID: orgID, Model: "org-hidden", Alias: "Hidden", UpstreamModel: "gpt-3.5",
+		Provider: "openai", Enabled: false, ContextWindow: 16000,
+	}); err != nil {
+		t.Fatalf("UpsertModelRoute(org-hidden): %v", err)
+	}
+
+	// Sign in Alice as a non-admin Work user.
+	aliceTok, resp, loginBody := performOIDCLogin(t, guildSrv.URL, orgID)
+	if resp.StatusCode != http.StatusFound || aliceTok == "" {
+		t.Fatalf("alice login failed: %d %s", resp.StatusCode, loginBody)
+	}
+	_, aliceMe := doJSON(t, http.MethodGet, guildSrv.URL+"/api/v1/auth/me", aliceTok, nil)
+	aliceID := aliceMe["id"].(string)
+
+	workHeaders := map[string]string{"X-Guild-Client-Surface": "guild"}
+
+	// 1. Work Settings: GET /api/v1/models returns enabled models & metadata.
+	st, modelsOut, raw := doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/api/v1/models", aliceTok, workHeaders, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /api/v1/models (Work surface) failed: %d %s", st, raw)
+	}
+	modelIDs := modelsOut["models"].([]any)
+	if len(modelIDs) != 2 || modelIDs[0] != "org-claude" || modelIDs[1] != "org-default" {
+		t.Fatalf("unexpected GET /api/v1/models list: %+v", modelsOut)
+	}
+
+	// 2. Work Settings: create and list personal API key.
+	st, createdOut, raw := doJSONWithHeaders(t, http.MethodPost, guildSrv.URL+"/api/v1/api-keys", aliceTok, workHeaders, map[string]any{
+		"name": "Claude Code CLI",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("POST /api/v1/api-keys failed: %d %s", st, raw)
+	}
+	gkKey, _ := createdOut["plaintext"].(string)
+	keyID := createdOut["key"].(map[string]any)["id"].(string)
+	if !strings.HasPrefix(gkKey, "gk_") || keyID == "" {
+		t.Fatalf("unexpected created key payload: %s", raw)
+	}
+
+	st, listOut, raw := doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/api/v1/api-keys", aliceTok, workHeaders, nil)
+	if st != http.StatusOK || len(listOut["keys"].([]any)) != 1 {
+		t.Fatalf("GET /api/v1/api-keys failed: %d %s", st, raw)
+	}
+
+	// 3. Personal gk_... key works via guild-server /v1/* AND never works on browser management /api/v1/*.
+	st, _, raw = doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/api/v1/api-keys", gkKey, workHeaders, nil)
+	if st != http.StatusUnauthorized {
+		t.Fatalf("gk_ API key must be rejected 401 on /api/v1/api-keys, got %d (%s)", st, raw)
+	}
+
+	st, gwModels, raw := doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/v1/models", gkKey, nil, nil)
+	if st != http.StatusOK || len(gwModels["data"].([]any)) != 2 {
+		t.Fatalf("GET /v1/models with gk_ key failed: %d %s", st, raw)
+	}
+
+	// OpenAI non-streaming + streaming SSE through guild-server -> guild-gateway.
+	st, chatJSON, raw := doJSONWithHeaders(t, http.MethodPost, guildSrv.URL+"/v1/chat/completions", gkKey, nil, map[string]any{
+		"model":    "org-default",
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	if st != http.StatusOK || chatJSON["id"] != "chatcmpl-int" {
+		t.Fatalf("POST /v1/chat/completions JSON failed: %d %s", st, raw)
+	}
+
+	st, _, sseRaw := doJSONWithHeaders(t, http.MethodPost, guildSrv.URL+"/v1/chat/completions", gkKey, nil, map[string]any{
+		"model":    "org-default",
+		"stream":   true,
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	if st != http.StatusOK || !strings.Contains(sseRaw, "stream-ok") || !strings.Contains(sseRaw, "[DONE]") {
+		t.Fatalf("POST /v1/chat/completions SSE failed: %d %s", st, sseRaw)
+	}
+
+	// Anthropic Messages SSE via x-api-key through guild-server -> guild-gateway.
+	st, _, anthRaw := doJSONWithHeaders(t, http.MethodPost, guildSrv.URL+"/v1/messages", "", map[string]string{"x-api-key": gkKey}, map[string]any{
+		"model":    "org-claude",
+		"stream":   true,
+		"messages": []map[string]any{{"role": "user", "content": "hello"}},
+	})
+	if st != http.StatusOK || !strings.Contains(anthRaw, "message_delta") {
+		t.Fatalf("POST /v1/messages SSE with x-api-key failed: %d %s", st, anthRaw)
+	}
+
+	// 4. Verify attributed usage_events & Work personal usage summary GET /api/v1/me/usage.
+	var evCount int
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM usage_events
+		WHERE org_id = $1 AND user_id = $2 AND source = 'gateway'
+	`, orgID, aliceID).Scan(&evCount); err != nil || evCount != 3 {
+		t.Fatalf("expected 3 attributed gateway usage_events for Alice, got count=%d err=%v", evCount, err)
+	}
+
+	st, myUsage, raw := doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/api/v1/me/usage", aliceTok, workHeaders, nil)
+	if st != http.StatusOK || int(myUsage["month_requests"].(float64)) != 3 || int(myUsage["month_tokens"].(float64)) != 3250 {
+		t.Fatalf("unexpected GET /api/v1/me/usage summary: %d %s", st, raw)
+	}
+
+	// 5. Revoke key -> /v1/* immediately rejects with 401.
+	st, _, raw = doJSONWithHeaders(t, http.MethodDelete, guildSrv.URL+"/api/v1/api-keys/"+keyID, aliceTok, workHeaders, nil)
+	if st != http.StatusOK {
+		t.Fatalf("DELETE /api/v1/api-keys/{id} failed: %d %s", st, raw)
+	}
+	st, _, raw = doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/v1/models", gkKey, nil, nil)
+	if st != http.StatusUnauthorized {
+		t.Fatalf("expected revoked key on /v1/models to return 401, got %d (%s)", st, raw)
+	}
+	st, _, raw = doJSONWithHeaders(t, http.MethodPost, guildSrv.URL+"/v1/messages", "", map[string]string{"x-api-key": gkKey}, map[string]any{
+		"model":    "org-claude",
+		"messages": []map[string]any{{"role": "user", "content": "hello"}},
+	})
+	if st != http.StatusUnauthorized {
+		t.Fatalf("expected revoked x-api-key on /v1/messages to return 401, got %d (%s)", st, raw)
+	}
+
+	// 6. Without guild-gateway configured, /v1/* fails closed with 503 JSON (never 200 HTML).
+	noGWApp := httpapi.NewApp(newTestConfig(connStr, "http://127.0.0.1:0", nil), httpapi.BuildInfo{Version: "0.9.0", Commit: "0"}, pool, s3.NewMemoryStore(), masterKey, nil)
+	noGWSrv := httptest.NewServer(noGWApp)
+	defer noGWSrv.Close()
+	st, noGWOut, raw := doJSONWithHeaders(t, http.MethodPost, noGWSrv.URL+"/v1/chat/completions", gkKey, nil, map[string]any{"model": "org-default"})
+	if st != http.StatusServiceUnavailable || noGWOut["error"] == nil {
+		t.Fatalf("expected 503 JSON when gateway disabled, got %d %s", st, raw)
+	}
+}

@@ -166,6 +166,13 @@ func callerFromContext(ctx context.Context, pool *pgxpool.Pool) *gateway.CallerI
 	}
 }
 
+type availableModelRoute struct {
+	Model                string   `json:"model"`
+	Alias                string   `json:"alias"`
+	ContextWindow        int      `json:"context_window"`
+	MonthlySpendLimitUSD *float64 `json:"monthly_spend_limit_usd,omitempty"`
+}
+
 func registerGatewayAPIRoutes(
 	apiMux *http.ServeMux,
 	gwClient *gateway.Client,
@@ -176,6 +183,52 @@ func registerGatewayAPIRoutes(
 	notConfigured := func(w http.ResponseWriter) {
 		WriteError(w, http.StatusServiceUnavailable, "gateway_unavailable", "guild-gateway is not configured")
 	}
+
+	// Member-facing enabled gateway models catalog (for Work Settings & model pickers).
+	apiMux.Handle("GET /api/v1/models", requireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u := auth.UserFromContext(r.Context())
+		if u == nil {
+			WriteError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		models := []string{}
+		aliases := map[string]string{}
+		routes := []availableModelRoute{}
+		if pool != nil {
+			rows, err := pool.Query(r.Context(), `
+				SELECT model, COALESCE(alias, ''), COALESCE(context_window, 0), monthly_spend_limit_usd
+				FROM model_routes
+				WHERE org_id = $1::uuid AND enabled = true
+				ORDER BY model ASC
+			`, u.OrgID)
+			if err != nil {
+				WriteError(w, http.StatusInternalServerError, "internal", "failed to list models")
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var rt availableModelRoute
+				if err := rows.Scan(&rt.Model, &rt.Alias, &rt.ContextWindow, &rt.MonthlySpendLimitUSD); err != nil {
+					WriteError(w, http.StatusInternalServerError, "internal", "failed to list models")
+					return
+				}
+				models = append(models, rt.Model)
+				if rt.Alias != "" {
+					aliases[rt.Model] = rt.Alias
+				}
+				routes = append(routes, rt)
+			}
+			if err := rows.Err(); err != nil {
+				WriteError(w, http.StatusInternalServerError, "internal", "failed to list models")
+				return
+			}
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"models":  models,
+			"aliases": aliases,
+			"routes":  routes,
+		})
+	})))
 
 	// Admin Control Center Integrations, Catalog, Access Matrix, Audit, & LLM Gateway routes.
 	// surfaceMiddleware rewrites /api/v1/control/gateway/* -> /api/v1/gateway/* after admin check.
@@ -227,13 +280,71 @@ func registerGatewayAPIRoutes(
 	apiMux.Handle("/api/v1/connections/", memberConnectionsHandler)
 }
 
+func isPublicLLMGatewayPath(path string) bool {
+	switch path {
+	case "/v1/models", "/v1/chat/completions", "/v1/responses", "/v1/messages",
+		"/openai/v1/models", "/openai/v1/chat/completions", "/openai/v1/responses",
+		"/anthropic/v1/messages":
+		return true
+	}
+	return false
+}
+
+func normalizePublicGatewayPath(path string) string {
+	switch path {
+	case "/openai/v1/models":
+		return "/v1/models"
+	case "/openai/v1/chat/completions":
+		return "/v1/chat/completions"
+	case "/openai/v1/responses":
+		return "/v1/responses"
+	case "/anthropic/v1/messages":
+		return "/v1/messages"
+	default:
+		return path
+	}
+}
+
 func isPublicGatewayPath(path string) bool {
 	if path == "/oauth/mcp/callback" || path == "/mcp" || strings.HasPrefix(path, "/mcp/") {
 		return true
 	}
-	switch path {
-	case "/v1/models", "/v1/chat/completions", "/v1/responses", "/v1/messages":
-		return true
+	return isPublicLLMGatewayPath(path)
+}
+
+func resolvePublicAPIKeyCaller(
+	w http.ResponseWriter,
+	r *http.Request,
+	authStore *auth.Store,
+) (*gateway.CallerIdentity, bool) {
+	scheme, bearer, hasBearer := strings.Cut(r.Header.Get("Authorization"), " ")
+	var tok string
+	fromXAPIKey := false
+	if hasBearer && strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(bearer) != "" {
+		tok = strings.TrimSpace(bearer)
+	} else if xk := strings.TrimSpace(r.Header.Get("x-api-key")); xk != "" {
+		tok = xk
+		fromXAPIKey = true
 	}
-	return false
+	if !fromXAPIKey && !strings.HasPrefix(tok, "gk_") && !strings.HasPrefix(tok, "guild_") {
+		return nil, false
+	}
+	if authStore == nil {
+		WriteError(w, http.StatusUnauthorized, "unauthorized", "invalid or revoked api key")
+		return nil, true
+	}
+	id, err := authStore.ValidateAPIKey(r.Context(), tok)
+	if err != nil {
+		WriteError(w, http.StatusUnauthorized, "unauthorized", "invalid or revoked api key")
+		return nil, true
+	}
+	return &gateway.CallerIdentity{
+		OrgID:  id.OrgID,
+		UserID: id.UserID,
+		Email:  id.Email,
+		Role:   id.Role,
+		Teams:  id.Teams,
+		Roles:  id.Roles,
+		IsBot:  id.IsBot,
+	}, false
 }

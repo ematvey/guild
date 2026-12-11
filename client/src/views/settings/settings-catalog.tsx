@@ -1,4 +1,4 @@
-import { Bell, Building2, Cpu, Info, Palette, Plug, Sparkles, User, Users, UsersRound } from "lucide-react";
+import { Bell, Building2, Cpu, Info, KeyRound, Palette, Plug, Sparkles, User, Users, UsersRound } from "lucide-react";
 import { isAdminSection, type SettingsSectionId as SectionId } from "./section-nav";
 
 export interface SectionDef {
@@ -18,6 +18,7 @@ export const SETTINGS_SECTIONS: SectionDef[] = (
     { id: "account", label: "Account", icon: <User className="size-4" />, group: "user" },
     { id: "appearance", label: "Appearance", icon: <Palette className="size-4" />, group: "user" },
     { id: "notifications", label: "Notifications", icon: <Bell className="size-4" />, group: "user" },
+    { id: "gateway", label: "LLM Gateway", icon: <KeyRound className="size-4" />, group: "user" },
     { id: "mcp", label: "MCP servers", icon: <Plug className="size-4" />, group: "user" },
     { id: "machine", label: "Devices", icon: <Cpu className="size-4" />, group: "user" },
     { id: "about", label: "About", icon: <Info className="size-4" />, group: "user" },

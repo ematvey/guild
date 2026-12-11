@@ -106,5 +106,16 @@ describe("SettingsSectionPane", () => {
   it("marks every workspace section admin-only", () => {
     expect(SETTINGS_SECTIONS.filter((s) => s.group === "workspace").every((s) => s.admin)).toBe(true);
     expect(SETTINGS_SECTIONS.filter((s) => s.group === "user").some((s) => s.admin)).toBe(false);
+    expect(SETTINGS_SECTIONS.find((s) => s.id === "gateway")).toMatchObject({
+      group: "user",
+      admin: false,
+    });
+  });
+
+  it("renders LLM Gateway section for members without making admin requests", async () => {
+    pane("gateway", "member");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByRole("heading", { name: "LLM Gateway" })).toBeTruthy();
+    expect(adminRequests()).toEqual([]);
   });
 });
