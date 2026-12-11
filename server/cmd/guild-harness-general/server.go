@@ -32,10 +32,11 @@ const (
 	defaultHarnessID          = "general"
 	defaultContextWindow      = int32(128000)
 	guildInstructionsToken    = "{{GUILD_INSTRUCTIONS}}"
-	maxAgenticSteps           = 32
-	maxToolResultSummaryBytes = 16 * 1024
-	maxAttachmentFetchBytes   = 8 * 1024 * 1024
-	maxTextAttachmentBytes    = 128 * 1024
+	maxAgenticSteps                = 32
+	maxToolResultSummaryBytes      = 16 * 1024
+	maxAttachmentFetchBytes        = 8 * 1024 * 1024
+	maxTextAttachmentBytes         = 128 * 1024
+	defaultMaxCompletedTurnsInMem  = 16
 )
 
 // ServerConfig configures a HarnessServer instance.
@@ -49,31 +50,36 @@ type ServerConfig struct {
 	// DeferToolsThreshold controls automatic deferred MCP tool loading.
 	// Zero defaults to defaultDeferToolsThreshold (24); negative values disable deferral.
 	DeferToolsThreshold int
-	AuthHeader          string
-	Logger              *slog.Logger
+	// MaxCompletedTurnsInMemory bounds how many completed turns stay cached in memory
+	// after their journal is persisted to disk. Zero defaults to defaultMaxCompletedTurnsInMem (16).
+	MaxCompletedTurnsInMemory int
+	AuthHeader                string
+	Logger                    *slog.Logger
 }
 
 // HarnessServer implements guild.harness.v1.HarnessService natively with zero kagent dependencies.
 type HarnessServer struct {
 	harnesspb.UnimplementedHarnessServiceServer
 
-	harnessID            string
-	version              string
-	workspaceDir         string
-	disableSandboxTools  bool
-	defaultContextWindow int32
-	authHeader           string
-	store                *SessionStore
-	llm                  *LLMClient
-	mcp                  *MCPBridge
-	httpClient           *http.Client
-	logger               *slog.Logger
+	harnessID                 string
+	version                   string
+	workspaceDir              string
+	disableSandboxTools       bool
+	defaultContextWindow      int32
+	maxCompletedTurnsInMemory int
+	authHeader                string
+	store                     *SessionStore
+	llm                       *LLMClient
+	mcp                       *MCPBridge
+	httpClient                *http.Client
+	logger                    *slog.Logger
 
-	mu             sync.RWMutex
-	configured     bool
-	session        *PersistedSession
-	activatedTools map[string]bool
-	turns          map[string]*turnExecution
+	mu               sync.RWMutex
+	configured       bool
+	session          *PersistedSession
+	activatedTools   map[string]bool
+	turns            map[string]*turnExecution
+	completedTurnSeq uint64
 
 	turnMu sync.Mutex
 	bgWG   sync.WaitGroup
@@ -93,6 +99,10 @@ func NewHarnessServer(cfg ServerConfig) *HarnessServer {
 	deferThreshold := cfg.DeferToolsThreshold
 	if deferThreshold == 0 {
 		deferThreshold = defaultDeferToolsThreshold
+	}
+	maxCompletedInMem := cfg.MaxCompletedTurnsInMemory
+	if maxCompletedInMem <= 0 {
+		maxCompletedInMem = defaultMaxCompletedTurnsInMem
 	}
 	if strings.TrimSpace(cfg.AuthHeader) == "" {
 		cfg.AuthHeader = "placeholder"
@@ -117,12 +127,13 @@ func NewHarnessServer(cfg ServerConfig) *HarnessServer {
 		}
 	}
 	return &HarnessServer{
-		harnessID:            cfg.HarnessID,
-		version:              cfg.Version,
-		workspaceDir:         workspaceDir,
-		disableSandboxTools:  cfg.DisableSandboxTools,
-		defaultContextWindow: cfg.DefaultContextWindow,
-		authHeader:           cfg.AuthHeader,
+		harnessID:                 cfg.HarnessID,
+		version:                   cfg.Version,
+		workspaceDir:              workspaceDir,
+		disableSandboxTools:       cfg.DisableSandboxTools,
+		defaultContextWindow:      cfg.DefaultContextWindow,
+		maxCompletedTurnsInMemory: maxCompletedInMem,
+		authHeader:                cfg.AuthHeader,
 		store:                NewSessionStore(cfg.DataDir),
 		llm:                  NewLLMClient(cfg.AuthHeader),
 		mcp:                  NewMCPBridge(cfg.AuthHeader, deferThreshold, cfg.Logger),
@@ -499,11 +510,13 @@ func (s *HarnessServer) getOrStartTurn(turnID string, resumeAfterSeq uint64, run
 type turnExecution struct {
 	turnID string
 
-	mu      sync.Mutex
-	frames  []*harnesspb.ServerFrame
-	nextSeq uint64
-	done    bool
-	notify  chan struct{}
+	mu          sync.Mutex
+	frames      []*harnesspb.ServerFrame
+	nextSeq     uint64
+	done        bool
+	finishedAt  time.Time
+	finishedSeq uint64
+	notify      chan struct{}
 
 	cancelMu     sync.Mutex
 	cancelFn     context.CancelFunc
@@ -590,9 +603,10 @@ func (t *turnExecution) emit(frame *harnesspb.ServerFrame) uint64 {
 	return seq
 }
 
-func (t *turnExecution) finish(store *SessionStore) {
+func (t *turnExecution) finish(store *SessionStore) error {
 	t.mu.Lock()
 	t.done = true
+	t.finishedAt = time.Now().UTC()
 	snapshot := make([]*harnesspb.ServerFrame, len(t.frames))
 	copy(snapshot, t.frames)
 	close(t.notify)
@@ -600,7 +614,53 @@ func (t *turnExecution) finish(store *SessionStore) {
 	t.mu.Unlock()
 
 	if store != nil {
-		_ = store.SaveTurnJournal(t.turnID, snapshot)
+		return store.SaveTurnJournal(t.turnID, snapshot)
+	}
+	return nil
+}
+
+func (s *HarnessServer) finishTurn(t *turnExecution) {
+	if err := t.finish(s.store); err != nil {
+		s.logger.Warn("failed to persist turn journal; retaining turn in memory", "turn_id", t.turnID, "err", err)
+		return
+	}
+	s.mu.Lock()
+	s.completedTurnSeq++
+	seq := s.completedTurnSeq
+	t.mu.Lock()
+	t.finishedSeq = seq
+	t.mu.Unlock()
+	s.pruneCompletedTurnsLocked()
+	s.mu.Unlock()
+}
+
+func (s *HarnessServer) pruneCompletedTurnsLocked() {
+	if s.maxCompletedTurnsInMemory <= 0 {
+		return
+	}
+	type completedEntry struct {
+		turnID      string
+		finishedSeq uint64
+	}
+	var completed []completedEntry
+	for id, t := range s.turns {
+		t.mu.Lock()
+		done := t.done
+		seq := t.finishedSeq
+		t.mu.Unlock()
+		if done && seq > 0 {
+			completed = append(completed, completedEntry{turnID: id, finishedSeq: seq})
+		}
+	}
+	if len(completed) <= s.maxCompletedTurnsInMemory {
+		return
+	}
+	sort.Slice(completed, func(i, j int) bool {
+		return completed[i].finishedSeq < completed[j].finishedSeq
+	})
+	excess := len(completed) - s.maxCompletedTurnsInMemory
+	for i := 0; i < excess; i++ {
+		delete(s.turns, completed[i].turnID)
 	}
 }
 
@@ -941,7 +1001,7 @@ func sortedMapKeys(m map[string]bool) []string {
 }
 
 func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartTurn, traceHeaders map[string]string) {
-	defer turn.finish(s.store)
+	defer s.finishTurn(turn)
 
 	turnCtx, cancel := context.WithCancel(context.Background())
 	turn.setCancelFunc(cancel)
@@ -1208,7 +1268,7 @@ func appendCancelledToolResults(history []ChatMessage, remaining []LLMToolCall) 
 }
 
 func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.CompactSession, traceHeaders map[string]string) {
-	defer turn.finish(s.store)
+	defer s.finishTurn(turn)
 
 	turnCtx, cancel := context.WithCancel(context.Background())
 	turn.setCancelFunc(cancel)

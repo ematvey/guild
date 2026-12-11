@@ -3321,3 +3321,193 @@ func TestMCPBridgeAllowlistAndDenylistWildcardAndSeparatorMatching(t *testing.T)
 		t.Fatalf("expected 0 tools with deny-all sentinel, got %v", got)
 	}
 }
+
+func TestEvictCompletedTurnsFromMemoryAndReplayFromDisk(t *testing.T) {
+	var llmCalls atomic.Int32
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := llmCalls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		chunk := map[string]any{
+			"id":    fmt.Sprintf("chatcmpl-%d", n),
+			"model": "test-model",
+			"choices": []map[string]any{{
+				"index":         0,
+				"delta":         map[string]any{"content": fmt.Sprintf("reply-%d", n)},
+				"finish_reason": "stop",
+			}},
+		}
+		b, _ := json.Marshal(chunk)
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", b)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer llmSrv.Close()
+
+	dataDir := t.TempDir()
+	const cacheCap = 3
+	srv := NewHarnessServer(ServerConfig{
+		HarnessID:                 "general",
+		Version:                   "0.9.0-test",
+		DataDir:                   dataDir,
+		DefaultContextWindow:      128000,
+		MaxCompletedTurnsInMemory: cacheCap,
+		AuthHeader:                "placeholder",
+	})
+	grpcLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen grpc: %v", err)
+	}
+	grpcSrv := newGRPCServer(srv)
+	go func() { _ = grpcSrv.Serve(grpcLis) }()
+	t.Cleanup(func() {
+		srv.Shutdown(2 * time.Second)
+		grpcSrv.Stop()
+		_ = grpcLis.Close()
+	})
+
+	conn, err := grpc.NewClient(grpcLis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("dial grpc: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	client := harnesspb.NewHarnessServiceClient(conn)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if _, err := client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:      "evict-sess",
+		ModelRoute:     "test-model",
+		ModelProtocol:  harnesspb.ModelProtocol_MODEL_PROTOCOL_OPENAI_CHAT,
+		GatewayBaseUrl: llmSrv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	// Execute 6 turns — strictly exceeding MaxCompletedTurnsInMemory (3).
+	for i := 1; i <= 6; i++ {
+		turnID := fmt.Sprintf("turn-%d", i)
+		stream, err := client.RunTurn(ctx)
+		if err != nil {
+			t.Fatalf("RunTurn(%s): %v", turnID, err)
+		}
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{
+				StartTurn: &harnesspb.StartTurn{
+					TurnId:   turnID,
+					UserText: fmt.Sprintf("hello %d", i),
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send StartTurn(%s): %v", turnID, err)
+		}
+		var completed *harnesspb.TurnCompleted
+		for {
+			f, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("Recv(%s): %v", turnID, err)
+			}
+			if tc := f.GetTurnCompleted(); tc != nil {
+				completed = tc
+			}
+		}
+		if completed == nil || completed.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+			t.Fatalf("turn %s failed: %+v", turnID, completed)
+		}
+	}
+
+	// Wait briefly for background finishTurn goroutine to complete pruning.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.mu.RLock()
+		n := len(srv.turns)
+		srv.mu.RUnlock()
+		if n <= cacheCap {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	srv.mu.RLock()
+	inMemCount := len(srv.turns)
+	_, hasOldest := srv.turns["turn-1"]
+	_, hasNewest := srv.turns["turn-6"]
+	srv.mu.RUnlock()
+
+	if inMemCount != cacheCap {
+		t.Fatalf("expected in-memory completed turn cache to be bounded at %d, got %d", cacheCap, inMemCount)
+	}
+	if hasOldest {
+		t.Fatalf("expected oldest turn-1 to be evicted from in-memory cache")
+	}
+	if !hasNewest {
+		t.Fatalf("expected newest turn-6 to remain in in-memory cache")
+	}
+
+	callsBeforeReplay := llmCalls.Load()
+
+	// Replay evicted turn-1 via ResumeStream — must come from on-disk turn journal without re-running LLM.
+	resumeStream, err := client.ResumeStream(ctx, &harnesspb.ResumeStreamRequest{
+		TurnId:   "turn-1",
+		AfterSeq: 0,
+	})
+	if err != nil {
+		t.Fatalf("ResumeStream(turn-1): %v", err)
+	}
+	var replayed *harnesspb.TurnCompleted
+	for {
+		f, err := resumeStream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("ResumeStream Recv(turn-1): %v", err)
+		}
+		if tc := f.GetTurnCompleted(); tc != nil {
+			replayed = tc
+		}
+	}
+	if replayed == nil || replayed.GetFinalText() != "reply-1" {
+		t.Fatalf("expected evicted turn-1 replay FinalText=reply-1 from disk journal, got %+v", replayed)
+	}
+
+	// Also verify duplicate StartTurn for evicted turn-1 replays from disk without invoking the LLM again.
+	dupStream, err := client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn replay(turn-1): %v", err)
+	}
+	if err := dupStream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:   "turn-1",
+				UserText: "hello 1",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send dup StartTurn(turn-1): %v", err)
+	}
+	var dupCompleted *harnesspb.TurnCompleted
+	for {
+		f, err := dupStream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Recv dup(turn-1): %v", err)
+		}
+		if tc := f.GetTurnCompleted(); tc != nil {
+			dupCompleted = tc
+		}
+	}
+	if dupCompleted == nil || dupCompleted.GetFinalText() != "reply-1" {
+		t.Fatalf("expected duplicate StartTurn(turn-1) to replay reply-1 from disk, got %+v", dupCompleted)
+	}
+	if llmCalls.Load() != callsBeforeReplay {
+		t.Fatalf("expected 0 extra LLM calls on evicted turn replay, got %d", llmCalls.Load()-callsBeforeReplay)
+	}
+}

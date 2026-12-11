@@ -69,16 +69,6 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		rootChatID = parentTurn.cmd.ChatID
 	}
 
-	activeCount, err := r.store.CountActiveByParentChat(parentTurn.ctx, rootChatID)
-	if err != nil {
-		reject(fmt.Sprintf("check active subagent concurrency: %v", err))
-		return
-	}
-	if activeCount >= policy.MaxConcurrent {
-		reject(fmt.Sprintf("subagent max_concurrent limit (%d) reached", policy.MaxConcurrent))
-		return
-	}
-
 	rootTurnID := parentTurn.rootParentTurnID
 	if rootTurnID == "" && parentTurn.subagentRunID == "" {
 		rootTurnID = parentTurn.cmd.ID
@@ -95,17 +85,6 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	effectiveMaxTotal := policy.MaxTotalPerTurn
 	if parentTurn.maxTotalPerTurn > 0 && parentTurn.maxTotalPerTurn < effectiveMaxTotal {
 		effectiveMaxTotal = parentTurn.maxTotalPerTurn
-	}
-	if crypto.IsUUID(rootTurnID) {
-		totalCount, err := r.store.CountByParentTurn(parentTurn.ctx, rootTurnID)
-		if err != nil {
-			reject(fmt.Sprintf("check subagent turn quota: %v", err))
-			return
-		}
-		if totalCount >= effectiveMaxTotal {
-			reject(fmt.Sprintf("subagent max_total_per_turn limit (%d) reached", effectiveMaxTotal))
-			return
-		}
 	}
 
 	// Resolve target Profile (defaulting to parent Profile unless overridden).
@@ -167,8 +146,8 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	profID := targetProfile.ID
 	reqIDCopy := reqID
 
-	// 1. Idempotently insert subagent_runs row.
-	subRun, inserted, err := r.store.CreateSubagentRun(parentTurn.ctx, SubagentRunRow{
+	// 1. Atomically reserve quota and idempotently insert subagent_runs row in one transaction.
+	subRun, inserted, err := r.store.ReserveSubagentRun(parentTurn.ctx, SubagentRunRow{
 		OrgID:            parentTurn.cmd.OrgID,
 		ParentChatID:     rootChatID,
 		ParentTurnID:     parentTurnPtr,
@@ -183,9 +162,9 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		ModelRoute:       modelRoute,
 		ToolAllowlist:    effectiveAllowlist,
 		ToolDenylist:     effectiveDenylist,
-	})
+	}, rootTurnID, policy.MaxConcurrent, effectiveMaxTotal)
 	if err != nil {
-		reject(fmt.Sprintf("create subagent run: %v", err))
+		reject(err.Error())
 		return
 	}
 	if !inserted {
@@ -822,11 +801,28 @@ func (r *Runtime) runSubagentExecution(
 		errText = "subagent harness stream closed without TurnCompleted"
 	}
 
-	// Persist final assistant_message on child Thread transcript.
-	if r.threadsStore != nil && (finalOutput != "" || errText != "") {
+	// Persist final assistant_message (and publish any staged hosted output files) on child Thread transcript.
+	settleCtx := context.Background()
+	var stagedFiles []threads.AttachmentRow
+	if r.threadsStore != nil {
+		stagedFiles, _ = r.threadsStore.HostedFilesForCommand(settleCtx, childChatID, childCmdID)
+	}
+	outputChips := make([]threads.MessageAttachment, 0, len(stagedFiles))
+	outputIDs := make([]string, 0, len(stagedFiles))
+	for _, f := range stagedFiles {
+		outputIDs = append(outputIDs, f.ID)
+		outputChips = append(outputChips, threads.MessageAttachment{
+			ID:          f.ID,
+			Filename:    f.Filename,
+			ContentType: f.ContentType,
+			SizeBytes:   f.SizeBytes,
+			Modality:    threads.ModalityOf(f.ContentType),
+		})
+	}
+	if r.threadsStore != nil && (finalOutput != "" || len(outputChips) > 0 || errText != "") {
 		evID := RuntimeEventID("subagent-result:" + subRunID)
-		if finalStatus == "failed" && finalOutput == "" {
-			_, _, _ = r.threadsStore.AppendEvent(context.Background(), childChatID, evID, "turn_error", map[string]any{
+		if finalStatus == "failed" && finalOutput == "" && len(outputChips) == 0 {
+			_, _, _ = r.threadsStore.AppendEvent(settleCtx, childChatID, evID, "turn_error", map[string]any{
 				"type":    "turn_error",
 				"message": errText,
 			})
@@ -842,13 +838,33 @@ func (r *Runtime) runSubagentExecution(
 			if maxStep > 0 {
 				finalStep = maxStep + 1
 			}
-			_, _, _ = r.threadsStore.AppendEvent(context.Background(), childChatID, evID, "assistant_message", map[string]any{
+			ev := map[string]any{
 				"type":   "assistant_message",
 				"turn":   childTurnNum,
 				"step":   finalStep,
 				"blocks": blocks,
 				"model":  usage.Model,
-			})
+			}
+			if errText != "" {
+				ev["error"] = errText
+			}
+			if len(outputChips) > 0 {
+				ev["attachments"] = outputChips
+			}
+			evBytes, _ := json.Marshal(ev)
+			if err := db.WithTx(settleCtx, r.store.Pool(), func(tx pgx.Tx) error {
+				if _, _, err := threads.AppendEventTx(settleCtx, tx, childChatID, evID, "assistant_message", evBytes); err != nil {
+					return err
+				}
+				if len(outputIDs) > 0 {
+					if err := threads.PublishHostedFilesTx(settleCtx, tx, childChatID, childCmdID, evID, outputIDs); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				r.logger.Error("persist subagent assistant_message failed", "subagent_run_id", subRunID, "child_chat_id", childChatID, "err", err)
+			}
 		}
 	}
 

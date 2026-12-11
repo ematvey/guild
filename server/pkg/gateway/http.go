@@ -323,8 +323,8 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 			clientID, _ = claims["clientId"].(string)
 		}
 		preferredUsername, _ := claims["preferred_username"].(string)
-		roles := auth.ExtractAllRoles(s.cfg.OIDCRolesClaim, claims)
-		teams, _ := auth.ExtractGroups(s.cfg.OIDCGroupsClaim, claims)
+		roles, hasRolesClaim := auth.ExtractAllRolesWithPresence(s.cfg.OIDCRolesClaim, claims)
+		teams, hasGroupsClaim := auth.ExtractGroups(s.cfg.OIDCGroupsClaim, claims)
 		orgID := s.defaultOrgID(r.Context())
 
 		// Detect Keycloak client_credentials workload tokens (service accounts without human email).
@@ -357,10 +357,13 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 			return nil, errors.New("oidc identity is not bound to a guild user")
 		}
 		orgID = boundOrgID
-		if len(teams) == 0 && userID != "" && orgID != "" {
+		// Only fall back to stored DB memberships/roles when the verified OIDC token
+		// omitted the corresponding claim; an explicitly empty claim (e.g. "roles": []
+		// or "groups": []) is authoritative and must not restore revoked access.
+		if !hasGroupsClaim && userID != "" && orgID != "" {
 			teams, _ = s.store.MemberTeams(r.Context(), orgID, userID)
 		}
-		if len(roles) == 0 && userID != "" && orgID != "" {
+		if !hasRolesClaim && userID != "" && orgID != "" {
 			roles, _ = s.store.MemberOIDCRoles(r.Context(), orgID, userID)
 		}
 		return &CallerIdentity{

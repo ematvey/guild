@@ -3881,3 +3881,154 @@ func TestDirectOIDCRequiresBoundIssuerAndSubjectNoEmailFallback(t *testing.T) {
 		t.Fatalf("expected no additional upstream calls when issuer mismatches, got %d", personalCalls.Load())
 	}
 }
+
+func TestDirectOIDCPreservesExplicitlyEmptyRolesAndGroups(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+
+	// Bind Alice to (iss, "sub-alice") and give her previously stored DB OIDC roles.
+	// Note: seedGatewayTestOrg already places Alice in the "engineering" DB team.
+	if _, err := pool.Exec(ctx, `
+		UPDATE users
+		SET oidc_issuer = $2, oidc_subject = $3, oidc_roles = ARRAY['mcp:slack']
+		WHERE id = $1::uuid
+	`, org.aliceID, iss, "sub-alice"); err != nil {
+		t.Fatalf("bind alice oidc identity: %v", err)
+	}
+
+	slackMCP, _ := startMockUpstreamMCP(t, "Authorization", "Bearer shared-secret")
+	enabledTrue := true
+
+	// Role-gated integration ("mcp:slack") and team-gated integration ("engineering").
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "slack",
+		Kind:    "custom",
+		Label:   "Slack",
+		Mode:    "shared",
+		URL:     slackMCP.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name:         "default",
+			Label:        "Slack Default",
+			Enabled:      &enabledTrue,
+			AudienceMode: "roles",
+			AllowedRoles: []string{"mcp:slack"},
+			Ceiling:      "read",
+			Secrets:      map[string]string{"Authorization": "Bearer shared-secret"},
+		}},
+	}); err != nil {
+		t.Fatalf("upsert slack: %v", err)
+	}
+	if err := store.UpdateProbeResult(ctx, org.orgID, "slack", "ok", "", []gateway.DiscoveredTool{
+		{Name: "list_channels", Description: "List Slack channels", Class: "read"},
+	}); err != nil {
+		t.Fatalf("probe slack: %v", err)
+	}
+
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:        org.orgID,
+		Name:         "engdocs",
+		Kind:         "custom",
+		Label:        "Eng Docs",
+		Mode:         "shared",
+		URL:          slackMCP.URL,
+		Enabled:      true,
+		AudienceMode: "team",
+		TeamGrants: map[string]gateway.TeamGrant{
+			"engineering": {Ceiling: "read"},
+		},
+		Secrets: map[string]string{"Authorization": "Bearer shared-secret"},
+	}); err != nil {
+		t.Fatalf("upsert engdocs: %v", err)
+	}
+	if err := store.UpdateProbeResult(ctx, org.orgID, "engdocs", "ok", "", []gateway.DiscoveredTool{
+		{Name: "read_doc", Description: "Read doc", Class: "read"},
+	}); err != nil {
+		t.Fatalf("probe engdocs: %v", err)
+	}
+
+	gwSrv := httptest.NewServer(gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "gw-oidc-empty-claims-key",
+		PublicOrigin: "http://localhost",
+		OIDCIssuer:   iss,
+		OIDCJWKSURL:  jwksURL,
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	}))
+	t.Cleanup(gwSrv.Close)
+
+	listTools := func(jwt string) []string {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": map[string]any{}})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/mcp", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+jwt)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /mcp: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for tools/list, got %d", resp.StatusCode)
+		}
+		var out struct {
+			Result struct {
+				Tools []struct {
+					Name string `json:"name"`
+				} `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode tools/list: %v", err)
+		}
+		names := make([]string, 0, len(out.Result.Tools))
+		for _, tool := range out.Result.Tools {
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+
+	// 1. Explicitly empty top-level "roles": [] and "groups": [] MUST NOT fall back to DB roles/teams.
+	emptyTopLevelJWT := signToken(map[string]any{
+		"sub":    "sub-alice",
+		"email":  "alice@example.com",
+		"roles":  []string{},
+		"groups": []string{},
+	})
+	if tools := listTools(emptyTopLevelJWT); len(tools) != 0 {
+		t.Fatalf("expected 0 tools when JWT has explicit empty roles/groups, got %v", tools)
+	}
+
+	// 2. Explicitly empty "realm_access.roles": [] and "groups": [] MUST also not fall back to DB.
+	emptyRealmAccessJWT := signToken(map[string]any{
+		"sub":          "sub-alice",
+		"email":        "alice@example.com",
+		"realm_access": map[string]any{"roles": []string{}},
+		"groups":       []string{},
+	})
+	if tools := listTools(emptyRealmAccessJWT); len(tools) != 0 {
+		t.Fatalf("expected 0 tools when JWT has explicit empty realm_access.roles/groups, got %v", tools)
+	}
+
+	// 3. When JWT omits roles and groups claims completely, DB fallback still grants access.
+	omittedClaimsJWT := signToken(map[string]any{
+		"sub":   "sub-alice",
+		"email": "alice@example.com",
+	})
+	tools := listTools(omittedClaimsJWT)
+	if len(tools) != 2 {
+		t.Fatalf("expected 2 tools when JWT omits roles/groups claims (DB fallback), got %v", tools)
+	}
+}

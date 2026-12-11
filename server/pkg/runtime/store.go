@@ -910,9 +910,16 @@ func scanSubagentRunRow(row pgx.Row) (*SubagentRunRow, error) {
 	return &r, nil
 }
 
-// CreateSubagentRun inserts a subagent_runs row idempotently per (parent_turn_id, request_id).
+// ReserveSubagentRun atomically checks idempotency, enforces max_concurrent and
+// max_total_per_turn quotas under a transaction-scoped advisory lock keyed on
+// ParentChatID, and inserts the subagent_runs row inside a single transaction.
 // Returns (row, inserted, err).
-func (s *Store) CreateSubagentRun(ctx context.Context, in SubagentRunRow) (*SubagentRunRow, bool, error) {
+func (s *Store) ReserveSubagentRun(
+	ctx context.Context,
+	in SubagentRunRow,
+	rootTurnID string,
+	maxConcurrent, maxTotalPerTurn int,
+) (*SubagentRunRow, bool, error) {
 	if in.ID == "" {
 		in.ID = crypto.UUIDv7()
 	}
@@ -929,6 +936,15 @@ func (s *Store) CreateSubagentRun(ctx context.Context, in SubagentRunRow) (*Suba
 	var out *SubagentRunRow
 	var inserted bool
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended('subagent_quota:' || $1, 0))`,
+			in.ParentChatID,
+		); err != nil {
+			return err
+		}
+
+		// 1. Idempotency check first so replays of already-accepted spawns succeed
+		// even if the quota has subsequently been reached.
 		if in.ParentTurnID != nil && *in.ParentTurnID != "" && in.RequestID != nil && *in.RequestID != "" {
 			existing, err := scanSubagentRunRow(tx.QueryRow(ctx, fmt.Sprintf(`
 				SELECT %s FROM subagent_runs
@@ -957,6 +973,68 @@ func (s *Store) CreateSubagentRun(ctx context.Context, in SubagentRunRow) (*Suba
 			}
 		}
 
+		// 2. Enforce active concurrency limit for this thread tree.
+		if maxConcurrent > 0 {
+			var activeCount int
+			if err := tx.QueryRow(ctx, `
+				SELECT COUNT(*) FROM subagent_runs
+				WHERE parent_chat_id = $1::uuid AND status IN ('spawning', 'running', 'waiting_approval')
+			`, in.ParentChatID).Scan(&activeCount); err != nil {
+				return fmt.Errorf("check active subagent concurrency: %w", err)
+			}
+			if activeCount >= maxConcurrent {
+				return fmt.Errorf("subagent max_concurrent limit (%d) reached", maxConcurrent)
+			}
+		}
+
+		// 3. Enforce recursive total-per-turn limit across direct children and nested descendants.
+		resolvedRootTurnID := strings.TrimSpace(rootTurnID)
+		if resolvedRootTurnID == "" && in.ParentTurnID != nil {
+			resolvedRootTurnID = strings.TrimSpace(*in.ParentTurnID)
+		}
+		if resolvedRootTurnID == "" && in.ParentSubagentID != nil && *in.ParentSubagentID != "" {
+			var found *string
+			rerr := tx.QueryRow(ctx, `
+				WITH RECURSIVE lineage AS (
+					SELECT id, parent_turn_id, parent_subagent_id
+					FROM subagent_runs
+					WHERE id = $1::uuid
+					UNION ALL
+					SELECT sr.id, sr.parent_turn_id, sr.parent_subagent_id
+					FROM subagent_runs sr
+					JOIN lineage l ON sr.id = l.parent_subagent_id
+				)
+				SELECT parent_turn_id::text
+				FROM lineage
+				WHERE parent_turn_id IS NOT NULL
+				LIMIT 1
+			`, *in.ParentSubagentID).Scan(&found)
+			if rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {
+				return fmt.Errorf("resolve root parent turn: %w", rerr)
+			}
+			if found != nil {
+				resolvedRootTurnID = strings.TrimSpace(*found)
+			}
+		}
+		if maxTotalPerTurn > 0 && crypto.IsUUID(resolvedRootTurnID) {
+			var totalCount int
+			if err := tx.QueryRow(ctx, `
+				WITH RECURSIVE turn_tree AS (
+					SELECT id FROM subagent_runs WHERE parent_turn_id = $1::uuid
+					UNION ALL
+					SELECT sr.id
+					FROM subagent_runs sr
+					JOIN turn_tree tt ON sr.parent_subagent_id = tt.id
+				)
+				SELECT COUNT(*) FROM turn_tree
+			`, resolvedRootTurnID).Scan(&totalCount); err != nil {
+				return fmt.Errorf("check subagent turn quota: %w", err)
+			}
+			if totalCount >= maxTotalPerTurn {
+				return fmt.Errorf("subagent max_total_per_turn limit (%d) reached", maxTotalPerTurn)
+			}
+		}
+
 		if in.ToolDenylist == nil {
 			in.ToolDenylist = []string{}
 		}
@@ -981,6 +1059,12 @@ func (s *Store) CreateSubagentRun(ctx context.Context, in SubagentRunRow) (*Suba
 		return nil
 	})
 	return out, inserted, err
+}
+
+// CreateSubagentRun inserts a subagent_runs row idempotently per (parent_turn_id, request_id).
+// Returns (row, inserted, err).
+func (s *Store) CreateSubagentRun(ctx context.Context, in SubagentRunRow) (*SubagentRunRow, bool, error) {
+	return s.ReserveSubagentRun(ctx, in, "", 0, 0)
 }
 
 // GetSubagentRun loads one subagent_runs row by id.

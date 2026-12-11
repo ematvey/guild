@@ -19,7 +19,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/config"
@@ -6672,5 +6674,309 @@ func TestSubagentReceivesAssembledTurnInstructions(t *testing.T) {
 	want := "# Dynamic Skill Instructions\nTask: Audit checkout service"
 	if got != want {
 		t.Fatalf("expected child subagent TurnInstructions=%q, got %q", want, got)
+	}
+}
+
+func TestReserveSubagentRunAtomicConcurrentQuota(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	rootTurnID := crypto.UUIDv7()
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id, kind, profile_id)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{"content":"parent prompt"}'::jsonb, '{"user_message":"parent prompt"}'::jsonb, 'running', $5, $1, 'user_message', $6::uuid)
+	`, rootTurnID, f.orgID, f.alice.ID, chat.ID, crypto.UUIDv7(), f.profile.ID); err != nil {
+		t.Fatalf("insert root turn_command: %v", err)
+	}
+
+	// 1. Concurrent siblings competing for max_concurrent = 1 must strictly allow only 1 reservation.
+	const workers = 6
+	startCh := make(chan struct{})
+	var wg sync.WaitGroup
+	var succeeded atomic.Int32
+	var quotaErrs atomic.Int32
+	for i := 0; i < workers; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startCh
+			reqID := fmt.Sprintf("conc-req-%d", i)
+			pt := rootTurnID
+			_, inserted, rerr := f.store.ReserveSubagentRun(ctx, runtime.SubagentRunRow{
+				OrgID:        f.orgID,
+				ParentChatID: chat.ID,
+				ParentTurnID: &pt,
+				RequestID:    &reqID,
+				Role:         "Worker",
+				Prompt:       "work",
+				Mode:         "sync",
+				Depth:        1,
+				Status:       "spawning",
+			}, rootTurnID, 1, 10)
+			if rerr == nil && inserted {
+				succeeded.Add(1)
+			} else if rerr != nil && strings.Contains(rerr.Error(), "max_concurrent") {
+				quotaErrs.Add(1)
+			} else {
+				t.Errorf("unexpected reservation outcome: inserted=%v err=%v", inserted, rerr)
+			}
+		}()
+	}
+	close(startCh)
+	wg.Wait()
+
+	if succeeded.Load() != 1 || quotaErrs.Load() != workers-1 {
+		t.Fatalf("max_concurrent=1 race: expected 1 success and %d quota errors, got %d / %d",
+			workers-1, succeeded.Load(), quotaErrs.Load())
+	}
+
+	// 2. Concurrent siblings competing for max_total_per_turn = 2 (with 1 already created above)
+	// must allow strictly 1 more reservation (total 2).
+	startCh2 := make(chan struct{})
+	var succeeded2 atomic.Int32
+	var totalQuotaErrs atomic.Int32
+	for i := 0; i < workers; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startCh2
+			reqID := fmt.Sprintf("total-req-%d", i)
+			pt := rootTurnID
+			_, inserted, rerr := f.store.ReserveSubagentRun(ctx, runtime.SubagentRunRow{
+				OrgID:        f.orgID,
+				ParentChatID: chat.ID,
+				ParentTurnID: &pt,
+				RequestID:    &reqID,
+				Role:         "Worker",
+				Prompt:       "work",
+				Mode:         "sync",
+				Depth:        1,
+				Status:       "spawning",
+			}, rootTurnID, 10, 2)
+			if rerr == nil && inserted {
+				succeeded2.Add(1)
+			} else if rerr != nil && strings.Contains(rerr.Error(), "max_total_per_turn") {
+				totalQuotaErrs.Add(1)
+			} else {
+				t.Errorf("unexpected total-turn reservation outcome: inserted=%v err=%v", inserted, rerr)
+			}
+		}()
+	}
+	close(startCh2)
+	wg.Wait()
+
+	if succeeded2.Load() != 1 || totalQuotaErrs.Load() != workers-1 {
+		t.Fatalf("max_total_per_turn=2 race: expected 1 more success and %d quota errors, got %d / %d",
+			workers-1, succeeded2.Load(), totalQuotaErrs.Load())
+	}
+}
+
+func TestSubagentPublishesStagedHostedFiles(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var stagedAttachmentID atomic.Value
+	var childChatIDVal atomic.Value
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		turnID := st.GetTurnId()
+		if st.GetUserText() == "Generate CSV report only" {
+			// Stage a hosted output file for this child turn command, then complete with empty text.
+			var cChatID string
+			if err := f.pool.QueryRow(ctx, `SELECT chat_id::text FROM turn_commands WHERE id = $1::uuid`, turnID).Scan(&cChatID); err != nil {
+				return fmt.Errorf("lookup child chat_id: %w", err)
+			}
+			childChatIDVal.Store(cChatID)
+			attID := crypto.UUIDv7()
+			if _, err := f.pool.Exec(ctx, `
+				INSERT INTO attachments
+				  (id, org_id, chat_id, filename, content_type, size_bytes, object_key, author_kind, author_id, hosted_command_id)
+				VALUES ($1::uuid, $2::uuid, $3::uuid, 'report.csv', 'text/csv', 42, 'hosted/report.csv', 'agent', $4::uuid, $5::uuid)
+			`, attID, f.orgID, cChatID, f.alice.ID, turnID); err != nil {
+				return fmt.Errorf("stage hosted file: %w", err)
+			}
+			stagedAttachmentID.Store(attID)
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "",
+					},
+				},
+			})
+		}
+
+		// Parent spawns sync child subagent.
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: turnID,
+			Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+				SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+					RequestId: "req-file-1",
+					Role:      "Exporter",
+					Prompt:    "Generate CSV report only",
+					Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if upd := cf.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
+				break
+			}
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: turnID,
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "parent done",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Produce file-only subagent report",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	attID, _ := stagedAttachmentID.Load().(string)
+	cChatID, _ := childChatIDVal.Load().(string)
+	if attID == "" || cChatID == "" {
+		t.Fatalf("expected child subagent to stage file, got attID=%q childChatID=%q", attID, cChatID)
+	}
+
+	// Verify attachment is published (event_id populated) and linked to child assistant_message with attachments chip.
+	var publishedEventID *string
+	if err := f.pool.QueryRow(ctx, `SELECT event_id::text FROM attachments WHERE id = $1::uuid`, attID).Scan(&publishedEventID); err != nil {
+		t.Fatalf("query attachment event_id: %v", err)
+	}
+	if publishedEventID == nil || *publishedEventID == "" {
+		t.Fatalf("expected staged child hosted file to be published with non-empty event_id")
+	}
+
+	var payloadRaw []byte
+	var evType string
+	if err := f.pool.QueryRow(ctx, `SELECT type, payload FROM thread_events WHERE id = $1::uuid`, *publishedEventID).Scan(&evType, &payloadRaw); err != nil {
+		t.Fatalf("query child assistant_message event: %v", err)
+	}
+	if evType != "assistant_message" {
+		t.Fatalf("expected event type assistant_message, got %q", evType)
+	}
+	var payload struct {
+		Attachments []threads.MessageAttachment `json:"attachments"`
+	}
+	if err := json.Unmarshal(payloadRaw, &payload); err != nil {
+		t.Fatalf("unmarshal assistant_message payload: %v", err)
+	}
+	if len(payload.Attachments) != 1 || payload.Attachments[0].ID != attID || payload.Attachments[0].Filename != "report.csv" {
+		t.Fatalf("expected child assistant_message to include report.csv attachment chip, got %+v", payload.Attachments)
+	}
+}
+
+func TestManualCompactionConfiguresResumedHarnessBeforeCompact(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var requireConfigure atomic.Bool
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		if cs := first.GetCompactSession(); cs != nil {
+			f.harnessSrv.mu.Lock()
+			configured := len(f.harnessSrv.configs) > 0
+			f.harnessSrv.mu.Unlock()
+			if requireConfigure.Load() && !configured {
+				return status.Error(codes.FailedPrecondition, "session_not_configured")
+			}
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: cs.GetTurnId(),
+				Event: &harnesspb.ServerFrame_CompactionCompleted{
+					CompactionCompleted: &harnesspb.CompactionCompleted{
+						Compacted:    true,
+						Summary:      "Compacted after resume",
+						TokensBefore: 12000,
+						TokensAfter:  1200,
+					},
+				},
+			})
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: cs.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "Compacted after resume",
+					},
+				},
+			})
+		}
+		st := first.GetStartTurn()
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "initial reply",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "seed session",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Simulate an actor resume / harness restart where in-memory ConfigureSession state was lost.
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.configs = nil
+	f.harnessSrv.mu.Unlock()
+	requireConfigure.Store(true)
+
+	res, err := f.rt.Compact(ctx, f.orgID, f.alice.ID, chat.ID)
+	if err != nil {
+		t.Fatalf("Compact after harness restart failed: %v", err)
+	}
+	if !res.Compacted || res.Status != "compacted" || res.BeforeTokens == nil || *res.BeforeTokens != 12000 || res.AfterTokens == nil || *res.AfterTokens != 1200 {
+		t.Fatalf("unexpected compaction result: %+v", res)
+	}
+
+	f.harnessSrv.mu.Lock()
+	cfgCount := len(f.harnessSrv.configs)
+	f.harnessSrv.mu.Unlock()
+	if cfgCount == 0 {
+		t.Fatalf("expected Compact to call ConfigureSession before CompactSession")
 	}
 }

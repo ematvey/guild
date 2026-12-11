@@ -1181,6 +1181,9 @@ func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*t
 
 	// Ensure Actor is awake before dialing.
 	if info, err := r.subMgr.GetActor(ctx, atespace, actorName); err == nil && info != nil {
+		if actorUID == "" && strings.TrimSpace(info.UID) != "" {
+			actorUID = strings.TrimSpace(info.UID)
+		}
 		if info.State == ateapipb.ActorState_ACTOR_STATE_CRASHED {
 			_ = r.subMgr.RevertActor(ctx, atespace, actorName)
 			_, _ = r.subMgr.ResumeActor(ctx, atespace, actorName)
@@ -1195,6 +1198,13 @@ func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*t
 	}
 	turnID := crypto.UUIDv7()
 	dialCtx = r.withTraceMetadata(dialCtx, turnID)
+
+	// Re-apply idempotent session configuration before manual compaction so a
+	// resumed or restarted harness has its model route and persisted session loaded.
+	cfgReq := r.buildConfigureSessionRequest(ctx, orgID, chatID, actorUID, profile, harness, 0)
+	if _, err := client.ConfigureSession(dialCtx, cfgReq); err != nil {
+		return nil, fmt.Errorf("configure harness session for compaction: %w", err)
+	}
 
 	stream, err := client.RunTurn(dialCtx)
 	if err != nil {

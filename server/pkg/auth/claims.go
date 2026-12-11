@@ -141,12 +141,24 @@ func ParseAccessTokenClaims(oidcCfg *config.OIDCConfig, token, expectedSub strin
 // and userinfo claims. It checks rolesClaim (default "realm_access.roles"), top-level "roles",
 // "realm_access.roles", and "resource_access.<client>.roles" if present.
 func ExtractAllRoles(rolesClaim string, sources ...map[string]any) []string {
+	roles, _ := ExtractAllRolesWithPresence(rolesClaim, sources...)
+	return roles
+}
+
+// ExtractAllRolesWithPresence extracts, deduplicates, and sorts all OIDC roles from token claims
+// and reports whether any recognized roles claim was explicitly present (even if empty).
+func ExtractAllRolesWithPresence(rolesClaim string, sources ...map[string]any) ([]string, bool) {
 	if rolesClaim == "" {
 		rolesClaim = config.DefaultOIDCRolesClaim
 	}
 	seen := make(map[string]struct{})
 	roles := make([]string, 0)
+	foundClaim := false
 	add := func(raw any) {
+		if raw == nil {
+			return
+		}
+		foundClaim = true
 		for _, r := range extractStringSlice(raw) {
 			clean := strings.TrimSpace(r)
 			if clean == "" {
@@ -178,7 +190,7 @@ func ExtractAllRoles(rolesClaim string, sources ...map[string]any) []string {
 		}
 	}
 	slices.Sort(roles)
-	return roles
+	return roles, foundClaim
 }
 
 // ExtractRole determines the Guild role ("admin" or "member") from ID token, access token,
