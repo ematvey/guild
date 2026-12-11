@@ -9581,3 +9581,799 @@ func TestCompactionStatusSurvivesServerRestart(t *testing.T) {
 		t.Fatalf("expected matching event seq %d after restart, got %d", res1.Seq, res2.Seq)
 	}
 }
+
+type substrateSpyManager struct {
+	substrate.Manager
+	mu               sync.Mutex
+	getActorErr      error
+	onProvisionActor func(ctx context.Context, spec substrate.ActorSpec, next func(context.Context, substrate.ActorSpec) (*substrate.ActorHandle, error)) (*substrate.ActorHandle, error)
+}
+
+func (s *substrateSpyManager) GetActor(ctx context.Context, atespace, name string) (*substrate.ActorInfo, error) {
+	s.mu.Lock()
+	injected := s.getActorErr
+	s.mu.Unlock()
+	if injected != nil {
+		return nil, injected
+	}
+	return s.Manager.GetActor(ctx, atespace, name)
+}
+
+func (s *substrateSpyManager) ProvisionActor(ctx context.Context, spec substrate.ActorSpec) (*substrate.ActorHandle, error) {
+	s.mu.Lock()
+	hook := s.onProvisionActor
+	s.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, spec, s.Manager.ProvisionActor)
+	}
+	return s.Manager.ProvisionActor(ctx, spec)
+}
+
+func TestSettleTurnFailurePreservesRecoverableCommand(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Part A: Persistent settlement failure leaves turn_commands running & recoverable,
+	// and recovery after the failure clears replays TurnCompleted and settles cleanly.
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// Install a temporary trigger that fails every assistant_message insert on chat.ID.
+	fnName := "fail_settle_" + strings.ReplaceAll(chat.ID, "-", "_")
+	trgName := "trg_" + fnName
+	_, err = f.pool.Exec(ctx, fmt.Sprintf(`
+		CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.chat_id = '%s'::uuid AND NEW.type = 'assistant_message' THEN
+				RAISE EXCEPTION 'simulated settlement db failure' USING ERRCODE = 'P0001';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+		CREATE TRIGGER %s BEFORE INSERT ON thread_events
+		FOR EACH ROW EXECUTE FUNCTION %s();
+	`, fnName, chat.ID, trgName, fnName))
+	if err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	dropTrigger := func() {
+		_, _ = f.pool.Exec(ctx, fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON thread_events; DROP FUNCTION IF EXISTS %s();`, trgName, fnName))
+	}
+	t.Cleanup(dropTrigger)
+
+	var sentCompleted atomic.Int32
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if st.GetResumeAfterSeq() < 1 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{Delta: "recovered answer"}},
+			})
+		}
+		if st.GetResumeAfterSeq() < 2 {
+			sentCompleted.Add(1)
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "recovered answer",
+					},
+				},
+			})
+		}
+		return nil
+	}
+
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "must remain recoverable on settlement failure",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for sentCompleted.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if sentCompleted.Load() < 1 {
+		t.Fatal("timed out waiting for harness to emit TurnCompleted")
+	}
+	// Close rt1 so executeTurn finishes its failed settlement attempt cleanly.
+	if err := f.rt.Close(); err != nil {
+		t.Fatalf("Close rt1: %v", err)
+	}
+
+	var statusStr string
+	var finishedAt *time.Time
+	var lastSeq int64
+	if err := f.pool.QueryRow(ctx,
+		`SELECT status, finished_at, last_harness_seq FROM turn_commands WHERE id = $1::uuid`,
+		cmd.ID,
+	).Scan(&statusStr, &finishedAt, &lastSeq); err != nil {
+		t.Fatalf("query turn_commands: %v", err)
+	}
+	if statusStr != "running" || finishedAt != nil {
+		t.Fatalf("expected failed settlement to leave command running/unfinished, got status=%q finished_at=%v", statusStr, finishedAt)
+	}
+	if lastSeq >= 2 {
+		t.Fatalf("expected last_harness_seq < 2 so TurnCompleted replays on recovery, got %d", lastSeq)
+	}
+
+	// Remove the fault and run recovery on a fresh Runtime.
+	dropTrigger()
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	var assistantCount int
+	if err := f.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'assistant_message' AND payload::text LIKE '%recovered answer%'`,
+		chat.ID,
+	).Scan(&assistantCount); err != nil {
+		t.Fatalf("query assistant_message: %v", err)
+	}
+	if assistantCount != 1 {
+		t.Fatalf("expected 1 persisted assistant_message after recovery, got %d", assistantCount)
+	}
+
+	// Part B: Transient PG serialization_failure (40001) succeeds automatically on retry.
+	chat2, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(2): %v", err)
+	}
+	seqName := "seq_retry_" + strings.ReplaceAll(chat2.ID, "-", "_")
+	fnRetry := "retry_once_" + strings.ReplaceAll(chat2.ID, "-", "_")
+	trgRetry := "trg_" + fnRetry
+	_, err = f.pool.Exec(ctx, fmt.Sprintf(`
+		CREATE SEQUENCE %s;
+		CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.chat_id = '%s'::uuid AND NEW.type = 'assistant_message' THEN
+				IF nextval('%s') = 1 THEN
+					RAISE EXCEPTION 'simulated serialization failure' USING ERRCODE = '40001';
+				END IF;
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+		CREATE TRIGGER %s BEFORE INSERT ON thread_events
+		FOR EACH ROW EXECUTE FUNCTION %s();
+	`, seqName, fnRetry, chat2.ID, seqName, trgRetry, fnRetry))
+	if err != nil {
+		t.Fatalf("create retry trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(ctx, fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON thread_events; DROP FUNCTION IF EXISTS %s(); DROP SEQUENCE IF EXISTS %s;`, trgRetry, fnRetry, seqName))
+	})
+
+	cmd2, err := rt2.Submit(ctx, f.orgID, f.alice.ID, chat2.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "transient 40001 should retry and succeed",
+	})
+	if err != nil {
+		t.Fatalf("Submit(2): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat2.ID, "completed")
+}
+
+func TestUsageCheckpointedAcrossMultiStepRecovery(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	round1Done := make(chan struct{})
+	var round1ClosedOnce sync.Once
+	var attempts atomic.Int32
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		attempt := attempts.Add(1)
+		if st.GetResumeAfterSeq() < 1 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_UsageReport{
+					UsageReport: &harnesspb.UsageReport{
+						InputTokens:     1200,
+						OutputTokens:    300,
+						CachedTokens:    100,
+						ReasoningTokens: 50,
+						CostMicros:      4500,
+						Model:           "claude-sonnet-4",
+					},
+				},
+			})
+		}
+		if st.GetResumeAfterSeq() < 2 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ToolCallStarted{
+					ToolCallStarted: &harnesspb.ToolCallStarted{
+						CallId:        "call-1",
+						ToolName:      "search_docs",
+						ArgumentsJson: `{"q":"guild"}`,
+					},
+				},
+			})
+		}
+		if attempt == 1 {
+			round1ClosedOnce.Do(func() { close(round1Done) })
+			// Hold stream open until rt1 shuts down (simulating server crash mid-turn).
+			<-stream.Context().Done()
+			return stream.Context().Err()
+		}
+		if st.GetResumeAfterSeq() < 3 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    3,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ToolCallCompleted{
+					ToolCallCompleted: &harnesspb.ToolCallCompleted{
+						CallId:        "call-1",
+						ResultSummary: "found 3 docs",
+					},
+				},
+			})
+		}
+		if st.GetResumeAfterSeq() < 4 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    4,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_UsageReport{
+					UsageReport: &harnesspb.UsageReport{
+						InputTokens:     800,
+						OutputTokens:    200,
+						CachedTokens:    40,
+						ReasoningTokens: 30,
+						CostMicros:      3000,
+						Model:           "claude-sonnet-4",
+					},
+				},
+			})
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    5,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "two-round answer",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "multi-step turn with crash between rounds",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	select {
+	case <-round1Done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for round 1 frames")
+	}
+
+	// Wait until checkpoint seq=2 is persisted on turn_commands.
+	deadline := time.Now().Add(5 * time.Second)
+	var checkpointSeq int64
+	for time.Now().Before(deadline) {
+		_ = f.pool.QueryRow(ctx, `SELECT last_harness_seq FROM turn_commands WHERE id = $1::uuid`, cmd.ID).Scan(&checkpointSeq)
+		if checkpointSeq >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if checkpointSeq < 2 {
+		t.Fatalf("expected checkpoint last_harness_seq >= 2 before crash, got %d", checkpointSeq)
+	}
+
+	// Simulate server crash: close rt1 and verify round-1 usage was persisted alongside checkpoint.
+	_ = f.rt.Close()
+	var cpIn, cpOut int64
+	if err := f.pool.QueryRow(ctx,
+		`SELECT COALESCE((payload->'usage'->>'input_tokens')::bigint, 0), COALESCE((payload->'usage'->>'output_tokens')::bigint, 0) FROM turn_commands WHERE id = $1::uuid`,
+		cmd.ID,
+	).Scan(&cpIn, &cpOut); err != nil {
+		t.Fatalf("query checkpointed usage: %v", err)
+	}
+	if cpIn != 1200 || cpOut != 300 {
+		t.Fatalf("expected checkpointed round-1 usage 1200/300, got %d/%d", cpIn, cpOut)
+	}
+
+	// Restart Runtime and recover the running turn for round 2.
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Verify agent_runs.tokens == round1 (1200+300) + round2 (800+200) == 2500.
+	var runTokens int64
+	if err := f.pool.QueryRow(ctx, `SELECT tokens FROM agent_runs WHERE id = $1::uuid`, cmd.ID).Scan(&runTokens); err != nil {
+		t.Fatalf("query agent_runs.tokens: %v", err)
+	}
+	if runTokens != 2500 {
+		t.Fatalf("expected combined agent_runs.tokens=2500, got %d", runTokens)
+	}
+
+	// Verify assistant_message event usage carries combined 2000 in / 500 out.
+	var msgPayload []byte
+	if err := f.pool.QueryRow(ctx,
+		`SELECT payload FROM thread_events WHERE chat_id = $1::uuid AND type = 'assistant_message' ORDER BY seq DESC LIMIT 1`,
+		chat.ID,
+	).Scan(&msgPayload); err != nil {
+		t.Fatalf("query assistant_message: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(msgPayload, &doc); err != nil {
+		t.Fatalf("unmarshal assistant_message: %v", err)
+	}
+	usageMap, _ := doc["usage"].(map[string]any)
+	if int(usageMap["tokens_in"].(float64)) != 2000 || int(usageMap["tokens_out"].(float64)) != 500 {
+		t.Fatalf("expected assistant_message usage 2000/500, got %+v", usageMap)
+	}
+
+	// Verify fallback usage_events row carries combined totals.
+	var uIn, uOut, uReas, uCache int64
+	if err := f.pool.QueryRow(ctx,
+		`SELECT input_tokens, output_tokens, reasoning_tokens, cached_tokens FROM usage_events WHERE execution_key = $1`,
+		"substrate:"+cmd.ID,
+	).Scan(&uIn, &uOut, &uReas, &uCache); err != nil {
+		t.Fatalf("query usage_events: %v", err)
+	}
+	if uIn != 2000 || uOut != 500 || uReas != 80 || uCache != 140 {
+		t.Fatalf("expected combined usage_events 2000/500/80/140, got %d/%d/%d/%d", uIn, uOut, uReas, uCache)
+	}
+}
+
+func TestTransientGetActorFailurePreservesActorBinding(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+	_ = f.rt.Close()
+
+	spy := &substrateSpyManager{Manager: f.mockSub}
+	rt := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		spy,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt.Close() })
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// Turn 1: provisions persistent thread actor.
+	cmd1, err := rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn 1",
+	})
+	if err != nil {
+		t.Fatalf("Submit(1): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+
+	cb1, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || cb1.ActiveActorUID == nil || cb1.ActiveActorName == nil {
+		t.Fatalf("expected active actor binding after turn 1, got %+v err=%v", cb1, err)
+	}
+	actor1UID := *cb1.ActiveActorUID
+	actor1Name := *cb1.ActiveActorName
+
+	// Turn 2: simulate transient Substrate Unavailable error on GetActor.
+	spy.mu.Lock()
+	spy.getActorErr = status.Error(codes.Unavailable, "substrate temporarily unavailable")
+	spy.mu.Unlock()
+
+	cmd2, err := rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn 2 during outage",
+	})
+	if err != nil {
+		t.Fatalf("Submit(2): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "failed")
+
+	// Assert existing actor binding and credentials were preserved intact.
+	cb2, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil {
+		t.Fatalf("GetChatBinding after outage: %v", err)
+	}
+	if cb2.ActiveActorUID == nil || *cb2.ActiveActorUID != actor1UID || cb2.ActiveActorName == nil || *cb2.ActiveActorName != actor1Name {
+		t.Fatalf("transient GetActor error must NOT clear actor binding: got uid=%v name=%v want %s/%s", cb2.ActiveActorUID, cb2.ActiveActorName, actor1UID, actor1Name)
+	}
+	if active, err := f.store.GetActiveByUID(ctx, actor1UID); err != nil || active == nil {
+		t.Fatalf("transient GetActor error must NOT revoke actor credentials: active=%+v err=%v", active, err)
+	}
+
+	// Turn 3: outage clears -> reuses the exact same persistent actor without re-provisioning.
+	spy.mu.Lock()
+	spy.getActorErr = nil
+	spy.mu.Unlock()
+
+	cmd3, err := rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn 3 after recovery",
+	})
+	if err != nil {
+		t.Fatalf("Submit(3): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd3.ID, chat.ID, "completed")
+	cb3, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || cb3.ActiveActorUID == nil || *cb3.ActiveActorUID != actor1UID {
+		t.Fatalf("expected turn 3 to reuse actor %s, got %+v err=%v", actor1UID, cb3, err)
+	}
+
+	// Turn 4: confirmed NotFound (actor deleted upstream) cleanly revokes old binding and provisions a fresh actor.
+	if err := f.mockSub.DeleteActor(ctx, "guild", actor1Name); err != nil {
+		t.Fatalf("DeleteActor: %v", err)
+	}
+	cmd4, err := rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn 4 after confirmed NotFound",
+	})
+	if err != nil {
+		t.Fatalf("Submit(4): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd4.ID, chat.ID, "completed")
+
+	cb4, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || cb4.ActiveActorUID == nil || *cb4.ActiveActorUID == actor1UID {
+		t.Fatalf("expected NotFound to provision fresh actor replacing %s, got %+v err=%v", actor1UID, cb4, err)
+	}
+	if active, err := f.store.GetActiveByUID(ctx, actor1UID); err == nil && active != nil {
+		t.Fatalf("expected old actor %s binding to be revoked after NotFound", actor1UID)
+	}
+}
+
+func TestMCPPolicyModeAndIntegrationsEnforced(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// 1. UpsertProfile rejects unknown mcp_policy.mode.
+	badProf := *f.profile
+	badProf.MCPPolicy.Mode = "bogus_mode"
+	if _, err := f.store.UpsertProfile(ctx, badProf); err == nil {
+		t.Fatal("expected UpsertProfile to reject invalid mcp_policy.mode")
+	}
+
+	// 2. Mode "allowlist" with integrations ["slack"] restricts both actor_bindings and ConfigureSessionRequest.
+	prof := *f.profile
+	prof.MCPPolicy = runtime.MCPPolicy{
+		Mode:         "allowlist",
+		Integrations: []string{"slack"},
+	}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile(allowlist): %v", err)
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "slack-only turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit(1): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+
+	cb1, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || cb1.ActiveActorUID == nil {
+		t.Fatalf("GetChatBinding(1): %+v err=%v", cb1, err)
+	}
+	ab1, err := f.store.GetActiveByUID(ctx, *cb1.ActiveActorUID)
+	if err != nil || ab1 == nil {
+		t.Fatalf("GetActiveByUID(1): %v", err)
+	}
+	if len(ab1.ToolAllowlist) != 1 || ab1.ToolAllowlist[0] != "slack:*" {
+		t.Fatalf("expected actor_bindings.tool_allowlist=[slack:*], got %v", ab1.ToolAllowlist)
+	}
+	if !gateway.ToolPermittedByPolicy(ab1.ToolAllowlist, ab1.ToolDenylist, "slack", "post_message") {
+		t.Fatal("expected slack:post_message to be permitted")
+	}
+	if gateway.ToolPermittedByPolicy(ab1.ToolAllowlist, ab1.ToolDenylist, "github", "list_repos") {
+		t.Fatal("expected github:list_repos to be blocked by integrations allowlist")
+	}
+
+	f.harnessSrv.mu.Lock()
+	cfg1 := f.harnessSrv.configs[len(f.harnessSrv.configs)-1]
+	f.harnessSrv.mu.Unlock()
+	var gwAllowed1 []string
+	for _, srv := range cfg1.GetMcpServers() {
+		if srv.GetName() == "guild-gateway" {
+			gwAllowed1 = srv.GetAllowedTools()
+		}
+	}
+	if len(gwAllowed1) != 1 || gwAllowed1[0] != "slack:*" {
+		t.Fatalf("expected ConfigureSession guild-gateway AllowedTools=[slack:*], got %v", gwAllowed1)
+	}
+
+	// 3. Switching to mode "none" replaces the actor and enforces DenyAllToolAllowlistSentinel.
+	prof.MCPPolicy = runtime.MCPPolicy{Mode: "none"}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile(none): %v", err)
+	}
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "none-mode turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit(2): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+
+	cb2, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || cb2.ActiveActorUID == nil || *cb2.ActiveActorUID == *cb1.ActiveActorUID {
+		t.Fatalf("expected actor replacement when mcp_policy.mode changed to none: old=%s new=%v", *cb1.ActiveActorUID, cb2.ActiveActorUID)
+	}
+	ab2, err := f.store.GetActiveByUID(ctx, *cb2.ActiveActorUID)
+	if err != nil || ab2 == nil {
+		t.Fatalf("GetActiveByUID(2): %v", err)
+	}
+	if len(ab2.ToolAllowlist) != 1 || ab2.ToolAllowlist[0] != runtime.DenyAllToolAllowlistSentinel {
+		t.Fatalf("expected deny-all sentinel on mode=none, got %v", ab2.ToolAllowlist)
+	}
+	if gateway.ToolPermittedByPolicy(ab2.ToolAllowlist, ab2.ToolDenylist, "slack", "post_message") {
+		t.Fatal("expected mode=none to deny slack:post_message")
+	}
+
+	// 4. Mode "denylist" with integrations ["github"] appends github:* to tool_denylist and !github:* to ConfigureSession.
+	prof.MCPPolicy = runtime.MCPPolicy{
+		Mode:         "denylist",
+		Integrations: []string{"github"},
+		ToolDenylist: []string{"slack:delete_channel"},
+	}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile(denylist): %v", err)
+	}
+	cmd3, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "denylist-mode turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit(3): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd3.ID, chat.ID, "completed")
+
+	cb3, err := f.store.GetChatBinding(ctx, chat.ID)
+	if err != nil || cb3.ActiveActorUID == nil {
+		t.Fatalf("GetChatBinding(3): %+v err=%v", cb3, err)
+	}
+	ab3, err := f.store.GetActiveByUID(ctx, *cb3.ActiveActorUID)
+	if err != nil || ab3 == nil {
+		t.Fatalf("GetActiveByUID(3): %v", err)
+	}
+	if gateway.ToolPermittedByPolicy(ab3.ToolAllowlist, ab3.ToolDenylist, "github", "list_repos") {
+		t.Fatal("expected denylist mode to block github:list_repos")
+	}
+	if gateway.ToolPermittedByPolicy(ab3.ToolAllowlist, ab3.ToolDenylist, "slack", "delete_channel") {
+		t.Fatal("expected explicit tool_denylist to block slack:delete_channel")
+	}
+	if !gateway.ToolPermittedByPolicy(ab3.ToolAllowlist, ab3.ToolDenylist, "slack", "post_message") {
+		t.Fatal("expected denylist mode to allow slack:post_message")
+	}
+}
+
+func TestCancelSubagentDuringInFlightProvisioning(t *testing.T) {
+	runCase := func(t *testing.T, ignoreCtxInProvision bool) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+		_ = f.rt.Close()
+
+		spy := &substrateSpyManager{Manager: f.mockSub}
+		rt := runtime.NewRuntime(
+			runtime.RuntimeConfig{Atespace: "guild"},
+			f.store,
+			f.threadsStore,
+			f.objects,
+			spy,
+			runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)
+		t.Cleanup(func() { _ = rt.Close() })
+
+		provEntered := make(chan struct{})
+		releaseProv := make(chan struct{})
+		var enteredOnce sync.Once
+		var provCtxCancelled atomic.Bool
+		spy.mu.Lock()
+		spy.onProvisionActor = func(pCtx context.Context, spec substrate.ActorSpec, next func(context.Context, substrate.ActorSpec) (*substrate.ActorHandle, error)) (*substrate.ActorHandle, error) {
+			if spec.NamePrefix == "sub" {
+				if ignoreCtxInProvision {
+					// Simulate provisioning completing (including OnCreated persisting actor_bindings)
+					// right as CancelSubagent fires before ProvisionActor returns handle.
+					origOnCreated := spec.OnCreated
+					spec.OnCreated = func(cbCtx context.Context, h *substrate.ActorHandle) error {
+						if err := origOnCreated(cbCtx, h); err != nil {
+							return err
+						}
+						enteredOnce.Do(func() { close(provEntered) })
+						<-releaseProv
+						return nil
+					}
+					return next(context.Background(), spec)
+				}
+				enteredOnce.Do(func() { close(provEntered) })
+				select {
+				case <-pCtx.Done():
+					provCtxCancelled.Store(true)
+					return nil, pCtx.Err()
+				case <-time.After(4 * time.Second):
+					return next(pCtx, spec)
+				}
+			}
+			return next(pCtx, spec)
+		}
+		spy.mu.Unlock()
+
+		var childExecuted atomic.Int32
+		var parentSawRejected atomic.Bool
+		f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, actorName string, first *harnesspb.ClientFrame) error {
+			st := first.GetStartTurn()
+			if strings.HasPrefix(actorName, "sub-") {
+				childExecuted.Add(1)
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_TurnCompleted{
+						TurnCompleted: &harnesspb.TurnCompleted{
+							Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+							FinalText: "should never execute",
+						},
+					},
+				})
+			}
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "spawn-cancel-prov-1",
+						Role:      "Researcher",
+						Prompt:    "do work",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			})
+			reply, err := stream.Recv()
+			if err == nil && reply.GetSubagentSpawned() != nil && !reply.GetSubagentSpawned().GetAccepted() {
+				parentSawRejected.Store(true)
+			}
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "parent completed cleanly",
+					},
+				},
+			})
+		}
+
+		chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		cmd, err := rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "spawn subagent to cancel during provisioning",
+		})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+
+		select {
+		case <-provEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for child ProvisionActor to start")
+		}
+
+		// Find the spawning subagent_run_id in Postgres.
+		var subRunID string
+		if err := f.pool.QueryRow(ctx,
+			`SELECT id::text FROM subagent_runs WHERE parent_chat_id = $1::uuid ORDER BY created_at DESC LIMIT 1`,
+			chat.ID,
+		).Scan(&subRunID); err != nil {
+			t.Fatalf("query subagent_runs: %v", err)
+		}
+
+		cancelDone := make(chan error, 1)
+		go func() {
+			cancelDone <- rt.CancelSubagent(ctx, subRunID, "cancelled_during_provisioning")
+		}()
+
+		if ignoreCtxInProvision {
+			// Give CancelSubagent a moment to set cancelRequested before releasing ProvisionActor.
+			time.Sleep(100 * time.Millisecond)
+			close(releaseProv)
+		}
+
+		select {
+		case cerr := <-cancelDone:
+			if cerr != nil {
+				t.Fatalf("CancelSubagent returned error: %v", cerr)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("CancelSubagent blocked too long (should cancel provisioning immediately without waiting CancelGracePeriod)")
+		}
+
+		// Immediately upon CancelSubagent returning, DB status must be cancelled, bindings revoked,
+		// and any created subagent actor deleted.
+		sub, err := f.store.GetSubagentRun(ctx, subRunID)
+		if err != nil {
+			t.Fatalf("GetSubagentRun: %v", err)
+		}
+		if sub.Status != "cancelled" {
+			t.Fatalf("expected subagent status 'cancelled', got %q", sub.Status)
+		}
+		var unrevokedBindings int
+		if err := f.pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM actor_bindings WHERE subagent_run_id = $1::uuid AND revoked_at IS NULL`,
+			subRunID,
+		).Scan(&unrevokedBindings); err != nil {
+			t.Fatalf("query actor_bindings: %v", err)
+		}
+		if unrevokedBindings != 0 {
+			t.Fatalf("expected 0 unrevoked actor_bindings for cancelled subagent, got %d", unrevokedBindings)
+		}
+		if sub.ActorName != nil && *sub.ActorName != "" {
+			if _, gerr := f.mockSub.GetActor(ctx, "guild", *sub.ActorName); gerr == nil {
+				t.Fatalf("expected cancelled subagent actor %q to be deleted", *sub.ActorName)
+			}
+		}
+
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+		if childExecuted.Load() != 0 {
+			t.Fatalf("expected cancelled child subagent to execute 0 times, got %d", childExecuted.Load())
+		}
+		if !parentSawRejected.Load() {
+			t.Fatal("expected parent to receive SubagentSpawned{Accepted: false}")
+		}
+		if !ignoreCtxInProvision && !provCtxCancelled.Load() {
+			t.Fatal("expected ProvisionActor context to be cancelled immediately by CancelSubagent")
+		}
+	}
+
+	t.Run("ctx_cancelled_during_provision", func(t *testing.T) {
+		runCase(t, false)
+	})
+	t.Run("provision_completed_racing_cancel", func(t *testing.T) {
+		runCase(t, true)
+	})
+}

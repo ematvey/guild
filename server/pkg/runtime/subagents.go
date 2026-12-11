@@ -123,8 +123,9 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 
 	// Strict narrowing of tool_allowlist and union of tool_denylist:
 	// child can never widen parent's privileges or un-deny a parent-denied tool.
-	effectiveAllowlist := narrowToolAllowlist(parentTurn.toolAllowlist, targetProfile.MCPPolicy.ToolAllowlist, req.GetToolAllowlist())
-	effectiveDenylist := mergeToolDenylist(parentTurn.toolDenylist, targetProfile.MCPPolicy.ToolDenylist)
+	targetAllowlist, targetDenylist := effectiveMCPToolPolicy(targetProfile.MCPPolicy)
+	effectiveAllowlist := narrowToolAllowlist(parentTurn.toolAllowlist, targetAllowlist, req.GetToolAllowlist())
+	effectiveDenylist := mergeToolDenylist(parentTurn.toolDenylist, targetDenylist)
 
 	modeStr := "sync"
 	if req.GetMode() == harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC {
@@ -198,9 +199,79 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		return true
 	}
 
+	// Register a cancellable provisioning placeholder BEFORE creating the child chat
+	// or provisioning the Substrate Actor so CancelSubagent cancels in-flight
+	// provisioning immediately and waits until teardown completes.
+	provCtx, provCancel := context.WithCancel(parentTurn.ctx)
+	provTurn := &activeTurn{
+		cmd: &AdmittedTurn{
+			ID:     subRun.ID,
+			OrgID:  parentTurn.cmd.OrgID,
+			UserID: parentTurn.cmd.UserID,
+		},
+		ctx:              provCtx,
+		cancel:           provCancel,
+		doneCh:           make(chan struct{}),
+		subagentRunID:    subRun.ID,
+		rootParentChatID: rootChatID,
+		rootParentTurnID: rootTurnID,
+	}
+	provTurn.provisioning.Store(true)
+	r.activeMu.Lock()
+	r.activeSubagents[subRun.ID] = provTurn
+	r.activeMu.Unlock()
+
+	handedOff := false
+	defer func() {
+		provCancel()
+		if !handedOff {
+			r.activeMu.Lock()
+			if r.activeSubagents[subRun.ID] == provTurn {
+				delete(r.activeSubagents, subRun.ID)
+			}
+			r.activeMu.Unlock()
+		}
+		close(provTurn.doneCh)
+	}()
+
+	isProvisionCancelled := func() bool {
+		if provTurn.cancelRequested.Load() || provCtx.Err() != nil {
+			return true
+		}
+		checkCtx, checkCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer checkCancel()
+		if cur, gerr := r.store.GetSubagentRun(checkCtx, subRun.ID); gerr == nil && cur != nil && cur.Status == "cancelled" {
+			return true
+		}
+		return false
+	}
+
+	cleanupProvisioning := func(childChatID, actorUID, atespace, actorName string, chatBound bool, cancelled bool, errMsg string) {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanCancel()
+		if actorUID != "" {
+			_ = r.store.RevokeActorBinding(cleanCtx, actorUID)
+		}
+		_ = r.store.RevokeActorBindingsBySubagent(cleanCtx, subRun.ID)
+		if chatBound && childChatID != "" {
+			_ = r.store.ClearChatActor(cleanCtx, childChatID)
+		}
+		if atespace != "" && actorName != "" {
+			_ = r.subMgr.DeleteActor(cleanCtx, atespace, actorName)
+		}
+		status := "failed"
+		if cancelled {
+			status = "cancelled"
+			if errMsg == "" {
+				errMsg = "cancelled"
+			}
+		}
+		_ = r.store.CompleteSubagentRun(cleanCtx, subRun.ID, status, "", errMsg, nil)
+	}
+
 	// 2. Create linked child Thread row in chats so child events use the standard thread_events pipeline.
 	childChatID, err := r.store.CreateChildChat(
-		parentTurn.ctx,
+		provCtx,
 		parentTurn.cmd.OrgID,
 		parentTurn.cmd.UserID,
 		rootChatID,
@@ -209,28 +280,48 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		role,
 	)
 	if err != nil {
-		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
-		reject(fmt.Sprintf("create child thread: %v", err))
+		cancelled := isProvisionCancelled()
+		cleanupProvisioning("", "", "", "", false, cancelled, err.Error())
+		if cancelled {
+			reject("subagent cancelled during provisioning")
+		} else {
+			reject(fmt.Sprintf("create child thread: %v", err))
+		}
 		return true
 	}
 
 	// 3. Provision dedicated ephemeral Substrate Actor ("sub-<uuid>", DisableGoldenSnapshot=true).
-	if err := r.ensureAtespace(parentTurn.ctx); err != nil {
-		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
-		reject(fmt.Sprintf("ensure subagent atespace: %v", err))
+	if err := r.ensureAtespace(provCtx); err != nil {
+		cancelled := isProvisionCancelled()
+		cleanupProvisioning(childChatID, "", "", "", false, cancelled, err.Error())
+		if cancelled {
+			reject("subagent cancelled during provisioning")
+		} else {
+			reject(fmt.Sprintf("ensure subagent atespace: %v", err))
+		}
 		return true
 	}
 	tmplSpec := r.buildTemplateSpec(targetHarness, targetProfile, true)
-	tmplName, err := r.subMgr.EnsureActorTemplate(parentTurn.ctx, tmplSpec)
+	tmplName, err := r.subMgr.EnsureActorTemplate(provCtx, tmplSpec)
 	if err != nil {
-		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
-		reject(fmt.Sprintf("ensure subagent template: %v", err))
+		cancelled := isProvisionCancelled()
+		cleanupProvisioning(childChatID, "", "", "", false, cancelled, err.Error())
+		if cancelled {
+			reject("subagent cancelled during provisioning")
+		} else {
+			reject(fmt.Sprintf("ensure subagent template: %v", err))
+		}
 		return true
 	}
 	egressPolicy, err := r.buildEgressPolicy(targetProfile)
 	if err != nil {
-		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
-		reject(fmt.Sprintf("build subagent egress policy: %v", err))
+		cancelled := isProvisionCancelled()
+		cleanupProvisioning(childChatID, "", "", "", false, cancelled, err.Error())
+		if cancelled {
+			reject("subagent cancelled during provisioning")
+		} else {
+			reject(fmt.Sprintf("build subagent egress policy: %v", err))
+		}
 		return true
 	}
 	subEgressHash := egressPolicyHash(egressPolicy)
@@ -244,14 +335,17 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	childChatCopy := childChatID
 	profIDCopy := targetProfile.ID
 
-	var createdActorUID string
+	var createdActorUID, createdAtespace, createdActorName string
 	var chatBound bool
-	handle, err := r.subMgr.ProvisionActor(parentTurn.ctx, substrate.ActorSpec{
+	handle, err := r.subMgr.ProvisionActor(provCtx, substrate.ActorSpec{
 		Atespace:     r.cfg.Atespace,
 		NamePrefix:   "sub",
 		TemplateName: tmplName,
 		EgressPolicy: egressPolicy,
 		OnCreated: func(cbCtx context.Context, h *substrate.ActorHandle) error {
+			if provTurn.cancelRequested.Load() || provCtx.Err() != nil {
+				return context.Canceled
+			}
 			if _, cerr := r.store.CreateActorBinding(cbCtx, ActorBindingRow{
 				ActorUID:         h.UID,
 				Atespace:         h.Atespace,
@@ -272,6 +366,8 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 				return cerr
 			}
 			createdActorUID = h.UID
+			createdAtespace = h.Atespace
+			createdActorName = h.Name
 			if cerr := r.store.BindChatActor(cbCtx, childChatID, targetProfile.ID, h.UID, h.Name); cerr != nil {
 				return cerr
 			}
@@ -280,18 +376,98 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		},
 	})
 	if err != nil {
-		if createdActorUID != "" {
-			cleanCtx, cleanCancel := context.WithTimeout(context.WithoutCancel(parentTurn.ctx), 5*time.Second)
-			_ = r.store.RevokeActorBinding(cleanCtx, createdActorUID)
-			if chatBound {
-				_ = r.store.ClearChatActor(cleanCtx, childChatID)
-			}
-			cleanCancel()
+		cancelled := isProvisionCancelled()
+		cleanupProvisioning(childChatID, createdActorUID, createdAtespace, createdActorName, chatBound, cancelled, err.Error())
+		if cancelled {
+			reject("subagent cancelled during provisioning")
+		} else {
+			reject(fmt.Sprintf("provision subagent actor: %v", err))
 		}
-		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
-		reject(fmt.Sprintf("provision subagent actor: %v", err))
 		return true
 	}
+
+	// Re-check cancellation durably (DB + in-memory flag) before handing off to execution.
+	// If cancelled while ProvisionActor was finishing, tear down the newly provisioned
+	// Actor and revoke its credentials cleanly instead of launching execution.
+	timeoutSec := int(req.GetTimeoutSeconds())
+	if timeoutSec <= 0 {
+		timeoutSec = policy.DefaultTimeoutSeconds
+	}
+	if timeoutSec > policy.MaxTimeoutSeconds {
+		timeoutSec = policy.MaxTimeoutSeconds
+	}
+	timeout := time.Duration(timeoutSec) * time.Second
+
+	dbCancelled := isProvisionCancelled()
+	if dbCancelled {
+		cleanupProvisioning(childChatID, handle.UID, handle.Atespace, handle.Name, true, true, "cancelled")
+		reject("subagent cancelled during provisioning")
+		return true
+	}
+
+	// Construct childTurn and atomically swap out the provisioning placeholder under activeMu
+	// while re-checking provTurn.cancelRequested so there is zero race window between
+	// provisioning and runSubagentExecution.
+	baseCtx := r.ctx
+	if subRun.Mode == "sync" {
+		baseCtx = parentTurn.ctx
+	}
+	subCtx, subCancel := context.WithTimeout(baseCtx, timeout)
+	childCmdID := crypto.UUIDv7()
+	unattended := subRun.Mode == "async" || parentTurn.cmd.Unattended || policy.SyncApprovalMode != "bubble_to_parent"
+
+	var parentProjectCtx *threads.ProjectContext
+	var parentMachineBinding *threads.MachineBinding
+	if parentTurn != nil && parentTurn.cmd != nil {
+		parentProjectCtx = parentTurn.cmd.ProjectContext
+		parentMachineBinding = parentTurn.cmd.MachineBinding
+	}
+	childCmd := &AdmittedTurn{
+		ID:             childCmdID,
+		ChatID:         childChatID,
+		OrgID:          subRun.OrgID,
+		UserID:         parentTurn.cmd.UserID,
+		InvocationID:   "runtime:" + childCmdID,
+		RuntimeRunID:   childCmdID,
+		Kind:           "user_message",
+		SubagentRunID:  &subIDCopy,
+		CreatedAt:      time.Now().UTC(),
+		MemberText:     subRun.Prompt,
+		Unattended:     unattended,
+		ProjectContext: parentProjectCtx,
+		MachineBinding: parentMachineBinding,
+	}
+	childTurn := &activeTurn{
+		cmd:              childCmd,
+		profile:          targetProfile,
+		harness:          targetHarness,
+		principal:        parentTurn.principal,
+		actorUID:         handle.UID,
+		actorName:        handle.Name,
+		depth:            subRun.Depth,
+		rootParentChatID: subRun.ParentChatID,
+		rootParentTurnID: rootTurnID,
+		maxTotalPerTurn:  effectiveMaxTotal,
+		subagentRunID:    subRun.ID,
+		toolAllowlist:    effectiveAllowlist,
+		toolDenylist:     effectiveDenylist,
+		ctx:              subCtx,
+		cancel:           subCancel,
+		doneCh:           make(chan struct{}),
+	}
+
+	r.activeMu.Lock()
+	if provTurn.cancelRequested.Load() || provCtx.Err() != nil {
+		r.activeMu.Unlock()
+		subCancel()
+		cleanupProvisioning(childChatID, handle.UID, handle.Atespace, handle.Name, true, true, "cancelled")
+		reject("subagent cancelled during provisioning")
+		return true
+	}
+	r.activeSubagents[subRun.ID] = childTurn
+	r.activeByChat[childChatID] = childTurn
+	handedOff = true
+	r.activeMu.Unlock()
 
 	// 4. Acknowledge SpawnSubagentRequest immediately back to parent stream!
 	_ = parentTurn.sendFrame(&harnesspb.ClientFrame{
@@ -326,18 +502,11 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		},
 	})
 
-	timeoutSec := int(req.GetTimeoutSeconds())
-	if timeoutSec <= 0 {
-		timeoutSec = policy.DefaultTimeoutSeconds
-	}
-	if timeoutSec > policy.MaxTimeoutSeconds {
-		timeoutSec = policy.MaxTimeoutSeconds
-	}
-
 	// 5. Launch child subagent execution asynchronously (SYNC parents wait on SubagentUpdate).
 	r.spawn(func() {
 		r.runSubagentExecution(
 			parentTurn,
+			childTurn,
 			subRun,
 			childChatID,
 			targetProfile,
@@ -346,10 +515,7 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 			modelRoute,
 			effectiveAllowlist,
 			effectiveDenylist,
-			time.Duration(timeoutSec)*time.Second,
 			policy,
-			rootTurnID,
-			effectiveMaxTotal,
 		)
 	})
 	return true
@@ -443,6 +609,7 @@ func (r *Runtime) persistRunningSubagentCommand(
 
 func (r *Runtime) runSubagentExecution(
 	parentTurn *activeTurn,
+	childTurn *activeTurn,
 	subRun *SubagentRunRow,
 	childChatID string,
 	profile *ProfileRow,
@@ -451,69 +618,16 @@ func (r *Runtime) runSubagentExecution(
 	modelRoute string,
 	toolAllowlist []string,
 	toolDenylist []string,
-	timeout time.Duration,
 	parentPolicy SubagentPolicy,
-	rootParentTurnID string,
-	effectiveMaxTotal int,
 ) {
-	// ASYNC subagents run independently of the parent turn context (they survive parent turn settlement
-	// until explicitly cancelled or timed out); SYNC subagents cancel if parent turn cancels.
-	baseCtx := r.ctx
-	if subRun.Mode == "sync" {
-		baseCtx = parentTurn.ctx
-	}
-	subCtx, subCancel := context.WithTimeout(baseCtx, timeout)
+	subCtx := childTurn.ctx
+	subCancel := childTurn.cancel
 	defer subCancel()
 
 	subRunID := subRun.ID
-	childCmdID := crypto.UUIDv7()
-	unattended := subRun.Mode == "async" || parentTurn.cmd.Unattended || parentPolicy.SyncApprovalMode != "bubble_to_parent"
-
-	var parentProjectCtx *threads.ProjectContext
-	var parentMachineBinding *threads.MachineBinding
-	if parentTurn != nil && parentTurn.cmd != nil {
-		parentProjectCtx = parentTurn.cmd.ProjectContext
-		parentMachineBinding = parentTurn.cmd.MachineBinding
-	}
-	childCmd := &AdmittedTurn{
-		ID:             childCmdID,
-		ChatID:         childChatID,
-		OrgID:          subRun.OrgID,
-		UserID:         parentTurn.cmd.UserID,
-		InvocationID:   "runtime:" + childCmdID,
-		RuntimeRunID:   childCmdID,
-		Kind:           "user_message",
-		SubagentRunID:  &subRunID,
-		CreatedAt:      time.Now().UTC(),
-		MemberText:     subRun.Prompt,
-		Unattended:     unattended,
-		ProjectContext: parentProjectCtx,
-		MachineBinding: parentMachineBinding,
-	}
-
-	childTurn := &activeTurn{
-		cmd:              childCmd,
-		profile:          profile,
-		harness:          harness,
-		principal:        parentTurn.principal,
-		actorUID:         handle.UID,
-		actorName:        handle.Name,
-		depth:            subRun.Depth,
-		rootParentChatID: subRun.ParentChatID,
-		rootParentTurnID: rootParentTurnID,
-		maxTotalPerTurn:  effectiveMaxTotal,
-		subagentRunID:    subRunID,
-		toolAllowlist:    toolAllowlist,
-		toolDenylist:     toolDenylist,
-		ctx:              subCtx,
-		cancel:           subCancel,
-		doneCh:           make(chan struct{}),
-	}
-
-	r.activeMu.Lock()
-	r.activeSubagents[subRunID] = childTurn
-	r.activeByChat[childChatID] = childTurn
-	r.activeMu.Unlock()
+	childCmd := childTurn.cmd
+	childCmdID := childCmd.ID
+	unattended := childCmd.Unattended
 
 	// Cleanup helpers executed once BEFORE delivering SubagentUpdate to parent (and as defer safety net).
 	var finishCmdOnce sync.Once
@@ -554,7 +668,9 @@ func (r *Runtime) runSubagentExecution(
 		finishChildCommand("failed")
 		cleanupActor()
 		r.activeMu.Lock()
-		delete(r.activeSubagents, subRunID)
+		if r.activeSubagents[subRunID] == childTurn {
+			delete(r.activeSubagents, subRunID)
+		}
 		if r.activeByChat[childChatID] == childTurn {
 			delete(r.activeByChat, childChatID)
 		}
@@ -562,6 +678,14 @@ func (r *Runtime) runSubagentExecution(
 		close(childTurn.doneCh)
 		r.flushUnconsumedAsyncWakeups(childTurn)
 	}()
+
+	// If CancelSubagent raced right after handoff, settle cancelled immediately without
+	// dialing the harness or executing any tools.
+	if childTurn.cancelRequested.Load() || subCtx.Err() != nil {
+		cleanupActor()
+		r.finalizeSubagent(parentTurn, subRun, childCmd, childChatID, profile, harness, handle, "cancelled", "", "cancelled", nil, usageAccumulator{})
+		return
+	}
 
 	// Persist a running turn_commands row on childChatID so ActiveMemberForSession and
 	// hosted-file staging/uploads work seamlessly while the child subagent is running.
@@ -592,12 +716,12 @@ func (r *Runtime) runSubagentExecution(
 	if modelRoute != "" {
 		childProfileCopy.ModelRoute = modelRoute
 	}
-	if len(toolAllowlist) > 0 {
-		childProfileCopy.MCPPolicy.ToolAllowlist = append([]string(nil), toolAllowlist...)
-	}
-	if len(toolDenylist) > 0 {
-		childProfileCopy.MCPPolicy.ToolDenylist = append([]string(nil), toolDenylist...)
-	}
+	// toolAllowlist and toolDenylist already incorporate parent + targetProfile.MCPPolicy
+	// (including Mode and Integrations) + spawn request narrowing.
+	childProfileCopy.MCPPolicy.Mode = ""
+	childProfileCopy.MCPPolicy.Integrations = nil
+	childProfileCopy.MCPPolicy.ToolAllowlist = append([]string(nil), toolAllowlist...)
+	childProfileCopy.MCPPolicy.ToolDenylist = append([]string(nil), toolDenylist...)
 	cfgReq, err := r.buildConfigureSessionRequest(subCtx, subRun.OrgID, childChatID, handle.UID, &childProfileCopy, harness, subRun.Depth)
 	if err != nil {
 		finishChildCommand("failed")
@@ -1226,7 +1350,21 @@ func (r *Runtime) CancelSubagent(ctx context.Context, subagentRunID, reason stri
 		_ = r.store.RevokeActorBindingsBySubagent(ctx, subagentRunID)
 		return nil
 	}
-	return r.cancelActiveTurn(ctx, sub, reason)
+	wasProvisioning := sub.provisioning.Load()
+	if err := r.cancelActiveTurn(ctx, sub, reason); err != nil {
+		return err
+	}
+	// If CancelSubagent raced right as provisioning handed off to childTurn,
+	// cancel the handed-off childTurn as well before reporting stopped.
+	if wasProvisioning {
+		r.activeMu.RLock()
+		next := r.activeSubagents[subagentRunID]
+		r.activeMu.RUnlock()
+		if next != nil && next != sub {
+			return r.cancelActiveTurn(ctx, next, reason)
+		}
+	}
+	return nil
 }
 
 func (r *Runtime) cancelChildSubagentsRecursive(ctx context.Context, parentSubagentID, reason string) {

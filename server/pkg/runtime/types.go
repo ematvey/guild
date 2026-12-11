@@ -139,6 +139,65 @@ type MCPPolicy struct {
 	IncludeAppTools          *bool    `json:"include_app_tools,omitempty"`
 }
 
+// ValidateMCPPolicy verifies that MCPPolicy.Mode is a recognized policy mode.
+func ValidateMCPPolicy(p MCPPolicy) error {
+	mode := strings.ToLower(strings.TrimSpace(p.Mode))
+	switch mode {
+	case "", "all", "all_allowed", "allowlist", "selected", "denylist", "none":
+		return nil
+	default:
+		return ErrBadRequest(fmt.Sprintf("invalid mcp_policy.mode %q: must be one of all_allowed, all, allowlist, selected, denylist, none", p.Mode))
+	}
+}
+
+func integrationPatterns(integrations []string) []string {
+	var out []string
+	for _, raw := range integrations {
+		slug := strings.TrimSpace(raw)
+		if slug == "" {
+			continue
+		}
+		if slug == "*" ||
+			strings.HasSuffix(slug, ":*") ||
+			strings.HasSuffix(slug, ".*") ||
+			strings.HasSuffix(slug, "_*") ||
+			strings.HasSuffix(slug, "__*") {
+			out = append(out, slug)
+			continue
+		}
+		out = append(out, slug+":*")
+	}
+	return dedupeSorted(out)
+}
+
+// effectiveMCPToolPolicy translates a Profile's MCPPolicy (Mode, Integrations, ToolAllowlist,
+// ToolDenylist) into effective gateway & harness allowlist/denylist pattern slices.
+func effectiveMCPToolPolicy(p MCPPolicy) (allowlist []string, denylist []string) {
+	mode := strings.ToLower(strings.TrimSpace(p.Mode))
+	intPatterns := integrationPatterns(p.Integrations)
+	denylist = mergeToolDenylist(p.ToolDenylist)
+
+	switch mode {
+	case "none":
+		return []string{DenyAllToolAllowlistSentinel}, denylist
+	case "allowlist", "selected":
+		if len(intPatterns) == 0 {
+			return []string{DenyAllToolAllowlistSentinel}, denylist
+		}
+		return narrowToolAllowlist(intPatterns, p.ToolAllowlist), denylist
+	case "denylist":
+		denylist = mergeToolDenylist(p.ToolDenylist, intPatterns)
+		return narrowToolAllowlist(p.ToolAllowlist), denylist
+	default:
+		// "", "all", "all_allowed": if explicit integrations were specified, enforce them
+		// as an integration allowlist intersected with ToolAllowlist.
+		if len(intPatterns) > 0 {
+			return narrowToolAllowlist(intPatterns, p.ToolAllowlist), denylist
+		}
+		return narrowToolAllowlist(p.ToolAllowlist), denylist
+	}
+}
+
 // EgressProfileConfig describes outbound network rules applied to an Actor's Substrate EgressPolicy.
 type EgressProfileConfig struct {
 	Name            string   `json:"name,omitempty"`
@@ -402,6 +461,18 @@ type RuntimeTurnInput struct {
 	OIDCRoles      []string
 }
 
+// UsageCheckpoint persists accumulated harness usage alongside turn_commands replay checkpoints
+// so recovering a multi-step turn retains token and cost totals from prior tool rounds.
+type UsageCheckpoint struct {
+	InputTokens     int64  `json:"input_tokens,omitempty"`
+	OutputTokens    int64  `json:"output_tokens,omitempty"`
+	CachedTokens    int64  `json:"cached_tokens,omitempty"`
+	ReasoningTokens int64  `json:"reasoning_tokens,omitempty"`
+	CostMicros      int64  `json:"cost_micros,omitempty"`
+	Model           string `json:"model,omitempty"`
+	Known           bool   `json:"known,omitempty"`
+}
+
 // AdmittedTurn represents one claimed running Turn command from turn_commands.
 type AdmittedTurn struct {
 	ID             string
@@ -430,6 +501,7 @@ type AdmittedTurn struct {
 	PrincipalEmail string
 	OIDCRoles      []string
 	HooksAdmitted  bool
+	Usage          *UsageCheckpoint
 }
 
 // TurnInstructionInput carries per-Turn context for dynamic system instruction assembly.

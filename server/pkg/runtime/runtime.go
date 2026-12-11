@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -626,6 +627,7 @@ type activeTurn struct {
 	cancel          context.CancelFunc
 	doneCh          chan struct{}
 	cancelRequested atomic.Bool
+	provisioning    atomic.Bool
 
 	sendMu sync.Mutex
 	stream harnesspb.HarnessService_RunTurnClient
@@ -1809,6 +1811,17 @@ func (r *Runtime) cancelActiveTurn(ctx context.Context, turn *activeTurn, reason
 		return nil
 	}
 	turn.cancelRequested.Store(true)
+	if turn.provisioning.Load() {
+		if turn.cancel != nil {
+			turn.cancel()
+		}
+		select {
+		case <-turn.doneCh:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	graceMs := int32(r.cfg.CancelGracePeriod.Milliseconds())
 	if graceMs <= 0 {
 		graceMs = 5000
@@ -1918,6 +1931,36 @@ func (u usageAccumulator) toProto() *harnesspb.UsageReport {
 	}
 }
 
+func (u usageAccumulator) toCheckpoint() *UsageCheckpoint {
+	if !u.Known {
+		return nil
+	}
+	return &UsageCheckpoint{
+		InputTokens:     u.InputTokens,
+		OutputTokens:    u.OutputTokens,
+		CachedTokens:    u.CachedTokens,
+		ReasoningTokens: u.ReasoningTokens,
+		CostMicros:      u.CostMicros,
+		Model:           u.Model,
+		Known:           true,
+	}
+}
+
+func usageFromCheckpoint(cp *UsageCheckpoint) usageAccumulator {
+	if cp == nil || !cp.Known {
+		return usageAccumulator{}
+	}
+	return usageAccumulator{
+		InputTokens:     cp.InputTokens,
+		OutputTokens:    cp.OutputTokens,
+		CachedTokens:    cp.CachedTokens,
+		ReasoningTokens: cp.ReasoningTokens,
+		CostMicros:      cp.CostMicros,
+		Model:           cp.Model,
+		Known:           true,
+	}
+}
+
 type turnOutcome struct {
 	Status       string // "completed" | "failed" | "cancelled"
 	RunStatus    string // "succeeded" | "failed" | "cancelled"
@@ -2020,8 +2063,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	turn.profile = profile
 	turn.harness = harness
 	turn.principal = principal
-	turn.toolAllowlist = narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
-	turn.toolDenylist = mergeToolDenylist(profile.MCPPolicy.ToolDenylist)
+	turn.toolAllowlist, turn.toolDenylist = effectiveMCPToolPolicy(profile.MCPPolicy)
 
 	// 4. Provision or reuse Substrate Actor (persisting actor_bindings inside OnCreated BEFORE egress & Resume).
 	// If an unattended Routine turn targets a different Profile than the delivery Thread's bound Profile,
@@ -2169,7 +2211,9 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	}
 
 	// 9. Persist durable settlement (thread_events, agent_runs, usage_events, FinishCommand).
-	r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, outcome, usage)
+	if !r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, outcome, usage) {
+		return
+	}
 
 	// 9b. Arm idle suspension (executed in defer once activeByChat is cleared) when configured on the harness.
 	if !ephemeralRoutineActor && actorName != "" && harness != nil && harness.IdleTimeoutSeconds > 0 {
@@ -2232,6 +2276,12 @@ func (r *Runtime) runTurnStream(
 		lastContextModel string
 		streamErr        error
 	)
+	if turn.cmd != nil && turn.cmd.Usage != nil {
+		usage = usageFromCheckpoint(turn.cmd.Usage)
+	}
+	checkpoint := func(seq uint64) {
+		r.recordCheckpoint(turn.ctx, turn.cmd.ID, seq, usage)
+	}
 	finalStep := func() int {
 		if maxStep > 0 {
 			return maxStep + 1
@@ -2400,7 +2450,7 @@ func (r *Runtime) runTurnStream(
 				currentThinking.Reset()
 				r.resetLiveTextBuffers(turn.cmd.ChatID, turn.cmd.ID)
 			}
-			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			checkpoint(seq)
 
 		case *harnesspb.ServerFrame_ToolCallStarted:
 			tc := ev.ToolCallStarted
@@ -2429,7 +2479,7 @@ func (r *Runtime) runTurnStream(
 					"arguments":   argsJSON,
 				},
 			})
-			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			checkpoint(seq)
 
 		case *harnesspb.ServerFrame_ToolCallCompleted:
 			tc := ev.ToolCallCompleted
@@ -2457,21 +2507,21 @@ func (r *Runtime) runTurnStream(
 					"duration_ms":    tc.GetDurationMs(),
 				},
 			})
-			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			checkpoint(seq)
 
 		case *harnesspb.ServerFrame_ApprovalRequest:
 			if r.handleApprovalRequest(turn, ev.ApprovalRequest, turn.cmd.ChatID, "") {
-				r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+				checkpoint(seq)
 			}
 
 		case *harnesspb.ServerFrame_AskUserRequest:
 			if r.handleAskUserRequest(turn, ev.AskUserRequest) {
-				r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+				checkpoint(seq)
 			}
 
 		case *harnesspb.ServerFrame_SpawnSubagentRequest:
 			if r.handleSpawnSubagent(turn, ev.SpawnSubagentRequest) {
-				r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+				checkpoint(seq)
 			}
 
 		case *harnesspb.ServerFrame_SteerSubagentRequest:
@@ -2499,6 +2549,7 @@ func (r *Runtime) runTurnStream(
 
 		case *harnesspb.ServerFrame_UsageReport:
 			usage.add(ev.UsageReport)
+			checkpoint(seq)
 			r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
 				Seq:   seq,
 				Event: "usage",
@@ -2532,10 +2583,10 @@ func (r *Runtime) runTurnStream(
 			comp := ev.CompactionCompleted
 			if comp != nil && comp.GetCompacted() {
 				if r.persistAutoCompaction(turn, seq, comp, lastContextLimit, lastContextModel) {
-					r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+					checkpoint(seq)
 				}
 			} else {
-				r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+				checkpoint(seq)
 			}
 
 		case *harnesspb.ServerFrame_TurnCompleted:
@@ -3180,8 +3231,7 @@ func (r *Runtime) ensureThreadActor(
 		return "", "", false, fmt.Errorf("build egress policy: %w", err)
 	}
 	wantEgressHash := egressPolicyHash(egressPolicy)
-	allowlist := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
-	denylist := mergeToolDenylist(profile.MCPPolicy.ToolDenylist)
+	allowlist, denylist := effectiveMCPToolPolicy(profile.MCPPolicy)
 
 	// 1. Try to reuse active Substrate Actor bound to this Thread, validating that its
 	// immutable provisioning configuration (ActorTemplate, profile binding, egress policy,
@@ -3229,8 +3279,12 @@ func (r *Runtime) ensureThreadActor(
 			_ = r.subMgr.DeleteActor(ctx, atespace, existingName)
 			_ = r.store.ClearChatActor(ctx, binding.ChatID)
 			replaced = true
+		} else if gerr != nil && !isSubstrateNotFound(gerr) {
+			// Transient/non-NotFound Substrate lookup failure (e.g. Unavailable, DeadlineExceeded):
+			// preserve the existing persistent Actor binding and credentials intact.
+			return "", "", false, fmt.Errorf("lookup existing thread actor %q: %w", existingName, gerr)
 		} else {
-			// Actor missing upstream: flush on_session_end, revoke stale binding, and provision fresh Actor.
+			// Actor confirmed NotFound upstream: flush on_session_end, revoke stale binding, and provision fresh Actor.
 			r.dispatchSessionEnd(ctx, binding, profile, principal, existingUID, "actor_retired")
 			_ = r.store.RevokeActorBinding(ctx, existingUID)
 			_ = r.store.ClearChatActor(ctx, binding.ChatID)
@@ -3345,8 +3399,7 @@ func (r *Runtime) provisionEphemeralActor(
 	}
 	chatIDCopy := binding.ChatID
 	profIDCopy := profile.ID
-	allowlist := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
-	denylist := mergeToolDenylist(profile.MCPPolicy.ToolDenylist)
+	allowlist, denylist := effectiveMCPToolPolicy(profile.MCPPolicy)
 	var createdActorUID string
 	handle, err := r.subMgr.ProvisionActor(ctx, substrate.ActorSpec{
 		Atespace:     atespace,
@@ -3432,8 +3485,7 @@ func (r *Runtime) buildConfigureSessionRequest(
 		}
 	}
 
-	effectiveAllowed := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
-	effectiveDenied := mergeToolDenylist(profile.MCPPolicy.ToolDenylist)
+	effectiveAllowed, effectiveDenied := effectiveMCPToolPolicy(profile.MCPPolicy)
 	denyHints := make([]string, 0, len(effectiveDenied))
 	for _, d := range effectiveDenied {
 		denyHints = append(denyHints, "!"+d)
@@ -3795,7 +3847,7 @@ func (r *Runtime) settleTurnWithStart(
 	turnStartedAt time.Time,
 	outcome turnOutcome,
 	usage usageAccumulator,
-) {
+) bool {
 	resultEventID := RuntimeEventID("result:" + cmd.ID)
 	if turnNum <= 0 {
 		turnNum = r.nextTurnNumber(ctx, cmd.ChatID)
@@ -3848,118 +3900,156 @@ func (r *Runtime) settleTurnWithStart(
 		TokenKnown:      usage.Known,
 	}
 
-	err := db.WithTx(ctx, r.store.Pool(), func(tx pgx.Tx) error {
-		if outcome.FinalText != "" || len(outputChips) > 0 || !outcome.Failed {
-			blocks := make([]map[string]any, 0, 2)
-			if outcome.Reasoning != "" {
-				blocks = append(blocks, map[string]any{"type": "reasoning", "text": outcome.Reasoning})
-			}
-			if outcome.FinalText != "" {
-				blocks = append(blocks, map[string]any{"type": "text", "text": outcome.FinalText})
-			}
-			usageMap := map[string]any{}
-			if usage.Known {
-				usageMap["tokens_in"] = usage.InputTokens
-				usageMap["tokens_out"] = usage.OutputTokens
-			}
-			ev := map[string]any{
-				"type":   "assistant_message",
-				"turn":   turnNum,
-				"step":   outcome.FinalStep,
-				"blocks": blocks,
-				"usage":  usageMap,
-				"model":  usage.Model,
-			}
-			if outcome.Interrupted {
-				ev["interrupted"] = true
-			}
-			if outcome.ErrorMessage != "" {
-				ev["error"] = outcome.ErrorMessage
-			}
-			if len(outputChips) > 0 {
-				ev["attachments"] = outputChips
-			}
-			evBytes, _ := json.Marshal(ev)
-			if _, _, err := threads.AppendEventTx(ctx, tx, cmd.ChatID, resultEventID, "assistant_message", evBytes); err != nil {
-				return err
-			}
-			if len(outputIDs) > 0 {
-				if err := threads.PublishHostedFilesTx(ctx, tx, cmd.ChatID, cmd.ID, resultEventID, outputIDs); err != nil {
+	runSettleTx := func() error {
+		return db.WithTx(ctx, r.store.Pool(), func(tx pgx.Tx) error {
+			// Acquire the chat row lock first when finishing a command to match the lock order
+			// of AdmitNextTurn and threads.FinishCommandTx and avoid lock-upgrade deadlocks.
+			if r.threadsStore != nil && crypto.IsUUID(cmd.ChatID) {
+				if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1::uuid FOR UPDATE`, cmd.ChatID); err != nil {
 					return err
 				}
 			}
-		} else {
-			errEv, _ := json.Marshal(map[string]any{
-				"type":    "turn_error",
-				"message": outcome.ErrorMessage,
-			})
-			if _, _, err := threads.AppendEventTx(ctx, tx, cmd.ChatID, resultEventID, "turn_error", errEv); err != nil {
-				return err
+			if outcome.FinalText != "" || len(outputChips) > 0 || !outcome.Failed {
+				blocks := make([]map[string]any, 0, 2)
+				if outcome.Reasoning != "" {
+					blocks = append(blocks, map[string]any{"type": "reasoning", "text": outcome.Reasoning})
+				}
+				if outcome.FinalText != "" {
+					blocks = append(blocks, map[string]any{"type": "text", "text": outcome.FinalText})
+				}
+				usageMap := map[string]any{}
+				if usage.Known {
+					usageMap["tokens_in"] = usage.InputTokens
+					usageMap["tokens_out"] = usage.OutputTokens
+				}
+				ev := map[string]any{
+					"type":   "assistant_message",
+					"turn":   turnNum,
+					"step":   outcome.FinalStep,
+					"blocks": blocks,
+					"usage":  usageMap,
+					"model":  usage.Model,
+				}
+				if outcome.Interrupted {
+					ev["interrupted"] = true
+				}
+				if outcome.ErrorMessage != "" {
+					ev["error"] = outcome.ErrorMessage
+				}
+				if len(outputChips) > 0 {
+					ev["attachments"] = outputChips
+				}
+				evBytes, _ := json.Marshal(ev)
+				if _, _, err := threads.AppendEventTx(ctx, tx, cmd.ChatID, resultEventID, "assistant_message", evBytes); err != nil {
+					return err
+				}
+				if len(outputIDs) > 0 {
+					if err := threads.PublishHostedFilesTx(ctx, tx, cmd.ChatID, cmd.ID, resultEventID, outputIDs); err != nil {
+						return err
+					}
+				}
+			} else {
+				errEv, _ := json.Marshal(map[string]any{
+					"type":    "turn_error",
+					"message": outcome.ErrorMessage,
+				})
+				if _, _, err := threads.AppendEventTx(ctx, tx, cmd.ChatID, resultEventID, "turn_error", errEv); err != nil {
+					return err
+				}
 			}
-		}
 
-		if err := r.projectAgentRunTx(ctx, tx, cmd, profileID, actorUID, cmd.SubagentRunID, &outcome, usage.totalTokens()); err != nil {
-			return err
-		}
-		// Advance last_harness_seq to the terminal frame atomically inside the
-		// settlement transaction so crash recovery before settlement always replays it.
-		if outcome.TerminalSeq > 0 && crypto.IsUUID(cmd.ID) {
-			if _, err := tx.Exec(ctx, `
-				UPDATE turn_commands
-				SET last_harness_seq = GREATEST(last_harness_seq, $2)
-				WHERE id = $1::uuid
-			`, cmd.ID, int64(outcome.TerminalSeq)); err != nil {
+			if err := r.projectAgentRunTx(ctx, tx, cmd, profileID, actorUID, cmd.SubagentRunID, &outcome, usage.totalTokens()); err != nil {
 				return err
 			}
-		}
-		// Skip inserting a duplicate turn-level usage_events row when Guild Gateway
-		// already recorded authoritative per-request usage for this turn.
-		// Acquire the same per-chat advisory lock used by gateway.Store.RecordLLMUsageForChat
-		// so concurrent commits cannot leave both a fallback row and a gateway row.
-		if crypto.IsUUID(cmd.ChatID) {
-			if _, err := tx.Exec(ctx,
-				`SELECT pg_advisory_xact_lock(hashtextextended('usage_reconcile:' || $1, 0))`,
-				cmd.ChatID,
-			); err != nil {
-				return err
+			// Advance last_harness_seq to the terminal frame atomically inside the
+			// settlement transaction so crash recovery before settlement always replays it.
+			if outcome.TerminalSeq > 0 && crypto.IsUUID(cmd.ID) {
+				if _, err := tx.Exec(ctx, `
+					UPDATE turn_commands
+					SET last_harness_seq = GREATEST(last_harness_seq, $2)
+					WHERE id = $1::uuid
+				`, cmd.ID, int64(outcome.TerminalSeq)); err != nil {
+					return err
+				}
 			}
-		}
-		var gatewayUsageCount int
-		if runIDPtr != nil {
-			_ = tx.QueryRow(ctx, `
-				SELECT COUNT(*)
-				FROM usage_events
-				WHERE org_id = $1::uuid
-				  AND source = 'gateway'
-				  AND (
-				    run_id = $2::uuid
-				    OR (chat_id = $3::uuid AND created_at >= $4)
-				  )
-			`, cmd.OrgID, *runIDPtr, cmd.ChatID, turnStartedAt).Scan(&gatewayUsageCount)
-		} else {
-			_ = tx.QueryRow(ctx, `
-				SELECT COUNT(*)
-				FROM usage_events
-				WHERE org_id = $1::uuid
-				  AND source = 'gateway'
-				  AND chat_id = $2::uuid
-				  AND created_at >= $3
-			`, cmd.OrgID, cmd.ChatID, turnStartedAt).Scan(&gatewayUsageCount)
-		}
-		if gatewayUsageCount == 0 {
-			if _, err := threads.RecordUsageEventTx(ctx, tx, usageIn); err != nil {
-				return err
+			// Skip inserting a duplicate turn-level usage_events row when Guild Gateway
+			// already recorded authoritative per-request usage for this turn.
+			// Acquire the same per-chat advisory lock used by gateway.Store.RecordLLMUsageForChat
+			// so concurrent commits cannot leave both a fallback row and a gateway row.
+			if crypto.IsUUID(cmd.ChatID) {
+				if _, err := tx.Exec(ctx,
+					`SELECT pg_advisory_xact_lock(hashtextextended('usage_reconcile:' || $1, 0))`,
+					cmd.ChatID,
+				); err != nil {
+					return err
+				}
 			}
+			var gatewayUsageCount int
+			if runIDPtr != nil {
+				_ = tx.QueryRow(ctx, `
+					SELECT COUNT(*)
+					FROM usage_events
+					WHERE org_id = $1::uuid
+					  AND source = 'gateway'
+					  AND (
+					    run_id = $2::uuid
+					    OR (chat_id = $3::uuid AND created_at >= $4)
+					  )
+				`, cmd.OrgID, *runIDPtr, cmd.ChatID, turnStartedAt).Scan(&gatewayUsageCount)
+			} else {
+				_ = tx.QueryRow(ctx, `
+					SELECT COUNT(*)
+					FROM usage_events
+					WHERE org_id = $1::uuid
+					  AND source = 'gateway'
+					  AND chat_id = $2::uuid
+					  AND created_at >= $3
+				`, cmd.OrgID, cmd.ChatID, turnStartedAt).Scan(&gatewayUsageCount)
+			}
+			if gatewayUsageCount == 0 {
+				if _, err := threads.RecordUsageEventTx(ctx, tx, usageIn); err != nil {
+					return err
+				}
+			}
+			// Finish the command atomically inside the settlement transaction so a failed
+			// settlement never marks turn_commands terminal and loses the response.
+			if r.threadsStore != nil {
+				if _, err := threads.FinishCommandTx(ctx, tx, cmd.ChatID, cmd.OrgID, cmd.UserID, cmd.ID, cmd.InvocationID, outcome.Status); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+
+	const maxSettleAttempts = 3
+	var err error
+	backoff := 50 * time.Millisecond
+	for attempt := 1; attempt <= maxSettleAttempts; attempt++ {
+		err = runSettleTx()
+		if err == nil {
+			break
 		}
-		return nil
-	})
+		if attempt < maxSettleAttempts && isRetryableSettlementError(err) {
+			r.logger.Warn("retrying transient settle turn transaction error",
+				"chat_id", cmd.ChatID, "command_id", cmd.ID, "attempt", attempt, "err", err)
+			if !sleepWithContext(ctx, backoff) {
+				break
+			}
+			backoff *= 3
+			continue
+		}
+		break
+	}
 	if err != nil {
-		r.logger.Error("settle turn transaction failed", "chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+		// Leave turn_commands running (unfinished) and last_harness_seq before the terminal
+		// frame so recovery can replay the harness terminal frame and settle durably.
+		r.logger.Error("settle turn transaction failed; leaving command recoverable",
+			"chat_id", cmd.ChatID, "command_id", cmd.ID, "err", err)
+		r.clearLiveBuffers(cmd.ChatID)
+		return false
 	}
 
-	if r.threadsStore != nil {
-		_, _ = r.threadsStore.FinishCommand(ctx, cmd.ChatID, cmd.OrgID, cmd.UserID, cmd.ID, cmd.InvocationID, outcome.Status)
-	}
 	r.clearLiveBuffers(cmd.ChatID)
 	if r.streamSink != nil {
 		r.streamSink.OnLiveDone(cmd.ChatID, cmd.ID, resultEventID)
@@ -4003,6 +4093,7 @@ func (r *Runtime) settleTurnWithStart(
 			FinishedAt: time.Now().UTC(),
 		})
 	}
+	return true
 }
 
 // ============================================================================
@@ -4258,6 +4349,50 @@ func (r *Runtime) recordSeq(ctx context.Context, commandID string, seq uint64) {
 		return
 	}
 	_ = r.store.UpdateLastHarnessSeq(ctx, commandID, seq)
+}
+
+func (r *Runtime) recordCheckpoint(ctx context.Context, commandID string, seq uint64, usage usageAccumulator) {
+	if !crypto.IsUUID(commandID) || (seq == 0 && !usage.Known) {
+		return
+	}
+	_ = r.store.UpdateTurnCheckpoint(ctx, commandID, seq, usage.toCheckpoint())
+}
+
+func isSubstrateNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if st, ok := status.FromError(err); ok && st.Code() == codes.NotFound {
+		return true
+	}
+	var grpcErr interface{ GRPCStatus() *status.Status }
+	if errors.As(err, &grpcErr) && grpcErr.GRPCStatus().Code() == codes.NotFound {
+		return true
+	}
+	return false
+}
+
+func isRetryableSettlementError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "40001", // serialization_failure
+			"40P01", // deadlock_detected
+			"53300", // too_many_connections
+			"55P03", // lock_not_available
+			"57P01", // admin_shutdown
+			"57P02", // crash_shutdown
+			"57P03", // cannot_connect_now
+			"08000", // connection_exception
+			"08003", // connection_does_not_exist
+			"08006": // connection_failure
+			return true
+		}
+	}
+	return errors.Is(err, context.DeadlineExceeded)
 }
 
 func (r *Runtime) traceparentFor(runID string) string {

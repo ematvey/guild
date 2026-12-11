@@ -612,6 +612,9 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 	if !crypto.IsUUID(in.HarnessID) {
 		return nil, ErrBadRequest("valid harness_id is required")
 	}
+	if err := ValidateMCPPolicy(in.MCPPolicy); err != nil {
+		return nil, err
+	}
 	in.ID = strings.TrimSpace(in.ID)
 	callerSuppliedID := in.ID != ""
 	if !callerSuppliedID {
@@ -1754,6 +1757,7 @@ type runtimeTurnPayload struct {
 	PrincipalEmail string                  `json:"principal_email,omitempty"`
 	OIDCRoles      []string                `json:"oidc_roles,omitempty"`
 	HooksAdmitted  bool                    `json:"hooks_admitted,omitempty"`
+	Usage          *UsageCheckpoint        `json:"usage,omitempty"`
 }
 
 // AcceptRuntimeTurnCommand durably inserts a pending Turn command into turn_commands with v0.9 columns.
@@ -2051,6 +2055,7 @@ func (s *Store) AdmitNextTurn(ctx context.Context, chatID string) (*AdmittedTurn
 		cmd.PrincipalEmail = p.PrincipalEmail
 		cmd.OIDCRoles = p.OIDCRoles
 		cmd.HooksAdmitted = p.HooksAdmitted
+		cmd.Usage = p.Usage
 
 		if len(projectCtxBytes) > 0 {
 			var pctx threads.ProjectContext
@@ -2095,6 +2100,43 @@ func (s *Store) UpdateLastHarnessSeq(ctx context.Context, commandID string, seq 
 		SET last_harness_seq = GREATEST(last_harness_seq, $2)
 		WHERE id = $1::uuid
 	`, commandID, int64(seq))
+	return err
+}
+
+// UpdateTurnCheckpoint atomically advances turn_commands.last_harness_seq and persists
+// the accumulated usage snapshot inside payload.usage when usage is known.
+func (s *Store) UpdateTurnCheckpoint(ctx context.Context, commandID string, seq uint64, usage *UsageCheckpoint) error {
+	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
+		return nil
+	}
+	if usage == nil || !usage.Known {
+		if seq == 0 {
+			return nil
+		}
+		return s.UpdateLastHarnessSeq(ctx, commandID, seq)
+	}
+	usageBytes, err := json.Marshal(usage)
+	if err != nil {
+		return fmt.Errorf("marshal usage checkpoint: %w", err)
+	}
+	if seq == 0 {
+		_, err = s.pool.Exec(ctx, `
+			UPDATE turn_commands
+			SET payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('usage', $2::jsonb)
+			WHERE id = $1::uuid
+		`, commandID, string(usageBytes))
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `
+		UPDATE turn_commands
+		SET payload = CASE
+		      WHEN $2 >= last_harness_seq
+		        THEN COALESCE(payload, '{}'::jsonb) || jsonb_build_object('usage', $3::jsonb)
+		      ELSE payload
+		    END,
+		    last_harness_seq = GREATEST(last_harness_seq, $2)
+		WHERE id = $1::uuid
+	`, commandID, int64(seq), string(usageBytes))
 	return err
 }
 
@@ -2144,6 +2186,7 @@ func (s *Store) RequestStopTurn(ctx context.Context, chatID string) (*AdmittedTu
 			cmd.MemberText = p.UserMessage
 			cmd.AttachmentIDs = p.AttachmentIDs
 			cmd.Unattended = p.Unattended
+			cmd.Usage = p.Usage
 			running = &cmd
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -2212,6 +2255,7 @@ func (s *Store) MarkStopAndSendTurn(ctx context.Context, chatID, messageID strin
 			cmd.MemberText = p.UserMessage
 			cmd.AttachmentIDs = p.AttachmentIDs
 			cmd.Unattended = p.Unattended
+			cmd.Usage = p.Usage
 			running = &cmd
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -2280,6 +2324,7 @@ func (s *Store) ActiveRunningTurns(ctx context.Context, chatID string) ([]Admitt
 		cmd.PrincipalEmail = p.PrincipalEmail
 		cmd.OIDCRoles = p.OIDCRoles
 		cmd.HooksAdmitted = p.HooksAdmitted
+		cmd.Usage = p.Usage
 		out = append(out, cmd)
 	}
 	return out, rows.Err()

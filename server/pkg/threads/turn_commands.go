@@ -460,53 +460,64 @@ func (s *Store) CancelAllPending(ctx context.Context, chatID string) error {
 	})
 }
 
-// FinishCommand marks a running Turn command terminal, updates chats.generating, and emits NOTIFY.
-// Returns true if this call transitioned the command from running to terminal (single-settlement guarantee).
-func (s *Store) FinishCommand(ctx context.Context, chatID, orgID, userID, commandID, invocationID, terminalStatus string) (bool, error) {
+// FinishCommandTx marks a running Turn command terminal, updates chats.generating, and emits NOTIFY
+// inside an existing transaction. Returns true if this call transitioned the command from running to terminal.
+func FinishCommandTx(ctx context.Context, tx pgx.Tx, chatID, orgID, userID, commandID, invocationID, terminalStatus string) (bool, error) {
 	if terminalStatus != "completed" && terminalStatus != "failed" && terminalStatus != "cancelled" {
 		terminalStatus = "completed"
 	}
+	if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1 FOR UPDATE`, chatID); err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx,
+		`UPDATE turn_commands
+		 SET status = $3, finished_at = COALESCE(finished_at, now())
+		 WHERE id = $1 AND invocation_id = $2 AND finished_at IS NULL`,
+		commandID, invocationID, terminalStatus,
+	)
+	if err != nil {
+		return false, err
+	}
+	transitioned := tag.RowsAffected() == 1
+	if !transitioned {
+		return false, nil
+	}
+	var stillRunning bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM turn_commands WHERE chat_id = $1 AND status = 'running' AND finished_at IS NULL)`,
+		chatID,
+	).Scan(&stillRunning); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE chats
+		 SET generating = $2,
+		     state_seq = GREATEST(
+		       state_seq,
+		       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+		     ) + 1
+		 WHERE id = $1`,
+		chatID, stillRunning,
+	); err != nil {
+		return false, err
+	}
+	if err := notifyChatStatusTx(ctx, tx, orgID, userID, chatID, stillRunning); err != nil {
+		return false, err
+	}
+	if err := db.Notify(ctx, tx, "guild_turn_queue", chatID); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// FinishCommand marks a running Turn command terminal, updates chats.generating, and emits NOTIFY.
+// Returns true if this call transitioned the command from running to terminal (single-settlement guarantee).
+func (s *Store) FinishCommand(ctx context.Context, chatID, orgID, userID, commandID, invocationID, terminalStatus string) (bool, error) {
 	var transitioned bool
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1 FOR UPDATE`, chatID); err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx,
-			`UPDATE turn_commands
-			 SET status = $3, finished_at = COALESCE(finished_at, now())
-			 WHERE id = $1 AND invocation_id = $2 AND finished_at IS NULL`,
-			commandID, invocationID, terminalStatus,
-		)
-		if err != nil {
-			return err
-		}
-		transitioned = tag.RowsAffected() == 1
-		if !transitioned {
-			return nil
-		}
-		var stillRunning bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM turn_commands WHERE chat_id = $1 AND status = 'running' AND finished_at IS NULL)`,
-			chatID,
-		).Scan(&stillRunning); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE chats
-			 SET generating = $2,
-			     state_seq = GREATEST(
-			       state_seq,
-			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
-			     ) + 1
-			 WHERE id = $1`,
-			chatID, stillRunning,
-		); err != nil {
-			return err
-		}
-		if err := notifyChatStatusTx(ctx, tx, orgID, userID, chatID, stillRunning); err != nil {
-			return err
-		}
-		return db.Notify(ctx, tx, "guild_turn_queue", chatID)
+		var txErr error
+		transitioned, txErr = FinishCommandTx(ctx, tx, chatID, orgID, userID, commandID, invocationID, terminalStatus)
+		return txErr
 	})
 	return transitioned, err
 }
