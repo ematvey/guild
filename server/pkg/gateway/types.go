@@ -346,6 +346,7 @@ type LLMProviderRow struct {
 type LLMModelRouteRow struct {
 	OrgID                string   `json:"org_id"`
 	Model                string   `json:"model"`
+	OriginalModel        string   `json:"original_model,omitempty"`
 	Alias                string   `json:"alias"`
 	UpstreamModel        string   `json:"upstream_model"`
 	Provider             string   `json:"provider"`
@@ -354,6 +355,10 @@ type LLMModelRouteRow struct {
 	PricePerMTokInUSD    float64  `json:"price_per_mtok_in_usd"`
 	PricePerMTokOutUSD   float64  `json:"price_per_mtok_out_usd"`
 	MonthlySpendLimitUSD *float64 `json:"monthly_spend_limit_usd,omitempty"`
+	Reasoning            bool     `json:"reasoning"`
+	Modalities           []string `json:"modalities"`
+	MaxOutputTokens      *int     `json:"max_output_tokens,omitempty"`
+	Temperature          *float64 `json:"temperature,omitempty"`
 }
 
 // CallerIdentity identifies the verified user or bot calling Guild Gateway.

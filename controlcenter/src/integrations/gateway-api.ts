@@ -298,6 +298,7 @@ export interface LLMProviderRow {
 }
 
 export interface LLMModelRouteRow {
+  org_id?: string;
   model: string;
   alias: string;
   upstream_model: string;
@@ -307,6 +308,38 @@ export interface LLMModelRouteRow {
   price_per_mtok_in_usd: number;
   price_per_mtok_out_usd: number;
   monthly_spend_limit_usd?: number | null;
+  reasoning: boolean;
+  modalities: string[];
+  max_output_tokens?: number | null;
+  temperature?: number | null;
+}
+
+export interface UpsertLLMModelRouteBody {
+  original_model?: string;
+  model?: string;
+  alias: string;
+  upstream_model: string;
+  provider: string;
+  enabled: boolean;
+  context_window: number;
+  price_per_mtok_in_usd: number;
+  price_per_mtok_out_usd: number;
+  monthly_spend_limit_usd?: number | null;
+  reasoning: boolean;
+  modalities: string[];
+  max_output_tokens?: number | null;
+  temperature?: number | null;
+}
+
+export interface OrgAPIKeyRow {
+  id: string;
+  org_id: string;
+  created_by: string;
+  name: string;
+  prefix: string;
+  created_at: string;
+  revoked_at?: string | null;
+  user_id?: string | null;
 }
 
 export interface OrgTeamRow {
@@ -550,8 +583,16 @@ export const deleteLLMProvider = (provider: string) =>
 
 export const listLLMRoutes = () => request<{ routes: LLMModelRouteRow[] }>("GET", `${BASE}/llm/routes`);
 
-export const upsertLLMRoute = (model: string, body: Omit<LLMModelRouteRow, "model">) =>
+export const upsertLLMRoute = (model: string, body: UpsertLLMModelRouteBody) =>
   request<{ route: LLMModelRouteRow }>("PUT", `${BASE}/llm/routes/${encodeURIComponent(model)}`, body);
 
 export const deleteLLMRoute = (model: string) =>
   request<{ deleted: boolean }>("DELETE", `${BASE}/llm/routes/${encodeURIComponent(model)}`);
+
+export const listOrgAPIKeys = () => request<{ keys: OrgAPIKeyRow[] }>("GET", "/api/v1/admin/api-keys");
+
+export const createOrgAPIKey = (name: string) =>
+  request<{ key: OrgAPIKeyRow; plaintext: string }>("POST", "/api/v1/admin/api-keys", { name });
+
+export const deleteOrgAPIKey = (id: string) =>
+  request<Record<string, never>>("DELETE", `/api/v1/admin/api-keys/${encodeURIComponent(id)}`);

@@ -54,6 +54,7 @@ type RuntimeConfig struct {
 	HostedFilesBaseURL         string
 	GuildToolsMCPURL           string
 	MachineToolsMCPURL         string
+	MachineWriteToolsMCPURL    string
 	PersonalMCPURL             string
 	TitleModel                 *config.TitleModelConfig
 	ApprovalJudgeModel         *config.TitleModelConfig
@@ -2429,6 +2430,13 @@ func (r *Runtime) buildConfigureSessionRequest(
 		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
 			Name:    "guild-machine",
 			Url:     r.cfg.MachineToolsMCPURL,
+			Headers: map[string]string{"Authorization": "actor"},
+		})
+	}
+	if includeMachine && r.cfg.MachineWriteToolsMCPURL != "" {
+		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
+			Name:    "guild-machine-write",
+			Url:     r.cfg.MachineWriteToolsMCPURL,
 			Headers: map[string]string{"Authorization": "actor"},
 		})
 	}

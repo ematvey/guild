@@ -1013,8 +1013,13 @@ func (s *Server) handleUpsertRoute(w http.ResponseWriter, r *http.Request, c *Ca
 		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON")
 		return
 	}
+	pathModel := strings.TrimSpace(r.PathValue("model"))
 	body.OrgID = c.OrgID
-	body.Model = r.PathValue("model")
+	if strings.TrimSpace(body.Model) == "" {
+		body.Model = pathModel
+	} else if strings.TrimSpace(body.OriginalModel) == "" && strings.TrimSpace(body.Model) != pathModel {
+		body.OriginalModel = pathModel
+	}
 	row, err := s.store.UpsertModelRoute(r.Context(), body)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())

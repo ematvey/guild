@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"testing"
 
@@ -20,6 +21,12 @@ func TestUpgradesFromMasterAndDevelopPreserveGatewayAndKeyData(t *testing.T) {
 	})
 	t.Run("from_v09_0165_with_usage_events", func(t *testing.T) {
 		testUpgradeFromBaseline(t, "0165", true)
+	})
+	t.Run("from_legacy_delegation_artifacts_0145", func(t *testing.T) {
+		testLegacyDelegationArtifactsSurviveUpgrade(t, "0145")
+	})
+	t.Run("from_legacy_delegation_artifacts_0165", func(t *testing.T) {
+		testLegacyDelegationArtifactsSurviveUpgrade(t, "0165")
 	})
 }
 
@@ -91,13 +98,89 @@ func testUpgradeFromBaseline(t *testing.T, maxPrefix string, seedUsage bool) {
 			($1, 'local-qwen', '', 'local-vllm', true, NULL, 0, 0, NULL)`,
 		orgID)
 
-	// Seed integrations, integration_secrets, and personal MCP server.
-	if maxPrefix >= "0128" {
-		mustExec(`INSERT INTO integrations (org_id, name, kind, config, enabled)
-			VALUES ($1, 'github', 'github', '{"team":"eng"}'::jsonb, true)`, orgID)
+	// Seed team, integrations, integration_secrets, and personal MCP server.
+	teamID := crypto.UUIDv7()
+	mustExec(`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'engineering')`, teamID, orgID)
+	mustExec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, teamID, aliceID)
+
+	var personalAgentID, personalChatID, personalRunID, personalAttachmentID string
+	if maxPrefix < "0161" {
+		if maxPrefix >= "0128" {
+			mustExec(`INSERT INTO integrations (org_id, name, kind, config, enabled, audience, org_ceiling)
+				VALUES ($1, 'github', 'github', '{"team":"eng"}'::jsonb, true, 'admins', 'read')`, orgID)
+			mustExec(`INSERT INTO integrations (org_id, name, kind, config, enabled, audience, org_ceiling)
+				VALUES ($1, 'notion', 'notion', '{"url":"https://mcp.notion.example.com/sse"}'::jsonb, true, 'org', 'write')`, orgID)
+		} else {
+			mustExec(`INSERT INTO integrations (org_id, name, config, enabled, audience, org_ceiling)
+				VALUES ($1, 'github', '{"team":"eng"}'::jsonb, true, 'admins', 'read')`, orgID)
+			mustExec(`INSERT INTO integrations (org_id, name, config, enabled, audience, org_ceiling)
+				VALUES ($1, 'notion', '{"url":"https://mcp.notion.example.com/sse"}'::jsonb, true, 'org', 'write')`, orgID)
+		}
+
+		var slackID string
+		if maxPrefix >= "0128" {
+			if err := pool.QueryRow(ctx, `
+				INSERT INTO integrations (org_id, name, kind, config, enabled, audience, org_ceiling)
+				VALUES ($1, 'slack', 'slack', '{"endpoint":"https://mcp.slack.example.com/mcp"}'::jsonb, true, 'team', 'read')
+				RETURNING id::text
+			`, orgID).Scan(&slackID); err != nil {
+				t.Fatalf("insert slack integration: %v", err)
+			}
+		} else {
+			if err := pool.QueryRow(ctx, `
+				INSERT INTO integrations (org_id, name, config, enabled, audience, org_ceiling)
+				VALUES ($1, 'slack', '{"endpoint":"https://mcp.slack.example.com/mcp"}'::jsonb, true, 'team', 'read')
+				RETURNING id::text
+			`, orgID).Scan(&slackID); err != nil {
+				t.Fatalf("insert slack integration: %v", err)
+			}
+		}
+		mustExec(`INSERT INTO integration_grants (integration_id, org_id, team_id, ceiling)
+			VALUES ($1::uuid, $2, $3, 'write')`, slackID, orgID, teamID)
+
+		// Seed a retired personal agent with a chat, run, and agent attachment to verify 0160 preserves historical records.
+		personalAgentID = crypto.UUIDv7()
+		personalChatID = crypto.UUIDv7()
+		personalThreadID := crypto.UUIDv7()
+		personalRunID = crypto.UUIDv7()
+		personalAttachmentID = crypto.UUIDv7()
+		mustExec(`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal, status)
+			VALUES ($1, $2, $3, 'Assistant', 'gpt-4o', 'private', true, 'active')`,
+			personalAgentID, orgID, aliceID)
+		mustExec(`INSERT INTO chats (id, org_id, user_id, title)
+			VALUES ($1, $2, $3, 'Personal Thread')`,
+			personalChatID, orgID, aliceID)
+		mustExec(`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type)
+			VALUES ($1, $2, $3, $4, 'Personal Thread', 'user')`,
+			personalThreadID, personalAgentID, personalChatID, aliceID)
+		mustExec(`INSERT INTO agent_runs (id, agent_id, user_id, thread_id, trigger, status, tokens)
+			VALUES ($1, $2, $3, $4, 'message', 'succeeded', 42)`,
+			personalRunID, personalAgentID, aliceID, personalThreadID)
+		mustExec(`INSERT INTO attachments (id, org_id, chat_id, filename, content_type, size_bytes, object_key, author_kind, author_id, source_path)
+			VALUES ($1, $2, $3, 'summary.md', 'text/markdown', 128, $4, 'agent', $5, 'outputs/summary.md')`,
+			personalAttachmentID, orgID, personalChatID, "orgs/"+orgID+"/chats/"+personalChatID+"/attachments/"+personalAttachmentID+"/summary.md", personalAgentID)
 	} else {
-		mustExec(`INSERT INTO integrations (org_id, name, config, enabled)
-			VALUES ($1, 'github', '{"team":"eng"}'::jsonb, true)`, orgID)
+		mustExec(`INSERT INTO integrations (org_id, name, kind, label, config, enabled)
+			VALUES ($1, 'github', 'github', 'GitHub', '{"team":"eng"}'::jsonb, true)`, orgID)
+		// Simulate already-migrated v0.9 rows from pre-fix 0161/0162 alongside a customized connection.
+		mustExec(`INSERT INTO integrations (org_id, name, kind, label, url, config, enabled, audience, org_ceiling, audience_mode, audience_ceiling)
+			VALUES ($1, 'legacy-org', '', '', '', '{"url":"https://mcp.legacy-org.example.com"}'::jsonb, true, 'org', 'write', 'admins', 'read')`, orgID)
+		mustExec(`INSERT INTO integration_connections (org_id, integration_name, name, label, priority, enabled, ceiling, audience_mode, allowed_roles)
+			VALUES ($1, 'legacy-org', 'default', 'Customized', 100, true, 'read', 'roles', ARRAY['mcp:legacy-org:custom'])`, orgID)
+
+		var legacyTeamID string
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO integrations (org_id, name, kind, label, config, enabled, audience, org_ceiling, audience_mode, audience_ceiling, team_grants)
+			VALUES ($1, 'legacy-team', 'legacy-team', 'Legacy Team', '{}'::jsonb, true, 'team', 'read', 'admins', 'read', '{}'::jsonb)
+			RETURNING id::text
+		`, orgID).Scan(&legacyTeamID); err != nil {
+			t.Fatalf("insert legacy-team integration: %v", err)
+		}
+		mustExec(`INSERT INTO integration_grants (integration_id, org_id, team_id, ceiling)
+			VALUES ($1::uuid, $2, $3, 'write')`, legacyTeamID, orgID, teamID)
+
+		mustExec(`INSERT INTO integrations (org_id, name, kind, label, config, enabled, audience, org_ceiling, audience_mode, audience_ceiling)
+			VALUES ($1, 'v09-custom', 'custom', 'Customized', '{}'::jsonb, true, 'org', 'write', 'team', 'read')`, orgID)
 	}
 	mustExec(`INSERT INTO integration_secrets (org_id, integration, name, secret_enc, masked)
 		VALUES ($1, 'github', 'token', 'enc:gh-pat', '••••9999')`, orgID)
@@ -208,7 +291,117 @@ func testUpgradeFromBaseline(t *testing.T, maxPrefix string, seedUsage bool) {
 		t.Fatalf("unexpected upgraded local-qwen route: %+v", gotRoutes["local-qwen"])
 	}
 
-	// Verify integrations, integration_secrets, user_mcp_servers, and usage_events survived intact.
+	// Verify integrations, integration_connections, integration_secrets, user_mcp_servers, and usage_events survived intact.
+	type integState struct {
+		kind            string
+		label           string
+		url             string
+		audienceMode    string
+		audienceCeiling string
+		teamGrantsRaw   []byte
+	}
+	loadInteg := func(name string) integState {
+		t.Helper()
+		var s integState
+		if err := pool.QueryRow(ctx, `
+			SELECT kind, label, url, audience_mode, audience_ceiling, team_grants
+			FROM integrations WHERE org_id = $1 AND name = $2
+		`, orgID, name).Scan(&s.kind, &s.label, &s.url, &s.audienceMode, &s.audienceCeiling, &s.teamGrantsRaw); err != nil {
+			t.Fatalf("query integration %q: %v", name, err)
+		}
+		return s
+	}
+	type connState struct {
+		audienceMode string
+		ceiling      string
+		allowedRoles []string
+	}
+	loadDefaultConn := func(name string) connState {
+		t.Helper()
+		var c connState
+		if err := pool.QueryRow(ctx, `
+			SELECT audience_mode, ceiling, COALESCE(allowed_roles, '{}')
+			FROM integration_connections
+			WHERE org_id = $1 AND integration_name = $2 AND name = 'default'
+		`, orgID, name).Scan(&c.audienceMode, &c.ceiling, &c.allowedRoles); err != nil {
+			t.Fatalf("query default connection for %q: %v", name, err)
+		}
+		return c
+	}
+
+	if maxPrefix < "0161" {
+		gh := loadInteg("github")
+		if gh.kind == "" || gh.label != "github" || gh.audienceMode != "admins" || gh.audienceCeiling != "read" {
+			t.Fatalf("unexpected upgraded github integration: %+v", gh)
+		}
+		if ghConn := loadDefaultConn("github"); ghConn.audienceMode != "admins" || ghConn.ceiling != "read" {
+			t.Fatalf("unexpected github default connection: %+v", ghConn)
+		}
+
+		notion := loadInteg("notion")
+		if notion.kind == "" || notion.label != "notion" || notion.url != "https://mcp.notion.example.com/sse" ||
+			notion.audienceMode != "org" || notion.audienceCeiling != "write" {
+			t.Fatalf("unexpected upgraded org-shared notion integration: %+v", notion)
+		}
+		if notionConn := loadDefaultConn("notion"); notionConn.audienceMode != "org" || notionConn.ceiling != "write" {
+			t.Fatalf("unexpected notion default connection: %+v", notionConn)
+		}
+
+		slack := loadInteg("slack")
+		if slack.kind == "" || slack.label != "slack" || slack.url != "https://mcp.slack.example.com/mcp" ||
+			slack.audienceMode != "team" || slack.audienceCeiling != "read" {
+			t.Fatalf("unexpected upgraded team-scoped slack integration: %+v", slack)
+		}
+		var grants map[string]map[string]string
+		if err := json.Unmarshal(slack.teamGrantsRaw, &grants); err != nil {
+			t.Fatalf("unmarshal slack team_grants %q: %v", string(slack.teamGrantsRaw), err)
+		}
+		if grants["engineering"]["ceiling"] != "write" {
+			t.Fatalf("expected slack team_grants engineering=write, got %+v", grants)
+		}
+		if slackConn := loadDefaultConn("slack"); slackConn.audienceMode != "roles" || slackConn.ceiling != "write" {
+			t.Fatalf("unexpected slack default connection: %+v", slackConn)
+		}
+
+		// Verify retired personal agent was removed while its chat, run, and agent attachment survived 0160.
+		var agentCount, chatCount, runCount, attCount int
+		var runAgentID *string
+		_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM agents WHERE id = $1`, personalAgentID).Scan(&agentCount)
+		_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM chats WHERE id = $1`, personalChatID).Scan(&chatCount)
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*), MAX(agent_id::text) FROM agent_runs WHERE id = $1`, personalRunID).Scan(&runCount, &runAgentID); err != nil {
+			t.Fatalf("query personal agent_run: %v", err)
+		}
+		_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE id = $1`, personalAttachmentID).Scan(&attCount)
+		if agentCount != 0 || chatCount != 1 || runCount != 1 || runAgentID != nil || attCount != 1 {
+			t.Fatalf("unexpected personal agent retirement survival: agents=%d chats=%d runs=%d runAgentID=%v attachments=%d",
+				agentCount, chatCount, runCount, runAgentID, attCount)
+		}
+	} else {
+		legOrg := loadInteg("legacy-org")
+		if legOrg.kind != "legacy-org" || legOrg.label != "legacy-org" || legOrg.url != "https://mcp.legacy-org.example.com" ||
+			legOrg.audienceMode != "org" || legOrg.audienceCeiling != "write" {
+			t.Fatalf("unexpected repaired legacy-org integration: %+v", legOrg)
+		}
+		if legConn := loadDefaultConn("legacy-org"); legConn.audienceMode != "roles" || legConn.ceiling != "read" ||
+			len(legConn.allowedRoles) != 1 || legConn.allowedRoles[0] != "mcp:legacy-org:custom" {
+			t.Fatalf("0167 must not clobber customized integration_connections: %+v", legConn)
+		}
+
+		legTeam := loadInteg("legacy-team")
+		if legTeam.audienceMode != "team" {
+			t.Fatalf("unexpected repaired legacy-team integration: %+v", legTeam)
+		}
+		var grants map[string]map[string]string
+		if err := json.Unmarshal(legTeam.teamGrantsRaw, &grants); err != nil || grants["engineering"]["ceiling"] != "write" {
+			t.Fatalf("expected repaired legacy-team team_grants engineering=write, got %s err=%v", string(legTeam.teamGrantsRaw), err)
+		}
+
+		v09Custom := loadInteg("v09-custom")
+		if v09Custom.audienceMode != "team" || v09Custom.audienceCeiling != "read" {
+			t.Fatalf("0167 must not overwrite already-customized v09 integration: %+v", v09Custom)
+		}
+	}
+
 	var secretEnc, mcpName string
 	if err := pool.QueryRow(ctx, `
 		SELECT secret_enc FROM integration_secrets
@@ -225,5 +418,121 @@ func testUpgradeFromBaseline(t *testing.T, maxPrefix string, seedUsage bool) {
 		if err := pool.QueryRow(ctx, `SELECT input_tokens, cost_usd FROM usage_events WHERE id = $1`, seededUsageID).Scan(&inTok, &cost); err != nil || inTok != 1200 || math.Abs(cost-0.006) > 1e-9 {
 			t.Fatalf("usage_events lost/corrupted: inTok=%d cost=%f err=%v", inTok, cost, err)
 		}
+	}
+}
+
+func testLegacyDelegationArtifactsSurviveUpgrade(t *testing.T, maxPrefix string) {
+	t.Helper()
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	if err := db.ApplyPlatformMigrationsUpTo(ctx, pool, migrations.FS, maxPrefix, nil); err != nil {
+		t.Fatalf("ApplyPlatformMigrationsUpTo(%s): %v", maxPrefix, err)
+	}
+	if err := db.ApplyDurableMigrations(ctx, pool); err != nil {
+		t.Fatalf("ApplyDurableMigrations: %v", err)
+	}
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	// Recreate legacy 0079_delegation_artifacts schema (NOT NULL + ON DELETE CASCADE on agents)
+	// to verify both 0160 and 0167 preserve rows when retired agents are deleted.
+	mustExec(`CREATE TABLE IF NOT EXISTS agent_delegation_artifacts (
+		id UUID PRIMARY KEY,
+		run_id UUID NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+		parent_run_id UUID NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+		agent_id UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+		path TEXT NOT NULL,
+		size BIGINT NOT NULL DEFAULT 0,
+		status TEXT NOT NULL DEFAULT 'inbox'
+			CHECK (status IN ('inbox', 'staged', 'released')),
+		inbox_path TEXT,
+		staging_path TEXT,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+		UNIQUE (run_id, path)
+	)`)
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	retiredAgentID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+	threadID := crypto.UUIDv7()
+	parentRunID := crypto.UUIDv7()
+	childRunID := crypto.UUIDv7()
+	artifactID := crypto.UUIDv7()
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Artifact Co')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type)
+		VALUES ($1, $2, 'alice@example.com', 'hash', 'member', 'oidc')`, aliceID, orgID)
+	mustExec(`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal, status)
+		VALUES ($1, $2, $3, 'Assistant', 'gpt-4o', 'private', true, 'active')`,
+		retiredAgentID, orgID, aliceID)
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, 'Delegation Chat')`,
+		chatID, orgID, aliceID)
+	mustExec(`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type)
+		VALUES ($1, $2, $3, $4, 'Delegation Chat', 'user')`,
+		threadID, retiredAgentID, chatID, aliceID)
+	mustExec(`INSERT INTO agent_runs (id, agent_id, user_id, thread_id, trigger, status, tokens)
+		VALUES ($1, $2, $3, $4, 'message', 'succeeded', 10)`,
+		parentRunID, retiredAgentID, aliceID, threadID)
+	mustExec(`INSERT INTO agent_runs (id, agent_id, user_id, thread_id, parent_run_id, trigger, status, tokens)
+		VALUES ($1, $2, $3, $4, $5, 'delegation', 'succeeded', 20)`,
+		childRunID, retiredAgentID, aliceID, threadID, parentRunID)
+	mustExec(`INSERT INTO agent_delegation_artifacts (id, run_id, parent_run_id, agent_id, path, size, status)
+		VALUES ($1, $2, $3, $4, 'outputs/report.csv', 512, 'released')`,
+		artifactID, childRunID, parentRunID, retiredAgentID)
+
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations (upgrade): %v", err)
+	}
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations (idempotent repeat): %v", err)
+	}
+
+	var isNullable, delType string
+	if err := pool.QueryRow(ctx, `
+		SELECT is_nullable
+		FROM information_schema.columns
+		WHERE table_schema = 'public'
+		  AND table_name = 'agent_delegation_artifacts'
+		  AND column_name = 'agent_id'
+	`).Scan(&isNullable); err != nil || isNullable != "YES" {
+		t.Fatalf("expected agent_delegation_artifacts.agent_id nullable, got %q err=%v", isNullable, err)
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT c.confdeltype::text
+		FROM pg_constraint c
+		JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+		WHERE c.conrelid = 'public.agent_delegation_artifacts'::regclass
+		  AND c.contype = 'f'
+		  AND c.confrelid = 'public.agents'::regclass
+		  AND a.attname = 'agent_id'
+	`).Scan(&delType); err != nil || delType != "n" {
+		t.Fatalf("expected agent_delegation_artifacts.agent_id FK ON DELETE SET NULL ('n'), got %q err=%v", delType, err)
+	}
+
+	if maxPrefix >= "0160" {
+		// On 0165+, 0160 had already run before seeding; deleting the agent after 0167 must preserve the artifact.
+		mustExec(`DELETE FROM agents WHERE id = $1`, retiredAgentID)
+	}
+
+	var agentCount, artifactCount int
+	var artifactAgentID *string
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM agents WHERE id = $1`, retiredAgentID).Scan(&agentCount)
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*), MAX(agent_id::text)
+		FROM agent_delegation_artifacts
+		WHERE id = $1
+	`, artifactID).Scan(&artifactCount, &artifactAgentID); err != nil {
+		t.Fatalf("query agent_delegation_artifacts: %v", err)
+	}
+	if agentCount != 0 || artifactCount != 1 || artifactAgentID != nil {
+		t.Fatalf("expected retired agent deleted and artifact preserved with agent_id=NULL, got agents=%d artifacts=%d agent_id=%v",
+			agentCount, artifactCount, artifactAgentID)
 	}
 }

@@ -67,12 +67,26 @@ export async function deleteChat(id: string): Promise<void> {
   await request<unknown>("DELETE", thread(id));
 }
 
+let pendingThreadProfileId: string | null = null;
+
+/** Sets the execution profile id used by the next scratch-thread `createChat` call
+ *  when the caller does not pass an explicit `profileId`. */
+export function setPendingThreadProfileId(profileId: string | null): void {
+  pendingThreadProfileId = profileId;
+}
+
 /** Creates a chat; null when the server refuses it. */
-export async function createChat(title: string, projectId?: string | null): Promise<string | null> {
+export async function createChat(
+  title: string,
+  projectId?: string | null,
+  profileId?: string | null,
+): Promise<string | null> {
+  const effectiveProfileId = profileId !== undefined ? profileId : pendingThreadProfileId;
   try {
     const v = await request<{ id?: string }>("POST", "/api/v1/threads", {
       title,
       ...(projectId ? { project_id: projectId } : {}),
+      ...(effectiveProfileId ? { profile_id: effectiveProfileId } : {}),
     });
     return v?.id ?? null;
   } catch {

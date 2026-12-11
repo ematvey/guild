@@ -854,3 +854,155 @@ func TestConversationDetailNormalizesLegacyEventType(t *testing.T) {
 		t.Fatalf("expected normalized event.type='user_message', got %v (%s)", evMap["type"], string(raw))
 	}
 }
+
+func TestActivityProfileAttributionAndV09RelatedThreads(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	harnessID := crypto.UUIDv7()
+	profLabelID := crypto.UUIDv7()
+	profSlugOnlyID := crypto.UUIDv7()
+	rootChatID := crypto.UUIDv7()
+	child1ChatID := crypto.UUIDv7()
+	child2ChatID := crypto.UUIDv7()
+	internalChildID := crypto.UUIDv7()
+	upgradedChatID := crypto.UUIDv7()
+	sr1ID := crypto.UUIDv7()
+	sr2ID := crypto.UUIDv7()
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'V09 Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES
+	  ($1, $3, 'alice@example.com', '', 'Alice', 'member'),
+	  ($2, $3, 'admin@example.com', '', 'Admin', 'admin')`, aliceID, adminID, orgID)
+	mustExec(`INSERT INTO harnesses (id, slug, label, image_ref) VALUES ($1, 'general', 'General', 'example.com/general:v09')`, harnessID)
+	mustExec(`INSERT INTO profiles (id, org_id, slug, label, harness_id) VALUES
+	  ($1, $3, 'deep-researcher', 'Deep Researcher', $4),
+	  ($2, $3, 'coder-slug-only', '', $4)`, profLabelID, profSlugOnlyID, orgID, harnessID)
+
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title, profile_id) VALUES
+	  ($1, $3, $4, 'V09 Root Investigation', $5),
+	  ($2, $3, $4, 'Upgraded Thread', $5)`, rootChatID, upgradedChatID, orgID, aliceID, profLabelID)
+	mustExec(`UPDATE chats SET kagent_agent = 'kagent/stale-legacy' WHERE id = $1`, upgradedChatID)
+
+	mustExec(`INSERT INTO subagent_runs (id, org_id, parent_chat_id, profile_id, role, prompt, mode, depth, status) VALUES
+	  ($1, $3, $4, $5, 'Code Reader', 'Inspect pkg', 'sync', 1, 'running'),
+	  ($2, $3, $4, $5, 'Leaf Verifier', 'Verify fix', 'sync', 2, 'completed')`,
+		sr1ID, sr2ID, orgID, rootChatID, profSlugOnlyID)
+	mustExec(`UPDATE subagent_runs SET parent_subagent_id = $2 WHERE id = $1`, sr2ID, sr1ID)
+
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, internal) VALUES
+	  ($1, $4, $5, 'Child Step 1', $6, $7, $8, false),
+	  ($2, $4, $5, 'Child Step 2', $6, $7, $9, false),
+	  ($3, $4, $5, 'Internal Background Subchat', $10, $7, NULL, true)`,
+		child1ChatID, child2ChatID, internalChildID, orgID, aliceID, profSlugOnlyID, rootChatID, sr1ID, sr2ID, profLabelID)
+	mustExec(`UPDATE subagent_runs SET child_chat_id = CASE id WHEN $1::uuid THEN $2::uuid WHEN $3::uuid THEN $4::uuid ELSE child_chat_id END WHERE id IN ($1::uuid, $3::uuid)`,
+		sr1ID, child1ChatID, sr2ID, child2ChatID)
+
+	store := analytics.NewStore(pool)
+
+	// 1. ListConversations returns Profile label attribution, slug fallback, filter by profile ID/slug/query, and thread parent metadata.
+	rows, total, _, err := store.ListConversations(ctx, analytics.ConversationFilters{
+		OrgID:             orgID,
+		IncludeBackground: false,
+		Limit:             50,
+	})
+	if err != nil {
+		t.Fatalf("ListConversations: %v", err)
+	}
+	if total != 4 || len(rows) != 4 {
+		t.Fatalf("expected 4 non-internal v0.9 conversations, got total=%d len=%d", total, len(rows))
+	}
+	byID := make(map[string]analytics.ActivityConversationRow, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+
+	rootConv := byID[rootChatID]
+	if rootConv.Agent == nil || rootConv.Agent.ID != profLabelID || rootConv.Agent.Name != "Deep Researcher" {
+		t.Fatalf("expected rootChat profile attribution {id=%s name='Deep Researcher'}, got %+v", profLabelID, rootConv.Agent)
+	}
+	if rootConv.Thread != nil {
+		t.Fatalf("expected rootChat Thread=nil, got %+v", rootConv.Thread)
+	}
+
+	upgradedConv := byID[upgradedChatID]
+	if upgradedConv.Agent == nil || upgradedConv.Agent.ID != profLabelID || upgradedConv.Agent.Name != "Deep Researcher" {
+		t.Fatalf("expected upgraded chat to prefer profile label over stale kagent_agent, got %+v", upgradedConv.Agent)
+	}
+
+	child1Conv := byID[child1ChatID]
+	if child1Conv.Agent == nil || child1Conv.Agent.ID != profSlugOnlyID || child1Conv.Agent.Name != "coder-slug-only" {
+		t.Fatalf("expected child1 slug fallback attribution 'coder-slug-only', got %+v", child1Conv.Agent)
+	}
+	if child1Conv.Thread == nil || child1Conv.Thread.Type != "subagent" || child1Conv.Thread.ParentChatID == nil || *child1Conv.Thread.ParentChatID != rootChatID || child1Conv.Thread.ParentTitle == nil || *child1Conv.Thread.ParentTitle != "V09 Root Investigation" {
+		t.Fatalf("unexpected child1 Thread linkage: %+v", child1Conv.Thread)
+	}
+
+	child2Conv := byID[child2ChatID]
+	if child2Conv.Thread == nil || child2Conv.Thread.ParentChatID == nil || *child2Conv.Thread.ParentChatID != child1ChatID {
+		t.Fatalf("expected depth-2 child2 immediate parent_chat_id=%s, got %+v", child1ChatID, child2Conv.Thread)
+	}
+
+	// Filtering by profile UUID, profile slug, and search query works.
+	byUUID, cntUUID, _, err := store.ListConversations(ctx, analytics.ConversationFilters{OrgID: orgID, AgentID: profLabelID, Limit: 50})
+	if err != nil || cntUUID != 2 || len(byUUID) != 2 {
+		t.Fatalf("filter by profile UUID failed: cnt=%d len=%d err=%v", cntUUID, len(byUUID), err)
+	}
+	bySlug, cntSlug, _, err := store.ListConversations(ctx, analytics.ConversationFilters{OrgID: orgID, AgentID: "coder-slug-only", Limit: 50})
+	if err != nil || cntSlug != 2 || len(bySlug) != 2 {
+		t.Fatalf("filter by profile slug failed: cnt=%d len=%d err=%v", cntSlug, len(bySlug), err)
+	}
+	byQuery, cntQuery, _, err := store.ListConversations(ctx, analytics.ConversationFilters{OrgID: orgID, Query: "Deep Researcher", Limit: 50})
+	if err != nil || cntQuery != 2 || len(byQuery) != 2 {
+		t.Fatalf("filter by profile label query failed: cnt=%d len=%d err=%v", cntQuery, len(byQuery), err)
+	}
+
+	// 2. GetConversationDetail includes v0.9 child chats in related_threads while keeping internal chats hidden from non-admins.
+	aliceDetail, err := store.GetConversationDetail(ctx, orgID, aliceID, false, rootChatID, nil, 50)
+	if err != nil {
+		t.Fatalf("GetConversationDetail(alice, root): %v", err)
+	}
+	if aliceDetail.Conversation.Agent == nil || aliceDetail.Conversation.Agent.Name != "Deep Researcher" {
+		t.Fatalf("expected detail profile attribution, got %+v", aliceDetail.Conversation.Agent)
+	}
+	aliceRel := make(map[string]bool)
+	for _, rt := range aliceDetail.RelatedThreads {
+		aliceRel[rt.ID] = true
+	}
+	if !aliceRel[child1ChatID] || !aliceRel[child2ChatID] || aliceRel[internalChildID] {
+		t.Fatalf("unexpected non-admin related_threads: %+v", aliceDetail.RelatedThreads)
+	}
+
+	adminDetail, err := store.GetConversationDetail(ctx, orgID, adminID, true, rootChatID, nil, 50)
+	if err != nil {
+		t.Fatalf("GetConversationDetail(admin, root): %v", err)
+	}
+	adminRel := make(map[string]bool)
+	for _, rt := range adminDetail.RelatedThreads {
+		adminRel[rt.ID] = true
+	}
+	if !adminRel[child1ChatID] || !adminRel[child2ChatID] || !adminRel[internalChildID] {
+		t.Fatalf("expected admin related_threads to include internal child chat, got %+v", adminDetail.RelatedThreads)
+	}
+
+	child1Detail, err := store.GetConversationDetail(ctx, orgID, aliceID, false, child1ChatID, nil, 50)
+	if err != nil {
+		t.Fatalf("GetConversationDetail(alice, child1): %v", err)
+	}
+	if len(child1Detail.RelatedThreads) != 1 || child1Detail.RelatedThreads[0].ID != child2ChatID {
+		t.Fatalf("expected child1 related_threads=[child2], got %+v", child1Detail.RelatedThreads)
+	}
+}

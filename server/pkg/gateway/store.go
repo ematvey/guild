@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -2673,7 +2674,8 @@ func (s *Store) ListModelRoutes(ctx context.Context, orgID string, onlyEnabled b
 		SELECT org_id::text, model, COALESCE(NULLIF(alias, ''), model),
 		       COALESCE(NULLIF(upstream_model, ''), model), provider, enabled,
 		       COALESCE(context_window, 0), price_per_mtok_in_usd, price_per_mtok_out_usd,
-		       monthly_spend_limit_usd
+		       monthly_spend_limit_usd,
+		       reasoning, COALESCE(modalities, '{}'), max_output_tokens, temperature
 		FROM model_routes
 		WHERE org_id = $1::uuid
 	`
@@ -2688,51 +2690,153 @@ func (s *Store) ListModelRoutes(ctx context.Context, orgID string, onlyEnabled b
 	defer rows.Close()
 	out := []LLMModelRouteRow{}
 	for rows.Next() {
-		var r LLMModelRouteRow
-		if err := rows.Scan(
-			&r.OrgID, &r.Model, &r.Alias, &r.UpstreamModel, &r.Provider,
-			&r.Enabled, &r.ContextWindow, &r.PricePerMTokInUSD, &r.PricePerMTokOutUSD,
-			&r.MonthlySpendLimitUSD,
-		); err != nil {
+		r, err := scanModelRoute(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, r)
+		out = append(out, *r)
 	}
 	return out, rows.Err()
+}
+
+func scanModelRoute(sc scanner) (*LLMModelRouteRow, error) {
+	var r LLMModelRouteRow
+	var maxOut *int64
+	var temp *float32
+	if err := sc.Scan(
+		&r.OrgID, &r.Model, &r.Alias, &r.UpstreamModel, &r.Provider,
+		&r.Enabled, &r.ContextWindow, &r.PricePerMTokInUSD, &r.PricePerMTokOutUSD,
+		&r.MonthlySpendLimitUSD,
+		&r.Reasoning, &r.Modalities, &maxOut, &temp,
+	); err != nil {
+		return nil, err
+	}
+	if r.Modalities == nil {
+		r.Modalities = []string{}
+	}
+	if maxOut != nil {
+		v := int(*maxOut)
+		r.MaxOutputTokens = &v
+	}
+	if temp != nil {
+		if v, err := strconv.ParseFloat(strconv.FormatFloat(float64(*temp), 'g', -1, 32), 64); err == nil {
+			r.Temperature = &v
+		}
+	}
+	return &r, nil
 }
 
 // UpsertModelRoute creates or updates one model route in Guild Gateway.
 func (s *Store) UpsertModelRoute(ctx context.Context, r LLMModelRouteRow) (*LLMModelRouteRow, error) {
 	r.Model = strings.TrimSpace(r.Model)
 	r.Provider = strings.TrimSpace(r.Provider)
+	origModel := strings.TrimSpace(r.OriginalModel)
+	r.OriginalModel = ""
 	if r.Model == "" || r.Provider == "" {
 		return nil, errors.New("model and provider are required")
 	}
+	r.Alias = strings.TrimSpace(r.Alias)
 	if r.Alias == "" {
 		r.Alias = r.Model
 	}
+	r.UpstreamModel = strings.TrimSpace(r.UpstreamModel)
 	if r.UpstreamModel == "" {
 		r.UpstreamModel = r.Model
 	}
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO model_routes (
-			org_id, model, alias, upstream_model, provider, enabled,
-			context_window, price_per_mtok_in_usd, price_per_mtok_out_usd, monthly_spend_limit_usd
-		)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		ON CONFLICT (org_id, model) DO UPDATE SET
-			alias = EXCLUDED.alias,
-			upstream_model = EXCLUDED.upstream_model,
-			provider = EXCLUDED.provider,
-			enabled = EXCLUDED.enabled,
-			context_window = EXCLUDED.context_window,
-			price_per_mtok_in_usd = EXCLUDED.price_per_mtok_in_usd,
-			price_per_mtok_out_usd = EXCLUDED.price_per_mtok_out_usd,
-			monthly_spend_limit_usd = EXCLUDED.monthly_spend_limit_usd
-	`, r.OrgID, r.Model, r.Alias, r.UpstreamModel, r.Provider, r.Enabled,
-		r.ContextWindow, r.PricePerMTokInUSD, r.PricePerMTokOutUSD, r.MonthlySpendLimitUSD)
-	if err != nil {
-		return nil, err
+	r.Modalities = cleanStringSlice(r.Modalities)
+	if r.Modalities == nil {
+		r.Modalities = []string{}
+	}
+	var maxOutParam *int64
+	if r.MaxOutputTokens != nil {
+		if *r.MaxOutputTokens < 0 {
+			return nil, errors.New("max_output_tokens must be positive")
+		}
+		if *r.MaxOutputTokens == 0 {
+			r.MaxOutputTokens = nil
+		} else {
+			v := int64(*r.MaxOutputTokens)
+			maxOutParam = &v
+		}
+	}
+	var tempParam *float32
+	if r.Temperature != nil {
+		if *r.Temperature < 0 {
+			return nil, errors.New("temperature must be >= 0")
+		}
+		t := float32(*r.Temperature)
+		tempParam = &t
+	}
+
+	if origModel != "" && origModel != r.Model {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var targetExists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM model_routes WHERE org_id = $1::uuid AND model = $2)`, r.OrgID, r.Model).Scan(&targetExists); err != nil {
+			return nil, err
+		}
+		if targetExists {
+			return nil, fmt.Errorf("model route %q already exists", r.Model)
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE model_routes SET
+				model = $3,
+				alias = $4,
+				upstream_model = $5,
+				provider = $6,
+				enabled = $7,
+				context_window = $8,
+				price_per_mtok_in_usd = $9,
+				price_per_mtok_out_usd = $10,
+				monthly_spend_limit_usd = $11,
+				reasoning = $12,
+				modalities = $13,
+				max_output_tokens = $14,
+				temperature = $15
+			WHERE org_id = $1::uuid AND model = $2
+		`, r.OrgID, origModel, r.Model, r.Alias, r.UpstreamModel, r.Provider, r.Enabled,
+			r.ContextWindow, r.PricePerMTokInUSD, r.PricePerMTokOutUSD, r.MonthlySpendLimitUSD,
+			r.Reasoning, r.Modalities, maxOutParam, tempParam)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, fmt.Errorf("original model route %q not found", origModel)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+	} else {
+		_, err := s.pool.Exec(ctx, `
+			INSERT INTO model_routes (
+				org_id, model, alias, upstream_model, provider, enabled,
+				context_window, price_per_mtok_in_usd, price_per_mtok_out_usd, monthly_spend_limit_usd,
+				reasoning, modalities, max_output_tokens, temperature
+			)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			ON CONFLICT (org_id, model) DO UPDATE SET
+				alias = EXCLUDED.alias,
+				upstream_model = EXCLUDED.upstream_model,
+				provider = EXCLUDED.provider,
+				enabled = EXCLUDED.enabled,
+				context_window = EXCLUDED.context_window,
+				price_per_mtok_in_usd = EXCLUDED.price_per_mtok_in_usd,
+				price_per_mtok_out_usd = EXCLUDED.price_per_mtok_out_usd,
+				monthly_spend_limit_usd = EXCLUDED.monthly_spend_limit_usd,
+				reasoning = EXCLUDED.reasoning,
+				modalities = EXCLUDED.modalities,
+				max_output_tokens = EXCLUDED.max_output_tokens,
+				temperature = EXCLUDED.temperature
+		`, r.OrgID, r.Model, r.Alias, r.UpstreamModel, r.Provider, r.Enabled,
+			r.ContextWindow, r.PricePerMTokInUSD, r.PricePerMTokOutUSD, r.MonthlySpendLimitUSD,
+			r.Reasoning, r.Modalities, maxOutParam, tempParam)
+		if err != nil {
+			return nil, err
+		}
 	}
 	_ = s.RefreshCache(ctx)
 	return &r, nil
@@ -2769,17 +2873,17 @@ func (s *Store) MonthlySpendUSD(ctx context.Context, orgID, model string) (float
 func (s *Store) RecordLLMUsage(
 	ctx context.Context,
 	orgID, userID, provider, model string,
-	inTok, outTok *int64,
+	inTok, outTok, reasoningTok, cachedTok *int64,
 	costUSD *float64,
 ) error {
 	tokenKnown := inTok != nil || outTok != nil
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO usage_events (
 			id, org_id, user_id, model, provider, source,
-			input_tokens, output_tokens, cost_usd, token_known
+			input_tokens, output_tokens, reasoning_tokens, cached_tokens, cost_usd, token_known
 		)
-		VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4, $5, 'gateway', $6, $7, $8, $9)
-	`, uuid.NewString(), orgID, userID, model, provider, inTok, outTok, costUSD, tokenKnown)
+		VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4, $5, 'gateway', $6, $7, $8, $9, $10, $11)
+	`, uuid.NewString(), orgID, userID, model, provider, inTok, outTok, reasoningTok, cachedTok, costUSD, tokenKnown)
 	return err
 }
 

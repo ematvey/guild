@@ -1960,3 +1960,165 @@ func TestProvisionActorRollbackRevokesBindingAndClearsChatActor(t *testing.T) {
 		}
 	})
 }
+
+func TestConfigureSessionIncludesMachineReadAndWriteMCPAndClearsStaleKagentOccupancy(t *testing.T) {
+	const (
+		machineReadURL  = "http://guild-server.guild.svc:8080/api/v1/internal/machine-tools"
+		machineWriteURL = "http://guild-server.guild.svc:8080/api/v1/internal/machine-tools-write"
+	)
+
+	t.Run("IncludesMachineAndMachineWriteMCP", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+
+		// Build a Runtime with MachineToolsMCPURL + MachineWriteToolsMCPURL configured.
+		rtWithMachine := runtime.NewRuntime(
+			runtime.RuntimeConfig{
+				Atespace:                   "guild",
+				GatewayBaseURL:             "http://guild-gateway.guild.svc/v1",
+				GatewayMCPURL:              "http://guild-gateway.guild.svc/mcp",
+				SelfBaseURL:                "http://guild-server.guild.svc:8080",
+				MachineToolsMCPURL:         machineReadURL,
+				MachineWriteToolsMCPURL:    machineWriteURL,
+				CancelGracePeriod:          2 * time.Second,
+				StreamReconnectMaxAttempts: 3,
+				StreamReconnectBaseBackoff: 20 * time.Millisecond,
+			},
+			f.store,
+			f.threadsStore,
+			f.objects,
+			f.mockSub,
+			runtime.WithStreamSink(f.sink),
+			runtime.WithSubagentSink(f.sink),
+		)
+		defer func() { _ = rtWithMachine.Close() }()
+
+		chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		cmd, err := rtWithMachine.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "check project files",
+		})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+		f.harnessSrv.mu.Lock()
+		configs := append([]*harnesspb.ConfigureSessionRequest(nil), f.harnessSrv.configs...)
+		f.harnessSrv.mu.Unlock()
+		if len(configs) == 0 {
+			t.Fatalf("expected ConfigureSession to be called")
+		}
+		mcpByName := make(map[string]*harnesspb.McpServerConfig)
+		for _, srv := range configs[0].GetMcpServers() {
+			mcpByName[srv.GetName()] = srv
+		}
+		readCfg, hasRead := mcpByName["guild-machine"]
+		writeCfg, hasWrite := mcpByName["guild-machine-write"]
+		if !hasRead || readCfg.GetUrl() != machineReadURL || readCfg.GetHeaders()["Authorization"] != "actor" {
+			t.Fatalf("expected guild-machine MCP server %q with actor auth, got %+v", machineReadURL, readCfg)
+		}
+		if !hasWrite || writeCfg.GetUrl() != machineWriteURL || writeCfg.GetHeaders()["Authorization"] != "actor" {
+			t.Fatalf("expected guild-machine-write MCP server %q with actor auth, got %+v", machineWriteURL, writeCfg)
+		}
+
+		// When IncludeMachineTools = false on the Profile, neither machine MCP server is included.
+		falseVal := false
+		noMachineProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+			OrgID:           f.orgID,
+			Slug:            "no-machine",
+			Label:           "No Machine",
+			HarnessID:       f.harness.ID,
+			ModelRoute:      "claude-sonnet-4",
+			SystemPrompt:    "No machine access.",
+			AvailableInWork: true,
+			MCPPolicy: runtime.MCPPolicy{
+				Mode:                "all_allowed",
+				IncludeMachineTools: &falseVal,
+			},
+		})
+		if err != nil {
+			t.Fatalf("UpsertProfile(no-machine): %v", err)
+		}
+		noMachChat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat(noMach): %v", err)
+		}
+		if err := f.store.SetChatProfile(ctx, noMachChat.ID, noMachineProf.ID); err != nil {
+			t.Fatalf("SetChatProfile: %v", err)
+		}
+		f.harnessSrv.mu.Lock()
+		prevCount := len(f.harnessSrv.configs)
+		f.harnessSrv.mu.Unlock()
+
+		cmd2, err := rtWithMachine.Submit(ctx, f.orgID, f.alice.ID, noMachChat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "hello without machine tools",
+		})
+		if err != nil {
+			t.Fatalf("Submit(noMach): %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd2.ID, noMachChat.ID, "completed")
+
+		f.harnessSrv.mu.Lock()
+		latest := f.harnessSrv.configs[prevCount:]
+		f.harnessSrv.mu.Unlock()
+		if len(latest) == 0 {
+			t.Fatalf("expected ConfigureSession for no-machine chat")
+		}
+		for _, srv := range latest[0].GetMcpServers() {
+			if srv.GetName() == "guild-machine" || srv.GetName() == "guild-machine-write" {
+				t.Fatalf("did not expect %s when IncludeMachineTools=false", srv.GetName())
+			}
+		}
+	})
+
+	t.Run("UpdateChatContextOccupancyClearsStaleKagentSessionID", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+
+		chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		if _, err := f.pool.Exec(ctx,
+			`UPDATE chats SET kagent_agent = 'kagent/guild-assistant', kagent_session_id = 'legacy-sess-99' WHERE id = $1`,
+			chat.ID,
+		); err != nil {
+			t.Fatalf("seed legacy kagent session: %v", err)
+		}
+
+		cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "report occupancy",
+		})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+		binding, err := f.store.GetChatBinding(ctx, chat.ID)
+		if err != nil || binding.ActiveActorUID == nil {
+			t.Fatalf("expected active_actor_uid after turn, got %+v err=%v", binding, err)
+		}
+		if err := f.store.UpdateChatContextOccupancy(ctx, chat.ID, *binding.ActiveActorUID, 2048, 128000, "claude-sonnet-4"); err != nil {
+			t.Fatalf("UpdateChatContextOccupancy: %v", err)
+		}
+
+		var kagentSess *string
+		if err := f.pool.QueryRow(ctx, `SELECT kagent_session_id FROM chats WHERE id = $1`, chat.ID).Scan(&kagentSess); err != nil {
+			t.Fatalf("query kagent_session_id: %v", err)
+		}
+		if kagentSess != nil {
+			t.Fatalf("expected legacy kagent_session_id to be cleared to NULL, got %q", *kagentSess)
+		}
+
+		occ, err := f.threadsStore.GetContextOccupancy(ctx, f.orgID, chat.ID)
+		if err != nil || occ.Tokens == nil || *occ.Tokens != 2048 {
+			t.Fatalf("expected GetContextOccupancy to return 2048 tokens, got %+v err=%v", occ, err)
+		}
+	})
+}

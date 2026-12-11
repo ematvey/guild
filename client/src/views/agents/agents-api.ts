@@ -4,7 +4,7 @@
 
 import type {
   Agent,
-  AgentRoutine,
+  AgentRoutine as WireAgentRoutine,
   AgentThread,
   AgentRun as WireAgentRun,
   AgentRunStep,
@@ -18,9 +18,13 @@ export function agentFileResponse(path: string): Promise<Response> {
   return requestResponse("GET", path);
 }
 
+export type AgentRoutine = WireAgentRoutine & {
+  profile_id?: string | null;
+};
+
 /** The wire shapes: the agent, thread, run and routine rows the REST
  *  envelopes and the agent socket frames carry. */
-export type { Agent, AgentThread, AgentRoutine, AgentRunStep };
+export type { Agent, AgentThread, AgentRunStep };
 
 /** A run as the run-detail endpoint returns it: the wire row plus its
  *  derived steps and the files they wrote. */
@@ -196,6 +200,7 @@ export interface MemberRoutineInput {
   timezone: string;
   prompt: string;
   delivery?: "thread" | "new_chat";
+  profile_id?: string | null;
   enabled?: boolean;
 }
 

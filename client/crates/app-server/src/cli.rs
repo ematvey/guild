@@ -41,18 +41,13 @@ pub fn cmd_login(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `chat "text"`: one plain (tool-less) turn in a fresh chat.
+/// `chat [--profile <slug>] "text"`: one plain (tool-less) turn in a fresh chat.
 /// The hosting engine lends its session (`session.info`); the turn itself
 /// runs between this process and the gateway, the reply streaming to
-/// stdout. The configured kagent Agent owns the model.
+/// stdout. An optional `--profile <slug>` selects an Execution Profile
+/// instead of the organization default.
 pub fn cmd_chat(args: &[String]) -> anyhow::Result<()> {
-    if args
-        .iter()
-        .any(|a| a == "--model" || a.starts_with("--model="))
-    {
-        anyhow::bail!("--model is not supported; the configured kagent Agent owns the model");
-    }
-    let text = args.last().context("missing prompt text")?.clone();
+    let (profile, text) = parse_chat_args(args)?;
     let session = DaemonClient::attach()?.call("session.info", json!({}))?;
     let cloud = CloudClient {
         base_url: session["base_url"]
@@ -69,7 +64,7 @@ pub fn cmd_chat(args: &[String]) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let done = rt.block_on(async {
-        let chat_id = cloud.create_chat(None).await?;
+        let chat_id = create_chat_for_cli(&cloud, profile.as_deref()).await?;
         let stream = cloud.chat_stream(chat_id, &[Message::user(text)]).await?;
         let mut out = std::io::stdout();
         let done = print_chat(stream, &mut out).await?;
@@ -79,6 +74,84 @@ pub fn cmd_chat(args: &[String]) -> anyhow::Result<()> {
     let (chat_id, (cost, tokens_in, tokens_out)) = done;
     eprintln!("cost ${cost:.6} ({tokens_in} in / {tokens_out} out, chat {chat_id})");
     Ok(())
+}
+
+fn parse_chat_args(args: &[String]) -> anyhow::Result<(Option<String>, String)> {
+    let mut profile: Option<String> = None;
+    let mut positionals: Vec<String> = Vec::new();
+    let mut after_sep = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if !after_sep {
+            if arg == "--" {
+                after_sep = true;
+                i += 1;
+                continue;
+            }
+            if arg == "--model" || arg.starts_with("--model=") {
+                anyhow::bail!(
+                    "--model is not supported; Guild Execution Profiles own the model route (pass --profile <slug>)"
+                );
+            }
+            if arg == "--profile" {
+                let slug = args
+                    .get(i + 1)
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .context("--profile needs a slug value")?;
+                profile = Some(slug.to_string());
+                i += 2;
+                continue;
+            }
+            if let Some(raw) = arg.strip_prefix("--profile=") {
+                let slug = raw.trim();
+                if slug.is_empty() {
+                    anyhow::bail!("--profile needs a slug value");
+                }
+                profile = Some(slug.to_string());
+                i += 1;
+                continue;
+            }
+            if arg.starts_with('-') {
+                anyhow::bail!("unknown flag {arg}; expected --profile <slug>");
+            }
+        }
+        positionals.push(arg.clone());
+        i += 1;
+    }
+    if positionals.is_empty() {
+        anyhow::bail!("missing prompt text");
+    }
+    if positionals.len() > 1 {
+        anyhow::bail!("expected a single prompt argument (wrap multi-word prompts in quotes)");
+    }
+    Ok((profile, positionals.pop().unwrap()))
+}
+
+async fn create_chat_for_cli(
+    cloud: &CloudClient,
+    profile: Option<&str>,
+) -> anyhow::Result<uuid::Uuid> {
+    let Some(slug) = profile else {
+        return Ok(cloud.create_chat(None).await?);
+    };
+    let url = format!("{}/api/v1/threads", cloud.base_url.trim_end_matches('/'));
+    let resp = cloud
+        .http_pub()
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(30))
+        .bearer_auth(&cloud.token)
+        .json(&json!({ "profile": slug }))
+        .send()
+        .await?;
+    let resp = CloudClient::check(resp).await?;
+    let chat: protocol::api::Chat = resp
+        .json()
+        .await
+        .map_err(|e| CloudError::Request(e.to_string()))?;
+    Ok(chat.id)
 }
 
 /// Writes one plain completion's text deltas to `out` as they arrive and
@@ -235,10 +308,75 @@ mod chat_tests {
 
     #[test]
     fn chat_rejects_model_flag() {
-        let err = cmd_chat(&["--model".into(), "gpt-5".into(), "hello".into()]).unwrap_err();
-        assert!(err.to_string().contains("--model"), "{err}");
-        let err = cmd_chat(&["--model=gpt-5".into(), "hello".into()]).unwrap_err();
-        assert!(err.to_string().contains("--model"), "{err}");
+        for flag in ["--model", "--model=gpt-5"] {
+            let args = if flag == "--model" {
+                vec![flag.into(), "gpt-5".into(), "hello".into()]
+            } else {
+                vec![flag.into(), "hello".into()]
+            };
+            let err = cmd_chat(&args).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("--model") && msg.contains("--profile"),
+                "{msg}"
+            );
+            assert!(!msg.to_lowercase().contains("kagent"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn parse_chat_args_accepts_optional_profile() {
+        assert_eq!(
+            parse_chat_args(&["hello".into()]).unwrap(),
+            (None, "hello".to_string())
+        );
+        assert_eq!(
+            parse_chat_args(&["--profile".into(), "eng-coder".into(), "hello".into()]).unwrap(),
+            (Some("eng-coder".to_string()), "hello".to_string())
+        );
+        assert_eq!(
+            parse_chat_args(&["hello".into(), "--profile=fast".into()]).unwrap(),
+            (Some("fast".to_string()), "hello".to_string())
+        );
+        assert!(parse_chat_args(&["--profile".into()]).is_err());
+        assert!(parse_chat_args(&["--profile=".into(), "hello".into()]).is_err());
+        assert!(parse_chat_args(&["--profile".into(), "eng".into()]).is_err());
+        assert!(parse_chat_args(&[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn create_chat_for_cli_forwards_profile_slug() {
+        let server = wiremock::MockServer::start().await;
+        let chat_id = uuid::Uuid::now_v7();
+        let org_id = uuid::Uuid::now_v7();
+        let user_id = uuid::Uuid::now_v7();
+        let response_chat = json!({
+            "id": chat_id,
+            "org_id": org_id,
+            "user_id": user_id,
+            "created_at": "2026-01-01T00:00:00Z",
+            "last_activity_at": "2026-01-01T00:00:00Z",
+            "type": "user"
+        });
+
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/api/v1/threads"))
+            .and(wiremock::matchers::body_json(
+                json!({ "profile": "eng-coder" }),
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(&response_chat))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let cloud = CloudClient {
+            base_url: server.uri(),
+            token: "tok".into(),
+        };
+        let got = create_chat_for_cli(&cloud, Some("eng-coder"))
+            .await
+            .unwrap();
+        assert_eq!(got, chat_id);
     }
 
     #[test]

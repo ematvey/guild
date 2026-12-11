@@ -18,20 +18,49 @@ const POLL_INTERVAL_MS = 3000;
 
 function statusDotClass(status: string): string {
   switch (status) {
+    case "spawning":
     case "running":
     case "pending":
       return "bg-primary animate-pulse";
+    case "waiting_approval":
+      return "bg-amber-500 animate-pulse";
     case "completed":
       return "bg-emerald-500";
     case "failed":
+    case "timed_out":
       return "bg-destructive";
     default:
       return "bg-muted-foreground/50";
   }
 }
 
+function statusLabel(status: string): string {
+  switch (status) {
+    case "spawning":
+      return "Starting";
+    case "waiting_approval":
+      return "Waiting for approval";
+    case "running":
+      return "Running";
+    case "pending":
+      return "Pending";
+    case "completed":
+      return "Completed";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+    case "timed_out":
+      return "Timed out";
+    default:
+      return status;
+  }
+}
+
 function previewText(sub: SubagentRunRow): string {
-  if (sub.status === "failed" && sub.error_text?.trim()) return stripMarkdown(sub.error_text);
+  if ((sub.status === "failed" || sub.status === "timed_out") && sub.error_text?.trim()) {
+    return stripMarkdown(sub.error_text);
+  }
   if (sub.status === "completed" && sub.result_text?.trim()) return stripMarkdown(sub.result_text);
   return stripMarkdown(sub.prompt);
 }
@@ -84,7 +113,7 @@ export function SubagentsPanel({
   const activeCount = subagents.filter((s) => isActiveSubagentStatus(s.status)).length;
   const hasActive = activeCount > 0;
 
-  // Poll every 3s ONLY while at least one subagent is pending or running.
+  // Poll every 3s ONLY while at least one subagent is active (spawning, running, waiting_approval, or pending).
   useEffect(() => {
     if (!chatId || !hasActive) return;
     const timer = window.setInterval(() => {
@@ -154,7 +183,7 @@ export function SubagentsPanel({
           {activeCount > 0 && (
             <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-primary">
               <span className="size-1.5 rounded-full bg-primary animate-pulse" aria-hidden="true" />
-              Running
+              Active
             </span>
           )}
         </button>
@@ -162,10 +191,11 @@ export function SubagentsPanel({
         {expanded && (
           <div className="mt-1 space-y-1.5 pb-1">
             {subagents.map((sub) => {
-              const isRunning = sub.status === "running" || sub.status === "pending";
+              const isActive = isActiveSubagentStatus(sub.status);
               const isSteeringThis = steerTargetId === sub.id;
               const preview = previewText(sub);
               const transcriptHref = sub.child_chat_id ? `/thread/${encodeURIComponent(sub.child_chat_id)}` : null;
+              const friendlyStatus = statusLabel(sub.status);
 
               return (
                 <div
@@ -175,14 +205,27 @@ export function SubagentsPanel({
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span
                       className={`size-2 shrink-0 rounded-full ${statusDotClass(sub.status)}`}
-                      title={sub.status}
-                      aria-label={`Status: ${sub.status}`}
+                      title={friendlyStatus}
+                      aria-label={`Status: ${friendlyStatus}`}
                     />
                     <span className="font-medium text-foreground">{sub.role || "subagent"}</span>
                     <Badge variant="outline" className="h-4 px-1.5 font-mono text-2xs">
                       {sub.mode || "sync"}
                     </Badge>
-                    <span className="text-2xs capitalize text-muted-foreground">{sub.status}</span>
+                    {sub.status === "spawning" || sub.status === "waiting_approval" ? (
+                      <Badge
+                        variant={sub.status === "waiting_approval" ? "secondary" : "outline"}
+                        className={`h-4 px-1.5 text-2xs ${
+                          sub.status === "waiting_approval"
+                            ? "border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                            : ""
+                        }`}
+                      >
+                        {friendlyStatus}
+                      </Badge>
+                    ) : (
+                      <span className="text-2xs text-muted-foreground">{friendlyStatus}</span>
+                    )}
                     {sub.depth > 1 && <span className="text-2xs text-muted-foreground">depth {sub.depth}</span>}
 
                     <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -208,7 +251,7 @@ export function SubagentsPanel({
                           <ExternalLink className="size-3" aria-hidden="true" />
                         </a>
                       )}
-                      {isRunning && !readOnly && (
+                      {isActive && !readOnly && (
                         <>
                           <Button
                             type="button"
@@ -245,7 +288,9 @@ export function SubagentsPanel({
                   {preview && (
                     <p
                       className={`mt-1 line-clamp-1 ${
-                        sub.status === "failed" ? "text-destructive" : "text-muted-foreground"
+                        sub.status === "failed" || sub.status === "timed_out"
+                          ? "text-destructive"
+                          : "text-muted-foreground"
                       }`}
                       title={preview}
                     >
@@ -253,7 +298,7 @@ export function SubagentsPanel({
                     </p>
                   )}
 
-                  {isRunning && isSteeringThis && !readOnly && (
+                  {isActive && isSteeringThis && !readOnly && (
                     <form
                       className="mt-2 flex items-center gap-1.5"
                       onSubmit={(event) => {

@@ -3,9 +3,21 @@
 // attachments, the mention picker, the prompt, and the action row (attach,
 // project chip, approval mode, context ring, send / stop).
 import { useState } from "react";
-import { ArrowUp, Check, CornerDownRight, Loader2, Navigation, Plus, ShieldCheck, Square, Trash2 } from "lucide-react";
+import {
+  ArrowUp,
+  Check,
+  CornerDownRight,
+  Cpu,
+  Loader2,
+  Navigation,
+  Plus,
+  ShieldCheck,
+  Square,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import {
   DropdownMenu,
@@ -20,7 +32,7 @@ import { ContextRing } from "../../components/context-ring";
 import { FadeTitle } from "../sidebar/chrome";
 import { projectChipLabel, type PickedProject } from "../projects/projects";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
-import { steerThread } from "../../lib/api/runtime";
+import { steerThread, type WorkProfileRow } from "../../lib/api/runtime";
 import type { OutgoingCommand } from "../../lib/outgoing-command";
 import type { RenderBlock } from "../../lib/thread-reducer";
 import type { Agent } from "../agents/agents-api";
@@ -164,6 +176,7 @@ export function ThreadComposer({
   currentProject,
   machineLabel,
   machineOnline,
+  profilePicker,
   setComposerEl,
 }: {
   assistantInbox: boolean;
@@ -194,6 +207,11 @@ export function ThreadComposer({
   currentProject: PickedProject | null;
   machineLabel?: string | null;
   machineOnline?: boolean;
+  profilePicker?: {
+    profiles: WorkProfileRow[];
+    value: string;
+    onChange: (profileId: string) => void;
+  };
   setComposerEl: (el: HTMLDivElement | null) => void;
 }) {
   const {
@@ -536,6 +554,33 @@ export function ThreadComposer({
               </Button>
               <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
+              {profilePicker && profilePicker.profiles.length > 1 && viewChatId === null && !assistantInbox && (
+                <Select
+                  value={profilePicker.value}
+                  onValueChange={profilePicker.onChange}
+                  disabled={busy || navigating || holdingFirstSend}
+                >
+                  <SelectTrigger
+                    aria-label="Execution profile"
+                    title="Choose execution profile for this thread"
+                    className="h-8 w-fit max-w-44 shrink-0 gap-1 rounded-full border-0 bg-transparent px-2 text-xs font-medium text-muted-foreground shadow-none hover:bg-foreground/10 hover:text-foreground pointer-coarse:h-10"
+                  >
+                    <Cpu className="size-3.5 shrink-0" aria-hidden="true" />
+                    <SelectValue placeholder="Profile" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {profilePicker.profiles.map((p) => (
+                      <SelectItem
+                        key={p.id}
+                        value={p.id}
+                        title={[p.description, p.model_route].filter(Boolean).join(" · ") || undefined}
+                      >
+                        {p.label || p.slug}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
               {!assistantInbox && <ContextRing chatId={viewChatId} />}

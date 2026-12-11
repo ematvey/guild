@@ -567,9 +567,11 @@ func NewApp(
 	}
 	guildToolsURL := ""
 	machineToolsURL := ""
+	machineWriteToolsURL := ""
 	if actorSelfBase != "" {
 		guildToolsURL = actorSelfBase + "/api/v1/internal/guild-tools"
 		machineToolsURL = actorSelfBase + "/api/v1/internal/machine-tools"
+		machineWriteToolsURL = actorSelfBase + "/api/v1/internal/machine-tools-write"
 	}
 
 	modelLookup := opt.modelRouteLookup
@@ -578,20 +580,21 @@ func NewApp(
 	}
 
 	rtCfg := runtime.RuntimeConfig{
-		Atespace:           cfg.Substrate.Atespace,
-		GatewayBaseURL:     gwBaseURL,
-		GatewayMCPURL:      gwMCPURL,
-		GatewayHost:        gwHost,
-		GatewayPort:        int32(gwPort),
-		ServerHost:         srvHost,
-		ServerPort:         int32(srvPort),
-		SelfBaseURL:        cfg.SelfBaseURL,
-		HostedFilesBaseURL: hostedFilesBase,
-		GuildToolsMCPURL:   guildToolsURL,
-		MachineToolsMCPURL: machineToolsURL,
-		PersonalMCPURL:     personalMCPURL,
-		TitleModel:         cfg.TitleModel,
-		ApprovalJudgeModel: cfg.TitleModel,
+		Atespace:                cfg.Substrate.Atespace,
+		GatewayBaseURL:          gwBaseURL,
+		GatewayMCPURL:           gwMCPURL,
+		GatewayHost:             gwHost,
+		GatewayPort:             int32(gwPort),
+		ServerHost:              srvHost,
+		ServerPort:              int32(srvPort),
+		SelfBaseURL:             cfg.SelfBaseURL,
+		HostedFilesBaseURL:      hostedFilesBase,
+		GuildToolsMCPURL:        guildToolsURL,
+		MachineToolsMCPURL:      machineToolsURL,
+		MachineWriteToolsMCPURL: machineWriteToolsURL,
+		PersonalMCPURL:          personalMCPURL,
+		TitleModel:              cfg.TitleModel,
+		ApprovalJudgeModel:      cfg.TitleModel,
 	}
 	rt := runtime.NewRuntime(
 		rtCfg,

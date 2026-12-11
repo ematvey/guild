@@ -3,15 +3,17 @@
 //! Telemetry is always enabled and has no toggle.
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowUpRight, Bot, Building2, ImagePlus, Loader2, Trash2 } from "lucide-react";
+import { AlertCircle, ArrowUpRight, Bot, Building2, ImagePlus, Loader2, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonForm } from "@guild/ui/components/skeleton";
+import { Textarea } from "@guild/ui/components/textarea";
 import { PageHeader } from "../../../client/src/components/page-header";
 import { Field } from "../../../client/src/views/settings/components/field";
+import { request } from "../../../client/src/lib/api/request";
 import {
   deleteOrgLogo,
   getOrgSettings,
@@ -84,20 +86,31 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [brandError, setBrandError] = useState<string | null>(null);
   const [policyError, setPolicyError] = useState<string | null>(null);
+  const [approvalPrompt, setApprovalPrompt] = useState("");
+  const [savedApprovalPrompt, setSavedApprovalPrompt] = useState("");
+  const [savingApproval, setSavingApproval] = useState(false);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let live = true;
     setLoading(true);
     setLoadError(null);
-    Promise.all([getOrgSettings(), listProfiles().catch(() => ({ profiles: [] as ProfileRow[] }))])
-      .then(([org, profs]) => {
+    Promise.all([
+      getOrgSettings(),
+      listProfiles().catch(() => ({ profiles: [] as ProfileRow[] })),
+      request<{ prompt: string }>("GET", "/api/v1/admin/approval-policy-prompt").catch(() => ({ prompt: "" })),
+    ])
+      .then(([org, profs, approvalRes]) => {
         if (!live) return;
         setSettings(org);
         setWorkspaceName(org.workspace_name ?? "");
         setLogoUrl(org.logo_url ?? null);
         setRemoteImages(org.remote_images ?? "auto");
         setProfiles(profs.profiles ?? []);
+        const prompt = approvalRes.prompt ?? "";
+        setApprovalPrompt(prompt);
+        setSavedApprovalPrompt(prompt);
       })
       .catch((cause: unknown) => {
         if (!live) return;
@@ -193,6 +206,28 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
     }
   };
 
+  const saveApprovalPrompt = async (nextPrompt: string) => {
+    if (savingApproval) return;
+    setSavingApproval(true);
+    setApprovalError(null);
+    try {
+      const trimmed = nextPrompt.trim();
+      const updated = await request<{ ok: boolean; prompt: string }>("PUT", "/api/v1/admin/approval-policy-prompt", {
+        prompt: trimmed,
+      });
+      const resolved = updated.prompt ?? trimmed;
+      setApprovalPrompt(resolved);
+      setSavedApprovalPrompt(resolved);
+      toast.success(resolved ? "Auto-approval policy saved" : "Auto-approval policy reset to default");
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      setApprovalError(msg);
+      toast.error("Could not save auto-approval policy", { description: msg });
+    } finally {
+      setSavingApproval(false);
+    }
+  };
+
   if (loading) {
     return (
       <section>
@@ -227,6 +262,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
 
   const brandDirty = workspaceName.trim() !== (settings?.workspace_name ?? "").trim();
   const policyDirty = remoteImages !== (settings?.remote_images ?? "auto");
+  const approvalDirty = approvalPrompt.trim() !== savedApprovalPrompt.trim();
   const defaultThreadProfile = profiles.find((p) => p.is_default_thread) ?? profiles[0];
   const defaultRoutineProfile = profiles.find((p) => p.is_default_routine) ?? defaultThreadProfile;
   const resolvedLogoSrc = logoUrl ? `${apiUrl(logoUrl)}${logoCacheBust > 0 ? `?v=${logoCacheBust}` : ""}` : null;
@@ -389,6 +425,62 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           <div className="flex justify-end">
             <Button type="submit" size="sm" disabled={savingPolicy || !policyDirty}>
               {savingPolicy && <Loader2 className="animate-spin" />}
+              Save policy
+            </Button>
+          </div>
+        </form>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveApprovalPrompt(approvalPrompt);
+          }}
+          className="console-panel space-y-5 p-5"
+        >
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold">
+              <ShieldCheck className="size-4 text-muted-foreground" /> Auto-approval policy
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Natural-language rules evaluated when members select &ldquo;Approve for me&rdquo; for tool calls. Leave
+              blank to use Guild&rsquo;s built-in default safety policy.
+            </p>
+          </div>
+
+          <Field
+            label="Policy prompt"
+            hint="Applied by the approval judge alongside tool name and arguments before auto-approving a call."
+          >
+            <Textarea
+              rows={4}
+              maxLength={16000}
+              value={approvalPrompt}
+              placeholder="Approve routine read-only lookups and workspace edits; ask the member about external communications, financial actions, destructive operations, or privilege changes."
+              className="text-sm"
+              onChange={(e) => setApprovalPrompt(e.target.value)}
+            />
+          </Field>
+
+          {approvalError && (
+            <p role="alert" className="text-sm text-destructive">
+              {approvalError}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {(savedApprovalPrompt !== "" || approvalPrompt.trim() !== "") && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={savingApproval}
+                onClick={() => void saveApprovalPrompt("")}
+              >
+                Reset to default
+              </Button>
+            )}
+            <Button type="submit" size="sm" disabled={savingApproval || !approvalDirty}>
+              {savingApproval && <Loader2 className="animate-spin" />}
               Save policy
             </Button>
           </div>

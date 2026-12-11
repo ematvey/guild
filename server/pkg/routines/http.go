@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/crypto"
 )
 
@@ -52,6 +53,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/routines", h.requireUser(http.HandlerFunc(h.handleCreate)))
 	mux.Handle("GET /api/v1/routines/{id}", h.requireUser(http.HandlerFunc(h.handleGet)))
 	mux.Handle("PATCH /api/v1/routines/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
+	mux.Handle("PUT /api/v1/routines/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
 	mux.Handle("DELETE /api/v1/routines/{id}", h.requireUser(http.HandlerFunc(h.handleDelete)))
 	mux.Handle("POST /api/v1/routines/{id}/pause", h.requireUser(http.HandlerFunc(h.handlePause)))
 	mux.Handle("POST /api/v1/routines/{id}/resume", h.requireUser(http.HandlerFunc(h.handleResume)))
@@ -95,22 +97,30 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Prompt         string  `json:"prompt"`
 		Delivery       string  `json:"delivery"`
 		DeliveryChatID *string `json:"delivery_chat_id"`
+		ProfileID      *string `json:"profile_id"`
+		Profile        *string `json:"profile"`
 		Enabled        *bool   `json:"enabled"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
+	isAdmin, oidcRoles, authKnown := callerAuthContext(r.Context(), c)
 	created, err := h.store.Create(r.Context(), c.OrgID, c.UserID, CreateInput{
-		Name:           body.Name,
-		Kind:           body.Kind,
-		Schedule:       body.Schedule,
-		Timezone:       body.Timezone,
-		RunAt:          body.RunAt,
-		Prompt:         body.Prompt,
-		Delivery:       body.Delivery,
-		DeliveryChatID: body.DeliveryChatID,
-		Enabled:        body.Enabled,
+		Name:            body.Name,
+		Kind:            body.Kind,
+		Schedule:        body.Schedule,
+		Timezone:        body.Timezone,
+		RunAt:           body.RunAt,
+		Prompt:          body.Prompt,
+		Delivery:        body.Delivery,
+		DeliveryChatID:  body.DeliveryChatID,
+		ProfileID:       body.ProfileID,
+		Profile:         body.Profile,
+		Enabled:         body.Enabled,
+		CallerIsAdmin:   isAdmin,
+		CallerOIDCRoles: oidcRoles,
+		CallerAuthKnown: authKnown,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -158,6 +168,8 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		Prompt         *string `json:"prompt"`
 		Delivery       *string `json:"delivery"`
 		DeliveryChatID *string `json:"delivery_chat_id"`
+		ProfileID      *string `json:"profile_id"`
+		Profile        *string `json:"profile"`
 		Enabled        *bool   `json:"enabled"`
 		Paused         *bool   `json:"paused"`
 	}
@@ -165,17 +177,23 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	isAdmin, oidcRoles, authKnown := callerAuthContext(r.Context(), c)
 	updated, err := h.store.Update(r.Context(), c.OrgID, c.UserID, id, UpdateInput{
-		Name:           body.Name,
-		Kind:           body.Kind,
-		Schedule:       body.Schedule,
-		Timezone:       body.Timezone,
-		RunAt:          body.RunAt,
-		Prompt:         body.Prompt,
-		Delivery:       body.Delivery,
-		DeliveryChatID: body.DeliveryChatID,
-		Enabled:        body.Enabled,
-		Paused:         body.Paused,
+		Name:            body.Name,
+		Kind:            body.Kind,
+		Schedule:        body.Schedule,
+		Timezone:        body.Timezone,
+		RunAt:           body.RunAt,
+		Prompt:          body.Prompt,
+		Delivery:        body.Delivery,
+		DeliveryChatID:  body.DeliveryChatID,
+		ProfileID:       body.ProfileID,
+		Profile:         body.Profile,
+		Enabled:         body.Enabled,
+		Paused:          body.Paused,
+		CallerIsAdmin:   isAdmin,
+		CallerOIDCRoles: oidcRoles,
+		CallerAuthKnown: authKnown,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -427,6 +445,13 @@ func (h *Handler) handleDeliveryChatByAgent(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"chat_id": routine.DeliveryChatID})
+}
+
+func callerAuthContext(ctx context.Context, c Caller) (bool, []string, bool) {
+	if u := auth.UserFromContext(ctx); u != nil {
+		return c.IsAdmin || u.Role == "admin", u.OIDCRoles, true
+	}
+	return c.IsAdmin, nil, false
 }
 
 func parseRunsQuery(r *http.Request) (int, *time.Time, error) {

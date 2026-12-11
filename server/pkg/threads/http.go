@@ -1,15 +1,18 @@
 package threads
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
@@ -118,6 +121,8 @@ func (h *Handler) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title     *string `json:"title"`
 		ProjectID *string `json:"project_id"`
+		ProfileID *string `json:"profile_id"`
+		Profile   *string `json:"profile"`
 	}
 	if r.Body != nil {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
@@ -129,12 +134,104 @@ func (h *Handler) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid project_id"))
 		return
 	}
+	profileID, err := h.resolveThreadProfile(r.Context(), user, body.ProfileID, body.Profile)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	row, err := h.store.CreateChat(r.Context(), user.OrgID, user.ID, body.Title, body.ProjectID)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	if profileID != "" {
+		if _, err := h.store.Pool().Exec(r.Context(),
+			`UPDATE chats SET profile_id = $2::uuid WHERE id = $1::uuid AND org_id = $3::uuid`,
+			row.ID, profileID, user.OrgID,
+		); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			*ChatRow
+			ProfileID string `json:"profile_id,omitempty"`
+		}{
+			ChatRow:   row,
+			ProfileID: profileID,
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, row)
+}
+
+func (h *Handler) resolveThreadProfile(ctx context.Context, user *auth.User, profileIDPtr, profileSlugPtr *string) (string, error) {
+	var pid, slug string
+	if profileIDPtr != nil {
+		pid = strings.TrimSpace(*profileIDPtr)
+	}
+	if profileSlugPtr != nil {
+		slug = strings.TrimSpace(*profileSlugPtr)
+	}
+	if pid == "" && slug == "" {
+		return "", nil
+	}
+	if pid != "" && !crypto.IsUUID(pid) {
+		return "", ErrBadRequest("invalid profile_id")
+	}
+	if h.store == nil || h.store.Pool() == nil {
+		return "", ErrInternal("profile store is not configured")
+	}
+
+	var (
+		foundID         string
+		foundSlug       string
+		allowedRoles    []string
+		availableInWork bool
+		err             error
+	)
+	if pid != "" {
+		err = h.store.Pool().QueryRow(ctx,
+			`SELECT id::text, slug, COALESCE(allowed_roles, '{}'), available_in_work
+			 FROM profiles
+			 WHERE org_id = $1::uuid AND id = $2::uuid`,
+			user.OrgID, pid,
+		).Scan(&foundID, &foundSlug, &allowedRoles, &availableInWork)
+	} else {
+		err = h.store.Pool().QueryRow(ctx,
+			`SELECT id::text, slug, COALESCE(allowed_roles, '{}'), available_in_work
+			 FROM profiles
+			 WHERE org_id = $1::uuid AND slug = $2`,
+			user.OrgID, slug,
+		).Scan(&foundID, &foundSlug, &allowedRoles, &availableInWork)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound("no such profile")
+	}
+	if err != nil {
+		return "", err
+	}
+	if pid != "" && slug != "" && foundSlug != slug {
+		return "", ErrBadRequest("profile_id and profile do not match")
+	}
+	if !availableInWork {
+		return "", ErrForbidden("profile is not available in Work")
+	}
+	if !userAllowedForProfile(user, allowedRoles) {
+		return "", ErrForbidden("caller is not authorized for this profile")
+	}
+	return foundID, nil
+}
+
+func userAllowedForProfile(u *auth.User, allowedRoles []string) bool {
+	if len(allowedRoles) == 0 || u.Role == "admin" {
+		return true
+	}
+	for _, req := range allowedRoles {
+		if slices.Contains(u.OIDCRoles, req) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) handleListThreads(w http.ResponseWriter, r *http.Request) {

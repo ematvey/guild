@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ func (e *APIError) HTTPStatus() int   { return e.Status }
 func (e *APIError) ErrorCode() string { return e.Code }
 
 func errBadRequest(msg string) *APIError { return &APIError{http.StatusBadRequest, "bad_request", msg} }
+func errForbidden(msg string) *APIError  { return &APIError{http.StatusForbidden, "forbidden", msg} }
 func errNotFound(msg string) *APIError   { return &APIError{http.StatusNotFound, "not_found", msg} }
 func errConflict(code, msg string) *APIError {
 	return &APIError{http.StatusConflict, code, msg}
@@ -54,6 +56,7 @@ type Routine struct {
 	OwnerUserID             string  `json:"owner_user_id"`
 	AgentID                 *string `json:"agent_id,omitempty"`
 	DeliveryChatID          *string `json:"delivery_chat_id"`
+	ProfileID               *string `json:"profile_id,omitempty"`
 	Name                    string  `json:"name"`
 	Kind                    string  `json:"kind"`
 	Schedule                string  `json:"schedule"`
@@ -119,29 +122,39 @@ type RoutineRun struct {
 
 // CreateInput holds fields for creating a recurring Member-owned Routine.
 type CreateInput struct {
-	Name           string
-	Kind           string // must be "" or "cron"; "once" is rejected
-	Schedule       string
-	Timezone       string
-	RunAt          *string // rejected with 400 (one-time reminders retired)
-	Prompt         string
-	Delivery       string  // "thread" (default) or "new_chat"
-	DeliveryChatID *string // optional existing owned Thread; auto-created if omitted
-	Enabled        *bool
+	Name            string
+	Kind            string // must be "" or "cron"; "once" is rejected
+	Schedule        string
+	Timezone        string
+	RunAt           *string // rejected with 400 (one-time reminders retired)
+	Prompt          string
+	Delivery        string  // "thread" (default) or "new_chat"
+	DeliveryChatID  *string // optional existing owned Thread; auto-created if omitted
+	ProfileID       *string // optional Execution Profile UUID
+	Profile         *string // optional Execution Profile slug
+	Enabled         *bool
+	CallerIsAdmin   bool
+	CallerOIDCRoles []string
+	CallerAuthKnown bool
 }
 
 // UpdateInput holds fields for updating a recurring Member-owned Routine.
 type UpdateInput struct {
-	Name           *string
-	Kind           *string
-	Schedule       *string
-	Timezone       *string
-	RunAt          *string
-	Prompt         *string
-	Delivery       *string
-	DeliveryChatID *string
-	Enabled        *bool
-	Paused         *bool
+	Name            *string
+	Kind            *string
+	Schedule        *string
+	Timezone        *string
+	RunAt           *string
+	Prompt          *string
+	Delivery        *string
+	DeliveryChatID  *string
+	ProfileID       *string
+	Profile         *string
+	Enabled         *bool
+	Paused          *bool
+	CallerIsAdmin   bool
+	CallerOIDCRoles []string
+	CallerAuthKnown bool
 }
 
 // NativeScheduleDisabler disables an upstream kagent native schedule prior to Guild cutover.
@@ -172,7 +185,7 @@ func (s *Store) SetClock(fn func() time.Time) {
 
 const routineSelectColumns = `
 	id::text, COALESCE(org_id::text, ''), COALESCE(owner_user_id::text, created_by_user_id::text, ''),
-	agent_id::text, delivery_chat_id::text,
+	agent_id::text, delivery_chat_id::text, profile_id::text,
 	name, kind, COALESCE(schedule, ''), timezone, prompt, delivery,
 	enabled, consecutive_failures, last_failure_at, auto_paused_at, next_run_at,
 	kagent_schedule_id::text, retired_native_schedule_id::text,
@@ -185,7 +198,7 @@ func scanRoutine(row pgx.Row) (*Routine, error) {
 	var createdAt, updatedAt time.Time
 	err := row.Scan(
 		&r.ID, &r.OrgID, &r.OwnerUserID,
-		&r.AgentID, &r.DeliveryChatID,
+		&r.AgentID, &r.DeliveryChatID, &r.ProfileID,
 		&r.Name, &r.Kind, &r.Schedule, &r.Timezone, &r.Prompt, &r.Delivery,
 		&r.Enabled, &r.ConsecutiveFailures, &lastFailure, &autoPaused, &nextRun,
 		&r.KagentScheduleID, &r.RetiredNativeScheduleID,
@@ -270,7 +283,96 @@ func validateDelivery(raw, fallback string) (string, error) {
 	return v, nil
 }
 
-func ensureDeliveryChatTx(ctx context.Context, tx pgx.Tx, orgID, userID, title string, requestedChatID *string) (string, error) {
+func resolveRoutineProfileTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	orgID, userID string,
+	callerAuthKnown, callerIsAdmin bool,
+	callerOIDCRoles []string,
+	profileIDPtr, profileSlugPtr *string,
+) (*string, bool, error) {
+	if profileIDPtr == nil && profileSlugPtr == nil {
+		return nil, false, nil
+	}
+	var pid, slug string
+	if profileIDPtr != nil {
+		pid = strings.TrimSpace(*profileIDPtr)
+	}
+	if profileSlugPtr != nil {
+		slug = strings.TrimSpace(*profileSlugPtr)
+	}
+	if pid == "" && slug == "" {
+		return nil, true, nil
+	}
+	if pid != "" && !crypto.IsUUID(pid) {
+		return nil, false, errBadRequest("invalid profile_id")
+	}
+
+	var (
+		foundID      string
+		foundSlug    string
+		allowedRoles []string
+		err          error
+	)
+	if pid != "" {
+		err = tx.QueryRow(ctx,
+			`SELECT id::text, slug, COALESCE(allowed_roles, '{}')
+			 FROM profiles
+			 WHERE org_id = $1::uuid AND id = $2::uuid`,
+			orgID, pid,
+		).Scan(&foundID, &foundSlug, &allowedRoles)
+	} else {
+		err = tx.QueryRow(ctx,
+			`SELECT id::text, slug, COALESCE(allowed_roles, '{}')
+			 FROM profiles
+			 WHERE org_id = $1::uuid AND slug = $2`,
+			orgID, slug,
+		).Scan(&foundID, &foundSlug, &allowedRoles)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, errNotFound("no such profile")
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if pid != "" && slug != "" && foundSlug != slug {
+		return nil, false, errBadRequest("profile_id and profile do not match")
+	}
+
+	if len(allowedRoles) > 0 {
+		isAdmin := callerIsAdmin
+		oidcRoles := callerOIDCRoles
+		if !callerAuthKnown {
+			var dbRole string
+			var dbRoles []string
+			uErr := tx.QueryRow(ctx,
+				`SELECT COALESCE(role, ''), COALESCE(oidc_roles, '{}')
+				 FROM users
+				 WHERE id = $1::uuid AND org_id = $2::uuid`,
+				userID, orgID,
+			).Scan(&dbRole, &dbRoles)
+			if uErr == nil {
+				isAdmin = isAdmin || dbRole == "admin"
+				oidcRoles = dbRoles
+			}
+		}
+		if !isAdmin {
+			authorized := false
+			for _, req := range allowedRoles {
+				if slices.Contains(oidcRoles, req) {
+					authorized = true
+					break
+				}
+			}
+			if !authorized {
+				return nil, false, errForbidden("caller is not authorized for this profile")
+			}
+		}
+	}
+	return &foundID, true, nil
+}
+
+func ensureDeliveryChatTx(ctx context.Context, tx pgx.Tx, orgID, userID, title string, requestedChatID, profileID *string) (string, error) {
 	if requestedChatID != nil && strings.TrimSpace(*requestedChatID) != "" {
 		cid := strings.TrimSpace(*requestedChatID)
 		if !crypto.IsUUID(cid) {
@@ -295,8 +397,8 @@ func ensureDeliveryChatTx(ctx context.Context, tx pgx.Tx, orgID, userID, title s
 	}
 	chatID := crypto.UUIDv7()
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, $4)`,
-		chatID, orgID, userID, title,
+		`INSERT INTO chats (id, org_id, user_id, title, profile_id) VALUES ($1, $2, $3, $4, $5)`,
+		chatID, orgID, userID, title, profileID,
 	); err != nil {
 		return "", err
 	}
@@ -349,17 +451,25 @@ func (s *Store) Create(ctx context.Context, orgID, userID string, in CreateInput
 	id := crypto.UUIDv7()
 	var created *Routine
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		deliveryChatID, err := ensureDeliveryChatTx(ctx, tx, orgID, userID, name, in.DeliveryChatID)
+		profileID, _, err := resolveRoutineProfileTx(
+			ctx, tx, orgID, userID,
+			in.CallerAuthKnown, in.CallerIsAdmin, in.CallerOIDCRoles,
+			in.ProfileID, in.Profile,
+		)
+		if err != nil {
+			return err
+		}
+		deliveryChatID, err := ensureDeliveryChatTx(ctx, tx, orgID, userID, name, in.DeliveryChatID, profileID)
 		if err != nil {
 			return err
 		}
 		r, err := scanRoutine(tx.QueryRow(ctx,
 			fmt.Sprintf(`INSERT INTO agent_routines
-			   (id, org_id, owner_user_id, created_by_user_id, agent_id, delivery_chat_id,
+			   (id, org_id, owner_user_id, created_by_user_id, agent_id, delivery_chat_id, profile_id,
 			    name, kind, schedule, timezone, prompt, delivery, enabled, next_run_at)
-			 VALUES ($1, $2, $3, $3, NULL, $4, $5, 'cron', $6, $7, $8, $9, $10, $11)
+			 VALUES ($1, $2, $3, $3, NULL, $4, $5, $6, 'cron', $7, $8, $9, $10, $11, $12)
 			 RETURNING %s`, routineSelectColumns),
-			id, orgID, userID, deliveryChatID, name, schedule, tz, prompt, delivery, enabled, nextRun,
+			id, orgID, userID, deliveryChatID, profileID, name, schedule, tz, prompt, delivery, enabled, nextRun,
 		))
 		if err != nil {
 			return err
@@ -503,9 +613,22 @@ func (s *Store) Update(ctx context.Context, orgID, userID, routineID string, pat
 				return err
 			}
 		}
+		profileID := cur.ProfileID
+		resolvedProfileID, setProfile, err := resolveRoutineProfileTx(
+			ctx, tx, orgID, userID,
+			patch.CallerAuthKnown, patch.CallerIsAdmin, patch.CallerOIDCRoles,
+			patch.ProfileID, patch.Profile,
+		)
+		if err != nil {
+			return err
+		}
+		if setProfile {
+			profileID = resolvedProfileID
+		}
+
 		deliveryChatID := cur.DeliveryChatID
 		if patch.DeliveryChatID != nil {
-			cid, err := ensureDeliveryChatTx(ctx, tx, orgID, userID, name, patch.DeliveryChatID)
+			cid, err := ensureDeliveryChatTx(ctx, tx, orgID, userID, name, patch.DeliveryChatID, profileID)
 			if err != nil {
 				return err
 			}
@@ -549,10 +672,11 @@ func (s *Store) Update(ctx context.Context, orgID, userID, routineID string, pat
 			   next_run_at = $9,
 			   consecutive_failures = CASE WHEN $10 THEN 0 ELSE consecutive_failures END,
 			   auto_paused_at = CASE WHEN $10 THEN NULL ELSE auto_paused_at END,
+			   profile_id = $11,
 			   updated_at = now()
 			 WHERE id = $1::uuid
 			 RETURNING %s`, routineSelectColumns),
-			routineID, name, prompt, schedule, tz, delivery, deliveryChatID, enabled, nextRun, resetFailures,
+			routineID, name, prompt, schedule, tz, delivery, deliveryChatID, enabled, nextRun, resetFailures, profileID,
 		))
 		if err != nil {
 			return err

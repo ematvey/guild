@@ -135,7 +135,7 @@ const chatBlockedSQL = `(EXISTS (
       JOIN thread_events turn_input ON turn_input.chat_id = tc.chat_id AND turn_input.id = tc.id
       JOIN thread_events q ON q.chat_id = tc.chat_id AND q.seq > turn_input.seq AND q.type = 'question_request'
       WHERE tc.chat_id = c.id AND tc.finished_at IS NULL AND tc.status = 'running'
-        AND tc.invocation_id LIKE 'kagent:%'
+        AND (tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%')
         AND NOT EXISTS (
           SELECT 1 FROM thread_events a
           WHERE a.chat_id = q.chat_id AND a.seq > q.seq AND a.type = 'question_answer'
@@ -154,7 +154,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at IS NOT NULL, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
-		       COALESCE(at.type, 'user'),
+		       COALESCE(at.type, CASE WHEN c.parent_chat_id IS NOT NULL OR c.subagent_run_id IS NOT NULL THEN 'subagent' ELSE 'user' END),
 		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at),
 		       EXISTS (
 		         SELECT 1 FROM thread_events e
@@ -225,6 +225,8 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		  AND c.deleted_at IS NULL
 		  AND %s
 		  AND (at.type IS NULL OR at.type = 'user')
+		  AND c.parent_chat_id IS NULL
+		  AND c.subagent_run_id IS NULL
 		ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pin_rank ASC NULLS FIRST, c.pinned_at DESC, last_activity DESC
 	`, chatBlockedSQL, archiveFilter), orgID, userID)
 	if err != nil {
@@ -427,6 +429,62 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 			return err
 		}
 
+		// Also traverse v0.9 subagent/child chats via chats.parent_chat_id and subagent_runs
+		// (depth-2+ nested subagents link back through parent_subagent_id -> child_chat_id).
+		v09Rows, err := tx.Query(ctx,
+			`WITH RECURSIVE direct_subtree AS (
+			   SELECT id, 0 AS distance
+			   FROM chats
+			   WHERE id = $1::uuid
+			   UNION ALL
+			   SELECT child.id, ds.distance + 1
+			   FROM chats child
+			   JOIN direct_subtree ds ON child.parent_chat_id = ds.id
+			   WHERE ds.distance < 64
+			 ),
+			 sr_subtree AS (
+			   SELECT sr.id, sr.child_chat_id, 0 AS distance
+			   FROM subagent_runs sr
+			   WHERE sr.parent_chat_id IN (SELECT id FROM direct_subtree)
+			      OR sr.parent_subagent_id IN (SELECT id FROM subagent_runs WHERE child_chat_id = $1::uuid)
+			      OR sr.child_chat_id = $1::uuid
+			   UNION ALL
+			   SELECT child_sr.id, child_sr.child_chat_id, ss.distance + 1
+			   FROM subagent_runs child_sr
+			   JOIN sr_subtree ss ON child_sr.parent_subagent_id = ss.id
+			   WHERE ss.distance < 64
+			 )
+			 SELECT DISTINCT chat_id::text
+			 FROM (
+			   SELECT id AS chat_id FROM direct_subtree
+			   UNION ALL
+			   SELECT child_chat_id AS chat_id FROM sr_subtree WHERE child_chat_id IS NOT NULL
+			   UNION ALL
+			   SELECT c.id AS chat_id FROM chats c
+			   WHERE c.parent_chat_id IN (SELECT child_chat_id FROM sr_subtree WHERE child_chat_id IS NOT NULL)
+			 ) u
+			 WHERE chat_id <> $1::uuid`,
+			chatID,
+		)
+		if err != nil {
+			return err
+		}
+		for v09Rows.Next() {
+			var cid string
+			if err := v09Rows.Scan(&cid); err != nil {
+				v09Rows.Close()
+				return err
+			}
+			if _, exists := seenDesc[cid]; !exists {
+				seenDesc[cid] = struct{}{}
+				descendants = append(descendants, cid)
+			}
+		}
+		v09Rows.Close()
+		if err := v09Rows.Err(); err != nil {
+			return err
+		}
+
 		allChatIDs := make([]string, 0, 1+len(descendants))
 		allChatIDs = append(allChatIDs, chatID)
 		allChatIDs = append(allChatIDs, descendants...)
@@ -436,6 +494,25 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 			 WHERE (chat_id = ANY($1::uuid[]) OR (cardinality($2::uuid[]) > 0 AND thread_id = ANY($2::uuid[])))
 			   AND status IN ('queued', 'running')`,
 			allChatIDs, threadIDs,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE subagent_runs
+			 SET status = 'cancelled',
+			     completed_at = COALESCE(completed_at, now()),
+			     updated_at = now()
+			 WHERE (parent_chat_id = ANY($1::uuid[]) OR child_chat_id = ANY($1::uuid[]))
+			   AND status IN ('spawning', 'running', 'waiting_approval')`,
+			allChatIDs,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE actor_bindings
+			 SET revoked_at = COALESCE(revoked_at, now())
+			 WHERE chat_id = ANY($1::uuid[]) AND revoked_at IS NULL`,
+			allChatIDs,
 		); err != nil {
 			return err
 		}
@@ -495,7 +572,7 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 				return err
 			}
 		}
-		if len(threadIDs) > 0 {
+		if len(threadIDs) > 0 || len(descendants) > 0 {
 			if err := db.Notify(ctx, tx, "guild_subagent_tree", chatID); err != nil {
 				return err
 			}
@@ -967,11 +1044,18 @@ func bindMachineApprovalTargetTx(ctx context.Context, tx pgx.Tx, chatID string, 
 	if hasStr("project_id") && hasStr("machine_id") && hasStr("folder_path") {
 		return payload
 	}
-	var taskID string
-	if cid, _ := body["call_id"].(string); strings.HasPrefix(cid, "kagent:") {
-		parts := strings.SplitN(cid, ":", 3)
-		if len(parts) == 3 {
-			taskID = parts[1]
+	var kagentTaskID, runtimeRunID string
+	if cid, _ := body["call_id"].(string); cid != "" {
+		if strings.HasPrefix(cid, "kagent:") {
+			parts := strings.SplitN(cid, ":", 3)
+			if len(parts) == 3 {
+				kagentTaskID = parts[1]
+			}
+		} else if strings.HasPrefix(cid, "runtime:") {
+			parts := strings.SplitN(cid, ":", 3)
+			if len(parts) == 3 {
+				runtimeRunID = parts[1]
+			}
 		}
 	}
 	var rawBinding []byte
@@ -981,9 +1065,10 @@ func bindMachineApprovalTargetTx(ctx context.Context, tx pgx.Tx, chatID string, 
 		 WHERE tc.chat_id = $1
 		   AND tc.status IN ('running', 'submitted')
 		   AND ($2::text = '' OR tc.kagent_task_id = $2::text)
+		   AND ($3::text = '' OR tc.runtime_run_id = $3::text)
 		 ORDER BY tc.position DESC
 		 LIMIT 1`,
-		chatID, taskID,
+		chatID, kagentTaskID, runtimeRunID,
 	).Scan(&rawBinding)
 	if err != nil || len(rawBinding) == 0 {
 		return payload
@@ -1469,8 +1554,8 @@ func (s *Store) RecordSessionRestored(ctx context.Context, chatID, newSessionID 
 }
 
 // UpdateContextOccupancy stores context occupancy on chats ONLY if sessionID matches
-// the Thread's active kagent_session_id and occupied >= 0 && limit > 0, then emits
-// guild_context_usage PG NOTIFY (G16). Returns true if persisted.
+// the Thread's active actor UID or kagent session ID and occupied >= 0 && limit > 0, then
+// emits guild_context_usage PG NOTIFY (G16). Returns true if persisted.
 func (s *Store) UpdateContextOccupancy(
 	ctx context.Context,
 	chatID, sessionID string,
@@ -1494,7 +1579,7 @@ func (s *Store) UpdateContextOccupancy(
 			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
 			     ) + 1
 			 WHERE id = $1
-			   AND (kagent_session_id = $2)
+			   AND (active_actor_uid = $2 OR kagent_session_id = $2)
 			 RETURNING org_id::text, user_id::text`,
 			chatID, sessionID, occupiedTokens, limitTokens,
 		).Scan(&orgID, &userID)
@@ -1527,7 +1612,7 @@ func (s *Store) GetContextOccupancy(ctx context.Context, orgID, chatID string) (
 	var updatedAt *time.Time
 	err := s.pool.QueryRow(ctx,
 		`SELECT context_occupied_tokens, context_limit_tokens, context_session_id,
-		        kagent_session_id, context_updated_at
+		        COALESCE(active_actor_uid, kagent_session_id), context_updated_at
 		 FROM chats WHERE id = $1 AND org_id = $2`,
 		chatID, orgID,
 	).Scan(&occ, &lim, &ctxSession, &activeSession, &updatedAt)

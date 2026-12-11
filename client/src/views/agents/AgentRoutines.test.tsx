@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WorkProfileRow } from "../../lib/api/runtime";
 import type { AgentRoutine } from "./agents-api";
 import { makeRoutine } from "./test-fixtures";
 
@@ -9,6 +10,11 @@ const chatsApi = vi.hoisted(() => ({
   sendChatNoStream: vi.fn(),
 }));
 vi.mock("../../lib/api/chats", () => chatsApi);
+
+const runtimeApi = vi.hoisted(() => ({
+  listWorkProfiles: vi.fn(async (): Promise<{ profiles: WorkProfileRow[] }> => ({ profiles: [] })),
+}));
+vi.mock("../../lib/api/runtime", () => runtimeApi);
 
 const agentsApi = vi.hoisted(() => ({
   createAgentThread: vi.fn(),
@@ -125,5 +131,94 @@ describe("AgentRoutinesPage (member-owned)", () => {
     );
     expect(screen.getByText("Paused automatically after consecutive failed runs")).toBeTruthy();
     expect(screen.getByText("3 consecutive scheduled runs failed.")).toBeTruthy();
+  });
+
+  it("shows profile picker when profiles exist, defaults to is_default_routine, and submits profile_id", async () => {
+    applyRoutineList([
+      makeRoutine({
+        id: "rt-1",
+        name: "Morning digest",
+        owner_user_id: "u1",
+        enabled: true,
+      }),
+    ]);
+    const profiles = [
+      {
+        id: "prof-thread",
+        org_id: "o1",
+        slug: "default",
+        label: "Guild Assistant",
+        description: "",
+        harness_id: "h1",
+        model_route: "claude-sonnet-4",
+        available_in_work: true,
+        is_default_thread: true,
+        is_default_routine: false,
+        revision: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "prof-routine",
+        org_id: "o1",
+        slug: "nightly-runner",
+        label: "Nightly Runner",
+        description: "",
+        harness_id: "h1",
+        model_route: "gpt-5",
+        available_in_work: true,
+        is_default_thread: false,
+        is_default_routine: true,
+        revision: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    runtimeApi.listWorkProfiles.mockResolvedValue({ profiles });
+    chatsApi.createChat.mockResolvedValueOnce("chat-routine-2");
+    chatsApi.sendChatNoStream.mockResolvedValueOnce(undefined);
+    agentsApi.updateMemberRoutine.mockResolvedValueOnce({
+      ...makeRoutine({
+        id: "rt-1",
+        name: "Morning digest",
+        owner_user_id: "u1",
+        enabled: true,
+      }),
+      profile_id: "prof-thread",
+    });
+
+    const onOpenChat = vi.fn();
+    const { unmount } = render(
+      <AgentRoutinesPage agentId="personal" memberOwned canManage onNavigate={vi.fn()} onOpenChat={onOpenChat} />,
+    );
+
+    const listTrigger = await screen.findByRole("combobox", { name: "Task profile" });
+    expect(listTrigger.textContent).toContain("Nightly Runner");
+
+    fireEvent.click(screen.getByRole("button", { name: "New scheduled task" }));
+    await waitFor(() => expect(onOpenChat).toHaveBeenCalledWith("chat-routine-2"));
+    expect(chatsApi.createChat).toHaveBeenCalledWith("New scheduled task", null, "prof-routine");
+
+    unmount();
+
+    render(
+      <AgentRoutinesPage
+        agentId="personal"
+        routineId="rt-1"
+        memberOwned
+        canManage
+        onNavigate={vi.fn()}
+        onOpenChat={vi.fn()}
+      />,
+    );
+
+    const detailTrigger = await screen.findByRole("combobox", { name: "Task profile" });
+    expect(detailTrigger.textContent).toContain("Nightly Runner");
+
+    fireEvent.click(detailTrigger);
+    fireEvent.click(await screen.findByRole("option", { name: "Guild Assistant" }));
+    await waitFor(() =>
+      expect(agentsApi.updateMemberRoutine).toHaveBeenCalledWith("rt-1", { profile_id: "prof-thread" }),
+    );
   });
 });

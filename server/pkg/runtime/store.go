@@ -1686,6 +1686,7 @@ func (s *Store) UpdateChatContextOccupancy(ctx context.Context, chatID, sessionI
 			SET context_occupied_tokens = $3,
 			    context_limit_tokens = $4,
 			    context_session_id = NULLIF($2, ''),
+			    kagent_session_id = NULL,
 			    context_updated_at = now(),
 			    state_seq = GREATEST(
 			      state_seq,

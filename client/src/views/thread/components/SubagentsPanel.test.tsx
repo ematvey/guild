@@ -179,4 +179,116 @@ describe("SubagentsPanel", () => {
 
     expect(await screen.findByText("Command: python3 --version stdout: Python 3.11.2 stderr: (empty)")).toBeTruthy();
   });
+
+  it("renders Starting label and Steer / Cancel controls while spawning and keeps polling", async () => {
+    vi.useFakeTimers();
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json({
+          subagents: [
+            {
+              id: SUB_ID,
+              org_id: "00000000-0000-4000-8000-000000000001",
+              parent_chat_id: CHAT_ID,
+              role: "planner",
+              prompt: "Draft migration plan",
+              mode: "async",
+              depth: 1,
+              status: "spawning",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          subagents: [
+            {
+              id: SUB_ID,
+              org_id: "00000000-0000-4000-8000-000000000001",
+              parent_chat_id: CHAT_ID,
+              role: "planner",
+              prompt: "Draft migration plan",
+              mode: "async",
+              depth: 1,
+              status: "spawning",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:01Z",
+            },
+          ],
+        }),
+      );
+
+    render(<SubagentsPanel chatId={CHAT_ID} onOpenChat={() => {}} />);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText("Starting")).toBeTruthy();
+    expect(screen.getByText("1 active · 1 total")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Steer" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders Waiting for approval label and Steer / Cancel controls while waiting_approval and keeps polling", async () => {
+    vi.useFakeTimers();
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json({
+          subagents: [
+            {
+              id: SUB_ID,
+              org_id: "00000000-0000-4000-8000-000000000001",
+              parent_chat_id: CHAT_ID,
+              role: "deployer",
+              prompt: "Run deploy check",
+              mode: "sync",
+              depth: 1,
+              status: "waiting_approval",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          subagents: [
+            {
+              id: SUB_ID,
+              org_id: "00000000-0000-4000-8000-000000000001",
+              parent_chat_id: CHAT_ID,
+              role: "deployer",
+              prompt: "Run deploy check",
+              mode: "sync",
+              depth: 1,
+              status: "waiting_approval",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:01Z",
+            },
+          ],
+        }),
+      );
+
+    render(<SubagentsPanel chatId={CHAT_ID} onOpenChat={() => {}} />);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText("Waiting for approval")).toBeTruthy();
+    expect(screen.getByText("1 active · 1 total")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Steer" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

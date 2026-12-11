@@ -364,7 +364,8 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		SELECT org_id::text, model, COALESCE(NULLIF(alias, ''), model),
 		       COALESCE(NULLIF(upstream_model, ''), model), provider, enabled,
 		       COALESCE(context_window, 0), price_per_mtok_in_usd, price_per_mtok_out_usd,
-		       monthly_spend_limit_usd
+		       monthly_spend_limit_usd,
+		       reasoning, COALESCE(modalities, '{}'), max_output_tokens, temperature
 		FROM model_routes
 		ORDER BY org_id, model ASC
 	`)
@@ -373,15 +374,11 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 	}
 	defer mRows.Close()
 	for mRows.Next() {
-		var r LLMModelRouteRow
-		if err := mRows.Scan(
-			&r.OrgID, &r.Model, &r.Alias, &r.UpstreamModel, &r.Provider,
-			&r.Enabled, &r.ContextWindow, &r.PricePerMTokInUSD, &r.PricePerMTokOutUSD,
-			&r.MonthlySpendLimitUSD,
-		); err != nil {
+		r, err := scanModelRoute(mRows)
+		if err != nil {
 			return err
 		}
-		snap.ModelRoutes[r.OrgID] = append(snap.ModelRoutes[r.OrgID], r)
+		snap.ModelRoutes[r.OrgID] = append(snap.ModelRoutes[r.OrgID], *r)
 	}
 	if err := mRows.Err(); err != nil {
 		return err

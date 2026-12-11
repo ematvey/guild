@@ -13,7 +13,10 @@ import (
 	"guild.dev/server/pkg/s3"
 )
 
-const logoMaxBytes = 2 * 1024 * 1024
+const (
+	logoMaxBytes              = 2 * 1024 * 1024
+	approvalPolicyPromptKVKey = "assistant_approval_policy_prompt"
+)
 
 var logoTypes = []struct {
 	contentType string
@@ -67,6 +70,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/org/logo", h.requireUser(http.HandlerFunc(h.handleGetOwnLogo)))
 	mux.HandleFunc("GET /api/v1/orgs/{orgId}/logo", h.handleGetPublicLogo)
 	mux.Handle("GET /api/v1/events", h.requireUser(http.HandlerFunc(h.handleListEvents)))
+	mux.Handle("GET /api/v1/admin/approval-policy-prompt", h.requireAdmin(http.HandlerFunc(h.handleGetApprovalPolicyPrompt)))
+	mux.Handle("PUT /api/v1/admin/approval-policy-prompt", h.requireAdmin(http.HandlerFunc(h.handlePutApprovalPolicyPrompt)))
 }
 
 func (h *Handler) handleGetOrg(w http.ResponseWriter, r *http.Request) {
@@ -327,6 +332,61 @@ func (h *Handler) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+}
+
+func (h *Handler) handleGetApprovalPolicyPrompt(w http.ResponseWriter, r *http.Request) {
+	orgID, ok := h.callerOrgID(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller org"))
+		return
+	}
+	val, _, err := h.store.GetKV(r.Context(), orgID, approvalPolicyPromptKVKey)
+	if err != nil {
+		writeError(w, errInternal("failed to load approval policy prompt"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"prompt": strings.TrimSpace(val),
+	})
+}
+
+func (h *Handler) handlePutApprovalPolicyPrompt(w http.ResponseWriter, r *http.Request) {
+	orgID, ok := h.callerOrgID(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller org"))
+		return
+	}
+	var body struct {
+		Prompt *string `json:"prompt"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	if body.Prompt == nil {
+		writeError(w, errBadRequest("missing prompt"))
+		return
+	}
+	prompt := strings.TrimSpace(*body.Prompt)
+	if len([]byte(prompt)) > 16000 {
+		writeError(w, errBadRequest("prompt too long (max 16000 bytes)"))
+		return
+	}
+	if prompt == "" {
+		if err := h.store.DeleteKV(r.Context(), orgID, approvalPolicyPromptKVKey); err != nil {
+			writeError(w, errInternal("failed to clear approval policy prompt"))
+			return
+		}
+	} else {
+		if err := h.store.SetKV(r.Context(), orgID, approvalPolicyPromptKVKey, prompt); err != nil {
+			writeError(w, errInternal("failed to save approval policy prompt"))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"prompt": prompt,
+	})
 }
 
 func logoExtForContentType(ct string) string {

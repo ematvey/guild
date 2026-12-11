@@ -2248,3 +2248,374 @@ func TestQueuedAttachmentsScopedToThread(t *testing.T) {
 		t.Fatalf("expected only aliceChat1 attachment in snapshot (no foreign leak), got %+v", poisoned.Attachments)
 	}
 }
+
+func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+	pool := f.store.Pool()
+
+	harnessID := crypto.UUIDv7()
+	profileID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO harnesses (id, slug, label, image_ref) VALUES ($1, 'general', 'General', 'example.com/general:v09')`,
+		harnessID,
+	); err != nil {
+		t.Fatalf("insert harness: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO profiles (id, org_id, slug, label, harness_id) VALUES ($1, $2, 'assistant', 'Assistant', $3)`,
+		profileID, f.orgID, harnessID,
+	); err != nil {
+		t.Fatalf("insert profile: %v", err)
+	}
+
+	// 1. Upgraded chat with stale kagent_session_id + active_actor_uid returns live v0.9 occupancy.
+	upgradedTitle := "Upgraded Thread"
+	upgradedChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &upgradedTitle, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(upgraded): %v", err)
+	}
+	const staleKagentSess = "legacy-kagent-sess-1"
+	const activeActorUID = "actor-v09-1"
+	if _, err := pool.Exec(ctx,
+		`UPDATE chats
+		 SET kagent_agent = 'kagent/guild-assistant',
+		     kagent_session_id = $2,
+		     active_actor_uid = $3,
+		     active_actor_name = 'actor-1'
+		 WHERE id = $1`,
+		upgradedChat.ID, staleKagentSess, activeActorUID,
+	); err != nil {
+		t.Fatalf("seed upgraded chat session columns: %v", err)
+	}
+	if ok, err := f.store.UpdateContextOccupancy(ctx, upgradedChat.ID, "unrelated-sess", 5000, 128000, "gpt-5"); err != nil || ok {
+		t.Fatalf("expected unrelated session occupancy rejected, ok=%v err=%v", ok, err)
+	}
+	if ok, err := f.store.UpdateContextOccupancy(ctx, upgradedChat.ID, activeActorUID, 9600, 128000, "gpt-5"); err != nil || !ok {
+		t.Fatalf("UpdateContextOccupancy(activeActorUID): ok=%v err=%v", ok, err)
+	}
+	occ, err := f.store.GetContextOccupancy(ctx, f.orgID, upgradedChat.ID)
+	if err != nil || occ.Tokens == nil || *occ.Tokens != 9600 || occ.ContextLimit == nil || *occ.ContextLimit != 128000 || occ.SessionID == nil || *occ.SessionID != activeActorUID {
+		t.Fatalf("expected live v0.9 occupancy on upgraded chat with stale kagent_session_id, got %+v err=%v", occ, err)
+	}
+
+	// 2. chatBlockedSQL matches runtime:% active turns with unanswered question_request.
+	rtCmdID := crypto.UUIDv7()
+	if _, err := f.store.AcceptTurnCommand(ctx, rtCmdID, f.orgID, f.alice.ID, upgradedChat.ID,
+		threads.SubmitTurnRequest{MessageID: rtCmdID, Content: "ask me"},
+		threads.TurnPayload{UserMessage: "ask me"},
+		false,
+	); err != nil {
+		t.Fatalf("AcceptTurnCommand(runtime): %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE turn_commands SET status = 'running', invocation_id = 'runtime:1', runtime_run_id = $2 WHERE id = $1`,
+		rtCmdID, rtCmdID,
+	); err != nil {
+		t.Fatalf("activate runtime turn_command: %v", err)
+	}
+	if err := f.store.SetGenerating(ctx, f.orgID, f.alice.ID, upgradedChat.ID, true); err != nil {
+		t.Fatalf("SetGenerating(true): %v", err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, rtCmdID, "user_message", map[string]any{
+		"type": "user_message", "content": "ask me", "attachments": []any{},
+	}); err != nil {
+		t.Fatalf("append user_message: %v", err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, crypto.UUIDv7(), "question_request", map[string]any{
+		"type": "question_request", "request_id": "q-rt-1",
+		"questions": []map[string]any{{"question": "Proceed?", "options": []map[string]string{{"label": "Yes"}}}},
+	}); err != nil {
+		t.Fatalf("append question_request: %v", err)
+	}
+	blockedRow, err := f.store.GetChatListRow(ctx, f.orgID, f.alice.ID, upgradedChat.ID)
+	if err != nil || !blockedRow.Blocked {
+		t.Fatalf("expected Blocked=true for runtime:%% turn with unanswered question_request, row=%+v err=%v", blockedRow, err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, crypto.UUIDv7(), "question_answer", map[string]any{
+		"type": "question_answer", "request_id": "q-rt-1", "answers": [][]string{{"Yes"}},
+	}); err != nil {
+		t.Fatalf("append question_answer: %v", err)
+	}
+	unblockedRow, err := f.store.GetChatListRow(ctx, f.orgID, f.alice.ID, upgradedChat.ID)
+	if err != nil || unblockedRow.Blocked {
+		t.Fatalf("expected Blocked=false after question_answer, row=%+v err=%v", unblockedRow, err)
+	}
+	if _, err := f.store.FinishCommand(ctx, upgradedChat.ID, f.orgID, f.alice.ID, rtCmdID, "runtime:1", "completed"); err != nil {
+		t.Fatalf("FinishCommand(runtime): %v", err)
+	}
+
+	// 3. bindMachineApprovalTargetTx stamps machine_binding onto approval_request for runtime:<runID>:<call>.
+	projID := crypto.UUIDv7()
+	const machineID = "mach-v09-approve"
+	const folderPath = "/workspace/v09"
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, 'Laptop')`,
+		machineID, f.orgID, f.alice.ID,
+	); err != nil {
+		t.Fatalf("insert machine: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Repo', $4, $5)`,
+		projID, f.orgID, f.alice.ID, folderPath, machineID,
+	); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	bindCmdID := crypto.UUIDv7()
+	bindingPayload, _ := json.Marshal(map[string]any{
+		"user_message": "edit file",
+		"machine_binding": map[string]any{
+			"project_id":  projID,
+			"machine_id":  machineID,
+			"folder_path": folderPath,
+		},
+	})
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id)
+		 VALUES ($1, $2, $3, $4, '{}'::jsonb, $5::jsonb, 'running', 'runtime:9', $6)`,
+		bindCmdID, f.orgID, f.alice.ID, upgradedChat.ID, string(bindingPayload), bindCmdID,
+	); err != nil {
+		t.Fatalf("insert runtime turn_command with machine_binding: %v", err)
+	}
+	apprEv, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, crypto.UUIDv7(), "approval_request", map[string]any{
+		"type":      "approval_request",
+		"call_id":   "runtime:" + bindCmdID + ":call-write-1",
+		"name":      "project_write",
+		"arguments": `{"path":"a.txt","content":"hi"}`,
+	})
+	if err != nil {
+		t.Fatalf("AppendEvent(runtime approval_request): %v", err)
+	}
+	var stamped map[string]any
+	if err := json.Unmarshal(apprEv.Event, &stamped); err != nil {
+		t.Fatalf("unmarshal stamped event: %v", err)
+	}
+	if stamped["project_id"] != projID || stamped["machine_id"] != machineID || stamped["folder_path"] != folderPath {
+		t.Fatalf("expected runtime: call_id approval_request stamped with machine_binding, got %v", stamped)
+	}
+	if _, err := f.store.FinishCommand(ctx, upgradedChat.ID, f.orgID, f.alice.ID, bindCmdID, "runtime:9", "completed"); err != nil {
+		t.Fatalf("FinishCommand(bind): %v", err)
+	}
+
+	// 4. ListChats excludes v0.9 subagent child chats (active and archived), while DeleteChat cascades them.
+	rootTitle := "Parent V09"
+	rootChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &rootTitle, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(root): %v", err)
+	}
+	siblingTitle := "Sibling V09"
+	siblingChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &siblingTitle, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(sibling): %v", err)
+	}
+	sr1ID := crypto.UUIDv7()
+	sr2ID := crypto.UUIDv7()
+	child1ID := crypto.UUIDv7()
+	child2ID := crypto.UUIDv7()
+	archivedChildID := crypto.UUIDv7()
+
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO subagent_runs (id, org_id, parent_chat_id, profile_id, role, prompt, mode, depth, status)
+		 VALUES
+		   ($1, $3, $4, $5, 'Researcher', 'Step 1', 'sync', 1, 'running'),
+		   ($2, $3, $4, $5, 'Verifier', 'Step 2', 'sync', 2, 'waiting_approval')`,
+		sr1ID, sr2ID, f.orgID, rootChat.ID, profileID,
+	); err != nil {
+		t.Fatalf("insert subagent_runs: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE subagent_runs SET parent_subagent_id = $2 WHERE id = $1`,
+		sr2ID, sr1ID,
+	); err != nil {
+		t.Fatalf("link sr2 parent_subagent_id: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, generating)
+		 VALUES
+		   ($1, $4, $5, 'Child 1', $6, $7, $8, true),
+		   ($2, $4, $5, 'Child 2', $6, $7, $9, true),
+		   ($3, $4, $5, 'Archived Child', $6, $7, NULL, false)`,
+		child1ID, child2ID, archivedChildID, f.orgID, f.alice.ID, profileID, rootChat.ID, sr1ID, sr2ID,
+	); err != nil {
+		t.Fatalf("insert child chats: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE chats SET archived_at = now() WHERE id = $1`, archivedChildID); err != nil {
+		t.Fatalf("archive child chat: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE subagent_runs SET child_chat_id = CASE id WHEN $1::uuid THEN $2::uuid WHEN $3::uuid THEN $4::uuid ELSE child_chat_id END
+		 WHERE id IN ($1::uuid, $3::uuid)`,
+		sr1ID, child1ID, sr2ID, child2ID,
+	); err != nil {
+		t.Fatalf("link subagent_runs child_chat_id: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO actor_bindings (actor_uid, atespace, actor_name, org_id, user_id, principal_kind, email, role, chat_id, subagent_run_id, profile_id)
+		 VALUES
+		   ('sub-uid-1', 'guild', 'sub-1', $1, $2, 'human', 'alice@example.com', 'member', $3, $5, $6),
+		   ('sub-uid-2', 'guild', 'sub-2', $1, $2, 'human', 'alice@example.com', 'member', $4, $7, $6)`,
+		f.orgID, f.alice.ID, child1ID, child2ID, sr1ID, profileID, sr2ID,
+	); err != nil {
+		t.Fatalf("insert actor_bindings: %v", err)
+	}
+
+	childRow, err := f.store.GetChatListRow(ctx, f.orgID, f.alice.ID, child1ID)
+	if err != nil || childRow.Type != "subagent" {
+		t.Fatalf("expected child1 ChatRow.Type='subagent', got %+v err=%v", childRow, err)
+	}
+
+	activeList, err := f.store.ListChats(ctx, f.orgID, f.alice.ID, false)
+	if err != nil {
+		t.Fatalf("ListChats(active): %v", err)
+	}
+	activeIDs := make(map[string]bool, len(activeList))
+	for _, r := range activeList {
+		activeIDs[r.ID] = true
+	}
+	if !activeIDs[rootChat.ID] || !activeIDs[siblingChat.ID] {
+		t.Fatalf("expected root and sibling in active ListChats, got %+v", activeIDs)
+	}
+	for _, excluded := range []string{child1ID, child2ID, archivedChildID} {
+		if activeIDs[excluded] {
+			t.Fatalf("v0.9 child chat %s leaked into active ListChats", excluded)
+		}
+	}
+	archivedList, err := f.store.ListChats(ctx, f.orgID, f.alice.ID, true)
+	if err != nil {
+		t.Fatalf("ListChats(archived): %v", err)
+	}
+	for _, r := range archivedList {
+		if r.ID == archivedChildID {
+			t.Fatalf("archived v0.9 child chat %s leaked into archived ListChats", archivedChildID)
+		}
+	}
+
+	// Verify pending turn_commands on children & sibling before deleting rootChat.
+	for _, cid := range []string{child1ID, child2ID, siblingChat.ID} {
+		if _, err := f.store.AcceptTurnCommand(ctx, crypto.UUIDv7(), f.orgID, f.alice.ID, cid,
+			threads.SubmitTurnRequest{MessageID: crypto.UUIDv7(), Content: "queued"},
+			threads.TurnPayload{UserMessage: "queued"},
+			false,
+		); err != nil {
+			t.Fatalf("AcceptTurnCommand(%s): %v", cid, err)
+		}
+	}
+
+	// Test DeleteChat via HTTP handler so TurnRuntime.Stop calls are verified across v0.9 descendants.
+	rt := &stubTurnRuntime{}
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, rt, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	// Verify deleting an intermediate depth-1 child chat cascades only to its depth-2 child (leaving root intact).
+	midRoot, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(midRoot): %v", err)
+	}
+	midSr1 := crypto.UUIDv7()
+	midSr2 := crypto.UUIDv7()
+	midC1 := crypto.UUIDv7()
+	midC2 := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO subagent_runs (id, org_id, parent_chat_id, profile_id, role, prompt, mode, depth, status)
+		 VALUES ($1, $3, $4, $5, 'Lead', 'Work', 'sync', 1, 'running'),
+		        ($2, $3, $4, $5, 'Leaf', 'Leaf', 'sync', 2, 'running')`,
+		midSr1, midSr2, f.orgID, midRoot.ID, profileID,
+	); err != nil {
+		t.Fatalf("insert mid subagent_runs: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE subagent_runs SET parent_subagent_id = $2 WHERE id = $1`, midSr2, midSr1); err != nil {
+		t.Fatalf("link midSr2: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, generating)
+		 VALUES ($1, $3, $4, 'Mid C1', $5, $6, $7, true),
+		        ($2, $3, $4, 'Mid C2', $5, $6, $8, true)`,
+		midC1, midC2, f.orgID, f.alice.ID, profileID, midRoot.ID, midSr1, midSr2,
+	); err != nil {
+		t.Fatalf("insert mid child chats: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE subagent_runs SET child_chat_id = CASE id WHEN $1::uuid THEN $2::uuid WHEN $3::uuid THEN $4::uuid ELSE child_chat_id END
+		 WHERE id IN ($1::uuid, $3::uuid)`,
+		midSr1, midC1, midSr2, midC2,
+	); err != nil {
+		t.Fatalf("link mid child_chat_id: %v", err)
+	}
+	_, midDesc, err := f.store.DeleteChat(ctx, f.orgID, midC1, f.alice)
+	if err != nil {
+		t.Fatalf("DeleteChat(midC1): %v", err)
+	}
+	if len(midDesc) != 1 || midDesc[0] != midC2 {
+		t.Fatalf("expected DeleteChat(midC1) descendants=[%s], got %v", midC2, midDesc)
+	}
+	var midRootDel bool
+	if err := pool.QueryRow(ctx, `SELECT deleted_at IS NOT NULL FROM chats WHERE id = $1`, midRoot.ID).Scan(&midRootDel); err != nil || midRootDel {
+		t.Fatalf("expected midRoot untouched when midC1 deleted, del=%v err=%v", midRootDel, err)
+	}
+
+	// Verify guild_subagent_runs is registered in db.DefaultNotifyChannels.
+	hasSubRunsCh := false
+	for _, ch := range db.DefaultNotifyChannels {
+		if ch == "guild_subagent_runs" {
+			hasSubRunsCh = true
+			break
+		}
+	}
+	if !hasSubRunsCh {
+		t.Fatalf("expected db.DefaultNotifyChannels to include guild_subagent_runs, got %v", db.DefaultNotifyChannels)
+	}
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/threads/"+rootChat.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE root v0.9 thread: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	for _, cid := range []string{rootChat.ID, child1ID, child2ID, archivedChildID} {
+		var del, gen bool
+		if err := pool.QueryRow(ctx, `SELECT deleted_at IS NOT NULL, generating FROM chats WHERE id = $1`, cid).Scan(&del, &gen); err != nil {
+			t.Fatalf("query deleted chat %s: %v", cid, err)
+		}
+		if !del || gen {
+			t.Fatalf("expected v0.9 chat %s deleted=true, generating=false; got del=%v gen=%v", cid, del, gen)
+		}
+	}
+	var sibDel bool
+	if err := pool.QueryRow(ctx, `SELECT deleted_at IS NOT NULL FROM chats WHERE id = $1`, siblingChat.ID).Scan(&sibDel); err != nil || sibDel {
+		t.Fatalf("expected sibling chat untouched, del=%v err=%v", sibDel, err)
+	}
+
+	for _, srid := range []string{sr1ID, sr2ID} {
+		var st string
+		if err := pool.QueryRow(ctx, `SELECT status FROM subagent_runs WHERE id = $1`, srid).Scan(&st); err != nil || st != "cancelled" {
+			t.Fatalf("expected subagent_run %s cancelled, got %q err=%v", srid, st, err)
+		}
+	}
+	var unrevoked int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM actor_bindings WHERE chat_id IN ($1, $2) AND revoked_at IS NULL`, child1ID, child2ID).Scan(&unrevoked); err != nil || unrevoked != 0 {
+		t.Fatalf("expected actor_bindings revoked for deleted children, unrevoked=%d err=%v", unrevoked, err)
+	}
+	var siblingPending int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM turn_commands WHERE chat_id = $1 AND status = 'pending'`, siblingChat.ID).Scan(&siblingPending); err != nil || siblingPending != 1 {
+		t.Fatalf("expected sibling pending turn untouched, count=%d err=%v", siblingPending, err)
+	}
+
+	stopped := make(map[string]bool, len(rt.stoppedIDs))
+	for _, id := range rt.stoppedIDs {
+		stopped[id] = true
+	}
+	for _, want := range []string{rootChat.ID, child1ID, child2ID, archivedChildID} {
+		if !stopped[want] {
+			t.Fatalf("expected runtime.Stop called for v0.9 subtree chat %s; got %v", want, rt.stoppedIDs)
+		}
+	}
+	if stopped[siblingChat.ID] {
+		t.Fatalf("did not expect runtime.Stop for unrelated sibling chat %s", siblingChat.ID)
+	}
+}

@@ -90,11 +90,20 @@ SELECT
   100,
   true,
   CASE
+    WHEN i.audience_ceiling = 'admin' THEN 'admin'
+    WHEN i.audience_mode = 'team'
+      AND i.team_grants <> '{}'::jsonb
+      AND EXISTS (
+        SELECT 1
+        FROM jsonb_each(i.team_grants) AS kv(k, v)
+        WHERE kv.v->>'ceiling' = 'write'
+      ) THEN 'write'
     WHEN i.audience_ceiling IN ('read', 'write', 'admin') THEN i.audience_ceiling
     ELSE 'read'
   END,
   CASE
     WHEN i.audience_mode = 'org' THEN 'org'
+    WHEN i.audience_mode = 'team' THEN 'roles'
     WHEN i.audience_mode = 'admins' THEN 'admins'
     ELSE 'roles'
   END,

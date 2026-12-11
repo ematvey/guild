@@ -27,6 +27,57 @@ ALTER TABLE agent_notices
   ADD CONSTRAINT agent_notices_agent_id_fkey
     FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE SET NULL;
 
+-- Guard agent_delegation_artifacts if present on an older schema: detach
+-- agent_id on delete instead of cascade-deleting historical delegation rows.
+DO $$
+DECLARE
+  c RECORD;
+  col_attnum SMALLINT;
+BEGIN
+  IF to_regclass('public.agent_delegation_artifacts') IS NULL THEN
+    RETURN;
+  END IF;
+
+  ALTER TABLE public.agent_delegation_artifacts
+    ALTER COLUMN agent_id DROP NOT NULL;
+
+  SELECT attnum INTO col_attnum
+  FROM pg_attribute
+  WHERE attrelid = 'public.agent_delegation_artifacts'::regclass
+    AND attname = 'agent_id'
+    AND NOT attisdropped;
+
+  IF col_attnum IS NOT NULL AND to_regclass('public.agents') IS NOT NULL THEN
+    FOR c IN
+      SELECT conname
+      FROM pg_constraint
+      WHERE conrelid = 'public.agent_delegation_artifacts'::regclass
+        AND contype = 'f'
+        AND confrelid = 'public.agents'::regclass
+        AND conkey = ARRAY[col_attnum]
+        AND confdeltype <> 'n'
+    LOOP
+      EXECUTE format('ALTER TABLE public.agent_delegation_artifacts DROP CONSTRAINT %I', c.conname);
+    END LOOP;
+
+    IF NOT EXISTS (
+      SELECT 1
+      FROM pg_constraint
+      WHERE conrelid = 'public.agent_delegation_artifacts'::regclass
+        AND contype = 'f'
+        AND confrelid = 'public.agents'::regclass
+        AND conkey = ARRAY[col_attnum]
+        AND confdeltype = 'n'
+    ) THEN
+      ALTER TABLE public.agent_delegation_artifacts
+        DROP CONSTRAINT IF EXISTS agent_delegation_artifacts_agent_id_fkey,
+        ADD CONSTRAINT agent_delegation_artifacts_agent_id_fkey
+          FOREIGN KEY (agent_id) REFERENCES public.agents(id) ON DELETE SET NULL;
+    END IF;
+  END IF;
+END
+$$;
+
 -- Backfill org_id, chat_id, and kagent_agent on existing agent_runs rows.
 UPDATE agent_runs r
 SET chat_id = COALESCE(r.chat_id, t.chat_id),

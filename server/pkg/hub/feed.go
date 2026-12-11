@@ -431,6 +431,21 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		if chatID != "" {
 			f.pushTreeForChatAndAncestors(ctx, chatID, orgID)
 		}
+	case "guild_subagent_runs":
+		trimmed := strings.TrimSpace(payload)
+		if crypto.IsUUID(trimmed) {
+			f.pushTreeForChatsAndAncestors(ctx, "", trimmed)
+		} else {
+			var msg struct {
+				OrgID        string `json:"org_id"`
+				ParentChatID string `json:"parent_chat_id"`
+				ChildChatID  string `json:"child_chat_id"`
+				ChatID       string `json:"chat_id"`
+			}
+			if json.Unmarshal([]byte(trimmed), &msg) == nil {
+				f.pushTreeForChatsAndAncestors(ctx, msg.OrgID, msg.ChildChatID, msg.ParentChatID, msg.ChatID)
+			}
+		}
 	case "guild_agent_threads":
 		trimmed := strings.TrimSpace(payload)
 		if crypto.IsUUID(trimmed) {
@@ -1123,32 +1138,50 @@ func (f *FeedForwarder) pushTreeForChat(ctx context.Context, chatID string) {
 }
 
 func (f *FeedForwarder) pushTreeForChatAndAncestors(ctx context.Context, chatID, orgID string) {
-	if chatID == "" || (f.providers.SubagentTree == nil && f.providers.ChatTree == nil) {
+	f.pushTreeForChatsAndAncestors(ctx, orgID, chatID)
+}
+
+func (f *FeedForwarder) pushTreeForChatsAndAncestors(ctx context.Context, orgID string, seedChatIDs ...string) {
+	if f.providers.SubagentTree == nil && f.providers.ChatTree == nil {
 		return
-	}
-	if orgID == "" {
-		if oid, _, ok := f.chatOwner(ctx, chatID); ok {
-			orgID = oid
-		}
 	}
 	seen := make(map[string]struct{}, 4)
 	chatIDs := make([]string, 0, 4)
-	add := func(cid string) {
+	seeds := make([]string, 0, len(seedChatIDs))
+	add := func(cid string) bool {
 		cid = strings.TrimSpace(cid)
 		if cid == "" {
-			return
+			return false
 		}
 		if _, exists := seen[cid]; exists {
-			return
+			return false
 		}
 		seen[cid] = struct{}{}
 		chatIDs = append(chatIDs, cid)
+		return true
 	}
-	add(chatID)
+	for _, cid := range seedChatIDs {
+		if add(cid) {
+			seeds = append(seeds, strings.TrimSpace(cid))
+		}
+	}
+	if len(seeds) == 0 {
+		return
+	}
+	if orgID == "" {
+		for _, cid := range seeds {
+			if oid, _, ok := f.chatOwner(ctx, cid); ok && oid != "" {
+				orgID = oid
+				break
+			}
+		}
+	}
 	if f.providers.TreeAffectedChats != nil {
-		if affected, err := f.providers.TreeAffectedChats(ctx, orgID, chatID); err == nil {
-			for _, cid := range affected {
-				add(cid)
+		for _, seed := range seeds {
+			if affected, err := f.providers.TreeAffectedChats(ctx, orgID, seed); err == nil {
+				for _, cid := range affected {
+					add(cid)
+				}
 			}
 		}
 	}

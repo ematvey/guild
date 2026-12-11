@@ -156,11 +156,24 @@ const conversationSelectExpr = `
 	SELECT c.id::text, c.title, c.internal, c.created_at,
 	       c.user_id::text, u.email, u.display_name, u.avatar_url,
 	       c.archived_at IS NOT NULL AS archived, c.deleted_at IS NOT NULL AS deleted,
-	       xt.id::text AS thread_id, xt.type AS thread_type,
-	       xt.parent_thread_id::text, pt.chat_id::text AS parent_chat_id, pt.title AS parent_title,
-	       COALESCE(xt.agent_id::text, NULLIF(c.kagent_agent, '')) AS agent_id,
+	       COALESCE(
+	         xt.id::text,
+	         CASE WHEN c.parent_chat_id IS NOT NULL OR c.subagent_run_id IS NOT NULL OR sr.id IS NOT NULL THEN c.id::text ELSE NULL END
+	       ) AS thread_id,
+	       COALESCE(
+	         xt.type,
+	         CASE WHEN c.parent_chat_id IS NOT NULL OR c.subagent_run_id IS NOT NULL OR sr.id IS NOT NULL THEN 'subagent' ELSE NULL END
+	       ) AS thread_type,
+	       xt.parent_thread_id::text,
+	       COALESCE(pt.chat_id::text, pc.id::text) AS parent_chat_id,
+	       COALESCE(pt.title, pc.title) AS parent_title,
+	       COALESCE(xt.agent_id::text, c.profile_id::text, sr.profile_id::text, NULLIF(c.kagent_agent, '')) AS agent_id,
 	       COALESCE(
 	         NULLIF(a.name, ''),
+	         NULLIF(pr.label, ''),
+	         NULLIF(pr.slug, ''),
+	         NULLIF(srp.label, ''),
+	         NULLIF(srp.slug, ''),
 	         NULLIF(split_part(COALESCE(c.kagent_agent, ''), '/', 2), ''),
 	         NULLIF(c.kagent_agent, '')
 	       ) AS agent_name,
@@ -250,9 +263,9 @@ func (s *Store) ListConversations(ctx context.Context, filter ConversationFilter
 	if filter.AgentID != "" {
 		args = append(args, filter.AgentID)
 		if crypto.IsUUID(filter.AgentID) {
-			where = append(where, fmt.Sprintf("xt.agent_id = $%d::uuid", len(args)))
+			where = append(where, fmt.Sprintf("(xt.agent_id = $%d::uuid OR c.profile_id = $%d::uuid)", len(args), len(args)))
 		} else {
-			where = append(where, fmt.Sprintf("c.kagent_agent = $%d", len(args)))
+			where = append(where, fmt.Sprintf("(c.kagent_agent = $%d OR pr.slug = $%d)", len(args), len(args)))
 		}
 	}
 	if filter.From != nil {
@@ -271,8 +284,8 @@ func (s *Store) ListConversations(ctx context.Context, filter ConversationFilter
 		args = append(args, "%"+strings.TrimSpace(filter.Query)+"%")
 		idx := len(args)
 		where = append(where, fmt.Sprintf(
-			"(c.title ILIKE $%d OR u.display_name ILIKE $%d OR u.email ILIKE $%d OR a.name ILIKE $%d OR c.kagent_agent ILIKE $%d)",
-			idx, idx, idx, idx, idx,
+			"(c.title ILIKE $%d OR u.display_name ILIKE $%d OR u.email ILIKE $%d OR a.name ILIKE $%d OR pr.label ILIKE $%d OR pr.slug ILIKE $%d OR c.kagent_agent ILIKE $%d)",
+			idx, idx, idx, idx, idx, idx, idx,
 		))
 	}
 	predicate := strings.Join(where, " AND ")
@@ -284,6 +297,7 @@ func (s *Store) ListConversations(ctx context.Context, filter ConversationFilter
 		 JOIN users u ON u.id = c.user_id
 		 LEFT JOIN agent_threads xt ON xt.chat_id = c.id
 		 LEFT JOIN agents a ON a.id = xt.agent_id
+		 LEFT JOIN profiles pr ON pr.id = c.profile_id
 		 LEFT JOIN LATERAL (
 		   SELECT e.created_at FROM thread_events e WHERE e.chat_id = c.id ORDER BY e.seq DESC LIMIT 1
 		 ) le ON true
@@ -305,6 +319,17 @@ func (s *Store) ListConversations(ctx context.Context, filter ConversationFilter
 		 LEFT JOIN agent_threads xt ON xt.chat_id = c.id
 		 LEFT JOIN agent_threads pt ON pt.id = xt.parent_thread_id AND pt.execution_role <> 'coordinator'
 		 LEFT JOIN agents a ON a.id = xt.agent_id
+		 LEFT JOIN profiles pr ON pr.id = c.profile_id
+		 LEFT JOIN LATERAL (
+		   SELECT sr2.id, sr2.parent_chat_id, sr2.parent_subagent_id, sr2.profile_id
+		   FROM subagent_runs sr2
+		   WHERE sr2.id = c.subagent_run_id OR sr2.child_chat_id = c.id
+		   ORDER BY (sr2.id = c.subagent_run_id) DESC, sr2.created_at DESC
+		   LIMIT 1
+		 ) sr ON true
+		 LEFT JOIN subagent_runs psr ON psr.id = sr.parent_subagent_id
+		 LEFT JOIN profiles srp ON srp.id = sr.profile_id
+		 LEFT JOIN chats pc ON pc.id = COALESCE(psr.child_chat_id, sr.parent_chat_id, c.parent_chat_id) AND NOT pc.internal
 		 LEFT JOIN LATERAL (
 		   SELECT e.created_at FROM thread_events e WHERE e.chat_id = c.id ORDER BY e.seq DESC LIMIT 1
 		 ) le ON true
@@ -377,6 +402,17 @@ func (s *Store) GetConversationDetail(ctx context.Context, orgID, viewerID strin
 		 LEFT JOIN agent_threads xt ON xt.chat_id = c.id
 		 LEFT JOIN agent_threads pt ON pt.id = xt.parent_thread_id AND ($3::bool OR pt.execution_role <> 'coordinator')
 		 LEFT JOIN agents a ON a.id = xt.agent_id
+		 LEFT JOIN profiles pr ON pr.id = c.profile_id
+		 LEFT JOIN LATERAL (
+		   SELECT sr2.id, sr2.parent_chat_id, sr2.parent_subagent_id, sr2.profile_id
+		   FROM subagent_runs sr2
+		   WHERE sr2.id = c.subagent_run_id OR sr2.child_chat_id = c.id
+		   ORDER BY (sr2.id = c.subagent_run_id) DESC, sr2.created_at DESC
+		   LIMIT 1
+		 ) sr ON true
+		 LEFT JOIN subagent_runs psr ON psr.id = sr.parent_subagent_id
+		 LEFT JOIN profiles srp ON srp.id = sr.profile_id
+		 LEFT JOIN chats pc ON pc.id = COALESCE(psr.child_chat_id, sr.parent_chat_id, c.parent_chat_id) AND ($3::bool OR NOT pc.internal)
 		 LEFT JOIN LATERAL (
 		   SELECT e.created_at FROM thread_events e WHERE e.chat_id = c.id ORDER BY e.seq DESC LIMIT 1
 		 ) le ON true
@@ -466,17 +502,36 @@ func (s *Store) GetConversationDetail(ctx context.Context, orgID, viewerID strin
 			ownerArg = &viewerID
 		}
 		relRows, err := s.pool.Query(ctx,
-			`SELECT c.id::text, c.title, c.internal
-			 FROM agent_threads source
-			 JOIN agent_threads t ON (
-			   t.parent_thread_id = source.id
-			   OR ($3::uuid IS NULL AND t.agent_id = source.agent_id AND t.execution_role IN ('coordinator', 'reflection'))
-			 )
-			 JOIN chats c ON c.id = t.chat_id
-			 WHERE source.chat_id = $2::uuid AND c.org_id = $1::uuid AND c.id <> $2::uuid AND c.deleted_at IS NULL
-			   AND ($3::uuid IS NULL OR (NOT c.internal AND c.user_id = $3::uuid))
-			 ORDER BY (t.execution_role = 'coordinator') DESC, (t.parent_thread_id = source.id) DESC NULLS LAST,
-			          c.created_at DESC, c.id
+			`SELECT id, title, internal
+			 FROM (
+			   SELECT DISTINCT ON (c.id)
+			          c.id::text AS id,
+			          c.title,
+			          c.internal,
+			          c.created_at,
+			          CASE WHEN t.execution_role = 'coordinator' THEN 0 ELSE 1 END AS coord_rank,
+			          CASE WHEN t.parent_thread_id = source.id OR c.parent_chat_id = $2::uuid OR sr.parent_chat_id = $2::uuid OR psr.child_chat_id = $2::uuid THEN 0 ELSE 1 END AS direct_rank
+			   FROM chats c
+			   LEFT JOIN agent_threads t ON t.chat_id = c.id
+			   LEFT JOIN agent_threads source ON source.chat_id = $2::uuid
+			   LEFT JOIN subagent_runs sr ON sr.id = c.subagent_run_id OR sr.child_chat_id = c.id
+			   LEFT JOIN subagent_runs psr ON psr.id = sr.parent_subagent_id
+			   WHERE c.org_id = $1::uuid
+			     AND c.id <> $2::uuid
+			     AND c.deleted_at IS NULL
+			     AND ($3::uuid IS NULL OR (NOT c.internal AND c.user_id = $3::uuid))
+			     AND (
+			       (source.id IS NOT NULL AND (
+			         t.parent_thread_id = source.id
+			         OR ($3::uuid IS NULL AND t.agent_id = source.agent_id AND t.execution_role IN ('coordinator', 'reflection'))
+			       ))
+			       OR c.parent_chat_id = $2::uuid
+			       OR sr.parent_chat_id = $2::uuid
+			       OR psr.child_chat_id = $2::uuid
+			     )
+			   ORDER BY c.id, coord_rank ASC, direct_rank ASC
+			 ) rel
+			 ORDER BY coord_rank ASC, direct_rank ASC, created_at DESC, id
 			 LIMIT 40`,
 			orgID, chatID, ownerArg,
 		)

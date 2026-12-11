@@ -51,6 +51,25 @@ describe("chat writes", () => {
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ title: "Hello" });
   });
 
+  it("passes an explicit or pending profile_id when creating a thread", async () => {
+    const calls = setup(() => json({ id: "chat-9" }));
+    const { createChat, setPendingThreadProfileId } = await import("./chats");
+    await createChat("Hello", null, "prof-explicit");
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ title: "Hello", profile_id: "prof-explicit" });
+
+    setPendingThreadProfileId("prof-pending");
+    await createChat("Hello", "p1");
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      title: "Hello",
+      project_id: "p1",
+      profile_id: "prof-pending",
+    });
+
+    await createChat("Override", null, null);
+    expect(JSON.parse(String(calls[2].init.body))).toEqual({ title: "Override" });
+    setPendingThreadProfileId(null);
+  });
+
   it("returns null when the create is rejected", async () => {
     setup(() => new Response("no", { status: 400 }));
     const { createChat } = await import("./chats");

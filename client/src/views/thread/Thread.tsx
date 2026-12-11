@@ -12,6 +12,8 @@ import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { Sheet, SheetContent, SheetTitle } from "@guild/ui/components/sheet";
 
 import { readDraft, writeDraft } from "../../lib/drafts";
+import { setPendingThreadProfileId } from "../../lib/api/chats";
+import { listWorkProfiles, type WorkProfileRow } from "../../lib/api/runtime";
 import { HAS_ENGINE, HAS_SHELL } from "../../lib/session";
 import { openExternal } from "../../lib/open-external";
 import { apiUrl, serverUrl } from "../../lib/session";
@@ -246,6 +248,36 @@ function ThreadView(props: ThreadProps) {
   const [pickedProject, setPickedProject] = useState<PickedProject | null>(null);
   const pickedProjectRef = useRef<PickedProject | null>(pickedProject);
   pickedProjectRef.current = pickedProject;
+  const [workProfiles, setWorkProfiles] = useState<WorkProfileRow[]>([]);
+  const [pickedProfileId, setPickedProfileId] = useState<string>("");
+  const defaultThreadProfileId = useMemo(() => {
+    const def = workProfiles.find((p) => p.is_default_thread) ?? workProfiles[0];
+    return def?.id ?? "";
+  }, [workProfiles]);
+  useEffect(() => {
+    let active = true;
+    void listWorkProfiles()
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res?.profiles) ? res.profiles : [];
+        setWorkProfiles(list);
+        const def = list.find((p) => p.is_default_thread) ?? list[0];
+        setPickedProfileId((cur) => (cur && list.some((p) => p.id === cur) ? cur : (def?.id ?? "")));
+      })
+      .catch(() => {
+        if (active) setWorkProfiles([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const prevViewChatIdRef = useRef<string | null>(viewChatId);
+  useEffect(() => {
+    if (prevViewChatIdRef.current !== null && viewChatId === null) {
+      setPickedProfileId(defaultThreadProfileId);
+    }
+    prevViewChatIdRef.current = viewChatId;
+  }, [viewChatId, defaultThreadProfileId]);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const openRow = viewChatId
     ? (chats?.find((c) => c.id === viewChatId) ?? archivedChats?.find((c) => c.id === viewChatId))
@@ -428,6 +460,7 @@ function ThreadView(props: ThreadProps) {
     // Navigation only: the route moves to the addressed scratch composer
     // (/chats/new); the
     // chatId effect clears the thread and the pick effect drops any pick.
+    setPickedProfileId(defaultThreadProfileId);
     pushRoute({
       chatId: null,
       projectId: null,
@@ -438,7 +471,7 @@ function ThreadView(props: ThreadProps) {
     });
     setOpen(false);
     ta.current?.focus();
-  }, [pushRoute, ta]);
+  }, [pushRoute, ta, defaultThreadProfileId]);
 
   /** The open chat is gone server-side (a sync hits "no such chat"): fall
    * back to a fresh chat silently, carrying the composer text over so a
@@ -481,11 +514,12 @@ function ThreadView(props: ThreadProps) {
    * derives the composer's binding from the route. */
   const newChatInProject = useCallback(
     (project: PickedProject) => {
+      setPickedProfileId(defaultThreadProfileId);
       pushRoute({ chatId: null, projectId: project.id, overlay: null, skills: null, newChat: true });
       setOpen(false);
       ta.current?.focus();
     },
-    [pushRoute, ta],
+    [pushRoute, ta, defaultThreadProfileId],
   );
   const openCreateProject = useCallback(() => setCreateProjectOpen(true), []);
   const leaveDeletedChat = useCallback(() => pushRoute(CHAT_ROOT), [pushRoute]);
@@ -781,6 +815,14 @@ function ThreadView(props: ThreadProps) {
 
   const composerVisible = routePage === null && route.tab === "chats" && !route.previewFull;
   useEffect(() => {
+    if (composerVisible && viewChatId === null && workProfiles.length > 1 && pickedProfileId) {
+      setPendingThreadProfileId(pickedProfileId);
+    } else {
+      setPendingThreadProfileId(null);
+    }
+    return () => setPendingThreadProfileId(null);
+  }, [composerVisible, viewChatId, workProfiles.length, pickedProfileId]);
+  useEffect(() => {
     if (isMobile || !composerVisible || access === "readonly" || navigating || overlay || route.searchOpen) return;
     const frame = requestAnimationFrame(() => {
       const textarea = ta.current;
@@ -1023,6 +1065,28 @@ function ThreadView(props: ThreadProps) {
                   onOpenChat={openChat}
                   onRename={renameOpenChat}
                   onArchiveToggle={headerArchive}
+                  onMakeRecurring={
+                    viewChatId !== null && access === "writable" && facts.type === "user" && !assistantInbox
+                      ? () => {
+                          const request =
+                            "Help me turn the work in this conversation into a scheduled task. Ask me to confirm what it should do, when it should run, and the timezone before creating it.";
+                          const draft = composer.promptRef.current;
+                          const next =
+                            draft === request || draft?.endsWith(`\n\n${request}`)
+                              ? draft
+                              : draft
+                                ? `${draft}\n\n${request}`
+                                : request;
+                          composer.promptRef.current = next;
+                          composer.setPrompt(next);
+                          requestAnimationFrame(() => {
+                            composer.autoGrow();
+                            ta.current?.focus();
+                          });
+                          ta.current?.focus();
+                        }
+                      : undefined
+                  }
                   onDelete={headerDelete}
                 />
 
@@ -1092,6 +1156,11 @@ function ThreadView(props: ThreadProps) {
                   currentProject={currentProject}
                   machineLabel={projectMachineLabel}
                   machineOnline={machine?.online}
+                  profilePicker={{
+                    profiles: workProfiles,
+                    value: pickedProfileId || defaultThreadProfileId,
+                    onChange: setPickedProfileId,
+                  }}
                   setComposerEl={scroll.setComposerEl}
                 />
               </div>

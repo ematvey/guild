@@ -2,7 +2,7 @@
 // thread's back link), and the chat menu with its rename
 // and delete dialogs.
 import { useState } from "react";
-import { Archive, ArchiveRestore, ChevronDown, Link2, Menu, Pencil, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronDown, Clock, Link2, Menu, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
@@ -50,6 +50,7 @@ export function ThreadHeader({
   onOpenChat,
   onRename,
   onArchiveToggle,
+  onMakeRecurring,
   onDelete,
 }: {
   onOpenDrawer?: () => void;
@@ -73,6 +74,7 @@ export function ThreadHeader({
   onOpenChat: (chatId: string) => void;
   onRename: (title: string) => Promise<void>;
   onArchiveToggle: () => Promise<void>;
+  onMakeRecurring?: () => void;
   onDelete: () => Promise<void>;
 }) {
   // The menu's rename: a popup dialog around the sidebar's rename
@@ -162,7 +164,7 @@ export function ThreadHeader({
           <ThreadTitle chatId={chatId} title={title} loading={titleLoading} />
         </div>
       )}
-      {showMenu && (
+      {(showMenu || onMakeRecurring) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -193,6 +195,12 @@ export function ThreadHeader({
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
               </>
+            )}
+            {onMakeRecurring && (
+              <DropdownMenuItem onSelect={onMakeRecurring}>
+                <Clock className="size-4" />
+                Schedule as a task
+              </DropdownMenuItem>
             )}
             <DropdownMenuItem
               onSelect={() =>

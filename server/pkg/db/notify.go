@@ -31,6 +31,7 @@ var DefaultNotifyChannels = []string{
 	"guild_activity_conversation",
 	"guild_activity_list",
 	"guild_subagent_tree",
+	"guild_subagent_runs",
 	"guild_agents",
 	"guild_agent_runs",
 	"guild_agent_threads",

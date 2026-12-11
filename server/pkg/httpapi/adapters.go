@@ -1160,6 +1160,32 @@ func nonEmptyOptPtr(p *string) *string {
 	return &s
 }
 
+func firstNonEmptyOptPtr(candidates ...*string) *string {
+	for _, c := range candidates {
+		if out := nonEmptyOptPtr(c); out != nil {
+			return out
+		}
+	}
+	return nil
+}
+
+func mapV09SubagentStatus(raw *string) *string {
+	if raw == nil {
+		return nil
+	}
+	s := strings.TrimSpace(*raw)
+	if s == "" {
+		return nil
+	}
+	switch s {
+	case "spawning":
+		s = "queued"
+	case "waiting_approval":
+		s = "running"
+	}
+	return &s
+}
+
 func buildModelRouteLookup(pool *pgxpool.Pool) runtime.ModelRouteLookup {
 	return func(ctx context.Context, orgID, modelRoute string) (*runtime.ModelRouteInfo, error) {
 		if pool == nil || !crypto.IsUUID(orgID) || strings.TrimSpace(modelRoute) == "" {
@@ -1432,6 +1458,140 @@ func buildSnapshotProviders(
 			if pool == nil || !crypto.IsUUID(chatID) {
 				return json.RawMessage("[]"), nil
 			}
+			v09Rows, err := pool.Query(ctx,
+				`WITH RECURSIVE start_chat AS (
+				   SELECT c.id, c.org_id, c.title, c.generating, c.profile_id, c.parent_chat_id, c.subagent_run_id
+				   FROM chats c
+				   WHERE c.id = $1::uuid AND ($2::text = '' OR c.org_id = $2::uuid)
+				 ),
+				 start_sr AS (
+				   SELECT sr.id, sr.parent_chat_id, sr.parent_subagent_id, sr.profile_id, sr.role, sr.depth, sr.status, sr.created_at
+				   FROM subagent_runs sr
+				   JOIN start_chat sc ON sr.id = sc.subagent_run_id OR sr.child_chat_id = sc.id
+				   ORDER BY (sr.id = sc.subagent_run_id) DESC, sr.created_at DESC
+				   LIMIT 1
+				 ),
+				 sr_desc AS (
+				   SELECT sr.id, sr.parent_chat_id, sr.child_chat_id, sr.parent_subagent_id,
+				          sr.profile_id, sr.role, sr.depth, sr.status, sr.created_at, 1 AS hop
+				   FROM subagent_runs sr
+				   JOIN start_chat sc ON true
+				   LEFT JOIN start_sr ssr ON true
+				   WHERE (
+				     ssr.id IS NOT NULL AND sr.parent_subagent_id = ssr.id
+				   ) OR (
+				     ssr.id IS NULL AND sr.parent_chat_id = sc.id AND sr.parent_subagent_id IS NULL
+				   )
+				   UNION ALL
+				   SELECT child.id, child.parent_chat_id, child.child_chat_id, child.parent_subagent_id,
+				          child.profile_id, child.role, child.depth, child.status, child.created_at, p.hop + 1
+				   FROM subagent_runs child
+				   JOIN sr_desc p ON child.parent_subagent_id = p.id
+				   WHERE p.hop < 8
+				 ),
+				 chat_desc AS (
+				   SELECT c.id, c.parent_chat_id, c.title, c.generating, c.profile_id, 1 AS depth
+				   FROM chats c
+				   JOIN start_chat sc ON c.parent_chat_id = sc.id
+				   LEFT JOIN start_sr ssr ON true
+				   WHERE ssr.id IS NULL
+				     AND c.subagent_run_id IS NULL
+				     AND c.deleted_at IS NULL
+				     AND NOT EXISTS (SELECT 1 FROM subagent_runs srx WHERE srx.child_chat_id = c.id)
+				   UNION ALL
+				   SELECT c.id, c.parent_chat_id, c.title, c.generating, c.profile_id, cd.depth + 1
+				   FROM chats c
+				   JOIN chat_desc cd ON c.parent_chat_id = cd.id
+				   WHERE c.subagent_run_id IS NULL
+				     AND c.deleted_at IS NULL
+				     AND cd.depth < 8
+				     AND NOT EXISTS (SELECT 1 FROM subagent_runs srx WHERE srx.child_chat_id = c.id)
+				 )
+				 SELECT node_thread_id, node_chat_id, node_parent_thread_id, node_agent_name, node_title, node_depth, node_status
+				 FROM (
+				   SELECT sc.id::text AS node_thread_id,
+				          sc.id::text AS node_chat_id,
+				          COALESCE(psr.child_chat_id, ssr.parent_chat_id, sc.parent_chat_id)::text AS node_parent_thread_id,
+				          CASE
+				            WHEN ssr.id IS NOT NULL THEN COALESCE(NULLIF(sp_sr.label, ''), NULLIF(sp_chat.label, ''), NULLIF(sp_sr.slug, ''), NULLIF(sp_chat.slug, ''), NULLIF(ssr.role, ''), 'Subagent')
+				            ELSE COALESCE(NULLIF(sp_chat.label, ''), NULLIF(sp_chat.slug, ''), 'Assistant')
+				          END AS node_agent_name,
+				          CASE
+				            WHEN ssr.id IS NOT NULL THEN COALESCE(NULLIF(sc.title, ''), NULLIF(ssr.role, ''), '')
+				            ELSE COALESCE(sc.title, '')
+				          END AS node_title,
+				          COALESCE(ssr.depth, CASE WHEN sc.parent_chat_id IS NOT NULL OR sc.subagent_run_id IS NOT NULL THEN 1 ELSE 0 END) AS node_depth,
+				          CASE
+				            WHEN ssr.id IS NOT NULL THEN ssr.status
+				            ELSE CASE WHEN sc.generating THEN 'running' ELSE NULL END
+				          END AS node_status,
+				          sc.id::text AS sort_id
+				   FROM start_chat sc
+				   LEFT JOIN start_sr ssr ON true
+				   LEFT JOIN subagent_runs psr ON psr.id = ssr.parent_subagent_id
+				   LEFT JOIN profiles sp_chat ON sp_chat.id = sc.profile_id
+				   LEFT JOIN profiles sp_sr ON sp_sr.id = ssr.profile_id
+				   WHERE ssr.id IS NOT NULL
+				      OR sc.parent_chat_id IS NOT NULL
+				      OR sc.subagent_run_id IS NOT NULL
+				      OR EXISTS (SELECT 1 FROM sr_desc)
+				      OR EXISTS (SELECT 1 FROM chat_desc)
+				   UNION ALL
+				   SELECT COALESCE(sd.child_chat_id, cc.id, sd.id)::text AS node_thread_id,
+				          COALESCE(sd.child_chat_id, cc.id, sd.parent_chat_id)::text AS node_chat_id,
+				          COALESCE(psr.child_chat_id, sd.parent_chat_id)::text AS node_parent_thread_id,
+				          COALESCE(NULLIF(dp.label, ''), NULLIF(cp.label, ''), NULLIF(dp.slug, ''), NULLIF(cp.slug, ''), NULLIF(sd.role, ''), 'Subagent') AS node_agent_name,
+				          COALESCE(NULLIF(cc.title, ''), NULLIF(sd.role, ''), '') AS node_title,
+				          sd.depth AS node_depth,
+				          CASE WHEN cc.deleted_at IS NOT NULL THEN 'cancelled' ELSE sd.status END AS node_status,
+				          COALESCE(sd.child_chat_id, cc.id, sd.id)::text AS sort_id
+				   FROM sr_desc sd
+				   LEFT JOIN LATERAL (
+				     SELECT cc2.id, cc2.title, cc2.profile_id, cc2.deleted_at
+				     FROM chats cc2
+				     WHERE cc2.id = sd.child_chat_id OR cc2.subagent_run_id = sd.id
+				     ORDER BY (cc2.id = sd.child_chat_id) DESC
+				     LIMIT 1
+				   ) cc ON true
+				   LEFT JOIN subagent_runs psr ON psr.id = sd.parent_subagent_id
+				   LEFT JOIN profiles dp ON dp.id = sd.profile_id
+				   LEFT JOIN profiles cp ON cp.id = cc.profile_id
+				   UNION ALL
+				   SELECT cd.id::text AS node_thread_id,
+				          cd.id::text AS node_chat_id,
+				          cd.parent_chat_id::text AS node_parent_thread_id,
+				          COALESCE(NULLIF(cp.label, ''), NULLIF(cp.slug, ''), 'Subagent') AS node_agent_name,
+				          COALESCE(cd.title, '') AS node_title,
+				          cd.depth AS node_depth,
+				          CASE WHEN cd.generating THEN 'running' ELSE NULL END AS node_status,
+				          cd.id::text AS sort_id
+				   FROM chat_desc cd
+				   LEFT JOIN profiles cp ON cp.id = cd.profile_id
+				 ) tree_nodes
+				 ORDER BY node_depth, sort_id`,
+				chatID, orgID,
+			)
+			if err != nil {
+				return nil, err
+			}
+			v09Nodes := make([]wireSubagentNode, 0)
+			for v09Rows.Next() {
+				var n wireSubagentNode
+				if err := v09Rows.Scan(&n.ThreadID, &n.ChatID, &n.ParentThreadID, &n.AgentName, &n.Title, &n.Depth, &n.Status); err != nil {
+					v09Rows.Close()
+					return nil, err
+				}
+				n.Status = mapV09SubagentStatus(n.Status)
+				v09Nodes = append(v09Nodes, n)
+			}
+			v09Rows.Close()
+			if err := v09Rows.Err(); err != nil {
+				return nil, err
+			}
+			if len(v09Nodes) > 0 {
+				return json.Marshal(v09Nodes)
+			}
+
 			rows, err := pool.Query(ctx,
 				`WITH RECURSIVE subtree AS (
 				   SELECT t.id, t.chat_id, t.parent_thread_id, t.agent_id, t.title, t.depth
@@ -1481,21 +1641,107 @@ func buildSnapshotProviders(
 				return nil, nil
 			}
 			var chatTitle string
-			var archived, deleted, own bool
+			var archived, deleted, own, generating bool
+			var profileID, profileLabel, profileSlug *string
 			err := pool.QueryRow(ctx,
-				`SELECT COALESCE(title, ''),
-				        archived_at IS NOT NULL AS archived,
-				        deleted_at IS NOT NULL AS deleted,
-				        user_id::text = $2 AS own
-				 FROM chats
-				 WHERE id = $1::uuid AND ($3::text = '' OR org_id = $3::uuid)`,
+				`SELECT COALESCE(c.title, ''),
+				        c.archived_at IS NOT NULL AS archived,
+				        c.deleted_at IS NOT NULL AS deleted,
+				        c.user_id::text = $2 AS own,
+				        c.generating,
+				        c.profile_id::text,
+				        pr.label,
+				        pr.slug
+				 FROM chats c
+				 LEFT JOIN profiles pr ON pr.id = c.profile_id
+				 WHERE c.id = $1::uuid AND ($3::text = '' OR c.org_id = $3::uuid)`,
 				chatID, viewerUserID, orgID,
-			).Scan(&chatTitle, &archived, &deleted, &own)
+			).Scan(&chatTitle, &archived, &deleted, &own, &generating, &profileID, &profileLabel, &profileSlug)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, nil
 			}
 			if err != nil {
 				return nil, err
+			}
+
+			var srID, srRole, srStatus, srProfID, srProfLabel, srProfSlug *string
+			var srParentChatID, srParentTitle, srOriginChatID, srOriginTitle *string
+			var srDepth *int
+			srErr := pool.QueryRow(ctx,
+				`SELECT sr.id::text, sr.role, sr.status, sr.depth,
+				        sr.profile_id::text, srp.label, srp.slug,
+				        COALESCE(psr.child_chat_id, sr.parent_chat_id, c.parent_chat_id)::text AS parent_chat_id,
+				        COALESCE(pc.title, '') AS parent_title,
+				        COALESCE(sr.parent_chat_id, c.parent_chat_id)::text AS origin_chat_id,
+				        COALESCE(oc.title, '') AS origin_title
+				 FROM chats c
+				 LEFT JOIN LATERAL (
+				   SELECT sr2.*
+				   FROM subagent_runs sr2
+				   WHERE sr2.id = c.subagent_run_id OR sr2.child_chat_id = c.id
+				   ORDER BY (sr2.id = c.subagent_run_id) DESC, sr2.created_at DESC
+				   LIMIT 1
+				 ) sr ON true
+				 LEFT JOIN subagent_runs psr ON psr.id = sr.parent_subagent_id
+				 LEFT JOIN profiles srp ON srp.id = sr.profile_id
+				 LEFT JOIN chats pc ON pc.id = COALESCE(psr.child_chat_id, sr.parent_chat_id, c.parent_chat_id)
+				 LEFT JOIN chats oc ON oc.id = COALESCE(sr.parent_chat_id, c.parent_chat_id)
+				 WHERE c.id = $1::uuid
+				   AND (c.parent_chat_id IS NOT NULL OR c.subagent_run_id IS NOT NULL OR sr.id IS NOT NULL)
+				 LIMIT 1`,
+				chatID,
+			).Scan(
+				&srID, &srRole, &srStatus, &srDepth,
+				&srProfID, &srProfLabel, &srProfSlug,
+				&srParentChatID, &srParentTitle,
+				&srOriginChatID, &srOriginTitle,
+			)
+			if srErr == nil {
+				treeTitle := chatTitle
+				if strings.TrimSpace(treeTitle) == "" && srRole != nil {
+					treeTitle = strings.TrimSpace(*srRole)
+				}
+				agentIDPtr := firstNonEmptyOptPtr(profileID, srProfID)
+				agentNamePtr := firstNonEmptyOptPtr(profileLabel, srProfLabel, profileSlug, srProfSlug, srRole)
+				statusPtr := mapV09SubagentStatus(srStatus)
+				if statusPtr == nil && generating {
+					s := "running"
+					statusPtr = &s
+				}
+				depth := 1
+				if srDepth != nil && *srDepth > 0 {
+					depth = *srDepth
+				}
+				tree := wireChatTree{
+					ChatID:    chatID,
+					Type:      "subagent",
+					Title:     treeTitle,
+					AgentID:   agentIDPtr,
+					AgentName: agentNamePtr,
+					Status:    statusPtr,
+					Depth:     depth,
+					Archived:  archived,
+					Deleted:   deleted,
+					Own:       own,
+				}
+				if srParentChatID != nil && *srParentChatID != "" {
+					pt := ""
+					if srParentTitle != nil {
+						pt = *srParentTitle
+					}
+					tree.Parent = &wireChatTreeLink{ChatID: *srParentChatID, Title: pt}
+				}
+				if srOriginChatID != nil && *srOriginChatID != "" {
+					ot := ""
+					if srOriginTitle != nil {
+						ot = *srOriginTitle
+					}
+					tree.Origin = &wireChatTreeLink{ChatID: *srOriginChatID, Title: ot}
+				}
+				return json.Marshal(tree)
+			}
+			if !errors.Is(srErr, pgx.ErrNoRows) {
+				return nil, srErr
 			}
 
 			var threadType, threadTitle, agentID, agentName string
@@ -1578,6 +1824,87 @@ func buildSnapshotProviders(
 			if pool == nil || !crypto.IsUUID(chatID) {
 				return nil, nil
 			}
+			v09Rows, err := pool.Query(ctx,
+				`WITH RECURSIVE start_chat AS (
+				   SELECT c.id, c.parent_chat_id, c.subagent_run_id
+				   FROM chats c
+				   WHERE c.id = $1::uuid AND ($2::text = '' OR c.org_id = $2::uuid)
+				 ),
+				 v09_sr_up AS (
+				   SELECT sr.id, sr.parent_chat_id, sr.child_chat_id, sr.parent_subagent_id, 0 AS depth
+				   FROM subagent_runs sr
+				   JOIN start_chat sc ON sr.id = sc.subagent_run_id OR sr.child_chat_id = sc.id
+				   UNION ALL
+				   SELECT p.id, p.parent_chat_id, p.child_chat_id, p.parent_subagent_id, u.depth + 1
+				   FROM subagent_runs p
+				   JOIN v09_sr_up u ON p.id = u.parent_subagent_id
+				   WHERE u.depth < 16
+				 ),
+				 v09_sr_down AS (
+				   SELECT sr.id, sr.parent_chat_id, sr.child_chat_id, sr.parent_subagent_id, 0 AS depth
+				   FROM subagent_runs sr
+				   JOIN start_chat sc ON sr.parent_chat_id = sc.id OR sr.child_chat_id = sc.id OR sr.id = sc.subagent_run_id
+				   UNION ALL
+				   SELECT c.id, c.parent_chat_id, c.child_chat_id, c.parent_subagent_id, d.depth + 1
+				   FROM subagent_runs c
+				   JOIN v09_sr_down d ON c.parent_subagent_id = d.id
+				   WHERE d.depth < 16
+				 ),
+				 v09_chats_up AS (
+				   SELECT sc.id, sc.parent_chat_id, 0 AS depth
+				   FROM start_chat sc
+				   UNION ALL
+				   SELECT pc.id, pc.parent_chat_id, cu.depth + 1
+				   FROM chats pc
+				   JOIN v09_chats_up cu ON pc.id = cu.parent_chat_id
+				   WHERE cu.depth < 16
+				 ),
+				 v09_chats_down AS (
+				   SELECT sc.id, 0 AS depth
+				   FROM start_chat sc
+				   UNION ALL
+				   SELECT cc.id, cd.depth + 1
+				   FROM chats cc
+				   JOIN v09_chats_down cd ON cc.parent_chat_id = cd.id
+				   WHERE cd.depth < 16
+				 )
+				 SELECT DISTINCT chat_id::text
+				 FROM (
+				   SELECT u.parent_chat_id AS chat_id FROM v09_sr_up u
+				   UNION ALL
+				   SELECT u.child_chat_id AS chat_id FROM v09_sr_up u
+				   UNION ALL
+				   SELECT d.parent_chat_id AS chat_id FROM v09_sr_down d
+				   UNION ALL
+				   SELECT d.child_chat_id AS chat_id FROM v09_sr_down d
+				   UNION ALL
+				   SELECT cu.parent_chat_id AS chat_id FROM v09_chats_up cu
+				   UNION ALL
+				   SELECT cd.id AS chat_id FROM v09_chats_down cd
+				 ) affected
+				 WHERE chat_id IS NOT NULL AND chat_id <> $1::uuid`,
+				chatID, orgID,
+			)
+			if err != nil {
+				return nil, err
+			}
+			v09Out := make([]string, 0)
+			for v09Rows.Next() {
+				var cid string
+				if err := v09Rows.Scan(&cid); err != nil {
+					v09Rows.Close()
+					return nil, err
+				}
+				v09Out = append(v09Out, cid)
+			}
+			v09Rows.Close()
+			if err := v09Rows.Err(); err != nil {
+				return nil, err
+			}
+			if len(v09Out) > 0 {
+				return v09Out, nil
+			}
+
 			rows, err := pool.Query(ctx,
 				`WITH RECURSIVE up AS (
 				   SELECT t.id, t.parent_thread_id, t.chat_id

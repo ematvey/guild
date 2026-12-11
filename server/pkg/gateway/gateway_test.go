@@ -2602,3 +2602,345 @@ func TestLLMGatewayPersonalAPIKeysAndProtocols(t *testing.T) {
 		t.Fatalf("unexpected usage_events totals for Alice: reqs=%d in=%d out=%d", totalReqs, sumIn, sumOut)
 	}
 }
+
+func TestLLMGatewayCrossProtocolRouteFieldsAndTokenMetrics(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(context.Background(), pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+	ctx := context.Background()
+
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	adminJWT := signToken(map[string]any{
+		"sub":          "sub-admin",
+		"email":        "admin@example.com",
+		"realm_access": map[string]any{"roles": []string{"guild-admin"}},
+	})
+	aliceJWT := signToken(map[string]any{
+		"sub":   "sub-alice",
+		"email": "alice@example.com",
+	})
+
+	// Mock OpenAI upstream: captures incoming request JSON and supports JSON + SSE tool calls + token details.
+	var lastOpenAIReq atomic.Value
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer oa-secret" || r.Header.Get("x-api-key") != "" {
+			http.Error(w, "unexpected auth headers", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		lastOpenAIReq.Store(req)
+
+		if stream, _ := req["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"id\":\"chatcmpl-oa1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi \"}}]}\n\n")
+			fmt.Fprint(w, "data: {\"id\":\"chatcmpl-oa1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_oa1\",\"type\":\"function\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\\\"go\\\"}\"}}]}}]}\n\n")
+			fmt.Fprint(w, "data: {\"id\":\"chatcmpl-oa1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+			fmt.Fprint(w, "data: {\"id\":\"chatcmpl-oa1\",\"choices\":[],\"usage\":{\"prompt_tokens\":300,\"completion_tokens\":80,\"prompt_tokens_details\":{\"cached_tokens\":100},\"completion_tokens_details\":{\"reasoning_tokens\":25}}}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":    "chatcmpl-oa2",
+			"model": req["model"],
+			"choices": []map[string]any{{
+				"index": 0,
+				"message": map[string]any{
+					"role":              "assistant",
+					"reasoning_content": "thinking hard",
+					"content":           "Result",
+					"tool_calls": []map[string]any{{
+						"id":       "call_oa2",
+						"type":     "function",
+						"function": map[string]any{"name": "search", "arguments": `{"q":"guild"}`},
+					}},
+				},
+				"finish_reason": "tool_calls",
+			}},
+			"usage": map[string]any{
+				"prompt_tokens":             200,
+				"completion_tokens":         60,
+				"prompt_tokens_details":     map[string]any{"cached_tokens": 50},
+				"completion_tokens_details": map[string]any{"reasoning_tokens": 15},
+			},
+		})
+	}))
+	t.Cleanup(mockOpenAI.Close)
+
+	// Mock Anthropic upstream: verifies x-api-key & anthropic-version and emits tool_use JSON + SSE.
+	var lastAnthReq atomic.Value
+	mockAnthropic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") != "anth-secret" || r.Header.Get("anthropic-version") == "" || r.Header.Get("Authorization") != "" {
+			http.Error(w, "unexpected auth headers", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/messages" {
+			http.NotFound(w, r)
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		lastAnthReq.Store(req)
+
+		if stream, _ := req["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_a1\",\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":100,\"cache_read_input_tokens\":40,\"output_tokens\":2}}}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Checking \"}}\n\n")
+			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_a1\",\"name\":\"fetch\",\"input\":{}}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"url\\\":\\\"https://a.test\\\"}\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n")
+			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":55}}\n\n")
+			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":          "msg_a2",
+			"type":        "message",
+			"role":        "assistant",
+			"model":       req["model"],
+			"stop_reason": "tool_use",
+			"content": []map[string]any{
+				{"type": "text", "text": "Looking up."},
+				{"type": "tool_use", "id": "toolu_a2", "name": "fetch", "input": map[string]any{"url": "https://b.test"}},
+			},
+			"usage": map[string]any{
+				"input_tokens":               150,
+				"cache_read_input_tokens":    30,
+				"cache_creation_input_tokens": 10,
+				"output_tokens":              40,
+			},
+		})
+	}))
+	t.Cleanup(mockAnthropic.Close)
+
+	if _, err := store.UpsertProvider(ctx, org.orgID, "openai", "openai", mockOpenAI.URL, "oa-secret"); err != nil {
+		t.Fatalf("upsert openai provider: %v", err)
+	}
+	if _, err := store.UpsertProvider(ctx, org.orgID, "anthropic", "anthropic", mockAnthropic.URL, "anth-secret"); err != nil {
+		t.Fatalf("upsert anthropic provider: %v", err)
+	}
+
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:     "test-gw-key",
+		PublicOrigin:    "https://guild.example.com",
+		DefaultOrgID:    org.orgID,
+		OIDCIssuer:      iss,
+		OIDCJWKSURL:     jwksURL,
+		OIDCRolesClaim:  "realm_access.roles",
+		OIDCAdminRole:   "guild-admin",
+		OIDCGroupsClaim: "groups",
+		URLPolicy:       mcp.URLPolicy{AllowPrivate: true},
+	})
+	gwSrv := httptest.NewServer(gw)
+	t.Cleanup(gwSrv.Close)
+
+	doJSON := func(method, path, bearer string, body any) (int, []byte) {
+		t.Helper()
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequestWithContext(ctx, method, gwSrv.URL+path, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// 1. Create route via Admin HTTP API with full fields, then rename it via original_model.
+	st, raw := doJSON(http.MethodPut, "/api/v1/gateway/llm/routes/deepseek-draft", adminJWT, map[string]any{
+		"alias":                  "DeepSeek Flash",
+		"upstream_model":         "deepseek-chat",
+		"provider":               "openai",
+		"enabled":                true,
+		"context_window":         128000,
+		"price_per_mtok_in_usd":  0.5,
+		"price_per_mtok_out_usd": 1.5,
+		"reasoning":              true,
+		"modalities":             []string{"image"},
+		"max_output_tokens":      2048,
+		"temperature":            0.2,
+	})
+	if st != http.StatusOK {
+		t.Fatalf("create route failed: %d (%s)", st, string(raw))
+	}
+
+	st, raw = doJSON(http.MethodPut, "/api/v1/gateway/llm/routes/deepseek-v4.1-flash", adminJWT, map[string]any{
+		"original_model":         "deepseek-draft",
+		"alias":                  "DeepSeek V4.1 Flash",
+		"upstream_model":         "deepseek-chat",
+		"provider":               "openai",
+		"enabled":                true,
+		"context_window":         128000,
+		"price_per_mtok_in_usd":  0.5,
+		"price_per_mtok_out_usd": 1.5,
+		"reasoning":              true,
+		"modalities":             []string{"image"},
+		"max_output_tokens":      2048,
+		"temperature":            0.2,
+	})
+	if st != http.StatusOK {
+		t.Fatalf("rename route failed: %d (%s)", st, string(raw))
+	}
+
+	st, raw = doJSON(http.MethodGet, "/api/v1/gateway/llm/routes", adminJWT, nil)
+	if st != http.StatusOK {
+		t.Fatalf("list routes failed: %d", st)
+	}
+	var listed struct {
+		Routes []gateway.LLMModelRouteRow `json:"routes"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatalf("decode routes: %v", err)
+	}
+	if len(listed.Routes) != 1 {
+		t.Fatalf("expected 1 renamed route, got %d (%+v)", len(listed.Routes), listed.Routes)
+	}
+	gotRt := listed.Routes[0]
+	if gotRt.Model != "deepseek-v4.1-flash" || !gotRt.Reasoning || len(gotRt.Modalities) != 1 || gotRt.Modalities[0] != "image" ||
+		gotRt.MaxOutputTokens == nil || *gotRt.MaxOutputTokens != 2048 || gotRt.Temperature == nil || *gotRt.Temperature != 0.2 {
+		t.Fatalf("unexpected persisted route fields: %+v", gotRt)
+	}
+
+	// Create an Anthropic-backed route as well.
+	tempZero := 0.0
+	maxOutAnth := 3072
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID: org.orgID, Model: "claude-sonnet", Alias: "Claude Sonnet", UpstreamModel: "claude-sonnet-4",
+		Provider: "anthropic", Enabled: true, ContextWindow: 200000,
+		MaxOutputTokens: &maxOutAnth, Temperature: &tempZero,
+	}); err != nil {
+		t.Fatalf("upsert claude-sonnet: %v", err)
+	}
+
+	// 2. OpenAI /v1/chat/completions -> Anthropic provider (non-streaming JSON + tool calls + route defaults).
+	st, raw = doJSON(http.MethodPost, "/v1/chat/completions", aliceJWT, map[string]any{
+		"model": "claude-sonnet",
+		"messages": []map[string]any{
+			{"role": "system", "content": "System instructions"},
+			{"role": "user", "content": "Fetch b.test"},
+		},
+		"tools": []map[string]any{{
+			"type": "function",
+			"function": map[string]any{
+				"name":       "fetch",
+				"parameters": map[string]any{"type": "object"},
+			},
+		}},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("OpenAI->Anthropic JSON failed: %d (%s)", st, string(raw))
+	}
+	var oaOut map[string]any
+	if err := json.Unmarshal(raw, &oaOut); err != nil {
+		t.Fatalf("decode OpenAI->Anthropic JSON: %v", err)
+	}
+	if oaOut["object"] != "chat.completion" {
+		t.Fatalf("expected chat.completion object, got %v", oaOut["object"])
+	}
+	oaChoice := oaOut["choices"].([]any)[0].(map[string]any)
+	if oaChoice["finish_reason"] != "tool_calls" {
+		t.Fatalf("expected finish_reason=tool_calls, got %v", oaChoice["finish_reason"])
+	}
+	anthSent := lastAnthReq.Load().(map[string]any)
+	if int(anthSent["max_tokens"].(float64)) != 3072 || anthSent["temperature"] != 0.0 {
+		t.Fatalf("expected route defaults max_tokens=3072 temp=0.0 on Anthropic upstream, got max=%v temp=%v", anthSent["max_tokens"], anthSent["temperature"])
+	}
+
+	// 3. OpenAI /v1/chat/completions -> Anthropic provider (streaming SSE + tool calls).
+	st, raw = doJSON(http.MethodPost, "/v1/chat/completions", aliceJWT, map[string]any{
+		"model":    "claude-sonnet",
+		"stream":   true,
+		"messages": []map[string]any{{"role": "user", "content": "Fetch a.test"}},
+	})
+	if st != http.StatusOK || !strings.Contains(string(raw), `"finish_reason":"tool_calls"`) || !strings.Contains(string(raw), "data: [DONE]") {
+		t.Fatalf("OpenAI->Anthropic SSE failed: %d\n%s", st, string(raw))
+	}
+
+	// 4. Anthropic /v1/messages -> OpenAI provider (non-streaming JSON + tool calls + route defaults).
+	st, raw = doJSON(http.MethodPost, "/v1/messages", aliceJWT, map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"system":   "Be accurate",
+		"messages": []map[string]any{{"role": "user", "content": "Search guild"}},
+		"tools": []map[string]any{{
+			"name":         "search",
+			"input_schema": map[string]any{"type": "object"},
+		}},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("Anthropic->OpenAI JSON failed: %d (%s)", st, string(raw))
+	}
+	var anthOut map[string]any
+	if err := json.Unmarshal(raw, &anthOut); err != nil {
+		t.Fatalf("decode Anthropic->OpenAI JSON: %v", err)
+	}
+	if anthOut["type"] != "message" || anthOut["stop_reason"] != "tool_use" {
+		t.Fatalf("unexpected Anthropic response: %+v", anthOut)
+	}
+	oaSent := lastOpenAIReq.Load().(map[string]any)
+	if int(oaSent["max_tokens"].(float64)) != 2048 || oaSent["temperature"] != 0.2 {
+		t.Fatalf("expected route defaults max_tokens=2048 temp=0.2 on OpenAI upstream, got max=%v temp=%v", oaSent["max_tokens"], oaSent["temperature"])
+	}
+
+	// 5. Anthropic /v1/messages -> OpenAI provider (streaming SSE + tool calls).
+	st, raw = doJSON(http.MethodPost, "/v1/messages", aliceJWT, map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"stream":   true,
+		"messages": []map[string]any{{"role": "user", "content": "Search go"}},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("Anthropic->OpenAI SSE failed: %d (%s)", st, string(raw))
+	}
+	for _, want := range []string{"event: message_start", "event: content_block_start", "event: content_block_delta", "event: content_block_stop", "event: message_delta", "event: message_stop", `"stop_reason":"tool_use"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("missing %q in Anthropic->OpenAI SSE:\n%s", want, string(raw))
+		}
+	}
+
+	// 6. Verify reasoning_tokens & cached_tokens recorded in usage_events.
+	var sumIn, sumOut, sumReason, sumCached int64
+	if err := pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(input_tokens), 0),
+		       COALESCE(SUM(output_tokens), 0),
+		       COALESCE(SUM(reasoning_tokens), 0),
+		       COALESCE(SUM(cached_tokens), 0)
+		FROM usage_events
+		WHERE org_id = $1 AND user_id = $2 AND source = 'gateway'
+	`, org.orgID, org.aliceID).Scan(&sumIn, &sumOut, &sumReason, &sumCached); err != nil {
+		t.Fatalf("query usage_events metrics: %v", err)
+	}
+	// OpenAI->Anthropic JSON: in=150+30+10=190, out=40, cached=30
+	// OpenAI->Anthropic SSE:  in=100+40=140, out=55, cached=40
+	// Anthropic->OpenAI JSON: in=200, out=60, reason=15, cached=50
+	// Anthropic->OpenAI SSE:  in=300, out=80, reason=25, cached=100
+	// Totals: in=830, out=235, reason=40, cached=220
+	if sumIn != 830 || sumOut != 235 || sumReason != 40 || sumCached != 220 {
+		t.Fatalf("unexpected token metrics: in=%d out=%d reason=%d cached=%d", sumIn, sumOut, sumReason, sumCached)
+	}
+}

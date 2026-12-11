@@ -20,6 +20,73 @@ ALTER TABLE integrations
   ADD COLUMN IF NOT EXISTS last_probe_error TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS last_probed_at TIMESTAMPTZ;
 
+-- Backfill Gateway columns from pre-Gateway 0.6/0.7 (`master` / `develop`)
+-- integrations metadata, URLs, audiences, ceilings, and integration_grants.
+UPDATE integrations
+SET kind = COALESCE(NULLIF(kind, ''), name),
+    label = COALESCE(NULLIF(label, ''), name)
+WHERE COALESCE(kind, '') = ''
+   OR COALESCE(label, '') = '';
+
+UPDATE integrations
+SET url = COALESCE(
+      NULLIF(BTRIM(config->>'url'), ''),
+      NULLIF(BTRIM(config->>'endpoint'), ''),
+      ''
+    )
+WHERE url = ''
+  AND (
+    NULLIF(BTRIM(config->>'url'), '') IS NOT NULL
+    OR NULLIF(BTRIM(config->>'endpoint'), '') IS NOT NULL
+  );
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'integrations'
+      AND column_name = 'audience'
+  ) THEN
+    UPDATE integrations
+    SET audience_mode = audience
+    WHERE audience IN ('org', 'team', 'admins')
+      AND audience_mode = 'admins'
+      AND audience <> 'admins';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'integrations'
+      AND column_name = 'org_ceiling'
+  ) THEN
+    UPDATE integrations
+    SET audience_ceiling = org_ceiling
+    WHERE org_ceiling IN ('read', 'write')
+      AND audience_ceiling = 'read'
+      AND org_ceiling <> 'read';
+  END IF;
+
+  IF to_regclass('public.integration_grants') IS NOT NULL
+     AND to_regclass('public.teams') IS NOT NULL THEN
+    UPDATE integrations i
+    SET team_grants = g.grants
+    FROM (
+      SELECT ig.integration_id,
+             jsonb_object_agg(t.name, jsonb_build_object('ceiling', ig.ceiling)) AS grants
+      FROM integration_grants ig
+      JOIN teams t ON t.id = ig.team_id
+      GROUP BY ig.integration_id
+    ) g
+    WHERE i.id = g.integration_id
+      AND i.team_grants = '{}'::jsonb;
+  END IF;
+END
+$$;
+
 CREATE TABLE IF NOT EXISTS member_integration_connections (
   org_id UUID NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,

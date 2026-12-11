@@ -3,7 +3,17 @@
 
 import { request } from "./request";
 
-export type SubagentStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
+export type SubagentRunStatus =
+  | "spawning"
+  | "running"
+  | "waiting_approval"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "timed_out"
+  | "pending";
+
+export type SubagentStatus = SubagentRunStatus;
 
 export interface WorkProfileRow {
   id: string;
@@ -36,7 +46,7 @@ export interface SubagentRunRow {
   prompt: string;
   mode: "sync" | "async" | string;
   depth: number;
-  status: SubagentStatus | string;
+  status: SubagentRunStatus | string;
   model_route?: string;
   tool_allowlist?: string[];
   result_text?: string | null;
@@ -49,7 +59,7 @@ export interface SubagentRunRow {
 }
 
 export function isActiveSubagentStatus(status: string): boolean {
-  return status === "pending" || status === "running";
+  return status === "spawning" || status === "running" || status === "waiting_approval" || status === "pending";
 }
 
 export function listWorkProfiles(): Promise<{ profiles: WorkProfileRow[] }> {
