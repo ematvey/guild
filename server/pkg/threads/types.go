@@ -33,7 +33,14 @@ func ErrInternal(msg string) *APIError {
 	return &APIError{http.StatusInternalServerError, "internal", msg}
 }
 
-// KagentEventID derives a deterministic UUIDv8-shaped identifier for kagent-projected events.
+// RuntimeEventID derives a deterministic UUIDv8-shaped identifier matching runtime.RuntimeEventID.
+func RuntimeEventID(key string) string {
+	sum := sha256.Sum256([]byte("runtime:" + key))
+	h := hex.EncodeToString(sum[:])
+	return fmt.Sprintf("%s-%s-8%s-a%s-%s", h[0:8], h[8:12], h[13:16], h[17:20], h[20:32])
+}
+
+// KagentEventID derives a deterministic UUIDv8-shaped identifier for legacy kagent-projected events.
 func KagentEventID(key string) string {
 	sum := sha256.Sum256([]byte("kagent:" + key))
 	h := hex.EncodeToString(sum[:])

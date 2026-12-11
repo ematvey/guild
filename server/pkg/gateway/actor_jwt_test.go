@@ -218,13 +218,13 @@ func TestMigration0164IdempotentAndSchema(t *testing.T) {
 		t.Fatalf("insert actor_bindings: %v", err)
 	}
 
-	// Verify legacy kagent_dispatch_approvals still exists alongside new dispatch_approvals.
+	// Verify dispatch_approvals exists and legacy kagent_dispatch_approvals was dropped by migration 0165.
 	var legacyExists, newExists bool
 	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.kagent_dispatch_approvals') IS NOT NULL, to_regclass('public.dispatch_approvals') IS NOT NULL`).Scan(&legacyExists, &newExists); err != nil {
 		t.Fatalf("check dispatch_approvals tables: %v", err)
 	}
-	if !legacyExists || !newExists {
-		t.Fatalf("expected both kagent_dispatch_approvals (%v) and dispatch_approvals (%v) to exist in Wave 1", legacyExists, newExists)
+	if legacyExists || !newExists {
+		t.Fatalf("expected kagent_dispatch_approvals dropped (%v) and dispatch_approvals present (%v)", legacyExists, newExists)
 	}
 }
 

@@ -769,13 +769,13 @@ func (h *Handler) handleResolveApproval(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, ErrBadRequest("missing approved"))
 		return
 	}
-	hosted := strings.HasPrefix(callID, "kagent:")
+	exists, err := h.store.HasApprovalRequest(r.Context(), chatID, callID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	hosted := exists || strings.HasPrefix(callID, "kagent:")
 	if hosted {
-		exists, err := h.store.HasApprovalRequest(r.Context(), chatID, callID)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
 		if !exists {
 			writeErr(w, ErrNotFound("no such approval"))
 			return
@@ -1058,7 +1058,11 @@ func (h *Handler) resolveHostedScope(r *http.Request) (*HostedFileScope, string,
 	if h.actorAuth == nil {
 		return nil, "", ErrUnauthorized("Actor identity required")
 	}
-	actor, err := h.actorAuth.ResolveAgentIdentity(r.Context(), "guild-hosted-files", r.Header.Get("Authorization"))
+	audience := "guild-control"
+	if h.cfg != nil && strings.TrimSpace(h.cfg.Substrate.ActorJWTAudience) != "" {
+		audience = strings.TrimSpace(h.cfg.Substrate.ActorJWTAudience)
+	}
+	actor, err := h.actorAuth.ResolveAgentIdentity(r.Context(), audience, r.Header.Get("Authorization"))
 	if err != nil || actor == nil {
 		return nil, "", ErrUnauthorized("Actor identity required")
 	}
@@ -1071,7 +1075,7 @@ func (h *Handler) resolveHostedScope(r *http.Request) (*HostedFileScope, string,
 	}
 	origin := ""
 	if h.cfg != nil {
-		origin = h.cfg.Kagent.HostedFilesOriginFor(actor.Namespace + "/" + actor.Name)
+		origin = h.cfg.HostedFilesOrigin
 		if origin == "" {
 			origin = h.cfg.SelfBaseURL
 		}

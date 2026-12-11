@@ -59,12 +59,9 @@ func setupThreadsTest(t *testing.T) *testFixture {
 		objs:    s3.NewMemoryStore(),
 		connStr: connStr,
 		cfg: &config.Config{
-			JWTSecret:   "test-secret-0123456789abcdef",
-			SelfBaseURL: "http://127.0.0.1:8080",
-			Kagent: config.KagentConfig{
-				PersonalAgent:     "kagent/guild-assistant",
-				HostedFilesOrigin: "http://127.0.0.1:8080",
-			},
+			JWTSecret:         "test-secret-0123456789abcdef",
+			SelfBaseURL:       "http://127.0.0.1:8080",
+			HostedFilesOrigin: "http://127.0.0.1:8080",
 		},
 	}
 }
@@ -551,7 +548,7 @@ type fakeActorAuth struct {
 }
 
 func (a *fakeActorAuth) ResolveAgentIdentity(_ context.Context, audience, authHeader string) (*threads.ActorIdentity, error) {
-	if audience != "guild-hosted-files" || authHeader != "Bearer valid-actor-jwt" {
+	if (audience != "guild-control" && audience != "guild-hosted-files") || authHeader != "Bearer valid-actor-jwt" {
 		return nil, errors.New("unauthorized")
 	}
 	return a.identity, nil

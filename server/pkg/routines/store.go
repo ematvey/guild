@@ -795,8 +795,9 @@ func (s *Store) GetRunByOccurrence(ctx context.Context, occurrenceID string) (*R
 	return rr, err
 }
 
-// ResolveRoutineKagentAgent resolves the kagent execution Agent for orgID from Control Center
-// org_kv['routine_kagent_agent'], falling back to fallbackAgent (GUILD_KAGENT_PERSONAL_AGENT).
+// ResolveRoutineKagentAgent resolves the Routine execution target for orgID from
+// org_kv['routine_kagent_agent'], the org's default routine Profile slug (v0.9),
+// or fallbackAgent.
 func (s *Store) ResolveRoutineKagentAgent(ctx context.Context, orgID, fallbackAgent string) (string, error) {
 	var saved string
 	err := s.pool.QueryRow(ctx,
@@ -808,10 +809,23 @@ func (s *Store) ResolveRoutineKagentAgent(ctx context.Context, orgID, fallbackAg
 	}
 	target := strings.TrimSpace(saved)
 	if target == "" {
+		var profileSlug string
+		pErr := s.pool.QueryRow(ctx,
+			`SELECT slug FROM profiles
+			 WHERE org_id = $1::uuid
+			 ORDER BY is_default_routine DESC, is_default_thread DESC, created_at ASC
+			 LIMIT 1`,
+			orgID,
+		).Scan(&profileSlug)
+		if pErr == nil && strings.TrimSpace(profileSlug) != "" {
+			target = strings.TrimSpace(profileSlug)
+		}
+	}
+	if target == "" {
 		target = strings.TrimSpace(fallbackAgent)
 	}
 	if target == "" {
-		return "", errors.New("routine execution agent is not configured: set routine_kagent_agent in Control Center or GUILD_KAGENT_PERSONAL_AGENT")
+		return "", errors.New("routine execution profile is not configured: configure a default Profile or routine_kagent_agent in Control Center")
 	}
 	return target, nil
 }

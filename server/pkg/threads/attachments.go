@@ -208,7 +208,8 @@ func (s *Store) StageHostedAttachment(
 		var status string
 		err := tx.QueryRow(ctx,
 			`SELECT status FROM turn_commands
-			 WHERE id = $1 AND chat_id = $2 AND org_id = $3 AND invocation_id LIKE 'kagent:%'
+			 WHERE id = $1 AND chat_id = $2 AND org_id = $3
+			   AND (invocation_id LIKE 'runtime:%' OR invocation_id LIKE 'kagent:%')
 			 FOR UPDATE`,
 			scope.CommandID, scope.ChatID, scope.OrgID,
 		).Scan(&status)
@@ -239,8 +240,9 @@ func (s *Store) StageHostedAttachment(
 		}
 
 		var settled bool
-		resultEventID := KagentEventID("result:" + scope.CommandID)
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM thread_events WHERE id = $1)`, resultEventID).Scan(&settled); err != nil {
+		runtimeResultID := RuntimeEventID("result:" + scope.CommandID)
+		legacyResultID := KagentEventID("result:" + scope.CommandID)
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM thread_events WHERE id IN ($1, $2))`, runtimeResultID, legacyResultID).Scan(&settled); err != nil {
 			return err
 		}
 		if status != "running" || settled {

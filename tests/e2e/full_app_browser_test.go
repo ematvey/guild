@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/httpapi"
@@ -343,8 +342,8 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	})
 	defer oidcSrv.Close()
 
-	a2a := harness.NewMockA2AServer()
-	defer a2a.Close()
+	subEnv := harness.NewMockSubstrateEnv(t)
+	defer subEnv.Close()
 
 	mcpUpstream, _ := harness.NewMockMCPServer()
 	defer mcpUpstream.Close()
@@ -361,37 +360,27 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 
 	repoRoot := harness.RepoRoot()
 
-	k8sMock := harness.NewRichMockK8sRegistry()
 	masterKey, _ := crypto.MasterKeyBytes(harness.TestMasterKeyHex)
 	cfg := harness.NewTestConfig(connStr, baseURL, oidcSrv)
-	cfg.Kagent.URL = a2a.Srv.URL
-	cfg.Kagent.PersonalAgent = "kagent/guild-managed"
 	cfg.MCPGatewayURL = mcpUpstream.URL
 	cfg.MCPAllowPrivate = true
-	cfg.Kagent.ManagedAgent = &config.ManagedAgentConfig{
-		Target:                "kagent/guild-managed",
-		Harness:               "adk-hooks",
-		ModelConfig:           "platform-model",
-		MachineTools:          "guild-machine-tools",
-		MachineWriteTools:     "guild-machine-tools-write",
-		GuildTools:            "guild-tools",
-		OrganizationMCPServer: "org-mcp",
-	}
 	cfg.WebDistDir = filepath.Join(repoRoot, "client", "dist")
 	cfg.ControlDistDir = filepath.Join(repoRoot, "controlcenter", "dist")
 
+	appOpts := append(subEnv.AppOptions(),
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
+		httpapi.WithPushSender(&harness.NoopPushSender{}),
+		httpapi.WithRoutinePollInterval(30*time.Second),
+	)
 	app := httpapi.NewApp(
 		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-smoke", Commit: "01234567"},
+		httpapi.BuildInfo{Version: "0.9.0-smoke", Commit: "01234567"},
 		pool,
 		objStore,
 		masterKey,
 		nil,
-		httpapi.WithNotifyHub(notifyHub),
-		httpapi.WithK8sManager(k8sMock),
-		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
-		httpapi.WithPushSender(&harness.NoopPushSender{}),
-		httpapi.WithRoutinePollInterval(30*time.Second),
+		appOpts...,
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
 		t.Fatalf("EnsureDefaultOrg: %v", err)
@@ -514,7 +503,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.open("/chats/new")
 		s.ab("find", "role", "textbox", "fill", "First browser E2E turn")
 		s.ab("press", "Enter")
-		s.waitForText("Hello from kagent!", 10*time.Second)
+		s.waitForText("Hello from guild!", 10*time.Second)
 		threadURL := s.waitForURLContains("/thread/", 5*time.Second)
 		s.assertClean("first chat turn")
 
@@ -531,7 +520,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.resetAudit()
 		s.open(threadURL)
 		body := s.waitForText("Second browser E2E turn", 8*time.Second)
-		if !strings.Contains(body, "First browser E2E turn") || !strings.Contains(body, "Hello from kagent!") {
+		if !strings.Contains(body, "First browser E2E turn") || !strings.Contains(body, "Hello from guild!") {
 			t.Fatalf("reloaded thread missing persisted conversation: %s", body)
 		}
 		s.assertClean("reload persisted thread")
@@ -541,7 +530,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.open("/chats/new")
 		s.ab("find", "role", "textbox", "fill", "TRIGGER_BROWSER_HOLD")
 		s.ab("press", "Enter")
-		s.waitForText("Working on long browser task...", 8*time.Second)
+		s.waitForText("Working on long task...", 8*time.Second)
 		// Click the composer Stop button (accessible name contains "Stop").
 		stopped := s.evalString(`(() => {
 			const btns = [...document.querySelectorAll('button')];
@@ -616,6 +605,53 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 			t.Errorf("reloaded question thread missing Answered summary: %s", reloadedQ)
 		}
 		s.assertClean("HITL question reload")
+	})
+
+	// -------------------------------------------------------------------------
+	// Suite 3b: Work Native Subagents (SubagentsPanel live render + transcript)
+	// -------------------------------------------------------------------------
+	t.Run("03b_WorkNativeSubagentsPanel", func(t *testing.T) {
+		s := newBrowserE2ESession(t, ctx, "e2e-work-subagents", baseURL, oidcSrv, &httpMu, &badResponses)
+		s.signInOIDC(adminProfile, "/chats/new", onboardAll)
+
+		s.resetAudit()
+		s.open("/chats/new")
+		s.ab("find", "role", "textbox", "fill", "TRIGGER_BROWSER_SUBAGENT")
+		s.ab("press", "Enter")
+		s.waitForText("Delegation complete: Subagent analysis complete: 42 items verified.", 12*time.Second)
+		parentThreadURL := s.waitForURLContains("/thread/", 5*time.Second)
+
+		// Verify SubagentsPanel renders with subagent role, status, and Open transcript link.
+		body := s.waitForText("Codebase Researcher", 10*time.Second)
+		if !strings.Contains(body, "Subagents") || !strings.Contains(strings.ToLower(body), "completed") || !strings.Contains(body, "Open transcript") {
+			t.Fatalf("SubagentsPanel missing expected fields: %s", body)
+		}
+		s.assertClean("subagents panel live render")
+
+		// Click "Open transcript" and verify navigation to the child subagent Thread transcript.
+		s.resetAudit()
+		clicked := s.evalString(`(() => {
+			const link = [...document.querySelectorAll('a')].find(a => (a.textContent || '').includes('Open transcript'));
+			if (!link) return 'missing';
+			link.click();
+			return link.getAttribute('href') || 'clicked';
+		})()`)
+		if clicked == "missing" {
+			t.Fatalf("missing Open transcript link in SubagentsPanel")
+		}
+		s.waitForText("Subagent analysis complete: 42 items verified.", 10*time.Second)
+		childURL := s.url()
+		if childURL == parentThreadURL || !strings.Contains(childURL, "/thread/") {
+			t.Fatalf("expected child transcript URL distinct from parent %q, got %q", parentThreadURL, childURL)
+		}
+		s.assertClean("subagent open transcript")
+
+		// Reload parent thread and confirm SubagentsPanel persists cleanly.
+		s.resetAudit()
+		s.open(parentThreadURL)
+		s.waitForText("Codebase Researcher", 10*time.Second)
+		s.waitForText("Open transcript", 8*time.Second)
+		s.assertClean("subagents panel reload")
 	})
 
 	// -------------------------------------------------------------------------
@@ -753,7 +789,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.open("/settings/machine")
 		s.waitForText("WORKSTATION-A", 8*time.Second)
 		s.open("/settings/about")
-		s.waitForText("0.8.0-smoke", 8*time.Second)
+		s.waitForText("0.9.0-smoke", 8*time.Second)
 		s.open("/settings/appearance")
 		s.waitForText("Appearance", 8*time.Second)
 		s.assertClean("work settings pages")
@@ -766,16 +802,16 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s := newBrowserE2ESession(t, ctx, "e2e-cc-agents", baseURL, oidcSrv, &httpMu, &badResponses)
 		s.signInOIDC(adminProfile, "/control/agents", onboardAll)
 
-		// Legacy /control/agents and /control/ redirect cleanly to kagent Agents registry
-		// (/control/settings/guild-agents), with no legacy "Conversations & routines" nav item.
+		// Legacy /control/agents redirects cleanly to v0.9 Runtime Profiles
+		// (/control/settings/profiles), with no legacy "Conversations & routines" nav item.
 		s.resetAudit()
 		s.open("/control/agents")
-		s.waitForURLContains("/control/settings/guild-agents", 8*time.Second)
+		s.waitForURLContains("/control/settings/profiles", 8*time.Second)
 		text := s.waitForText("Guild Assistant", 8*time.Second)
 		if strings.Contains(text, "Conversations & routines") {
 			t.Errorf("legacy 'Conversations & routines' nav item must not appear in Control Center")
 		}
-		s.assertClean("cc legacy agents redirect to guild-agents")
+		s.assertClean("cc legacy agents redirect to profiles")
 
 		// Inspect activity feed (showing both historical and decoupled hosted kagent conversations),
 		// run detail (including decoupled kagent run with agent_id=NULL), and conversation snapshot.
@@ -799,149 +835,113 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	})
 
 	// -------------------------------------------------------------------------
-	// Suite 6: Control Center Kagent Registry — Legacy Tool Migration Save, Org MCP Tools,
-	//          Hooks Save, Display Name Save, and Provision New Agent
+	// Suite 6: Control Center Runtime — Harnesses & Profiles CRUD (MCP Hooks + Subagent Policy)
 	// -------------------------------------------------------------------------
-	t.Run("06_ControlCenterKagentRegistryToolsHooksAndProvision", func(t *testing.T) {
-		s := newBrowserE2ESession(t, ctx, "e2e-cc-registry", baseURL, oidcSrv, &httpMu, &badResponses)
-		s.signInOIDC(adminProfile, "/control/settings/guild-agents", onboardAll)
+	t.Run("06_ControlCenterRuntimeProfilesAndHarnesses", func(t *testing.T) {
+		s := newBrowserE2ESession(t, ctx, "e2e-cc-runtime", baseURL, oidcSrv, &httpMu, &badResponses)
+		s.signInOIDC(adminProfile, "/control/settings/profiles", onboardAll)
 
-		// 6a. Directory lists managed + external agents.
+		// 6a. Inspect Harnesses directory (/control/settings/harnesses) and built-in harness detail.
 		s.resetAudit()
-		s.open("/control/settings/guild-agents")
-		regBody := s.waitForText("Guild Assistant", 8*time.Second)
-		if !strings.Contains(regBody, "external-helper") {
-			t.Errorf("expected external-helper in guild-agents directory: %s", regBody)
+		s.open("/control/settings/harnesses")
+		harnessText := s.waitForText("Guild General", 8*time.Second)
+		if !strings.Contains(harnessText, "general") || !strings.Contains(harnessText, "Built-in") {
+			t.Fatalf("harnesses page missing expected built-in harness details: %s", harnessText)
 		}
-		s.assertClean("cc guild-agents directory")
+		s.ab("find", "role", "button", "click", "--name", "Configure")
+		s.waitForURLContains("/control/settings/harnesses/", 8*time.Second)
+		s.waitForText("Resources & Substrate lifecycle", 8*time.Second)
+		s.waitForText("Capabilities", 8*time.Second)
+		s.ab("find", "role", "button", "click", "--name", "Back to harnesses")
+		s.waitForText("Guild General", 8*time.Second)
+		s.assertClean("cc harnesses directory and detail")
 
-		// 6b. Tools tab: guild-managed was seeded with RETIRED pre-v0.8 names
-		// (project_read_text, project_write_text, project_execute). Clicking "Select all"
-		// and "Save tools" must succeed cleanly and migrate the AgentTemplate to v0.8 names!
+		// 6b. Profiles directory + create new Profile with swappable MCP lifecycle hook & subagent policy.
 		s.resetAudit()
-		s.open("/control/settings/guild-agents/" + harness.MockManagedAgentUID + "/tools")
-		s.waitForText("project_exec", 8*time.Second)
-		s.ab("find", "role", "button", "click", "--name", "Select all")
-		time.Sleep(250 * time.Millisecond)
-		s.ab("find", "role", "button", "click", "--name", "Save tools")
-		time.Sleep(1000 * time.Millisecond)
-		afterSave := s.bodyText()
-		if strings.Contains(afterSave, "additional machine bindings") || strings.Contains(afterSave, "Could not update tools") {
-			t.Fatalf("Save tools failed on legacy machine bindings: %s", afterSave)
-		}
-		s.assertClean("cc save migrated guild tools")
+		s.open("/control/settings/profiles")
+		s.waitForText("Guild Assistant", 8*time.Second)
+		s.ab("find", "role", "button", "click", "--name", "New profile")
+		s.waitForURLContains("/control/settings/profiles/new", 8*time.Second)
+		s.waitForText("New execution profile", 8*time.Second)
 
-		// Reload Tools tab and confirm AgentTemplate now holds all 5 v0.8 tools!
-		s.resetAudit()
-		s.open("/control/settings/guild-agents/" + harness.MockManagedAgentUID + "/tools")
-		s.waitForText("project_exec", 8*time.Second)
-		tmpl, err := k8sMock.GetAgentTemplate(ctx, "kagent", "guild-managed")
-		if err != nil {
-			t.Fatalf("GetAgentTemplate: %v", err)
-		}
-		var boundTools []string
-		for _, tb := range tmpl.Spec.Tools {
-			if tb.MCP != nil {
-				boundTools = append(boundTools, tb.MCP.Tools...)
-			}
-		}
-		joined := strings.Join(boundTools, ",")
-		for _, want := range []string{"project_status", "project_read", "project_write", "project_edit", "project_exec"} {
-			if !strings.Contains(joined, want) {
-				t.Fatalf("expected migrated tool %q in AgentTemplate, got %v", want, boundTools)
-			}
-		}
-		for _, retired := range []string{"project_read_text", "project_write_text", "project_execute"} {
-			if strings.Contains(joined, retired) {
-				t.Fatalf("retired tool %q remained in AgentTemplate after Save: %v", retired, boundTools)
-			}
-		}
-		s.assertClean("cc reload migrated guild tools")
+		// Add one swappable MCP lifecycle hook row before filling inputs.
+		s.ab("find", "role", "button", "click", "--name", "Add hook")
+		s.waitForText("Hook #1", 8*time.Second)
 
-		// 6c. Hooks tab: toggle successfulTurn hook, save, reload, verify persisted.
-		s.resetAudit()
-		s.open("/control/settings/guild-agents/" + harness.MockManagedAgentUID + "/hooks")
-		s.waitForText("Save hooks", 8*time.Second)
-		toggled := s.evalString(`(() => {
-			const cbs = [...document.querySelectorAll('input[type="checkbox"], button[role="switch"]')];
-			if (cbs.length < 2) return 'missing:' + cbs.length;
-			cbs[1].click();
-			return 'toggled';
-		})()`)
-		if toggled != "toggled" {
-			t.Fatalf("failed to toggle hook switch: %s", toggled)
-		}
-		time.Sleep(250 * time.Millisecond)
-		s.ab("find", "role", "button", "click", "--name", "Save hooks")
-		time.Sleep(800 * time.Millisecond)
-		s.assertClean("cc save hooks")
-
-		// Verify hook annotation persisted in mock K8s & survives reload.
-		s.resetAudit()
-		s.open("/control/settings/guild-agents/" + harness.MockManagedAgentUID + "/hooks")
-		s.waitForText("2/2", 8*time.Second)
-		s.assertClean("cc reload hooks")
-
-		// 6d. Overview tab: update display name -> Save -> reload -> verify persisted.
-		s.resetAudit()
-		s.open("/control/settings/guild-agents/" + harness.MockManagedAgentUID + "/overview")
-		s.waitForText("Display name", 8*time.Second)
-		renamed := s.evalString(`(() => {
-			const input = [...document.querySelectorAll('input')].find(i => i.value === 'Guild Assistant');
-			if (!input) return 'missing';
-			const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-			setter.call(input, 'Guild Primary Assistant');
-			input.dispatchEvent(new Event('input', { bubbles: true }));
-			input.dispatchEvent(new Event('change', { bubbles: true }));
-			return 'filled';
-		})()`)
-		if renamed != "filled" {
-			t.Fatalf("failed to fill Display name on overview: %s", renamed)
-		}
-		time.Sleep(250 * time.Millisecond)
-		s.ab("find", "role", "button", "click", "--name", "Save")
-		s.waitForText("Guild Primary Assistant", 8*time.Second)
-		s.assertClean("cc save agent display name")
-
-		s.resetAudit()
-		s.open("/control/settings/guild-agents/" + harness.MockManagedAgentUID + "/overview")
-		s.waitForText("Guild Primary Assistant", 8*time.Second)
-		s.assertClean("cc reload agent display name")
-
-		// 6e. Provision new Guild-managed agent via /control/settings/guild-agents/new.
-		s.resetAudit()
-		s.open("/control/settings/guild-agents/new")
-		s.waitForText("Provision agent", 8*time.Second)
-		provFill := s.evalString(`(() => {
+		fillProfile := s.evalString(fmt.Sprintf(`(() => {
 			const setVal = (el, val) => {
-				const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+				const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+				const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
 				setter.call(el, val);
 				el.dispatchEvent(new Event('input', { bubbles: true }));
 				el.dispatchEvent(new Event('change', { bubbles: true }));
 			};
-			const displayIn = document.querySelector('input[placeholder*="Support Analyst"]');
-			const slugIn = document.querySelector('input[placeholder*="support-analyst"]');
-			if (!displayIn || !slugIn) return 'missing-inputs';
-			setVal(displayIn, 'Research Analyst');
-			setVal(slugIn, 'researcher');
+			const labelIn = document.querySelector('input[placeholder*="Default Assistant"]');
+			const slugIn = document.querySelector('input[placeholder*="default-assistant"]');
+			const descIn = document.querySelector('input[placeholder*="General-purpose"]');
+			const promptTa = document.querySelector('textarea[placeholder*="Instructions applied"]');
+			const maxConcurrentIn = document.querySelector('input[type="number"][max="32"]');
+			const timeoutIn = document.querySelector('input[type="number"][max="900"]');
+			const hookUrlIn = document.querySelector('input[placeholder*="memory-mcp.internal"]');
+			const hookToolIn = document.querySelector('input[placeholder*="recall_context"]');
+			if (!labelIn || !slugIn || !promptTa || !maxConcurrentIn || !timeoutIn || !hookUrlIn || !hookToolIn) {
+				return 'missing-fields';
+			}
+			setVal(labelIn, 'Research Analyst');
+			setVal(slugIn, 'research-analyst');
+			if (descIn) setVal(descIn, 'Execution profile with MCP hooks and custom subagent limits');
+			setVal(promptTa, 'You are Acme E2E Assistant. Be concise and accurate.');
+			setVal(maxConcurrentIn, '6');
+			setVal(timeoutIn, '240');
+			setVal(hookUrlIn, %q);
+			setVal(hookToolIn, 'echo_note');
 			return 'filled';
-		})()`)
-		if provFill != "filled" {
-			t.Fatalf("failed to fill provision form: %s", provFill)
+		})()`, mcpUpstream.URL))
+		if fillProfile != "filled" {
+			t.Fatalf("failed to fill new profile form: %s", fillProfile)
 		}
-		// Select the installed harness ("adk-hooks") from the Radix Select dropdown.
-		s.ab("find", "role", "combobox", "click")
-		time.Sleep(300 * time.Millisecond)
-		s.ab("find", "role", "option", "click", "--name", "adk-hooks")
 		time.Sleep(250 * time.Millisecond)
-		s.ab("find", "role", "button", "click", "--name", "Provision agent")
-		s.waitForText("Research Analyst", 10*time.Second)
-		s.assertClean("cc provision new agent")
+		s.ab("find", "role", "button", "click", "--name", "Create profile")
+		listBody := s.waitForText("Research Analyst", 10*time.Second)
+		if !strings.Contains(listBody, "research-analyst") || !strings.Contains(listBody, "1 MCP hook") || !strings.Contains(listBody, "max 6") {
+			t.Fatalf("created profile missing expected summary badges: %s", listBody)
+		}
+		s.assertClean("cc create profile with mcp hook and subagent policy")
+
+		// 6c. Deep-link edit (/control/settings/profiles/research-analyst), update prompt, reload & verify persistence.
+		s.resetAudit()
+		s.open("/control/settings/profiles/research-analyst")
+		s.waitForText("Save profile", 8*time.Second)
+		initialPrompt := s.evalString(`document.querySelector('textarea[placeholder*="Instructions applied"]')?.value || ''`)
+		initialHookTool := s.evalString(`document.querySelector('input[placeholder*="recall_context"]')?.value || ''`)
+		if !strings.Contains(initialPrompt, "Acme E2E Assistant") || initialHookTool != "echo_note" {
+			t.Fatalf("reloaded profile editor missing persisted values: prompt=%q hookTool=%q", initialPrompt, initialHookTool)
+		}
+		s.evalString(`(() => {
+			const ta = document.querySelector('textarea[placeholder*="Instructions applied"]');
+			if (!ta) return;
+			const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+			setter.call(ta, 'You are Acme E2E Assistant v2. Be concise and accurate.');
+			ta.dispatchEvent(new Event('input', { bubbles: true }));
+			ta.dispatchEvent(new Event('change', { bubbles: true }));
+		})()`)
+		time.Sleep(250 * time.Millisecond)
+		s.ab("find", "role", "button", "click", "--name", "Save profile")
+		s.waitForText("rev 2", 10*time.Second)
+		s.assertClean("cc edit profile save")
+
+		s.resetAudit()
+		s.open("/control/settings/profiles/research-analyst")
+		s.waitForText("Save profile", 8*time.Second)
+		updatedPrompt := s.evalString(`document.querySelector('textarea[placeholder*="Instructions applied"]')?.value || ''`)
+		if !strings.Contains(updatedPrompt, "Acme E2E Assistant v2") {
+			t.Fatalf("reloaded edited profile did not persist updated prompt, got: %q", updatedPrompt)
+		}
+		s.assertClean("cc edit profile reload")
 	})
 
 	// -------------------------------------------------------------------------
-	// Suite 7: Control Center Workspace, Managed Assistant Shared Prompt,
-	//          Users, Teams, Usage, Skills & Apps
+	// Suite 7: Control Center Workspace, Legacy Redirects, Users, Teams, Usage, Skills & Apps
 	// -------------------------------------------------------------------------
 	t.Run("07_ControlCenterWorkspacePromptUsersTeamsUsage", func(t *testing.T) {
 		s := newBrowserE2ESession(t, ctx, "e2e-cc-settings", baseURL, oidcSrv, &httpMu, &badResponses)
@@ -978,35 +978,15 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.waitForText("Acme E2E Workspace", 8*time.Second)
 		s.assertClean("cc reload workspace name")
 
-		// 7b. Shared persona prompt (/control/settings/managed-assistant) save + reload.
-		s.resetAudit()
-		s.open("/control/settings/managed-assistant")
-		s.waitForText("Apply shared prompt", 8*time.Second)
-		promptFill := s.evalString(`(() => {
-			const ta = document.querySelector('textarea');
-			if (!ta) return 'missing';
-			const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-			setter.call(ta, 'You are Acme E2E Assistant. Be concise and accurate.');
-			ta.dispatchEvent(new Event('input', { bubbles: true }));
-			ta.dispatchEvent(new Event('change', { bubbles: true }));
-			return 'filled';
-		})()`)
-		if promptFill != "filled" {
-			t.Fatalf("failed to fill shared prompt textarea: %s", promptFill)
+		// 7b. Legacy bookmarks (/control/settings/managed-assistant and /control/settings/guild-agents)
+		// redirect cleanly to v0.9 Runtime Profiles without errors.
+		for _, legacyRoute := range []string{"/control/settings/managed-assistant", "/control/settings/guild-agents"} {
+			s.resetAudit()
+			s.open(legacyRoute)
+			s.waitForURLContains("/control/settings/profiles", 8*time.Second)
+			s.waitForText("Guild Assistant", 8*time.Second)
+			s.assertClean("cc legacy redirect " + legacyRoute)
 		}
-		time.Sleep(250 * time.Millisecond)
-		s.ab("find", "role", "button", "click", "--name", "Apply shared prompt")
-		s.waitForText("Shared prompt saved", 12*time.Second)
-		s.assertClean("cc save shared prompt")
-
-		s.resetAudit()
-		s.open("/control/settings/managed-assistant")
-		s.waitForText("Apply shared prompt", 8*time.Second)
-		val := s.evalString(`document.querySelector('textarea')?.value || ''`)
-		if !strings.Contains(val, "Acme E2E Assistant") {
-			t.Fatalf("reloaded shared prompt did not persist, got: %q", val)
-		}
-		s.assertClean("cc reload shared prompt")
 
 		// 7c. Users, Teams, Usage, Skills & Apps views in Control Center.
 		s.resetAudit()
@@ -1055,10 +1035,15 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.waitForURLContains("/skills", 8*time.Second)
 		s.assertClean("work url history back/forward")
 
-		// Control Center SPA navigation + history back/forward.
+		// Control Center SPA navigation + history back/forward across Profiles, Harnesses, Activity & Workspace.
 		s.resetAudit()
 		s.open("/control/agents")
-		s.waitForURLContains("/control/settings/guild-agents", 5*time.Second)
+		s.waitForURLContains("/control/settings/profiles", 5*time.Second)
+		s.evalString(`(() => {
+			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(x => (x.textContent || '').trim() === 'Harnesses');
+			if (el) el.click();
+		})()`)
+		s.waitForURLContains("/control/settings/harnesses", 8*time.Second)
 		s.evalString(`(() => {
 			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(x => (x.textContent || '').trim() === 'Activity');
 			if (el) el.click();
@@ -1071,9 +1056,21 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.waitForURLContains("/control/settings/workspace", 8*time.Second)
 		s.ab("back")
 		s.waitForURLContains("/control/activity", 8*time.Second)
+		s.ab("back")
+		s.waitForURLContains("/control/settings/harnesses", 8*time.Second)
+		s.ab("forward")
+		s.waitForURLContains("/control/activity", 8*time.Second)
 		s.ab("forward")
 		s.waitForURLContains("/control/settings/workspace", 8*time.Second)
 		s.assertClean("cc url history back/forward")
+
+		// Direct deep-link reload checks for Runtime Profiles & Harnesses.
+		for _, deepLink := range []string{"/control/settings/profiles", "/control/settings/profiles/new", "/control/settings/harnesses"} {
+			s.resetAudit()
+			s.open(deepLink)
+			s.waitForURLContains(deepLink, 8*time.Second)
+			s.assertClean("cc deep link " + deepLink)
+		}
 	})
 
 	// -------------------------------------------------------------------------
@@ -1098,13 +1095,8 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 			"/control/skills/new",
 			"/control/apps",
 			"/control/apps/" + fx.AppID,
-			"/control/settings/guild-agents",
-			"/control/settings/guild-agents/new",
-			"/control/settings/guild-agents/" + harness.MockManagedAgentUID + "/overview",
-			"/control/settings/guild-agents/" + harness.MockManagedAgentUID + "/tools",
-			"/control/settings/guild-agents/" + harness.MockManagedAgentUID + "/hooks",
-			"/control/settings/guild-agents/" + harness.MockExternalAgentUID + "/overview",
-			"/control/settings/managed-assistant",
+			"/control/settings/harnesses",
+			"/control/settings/profiles",
 			"/control/settings/workspace",
 			"/control/settings/users",
 			"/control/settings/users/" + fx.AliceUserID,

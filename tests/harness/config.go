@@ -56,10 +56,17 @@ func NewTestConfig(connStr, apiURL string, oidc *testutil.MockOIDCServer) *confi
 		OIDCRolesClaim:      config.DefaultOIDCRolesClaim,
 		OIDCAdminRole:       config.DefaultOIDCAdminRole,
 		OIDCGroupsClaim:     config.DefaultOIDCGroupsClaim,
-		Kagent: config.KagentConfig{
-			URL:           "http://localhost:8083",
-			PersonalAgent: "kagent/guild-assistant",
-			Agents:        map[string]string{},
+		Substrate: config.SubstrateConfig{
+			Atespace:            "guild",
+			WorkerPoolName:      "guild-default",
+			WorkerPoolNamespace: "guild",
+			ActorJWTAudience:    "guild-control",
+			DefaultGeneralImage: "ghcr.io/guild/harness-general@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			DefaultModelRoute:   "claude-sonnet-4",
+			GuildInternalHost:   "guild.guild.svc.cluster.local",
+			GuildInternalPort:   8080,
+			GuildGatewayHost:    "guild-gateway.guild.svc.cluster.local",
+			GuildGatewayPort:    8081,
 		},
 	}
 	if oidc != nil {

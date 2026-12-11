@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -18,7 +19,6 @@ import (
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/hub"
-	"guild.dev/server/pkg/kagent"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/mcptools"
@@ -27,8 +27,10 @@ import (
 	"guild.dev/server/pkg/push"
 	"guild.dev/server/pkg/releases"
 	"guild.dev/server/pkg/routines"
+	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/skills"
+	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/telemetry"
 	"guild.dev/server/pkg/threads"
 	"guild.dev/server/pkg/web"
@@ -47,9 +49,10 @@ type AppOption func(*appOptions)
 
 type appOptions struct {
 	notifyHub            *db.NotifyHub
-	kagentClient         *kagent.Client
-	k8sManager           kagent.K8sManager
+	substrateManager     substrate.Manager
+	actorJWTVerifier     *substrate.ActorJWTVerifier
 	actorAuth            threads.ActorAuthenticator
+	modelRouteLookup     runtime.ModelRouteLookup
 	appInvoker           apps.ToolInvoker
 	gwClient             *gateway.Client
 	mcpPolicy            *mcp.URLPolicy
@@ -67,14 +70,19 @@ func WithNotifyHub(nh *db.NotifyHub) AppOption {
 	return func(o *appOptions) { o.notifyHub = nh }
 }
 
-// WithKagentClient overrides the default A2A kagent client constructed from cfg.Kagent.URL.
-func WithKagentClient(c *kagent.Client) AppOption {
-	return func(o *appOptions) { o.kagentClient = c }
+// WithSubstrateManager injects a Substrate Manager (e.g. subtest.MockManager in tests).
+func WithSubstrateManager(m substrate.Manager) AppOption {
+	return func(o *appOptions) { o.substrateManager = m }
 }
 
-// WithK8sManager overrides the in-cluster Kubernetes CRD manager used for Harness/Agent inspection.
-func WithK8sManager(m kagent.K8sManager) AppOption {
-	return func(o *appOptions) { o.k8sManager = m }
+// WithActorJWTVerifier injects a Substrate ES256 ActorJWT verifier (e.g. subtest.FakeIDP.NewVerifier).
+func WithActorJWTVerifier(v *substrate.ActorJWTVerifier) AppOption {
+	return func(o *appOptions) { o.actorJWTVerifier = v }
+}
+
+// WithModelRouteLookup overrides the model_routes lookup used to resolve protocol/context limits.
+func WithModelRouteLookup(fn runtime.ModelRouteLookup) AppOption {
+	return func(o *appOptions) { o.modelRouteLookup = fn }
 }
 
 // WithActorAuthenticator overrides Actor JWT verification across internal MCP and hosted-files routes.
@@ -154,9 +162,12 @@ type App struct {
 	Approvals         *machines.ApprovalStore
 	Threads           *threads.Handler
 	ThreadsStore      *threads.Store
-	KagentClient      *kagent.Client
-	KagentRuntime     *kagent.Runtime
-	KagentRegistry    *kagent.RegistryHandler
+	SubstrateManager  substrate.Manager
+	ActorJWTVerifier  *substrate.ActorJWTVerifier
+	ActorAuth         *runtime.ActorAuthenticator
+	RuntimeStore      *runtime.Store
+	Runtime           *runtime.Runtime
+	RuntimeHandler    *runtime.Handler
 	LiveHub           *hub.LiveHub
 	Tickets           *hub.TicketStore
 	Feed              *hub.FeedForwarder
@@ -179,10 +190,11 @@ type App struct {
 	Releases          *releases.Handler
 	Mux               *http.ServeMux
 
-	handler    http.Handler
-	logger     *slog.Logger
-	ownsNotify bool
-	bgMu       sync.Mutex
+	handler       http.Handler
+	logger        *slog.Logger
+	ownsNotify    bool
+	ownsSubstrate bool
+	bgMu          sync.Mutex
 	bgStarted  bool
 	bgCancel   context.CancelFunc
 	bgWG       sync.WaitGroup
@@ -349,9 +361,6 @@ func NewApp(
 			appInvoker = gwAppsAdapter
 		} else {
 			gatewayURL := cfg.MCPGatewayURL
-			if gatewayURL == "" && cfg.Kagent.ManagedAgent != nil {
-				gatewayURL = cfg.Kagent.ManagedAgent.OrganizationMCPURL
-			}
 			if gatewayURL != "" {
 				appInvoker = &apps.GatewayToolInvoker{
 					EndpointURL: gatewayURL,
@@ -439,38 +448,141 @@ func NewApp(
 	pushNotifier := push.NewNotifier(pushStore, threadsStore, pushSenderFn, pushOpts...)
 	pushHandler := push.NewHandler(pool, pushStore, pushNotifier)
 
-	// 12. kagent (A2A client, optional K8s CRD manager, Runtime orchestrator, InstructionAssembler).
-	kagentClient := opt.kagentClient
-	if kagentClient == nil {
-		kagentClient = kagent.NewClient(cfg.Kagent.URL, nil)
-	}
-	actorAuth := opt.actorAuth
-	if actorAuth == nil {
-		actorAuth = kagentClient
-	}
-	k8sMgr := opt.k8sManager
-	if k8sMgr == nil {
-		if inCluster, err := kagent.NewInClusterK8sClient(); err == nil {
-			k8sMgr = inCluster
+	// 12. Direct-Substrate Control Client, ActorJWT Verifier, and Guild v0.9 Runtime.
+	subMgr := opt.substrateManager
+	ownsSubstrate := false
+	if subMgr == nil && strings.TrimSpace(cfg.Substrate.APIAddr) != "" {
+		client, err := substrate.NewClient(substrate.ClientConfig{
+			APITarget:            cfg.Substrate.APIAddr,
+			RouterAddr:           cfg.Substrate.RouterAddr,
+			CAFile:               cfg.Substrate.ServerCAFile,
+			CredentialBundleFile: cfg.Substrate.ClientCertFile,
+		})
+		if err != nil {
+			logger.Error("failed to initialize substrate client", "api_addr", cfg.Substrate.APIAddr, "err", err)
+		} else {
+			subMgr = client
+			ownsSubstrate = true
 		}
 	}
+
+	controlAudience := strings.TrimSpace(cfg.Substrate.ActorJWTAudience)
+	if controlAudience == "" {
+		controlAudience = substrate.AudienceGuildControl
+	}
+	actorVerifier := opt.actorJWTVerifier
+	if actorVerifier == nil {
+		issuer := strings.TrimSpace(cfg.Substrate.ActorJWTIssuer)
+		if issuer == "" {
+			issuer = substrate.DefaultIDPIssuer
+		}
+		jwksURL := strings.TrimSpace(cfg.Substrate.ActorJWTJWKSURL)
+		if jwksURL == "" {
+			jwksURL = substrate.DefaultIDPJWKSURL
+		}
+		v, err := substrate.NewActorJWTVerifier(substrate.ActorJWTVerifierConfig{
+			Issuer:           issuer,
+			JWKSURL:          jwksURL,
+			RequiredAudience: controlAudience,
+			CAFile:           cfg.Substrate.ActorJWTCAFile,
+		})
+		if err != nil {
+			logger.Warn("actor JWT verifier not initialized", "err", err)
+		} else {
+			actorVerifier = v
+		}
+	}
+
+	rtStore := runtime.NewStore(pool)
+	hookRunner := runtime.NewHookRunner(mcpClient, logger)
+	rtActorAuth := runtime.NewActorAuthenticator(actorVerifier, rtStore)
+	actorAuth := opt.actorAuth
+	if actorAuth == nil {
+		actorAuth = rtActorAuth
+	}
+
 	assembler := &turnInstructionAssembler{
 		skillsSvc:     skillsSvc,
 		projectsStore: projectsStore,
 		machineReader: dispatcher,
 		logger:        logger,
 	}
-	kagentRuntime := kagent.NewRuntime(
-		cfg,
+
+	gwHost := strings.TrimSpace(cfg.Substrate.GuildGatewayHost)
+	if gwHost == "" {
+		gwHost = config.DefaultGuildGatewayHost
+	}
+	gwPort := cfg.Substrate.GuildGatewayPort
+	if gwPort <= 0 {
+		gwPort = config.DefaultGuildGatewayPort
+	}
+	srvHost := strings.TrimSpace(cfg.Substrate.GuildInternalHost)
+	if srvHost == "" {
+		srvHost = config.DefaultGuildInternalHost
+	}
+	srvPort := cfg.Substrate.GuildInternalPort
+	if srvPort <= 0 {
+		srvPort = config.DefaultGuildInternalPort
+	}
+
+	gwBaseURL := fmt.Sprintf("http://%s:%d/v1", gwHost, gwPort)
+	gwMCPURL := fmt.Sprintf("http://%s:%d/mcp", gwHost, gwPort)
+	if strings.TrimSpace(cfg.GatewayURL) != "" {
+		base := strings.TrimRight(strings.TrimSpace(cfg.GatewayURL), "/")
+		gwBaseURL = base + "/v1"
+		gwMCPURL = base + "/mcp"
+	}
+	selfBase := strings.TrimRight(strings.TrimSpace(cfg.SelfBaseURL), "/")
+	hostedFilesBase := ""
+	if strings.TrimSpace(cfg.HostedFilesOrigin) != "" {
+		hostedFilesBase = strings.TrimRight(strings.TrimSpace(cfg.HostedFilesOrigin), "/") + threads.HostedFilesPath
+	} else if selfBase != "" {
+		hostedFilesBase = selfBase + threads.HostedFilesPath
+	}
+	personalMCPURL := ""
+	if gwClient == nil && selfBase != "" {
+		personalMCPURL = selfBase + "/api/v1/internal/personal-mcp"
+	}
+	guildToolsURL := ""
+	machineToolsURL := ""
+	if selfBase != "" {
+		guildToolsURL = selfBase + "/api/v1/internal/guild-tools"
+		machineToolsURL = selfBase + "/api/v1/internal/machine-tools"
+	}
+
+	modelLookup := opt.modelRouteLookup
+	if modelLookup == nil {
+		modelLookup = buildModelRouteLookup(pool)
+	}
+
+	rtCfg := runtime.RuntimeConfig{
+		Atespace:           cfg.Substrate.Atespace,
+		GatewayBaseURL:     gwBaseURL,
+		GatewayMCPURL:      gwMCPURL,
+		GatewayHost:        gwHost,
+		GatewayPort:        int32(gwPort),
+		ServerHost:         srvHost,
+		ServerPort:         int32(srvPort),
+		SelfBaseURL:        cfg.SelfBaseURL,
+		HostedFilesBaseURL: hostedFilesBase,
+		GuildToolsMCPURL:   guildToolsURL,
+		MachineToolsMCPURL: machineToolsURL,
+		PersonalMCPURL:     personalMCPURL,
+		TitleModel:         cfg.TitleModel,
+		ApprovalJudgeModel: cfg.TitleModel,
+	}
+	rt := runtime.NewRuntime(
+		rtCfg,
+		rtStore,
 		threadsStore,
 		objects,
-		kagentClient,
-		kagent.WithK8sManager(k8sMgr),
-		kagent.WithOrgSettings(orgStore),
-		kagent.WithInstructionAssembler(assembler),
-		kagent.WithStreamSink(liveHub),
-		kagent.WithExecPolicy(execPol),
-		kagent.WithAppApprovalClassifier(func(ctx context.Context, orgID, userID, appID, fnName string) (kagent.AppFunctionApprovalInfo, error) {
+		subMgr,
+		runtime.WithStreamSink(liveHub),
+		runtime.WithHookRunner(hookRunner),
+		runtime.WithOrgSettings(orgStore),
+		runtime.WithInstructionAssembler(assembler),
+		runtime.WithExecPolicy(execPol),
+		runtime.WithAppApprovalClassifier(func(ctx context.Context, orgID, userID, appID, fnName string) (runtime.AppFunctionApprovalInfo, error) {
 			role := "member"
 			email := ""
 			if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
@@ -484,15 +596,16 @@ func NewApp(
 				Email:  email,
 			}, appID, fnName)
 			if err != nil {
-				return kagent.AppFunctionApprovalInfo{}, err
+				return runtime.AppFunctionApprovalInfo{}, err
 			}
-			return kagent.AppFunctionApprovalInfo{
+			return runtime.AppFunctionApprovalInfo{
 				ReadOnlyAutoAllow: pol.ReadOnlyAutoAllow,
 				AlwaysAsk:         pol.AlwaysAsk,
 			}, nil
 		}),
-		kagent.WithTelemetryEmitter(opt.telemetry),
-		kagent.WithTurnEndedHook(func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
+		runtime.WithModelRouteLookup(modelLookup),
+		runtime.WithTelemetryEmitter(opt.telemetry),
+		runtime.WithTurnEndedHook(func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
 			pushNotifier.TurnEnded(ctx, push.TurnEndedEvent{
 				OrgID:  orgID,
 				UserID: userID,
@@ -501,52 +614,17 @@ func NewApp(
 				Failed: failed,
 			})
 		}),
-		kagent.WithAdmissionToken(func(ctx context.Context, _, userID string) (string, error) {
-			if cfg.OIDC == nil || userID == "" {
-				return "", nil
-			}
-			u, err := authStore.GetUser(ctx, userID)
-			if err != nil || u == nil || u.IdentityType != "oidc" {
-				return "", nil
-			}
-			adm, err := recheck.AdmissionIDToken(ctx, u)
-			if err != nil || adm == nil {
-				return "", nil
-			}
-			return adm.Token, nil
-		}),
-		kagent.WithLogger(logger),
+		runtime.WithLogger(logger),
 	)
-	kagentRegistrySvc := kagent.NewRegistryService(
-		cfg,
-		k8sMgr,
-		orgStore,
-		kagent.WithOpenUIPrompt(apps.OpenUIPrompt()),
-		kagent.WithMCPToolLister(mcpCatalogLister{client: mcpClient}),
-		kagent.WithGatewayTokenProvider(func(ctx context.Context) string {
-			if cfg.OIDC == nil {
-				return ""
-			}
-			u := auth.UserFromContext(ctx)
-			if u == nil || u.IdentityType != "oidc" {
-				return ""
-			}
-			adm, err := recheck.AdmissionIDToken(ctx, u)
-			if err != nil || adm == nil {
-				return ""
-			}
-			return adm.Token
-		}),
-	)
-	kagentRegistryHandler := kagent.NewRegistryHandler(kagentRegistrySvc, orgStore)
+	rtHandler := runtime.NewHandler(rt, rtStore, threadsStore).WithSkipGetRunRoute()
 
-	// 13. Threads HTTP handler wired to kagent.Runtime + Actor authenticator.
-	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, kagentRuntime, actorAuth)
+	// 13. Threads HTTP handler wired to runtime.Runtime + Substrate Actor authenticator.
+	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, rt, actorAuth)
 
 	// 14. Paired-Machine Actor MCP endpoints (/api/v1/internal/machine-tools & -write).
 	machinesMCP := machines.NewMCPHandler(machines.MCPConfig{
 		Pool:            pool,
-		Resolver:        &machineActorResolver{auth: actorAuth},
+		Resolver:        &machineActorResolver{auth: actorAuth, controlAudience: controlAudience},
 		Dispatcher:      dispatcher,
 		Approvals:       approvalsStore,
 		Policy:          execPol,
@@ -554,12 +632,8 @@ func NewApp(
 	})
 
 	// 15. Personal MCP Aggregator (/api/v1/internal/personal-mcp) wired to Actor resolver.
-	personalMCPAudience := "guild-personal-mcp"
-	if cfg.Kagent.ManagedAgent != nil && cfg.Kagent.ManagedAgent.PersonalMCP != "" {
-		personalMCPAudience = cfg.Kagent.ManagedAgent.PersonalMCP
-	}
 	personalMCPResolver := mcp.ActorResolverFunc(func(r *http.Request) (*mcp.ActorIdentity, error) {
-		scope, err := resolveActorSessionScope(r.Context(), pool, actorAuth, personalMCPAudience, r.Header.Get("Authorization"))
+		scope, err := resolveActorSessionScope(r.Context(), pool, actorAuth, controlAudience, r.Header.Get("Authorization"))
 		if err != nil {
 			return nil, err
 		}
@@ -574,12 +648,8 @@ func NewApp(
 	mcpHandler := mcp.NewHandler(mcpStore, mcpClient, mcpPolicy, cfg.APIURL).WithAggregator(mcpAgg)
 
 	// 16. Built-in Guild Actor MCP tools (/api/v1/internal/guild-tools).
-	guildToolsAudience := "guild-tools"
-	if cfg.Kagent.ManagedAgent != nil && cfg.Kagent.ManagedAgent.GuildTools != "" {
-		guildToolsAudience = cfg.Kagent.ManagedAgent.GuildTools
-	}
 	guildToolsResolver := mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
-		scope, err := resolveActorSessionScope(r.Context(), pool, actorAuth, guildToolsAudience, r.Header.Get("Authorization"))
+		scope, err := resolveActorSessionScope(r.Context(), pool, actorAuth, controlAudience, r.Header.Get("Authorization"))
 		if err != nil {
 			return nil, err
 		}
@@ -600,14 +670,14 @@ func NewApp(
 		AppApprovals: &appApprovalAdapter{pool: pool},
 	})
 
-	// 17. Routines (Member-owned CRUD + durable Scheduler wired to kagent.Runtime with Unattended=true).
+	// 17. Routines (Member-owned CRUD + durable Scheduler wired to runtime.Runtime with Unattended=true).
 	routinesStore := routines.NewStore(pool)
 	mcpToolsHandler.WithRoutines(routinesStore)
 	routinesScheduler := routines.NewScheduler(routines.SchedulerConfig{
 		Pool:               pool,
 		Store:              routinesStore,
-		Runner:             &routineTaskRunner{pool: pool, threads: threadsStore, runtime: kagentRuntime},
-		DefaultKagentAgent: cfg.Kagent.PersonalAgent,
+		Runner:             &routineTaskRunner{pool: pool, threads: threadsStore, runtime: rt, logger: logger},
+		DefaultKagentAgent: "default",
 		PollInterval:       opt.pollInterval,
 		RunTimeout:         opt.routineRunTimeout,
 		Logger:             logger,
@@ -631,7 +701,7 @@ func NewApp(
 
 	// 18. Analytics (PG-only Usage, PG-only Activity Conversations, Runs, Agent Threads, read-only legacy Agents & Coordinator).
 	analyticsStore := analytics.NewStore(pool)
-	agentThreadsBridge := &agentThreadsAdapter{threads: threadsStore, runtime: kagentRuntime}
+	agentThreadsBridge := &agentThreadsAdapter{threads: threadsStore, runtime: rt}
 	analyticsHandler := analytics.NewHandler(
 		analyticsStore,
 		nil,
@@ -647,7 +717,7 @@ func NewApp(
 				IsAdmin: u.Role == "admin",
 			}, true
 		},
-	).WithAgentThreads(agentThreadsBridge, agentThreadsBridge)
+	).WithAgentThreads(agentThreadsBridge, agentThreadsBridge).WithSkipGetRunRoute()
 
 	// 19. Desktop Releases (GitHub updater manifest & downloads).
 	releasesSvc := releases.NewService(releases.Config{
@@ -685,7 +755,7 @@ func NewApp(
 		routinesStore,
 		analyticsStore,
 		liveHub,
-		kagentRuntime,
+		rt,
 		gwClient,
 	)
 	feed := hub.NewFeedForwarder(liveHub, threadsStore, opt.notifyHub, providers, logger)
@@ -719,13 +789,7 @@ func NewApp(
 
 	authHandler.RegisterRoutes(apiMux)
 	orgHandler.RegisterRoutes(apiMux)
-	kagentRegistryHandler.RegisterRoutes(apiMux, authHandler.RequireAdmin, func(ctx context.Context) (string, bool) {
-		u := auth.UserFromContext(ctx)
-		if u == nil {
-			return "", false
-		}
-		return u.OrgID, true
-	})
+	rtHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin)
 	accessHandler.RegisterRoutes(apiMux)
 	projectsHandler.RegisterRoutes(apiMux)
 	machinesHandler.RegisterRoutes(apiMux)
@@ -738,6 +802,21 @@ func NewApp(
 	mcpToolsHandler.RegisterRoutes(apiMux)
 	routinesHandler.RegisterRoutes(apiMux)
 	analyticsHandler.RegisterRoutes(apiMux)
+	// Unified GET /api/v1/runs/{id}: routes Control Center Activity queries to analytics.Handler
+	// and Headless Run queries (turn_commands.kind = 'headless_run') to runtime.Handler.
+	apiMux.Handle("GET /api/v1/runs/{id}", authHandler.RequireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if SurfaceFromContext(r.Context()) == SurfaceControl {
+			analyticsHandler.ServeGetRun(w, r)
+			return
+		}
+		if u := auth.UserFromContext(r.Context()); u != nil {
+			if isHeadless, err := rtStore.IsHeadlessRun(r.Context(), u.OrgID, r.PathValue("id")); err == nil && isHeadless {
+				rtHandler.ServeGetRun(w, r)
+				return
+			}
+		}
+		analyticsHandler.ServeGetRun(w, r)
+	})))
 	pushHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	releasesHandler.RegisterRoutes(apiMux)
 	registerGatewayAPIRoutes(apiMux, gwClient, pool, authHandler.RequireUser, authHandler.RequireAdmin)
@@ -796,9 +875,12 @@ func NewApp(
 		Approvals:         approvalsStore,
 		Threads:           threadsHandler,
 		ThreadsStore:      threadsStore,
-		KagentClient:      kagentClient,
-		KagentRuntime:     kagentRuntime,
-		KagentRegistry:    kagentRegistryHandler,
+		SubstrateManager:  subMgr,
+		ActorJWTVerifier:  actorVerifier,
+		ActorAuth:         rtActorAuth,
+		RuntimeStore:      rtStore,
+		Runtime:           rt,
+		RuntimeHandler:    rtHandler,
 		LiveHub:           liveHub,
 		Tickets:           tickets,
 		Feed:              feed,
@@ -822,10 +904,12 @@ func NewApp(
 		Mux:               apiMux,
 		handler:           chain,
 		logger:            logger,
+		ownsSubstrate:     ownsSubstrate,
 	}
 }
 
-// Start activates background live feeds (PG LISTEN/NOTIFY), recovers in-flight kagent commands,
+// Start activates background live feeds (PG LISTEN/NOTIFY), ensures Substrate Atespace,
+// seeds built-in Harnesses and default Profiles, recovers in-flight Runtime commands,
 // and starts the durable Routine scheduler loop.
 func (a *App) Start(ctx context.Context) error {
 	a.bgMu.Lock()
@@ -849,9 +933,21 @@ func (a *App) Start(ctx context.Context) error {
 		}
 	}
 
-	if a.KagentRuntime != nil {
-		if err := a.KagentRuntime.Recover(ctx); err != nil {
-			a.logger.Warn("kagent startup recovery returned warning", "err", err)
+	if a.SubstrateManager != nil && a.Config != nil {
+		atespace := strings.TrimSpace(a.Config.Substrate.Atespace)
+		if atespace == "" {
+			atespace = substrate.DefaultAtespace
+		}
+		if err := a.SubstrateManager.EnsureAtespace(ctx, atespace); err != nil {
+			a.logger.Warn("substrate EnsureAtespace warning", "atespace", atespace, "err", err)
+		}
+	}
+
+	a.seedRuntimeDefaults(ctx)
+
+	if a.Runtime != nil {
+		if err := a.Runtime.Recover(ctx); err != nil {
+			a.logger.Warn("runtime startup recovery returned warning", "err", err)
 		}
 	}
 
@@ -866,8 +962,148 @@ func (a *App) Start(ctx context.Context) error {
 	return nil
 }
 
-// Close gracefully stops background loops, unsubscribes live feeds, waits for kagent observers,
-// and drains telemetry.
+func (a *App) seedRuntimeDefaults(ctx context.Context) {
+	if a.RuntimeStore == nil || a.Config == nil || a.Pool == nil {
+		return
+	}
+	sub := a.Config.Substrate
+	poolName := strings.TrimSpace(sub.WorkerPoolName)
+	if poolName == "" {
+		poolName = runtime.DefaultWorkerPool
+	}
+	var builtinDefs []runtime.HarnessRow
+	if img := strings.TrimSpace(sub.DefaultGeneralImage); img != "" {
+		builtinDefs = append(builtinDefs, runtime.HarnessRow{
+			Slug:        "general",
+			Label:       "Guild General",
+			Description: "Built-in general-purpose Guild Harness (v0.9 gRPC)",
+			ImageRef:    img,
+			WorkerPool:  poolName,
+			Builtin:     true,
+			Enabled:     true,
+			Capabilities: runtime.HarnessCapabilities{
+				HarnessID:          "general",
+				SupportsThinking:   true,
+				SupportsCompaction: true,
+				CompactionCommand:  "/compact",
+				SupportsSteering:   true,
+				SupportsApprovals:  true,
+				SupportsAskUser:    true,
+				SupportsSubagents:  true,
+				SupportedProtocols: []string{"openai_chat", "openai_responses", "anthropic_messages"},
+			},
+		})
+	}
+	if img := strings.TrimSpace(sub.DefaultPrimeImage); img != "" {
+		builtinDefs = append(builtinDefs, runtime.HarnessRow{
+			Slug:        "prime-v2",
+			Label:       "Guild Prime v2",
+			Description: "Built-in Claude Agent SDK Guild Harness (v0.9 gRPC)",
+			ImageRef:    img,
+			WorkerPool:  poolName,
+			Builtin:     true,
+			Enabled:     true,
+			Capabilities: runtime.HarnessCapabilities{
+				HarnessID:          "prime-v2",
+				SupportsThinking:   true,
+				SupportsCompaction: true,
+				CompactionCommand:  "/compact",
+				SupportsSteering:   true,
+				SupportsApprovals:  true,
+				SupportsAskUser:    true,
+				SupportsSubagents:  true,
+				SupportedProtocols: []string{"anthropic_messages"},
+			},
+		})
+	}
+
+	var seededHarnesses []runtime.HarnessRow
+	if len(builtinDefs) > 0 {
+		var err error
+		seededHarnesses, err = a.RuntimeStore.EnsureBuiltinHarnesses(ctx, nil, builtinDefs)
+		if err != nil {
+			a.logger.Warn("failed to seed built-in harnesses", "err", err)
+			return
+		}
+	}
+
+	// Choose the default Harness for seeding default Profiles (prefer "general", else first available).
+	var defaultHarnessID string
+	for _, h := range seededHarnesses {
+		if h.Slug == "general" {
+			defaultHarnessID = h.ID
+			break
+		}
+	}
+	if defaultHarnessID == "" && len(seededHarnesses) > 0 {
+		defaultHarnessID = seededHarnesses[0].ID
+	}
+	if defaultHarnessID == "" {
+		return
+	}
+
+	var hooksCfg *runtime.HooksConfig
+	if hookURL := strings.TrimSpace(sub.DefaultHindsightHookURL); hookURL != "" {
+		failOpen := true
+		inject := true
+		hooksCfg = &runtime.HooksConfig{
+			Hooks: []runtime.LifecycleHook{
+				{
+					ID:                   "hindsight-recall",
+					Event:                runtime.HookEventSessionStart,
+					MCPURL:               hookURL,
+					ToolName:             "recall",
+					TimeoutMs:            runtime.DefaultHookTimeoutMs,
+					FailOpen:             &failOpen,
+					InjectAsInstructions: &inject,
+				},
+				{
+					ID:        "hindsight-retain",
+					Event:     runtime.HookEventAfterTurn,
+					MCPURL:    hookURL,
+					ToolName:  "retain",
+					TimeoutMs: runtime.DefaultHookTimeoutMs,
+					FailOpen:  &failOpen,
+				},
+			},
+		}
+	}
+
+	rows, err := a.Pool.Query(ctx, `SELECT id::text FROM orgs ORDER BY created_at ASC`)
+	if err != nil {
+		return
+	}
+	var orgIDs []string
+	for rows.Next() {
+		var oid string
+		if rows.Scan(&oid) == nil && oid != "" {
+			orgIDs = append(orgIDs, oid)
+		}
+	}
+	rows.Close()
+
+	for _, oid := range orgIDs {
+		_, err := a.RuntimeStore.EnsureDefaultProfile(ctx, oid, runtime.ProfileRow{
+			Slug:             "default",
+			Label:            "Guild Assistant",
+			Description:      "Default workspace execution profile",
+			HarnessID:        defaultHarnessID,
+			ModelRoute:       strings.TrimSpace(sub.DefaultModelRoute),
+			EgressProfile:    runtime.EgressProfileConfig{Name: "guild-gateway-only"},
+			HooksConfig:      hooksCfg,
+			SubagentPolicy:   runtime.SubagentPolicy{Enabled: true}.Normalized(),
+			AvailableInWork:  true,
+			IsDefaultThread:  true,
+			IsDefaultRoutine: true,
+		})
+		if err != nil {
+			a.logger.Warn("failed to ensure default profile for org", "org_id", oid, "err", err)
+		}
+	}
+}
+
+// Close gracefully stops background loops, unsubscribes live feeds, waits for runtime observers,
+// closes owned Substrate gRPC connections, and drains telemetry.
 func (a *App) Close(ctx context.Context) {
 	a.bgMu.Lock()
 	cancel := a.bgCancel
@@ -881,10 +1117,13 @@ func (a *App) Close(ctx context.Context) {
 	if a.Feed != nil {
 		a.Feed.Close()
 	}
-	if a.KagentRuntime != nil {
-		a.KagentRuntime.Close()
+	if a.Runtime != nil {
+		_ = a.Runtime.Close()
 	}
 	a.bgWG.Wait()
+	if a.ownsSubstrate && a.SubstrateManager != nil {
+		_ = a.SubstrateManager.Close()
+	}
 	if a.ownsNotify && a.NotifyHub != nil {
 		a.NotifyHub.Close()
 	}
@@ -924,26 +1163,4 @@ func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(w, r)
 	})
-}
-
-type mcpCatalogLister struct {
-	client *mcp.Client
-}
-
-func (l mcpCatalogLister) ListCatalogTools(ctx context.Context, endpointURL string, headers map[string]string) ([]kagent.CatalogTool, error) {
-	if l.client == nil {
-		return nil, nil
-	}
-	_, tools, err := l.client.ListTools(ctx, endpointURL, headers)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]kagent.CatalogTool, 0, len(tools))
-	for _, t := range tools {
-		out = append(out, kagent.CatalogTool{
-			Name:        t.Name,
-			Description: t.Description,
-		})
-	}
-	return out, nil
 }

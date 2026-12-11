@@ -112,10 +112,7 @@ func (s *Store) GetIdentity(ctx context.Context, orgID string) (*Identity, error
 		remoteImages = saved
 	}
 
-	defaultTarget := s.cfg.Kagent.PersonalAgent
-	if defaultTarget == "" {
-		defaultTarget = config.DefaultPersonalAgent
-	}
+	defaultTarget := ""
 	threadTarget := defaultTarget
 	if saved := strings.TrimSpace(kv[KVThreadKagentAgent]); saved != "" {
 		threadTarget = saved

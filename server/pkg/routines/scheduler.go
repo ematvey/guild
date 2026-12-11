@@ -342,7 +342,7 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 	lookupTurnCommand := func(occ Occurrence) (*turnCommandState, error) {
 		var tc turnCommandState
 		err := sc.pool.QueryRow(ctx,
-			`SELECT id::text, chat_id::text, status, COALESCE(kagent_task_id, '')
+			`SELECT id::text, chat_id::text, status, COALESCE(runtime_run_id, kagent_task_id, '')
 			 FROM turn_commands
 			 WHERE id = $1::uuid`,
 			occ.ID,
@@ -355,9 +355,9 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 		}
 		if occ.KagentTaskID != nil && strings.TrimSpace(*occ.KagentTaskID) != "" {
 			err = sc.pool.QueryRow(ctx,
-				`SELECT id::text, chat_id::text, status, COALESCE(kagent_task_id, '')
+				`SELECT id::text, chat_id::text, status, COALESCE(runtime_run_id, kagent_task_id, '')
 				 FROM turn_commands
-				 WHERE kagent_task_id = $1
+				 WHERE runtime_run_id = $1 OR kagent_task_id = $1
 				 LIMIT 1`,
 				strings.TrimSpace(*occ.KagentTaskID),
 			).Scan(&tc.id, &tc.chatID, &tc.status, &tc.kagentTaskID)
@@ -415,7 +415,8 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 				}
 				if _, err := sc.pool.Exec(ctx,
 					`UPDATE routine_occurrences
-					 SET kagent_task_id = COALESCE($2, kagent_task_id),
+					 SET runtime_run_id = COALESCE($2, runtime_run_id),
+					     kagent_task_id = COALESCE($2, kagent_task_id),
 					     run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
 					     lease_until = $4
 					 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $5`,
@@ -1037,6 +1038,7 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 		o, err := scanOccurrence(tx.QueryRow(ctx,
 			fmt.Sprintf(`UPDATE routine_occurrences SET
 			   status = 'succeeded',
+			   runtime_run_id = COALESCE($2, runtime_run_id),
 			   kagent_task_id = COALESCE($2, kagent_task_id),
 			   run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
 			   lease_until = NULL,
@@ -1115,6 +1117,7 @@ func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrenc
 		o, err := scanOccurrence(tx.QueryRow(ctx,
 			fmt.Sprintf(`UPDATE routine_occurrences SET
 			   status = 'failed',
+			   runtime_run_id = COALESCE($2, runtime_run_id),
 			   kagent_task_id = COALESCE($2, kagent_task_id),
 			   run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
 			   lease_until = NULL,

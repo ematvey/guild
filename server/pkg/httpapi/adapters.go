@@ -21,13 +21,14 @@ import (
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/hub"
-	"guild.dev/server/pkg/kagent"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcptools"
 	"guild.dev/server/pkg/org"
 	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/routines"
+	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/skills"
 	"guild.dev/server/pkg/threads"
 )
@@ -253,14 +254,19 @@ func (r *sessionRevokerAdapter) RevokeSessionHash(ctx context.Context, sessionHa
 
 // machineActorResolver adapts threads.ActorAuthenticator to machines.ActorResolver.
 type machineActorResolver struct {
-	auth threads.ActorAuthenticator
+	auth            threads.ActorAuthenticator
+	controlAudience string
 }
 
 func (r *machineActorResolver) ResolveActor(ctx context.Context, audience, authHeader string) (*machines.ActorIdentity, error) {
 	if r.auth == nil {
 		return nil, errors.New("actor authenticator not configured")
 	}
-	id, err := r.auth.ResolveAgentIdentity(ctx, audience, authHeader)
+	aud := r.controlAudience
+	if aud == "" {
+		aud = audience
+	}
+	id, err := r.auth.ResolveAgentIdentity(ctx, aud, authHeader)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +277,7 @@ func (r *machineActorResolver) ResolveActor(ctx context.Context, audience, authH
 	}, nil
 }
 
-// resolvedActorScope holds the verified Member and Thread owning a live kagent Actor Session.
+// resolvedActorScope holds the verified Member and Thread owning a live Actor binding.
 type resolvedActorScope struct {
 	OrgID  string
 	UserID string
@@ -291,39 +297,74 @@ func resolveActorSessionScope(
 	if pool == nil || actorAuth == nil {
 		return nil, errors.New("actor resolver not configured")
 	}
+	// Fast path: Direct-Substrate runtime.ActorAuthenticator resolves directly from actor_bindings.
+	if rtAuth, ok := actorAuth.(*runtime.ActorAuthenticator); ok {
+		binding, _, err := rtAuth.ResolveActorBinding(ctx, audience, authHeader)
+		if err != nil {
+			return nil, err
+		}
+		chatID := ""
+		if binding.ChatID != nil {
+			chatID = strings.TrimSpace(*binding.ChatID)
+		}
+		userID := ""
+		if binding.UserID != nil {
+			userID = strings.TrimSpace(*binding.UserID)
+		}
+		label := binding.Email
+		if userID != "" {
+			var uRole, uEmail, uLabel string
+			if qerr := pool.QueryRow(ctx,
+				`SELECT role, email, COALESCE(NULLIF(display_name, ''), email) FROM users WHERE id = $1::uuid`,
+				userID,
+			).Scan(&uRole, &uEmail, &uLabel); qerr == nil {
+				if binding.Role == "" {
+					binding.Role = uRole
+				}
+				if binding.Email == "" {
+					binding.Email = uEmail
+				}
+				if uLabel != "" {
+					label = uLabel
+				}
+			}
+		}
+		return &resolvedActorScope{
+			OrgID:  binding.OrgID,
+			UserID: userID,
+			ChatID: chatID,
+			Role:   binding.Role,
+			Email:  binding.Email,
+			Label:  label,
+		}, nil
+	}
+
 	id, err := actorAuth.ResolveAgentIdentity(ctx, audience, authHeader)
 	if err != nil {
 		return nil, err
 	}
-	kagentAgent := id.Namespace + "/" + id.Name
+	actorTarget := id.Namespace + "/" + id.Name
 	var scope resolvedActorScope
 	err = pool.QueryRow(ctx,
 		`SELECT c.org_id::text, c.user_id::text, c.id::text, u.role, u.email, COALESCE(NULLIF(u.display_name, ''), u.email)
 		 FROM chats c
 		 JOIN users u ON u.id = c.user_id
-		 WHERE c.kagent_session_id = $1
-		   AND (c.kagent_agent = $2 OR c.kagent_agent = $3 OR c.kagent_agent IS NULL)
-		   AND c.deleted_at IS NULL
+		 WHERE c.deleted_at IS NULL
+		   AND (
+		     (c.id::text = $1 AND (
+		       c.active_actor_name = $3
+		       OR EXISTS (
+		         SELECT 1 FROM actor_bindings ab
+		         WHERE ab.chat_id = c.id AND ab.atespace = $4 AND ab.actor_name = $3 AND ab.revoked_at IS NULL
+		       )
+		     ))
+		     OR (c.active_actor_uid = $1 AND c.active_actor_name = $3)
+		     OR (c.kagent_session_id = $1 AND (c.kagent_agent = $2 OR c.kagent_agent = $3 OR c.kagent_agent IS NULL))
+		   )
 		 ORDER BY c.created_at DESC
 		 LIMIT 1`,
-		id.SessionID, kagentAgent, id.Name,
+		id.SessionID, actorTarget, id.Name, id.Namespace,
 	).Scan(&scope.OrgID, &scope.UserID, &scope.ChatID, &scope.Role, &scope.Email, &scope.Label)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = pool.QueryRow(ctx,
-			`SELECT c.org_id::text, c.user_id::text, c.id::text, u.role, u.email, COALESCE(NULLIF(u.display_name, ''), u.email)
-			 FROM chats c
-			 JOIN users u ON u.id = c.user_id
-			 JOIN turn_commands tc ON tc.chat_id = c.id
-			 WHERE c.deleted_at IS NULL
-			   AND tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
-			   AND COALESCE((tc.payload->>'force_kagent_target')::boolean, false)
-			   AND tc.payload->>'kagent_session_id' = $1
-			   AND (tc.payload->>'kagent_target' = $2 OR tc.payload->>'kagent_target' = $3)
-			 ORDER BY tc.position DESC
-			 LIMIT 1`,
-			id.SessionID, kagentAgent, id.Name,
-		).Scan(&scope.OrgID, &scope.UserID, &scope.ChatID, &scope.Role, &scope.Email, &scope.Label)
-	}
 	if err != nil {
 		return nil, fmt.Errorf("resolve actor chat scope: %w", err)
 	}
@@ -408,7 +449,7 @@ type turnInstructionAssembler struct {
 	logger        *slog.Logger
 }
 
-func (a *turnInstructionAssembler) AssembleTurnInstructions(ctx context.Context, in kagent.TurnInstructionInput) (string, error) {
+func (a *turnInstructionAssembler) AssembleTurnInstructions(ctx context.Context, in runtime.TurnInstructionInput) (string, error) {
 	var sections []string
 
 	// Generated UI (OpenUI Lang) instructions (G03).
@@ -447,11 +488,11 @@ const (
 	routineMaxErrorBackoff = 2 * time.Second
 )
 
-// routineTaskRunner executes unattended Routine occurrences via kagent.Runtime.
+// routineTaskRunner executes unattended Routine occurrences via runtime.Runtime.
 type routineTaskRunner struct {
 	pool    *pgxpool.Pool
 	threads *threads.Store
-	runtime *kagent.Runtime
+	runtime *runtime.Runtime
 	logger  *slog.Logger
 
 	// Optional overrides for unit tests; zero values use defaults and concrete stores.
@@ -541,20 +582,13 @@ func sleepContext(ctx context.Context, d time.Duration) bool {
 func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
 	if (r.runtime == nil && (r.submitFn == nil || r.stopFn == nil)) ||
 		(r.threads == nil && (r.getCommandFn == nil || r.withdrawFn == nil)) {
-		return routines.TaskResult{}, errors.New("kagent runtime is not configured")
+		return routines.TaskResult{}, errors.New("turn runtime is not configured")
 	}
 	if req.DeliveryChatID == "" {
 		return routines.TaskResult{}, errors.New("routine delivery thread is missing")
 	}
 	if err := ctx.Err(); err != nil {
 		return routines.TaskResult{}, err
-	}
-	// Bind brand-new delivery Threads to the Routine target kagent Agent when unset.
-	if req.KagentAgent != "" && r.pool != nil {
-		_, _ = r.pool.Exec(ctx,
-			`UPDATE chats SET kagent_agent = $2 WHERE id = $1::uuid AND kagent_agent IS NULL`,
-			req.DeliveryChatID, req.KagentAgent,
-		)
 	}
 
 	messageID := req.OccurrenceID
@@ -584,7 +618,7 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 		}
 		if taskID == "" && r.pool != nil {
 			_ = r.pool.QueryRow(qCtx,
-				`SELECT COALESCE(kagent_task_id, '') FROM turn_commands WHERE id = $1::uuid`,
+				`SELECT COALESCE(runtime_run_id, kagent_task_id, '') FROM turn_commands WHERE id = $1::uuid`,
 				cmd.ID,
 			).Scan(&taskID)
 		}
@@ -753,10 +787,10 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 	}
 }
 
-// agentThreadsAdapter bridges threads.Store and kagent.Runtime into analytics Agent Thread routes.
+// agentThreadsAdapter bridges threads.Store and runtime.Runtime into analytics Agent Thread routes.
 type agentThreadsAdapter struct {
 	threads *threads.Store
-	runtime *kagent.Runtime
+	runtime *runtime.Runtime
 }
 
 func (a *agentThreadsAdapter) CreateAgentChat(ctx context.Context, orgID, userID string, title *string) (string, error) {
@@ -809,8 +843,19 @@ func (a *appApprovalAdapter) ClaimAppCallApproval(ctx context.Context, orgID, us
 		return fmt.Errorf("canonicalize app_call_function args: %w", err)
 	}
 	tag, err := a.pool.Exec(ctx,
-		`INSERT INTO kagent_dispatch_approvals (request_event_id)
-		 SELECT req.id
+		`INSERT INTO dispatch_approvals (
+		   request_event_id, org_id, chat_id, runtime_run_id, tool_name, arguments_hash, approved, consumed_at
+		 )
+		 SELECT req.id, c.org_id, c.id,
+		        (SELECT COALESCE(tc.runtime_run_id, tc.kagent_task_id)
+		         FROM turn_commands tc
+		         WHERE tc.chat_id = c.id
+		           AND tc.org_id = c.org_id
+		           AND tc.user_id = c.user_id
+		           AND tc.status IN ('running', 'submitted')
+		         ORDER BY tc.position DESC
+		         LIMIT 1),
+		        'app_call_function', $5::text, true, now()
 		 FROM thread_events req
 		 JOIN thread_events decision
 		   ON decision.chat_id = req.chat_id
@@ -818,6 +863,8 @@ func (a *appApprovalAdapter) ClaimAppCallApproval(ctx context.Context, orgID, us
 		  AND decision.payload->>'call_id' = req.payload->>'call_id'
 		  AND decision.seq > req.seq
 		 JOIN chats c ON c.id = req.chat_id
+		 LEFT JOIN dispatch_approvals existing_da
+		   ON existing_da.request_event_id = req.id
 		 WHERE req.chat_id = $3::uuid
 		   AND c.org_id = $1::uuid
 		   AND c.user_id = $2::uuid
@@ -837,17 +884,28 @@ func (a *appApprovalAdapter) ClaimAppCallApproval(ctx context.Context, orgID, us
 		       AND tc.org_id = c.org_id
 		       AND tc.user_id = c.user_id
 		       AND tc.status IN ('running', 'submitted')
-		       AND COALESCE(tc.kagent_task_id, '') <> ''
-		       AND starts_with(COALESCE(req.payload->>'call_id', ''), 'kagent:' || tc.kagent_task_id || ':')
-		       AND length(COALESCE(req.payload->>'call_id', '')) > length('kagent:' || tc.kagent_task_id || ':')
+		       AND COALESCE(tc.runtime_run_id, tc.kagent_task_id, '') <> ''
+		       AND (
+		         (COALESCE(existing_da.runtime_run_id, '') <> '' AND existing_da.runtime_run_id = COALESCE(tc.runtime_run_id, tc.kagent_task_id))
+		         OR (
+		           COALESCE(tc.kagent_task_id, '') <> ''
+		           AND starts_with(COALESCE(req.payload->>'call_id', ''), 'kagent:' || tc.kagent_task_id || ':')
+		           AND length(COALESCE(req.payload->>'call_id', '')) > length('kagent:' || tc.kagent_task_id || ':')
+		         )
+		         OR (
+		           COALESCE(tc.runtime_run_id, '') <> ''
+		           AND starts_with(COALESCE(req.payload->>'call_id', ''), 'runtime:' || tc.runtime_run_id || ':')
+		           AND length(COALESCE(req.payload->>'call_id', '')) > length('runtime:' || tc.runtime_run_id || ':')
+		         )
+		       )
 		   )
-		   AND NOT EXISTS (
-		     SELECT 1 FROM kagent_dispatch_approvals kda
-		     WHERE kda.request_event_id = req.id
-		   )
+		   AND (existing_da.request_event_id IS NULL OR existing_da.consumed_at IS NULL)
 		 ORDER BY decision.seq DESC
 		 LIMIT 1
-		 ON CONFLICT (request_event_id) DO NOTHING`,
+		 ON CONFLICT (request_event_id) DO UPDATE
+		   SET approved = true,
+		       consumed_at = now()
+		   WHERE dispatch_approvals.consumed_at IS NULL`,
 		orgID, userID, chatID, canonicalArgs, argsHash,
 	)
 	if err != nil {
@@ -1102,6 +1160,42 @@ func nonEmptyOptPtr(p *string) *string {
 	return &s
 }
 
+func buildModelRouteLookup(pool *pgxpool.Pool) runtime.ModelRouteLookup {
+	return func(ctx context.Context, orgID, modelRoute string) (*runtime.ModelRouteInfo, error) {
+		if pool == nil || !crypto.IsUUID(orgID) || strings.TrimSpace(modelRoute) == "" {
+			return nil, nil
+		}
+		var provider string
+		var ctxWindow int32
+		err := pool.QueryRow(ctx, `
+			SELECT provider, COALESCE(context_window, 0)::int
+			FROM model_routes
+			WHERE org_id = $1::uuid
+			  AND enabled = true
+			  AND (model = $2 OR alias = $2)
+			LIMIT 1
+		`, orgID, strings.TrimSpace(modelRoute)).Scan(&provider, &ctxWindow)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		proto := harnesspb.ModelProtocol_MODEL_PROTOCOL_OPENAI_CHAT
+		lp := strings.ToLower(strings.TrimSpace(provider))
+		switch {
+		case strings.Contains(lp, "anthropic"):
+			proto = harnesspb.ModelProtocol_MODEL_PROTOCOL_ANTHROPIC_MESSAGES
+		case strings.Contains(lp, "responses"):
+			proto = harnesspb.ModelProtocol_MODEL_PROTOCOL_OPENAI_RESPONSES
+		}
+		return &runtime.ModelRouteInfo{
+			Protocol:      proto,
+			ContextWindow: ctxWindow,
+		}, nil
+	}
+}
+
 func buildSnapshotProviders(
 	pool *pgxpool.Pool,
 	build BuildInfo,
@@ -1114,7 +1208,7 @@ func buildSnapshotProviders(
 	routinesStore *routines.Store,
 	analyticsStore *analytics.Store,
 	liveHub *hub.LiveHub,
-	kagentRuntime *kagent.Runtime,
+	rt *runtime.Runtime,
 	gwClient *gateway.Client,
 ) hub.SnapshotProviders {
 	return hub.SnapshotProviders{
@@ -1674,16 +1768,16 @@ func buildSnapshotProviders(
 			return runBytes, json.RawMessage("[]"), countsBytes, chatID, true, nil
 		},
 		LiveBuffers: func(chatID string) threads.LiveBuffers {
-			if kagentRuntime == nil {
+			if rt == nil {
 				return threads.LiveBuffers{}
 			}
-			return kagentRuntime.LiveBuffers(chatID)
+			return rt.LiveBuffers(chatID)
 		},
 		CompactionOpen: func(ctx context.Context, chatID string) bool {
-			if kagentRuntime == nil {
+			if rt == nil {
 				return false
 			}
-			return kagentRuntime.CompactionAvailable(ctx, chatID)
+			return rt.CompactionAvailable(ctx, chatID)
 		},
 		ServerVersion: build.Version,
 	}

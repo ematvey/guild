@@ -144,13 +144,14 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 			m["chats"] = json.RawMessage("[]")
 		}
 	case "context_usage":
+		delete(m, "session_id")
 		if _, ok := m["tokens"]; !ok {
 			m["tokens"] = json.RawMessage("null")
 		}
-		if _, ok := m["usage_model"]; !ok && f.hasNullTokens {
+		if _, ok := m["usage_model"]; !ok {
 			m["usage_model"] = json.RawMessage("null")
 		}
-		if _, ok := m["usage_model_alias"]; !ok && f.hasNullTokens {
+		if _, ok := m["usage_model_alias"]; !ok {
 			m["usage_model_alias"] = json.RawMessage("null")
 		}
 	case "live_frame":

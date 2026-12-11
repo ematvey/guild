@@ -364,11 +364,11 @@ func (h *MCPHandler) toolDefinitions(writeSurface bool) []map[string]any {
 }
 
 func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdentity) (*ActiveProjectBinding, error) {
-	kagentAgent := actor.AgentNamespace + "/" + actor.AgentName
+	actorTarget := actor.AgentNamespace + "/" + actor.AgentName
 	var b ActiveProjectBinding
 	err := h.pool.QueryRow(ctx,
 		`SELECT c.org_id::text, c.user_id::text, c.id::text, p.id::text, p.machine_id, p.folder,
-		        COALESCE(tc.kagent_task_id, ''),
+		        COALESCE(tc.runtime_run_id, tc.kagent_task_id, ''),
 		        COALESCE(
 		          tc.id IS NOT NULL AND (
 		            tc.payload->'machine_binding' = jsonb_build_object(
@@ -384,7 +384,7 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 		        ) AS write_bound
 		 FROM chats c
 		 LEFT JOIN LATERAL (
-		   SELECT tc2.id, tc2.kagent_task_id, tc2.payload, tc2.position
+		   SELECT tc2.id, tc2.runtime_run_id, tc2.kagent_task_id, tc2.payload, tc2.position
 		   FROM turn_commands tc2
 		   WHERE tc2.chat_id = c.id
 		     AND tc2.org_id = c.org_id
@@ -413,18 +413,30 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 		   ON m.machine_id = p.machine_id
 		  AND m.org_id = p.org_id
 		  AND m.user_id = p.user_id
-		 WHERE c.kagent_session_id = $1
-		   AND (c.kagent_agent = $2 OR c.kagent_agent = $3)
-		   AND c.archived_at IS NULL
+		 WHERE c.archived_at IS NULL
 		   AND c.deleted_at IS NULL
+		   AND (
+		     (c.id::text = $1 AND (
+		       c.active_actor_name = $3
+		       OR EXISTS (
+		         SELECT 1 FROM actor_bindings ab
+		         WHERE ab.chat_id = c.id
+		           AND ab.atespace = $4
+		           AND ab.actor_name = $3
+		           AND ab.revoked_at IS NULL
+		       )
+		     ))
+		     OR (c.active_actor_uid = $1 AND c.active_actor_name = $3)
+		     OR (c.kagent_session_id = $1 AND (c.kagent_agent = $2 OR c.kagent_agent = $3))
+		   )
 		 ORDER BY tc.position DESC NULLS LAST
 		 LIMIT 1`,
-		actor.SessionID, kagentAgent, actor.AgentName,
+		actor.SessionID, actorTarget, actor.AgentName, actor.AgentNamespace,
 	).Scan(&b.OrgID, &b.UserID, &b.ChatID, &b.ProjectID, &b.MachineID, &b.Folder, &b.TaskID, &b.WriteBound)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = h.pool.QueryRow(ctx,
 			`SELECT c.org_id::text, c.user_id::text, c.id::text, p.id::text, p.machine_id, p.folder,
-			        COALESCE(tc.kagent_task_id, ''),
+			        COALESCE(tc.runtime_run_id, tc.kagent_task_id, ''),
 			        COALESCE(
 			          tc.payload->'machine_binding' = jsonb_build_object(
 			            'project_id', p.id::text,
@@ -442,7 +454,7 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 			  AND tc.org_id = c.org_id
 			  AND tc.user_id = c.user_id
 			  AND tc.status = 'running'
-			  AND tc.invocation_id LIKE 'kagent:%'
+			  AND (tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%')
 			 JOIN projects p
 			   ON p.id = COALESCE(
 			        CASE
@@ -470,7 +482,7 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 			   AND (tc.payload->>'kagent_target' = $2 OR tc.payload->>'kagent_target' = $3)
 			 ORDER BY tc.position DESC
 			 LIMIT 1`,
-			actor.SessionID, kagentAgent, actor.AgentName,
+			actor.SessionID, actorTarget, actor.AgentName,
 		).Scan(&b.OrgID, &b.UserID, &b.ChatID, &b.ProjectID, &b.MachineID, &b.Folder, &b.TaskID, &b.WriteBound)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {

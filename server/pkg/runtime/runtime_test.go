@@ -727,11 +727,13 @@ func TestInteractiveHITLApprovalAndAskUser(t *testing.T) {
 	// Wait until question_request is persisted, then answer it.
 	reqID := runtime.RuntimeEventID("question:" + cmd.ID + ":q-1")
 	deadline = time.Now().Add(5 * time.Second)
+	var qPayload json.RawMessage
 	for time.Now().Before(deadline) {
 		evs, _ := f.threadsStore.ListEvents(ctx, f.orgID, chat.ID)
 		found := false
 		for _, e := range evs {
 			if e.ID == reqID {
+				qPayload = e.Event
 				found = true
 				break
 			}
@@ -740,6 +742,19 @@ func TestInteractiveHITLApprovalAndAskUser(t *testing.T) {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+	var parsedQ struct {
+		Questions []struct {
+			Question string   `json:"question"`
+			Choices  []string `json:"choices"`
+			Multiple bool     `json:"multiple"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal(qPayload, &parsedQ); err != nil || len(parsedQ.Questions) != 1 {
+		t.Fatalf("expected persisted question_request payload with 1 question, got err=%v payload=%s", err, string(qPayload))
+	}
+	if parsedQ.Questions[0].Choices == nil {
+		t.Fatalf("expected non-nil choices array in question_request payload, got: %s", string(qPayload))
 	}
 	if err := f.rt.AnswerQuestion(ctx, chat.ID, reqID, [][]string{{"staging"}}); err != nil {
 		t.Fatalf("AnswerQuestion: %v", err)

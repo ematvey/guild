@@ -1780,6 +1780,23 @@ func (s *Store) ResolvePrincipal(ctx context.Context, orgID, userID string) (*Pr
 	return info, nil
 }
 
+// IsHeadlessRun reports whether runID exists in turn_commands for orgID with kind = 'headless_run'.
+func (s *Store) IsHeadlessRun(ctx context.Context, orgID, runID string) (bool, error) {
+	if !crypto.IsUUID(orgID) || !crypto.IsUUID(runID) {
+		return false, nil
+	}
+	var isHeadless bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT kind = 'headless_run'
+		FROM turn_commands
+		WHERE id = $1::uuid AND org_id = $2::uuid
+	`, runID, orgID).Scan(&isHeadless)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return isHeadless, err
+}
+
 // GetRunSummary loads a HeadlessRunView by runID (matching turn_commands.id / agent_runs.id) for orgID.
 func (s *Store) GetRunSummary(ctx context.Context, orgID, runID string) (*HeadlessRunView, string, error) {
 	var view HeadlessRunView

@@ -3,7 +3,6 @@ package integration_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,11 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"guild.dev/server/pkg/config"
+	"google.golang.org/grpc"
+
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/httpapi"
-	"guild.dev/server/pkg/kagent"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/testutil"
 )
@@ -144,11 +144,8 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 	}))
 	defer gatewayMCP.Close()
 
-	const (
-		managedTarget = "kagent/guild-managed"
-		agentNS       = "kagent"
-		agentName     = "guild-managed"
-	)
+	subEnv := newMockSubstrateEnv(t)
+	defer subEnv.Close()
 
 	type turnPlan struct {
 		callID       string
@@ -156,12 +153,10 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 		verifyReplay bool
 	}
 	type taskState struct {
-		taskID       string
-		sessionID    string
+		turnID       string
 		callID       string
 		toolArgs     map[string]any
 		verifyReplay bool
-		pausedTask   *kagent.A2ATask
 		resumed      bool
 		approved     bool
 		guildResBody string
@@ -173,14 +168,15 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 	var (
 		kMu         sync.Mutex
 		plansByText = map[string]turnPlan{}
-		tasksByID   = map[string]*taskState{}
 		taskByText  = map[string]*taskState{}
-		taskSeq     int
 		appBaseURL  string
 	)
 
-	callGuildTools := func(sessionID string, args map[string]any) (string, bool, error) {
-		jwt := makeTestActorJWT("guild-tools", sessionID, agentNS, agentName)
+	callGuildTools := func(atespace, actorName, actorUID string, args map[string]any) (string, bool, error) {
+		jwt, err := subEnv.IDP.MintActorJWT(atespace, actorName, actorUID, []string{subEnv.ControlAudience}, 10*time.Minute)
+		if err != nil {
+			return "", true, err
+		}
 		body, err := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -229,205 +225,103 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 		return text, rpcResp.Result.IsError, nil
 	}
 
-	kagentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/agent-identity/resolve" {
-			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			parts := strings.Split(tok, ".")
-			if len(parts) < 2 {
-				http.Error(w, "bad token", http.StatusUnauthorized)
-				return
+	subEnv.Harness.OnTurn = func(targetActor string, start *harnesspb.StartTurn, stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) error {
+		promptText := start.GetUserText()
+		kMu.Lock()
+		var matchedPlan *turnPlan
+		var matchedKey string
+		for k, pl := range plansByText {
+			if strings.Contains(promptText, k) {
+				cp := pl
+				matchedPlan = &cp
+				matchedKey = k
+				break
 			}
-			raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-			if err != nil {
-				http.Error(w, "bad claims", http.StatusUnauthorized)
-				return
-			}
-			var claims struct {
-				SessionID string `json:"session_id"`
-				Namespace string `json:"namespace"`
-				Agent     string `json:"agent"`
-			}
-			if err := json.Unmarshal(raw, &claims); err != nil || claims.SessionID == "" {
-				http.Error(w, "incomplete claims", http.StatusUnauthorized)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"agent":      map[string]string{"namespace": claims.Namespace, "name": claims.Agent},
-				"session_id": claims.SessionID,
-			})
-			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/sessions") {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":{"id":"sess-ok"}}`))
-			return
+		kMu.Unlock()
+		if matchedPlan == nil {
+			return fmt.Errorf("unplanned prompt: %s", promptText)
 		}
 
-		var rpc struct {
-			JSONRPC string          `json:"jsonrpc"`
-			ID      any             `json:"id"`
-			Method  string          `json:"method"`
-			Params  json.RawMessage `json:"params"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&rpc); err != nil {
-			http.Error(w, "bad json", http.StatusBadRequest)
-			return
-		}
-
-		switch rpc.Method {
-		case "GetTask":
-			var p struct {
-				ID string `json:"id"`
-			}
-			_ = json.Unmarshal(rpc.Params, &p)
-			kMu.Lock()
-			ts := tasksByID[p.ID]
-			var taskCopy *kagent.A2ATask
-			if ts != nil {
-				taskCopy = ts.pausedTask
-			}
-			kMu.Unlock()
-			if taskCopy == nil {
-				http.Error(w, "unknown task", http.StatusNotFound)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      rpc.ID,
-				"result":  taskCopy,
-			})
-			return
-
-		case "SendStreamingMessage":
-			var p struct {
-				Message kagent.A2AMessage `json:"message"`
-			}
-			_ = json.Unmarshal(rpc.Params, &p)
-
-			// Case A: Resume after HITL tool_approval_response.
-			if hitl, ok := p.Message.Metadata[kagent.ExtHITL].(map[string]any); ok && hitl["type"] == "tool_approval_response" {
-				kMu.Lock()
-				ts := tasksByID[p.Message.TaskID]
-				kMu.Unlock()
-				if ts == nil {
-					http.Error(w, "unknown resume task", http.StatusNotFound)
-					return
-				}
-				approved := false
-				if arr, ok := hitl["approvals"].([]any); ok && len(arr) > 0 {
-					if m, ok := arr[0].(map[string]any); ok {
-						approved, _ = m["approved"].(bool)
-					}
-				}
-				var guildBody string
-				var guildErr bool
-				var replayBody string
-				var replayErr bool
-				if approved {
-					var err error
-					guildBody, guildErr, err = callGuildTools(ts.sessionID, ts.toolArgs)
-					if err != nil {
-						guildErr = true
-						guildBody = err.Error()
-					}
-					if ts.verifyReplay {
-						replayBody, replayErr, _ = callGuildTools(ts.sessionID, ts.toolArgs)
-					}
-				}
-				doneTask := &kagent.A2ATask{
-					ID:        ts.taskID,
-					ContextID: ts.sessionID,
-					Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
-					Artifacts: []kagent.A2AArtifact{{
-						ArtifactID: "art-" + ts.taskID,
-						Parts:      []kagent.A2APart{{Text: fmt.Sprintf("approved=%v err=%v body=%s", approved, guildErr, guildBody)}},
-					}},
-				}
-				kMu.Lock()
-				ts.resumed = true
-				ts.approved = approved
-				ts.guildResBody = guildBody
-				ts.guildIsError = guildErr
-				ts.replayBody = replayBody
-				ts.replayIsErr = replayErr
-				ts.pausedTask = doneTask
-				kMu.Unlock()
-
-				streamSSE(w, kagent.A2AUpdate{Task: doneTask})
-				return
-			}
-
-			// Case B: Initial user message -> pause with HITL tool_approval_request for app_call_function.
-			promptText := ""
-			if len(p.Message.Parts) > 0 {
-				promptText = p.Message.Parts[0].Text
-			}
-			kMu.Lock()
-			var matchedPlan *turnPlan
-			var matchedKey string
-			for k, pl := range plansByText {
-				if strings.Contains(promptText, k) {
-					cp := pl
-					matchedPlan = &cp
-					matchedKey = k
-					break
-				}
-			}
-			if matchedPlan == nil {
-				kMu.Unlock()
-				http.Error(w, "unplanned prompt: "+promptText, http.StatusBadRequest)
-				return
-			}
-			taskSeq++
-			taskID := fmt.Sprintf("task-app-hitl-%d", taskSeq)
-			sessID := p.Message.ContextID
-			if sessID == "" {
-				sessID = fmt.Sprintf("sess-app-hitl-%d", taskSeq)
-			}
-			paused := &kagent.A2ATask{
-				ID:        taskID,
-				ContextID: sessID,
-				Status: kagent.A2ATaskStatus{
-					State: "TASK_STATE_INPUT_REQUIRED",
-					Message: &kagent.A2AMessage{
-						Role: "ROLE_AGENT",
-						Metadata: map[string]any{
-							kagent.ExtHITL: map[string]any{
-								"type": "tool_approval_request",
-								"tools": []any{
-									map[string]any{
-										"id":   matchedPlan.callID,
-										"name": "app_call_function",
-										"args": matchedPlan.toolArgs,
-									},
-								},
-							},
-						},
-					},
+		argsRaw, _ := json.Marshal(matchedPlan.toolArgs)
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: start.GetTurnId(),
+			Event: &harnesspb.ServerFrame_ApprovalRequest{
+				ApprovalRequest: &harnesspb.ApprovalRequest{
+					ApprovalId:    "appr-" + start.GetTurnId(),
+					CallId:        matchedPlan.callID,
+					ToolName:      "app_call_function",
+					ServerName:    "guild-tools",
+					ArgumentsJson: string(argsRaw),
+					Reason:        "app_function",
 				},
-			}
-			ts := &taskState{
-				taskID:       taskID,
-				sessionID:    sessID,
-				callID:       matchedPlan.callID,
-				toolArgs:     matchedPlan.toolArgs,
-				verifyReplay: matchedPlan.verifyReplay,
-				pausedTask:   paused,
-			}
-			tasksByID[taskID] = ts
-			taskByText[matchedKey] = ts
-			kMu.Unlock()
-
-			streamSSE(w, kagent.A2AUpdate{Task: paused})
-			return
-
-		default:
-			http.Error(w, "unexpected method "+rpc.Method, http.StatusBadRequest)
+			},
+		}); err != nil {
+			return err
 		}
-	}))
-	defer kagentSrv.Close()
+
+		var dec *harnesspb.ApprovalDecision
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if d := cf.GetApprovalDecision(); d != nil {
+				dec = d
+				break
+			}
+		}
+
+		atespace, actorName, _ := strings.Cut(targetActor, "/")
+		var actorUID string
+		_ = pool.QueryRow(ctx,
+			`SELECT actor_uid FROM actor_bindings WHERE atespace = $1 AND actor_name = $2 AND revoked_at IS NULL LIMIT 1`,
+			atespace, actorName,
+		).Scan(&actorUID)
+
+		var guildBody, replayBody string
+		var guildErr, replayErr bool
+		approved := dec.GetApproved()
+		if approved {
+			var err error
+			guildBody, guildErr, err = callGuildTools(atespace, actorName, actorUID, matchedPlan.toolArgs)
+			if err != nil {
+				guildErr = true
+				guildBody = err.Error()
+			}
+			if matchedPlan.verifyReplay {
+				replayBody, replayErr, _ = callGuildTools(atespace, actorName, actorUID, matchedPlan.toolArgs)
+			}
+		}
+
+		ts := &taskState{
+			turnID:       start.GetTurnId(),
+			callID:       matchedPlan.callID,
+			toolArgs:     matchedPlan.toolArgs,
+			verifyReplay: matchedPlan.verifyReplay,
+			resumed:      true,
+			approved:     approved,
+			guildResBody: guildBody,
+			guildIsError: guildErr,
+			replayBody:   replayBody,
+			replayIsErr:  replayErr,
+		}
+		kMu.Lock()
+		taskByText[matchedKey] = ts
+		kMu.Unlock()
+
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: start.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: fmt.Sprintf("approved=%v err=%v body=%s", approved, guildErr, guildBody),
+				},
+			},
+		})
+	}
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
 	defer notifyHub.Close()
@@ -437,23 +331,18 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 		t.Fatalf("MasterKeyBytes: %v", err)
 	}
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
-	cfg.Kagent.URL = kagentSrv.URL
-	cfg.Kagent.PersonalAgent = managedTarget
-	cfg.Kagent.ManagedAgent = &config.ManagedAgentConfig{
-		Target:     managedTarget,
-		GuildTools: "guild-tools",
-	}
 	cfg.MCPGatewayURL = gatewayMCP.URL
 	cfg.MCPAllowPrivate = true
 
+	appOpts := append(subEnv.AppOptions(), httpapi.WithNotifyHub(notifyHub))
 	app := httpapi.NewApp(
 		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-test", Commit: "0123456"},
+		httpapi.BuildInfo{Version: "0.9.0-test", Commit: "0123456"},
 		pool,
 		s3.NewMemoryStore(),
 		masterKey,
 		nil,
-		httpapi.WithNotifyHub(notifyHub),
+		appOpts...,
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
 		t.Fatalf("EnsureDefaultOrg: %v", err)
@@ -473,6 +362,12 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusFound || token == "" {
 		t.Fatalf("OIDC login failed: status=%d body=%s", resp.StatusCode, body)
 	}
+	st, me := doJSON(t, http.MethodGet, srv.URL+"/api/v1/auth/me", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /auth/me: %d %v", st, me)
+	}
+	orgID := me["org_id"].(string)
+	userID := me["id"].(string)
 
 	// Create a bootstrap Thread to publish our CRM App through guild-tools.
 	st, seedChat := doJSON(t, http.MethodPost, srv.URL+"/api/v1/threads", token, map[string]any{"title": "CRM App Seed"})
@@ -480,15 +375,23 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 		t.Fatalf("create seed thread: %d %v", st, seedChat)
 	}
 	seedChatID := seedChat["id"].(string)
-	const seedSessID = "sess-seed-app-publish"
+	seedActorUID := crypto.UUIDv7()
+	const seedActorName = "seed-app-actor"
 	if _, err := pool.Exec(ctx,
-		`UPDATE chats SET kagent_agent = $2, kagent_session_id = $3 WHERE id = $1::uuid`,
-		seedChatID, managedTarget, seedSessID,
+		`INSERT INTO actor_bindings (actor_uid, atespace, actor_name, org_id, user_id, principal_kind, email, role, chat_id)
+		 VALUES ($1, 'guild', $2, $3::uuid, $4::uuid, 'human', 'alice@example.com', 'member', $5::uuid)`,
+		seedActorUID, seedActorName, orgID, userID, seedChatID,
 	); err != nil {
-		t.Fatalf("bind seed chat session: %v", err)
+		t.Fatalf("insert seed actor_bindings: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE chats SET active_actor_uid = $2, active_actor_name = $3 WHERE id = $1::uuid`,
+		seedChatID, seedActorUID, seedActorName,
+	); err != nil {
+		t.Fatalf("bind seed chat actor: %v", err)
 	}
 
-	seedJWT := makeTestActorJWT("guild-tools", seedSessID, agentNS, agentName)
+	seedJWT := subEnv.MintActorJWT(t, "guild", seedActorName, seedActorUID)
 	// 0. Publishing write or always_ask tools into an App MUST be rejected (safe-tools-only invariant).
 	unsafePubRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", seedJWT, "tools/call", map[string]any{
 		"name": "app_publish",

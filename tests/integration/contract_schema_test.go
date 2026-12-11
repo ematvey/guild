@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/httpapi"
@@ -367,8 +366,8 @@ func TestProtocolSchemaContracts(t *testing.T) {
 	})
 	defer oidcSrv.Close()
 
-	a2a := newMockA2AServer()
-	defer a2a.Close()
+	subEnv := newMockSubstrateEnv(t)
+	defer subEnv.Close()
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
 	defer notifyHub.Close()
@@ -376,28 +375,21 @@ func TestProtocolSchemaContracts(t *testing.T) {
 	var srv *httptest.Server
 	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
-	cfg.Kagent.URL = a2a.Srv.URL
-	cfg.Kagent.PersonalAgent = "kagent/guild-managed"
-	cfg.Kagent.ManagedAgent = &config.ManagedAgentConfig{
-		Target:                "kagent/guild-managed",
-		Harness:               "adk-hooks",
-		ModelConfig:           "platform-model",
-		GuildTools:            "guild-tools",
-		OrganizationMCPServer: "org-mcp",
-	}
 
+	appOpts := append(subEnv.AppOptions(),
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
+		httpapi.WithPushSender(&noopPushSender{}),
+		httpapi.WithRoutinePollInterval(30*time.Second),
+	)
 	app := httpapi.NewApp(
 		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-contract", Commit: "01234567"},
+		httpapi.BuildInfo{Version: "0.9.0-contract", Commit: "01234567"},
 		pool,
 		objStore,
 		masterKey,
 		nil,
-		httpapi.WithNotifyHub(notifyHub),
-		httpapi.WithK8sManager(newRichMockK8sRegistry()),
-		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
-		httpapi.WithPushSender(&noopPushSender{}),
-		httpapi.WithRoutinePollInterval(30*time.Second),
+		appOpts...,
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
 		t.Fatalf("EnsureDefaultOrg: %v", err)
@@ -584,22 +576,18 @@ func TestProtocolSchemaContracts(t *testing.T) {
 			assertDef(t, fmt.Sprintf("GET /api/v1/threads/{id}/events[%d]", i), "rest.schema.json", "ThreadEventRow", ev)
 		}
 
-		// Control Center kagent registry, managed-assistant, org, and usage endpoints return 200 with non-null arrays.
-		reg := getJSON(t, "/api/v1/control/org/assistant-registry").(map[string]any)
-		for _, arrField := range []string{"agents", "harnesses", "modelConfigs"} {
-			if _, ok := reg[arrField].([]any); !ok {
-				t.Errorf("GET /api/v1/control/org/assistant-registry.%s: want JSON array, got %T", arrField, reg[arrField])
-			}
+		// Control Center v0.9 Direct-Substrate harnesses, profiles, org, and usage endpoints return 200 with non-null arrays.
+		harnessesBody := getJSON(t, "/api/v1/control/org/harnesses").(map[string]any)
+		if hList, ok := harnessesBody["harnesses"].([]any); !ok || len(hList) == 0 {
+			t.Errorf("GET /api/v1/control/org/harnesses: want non-empty harnesses array, got %v", harnessesBody)
 		}
-		inspected := getJSON(t, "/api/v1/control/org/assistant-registry/"+mockManagedAgentUID).(map[string]any)
-		for _, arrField := range []string{"guildToolServers", "guildTools", "tools", "egressPolicies", "conditions"} {
-			if _, ok := inspected[arrField].([]any); !ok {
-				t.Errorf("GET /api/v1/control/org/assistant-registry/{uid}.%s: want JSON array, got %T", arrField, inspected[arrField])
-			}
+		profilesBody := getJSON(t, "/api/v1/control/org/profiles").(map[string]any)
+		if pList, ok := profilesBody["profiles"].([]any); !ok || len(pList) == 0 {
+			t.Errorf("GET /api/v1/control/org/profiles: want non-empty profiles array, got %v", profilesBody)
 		}
-		managed := getJSON(t, "/api/v1/control/org/managed-assistant").(map[string]any)
-		if enabled, _ := managed["enabled"].(bool); !enabled {
-			t.Errorf("GET /api/v1/control/org/managed-assistant: want enabled=true, got %v", managed)
+		workProfilesBody := getJSON(t, "/api/v1/work/profiles").(map[string]any)
+		if wpList, ok := workProfilesBody["profiles"].([]any); !ok || len(wpList) == 0 {
+			t.Errorf("GET /api/v1/work/profiles: want non-empty profiles array, got %v", workProfilesBody)
 		}
 		usageBody := getJSON(t, "/api/v1/usage?group_by=user").(map[string]any)
 		if _, ok := usageBody["rows"].([]any); !ok {

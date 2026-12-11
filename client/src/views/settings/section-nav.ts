@@ -42,6 +42,8 @@ const SECTION_DETAILS = {
   machine: null,
   workspace: null,
   usage: null,
+  profiles: entityDetailCodec,
+  harnesses: entityDetailCodec,
   "managed-assistant": null,
   "guild-agents": rowDetailCodec,
   "kagent-registry": rowDetailCodec,
@@ -65,6 +67,8 @@ export function isSettingsSection(id: string): id is SettingsSectionId {
 const ADMIN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set<SettingsSectionId>([
   "workspace",
   "usage",
+  "profiles",
+  "harnesses",
   "managed-assistant",
   "guild-agents",
   "kagent-registry",

@@ -67,47 +67,50 @@ export function QuestionCard({
         }}
       >
         <div className="max-h-[40dvh] space-y-4 overflow-y-auto overscroll-contain px-4 pb-3 sm:px-5">
-          {question.questions.map(({ question: prompt, choices, multiple }, index) => (
-            <fieldset className="min-w-0 space-y-1.5" key={index} disabled={sending || stopping}>
-              <legend className="text-sm font-medium">{prompt}</legend>
-              {choices.length === 0 ? (
-                <textarea
-                  aria-label={prompt}
-                  className="min-h-20 w-full rounded-xl border border-border bg-background/65 px-3 py-2 text-base"
-                  value={answers[index]?.[0] ?? ""}
-                  onChange={(event) => setAnswer(index, [event.currentTarget.value])}
-                />
-              ) : (
-                <div className="space-y-1.5">
-                  {choices.map((choice, i) => (
-                    <label
-                      key={i}
-                      className="flex min-h-9 cursor-pointer items-start gap-2 rounded-xl bg-background/65 px-3 py-2 text-sm transition-colors hover:bg-background has-[:checked]:bg-primary/10 has-[:checked]:ring-1 has-[:checked]:ring-primary/35"
-                    >
-                      <input
-                        className="mt-0.5 shrink-0"
-                        name={`${id}-${index}`}
-                        type={multiple ? "checkbox" : "radio"}
-                        checked={answers[index]?.includes(choice) ?? false}
-                        onChange={(event) => {
-                          const current = answers[index] ?? [];
-                          setAnswer(
-                            index,
-                            multiple
-                              ? event.currentTarget.checked
-                                ? [...current, choice]
-                                : current.filter((value) => value !== choice)
-                              : [choice],
-                          );
-                        }}
-                      />
-                      <span className="min-w-0 break-words">{choice}</span>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </fieldset>
-          ))}
+          {question.questions.map(({ question: prompt, choices, multiple }, index) => {
+            const safeChoices = Array.isArray(choices) ? choices : [];
+            return (
+              <fieldset className="min-w-0 space-y-1.5" key={index} disabled={sending || stopping}>
+                <legend className="text-sm font-medium">{prompt}</legend>
+                {safeChoices.length === 0 ? (
+                  <textarea
+                    aria-label={prompt}
+                    className="min-h-20 w-full rounded-xl border border-border bg-background/65 px-3 py-2 text-base"
+                    value={answers[index]?.[0] ?? ""}
+                    onChange={(event) => setAnswer(index, [event.currentTarget.value])}
+                  />
+                ) : (
+                  <div className="space-y-1.5">
+                    {safeChoices.map((choice, i) => (
+                      <label
+                        key={i}
+                        className="flex min-h-9 cursor-pointer items-start gap-2 rounded-xl bg-background/65 px-3 py-2 text-sm transition-colors hover:bg-background has-[:checked]:bg-primary/10 has-[:checked]:ring-1 has-[:checked]:ring-primary/35"
+                      >
+                        <input
+                          className="mt-0.5 shrink-0"
+                          name={`${id}-${index}`}
+                          type={multiple ? "checkbox" : "radio"}
+                          checked={answers[index]?.includes(choice) ?? false}
+                          onChange={(event) => {
+                            const current = answers[index] ?? [];
+                            setAnswer(
+                              index,
+                              multiple
+                                ? event.currentTarget.checked
+                                  ? [...current, choice]
+                                  : current.filter((value) => value !== choice)
+                                : [choice],
+                            );
+                          }}
+                        />
+                        <span className="min-w-0 break-words">{choice}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </fieldset>
+            );
+          })}
           {error && (
             <p role="alert" className="text-sm text-destructive">
               {error}

@@ -37,6 +37,7 @@ import { ThreadPane } from "./thread-pane";
 import { GenuiHostContext, type GenuiHost } from "../genui/actions";
 import { ThreadHeader } from "./thread-header";
 import { ThreadComposer } from "./thread-composer";
+import { SubagentsPanel } from "./components/SubagentsPanel";
 import { NotificationsOffer } from "./notifications-offer";
 import { SidebarSurface } from "./surfaces/sidebar-surface";
 import { RoutePage } from "./surfaces/route-page";
@@ -1026,6 +1027,14 @@ function ThreadView(props: ThreadProps) {
                 />
 
                 <NotificationsOffer />
+
+                <SubagentsPanel
+                  chatId={viewChatId}
+                  busy={busy}
+                  refreshSignal={subagentNodes.length}
+                  readOnly={access === "readonly"}
+                  onOpenChat={openChildChat}
+                />
 
                 <PreviewProvider value={openPreview}>
                   <GenuiHostContext.Provider value={genuiHost}>

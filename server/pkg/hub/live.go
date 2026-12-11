@@ -547,7 +547,7 @@ func (h *LiveHub) SinksOfOrg(orgID string) []*SocketSink {
 }
 
 // OnLiveDelta pushes a streaming live_frame (delta / thinking_delta) to authorized sockets viewing chatID.
-// Implements kagent.StreamSink.
+// Implements runtime.StreamSink.
 func (h *LiveHub) OnLiveDelta(chatID, commandID, kind, content string) {
 	evBytes, _ := json.Marshal(StreamEvent{Type: kind, Content: content})
 	frame := ServerFrame{
@@ -562,7 +562,7 @@ func (h *LiveHub) OnLiveDelta(chatID, commandID, kind, content string) {
 }
 
 // OnLivePhase pushes a streaming live_frame phase update to authorized sockets viewing chatID.
-// Implements kagent.StreamSink.
+// Implements runtime.StreamSink.
 func (h *LiveHub) OnLivePhase(chatID, commandID, phase string) {
 	if phase == "" {
 		return
@@ -596,7 +596,7 @@ type streamToolCompletedEvent struct {
 }
 
 // OnLiveToolStarted pushes a live_frame tool_started event to authorized sockets viewing chatID.
-// Implements kagent.StreamSink.
+// Implements runtime.StreamSink.
 func (h *LiveHub) OnLiveToolStarted(chatID, commandID, callID, name, arguments, executor string) {
 	if executor != "client" {
 		executor = "server"
@@ -620,7 +620,7 @@ func (h *LiveHub) OnLiveToolStarted(chatID, commandID, callID, name, arguments, 
 }
 
 // OnLiveToolCompleted pushes a live_frame tool_completed event to authorized sockets viewing chatID.
-// Implements kagent.StreamSink.
+// Implements runtime.StreamSink.
 func (h *LiveHub) OnLiveToolCompleted(chatID, commandID, callID, name, content string, isError bool) {
 	evBytes, _ := json.Marshal(streamToolCompletedEvent{
 		Type:    "tool_completed",
@@ -641,7 +641,7 @@ func (h *LiveHub) OnLiveToolCompleted(chatID, commandID, callID, name, content s
 }
 
 // OnLiveReset pushes an authoritative thread_state snapshot when live buffers are replaced.
-// Implements kagent.StreamSink.
+// Implements runtime.StreamSink.
 func (h *LiveHub) OnLiveReset(chatID, _ string) {
 	h.mu.RLock()
 	cb := h.OnLiveResetCallback

@@ -19,10 +19,18 @@ const (
 	DefaultS3AccessKeyID     = "minioadmin"
 	DefaultS3SecretAccessKey = "minioadmin"
 	DefaultAPIURL            = "http://localhost:8080"
-	DefaultFaroURL           = "http://host.docker.internal:12347/collect"
-	DefaultKagentURL         = "http://kagent-controller.kagent.svc.cluster.local:8083"
-	DefaultPersonalAgent     = "kagent/guild-assistant"
-	DefaultRemoteImages      = "auto"
+	DefaultFaroURL            = "http://host.docker.internal:12347/collect"
+	DefaultAtespace           = "guild"
+	DefaultWorkerPoolName     = "guild-default"
+	DefaultWorkerPoolNS       = "guild"
+	DefaultActorJWTIssuer     = "https://idp.ate-system.svc"
+	DefaultActorJWTJWKSURL    = "https://idp.ate-system.svc/openid/v1/jwks"
+	DefaultActorJWTAudience   = "guild-control"
+	DefaultGuildInternalHost  = "guild.guild.svc.cluster.local"
+	DefaultGuildInternalPort  = 8080
+	DefaultGuildGatewayHost   = "guild-gateway.guild.svc.cluster.local"
+	DefaultGuildGatewayPort   = 8081
+	DefaultRemoteImages       = "auto"
 	DefaultOIDCRolesClaim    = "realm_access.roles"
 	DefaultOIDCAdminRole     = "guild-admin"
 	DefaultOIDCGroupsClaim   = "groups"
@@ -75,45 +83,34 @@ func (o *OIDCConfig) ProviderKey() string {
 	return string(b)
 }
 
-// ManagedAgentConfig holds kagent managed Agent provisioning settings.
-type ManagedAgentConfig struct {
-	Target                string
-	Harness               string
-	ModelConfig           string
-	OrganizationMCPServer string
-	OrganizationMCPURL    string
-	MachineTools          string
-	MachineWriteTools     string
-	GuildTools            string
-	PersonalMCP           string
-	FilesPolicy           string
-	FilesOrigin           string
-}
-
 // TitleModelConfig holds optional Thread title-generation endpoint settings.
 type TitleModelConfig struct {
 	URL   string
 	Model string
 }
 
-// KagentConfig holds kagent controller, agent target, and managed agent settings.
-type KagentConfig struct {
-	URL               string
-	PersonalAgent     string
-	ManagedAgent      *ManagedAgentConfig
-	HostedFilesOrigin string
-	TitleModel        *TitleModelConfig
-	Agents            map[string]string
-}
-
-// HostedFilesOriginFor returns the hosted-files origin for a kagent agent target.
-func (k KagentConfig) HostedFilesOriginFor(agent string) string {
-	if k.ManagedAgent != nil && k.ManagedAgent.FilesOrigin != "" {
-		if agent == k.ManagedAgent.Target || strings.HasPrefix(agent, k.ManagedAgent.Target+"-") {
-			return k.ManagedAgent.FilesOrigin
-		}
-	}
-	return k.HostedFilesOrigin
+// SubstrateConfig holds Direct-Substrate control-plane, ActorJWT verification,
+// default Harness/Profile seeding, and internal service routing settings.
+type SubstrateConfig struct {
+	APIAddr                 string
+	RouterAddr              string
+	Atespace                string
+	WorkerPoolName          string
+	WorkerPoolNamespace     string
+	ClientCertFile          string
+	ServerCAFile            string
+	ActorJWTIssuer          string
+	ActorJWTJWKSURL         string
+	ActorJWTCAFile          string
+	ActorJWTAudience        string
+	DefaultGeneralImage     string
+	DefaultPrimeImage       string
+	DefaultModelRoute       string
+	DefaultHindsightHookURL string
+	GuildInternalHost       string
+	GuildInternalPort       int
+	GuildGatewayHost        string
+	GuildGatewayPort        int
 }
 
 // Config is the complete validated runtime configuration for guild-server.
@@ -157,17 +154,16 @@ type Config struct {
 	GatewayInternalKey  string
 	MCPAllowedHosts     []string
 	MCPAllowPrivate     bool
-	Kagent              KagentConfig
+	HostedFilesOrigin   string
+	TitleModel          *TitleModelConfig
+	Substrate           SubstrateConfig
 }
 
 var (
-	reMasterKey   = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	reBase64Key   = regexp.MustCompile(`^[A-Za-z0-9_-]{43,128}$`)
-	reK8sName     = regexp.MustCompile(`^[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$`)
-	reK8sEndpoint = regexp.MustCompile(`^[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?/[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$`)
-	reUUID        = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
-	reAppBinding  = regexp.MustCompile(`^[a-z0-9.-]+/[a-z0-9.-]+:[A-Za-z0-9_.-]+$`)
-	reAppTarget   = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	reMasterKey  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	reBase64Key  = regexp.MustCompile(`^[A-Za-z0-9_-]{43,128}$`)
+	reAppBinding = regexp.MustCompile(`^[a-z0-9.-]+/[a-z0-9.-]+:[A-Za-z0-9_.-]+$`)
+	reAppTarget  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 )
 
 var placeholderSecrets = map[string]struct{}{
@@ -296,7 +292,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		}
 	}
 
-	kagentCfg, err := parseKagentConfig(lookup)
+	substrateCfg, hostedFilesOrigin, titleCfg, err := parseSubstrateConfig(lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +354,9 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		GatewayInternalKey:  strings.TrimSpace(get("GUILD_GATEWAY_INTERNAL_KEY")),
 		MCPAllowedHosts:     allowedHosts,
 		MCPAllowPrivate:     get("GUILD_MCP_ALLOW_PRIVATE") == "1",
-		Kagent:              kagentCfg,
+		HostedFilesOrigin:   hostedFilesOrigin,
+		TitleModel:          titleCfg,
+		Substrate:           substrateCfg,
 	}, nil
 }
 
@@ -442,7 +440,7 @@ func parseOIDCConfig(lookup func(string) (string, bool), rolesClaim, adminRole, 
 		}
 		var parsed map[string]string
 		if err := json.Unmarshal([]byte(approvalToolsRaw), &parsed); err != nil || len(parsed) == 0 {
-			return nil, fmt.Errorf("GUILD_CORPORATE_APPROVAL_TOOLS must map kagent Agent and tool names to connector target and tool")
+			return nil, fmt.Errorf("GUILD_CORPORATE_APPROVAL_TOOLS must map runtime target and tool names to connector target and tool")
 		}
 		for k, v := range parsed {
 			if !reAppBinding.MatchString(k) || !reAppTarget.MatchString(v) {
@@ -491,104 +489,119 @@ func parseOIDCConfig(lookup func(string) (string, bool), rolesClaim, adminRole, 
 	return cfg, nil
 }
 
-func parseKagentConfig(lookup func(string) (string, bool)) (KagentConfig, error) {
+func parseSubstrateConfig(lookup func(string) (string, bool)) (SubstrateConfig, string, *TitleModelConfig, error) {
 	get := func(name string) string {
 		v, _ := lookup(name)
-		return v
+		return strings.TrimSpace(v)
 	}
-
-	rawURL := strings.TrimSpace(get("GUILD_KAGENT_URL"))
-	if rawURL == "" {
-		rawURL = DefaultKagentURL
-	}
-	kagentURL, err := parseHTTPOrigin(rawURL, "GUILD_KAGENT_URL")
-	if err != nil {
-		return KagentConfig{}, err
-	}
-
-	target := strings.TrimSpace(get("GUILD_KAGENT_MANAGED_AGENT"))
-	harness := strings.TrimSpace(get("GUILD_KAGENT_HARNESS"))
-	modelConfig := strings.TrimSpace(get("GUILD_KAGENT_MODEL_CONFIG"))
-	orgMCPServer := strings.TrimSpace(get("GUILD_KAGENT_ORGANIZATION_MCP_SERVER"))
-	orgMCPRaw := strings.TrimSpace(get("GUILD_KAGENT_ORGANIZATION_MCP_URL"))
-	if orgMCPRaw != "" {
-		u, err := url.Parse(orgMCPRaw)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return KagentConfig{}, fmt.Errorf("GUILD_KAGENT_ORGANIZATION_MCP_URL must be an HTTP(S) MCP endpoint")
-		}
-	}
-
-	var managed *ManagedAgentConfig
-	if target != "" {
-		if !reK8sEndpoint.MatchString(target) || !reK8sName.MatchString(harness) || !reK8sName.MatchString(modelConfig) || (orgMCPServer != "" && !reK8sName.MatchString(orgMCPServer)) {
-			return KagentConfig{}, fmt.Errorf("managed kagent Agent requires a namespace/name target and local Harness and ModelConfig names")
-		}
-		managed = &ManagedAgentConfig{
-			Target:                target,
-			Harness:               harness,
-			ModelConfig:           modelConfig,
-			OrganizationMCPServer: orgMCPServer,
-			OrganizationMCPURL:    orgMCPRaw,
-			MachineTools:          strings.TrimSpace(get("GUILD_KAGENT_MANAGED_MACHINE_TOOLS")),
-			MachineWriteTools:     strings.TrimSpace(get("GUILD_KAGENT_MANAGED_MACHINE_WRITE_TOOLS")),
-			GuildTools:            strings.TrimSpace(get("GUILD_KAGENT_MANAGED_GUILD_TOOLS")),
-			PersonalMCP:           strings.TrimSpace(get("GUILD_KAGENT_PERSONAL_MCP")),
-			FilesPolicy:           strings.TrimSpace(get("GUILD_KAGENT_MANAGED_FILES_POLICY")),
-			FilesOrigin:           strings.TrimSpace(get("GUILD_KAGENT_MANAGED_FILES_ORIGIN")),
-		}
-	}
-
-	personalAgent := target
-	if personalAgent == "" {
-		personalAgent = strings.TrimSpace(get("GUILD_KAGENT_PERSONAL_AGENT"))
-	}
-	if personalAgent == "" {
-		personalAgent = DefaultPersonalAgent
-	}
-	if !reK8sEndpoint.MatchString(personalAgent) {
-		return KagentConfig{}, fmt.Errorf("GUILD_KAGENT_PERSONAL_AGENT must be namespace/name")
-	}
-
-	agents := make(map[string]string)
-	if rawAgents := strings.TrimSpace(get("GUILD_KAGENT_AGENTS")); rawAgents != "" && rawAgents != "{}" {
-		if err := json.Unmarshal([]byte(rawAgents), &agents); err != nil {
-			return KagentConfig{}, fmt.Errorf("GUILD_KAGENT_AGENTS must map Guild Agent IDs to kagent namespace/name")
-		}
-		for id, ep := range agents {
-			if !reUUID.MatchString(id) || !reK8sEndpoint.MatchString(ep) {
-				return KagentConfig{}, fmt.Errorf("GUILD_KAGENT_AGENTS must map canonical Guild Agent IDs to kagent namespace/name")
+	getFirst := func(names ...string) string {
+		for _, n := range names {
+			if v := get(n); v != "" {
+				return v
 			}
 		}
+		return ""
+	}
+
+	apiAddr := getFirst("GUILD_SUBSTRATE_API_ADDR", "GUILD_SUBSTRATE_API_TARGET")
+	routerAddr := get("GUILD_SUBSTRATE_ROUTER_ADDR")
+	atespace := get("GUILD_SUBSTRATE_ATESPACE")
+	if atespace == "" {
+		atespace = DefaultAtespace
+	}
+	workerPoolName := get("GUILD_SUBSTRATE_WORKER_POOL")
+	if workerPoolName == "" {
+		workerPoolName = DefaultWorkerPoolName
+	}
+	workerPoolNS := get("GUILD_SUBSTRATE_WORKER_POOL_NS")
+	if workerPoolNS == "" {
+		workerPoolNS = DefaultWorkerPoolNS
+	}
+	clientCertFile := getFirst("GUILD_SUBSTRATE_CLIENT_CERT_FILE", "GUILD_SUBSTRATE_CREDENTIAL_BUNDLE")
+	serverCAFile := getFirst("GUILD_SUBSTRATE_SERVER_CA_FILE", "GUILD_SUBSTRATE_CA_FILE")
+
+	actorIssuer := getFirst("GUILD_ACTOR_JWT_ISSUER", "GUILD_SUBSTRATE_IDP_ISSUER")
+	if actorIssuer == "" {
+		actorIssuer = DefaultActorJWTIssuer
+	}
+	actorJWKSURL := getFirst("GUILD_ACTOR_JWT_JWKS_URL", "GUILD_SUBSTRATE_IDP_JWKS_URL")
+	if actorJWKSURL == "" {
+		actorJWKSURL = DefaultActorJWTJWKSURL
+	}
+	actorCAFile := get("GUILD_ACTOR_JWT_CA_FILE")
+	if actorCAFile == "" {
+		actorCAFile = serverCAFile
+	}
+	actorAudience := get("GUILD_ACTOR_JWT_CONTROL_AUDIENCE")
+	if actorAudience == "" {
+		actorAudience = DefaultActorJWTAudience
+	}
+
+	internalHost := get("GUILD_INTERNAL_HOST")
+	if internalHost == "" {
+		internalHost = DefaultGuildInternalHost
+	}
+	internalPort, err := positiveInt(lookup, "GUILD_INTERNAL_PORT", DefaultGuildInternalPort)
+	if err != nil {
+		return SubstrateConfig{}, "", nil, err
+	}
+	if internalPort > 65535 {
+		return SubstrateConfig{}, "", nil, fmt.Errorf("GUILD_INTERNAL_PORT must be <= 65535, got %d", internalPort)
+	}
+
+	gatewayHost := get("GUILD_GATEWAY_HOST")
+	if gatewayHost == "" {
+		gatewayHost = DefaultGuildGatewayHost
+	}
+	gatewayPort, err := positiveInt(lookup, "GUILD_GATEWAY_PORT", DefaultGuildGatewayPort)
+	if err != nil {
+		return SubstrateConfig{}, "", nil, err
+	}
+	if gatewayPort > 65535 {
+		return SubstrateConfig{}, "", nil, fmt.Errorf("GUILD_GATEWAY_PORT must be <= 65535, got %d", gatewayPort)
 	}
 
 	var hostedFilesOrigin string
-	if raw := strings.TrimSpace(get("GUILD_HOSTED_FILES_ORIGIN")); raw != "" {
+	if raw := get("GUILD_HOSTED_FILES_ORIGIN"); raw != "" {
 		hostedFilesOrigin, err = parseHTTPOrigin(raw, "GUILD_HOSTED_FILES_ORIGIN")
 		if err != nil {
-			return KagentConfig{}, err
+			return SubstrateConfig{}, "", nil, err
 		}
 	}
 
-	titleURL := strings.TrimSpace(get("GUILD_TITLE_MODEL_URL"))
-	titleModel := strings.TrimSpace(get("GUILD_TITLE_MODEL"))
+	titleURL := get("GUILD_TITLE_MODEL_URL")
+	titleModel := get("GUILD_TITLE_MODEL")
 	if (titleURL != "") != (titleModel != "") {
-		return KagentConfig{}, fmt.Errorf("title generation requires GUILD_TITLE_MODEL_URL and GUILD_TITLE_MODEL")
+		return SubstrateConfig{}, "", nil, fmt.Errorf("title generation requires GUILD_TITLE_MODEL_URL and GUILD_TITLE_MODEL")
 	}
 	var titleCfg *TitleModelConfig
 	if titleURL != "" {
 		u, err := url.Parse(titleURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return KagentConfig{}, fmt.Errorf("GUILD_TITLE_MODEL_URL must be an HTTP(S) chat-completions URL")
+			return SubstrateConfig{}, "", nil, fmt.Errorf("GUILD_TITLE_MODEL_URL must be an HTTP(S) chat-completions URL")
 		}
 		titleCfg = &TitleModelConfig{URL: u.String(), Model: titleModel}
 	}
 
-	return KagentConfig{
-		URL:               kagentURL,
-		PersonalAgent:     personalAgent,
-		ManagedAgent:      managed,
-		HostedFilesOrigin: hostedFilesOrigin,
-		TitleModel:        titleCfg,
-		Agents:            agents,
-	}, nil
+	return SubstrateConfig{
+		APIAddr:                 apiAddr,
+		RouterAddr:              routerAddr,
+		Atespace:                atespace,
+		WorkerPoolName:          workerPoolName,
+		WorkerPoolNamespace:     workerPoolNS,
+		ClientCertFile:          clientCertFile,
+		ServerCAFile:            serverCAFile,
+		ActorJWTIssuer:          actorIssuer,
+		ActorJWTJWKSURL:         actorJWKSURL,
+		ActorJWTCAFile:          actorCAFile,
+		ActorJWTAudience:        actorAudience,
+		DefaultGeneralImage:     get("GUILD_HARNESS_GENERAL_IMAGE"),
+		DefaultPrimeImage:       get("GUILD_HARNESS_PRIME_IMAGE"),
+		DefaultModelRoute:       get("GUILD_DEFAULT_MODEL_ROUTE"),
+		DefaultHindsightHookURL: get("GUILD_DEFAULT_HINDSIGHT_HOOK_URL"),
+		GuildInternalHost:       internalHost,
+		GuildInternalPort:       internalPort,
+		GuildGatewayHost:        gatewayHost,
+		GuildGatewayPort:        gatewayPort,
+	}, hostedFilesOrigin, titleCfg, nil
 }

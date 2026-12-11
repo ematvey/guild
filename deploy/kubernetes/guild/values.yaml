@@ -1,4 +1,5 @@
 image: ""
+serviceAccountName: guild-agent-manager
 secretName: guild-server
 orgName: ""
 remoteImages: auto
@@ -15,18 +16,28 @@ hostedFilesOrigin: ""
 telemetry:
   collector: ""
   captureContent: false
-kagentNamespace: kagent
-# Optional shared Gateway admission URL (e.g. http://gateway.agentgateway-system.svc.cluster.local:4007).
-# When unset, defaults to kagent-controller in kagentNamespace.
-kagentUrl: ""
-# Set false when kagent admission runs through the shared Agent Gateway instead of direct controller access.
-kagentControllerDirectIngress: true
-# Optional shared Agent Gateway endpoint for kagent admission and Actor identity resolution.
-admissionGateway:
-  name: ""
-  namespace: agentgateway-system
-  port: 4007
-substrateNamespace: ate-system
+# Direct Agent Substrate integration (ate-api-server SPIFFE mTLS, atenet-router gRPC, ate-idp-server ES256 JWKS).
+substrate:
+  enabled: false
+  namespace: ate-system
+  apiAddr: "dns:///api.ate-system.svc:443"
+  routerAddr: "atenet-router.ate-system.svc:443"
+  atespace: guild
+  actorJwtIssuer: "https://idp.ate-system.svc"
+  actorJwtJwksUrl: "https://idp.ate-system.svc/openid/v1/jwks"
+  actorJwtControlAudience: guild-control
+  actorJwtGatewayAudience: guild-gateway
+  workerPool:
+    enabled: true
+    name: guild-default
+    namespace: ""
+  harnesses:
+    generalImage: ""
+    primeImage: ""
+  defaultModelRoute: ""
+  defaultHindsightHookUrl: ""
+  # Optional namespace hosting hindsight-mcp (e.g. "memory") for NetworkPolicy egress on TCP 8080.
+  memoryNamespace: ""
 data:
   enabled: true
   # Defaults to top-level secretName when empty.
@@ -36,24 +47,6 @@ data:
 oidcEgress: []
 # Local DNS overrides for private installation services.
 hostAliases: []
-# Use an existing kagent Harness and ModelConfig in kagentNamespace.
-managedAgent:
-  enabled: false
-  harness: ""
-  modelConfig: ""
-  # Bind a company endpoint with a release-owned registration, or reference an
-  # existing kagent RemoteMCPServer when its settings are managed separately.
-  organizationMcpUrl: ""
-  organizationMcpServer: ""
-  organizationMcpAudiences: []
-  # Installation-specific NetworkPolicy egress to the Kubernetes API.
-  apiEgress: []
-  # Attach Guild's internal routes to this existing Agent Gateway listener.
-  gateway:
-    name: ""
-    namespace: agentgateway-system
-    listener: mcp
-    port: 4002
 # Semi-independent Guild Gateway pod set (Integrations, per-user OAuth 2.1, Hosted LLM Gateway).
 # Owns its own encryption key (GUILD_GATEWAY_MASTER_KEY_HEX in gateway.secretName); guild-server
 # never mounts gateway.secretName in full and only reads GUILD_GATEWAY_INTERNAL_KEY.

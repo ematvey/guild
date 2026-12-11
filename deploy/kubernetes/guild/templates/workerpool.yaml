@@ -1,0 +1,25 @@
+{{- if and .Values.substrate.enabled .Values.substrate.workerPool.enabled }}
+{{- $poolName := .Values.substrate.workerPool.name | default "guild-default" }}
+{{- $poolNS := .Values.substrate.workerPool.namespace | default .Release.Namespace }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $poolName | quote }}
+  namespace: {{ $poolNS | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: {{ $poolName | quote }}
+  namespace: {{ $poolNS | quote }}
+  labels:
+    guild.dev/worker-pool-name: {{ $poolName | quote }}
+    guild.dev/worker-pool-namespace: {{ $poolNS | quote }}
+spec:
+  serviceAccountName: {{ $poolName | quote }}
+  sandboxClasses:
+    - name: gvisor
+      configRef:
+        name: gvisor-default
+{{- end }}

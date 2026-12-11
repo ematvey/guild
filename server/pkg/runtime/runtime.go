@@ -1310,14 +1310,30 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	turn.toolAllowlist = append([]string(nil), profile.MCPPolicy.ToolAllowlist...)
 
 	// 4. Provision or reuse Substrate Actor (persisting actor_bindings inside OnCreated BEFORE egress & Resume).
+	// If an unattended Routine turn targets a different Profile than the delivery Thread's bound Profile,
+	// provision an ephemeral command-scoped Actor so the Thread's personal Actor binding stays intact
+	// and the Routine Actor's JWT binding is revoked immediately upon settlement.
 	r.setLivePhase(cmd.ChatID, cmd.ID, "starting")
-	actorUID, actorName, restoredFromTranscript, err := r.ensureThreadActor(turnCtx, binding, profile, harness, principal)
+	ephemeralRoutineActor := cmd.Unattended && binding.ProfileID != nil && *binding.ProfileID != "" && *binding.ProfileID != profile.ID
+	var actorUID, actorName string
+	var restoredFromTranscript bool
+	if ephemeralRoutineActor {
+		actorUID, actorName, err = r.provisionEphemeralActor(turnCtx, binding, profile, harness, principal, "routine")
+	} else {
+		actorUID, actorName, restoredFromTranscript, err = r.ensureThreadActor(turnCtx, binding, profile, harness, principal)
+	}
 	if err != nil {
 		r.settleTurn(r.ctx, cmd, profile, "", turnOutcome{
 			Status: "failed", RunStatus: "failed", Failed: true,
 			ErrorMessage: fmt.Sprintf("provision substrate actor: %v", err),
 		}, usageAccumulator{})
 		return
+	}
+	if ephemeralRoutineActor {
+		defer func(uid, name string) {
+			_ = r.store.RevokeActorBinding(r.ctx, uid)
+			_ = r.subMgr.DeleteActor(r.ctx, r.cfg.Atespace, name)
+		}(actorUID, actorName)
 	}
 	turn.actorUID = actorUID
 	turn.actorName = actorName
@@ -1413,6 +1429,13 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	// 8. If cancelled or failed, cascade cancellation to any active subagents before settling.
 	if outcome.Failed || outcome.Interrupted {
 		r.CancelSubagentsForChat(r.ctx, cmd.ChatID, "parent_turn_"+outcome.Status)
+	}
+
+	// 8b. Revoke ephemeral routine Actor binding BEFORE durable settlement so callers
+	// polling command completion immediately observe fail-closed JWT revocation.
+	if ephemeralRoutineActor {
+		_ = r.store.RevokeActorBinding(r.ctx, actorUID)
+		_ = r.subMgr.DeleteActor(r.ctx, r.cfg.Atespace, actorName)
 	}
 
 	// 9. Persist durable settlement (thread_events, agent_runs, usage_events, FinishCommand).
@@ -1905,7 +1928,13 @@ func (r *Runtime) handleApprovalRequest(
 		"name":        toolName,
 		"server_name": req.GetServerName(),
 		"arguments":   argsJSON,
+		"args_hash":   hashArguments(argsJSON),
 		"reason":      req.GetReason(),
+	}
+	if turn.cmd != nil && turn.cmd.MachineBinding != nil {
+		payload["project_id"] = turn.cmd.MachineBinding.ProjectID
+		payload["machine_id"] = turn.cmd.MachineBinding.MachineID
+		payload["folder_path"] = turn.cmd.MachineBinding.FolderPath
 	}
 	if turn.subagentRunID != "" {
 		payload["subagent_run_id"] = turn.subagentRunID
@@ -1956,7 +1985,7 @@ func (r *Runtime) handleApprovalRequest(
 		defer turn.unregisterApproval(pending)
 		select {
 		case dec := <-pending.ch:
-			if dec.Approved {
+			if dec.Approved && !isGuildSingleUseApprovalTool(toolName) {
 				_, _ = r.store.ClaimDispatchApproval(context.Background(), reqEventID)
 			}
 			r.setLivePhase(surfaceChatID, turn.cmd.ID, "working")
@@ -1998,10 +2027,15 @@ func (r *Runtime) handleAskUserRequest(turn *activeTurn, req *harnesspb.AskUserR
 
 	questions := make([]map[string]any, 0, len(req.GetQuestions()))
 	for _, item := range req.GetQuestions() {
+		choices := make([]string, 0, len(item.GetOptions()))
 		opts := make([]map[string]string, 0, len(item.GetOptions()))
 		for _, o := range item.GetOptions() {
+			label := o.GetLabel()
+			if label != "" {
+				choices = append(choices, label)
+			}
 			opts = append(opts, map[string]string{
-				"label":       o.GetLabel(),
+				"label":       label,
 				"description": o.GetDescription(),
 			})
 		}
@@ -2009,6 +2043,8 @@ func (r *Runtime) handleAskUserRequest(turn *activeTurn, req *harnesspb.AskUserR
 			"key":          item.GetKey(),
 			"header":       item.GetHeader(),
 			"question":     item.GetPrompt(),
+			"choices":      choices,
+			"multiple":     item.GetMultiSelect(),
 			"multi_select": item.GetMultiSelect(),
 			"options":      opts,
 		})
@@ -2244,6 +2280,70 @@ func (r *Runtime) ensureThreadActor(
 	return handle.UID, handle.Name, restored, nil
 }
 
+// provisionEphemeralActor provisions a single-turn Substrate Actor scoped to binding.ChatID
+// without modifying chats.profile_id / active_actor_uid / active_actor_name. The caller MUST
+// revoke its actor_bindings row and delete the Actor when the turn settles.
+func (r *Runtime) provisionEphemeralActor(
+	ctx context.Context,
+	binding *ChatBinding,
+	profile *ProfileRow,
+	harness *HarnessRow,
+	principal PrincipalInfo,
+	namePrefix string,
+) (actorUID, actorName string, err error) {
+	atespace := r.cfg.Atespace
+	tmplSpec := r.buildTemplateSpec(harness, profile, false)
+	tmplName, err := r.subMgr.EnsureActorTemplate(ctx, tmplSpec)
+	if err != nil {
+		return "", "", fmt.Errorf("ensure actor template: %w", err)
+	}
+	egressPolicy, err := r.buildEgressPolicy(profile)
+	if err != nil {
+		return "", "", fmt.Errorf("build egress policy: %w", err)
+	}
+	if strings.TrimSpace(namePrefix) == "" {
+		namePrefix = substrate.DefaultActorNamePrefix
+	}
+	var userPtr *string
+	if crypto.IsUUID(principal.UserID) {
+		u := principal.UserID
+		userPtr = &u
+	}
+	chatIDCopy := binding.ChatID
+	profIDCopy := profile.ID
+	var allowlist []string
+	if len(profile.MCPPolicy.ToolAllowlist) > 0 {
+		allowlist = append([]string(nil), profile.MCPPolicy.ToolAllowlist...)
+	}
+	handle, err := r.subMgr.ProvisionActor(ctx, substrate.ActorSpec{
+		Atespace:     atespace,
+		NamePrefix:   namePrefix,
+		TemplateName: tmplName,
+		EgressPolicy: egressPolicy,
+		OnCreated: func(cbCtx context.Context, h *substrate.ActorHandle) error {
+			_, cerr := r.store.CreateActorBinding(cbCtx, ActorBindingRow{
+				ActorUID:      h.UID,
+				Atespace:      h.Atespace,
+				ActorName:     h.Name,
+				OrgID:         binding.OrgID,
+				UserID:        userPtr,
+				PrincipalKind: principal.PrincipalKind,
+				Email:         principal.Email,
+				Role:          principal.Role,
+				OIDCRoles:     principal.OIDCRoles,
+				ChatID:        &chatIDCopy,
+				ProfileID:     &profIDCopy,
+				ToolAllowlist: allowlist,
+			})
+			return cerr
+		},
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return handle.UID, handle.Name, nil
+}
+
 func (r *Runtime) buildConfigureSessionRequest(
 	ctx context.Context,
 	orgID, threadID, sessionID string,
@@ -2337,16 +2437,12 @@ func (r *Runtime) persistUserMessage(ctx context.Context, cmd *AdmittedTurn, all
 	if r.threadsStore == nil {
 		return
 	}
-	payload := map[string]any{
-		"type":    "user_message",
-		"content": cmd.MemberText,
-	}
+	chips := make([]threads.MessageAttachment, 0, len(cmd.AttachmentIDs))
 	if len(cmd.AttachmentIDs) > 0 {
 		reqSet := make(map[string]struct{}, len(cmd.AttachmentIDs))
 		for _, id := range cmd.AttachmentIDs {
 			reqSet[id] = struct{}{}
 		}
-		chips := make([]threads.MessageAttachment, 0, len(cmd.AttachmentIDs))
 		for _, a := range all {
 			if _, ok := reqSet[a.ID]; ok {
 				chips = append(chips, threads.MessageAttachment{
@@ -2358,9 +2454,11 @@ func (r *Runtime) persistUserMessage(ctx context.Context, cmd *AdmittedTurn, all
 				})
 			}
 		}
-		if len(chips) > 0 {
-			payload["attachments"] = chips
-		}
+	}
+	payload := map[string]any{
+		"type":        "user_message",
+		"content":     cmd.MemberText,
+		"attachments": chips,
 	}
 	_, _, _ = r.threadsStore.AppendEvent(ctx, cmd.ChatID, cmd.ID, "user_message", payload)
 }
@@ -2449,7 +2547,7 @@ func (r *Runtime) projectAgentRunTx(
 	} else if cmd.Unattended {
 		trigger = "routine"
 	}
-	var userPtr, profPtr, actorPtr *string
+	var userPtr, profPtr, actorPtr, agentPtr, threadPtr *string
 	if crypto.IsUUID(cmd.UserID) {
 		u := cmd.UserID
 		userPtr = &u
@@ -2462,6 +2560,18 @@ func (r *Runtime) projectAgentRunTx(
 		a := actorUID
 		actorPtr = &a
 	}
+	var atThreadID, atAgentID string
+	if qerr := tx.QueryRow(ctx,
+		`SELECT id::text, agent_id::text FROM agent_threads WHERE chat_id = $1::uuid LIMIT 1`,
+		cmd.ChatID,
+	).Scan(&atThreadID, &atAgentID); qerr == nil {
+		if crypto.IsUUID(atThreadID) {
+			threadPtr = &atThreadID
+		}
+		if !cmd.Unattended && crypto.IsUUID(atAgentID) {
+			agentPtr = &atAgentID
+		}
+	}
 	startedAt := cmd.CreatedAt
 	if startedAt.IsZero() {
 		startedAt = time.Now().UTC()
@@ -2469,10 +2579,10 @@ func (r *Runtime) projectAgentRunTx(
 
 	if outcome == nil {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO agent_runs (id, org_id, chat_id, user_id, profile_id, actor_uid, subagent_run_id, trigger, status, started_at)
-			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7::uuid, $8, 'running', $9)
+			INSERT INTO agent_runs (id, org_id, chat_id, agent_id, thread_id, user_id, profile_id, actor_uid, subagent_run_id, trigger, status, started_at)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7::uuid, $8, $9::uuid, $10, 'running', $11)
 			ON CONFLICT (id) DO NOTHING
-		`, cmd.ID, cmd.OrgID, cmd.ChatID, userPtr, profPtr, actorPtr, subagentRunID, trigger, startedAt)
+		`, cmd.ID, cmd.OrgID, cmd.ChatID, agentPtr, threadPtr, userPtr, profPtr, actorPtr, subagentRunID, trigger, startedAt)
 		return err
 	}
 
@@ -2486,9 +2596,11 @@ func (r *Runtime) projectAgentRunTx(
 		errPtr = &e
 	}
 	_, err := tx.Exec(ctx, `
-		INSERT INTO agent_runs (id, org_id, chat_id, user_id, profile_id, actor_uid, subagent_run_id, trigger, status, started_at, finished_at, summary, error_message, tokens)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7::uuid, $8, $9, $10, now(), $11, $12, $13)
+		INSERT INTO agent_runs (id, org_id, chat_id, agent_id, thread_id, user_id, profile_id, actor_uid, subagent_run_id, trigger, status, started_at, finished_at, summary, error_message, tokens)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7::uuid, $8, $9::uuid, $10, $11, $12, now(), $13, $14, $15)
 		ON CONFLICT (id) DO UPDATE SET
+			agent_id = COALESCE(agent_runs.agent_id, EXCLUDED.agent_id),
+			thread_id = COALESCE(agent_runs.thread_id, EXCLUDED.thread_id),
 			profile_id = COALESCE(agent_runs.profile_id, EXCLUDED.profile_id),
 			actor_uid = COALESCE(agent_runs.actor_uid, EXCLUDED.actor_uid),
 			status = EXCLUDED.status,
@@ -2497,7 +2609,7 @@ func (r *Runtime) projectAgentRunTx(
 			error_message = COALESCE(EXCLUDED.error_message, agent_runs.error_message),
 			tokens = CASE WHEN EXCLUDED.tokens > 0 THEN EXCLUDED.tokens ELSE agent_runs.tokens END
 		WHERE agent_runs.status IN ('queued', 'running')
-	`, cmd.ID, cmd.OrgID, cmd.ChatID, userPtr, profPtr, actorPtr, subagentRunID, trigger,
+	`, cmd.ID, cmd.OrgID, cmd.ChatID, agentPtr, threadPtr, userPtr, profPtr, actorPtr, subagentRunID, trigger,
 		outcome.RunStatus, startedAt, summaryPtr, errPtr, tokens)
 	return err
 }
@@ -2638,6 +2750,11 @@ func (r *Runtime) settleTurn(
 func (r *Runtime) resolveProfileForSubmit(ctx context.Context, orgID, chatID, profileSlugOverride string, unattended bool) (*ProfileRow, error) {
 	if slug := strings.TrimSpace(profileSlugOverride); slug != "" {
 		if p, err := r.store.GetProfileBySlug(ctx, orgID, slug); err == nil && p != nil {
+			return p, nil
+		}
+	}
+	if unattended {
+		if p, err := r.store.GetDefaultRoutineProfile(ctx, orgID); err == nil && p != nil {
 			return p, nil
 		}
 	}

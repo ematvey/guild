@@ -26,8 +26,8 @@ func TestThreadSearchPreservesSourceThreadIdentity(t *testing.T) {
 		t.Fatalf("ApplyAllMigrations: %v", err)
 	}
 
-	a2a := newMockA2AServer()
-	defer a2a.Close()
+	subEnv := newMockSubstrateEnv(t)
+	defer subEnv.Close()
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
 	defer notifyHub.Close()
@@ -37,18 +37,20 @@ func TestThreadSearchPreservesSourceThreadIdentity(t *testing.T) {
 		t.Fatalf("MasterKeyBytes: %v", err)
 	}
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", nil)
-	cfg.Kagent.URL = a2a.Srv.URL
 	cfg.MCPAllowPrivate = true
 
+	opts := append(subEnv.AppOptions(),
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
+	)
 	app := httpapi.NewApp(
 		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-test", Commit: "0123456"},
+		httpapi.BuildInfo{Version: "0.9.0-test", Commit: "0123456"},
 		pool,
 		s3.NewMemoryStore(),
 		masterKey,
 		nil,
-		httpapi.WithNotifyHub(notifyHub),
-		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
+		opts...,
 	)
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
@@ -89,14 +91,21 @@ func TestThreadSearchPreservesSourceThreadIdentity(t *testing.T) {
 		t.Fatalf("create thread C: %v", err)
 	}
 
-	// Bind Alice's active kagent Actor session to Thread A.
-	aliceSessionID := crypto.UUIDv7()
-	a2a.RegisterActorSession(aliceSessionID, "kagent", "thread-assistant")
+	// Bind Alice's active Substrate Actor session to Thread A via actor_bindings.
+	aliceActorUID := crypto.UUIDv7()
+	const aliceActorName = "thread-a-actor"
 	if _, err := pool.Exec(ctx,
-		`UPDATE chats SET kagent_session_id = $2, kagent_agent = 'kagent/thread-assistant' WHERE id = $1::uuid`,
-		threadA.ID, aliceSessionID,
+		`INSERT INTO actor_bindings (actor_uid, atespace, actor_name, org_id, user_id, principal_kind, email, role, chat_id)
+		 VALUES ($1, 'guild', $2, $3::uuid, $4::uuid, 'human', 'alice@example.com', 'member', $5::uuid)`,
+		aliceActorUID, aliceActorName, orgID, aliceID, threadA.ID,
 	); err != nil {
-		t.Fatalf("bind thread A session: %v", err)
+		t.Fatalf("insert actor_bindings for thread A: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE chats SET active_actor_uid = $2, active_actor_name = $3 WHERE id = $1::uuid`,
+		threadA.ID, aliceActorUID, aliceActorName,
+	); err != nil {
+		t.Fatalf("bind thread A actor: %v", err)
 	}
 
 	const keyword = "zephyr-cutover-9412"
@@ -129,7 +138,7 @@ func TestThreadSearchPreservesSourceThreadIdentity(t *testing.T) {
 	}
 
 	endpoint := srv.URL + "/api/v1/internal/guild-tools"
-	aliceJWT := makeTestActorJWT("guild-tools", aliceSessionID, "kagent", "thread-assistant")
+	aliceJWT := subEnv.MintActorJWT(t, "guild", aliceActorName, aliceActorUID)
 
 	extractToolText := func(t *testing.T, rpcResp map[string]any) (string, bool) {
 		t.Helper()

@@ -322,8 +322,8 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 
 	jwksIssuer, jwksURL, signDirectJWT := startE2EMockJWKS(t)
 
-	a2a := harness.NewMockA2AServer()
-	defer a2a.Close()
+	subEnv := harness.NewMockSubstrateEnv(t)
+	defer subEnv.Close()
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
 	defer notifyHub.Close()
@@ -352,28 +352,27 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 	defer gwSrv.Close()
 
 	repoRoot := harness.RepoRoot()
-	k8sMock := harness.NewRichMockK8sRegistry()
 	cfg := harness.NewTestConfig(connStr, baseURL, oidcSrv)
-	cfg.Kagent.URL = a2a.Srv.URL
-	cfg.Kagent.PersonalAgent = "kagent/guild-managed"
 	cfg.GatewayURL = gwSrv.URL
 	cfg.GatewayInternalKey = internalKey
 	cfg.MCPAllowPrivate = true
 	cfg.WebDistDir = filepath.Join(repoRoot, "client", "dist")
 	cfg.ControlDistDir = filepath.Join(repoRoot, "controlcenter", "dist")
 
+	appOpts := append(subEnv.AppOptions(),
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
+		httpapi.WithPushSender(&harness.NoopPushSender{}),
+		httpapi.WithRoutinePollInterval(30*time.Second),
+	)
 	app := httpapi.NewApp(
 		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-gw-e2e", Commit: "01234567"},
+		httpapi.BuildInfo{Version: "0.9.0-gw-e2e", Commit: "01234567"},
 		pool,
 		s3.NewMemoryStore(),
 		masterKey,
 		nil,
-		httpapi.WithNotifyHub(notifyHub),
-		httpapi.WithK8sManager(k8sMock),
-		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
-		httpapi.WithPushSender(&harness.NoopPushSender{}),
-		httpapi.WithRoutinePollInterval(30*time.Second),
+		appOpts...,
 	)
 	orgID, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName)
 	if err != nil {

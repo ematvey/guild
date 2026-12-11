@@ -66,6 +66,16 @@ spec:
               value: {{ . | quote }}
             {{- end }}
             {{- end }}
+            {{- if .Values.substrate.enabled }}
+            - name: GUILD_ACTOR_JWT_ISSUER
+              value: {{ .Values.substrate.actorJwtIssuer | default "https://idp.ate-system.svc" | quote }}
+            - name: GUILD_ACTOR_JWT_JWKS_URL
+              value: {{ .Values.substrate.actorJwtJwksUrl | default "https://idp.ate-system.svc/openid/v1/jwks" | quote }}
+            - name: GUILD_ACTOR_JWT_CA_FILE
+              value: "/run/servicedns.podcert.ate.dev/trust-bundle.pem"
+            - name: GUILD_ACTOR_JWT_AUDIENCE
+              value: {{ .Values.substrate.actorJwtGatewayAudience | default "guild-gateway" | quote }}
+            {{- end }}
             - name: GUILD_MCP_ALLOW_PRIVATE
               value: {{ ternary "1" "0" (ne .Values.gateway.allowPrivateMcp false) | quote }}
             {{- with .Values.gateway.allowedHosts }}
@@ -74,10 +84,28 @@ spec:
             {{- end }}
           ports:
             - containerPort: 8081
+          {{- if .Values.substrate.enabled }}
+          volumeMounts:
+            - name: ate-service-ca
+              mountPath: /run/servicedns.podcert.ate.dev
+              readOnly: true
+          {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
               port: 8081
+      {{- if .Values.substrate.enabled }}
+      volumes:
+        - name: ate-service-ca
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem
+      {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -99,6 +127,18 @@ spec:
       ports:
         - {port: 53, protocol: UDP}
         - {port: 53, protocol: TCP}
+    {{- if .Values.substrate.enabled }}
+    {{- $ateNS := .Values.substrate.namespace | default "ate-system" }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ateNS | quote }}
+          podSelector:
+            matchLabels:
+              app: ate-idp-server
+      ports:
+        - {port: 8443, protocol: TCP}
+    {{- end }}
     - to:
         - podSelector:
             matchLabels:

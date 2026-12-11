@@ -19,12 +19,12 @@ import {
   ChevronRight,
   ChevronsUpDown,
   Cpu,
+  Layers,
   LayoutGrid,
   LogOut,
   Package,
   PanelLeft,
   Plug,
-  ScrollText,
   ShieldAlert,
 } from "lucide-react";
 import { ThemedToaster } from "@guild/ui/components/toaster";
@@ -72,12 +72,15 @@ import { IntegrationsSection } from "./integrations/IntegrationsSection";
 
 const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const APPS = { ...APPS_HOME, management: true } as const;
+
+const LEGACY_PROFILE_SECTIONS = new Set(["guild-agents", "kagent-registry", "managed-assistant"]);
+
 const SECTIONS = [
   ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
+  { id: "profiles" as const, label: "Profiles", icon: <Bot />, admin: true },
+  { id: "harnesses" as const, label: "Harnesses", icon: <Layers />, admin: true },
   { id: "integrations" as const, label: "Integrations", icon: <Plug />, admin: true },
   { id: "llm-gateway" as const, label: "Models & LLM", icon: <Cpu />, admin: true },
-  { id: "guild-agents" as const, label: "Agents", icon: <Bot />, admin: true },
-  { id: "managed-assistant" as const, label: "Shared prompt", icon: <ScrollText />, admin: true },
 ];
 
 function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut: () => void; onDemoted: () => void }) {
@@ -87,7 +90,6 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
   const workspace = useWorkspaceIdentity();
   const isMobile = useIsMobile();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [agentTitle, setAgentTitle] = useState<{ uid: string; label: string } | null>(null);
   const { route, pushRoute } = useThreadRoute({ role });
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -143,12 +145,20 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
   useEffect(refresh, [route.agents, role, refresh]);
 
   useEffect(() => {
+    // Map legacy agent/kagent bookmarks cleanly to the v0.9 Profiles section.
+    if (route.tab === "settings" && route.settingsSection && LEGACY_PROFILE_SECTIONS.has(route.settingsSection)) {
+      pushRoute(
+        { ...CHAT_ROOT, tab: "settings", settingsSection: "profiles", settingsDetail: null },
+        { replace: true },
+      );
+      return;
+    }
     const canOpenSettings = SECTIONS.some(
       ({ id, admin: restricted }) => id === route.settingsSection && (!restricted || admin),
     );
     const isAgentsDirectoryRoute = route.agents?.view === "directory" || route.agents?.view === "agent";
     if (!isControlRoute(route) || isAgentsDirectoryRoute || (route.tab === "settings" && !canOpenSettings)) {
-      pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: "guild-agents" }, { replace: true });
+      pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: "profiles" }, { replace: true });
     }
   }, [admin, pushRoute, route]);
 
@@ -171,14 +181,16 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
       ({ id, label, icon }) => ({
         label,
         icon,
-        active: route.settingsSection === id,
+        active:
+          route.settingsSection === id ||
+          (id === "profiles" && route.settingsSection !== null && LEGACY_PROFILE_SECTIONS.has(route.settingsSection)),
         destination: { tab: "settings", settingsSection: id } satisfies RoutePatch,
       }),
     );
   const groups = [
     {
-      label: "Agents",
-      items: settings(["guild-agents", "kagent-registry", "managed-assistant"]),
+      label: "Runtime",
+      items: settings(["profiles", "harnesses"]),
     },
     {
       label: "Configuration",
@@ -209,20 +221,16 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
   ];
   const activeGroup = groups.find(({ items }) => items.some(({ active }) => active));
   const activePage = activeGroup?.items.find(({ active }) => active)?.label;
-  const agentDetail = route.settingsSection === "guild-agents" ? route.settingsDetail : null;
-  const agentParts = agentDetail && agentDetail !== "new" ? agentDetail.split("/") : null;
-  const agentUid = agentParts?.[0] ?? null;
-  const agentView =
-    agentDetail === "new"
-      ? "Provision agent"
-      : agentParts?.[1] === "tools"
-        ? "Tools"
-        : agentParts?.[1] === "hooks"
-          ? "Hooks"
-          : agentUid
-            ? "Overview"
-            : null;
-  const agentName = agentUid && agentTitle?.uid === agentUid ? agentTitle.label : null;
+  const runtimeDetail =
+    route.settingsSection === "profiles" || route.settingsSection === "harnesses" ? route.settingsDetail : null;
+  const runtimeDetailLabel =
+    runtimeDetail === "new"
+      ? route.settingsSection === "harnesses"
+        ? "Register harness"
+        : "New profile"
+      : runtimeDetail
+        ? "Edit"
+        : null;
   const accountLabel = member?.display_name ?? profile.display_name ?? profile.email;
 
   const sidebar = (
@@ -320,33 +328,16 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
                   <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
                 </>
               )}
-              {agentView ? (
+              {runtimeDetailLabel && route.settingsSection ? (
                 <>
                   <a
-                    {...nav({ tab: "settings", settingsSection: "guild-agents" })}
+                    {...nav({ tab: "settings", settingsSection: route.settingsSection, settingsDetail: null })}
                     className="text-muted-foreground hover:text-foreground"
                   >
-                    Agents
+                    {activePage}
                   </a>
                   <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-                  {agentUid ? (
-                    <>
-                      <a
-                        {...nav({
-                          tab: "settings",
-                          settingsSection: "guild-agents",
-                          settingsDetail: `${agentUid}/overview`,
-                        })}
-                        className="max-w-52 truncate text-muted-foreground hover:text-foreground"
-                      >
-                        {agentName ?? "Agent"}
-                      </a>
-                      <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-                      <span className="truncate font-medium">{agentView}</span>
-                    </>
-                  ) : (
-                    <span className="truncate font-medium">{agentView}</span>
-                  )}
+                  <span className="truncate font-medium">{runtimeDetailLabel}</span>
                 </>
               ) : (
                 <span className="truncate font-medium">{activePage}</span>
@@ -377,8 +368,9 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
             )}
             {route.tab === "settings" &&
               route.settingsSection !== "integrations" &&
-              SECTIONS.some((section) => section.id === route.settingsSection && (!section.admin || admin)) && (
-                <ControlSettings route={route} pushRoute={pushRoute} onAgentTitle={setAgentTitle} />
+              (SECTIONS.some((section) => section.id === route.settingsSection && (!section.admin || admin)) ||
+                (admin && route.settingsSection !== null && LEGACY_PROFILE_SECTIONS.has(route.settingsSection))) && (
+                <ControlSettings route={route} pushRoute={pushRoute} />
               )}
           </main>
         </div>

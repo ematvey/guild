@@ -140,6 +140,8 @@ def iter_sources():
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
             for name in sorted(filenames):
+                if name.endswith(".pb.go"):
+                    continue
                 p = Path(dirpath) / name
                 if p.suffix in SOURCE_EXTS:
                     yield p

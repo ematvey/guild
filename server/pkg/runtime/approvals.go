@@ -231,6 +231,15 @@ func hashArguments(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func isGuildSingleUseApprovalTool(name string) bool {
+	switch name {
+	case "project_write", "project_edit", "project_exec", "app_call_function":
+		return true
+	default:
+		return false
+	}
+}
+
 // extractShellCommand extracts a shell command string from tool arguments JSON when present.
 func extractShellCommand(argsJSON string) string {
 	var m map[string]any

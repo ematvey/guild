@@ -1,10 +1,11 @@
 //! WorkspaceSection — Org Admin settings for workspace branding (name & logo),
-//! default kagent Agents for new Threads and Routines, and remote-image policy.
+//! default v0.9 execution profiles summary (linking to Profiles), and remote-image policy.
 //! Telemetry is always enabled and has no toggle.
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Building2, ImagePlus, Loader2, Trash2 } from "lucide-react";
+import { AlertCircle, ArrowUpRight, Bot, Building2, ImagePlus, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
@@ -13,108 +14,90 @@ import { PageHeader } from "../../../client/src/components/page-header";
 import { Field } from "../../../client/src/views/settings/components/field";
 import {
   deleteOrgLogo,
-  getAssistantRegistry,
   getOrgSettings,
   putOrgName,
   putOrgSettings,
   uploadOrgLogo,
   type OrgSettings,
-  type RegisteredAssistant,
 } from "../../../client/src/lib/api/settings";
 import { apiUrl } from "../../../client/src/lib/session";
+import { listProfiles, type ProfileRow } from "../runtime/runtime-api";
 
 const LOGO_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/svg+xml";
 const LOGO_MAX_BYTES = 2 * 1024 * 1024;
-const CUSTOM_AGENT_VALUE = "__custom__";
 
-function AgentTargetField({
-  id,
+function DefaultProfileRow({
   label,
   hint,
-  value,
-  options,
-  onChange,
+  profile,
+  onManage,
 }: {
-  id: string;
   label: string;
   hint: string;
-  value: string;
-  options: RegisteredAssistant[];
-  onChange: (value: string) => void;
+  profile: ProfileRow | undefined;
+  onManage?: (profileId: string | null) => void;
 }) {
-  const knownTargets = new Set(options.map((a) => a.target));
-  const selectValue = value !== "" && knownTargets.has(value) ? value : CUSTOM_AGENT_VALUE;
-
   return (
-    <Field label={label} hint={hint}>
-      <div className="space-y-2">
-        {options.length > 0 && (
-          <Select
-            value={selectValue}
-            onValueChange={(next) => {
-              if (next !== CUSTOM_AGENT_VALUE) onChange(next);
-            }}
-          >
-            <SelectTrigger id={`${id}-select`} className="w-full max-w-md">
-              <SelectValue placeholder="Choose a kagent Agent…" />
-            </SelectTrigger>
-            <SelectContent>
-              {options.map((agent) => (
-                <SelectItem key={agent.uid || agent.target} value={agent.target}>
-                  {agent.displayName ? `${agent.displayName} (${agent.target})` : agent.target}
-                </SelectItem>
-              ))}
-              <SelectItem value={CUSTOM_AGENT_VALUE}>Custom agent target…</SelectItem>
-            </SelectContent>
-          </Select>
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/20 px-3.5 py-3">
+      <div className="min-w-0 space-y-0.5">
+        <p className="text-xs font-medium text-muted-foreground">{label}</p>
+        {profile ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-sm font-semibold text-foreground">{profile.label || profile.slug}</span>
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+              {profile.slug}
+            </code>
+            {profile.model_route && (
+              <Badge variant="outline" className="font-mono text-2xs">
+                {profile.model_route}
+              </Badge>
+            )}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">No default profile selected</p>
         )}
-        <Input
-          id={id}
-          value={value}
-          placeholder="namespace/agent-name"
-          className="max-w-md font-mono text-sm"
-          onChange={(e) => onChange(e.target.value)}
-        />
+        <p className="text-xs text-muted-foreground">{hint}</p>
       </div>
-    </Field>
+      {onManage && (
+        <Button type="button" variant="outline" size="sm" onClick={() => onManage(profile?.id ?? null)}>
+          {profile ? "Edit profile" : "Configure"} <ArrowUpRight className="size-3.5" />
+        </Button>
+      )}
+    </div>
   );
 }
 
-export default function WorkspaceSection() {
+export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: (profileId?: string | null) => void }) {
   const [settings, setSettings] = useState<OrgSettings | null>(null);
-  const [assistants, setAssistants] = useState<RegisteredAssistant[]>([]);
+  const [profiles, setProfiles] = useState<ProfileRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [workspaceName, setWorkspaceName] = useState("");
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [logoCacheBust, setLogoCacheBust] = useState(0);
-  const [threadAgent, setThreadAgent] = useState("");
-  const [routineAgent, setRoutineAgent] = useState("");
   const [remoteImages, setRemoteImages] = useState<"auto" | "click" | "never">("auto");
 
   const [savingBrand, setSavingBrand] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [removingLogo, setRemovingLogo] = useState(false);
-  const [savingAgents, setSavingAgents] = useState(false);
+  const [savingPolicy, setSavingPolicy] = useState(false);
   const [brandError, setBrandError] = useState<string | null>(null);
-  const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [policyError, setPolicyError] = useState<string | null>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let live = true;
     setLoading(true);
     setLoadError(null);
-    Promise.all([getOrgSettings(), getAssistantRegistry().catch(() => ({ agents: [] as RegisteredAssistant[] }))])
-      .then(([org, reg]) => {
+    Promise.all([getOrgSettings(), listProfiles().catch(() => ({ profiles: [] as ProfileRow[] }))])
+      .then(([org, profs]) => {
         if (!live) return;
         setSettings(org);
         setWorkspaceName(org.workspace_name ?? "");
         setLogoUrl(org.logo_url ?? null);
-        setThreadAgent(org.thread_kagent_agent ?? "");
-        setRoutineAgent(org.routine_kagent_agent ?? "");
         setRemoteImages(org.remote_images ?? "auto");
-        setAssistants(reg.agents ?? []);
+        setProfiles(profs.profiles ?? []);
       })
       .catch((cause: unknown) => {
         if (!live) return;
@@ -185,34 +168,28 @@ export default function WorkspaceSection() {
     }
   };
 
-  const saveAgentSettings = async (event: React.FormEvent) => {
+  const savePolicy = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (savingAgents) return;
-    setSavingAgents(true);
-    setAgentsError(null);
+    if (savingPolicy) return;
+    setSavingPolicy(true);
+    setPolicyError(null);
     try {
-      const updated = await putOrgSettings({
-        thread_kagent_agent: threadAgent.trim(),
-        routine_kagent_agent: routineAgent.trim(),
-        remote_images: remoteImages,
-      });
+      const updated = await putOrgSettings({ remote_images: remoteImages });
       setSettings((prev) =>
         prev
           ? {
               ...prev,
-              thread_kagent_agent: updated.thread_kagent_agent ?? (threadAgent.trim() || null),
-              routine_kagent_agent: updated.routine_kagent_agent ?? (routineAgent.trim() || null),
               remote_images: updated.remote_images ?? remoteImages,
             }
           : prev,
       );
-      toast.success("Workspace agent settings saved");
+      toast.success("Workspace settings saved");
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : String(cause);
-      setAgentsError(msg);
+      setPolicyError(msg);
       toast.error("Could not save settings", { description: msg });
     } finally {
-      setSavingAgents(false);
+      setSavingPolicy(false);
     }
   };
 
@@ -221,7 +198,7 @@ export default function WorkspaceSection() {
       <section>
         <PageHeader
           title="Workspace"
-          description="Organization branding and default kagent Agents for Threads and Routines."
+          description="Organization branding, default execution profiles, and Work message display policy."
         />
         <div className="console-panel max-w-3xl p-5">
           <SkeletonForm />
@@ -235,7 +212,7 @@ export default function WorkspaceSection() {
       <section>
         <PageHeader
           title="Workspace"
-          description="Organization branding and default kagent Agents for Threads and Routines."
+          description="Organization branding, default execution profiles, and Work message display policy."
         />
         <div
           role="alert"
@@ -249,18 +226,16 @@ export default function WorkspaceSection() {
   }
 
   const brandDirty = workspaceName.trim() !== (settings?.workspace_name ?? "").trim();
-  const agentsDirty =
-    threadAgent.trim() !== (settings?.thread_kagent_agent ?? "") ||
-    routineAgent.trim() !== (settings?.routine_kagent_agent ?? "") ||
-    remoteImages !== (settings?.remote_images ?? "auto");
-
+  const policyDirty = remoteImages !== (settings?.remote_images ?? "auto");
+  const defaultThreadProfile = profiles.find((p) => p.is_default_thread) ?? profiles[0];
+  const defaultRoutineProfile = profiles.find((p) => p.is_default_routine) ?? defaultThreadProfile;
   const resolvedLogoSrc = logoUrl ? `${apiUrl(logoUrl)}${logoCacheBust > 0 ? `?v=${logoCacheBust}` : ""}` : null;
 
   return (
     <section className="space-y-6">
       <PageHeader
         title="Workspace"
-        description="Organization branding and default kagent Agents for Threads and Routines."
+        description="Organization branding, default execution profiles, and Work message display policy."
       />
 
       <div className="max-w-3xl space-y-6">
@@ -344,36 +319,51 @@ export default function WorkspaceSection() {
           </div>
         </form>
 
-        <form onSubmit={(e) => void saveAgentSettings(e)} className="console-panel space-y-5 p-5">
+        <div className="console-panel space-y-4 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-semibold">
+                <Bot className="size-4 text-muted-foreground" /> Default execution profiles
+              </h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Threads and Routines inherit their Harness, model route, prompt, and MCP hooks from the profiles marked
+                as default.
+              </p>
+            </div>
+            {onOpenProfiles && (
+              <Button type="button" variant="outline" size="sm" onClick={() => onOpenProfiles(null)}>
+                Manage profiles <ArrowUpRight className="size-3.5" />
+              </Button>
+            )}
+          </div>
+
+          <div className="space-y-3">
+            <DefaultProfileRow
+              label="Default Thread profile"
+              hint="Applied automatically when members start a new Thread in Work."
+              profile={defaultThreadProfile}
+              onManage={onOpenProfiles}
+            />
+            <DefaultProfileRow
+              label="Default Routine profile"
+              hint="Applied to scheduled member routines and manual Run now invocations."
+              profile={defaultRoutineProfile}
+              onManage={onOpenProfiles}
+            />
+          </div>
+        </div>
+
+        <form onSubmit={(e) => void savePolicy(e)} className="console-panel space-y-5 p-5">
           <div>
-            <h2 className="text-base font-semibold">Default kagent Agents</h2>
+            <h2 className="text-base font-semibold">Work content policy</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Choose which kagent Agents execute new Threads and recurring Routines. Members start Threads directly
-              without an Agent picker.
+              Controls how external media renders inside member Threads.
             </p>
           </div>
 
-          <AgentTargetField
-            id="thread-kagent-agent"
-            label="Default kagent Agent for new Threads"
-            hint="Used when a member starts a new Thread in Work. Existing Sessions keep their bound Agent."
-            value={threadAgent}
-            options={assistants}
-            onChange={setThreadAgent}
-          />
-
-          <AgentTargetField
-            id="routine-kagent-agent"
-            label="kagent Agent for Routines"
-            hint="Used to execute Member-owned recurring Routines on schedule and via Run now."
-            value={routineAgent}
-            options={assistants}
-            onChange={setRoutineAgent}
-          />
-
           <Field
             label="Remote images in messages"
-            hint="Controls how Work loads external image URLs embedded in Agent replies."
+            hint="Controls how Work loads external image URLs embedded in replies."
           >
             <Select
               value={remoteImages}
@@ -390,16 +380,16 @@ export default function WorkspaceSection() {
             </Select>
           </Field>
 
-          {agentsError && (
+          {policyError && (
             <p role="alert" className="text-sm text-destructive">
-              {agentsError}
+              {policyError}
             </p>
           )}
 
           <div className="flex justify-end">
-            <Button type="submit" size="sm" disabled={savingAgents || !agentsDirty}>
-              {savingAgents && <Loader2 className="animate-spin" />}
-              Save settings
+            <Button type="submit" size="sm" disabled={savingPolicy || !policyDirty}>
+              {savingPolicy && <Loader2 className="animate-spin" />}
+              Save policy
             </Button>
           </div>
         </form>

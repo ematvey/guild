@@ -131,8 +131,10 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 	}
 
 	tag, err := s.pool.Exec(ctx,
-		`INSERT INTO kagent_dispatch_approvals (request_event_id)
-		 SELECT req.id
+		`INSERT INTO dispatch_approvals (
+		   request_event_id, org_id, chat_id, runtime_run_id, tool_name, arguments_hash, approved, consumed_at
+		 )
+		 SELECT req.id, c.org_id, c.id, NULLIF($10::text, ''), $5::text, $7::text, true, now()
 		 FROM thread_events req
 		 JOIN thread_events decision
 		   ON decision.chat_id = req.chat_id
@@ -151,6 +153,8 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 		   ON m.machine_id = p.machine_id
 		  AND m.org_id = p.org_id
 		  AND m.user_id = p.user_id
+		 LEFT JOIN dispatch_approvals existing_da
+		   ON existing_da.request_event_id = req.id
 		 WHERE req.chat_id = $3::uuid
 		   AND c.org_id = $1::uuid
 		   AND c.user_id = $2::uuid
@@ -169,7 +173,9 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 		   AND COALESCE(decision.payload->>'expired', 'false') = 'false'
 		   AND (
 		     $10::text = ''
+		     OR COALESCE(existing_da.runtime_run_id, '') = $10::text
 		     OR starts_with(req.payload->>'call_id', 'kagent:' || $10::text || ':')
+		     OR starts_with(req.payload->>'call_id', 'runtime:' || $10::text || ':')
 		   )
 		   AND EXISTS (
 		     SELECT 1 FROM turn_commands tc
@@ -177,7 +183,7 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 		       AND tc.status IN ('running', 'submitted')
 		       AND tc.org_id = c.org_id
 		       AND tc.user_id = c.user_id
-		       AND ($10::text = '' OR tc.kagent_task_id = $10::text)
+		       AND ($10::text = '' OR COALESCE(tc.runtime_run_id, tc.kagent_task_id, '') = $10::text)
 		       AND (
 		         tc.payload->'machine_binding' = jsonb_build_object(
 		           'project_id', p.id::text,
@@ -189,13 +195,13 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 		         )
 		       )
 		   )
-		   AND NOT EXISTS (
-		     SELECT 1 FROM kagent_dispatch_approvals claimed
-		     WHERE claimed.request_event_id = req.id
-		   )
+		   AND (existing_da.request_event_id IS NULL OR existing_da.consumed_at IS NULL)
 		 ORDER BY req.seq ASC
 		 LIMIT 1
-		 ON CONFLICT DO NOTHING`,
+		 ON CONFLICT (request_event_id) DO UPDATE
+		   SET approved = true,
+		       consumed_at = now()
+		   WHERE dispatch_approvals.consumed_at IS NULL`,
 		claim.OrgID, claim.UserID, claim.ChatID, claim.ProjectID,
 		claim.Tool, claim.Args, argsHash, claim.MachineID, claim.FolderPath, claim.TaskID,
 	)

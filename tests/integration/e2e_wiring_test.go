@@ -58,8 +58,8 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	})
 	defer oidcSrv.Close()
 
-	a2a := newMockA2AServer()
-	defer a2a.Close()
+	subEnv := newMockSubstrateEnv(t)
+	defer subEnv.Close()
 
 	mcpUpstream, _ := newMockMCPServer()
 	defer mcpUpstream.Close()
@@ -69,31 +69,27 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 
 	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
-	cfg.Kagent.URL = a2a.Srv.URL
 	cfg.MCPGatewayURL = mcpUpstream.URL
 	cfg.MCPAllowPrivate = true
 	cfg.AllowShellTools = true
 
-	k8sMock := &mockK8sHarness{
-		CompactionByAgent: map[string]string{
-			"kagent/thread-assistant": "/compact",
-		},
-	}
 	pushSink := &noopPushSender{}
 
-	app := httpapi.NewApp(
-		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-e2e", Commit: "0123456"},
-		pool,
-		objStore,
-		masterKey,
-		nil,
+	appOpts := append(subEnv.AppOptions(),
 		httpapi.WithNotifyHub(notifyHub),
-		httpapi.WithK8sManager(k8sMock),
 		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
 		httpapi.WithPushSender(pushSink),
 		httpapi.WithPushGrace(10*time.Millisecond),
 		httpapi.WithRoutinePollInterval(5*time.Second),
+	)
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: "0.9.0-e2e", Commit: "0123456"},
+		pool,
+		objStore,
+		masterKey,
+		nil,
+		appOpts...,
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
 		t.Fatalf("EnsureDefaultOrg: %v", err)
@@ -397,25 +393,30 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 			lastSawDelta, lastSawContext, lastCompleted, statuses, framesCopy)
 	}
 
-	// Verify A2A call received thread_kagent_agent target AND combined turn-instructions/v1!
-	a2a.Mu.Lock()
-	if len(a2a.Calls) == 0 {
-		a2a.Mu.Unlock()
-		t.Fatal("expected at least 1 A2A call")
+	// Verify Harness StartTurn received combined dynamic TurnInstructions!
+	subEnv.Harness.Mu.Lock()
+	var matchedCall *int
+	for i := range subEnv.Harness.Calls {
+		if strings.Contains(subEnv.Harness.Calls[i].UserText, "deploy-checklist") {
+			idx := i
+			matchedCall = &idx
+			break
+		}
 	}
-	firstCall := a2a.Calls[0]
-	a2a.Mu.Unlock()
-	if firstCall.Target != "kagent/thread-assistant" {
-		t.Fatalf("expected thread target kagent/thread-assistant, got %q", firstCall.Target)
+	if matchedCall == nil {
+		subEnv.Harness.Mu.Unlock()
+		t.Fatalf("expected Harness StartTurn call for deploy-checklist, got %d calls", len(subEnv.Harness.Calls))
 	}
-	if !strings.Contains(firstCall.Instructions, "openui-lang") {
-		t.Fatalf("expected OpenUI prompt in turn-instructions/v1, got %q", firstCall.Instructions[:min(200, len(firstCall.Instructions))])
+	firstCall := subEnv.Harness.Calls[*matchedCall]
+	subEnv.Harness.Mu.Unlock()
+	if !strings.Contains(firstCall.TurnInstructions, "openui-lang") {
+		t.Fatalf("expected OpenUI prompt in TurnInstructions, got %q", firstCall.TurnInstructions[:min(200, len(firstCall.TurnInstructions))])
 	}
-	if !strings.Contains(firstCall.Instructions, "Deploy Checklist") {
-		t.Fatalf("expected matched Skill body in turn-instructions/v1")
+	if !strings.Contains(firstCall.TurnInstructions, "Deploy Checklist") {
+		t.Fatalf("expected matched Skill body in TurnInstructions")
 	}
-	if !strings.Contains(firstCall.Instructions, "Always verify migrations before deploying.") {
-		t.Fatalf("expected Project AGENTS.md in turn-instructions/v1")
+	if !strings.Contains(firstCall.TurnInstructions, "Always verify migrations before deploying.") {
+		t.Fatalf("expected Project AGENTS.md in TurnInstructions")
 	}
 
 	// Verify PG usage_events recorded exactly once and reflected in Control Center Activity & Usage.
@@ -444,14 +445,15 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 		t.Fatalf("expected thread %s in PG activity conversations: %v", threadID, actResp)
 	}
 
-	// Read the bound kagent session ID for Actor MCP calls.
-	var kagentSessID string
-	if err := pool.QueryRow(ctx, `SELECT kagent_session_id FROM chats WHERE id = $1`, threadID).Scan(&kagentSessID); err != nil || kagentSessID == "" {
-		t.Fatalf("expected kagent_session_id on thread, err=%v sess=%q", err, kagentSessID)
+	// Read the bound Substrate Actor UID + name for ES256 ActorJWT MCP calls.
+	var actorUID, actorName string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(active_actor_uid, ''), COALESCE(active_actor_name, '') FROM chats WHERE id = $1`, threadID).Scan(&actorUID, &actorName); err != nil || actorUID == "" || actorName == "" {
+		t.Fatalf("expected active_actor_uid/name on thread, err=%v uid=%q name=%q", err, actorUID, actorName)
 	}
 
 	// 6. Publish & call a live App function via /api/v1/internal/guild-tools + /api/v1/apps/{id}/functions/{name}!
-	guildToolsJWT := makeTestActorJWT("guild-tools", kagentSessID, "kagent", "thread-assistant")
+	actorJWT := subEnv.MintActorJWT(t, "guild", actorName, actorUID)
+	guildToolsJWT := actorJWT
 	// First verify publishing a write tool into an App is rejected (safe-tools-only invariant).
 	unsafePubRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
 		"name": "app_publish",
@@ -540,7 +542,7 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 		"name":      "thread_history",
 		"arguments": map[string]any{"limit": 10},
 	})
-	if !strings.Contains(histRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "Hello from kagent!") {
+	if !strings.Contains(histRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "Hello from guild!") {
 		t.Fatalf("expected thread_history to return assistant message: %v", histRes)
 	}
 	skillReadRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
@@ -580,11 +582,11 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	if runs, _ := listRunsResp["runs"].([]any); len(runs) == 0 || runs[0].(map[string]any)["status"] != "succeeded" {
 		t.Fatalf("expected settled routine run status=succeeded, got %v", listRunsResp)
 	}
-	a2a.Mu.Lock()
-	sawUnattendedDeny := a2a.UnattendedDeny
-	a2a.Mu.Unlock()
+	subEnv.Harness.Mu.Lock()
+	sawUnattendedDeny := subEnv.Harness.UnattendedDeny
+	subEnv.Harness.Mu.Unlock()
 	if !sawUnattendedDeny {
-		t.Fatal("expected kagent.Runtime to automatically deny HITL approval for unattended Routine run")
+		t.Fatal("expected runtime.Runtime to automatically deny HITL approval for unattended Routine run")
 	}
 
 	st, delivResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/routines/"+routineID+"/delivery-chat", token, nil)
@@ -606,7 +608,7 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	if st != http.StatusOK {
 		t.Fatalf("POST /work/mcp/servers failed: %d %v", st, mcpSrvResp)
 	}
-	personalJWT := makeTestActorJWT("guild-personal-mcp", kagentSessID, "kagent", "thread-assistant")
+	personalJWT := actorJWT
 	pmcpCall := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/personal-mcp", personalJWT, "tools/call", map[string]any{
 		"name":      "notes__echo_note",
 		"arguments": map[string]any{"note": "hello-personal-mcp"},
@@ -615,7 +617,7 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 		t.Fatalf("personal-mcp call failed: %v", pmcpCall)
 	}
 
-	machineJWT := makeTestActorJWT("guild-machine-tools", kagentSessID, "kagent", "thread-assistant")
+	machineJWT := actorJWT
 	mtCall := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/machine-tools", machineJWT, "tools/call", map[string]any{
 		"name":      "project_read",
 		"arguments": map[string]any{"path": "README.txt"},
@@ -635,11 +637,11 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	}
 
 	// 10. Exercise Stop-and-send + Remove!
-	a2a.Mu.Lock()
-	a2a.HoldBlock = make(chan struct{})
-	a2a.HoldStarted = make(chan struct{})
-	holdStarted := a2a.HoldStarted
-	a2a.Mu.Unlock()
+	subEnv.Harness.Mu.Lock()
+	subEnv.Harness.HoldBlock = make(chan struct{})
+	subEnv.Harness.HoldStarted = make(chan struct{})
+	holdStarted := subEnv.Harness.HoldStarted
+	subEnv.Harness.Mu.Unlock()
 
 	turnAID := crypto.UUIDv7()
 	turnBID := crypto.UUIDv7()
@@ -694,27 +696,27 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 		return statusA == "cancelled" && statusB == "cancelled" && statusC == "completed"
 	})
 
-	// Verify turnB was never dispatched to kagent and turnC was dispatched once.
-	a2a.Mu.Lock()
+	// Verify turnB was never dispatched to Harness and turnC was dispatched once.
+	subEnv.Harness.Mu.Lock()
 	var turnBCount, turnCCount int
-	for _, c := range a2a.Calls {
-		if strings.Contains(c.Text, "Second queued message to be removed") {
+	for _, c := range subEnv.Harness.Calls {
+		if strings.Contains(c.UserText, "Second queued message to be removed") {
 			turnBCount++
 		}
-		if strings.Contains(c.Text, "Third queued message to stop-and-send") {
+		if strings.Contains(c.UserText, "Third queued message to stop-and-send") {
 			turnCCount++
 		}
 	}
-	a2a.Mu.Unlock()
+	subEnv.Harness.Mu.Unlock()
 	if turnBCount != 0 || turnCCount != 1 {
 		t.Fatalf("unexpected dispatch counts: turnB=%d (want 0), turnC=%d (want 1)", turnBCount, turnCCount)
 	}
 
-	// Verify session continuity: thread still holds the same kagent_session_id and orgID stayed intact.
-	var finalSess string
-	_ = pool.QueryRow(ctx, `SELECT kagent_session_id FROM chats WHERE id = $1`, threadID).Scan(&finalSess)
-	if finalSess != kagentSessID {
-		t.Fatalf("expected same session %q after stop-and-send, got %q", kagentSessID, finalSess)
+	// Verify session continuity: thread still holds the same active_actor_uid and orgID stayed intact.
+	var finalActorUID string
+	_ = pool.QueryRow(ctx, `SELECT COALESCE(active_actor_uid, '') FROM chats WHERE id = $1`, threadID).Scan(&finalActorUID)
+	if finalActorUID != actorUID {
+		t.Fatalf("expected same active_actor_uid %q after stop-and-send, got %q", actorUID, finalActorUID)
 	}
 	if orgID == "" {
 		t.Fatal("missing orgID")
@@ -752,27 +754,29 @@ func TestHubAndAdapterReviewFixesE2E(t *testing.T) {
 	})
 	defer oidcSrv.Close()
 
-	a2a := newMockA2AServer()
-	defer a2a.Close()
+	subEnv := newMockSubstrateEnv(t)
+	defer subEnv.Close()
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
 	defer notifyHub.Close()
 
 	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
-	cfg.Kagent.URL = a2a.Srv.URL
 
-	app := httpapi.NewApp(
-		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-e2e", Commit: "0123456"},
-		pool,
-		s3.NewMemoryStore(),
-		masterKey,
-		nil,
+	appOpts := append(subEnv.AppOptions(),
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithPushSender(&noopPushSender{}),
 		httpapi.WithRoutinePollInterval(5*time.Second),
 		httpapi.WithWSRevalidateInterval(40*time.Millisecond),
+	)
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: "0.9.0-e2e", Commit: "0123456"},
+		pool,
+		s3.NewMemoryStore(),
+		masterKey,
+		nil,
+		appOpts...,
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
 		t.Fatalf("EnsureDefaultOrg: %v", err)
@@ -1311,29 +1315,31 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	})
 	defer oidcSrv.Close()
 
-	a2a := newMockA2AServer()
-	a2a.HoldBlock = make(chan struct{})
-	a2a.HoldStarted = make(chan struct{})
-	defer a2a.Close()
+	subEnv := newMockSubstrateEnv(t)
+	subEnv.Harness.HoldBlock = make(chan struct{})
+	subEnv.Harness.HoldStarted = make(chan struct{})
+	defer subEnv.Close()
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
 	defer notifyHub.Close()
 
 	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
-	cfg.Kagent.URL = a2a.Srv.URL
 
-	app := httpapi.NewApp(
-		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-e2e", Commit: "0123456"},
-		pool,
-		s3.NewMemoryStore(),
-		masterKey,
-		nil,
+	appOpts := append(subEnv.AppOptions(),
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithPushSender(&noopPushSender{}),
 		httpapi.WithRoutinePollInterval(5*time.Second),
 		httpapi.WithRoutineRunTimeout(350*time.Millisecond),
+	)
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: "0.9.0-e2e", Commit: "0123456"},
+		pool,
+		s3.NewMemoryStore(),
+		masterKey,
+		nil,
+		appOpts...,
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
 		t.Fatalf("EnsureDefaultOrg: %v", err)
@@ -1377,12 +1383,12 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	}
 	app.RoutinesScheduler.Wait()
 
-	// Upstream CancelTask must have been invoked and the Turn must already be settled!
-	a2a.Mu.Lock()
-	canceledCount := len(a2a.CanceledTasks)
-	a2a.Mu.Unlock()
+	// Upstream CancelTurn must have been invoked and the Turn must already be settled!
+	subEnv.Harness.Mu.Lock()
+	canceledCount := len(subEnv.Harness.CanceledTurns)
+	subEnv.Harness.Mu.Unlock()
 	if canceledCount == 0 {
-		t.Fatal("expected upstream CancelTask to be called when routine deadline expired")
+		t.Fatal("expected upstream CancelTurn to be called when routine deadline expired")
 	}
 
 	var cmdStatus string
@@ -1455,7 +1461,7 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	}
 	fr := fastRuns[0].(map[string]any)
 	fastRunID := fr["id"].(string)
-	if fr["status"] != "succeeded" || fr["trigger"] != "manual" || fr["chat_id"] != fastChatID || fr["summary"] != "Hello from kagent!" {
+	if fr["status"] != "succeeded" || fr["trigger"] != "manual" || fr["chat_id"] != fastChatID || fr["summary"] != "Hello from guild!" {
 		t.Fatalf("unexpected fast routine run record: %+v", fr)
 	}
 	st, fastDetail := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/runs/"+fastRunID, aliceTok, nil)
@@ -1549,25 +1555,27 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 	})
 	defer oidcSrv.Close()
 
-	a2a := newMockA2AServer()
-	defer a2a.Close()
+	subEnv := newMockSubstrateEnv(t)
+	defer subEnv.Close()
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
 	defer notifyHub.Close()
 
 	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
-	cfg.Kagent.URL = a2a.Srv.URL
 
+	appOpts := append(subEnv.AppOptions(),
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithPushSender(&noopPushSender{}),
+	)
 	app := httpapi.NewApp(
 		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-e2e", Commit: "0123456"},
+		httpapi.BuildInfo{Version: "0.9.0-e2e", Commit: "0123456"},
 		pool,
 		s3.NewMemoryStore(),
 		masterKey,
 		nil,
-		httpapi.WithNotifyHub(notifyHub),
-		httpapi.WithPushSender(&noopPushSender{}),
+		appOpts...,
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
 		t.Fatalf("EnsureDefaultOrg: %v", err)

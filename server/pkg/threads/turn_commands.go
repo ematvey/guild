@@ -582,7 +582,8 @@ func (s *Store) QueuedKagentChats(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
-// ActiveMemberForSession resolves the active running Turn scope for a kagent Actor session.
+// ActiveMemberForSession resolves the active running Turn scope for a verified Substrate Actor
+// (via actor_bindings / chats.active_actor_uid / chat_id) or legacy session binding.
 func (s *Store) ActiveMemberForSession(ctx context.Context, sessionID, namespace, agentName string) (*HostedFileScope, error) {
 	fullTarget := namespace + "/" + agentName
 	var scope HostedFileScope
@@ -592,9 +593,18 @@ func (s *Store) ActiveMemberForSession(ctx context.Context, sessionID, namespace
 		 FROM chats c
 		 JOIN turn_commands tc ON tc.chat_id = c.id
 		 WHERE c.deleted_at IS NULL
-		   AND tc.status = 'running' AND tc.invocation_id LIKE 'kagent:%'
+		   AND tc.status = 'running'
+		   AND (tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%')
 		   AND (
-		     (c.kagent_session_id = $1 AND (c.kagent_agent = $2 OR c.kagent_agent = $3))
+		     (c.id::text = $1 AND (
+		       c.active_actor_name = $3
+		       OR EXISTS (
+		         SELECT 1 FROM actor_bindings ab
+		         WHERE ab.chat_id = c.id AND ab.atespace = $4 AND ab.actor_name = $3 AND ab.revoked_at IS NULL
+		       )
+		     ))
+		     OR (c.active_actor_uid = $1 AND c.active_actor_name = $3)
+		     OR (c.kagent_session_id = $1 AND (c.kagent_agent = $2 OR c.kagent_agent = $3))
 		     OR (
 		       COALESCE((tc.payload->>'force_kagent_target')::boolean, false)
 		       AND tc.payload->>'kagent_session_id' = $1
@@ -602,7 +612,7 @@ func (s *Store) ActiveMemberForSession(ctx context.Context, sessionID, namespace
 		     )
 		   )
 		 ORDER BY tc.position DESC LIMIT 1`,
-		sessionID, fullTarget, agentName,
+		sessionID, fullTarget, agentName, namespace,
 	).Scan(&scope.OrgID, &scope.UserID, &scope.ChatID, &scope.CommandID, &payloadBytes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

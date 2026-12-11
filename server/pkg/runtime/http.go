@@ -20,6 +20,19 @@ type Handler struct {
 	runtime      *Runtime
 	store        *Store
 	threadsStore *threads.Store
+	skipGetRun   bool
+}
+
+// WithSkipGetRunRoute omits GET /api/v1/runs/{id} during RegisterRoutes when
+// the parent router multiplexes Headless Runs with Control Center Activity Runs.
+func (h *Handler) WithSkipGetRunRoute() *Handler {
+	h.skipGetRun = true
+	return h
+}
+
+// ServeGetRun serves GET /api/v1/runs/{id} for Headless Runs.
+func (h *Handler) ServeGetRun(w http.ResponseWriter, r *http.Request) {
+	h.handleGetRun(w, r)
 }
 
 // NewHandler constructs a runtime HTTP Handler.
@@ -76,7 +89,9 @@ func (h *Handler) RegisterRoutes(
 
 	// Headless Run API (human OIDC JWT, Guild API key, or Keycloak client_credentials workload JWT)
 	mux.Handle("POST /api/v1/runs", wrapUser(h.handleCreateRun))
-	mux.Handle("GET /api/v1/runs/{id}", wrapUser(h.handleGetRun))
+	if !h.skipGetRun {
+		mux.Handle("GET /api/v1/runs/{id}", wrapUser(h.handleGetRun))
+	}
 	mux.Handle("GET /api/v1/runs/{id}/events", wrapUser(h.handleStreamRunEvents))
 	mux.Handle("POST /api/v1/runs/{id}/steer", wrapUser(h.handleSteerRun))
 	mux.Handle("POST /api/v1/runs/{id}/cancel", wrapUser(h.handleCancelRun))

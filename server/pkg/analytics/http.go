@@ -37,6 +37,19 @@ type Handler struct {
 	turnSubmitter  AgentTurnSubmitter
 	requireUser    func(http.Handler) http.Handler
 	caller         CallerLookup
+	skipGetRun     bool
+}
+
+// WithSkipGetRunRoute omits GET /api/v1/runs/{id} during RegisterRoutes when
+// the parent router multiplexes Control Center Activity Runs with the Headless Run API.
+func (h *Handler) WithSkipGetRunRoute() *Handler {
+	h.skipGetRun = true
+	return h
+}
+
+// ServeGetRun serves GET /api/v1/runs/{id} for Activity / Control Center AgentRuns.
+func (h *Handler) ServeGetRun(w http.ResponseWriter, r *http.Request) {
+	h.handleGetRun(w, r)
 }
 
 // NewHandler creates an analytics Handler.
@@ -75,7 +88,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 	// Runs & Activity feed
 	mux.Handle("GET /api/v1/runs", h.requireUser(http.HandlerFunc(h.handleListRuns)))
-	mux.Handle("GET /api/v1/runs/{id}", h.requireUser(http.HandlerFunc(h.handleGetRun)))
+	if !h.skipGetRun {
+		mux.Handle("GET /api/v1/runs/{id}", h.requireUser(http.HandlerFunc(h.handleGetRun)))
+	}
 	mux.Handle("GET /api/v1/runs/{id}/children", h.requireUser(http.HandlerFunc(h.handleGetRunChildren)))
 	mux.Handle("GET /api/v1/activity", h.requireUser(http.HandlerFunc(h.handleActivityFeed)))
 

@@ -3,7 +3,6 @@ package integration_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,15 +13,15 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/httpapi"
-	"guild.dev/server/pkg/kagent"
 	"guild.dev/server/pkg/mcp"
-	"guild.dev/server/pkg/org"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/testutil"
-	"guild.dev/server/pkg/threads"
 )
 
 func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDeliveryThread(t *testing.T) {
@@ -44,72 +43,42 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	})
 	defer oidcSrv.Close()
 
-	const personalAgent = "kagent/personal-assistant"
-	const personalSession = "sess-personal-1"
-	const routineAgent = "kagent/routine-runner"
+	subEnv := newMockSubstrateEnv(t)
+	defer subEnv.Close()
 
-	type a2aReqRecord struct {
-		Target    string
-		ContextID string
-		Text      string
+	type turnRecord struct {
+		TargetActor string
+		TurnID      string
+		Text        string
+		Unattended  bool
 	}
-	var a2aMu sync.Mutex
-	var a2aReqs []a2aReqRecord
-	var taskSeq int
+	var turnMu sync.Mutex
+	var turnReqs []turnRecord
+	var turnSeq int
 
-	kagentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/sessions") {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":{"id":"sess-ok"}}`))
-			return
-		}
-		target := strings.TrimPrefix(r.URL.Path, "/api/a2a/")
-		target = strings.TrimPrefix(target, "/agents/")
-		target = strings.Trim(target, "/")
-
-		var rpc struct {
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&rpc); err != nil {
-			http.Error(w, "bad json", http.StatusBadRequest)
-			return
-		}
-		if rpc.Method != "SendStreamingMessage" {
-			http.Error(w, "unexpected method "+rpc.Method, http.StatusBadRequest)
-			return
-		}
-		var p struct {
-			Message kagent.A2AMessage `json:"message"`
-		}
-		_ = json.Unmarshal(rpc.Params, &p)
-		text := ""
-		if len(p.Message.Parts) > 0 {
-			text = p.Message.Parts[0].Text
-		}
-
-		a2aMu.Lock()
-		taskSeq++
-		seq := taskSeq
-		a2aReqs = append(a2aReqs, a2aReqRecord{
-			Target:    target,
-			ContextID: p.Message.ContextID,
-			Text:      text,
+	subEnv.Harness.OnTurn = func(targetActor string, start *harnesspb.StartTurn, stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) error {
+		turnMu.Lock()
+		turnSeq++
+		seq := turnSeq
+		turnReqs = append(turnReqs, turnRecord{
+			TargetActor: targetActor,
+			TurnID:      start.GetTurnId(),
+			Text:        start.GetUserText(),
+			Unattended:  start.GetUnattended(),
 		})
-		a2aMu.Unlock()
+		turnMu.Unlock()
 
-		doneTask := &kagent.A2ATask{
-			ID:        fmt.Sprintf("task-routine-e2e-%d", seq),
-			ContextID: fmt.Sprintf("sess-routine-e2e-%d", seq),
-			Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
-			Artifacts: []kagent.A2AArtifact{{
-				ArtifactID: fmt.Sprintf("art-%d", seq),
-				Parts:      []kagent.A2APart{{Text: fmt.Sprintf("Routine result #%d from %s", seq, target)}},
-			}},
-		}
-		streamSSE(w, kagent.A2AUpdate{Task: doneTask})
-	}))
-	defer kagentSrv.Close()
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: start.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: fmt.Sprintf("Routine result #%d from routine-runner", seq),
+				},
+			},
+		})
+	}
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
 	defer notifyHub.Close()
@@ -119,18 +88,19 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 		t.Fatalf("MasterKeyBytes: %v", err)
 	}
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
-	cfg.Kagent.URL = kagentSrv.URL
-	cfg.Kagent.PersonalAgent = personalAgent
 
+	appOpts := append(subEnv.AppOptions(),
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithRoutinePollInterval(5*time.Second),
+	)
 	app := httpapi.NewApp(
 		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-test", Commit: "0123456"},
+		httpapi.BuildInfo{Version: "0.9.0-test", Commit: "0123456"},
 		pool,
 		s3.NewMemoryStore(),
 		masterKey,
 		nil,
-		httpapi.WithNotifyHub(notifyHub),
-		httpapi.WithRoutinePollInterval(5*time.Second),
+		appOpts...,
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
 		t.Fatalf("EnsureDefaultOrg: %v", err)
@@ -156,16 +126,29 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	orgID := me["org_id"].(string)
 	userID := me["id"].(string)
 
-	// Configure a separate organization Routine Agent in Control Center org_kv.
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO org_kv (org_id, key, value) VALUES ($1::uuid, $2, $3)
-		 ON CONFLICT (org_id, key) DO UPDATE SET value = EXCLUDED.value`,
-		orgID, org.KVRoutineKagentAgent, routineAgent,
-	); err != nil {
-		t.Fatalf("set routine_kagent_agent: %v", err)
+	// Look up the default thread Profile and create a dedicated Routine Profile (is_default_routine=true).
+	st, profList := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/org/profiles", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /control/org/profiles failed: %d %v", st, profList)
 	}
+	defaultProf := profList["profiles"].([]any)[0].(map[string]any)
+	personalProfileID := defaultProf["id"].(string)
+	harnessID := defaultProf["harness_id"].(string)
 
-	// Create an active personal Thread already bound to personal-assistant + sess-personal-1.
+	st, createdRoutineProf := doJSON(t, http.MethodPost, srv.URL+"/api/v1/control/org/profiles", token, map[string]any{
+		"slug":               "routine-runner",
+		"display_name":       "Routine Runner",
+		"harness_id":         harnessID,
+		"model_route":        "claude-sonnet-4",
+		"system_prompt":      "You execute unattended org routines.",
+		"is_default_routine": true,
+	})
+	if st != http.StatusOK && st != http.StatusCreated {
+		t.Fatalf("POST /control/org/profiles failed: %d %v", st, createdRoutineProf)
+	}
+	routineProfileID := createdRoutineProf["id"].(string)
+
+	// Create an active personal Thread bound to personalProfileID + a personal Actor.
 	st, createdChat := doJSON(t, http.MethodPost, srv.URL+"/api/v1/threads", token, map[string]any{
 		"title": "Alice Personal Thread",
 	})
@@ -173,30 +156,20 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 		t.Fatalf("POST /threads failed: %d %v", st, createdChat)
 	}
 	personalChatID := createdChat["id"].(string)
+	personalActorUID := crypto.UUIDv7()
+	const personalActorName = "personal-actor-1"
 	if _, err := pool.Exec(ctx,
-		`UPDATE chats SET kagent_agent = $2, kagent_session_id = $3 WHERE id = $1::uuid`,
-		personalChatID, personalAgent, personalSession,
+		`INSERT INTO actor_bindings (actor_uid, atespace, actor_name, org_id, user_id, principal_kind, email, role, chat_id, profile_id)
+		 VALUES ($1, 'guild', $2, $3::uuid, $4::uuid, 'human', 'alice@example.com', 'admin', $5::uuid, $6::uuid)`,
+		personalActorUID, personalActorName, orgID, userID, personalChatID, personalProfileID,
 	); err != nil {
-		t.Fatalf("bind personal chat session: %v", err)
-	}
-	personalAgentID := threads.KagentEventID("hosted-agent:" + orgID + ":" + personalAgent)
-	routineAgentID := threads.KagentEventID("hosted-agent:" + orgID + ":" + routineAgent)
-	personalThreadID := threads.KagentEventID("agent-thread:" + personalChatID)
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility, is_personal, status)
-		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'personal-assistant', '', 'org', false, 'active')
-		 ON CONFLICT (id) DO NOTHING`,
-		personalAgentID, orgID, userID,
-	); err != nil {
-		t.Fatalf("seed personal hosted agent: %v", err)
+		t.Fatalf("insert personal actor_bindings: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO agent_threads (id, agent_id, chat_id, user_id, title, type)
-		 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'Alice Personal Thread', 'user')
-		 ON CONFLICT (chat_id) DO NOTHING`,
-		personalThreadID, personalAgentID, personalChatID, userID,
+		`UPDATE chats SET profile_id = $2::uuid, active_actor_uid = $3, active_actor_name = $4 WHERE id = $1::uuid`,
+		personalChatID, personalProfileID, personalActorUID, personalActorName,
 	); err != nil {
-		t.Fatalf("seed personal agent_thread: %v", err)
+		t.Fatalf("bind personal chat actor: %v", err)
 	}
 
 	// Create a Routine delivering into that existing personal Thread.
@@ -217,8 +190,8 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 		t.Fatalf("expected delivery_chat_id=%q, got %v", personalChatID, got)
 	}
 
-	// 1. Trigger RunNow -> must execute on routineAgent (NOT personalAgent), deliver into
-	// personalChatID, and preserve personalChatID's personalAgent / personalSession binding.
+	// 1. Trigger RunNow -> must execute on an ephemeral routine-runner Actor (NOT personalActorName),
+	// deliver into personalChatID, and preserve personalChatID's personalProfileID / personalActor binding.
 	st, runResp1 := doJSON(t, http.MethodPost, srv.URL+"/api/v1/routines/"+routineID+"/run", token, nil)
 	if st != http.StatusOK {
 		t.Fatalf("POST /routines/%s/run failed: %d %v", routineID, st, runResp1)
@@ -242,30 +215,31 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	if runsList, _ := runsResp1["runs"].([]any); len(runsList) == 0 || runsList[0].(map[string]any)["status"] != "succeeded" {
 		t.Fatalf("expected first RunNow settled succeeded, got %v", runsResp1)
 	}
-	var cmd1Status, cmd1ChatID, cmd1TaskID string
+	var cmd1Status, cmd1ChatID, cmd1ProfileID string
 	if err := pool.QueryRow(ctx,
-		`SELECT status, chat_id::text, COALESCE(kagent_task_id, '') FROM turn_commands WHERE id = $1::uuid`,
+		`SELECT status, chat_id::text, COALESCE(profile_id::text, '') FROM turn_commands WHERE id = $1::uuid`,
 		occID1,
-	).Scan(&cmd1Status, &cmd1ChatID, &cmd1TaskID); err != nil {
+	).Scan(&cmd1Status, &cmd1ChatID, &cmd1ProfileID); err != nil {
 		t.Fatalf("expected durable turn_commands row with id == occurrence_id (%s): %v", occID1, err)
 	}
-	if cmd1Status != "completed" || cmd1ChatID != personalChatID || cmd1TaskID == "" {
-		t.Fatalf("unexpected linked turn_commands row for occ %s: status=%q chat=%q task=%q", occID1, cmd1Status, cmd1ChatID, cmd1TaskID)
+	if cmd1Status != "completed" || cmd1ChatID != personalChatID || cmd1ProfileID != routineProfileID {
+		t.Fatalf("unexpected linked turn_commands row for occ %s: status=%q chat=%q profile=%q (want %q)",
+			occID1, cmd1Status, cmd1ChatID, cmd1ProfileID, routineProfileID)
 	}
 
-	a2aMu.Lock()
-	if len(a2aReqs) != 1 {
-		a2aMu.Unlock()
-		t.Fatalf("expected 1 kagent request, got %d", len(a2aReqs))
+	turnMu.Lock()
+	if len(turnReqs) != 1 {
+		turnMu.Unlock()
+		t.Fatalf("expected 1 harness request, got %d", len(turnReqs))
 	}
-	req1 := a2aReqs[0]
-	a2aMu.Unlock()
+	req1 := turnReqs[0]
+	turnMu.Unlock()
 
-	if req1.Target != routineAgent {
-		t.Fatalf("expected routine execution target %q, got %q", routineAgent, req1.Target)
+	if !req1.Unattended {
+		t.Fatalf("expected unattended=true on routine turn")
 	}
-	if req1.ContextID != "" {
-		t.Fatalf("expected empty ContextID so personal session is not reused by routine agent, got %q", req1.ContextID)
+	if req1.TargetActor == "guild/"+personalActorName {
+		t.Fatalf("expected ephemeral routine actor, must NOT reuse personal actor %q", req1.TargetActor)
 	}
 
 	// Verify personal Thread received the Routine's assistant message.
@@ -277,7 +251,7 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	for rows.Next() {
 		var payload string
 		_ = rows.Scan(&payload)
-		if strings.Contains(payload, "Routine result #1 from "+routineAgent) {
+		if strings.Contains(payload, "Routine result #1 from routine-runner") {
 			sawRoutineMsg = true
 		}
 	}
@@ -286,94 +260,36 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 		t.Fatalf("expected Routine assistant message delivered into %s", personalChatID)
 	}
 
-	// Verify personal Thread kept its personalAgent and personalSession binding untouched.
-	var boundAgent, boundSession string
+	// Verify personal Thread kept its personalProfileID and personalActor binding untouched.
+	var boundProfile, boundUID, boundName string
 	if err := pool.QueryRow(ctx,
-		`SELECT COALESCE(kagent_agent, ''), COALESCE(kagent_session_id, '') FROM chats WHERE id = $1::uuid`,
+		`SELECT COALESCE(profile_id::text, ''), COALESCE(active_actor_uid, ''), COALESCE(active_actor_name, '') FROM chats WHERE id = $1::uuid`,
 		personalChatID,
-	).Scan(&boundAgent, &boundSession); err != nil {
+	).Scan(&boundProfile, &boundUID, &boundName); err != nil {
 		t.Fatalf("query personal chat binding: %v", err)
 	}
-	if boundAgent != personalAgent || boundSession != personalSession {
-		t.Fatalf("expected personal thread binding (%q, %q) preserved, got (%q, %q)",
-			personalAgent, personalSession, boundAgent, boundSession)
+	if boundProfile != personalProfileID || boundUID != personalActorUID || boundName != personalActorName {
+		t.Fatalf("expected personal thread binding (%q, %q, %q) preserved, got (%q, %q, %q)",
+			personalProfileID, personalActorUID, personalActorName, boundProfile, boundUID, boundName)
 	}
 
-	// Verify agent_runs attributes the Routine Run to routineAgent via kagent_agent without
-	// synthesizing a shadow agents row, preserves agent_runs.chat_id and thread_id pointing to
-	// the delivery Thread, preserves agent_threads.agent_id on personalAgent, and Agent-filtered
-	// /api/v1/runs queries agree.
-	var run1AgentID *string
-	var run1ThreadID, run1ChatID, run1Kagent string
+	// Verify agent_runs attributes the Routine Run to routineProfileID and delivery personalChatID.
+	var run1ProfileID, run1ChatID string
 	if err := pool.QueryRow(ctx,
-		`SELECT agent_id::text, thread_id::text, chat_id::text, COALESCE(kagent_agent, '') FROM agent_runs WHERE id = $1::uuid`,
+		`SELECT COALESCE(profile_id::text, ''), chat_id::text FROM agent_runs WHERE id = $1::uuid`,
 		occID1,
-	).Scan(&run1AgentID, &run1ThreadID, &run1ChatID, &run1Kagent); err != nil {
+	).Scan(&run1ProfileID, &run1ChatID); err != nil {
 		t.Fatalf("query agent_runs for %s: %v", occID1, err)
 	}
-	if run1AgentID != nil {
-		t.Fatalf("expected agent_runs.agent_id=nil for forced routine run, got %q", *run1AgentID)
-	}
-	if run1Kagent != routineAgent {
-		t.Fatalf("expected agent_runs.kagent_agent=%q for routine run, got %q", routineAgent, run1Kagent)
+	if run1ProfileID != routineProfileID {
+		t.Fatalf("expected agent_runs.profile_id=%q for routine run, got %q", routineProfileID, run1ProfileID)
 	}
 	if run1ChatID != personalChatID {
 		t.Fatalf("expected agent_runs.chat_id=%q, got %q", personalChatID, run1ChatID)
 	}
-	if run1ThreadID != personalThreadID {
-		t.Fatalf("expected agent_runs.thread_id=%q pointing to delivery thread, got %q", personalThreadID, run1ThreadID)
-	}
-	var shadowCount int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM agents WHERE id = $1::uuid`, routineAgentID).Scan(&shadowCount); err != nil {
-		t.Fatalf("count shadow routine agent: %v", err)
-	}
-	if shadowCount != 0 {
-		t.Fatalf("expected zero shadow agents row for %q, got %d", routineAgent, shadowCount)
-	}
-	var deliveryThreadAgentID string
-	if err := pool.QueryRow(ctx,
-		`SELECT agent_id::text FROM agent_threads WHERE chat_id = $1::uuid`,
-		personalChatID,
-	).Scan(&deliveryThreadAgentID); err != nil {
-		t.Fatalf("query agent_threads for delivery chat: %v", err)
-	}
-	if deliveryThreadAgentID != personalAgentID {
-		t.Fatalf("expected delivery agent_threads.agent_id=%q preserved, got %q", personalAgentID, deliveryThreadAgentID)
-	}
-
-	st, routineRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/runs?agent="+routineAgent, token, nil)
-	if st != http.StatusOK {
-		t.Fatalf("GET /runs?agent=routineAgent failed: %d %v", st, routineRunsResp)
-	}
-	routineRuns, _ := routineRunsResp["runs"].([]any)
-	foundRoutineRun := false
-	for _, item := range routineRuns {
-		m, _ := item.(map[string]any)
-		if m["id"] == occID1 {
-			foundRoutineRun = true
-			if m["agent_id"] != nil || m["kagent_agent"] != routineAgent || m["chat_id"] != personalChatID || m["thread_id"] != personalThreadID {
-				t.Fatalf("unexpected routine run projection: %+v", m)
-			}
-		}
-	}
-	if !foundRoutineRun {
-		t.Fatalf("expected routine run %s in GET /api/v1/runs?agent=%s, got %v", occID1, routineAgent, routineRunsResp)
-	}
-
-	st, personalRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/runs?agent="+personalAgentID, token, nil)
-	if st != http.StatusOK {
-		t.Fatalf("GET /runs?agent=personalAgent failed: %d %v", st, personalRunsResp)
-	}
-	personalRuns, _ := personalRunsResp["runs"].([]any)
-	for _, item := range personalRuns {
-		m, _ := item.(map[string]any)
-		if m["id"] == occID1 {
-			t.Fatalf("routine run %s must NOT be attributed to personal agent %s", occID1, personalAgentID)
-		}
-	}
 
 	// 2. Archive the delivery Thread and trigger RunNow again -> Routine must create & persist
-	// a replacement active Thread and execute against routineAgent.
+	// a replacement active Thread and execute against routine-runner.
 	st, archiveResp := doJSON(t, http.MethodPatch, srv.URL+"/api/v1/threads/"+personalChatID, token, map[string]any{
 		"archived": true,
 	})
@@ -405,15 +321,15 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	if runsList, _ := runsResp2["runs"].([]any); len(runsList) == 0 || runsList[0].(map[string]any)["status"] != "succeeded" {
 		t.Fatalf("expected second RunNow settled succeeded, got %v", runsResp2)
 	}
-	var cmd2Status, cmd2ChatID string
+	var cmd2Status, cmd2ChatID, cmd2ProfileID string
 	if err := pool.QueryRow(ctx,
-		`SELECT status, chat_id::text FROM turn_commands WHERE id = $1::uuid`,
+		`SELECT status, chat_id::text, COALESCE(profile_id::text, '') FROM turn_commands WHERE id = $1::uuid`,
 		occID2,
-	).Scan(&cmd2Status, &cmd2ChatID); err != nil {
+	).Scan(&cmd2Status, &cmd2ChatID, &cmd2ProfileID); err != nil {
 		t.Fatalf("expected durable turn_commands row with id == occurrence_id (%s): %v", occID2, err)
 	}
-	if cmd2Status != "completed" || cmd2ChatID != replacementChatID {
-		t.Fatalf("unexpected linked turn_commands row for occ %s: status=%q chat=%q", occID2, cmd2Status, cmd2ChatID)
+	if cmd2Status != "completed" || cmd2ChatID != replacementChatID || cmd2ProfileID != routineProfileID {
+		t.Fatalf("unexpected linked turn_commands row for occ %s: status=%q chat=%q profile=%q", occID2, cmd2Status, cmd2ChatID, cmd2ProfileID)
 	}
 
 	// Verify agent_routines persisted the replacement delivery_chat_id.
@@ -424,18 +340,6 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	gotRoutine := routineGet["routine"].(map[string]any)
 	if gotRoutine["delivery_chat_id"] != replacementChatID {
 		t.Fatalf("expected persisted delivery_chat_id=%q on routine, got %v", replacementChatID, gotRoutine["delivery_chat_id"])
-	}
-
-	// Verify the second kagent call targeted routineAgent.
-	a2aMu.Lock()
-	if len(a2aReqs) != 2 {
-		a2aMu.Unlock()
-		t.Fatalf("expected 2 kagent requests, got %d", len(a2aReqs))
-	}
-	req2 := a2aReqs[1]
-	a2aMu.Unlock()
-	if req2.Target != routineAgent {
-		t.Fatalf("expected second routine execution target %q, got %q", routineAgent, req2.Target)
 	}
 
 	// Verify the replacement Thread is active and contains the second Routine's assistant message.
@@ -456,7 +360,7 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	for rows.Next() {
 		var payload string
 		_ = rows.Scan(&payload)
-		if strings.Contains(payload, "Routine result #2 from "+routineAgent) {
+		if strings.Contains(payload, "Routine result #2 from routine-runner") {
 			sawReplacementMsg = true
 		}
 	}
@@ -488,26 +392,27 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 	mcpUpstream, _ := newMockMCPServer()
 	defer mcpUpstream.Close()
 
+	subEnv := newMockSubstrateEnv(t)
+	defer subEnv.Close()
+
 	const (
-		personalAgent   = "kagent/personal-assistant"
-		personalSession = "sess-personal-1"
-		routineAgent    = "kagent/routine-runner"
-		routineSession  = "sess-routine-1"
-		routineTaskID   = "task-routine-scoped-1"
-		historyNote     = "Alice overnight runbook note"
+		personalActorName = "personal-actor-scoped"
+		historyNote       = "Alice overnight runbook note"
 	)
 
 	type probeOutcome struct {
-		called              bool
-		err                 error
-		historyStatus       int
-		historyBody         string
-		skillStatus         int
-		skillBody           string
-		personalMCPStatus   int
-		personalMCPBody     string
-		wrongAgentStatus    int
-		wrongAgentBody      string
+		called            bool
+		err               error
+		routineActorName  string
+		routineActorUID   string
+		historyStatus     int
+		historyBody       string
+		skillStatus       int
+		skillBody         string
+		personalMCPStatus int
+		personalMCPBody   string
+		wrongActorStatus  int
+		wrongActorBody    string
 	}
 
 	postMCP := func(endpoint, bearer, method string, params any) (int, string, error) {
@@ -539,108 +444,37 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 	}
 
 	var (
-		probeMu        sync.Mutex
-		probe          probeOutcome
-		appBaseURL     string
-		personalChatID string
+		probeMu    sync.Mutex
+		probe      probeOutcome
+		appBaseURL string
 	)
 
-	kagentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/agent-identity/resolve" {
-			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			parts := strings.Split(tok, ".")
-			if len(parts) < 2 {
-				http.Error(w, "bad token", http.StatusUnauthorized)
-				return
-			}
-			raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-			if err != nil {
-				http.Error(w, "bad claims", http.StatusUnauthorized)
-				return
-			}
-			var claims struct {
-				SessionID string `json:"session_id"`
-				Namespace string `json:"namespace"`
-				Agent     string `json:"agent"`
-			}
-			if err := json.Unmarshal(raw, &claims); err != nil || claims.SessionID == "" || claims.Namespace == "" || claims.Agent == "" {
-				http.Error(w, "incomplete claims", http.StatusUnauthorized)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"agent":      map[string]string{"namespace": claims.Namespace, "name": claims.Agent},
-				"session_id": claims.SessionID,
-			})
-			return
+	subEnv.Harness.OnTurn = func(targetActor string, start *harnesspb.StartTurn, stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) error {
+		atespace, actorName, _ := strings.Cut(targetActor, "/")
+		var actorUID string
+		if err := pool.QueryRow(ctx,
+			`SELECT actor_uid FROM actor_bindings WHERE atespace = $1 AND actor_name = $2 AND revoked_at IS NULL LIMIT 1`,
+			atespace, actorName,
+		).Scan(&actorUID); err != nil {
+			return fmt.Errorf("lookup live actor_bindings for %s: %w", targetActor, err)
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/sessions") {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":{"id":"sess-ok"}}`))
-			return
-		}
-
-		var rpc struct {
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&rpc); err != nil {
-			http.Error(w, "bad json", http.StatusBadRequest)
-			return
-		}
-		if rpc.Method != "SendStreamingMessage" {
-			http.Error(w, "unexpected method "+rpc.Method, http.StatusBadRequest)
-			return
-		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		fl, _ := w.(http.Flusher)
-
-		// Emit a running status update so kagent.Runtime calls LinkCommandTaskOnly
-		// and persists sess-routine-1 on turn_commands.payload while keeping chats intact.
-		writeSSEFrame(w, fl, kagent.A2AUpdate{
-			Task: &kagent.A2ATask{
-				ID:        routineTaskID,
-				ContextID: routineSession,
-				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_WORKING"},
-			},
-		})
 
 		probeMu.Lock()
 		baseURL := appBaseURL
-		chatID := personalChatID
 		probeMu.Unlock()
 
 		var out probeOutcome
 		out.called = true
+		out.routineActorName = actorName
+		out.routineActorUID = actorUID
 
-		deadline := time.Now().Add(5 * time.Second)
-		linked := false
-		for time.Now().Before(deadline) {
-			var exists bool
-			err := pool.QueryRow(r.Context(),
-				`SELECT EXISTS (
-				   SELECT 1 FROM turn_commands
-				   WHERE chat_id = $1::uuid
-				     AND status = 'running'
-				     AND COALESCE((payload->>'force_kagent_target')::boolean, false)
-				     AND payload->>'kagent_session_id' = $2
-				 )`,
-				chatID, routineSession,
-			).Scan(&exists)
-			if err == nil && exists {
-				linked = true
-				break
-			}
-			time.Sleep(15 * time.Millisecond)
-		}
-		if !linked {
-			out.err = fmt.Errorf("timed out waiting for LinkCommandTaskOnly to record %s on running turn_command", routineSession)
+		routineJWT, err := subEnv.IDP.MintActorJWT(atespace, actorName, actorUID, []string{subEnv.ControlAudience}, 10*time.Minute)
+		if err != nil {
+			out.err = err
 		} else {
-			routineToolsJWT := makeTestActorJWT("guild-tools", routineSession, "kagent", "routine-runner")
 			out.historyStatus, out.historyBody, out.err = postMCP(
 				baseURL+"/api/v1/internal/guild-tools",
-				routineToolsJWT,
+				routineJWT,
 				"tools/call",
 				map[string]any{
 					"name":      "thread_history",
@@ -650,7 +484,7 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 			if out.err == nil {
 				out.skillStatus, out.skillBody, out.err = postMCP(
 					baseURL+"/api/v1/internal/guild-tools",
-					routineToolsJWT,
+					routineJWT,
 					"tools/call",
 					map[string]any{
 						"name":      "skill_search",
@@ -659,25 +493,29 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 				)
 			}
 			if out.err == nil {
-				routinePersonalMCPJWT := makeTestActorJWT("guild-personal-mcp", routineSession, "kagent", "routine-runner")
 				out.personalMCPStatus, out.personalMCPBody, out.err = postMCP(
 					baseURL+"/api/v1/internal/personal-mcp",
-					routinePersonalMCPJWT,
+					routineJWT,
 					"tools/list",
 					map[string]any{},
 				)
 			}
 			if out.err == nil {
-				wrongAgentJWT := makeTestActorJWT("guild-tools", routineSession, "kagent", "personal-assistant")
-				out.wrongAgentStatus, out.wrongAgentBody, out.err = postMCP(
-					baseURL+"/api/v1/internal/guild-tools",
-					wrongAgentJWT,
-					"tools/call",
-					map[string]any{
-						"name":      "thread_history",
-						"arguments": map[string]any{"limit": 10},
-					},
-				)
+				// Mismatched actor_name for the live actorUID MUST fail closed with 401!
+				wrongActorJWT, merr := subEnv.IDP.MintActorJWT(atespace, personalActorName, actorUID, []string{subEnv.ControlAudience}, 10*time.Minute)
+				if merr != nil {
+					out.err = merr
+				} else {
+					out.wrongActorStatus, out.wrongActorBody, out.err = postMCP(
+						baseURL+"/api/v1/internal/guild-tools",
+						wrongActorJWT,
+						"tools/call",
+						map[string]any{
+							"name":      "thread_history",
+							"arguments": map[string]any{"limit": 10},
+						},
+					)
+				}
 			}
 		}
 
@@ -685,19 +523,17 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 		probe = out
 		probeMu.Unlock()
 
-		writeSSEFrame(w, fl, kagent.A2AUpdate{
-			Task: &kagent.A2ATask{
-				ID:        routineTaskID,
-				ContextID: routineSession,
-				Status:    kagent.A2ATaskStatus{State: "TASK_STATE_COMPLETED"},
-				Artifacts: []kagent.A2AArtifact{{
-					ArtifactID: "art-routine-scoped-1",
-					Parts:      []kagent.A2APart{{Text: "Routine completed with tools access."}},
-				}},
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: start.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "Routine completed with tools access.",
+				},
 			},
 		})
-	}))
-	defer kagentSrv.Close()
+	}
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
 	defer notifyHub.Close()
@@ -707,19 +543,20 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 		t.Fatalf("MasterKeyBytes: %v", err)
 	}
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
-	cfg.Kagent.URL = kagentSrv.URL
-	cfg.Kagent.PersonalAgent = personalAgent
 
+	appOpts := append(subEnv.AppOptions(),
+		httpapi.WithNotifyHub(notifyHub),
+		httpapi.WithRoutinePollInterval(5*time.Second),
+		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
+	)
 	app := httpapi.NewApp(
 		cfg,
-		httpapi.BuildInfo{Version: "0.8.0-test", Commit: "0123456"},
+		httpapi.BuildInfo{Version: "0.9.0-test", Commit: "0123456"},
 		pool,
 		s3.NewMemoryStore(),
 		masterKey,
 		nil,
-		httpapi.WithNotifyHub(notifyHub),
-		httpapi.WithRoutinePollInterval(5*time.Second),
-		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
+		appOpts...,
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
 		t.Fatalf("EnsureDefaultOrg: %v", err)
@@ -743,14 +580,27 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 		t.Fatalf("GET /auth/me failed: %d %v", st, me)
 	}
 	orgID := me["org_id"].(string)
+	userID := me["id"].(string)
 
-	// Configure a separate organization Routine Agent in org_kv.
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO org_kv (org_id, key, value) VALUES ($1::uuid, $2, $3)
-		 ON CONFLICT (org_id, key) DO UPDATE SET value = EXCLUDED.value`,
-		orgID, org.KVRoutineKagentAgent, routineAgent,
-	); err != nil {
-		t.Fatalf("set routine_kagent_agent: %v", err)
+	// Create dedicated Routine Profile so the Routine runs on an ephemeral command-scoped Actor.
+	st, profList := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/org/profiles", token, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /control/org/profiles failed: %d %v", st, profList)
+	}
+	defaultProf := profList["profiles"].([]any)[0].(map[string]any)
+	personalProfileID := defaultProf["id"].(string)
+	harnessID := defaultProf["harness_id"].(string)
+
+	st, createdRoutineProf := doJSON(t, http.MethodPost, srv.URL+"/api/v1/control/org/profiles", token, map[string]any{
+		"slug":               "routine-runner",
+		"display_name":       "Routine Runner",
+		"harness_id":         harnessID,
+		"model_route":        "claude-sonnet-4",
+		"system_prompt":      "You execute unattended org routines.",
+		"is_default_routine": true,
+	})
+	if st != http.StatusOK && st != http.StatusCreated {
+		t.Fatalf("POST /control/org/profiles failed: %d %v", st, createdRoutineProf)
 	}
 
 	// Register a personal MCP server for Alice so personal-mcp tools/list returns her tools.
@@ -762,7 +612,7 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 		t.Fatalf("POST /work/mcp/servers failed: %d %v", st, mcpSrvResp)
 	}
 
-	// Create Alice's personal Thread bound to personal-assistant + sess-personal-1 with existing history.
+	// Create Alice's personal Thread bound to personalProfileID + personalActor with existing history.
 	st, createdChat := doJSON(t, http.MethodPost, srv.URL+"/api/v1/threads", token, map[string]any{
 		"title": "Alice Ops Thread",
 	})
@@ -770,11 +620,19 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 		t.Fatalf("POST /threads failed: %d %v", st, createdChat)
 	}
 	chatID := createdChat["id"].(string)
+	personalActorUID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
-		`UPDATE chats SET kagent_agent = $2, kagent_session_id = $3 WHERE id = $1::uuid`,
-		chatID, personalAgent, personalSession,
+		`INSERT INTO actor_bindings (actor_uid, atespace, actor_name, org_id, user_id, principal_kind, email, role, chat_id, profile_id)
+		 VALUES ($1, 'guild', $2, $3::uuid, $4::uuid, 'human', 'alice@example.com', 'admin', $5::uuid, $6::uuid)`,
+		personalActorUID, personalActorName, orgID, userID, chatID, personalProfileID,
 	); err != nil {
-		t.Fatalf("bind personal chat session: %v", err)
+		t.Fatalf("insert personal actor_bindings: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE chats SET profile_id = $2::uuid, active_actor_uid = $3, active_actor_name = $4 WHERE id = $1::uuid`,
+		chatID, personalProfileID, personalActorUID, personalActorName,
+	); err != nil {
+		t.Fatalf("bind personal chat actor: %v", err)
 	}
 	if _, _, err := app.ThreadsStore.AppendEvent(ctx, chatID, crypto.UUIDv7(), "user_message", map[string]any{
 		"content": historyNote,
@@ -784,7 +642,6 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 
 	probeMu.Lock()
 	appBaseURL = srv.URL
-	personalChatID = chatID
 	probeMu.Unlock()
 
 	// Create a Routine delivering into Alice's existing personal Thread.
@@ -801,9 +658,8 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 	}
 	routineID := createdRoutine["routine"].(map[string]any)["id"].(string)
 
-	// Trigger the Routine (returns prompt running receipt) and await detached completion;
-	// during execution the mock kagent handler probes /api/v1/internal/guild-tools and
-	// /api/v1/internal/personal-mcp using sess-routine-1.
+	// Trigger the Routine and await detached completion; during execution the harness probes
+	// /api/v1/internal/guild-tools and /api/v1/internal/personal-mcp with its ephemeral ActorJWT.
 	st, runResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/routines/"+routineID+"/run", token, nil)
 	if st != http.StatusOK {
 		t.Fatalf("POST /routines/%s/run failed: %d %v", routineID, st, runResp)
@@ -826,7 +682,7 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 	probeMu.Unlock()
 
 	if !gotProbe.called {
-		t.Fatal("expected mock kagent handler to execute in-flight Actor tool probes")
+		t.Fatal("expected mock harness to execute in-flight Actor tool probes")
 	}
 	if gotProbe.err != nil {
 		t.Fatalf("in-flight Actor tool probe error: %v", gotProbe.err)
@@ -855,15 +711,16 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 	if !strings.Contains(gotProbe.personalMCPBody, "notes__echo_note") {
 		t.Fatalf("expected in-flight personal-mcp tools/list to expose notes__echo_note, got %s", gotProbe.personalMCPBody)
 	}
-	if gotProbe.wrongAgentStatus != http.StatusUnauthorized {
-		t.Fatalf("expected wrong-agent token with routine session to fail closed with 401, got %d (%s)", gotProbe.wrongAgentStatus, gotProbe.wrongAgentBody)
+	if gotProbe.wrongActorStatus != http.StatusUnauthorized {
+		t.Fatalf("expected wrong-actor token with routine actorUID to fail closed with 401, got %d (%s)", gotProbe.wrongActorStatus, gotProbe.wrongActorBody)
 	}
 
-	// After the Routine Turn has settled, sess-routine-1 MUST fail closed on both guild-tools and personal-mcp.
-	routineToolsJWT := makeTestActorJWT("guild-tools", routineSession, "kagent", "routine-runner")
+	// After the Routine Turn has settled, the ephemeral routine Actor's binding is revoked
+	// and MUST fail closed with 401 on both guild-tools and personal-mcp.
+	revokedJWT := subEnv.MintActorJWT(t, "guild", gotProbe.routineActorName, gotProbe.routineActorUID)
 	settledStatus, settledBody, err := postMCP(
 		srv.URL+"/api/v1/internal/guild-tools",
-		routineToolsJWT,
+		revokedJWT,
 		"tools/call",
 		map[string]any{
 			"name":      "thread_history",
@@ -874,13 +731,12 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 		t.Fatalf("post-settle guild-tools request failed: %v", err)
 	}
 	if settledStatus != http.StatusUnauthorized {
-		t.Fatalf("expected settled command-scoped session to fail closed with 401 on guild-tools, got %d (%s)", settledStatus, settledBody)
+		t.Fatalf("expected revoked ephemeral routine actor to fail closed with 401 on guild-tools, got %d (%s)", settledStatus, settledBody)
 	}
 
-	routinePersonalMCPJWT := makeTestActorJWT("guild-personal-mcp", routineSession, "kagent", "routine-runner")
 	settledPMCPStatus, settledPMCPBody, err := postMCP(
 		srv.URL+"/api/v1/internal/personal-mcp",
-		routinePersonalMCPJWT,
+		revokedJWT,
 		"tools/list",
 		map[string]any{},
 	)
@@ -888,11 +744,11 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 		t.Fatalf("post-settle personal-mcp request failed: %v", err)
 	}
 	if settledPMCPStatus != http.StatusUnauthorized {
-		t.Fatalf("expected settled command-scoped session to fail closed with 401 on personal-mcp, got %d (%s)", settledPMCPStatus, settledPMCPBody)
+		t.Fatalf("expected revoked ephemeral routine actor to fail closed with 401 on personal-mcp, got %d (%s)", settledPMCPStatus, settledPMCPBody)
 	}
 
-	// Verify the Thread's original personal Agent binding remained untouched and still authenticates.
-	personalToolsJWT := makeTestActorJWT("guild-tools", personalSession, "kagent", "personal-assistant")
+	// Verify the Thread's original personal Actor binding remained untouched and still authenticates.
+	personalToolsJWT := subEnv.MintActorJWT(t, "guild", personalActorName, personalActorUID)
 	persStatus, persBody, err := postMCP(
 		srv.URL+"/api/v1/internal/guild-tools",
 		personalToolsJWT,
@@ -903,6 +759,6 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 		},
 	)
 	if err != nil || persStatus != http.StatusOK || !strings.Contains(persBody, historyNote) {
-		t.Fatalf("expected preserved personal session to remain valid: status=%d err=%v body=%s", persStatus, err, persBody)
+		t.Fatalf("expected preserved personal actor to remain valid: status=%d err=%v body=%s", persStatus, err, persBody)
 	}
 }

@@ -2,7 +2,9 @@
 // loading placeholder, or the editable card — queued chips, retryable sends,
 // attachments, the mention picker, the prompt, and the action row (attach,
 // project chip, approval mode, context ring, send / stop).
-import { ArrowUp, Check, CornerDownRight, Loader2, Plus, ShieldCheck, Square, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { ArrowUp, Check, CornerDownRight, Loader2, Navigation, Plus, ShieldCheck, Square, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import {
   DropdownMenu,
@@ -17,6 +19,7 @@ import { ContextRing } from "../../components/context-ring";
 import { FadeTitle } from "../sidebar/chrome";
 import { projectChipLabel, type PickedProject } from "../projects/projects";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
+import { steerThread } from "../../lib/api/runtime";
 import type { OutgoingCommand } from "../../lib/outgoing-command";
 import type { RenderBlock } from "../../lib/thread-reducer";
 import type { Agent } from "../agents/agents-api";
@@ -213,6 +216,7 @@ export function ThreadComposer({
   } = composer;
   const { stoppingAndSendingMessage, stopAndSendChip, withdrawChip, deliverOutgoing, send, requestStop } = sending;
   const { facts, foreign } = access;
+  const [steering, setSteering] = useState(false);
   const removePending = (id: string) =>
     setPending((p) =>
       p.filter((x) => {
@@ -251,6 +255,34 @@ export function ThreadComposer({
     stopping: !!viewChatId && !!stopping[viewChatId],
     submitting,
   });
+
+  const canSteer =
+    generating &&
+    !navigating &&
+    !assistantInbox &&
+    !access.readOnly &&
+    Boolean(viewChatId) &&
+    prompt.trim().length > 0 &&
+    pending.length === 0;
+  const handleSteer = async () => {
+    const text = prompt.trim();
+    if (!viewChatId || !text || steering) return;
+    setSteering(true);
+    try {
+      await steerThread(viewChatId, text);
+      promptRef.current = "";
+      setPrompt("");
+      fileStore.touchDraft(viewChatId);
+      autoGrow();
+      toast.success("Steer sent to active turn");
+    } catch (cause) {
+      toast.error("Could not steer active turn", {
+        description: cause instanceof Error ? cause.message : String(cause),
+      });
+    } finally {
+      setSteering(false);
+    }
+  };
 
   return (
     // The composer floats over the chat content; the scroll pane runs
@@ -500,6 +532,24 @@ export function ThreadComposer({
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
               {!assistantInbox && <ContextRing chatId={viewChatId} />}
+              {canSteer && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={steering}
+                  className="h-8 shrink-0 gap-1 rounded-full px-2.5 text-xs pointer-coarse:h-10"
+                  title="Inject guidance into the active turn without stopping it"
+                  onClick={() => void handleSteer()}
+                >
+                  {steering ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Navigation className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>Steer</span>
+                </Button>
+              )}
               <Button
                 size="icon"
                 className="size-8 shrink-0 rounded-full pointer-coarse:size-10"

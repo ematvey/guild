@@ -181,6 +181,12 @@ func registerGatewayAPIRoutes(
 	// surfaceMiddleware rewrites /api/v1/control/gateway/* -> /api/v1/gateway/* after admin check.
 	apiMux.Handle("/api/v1/gateway/", requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if gwClient == nil {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/gateway/llm/routes" {
+				WriteJSON(w, http.StatusOK, map[string]any{
+					"routes": []gateway.LLMModelRouteRow{},
+				})
+				return
+			}
 			if r.Method == http.MethodGet &&
 				strings.HasPrefix(r.URL.Path, "/api/v1/gateway/teams/") &&
 				strings.HasSuffix(r.URL.Path, "/onboarding") {
