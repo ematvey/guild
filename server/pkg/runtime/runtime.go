@@ -746,13 +746,18 @@ func (t *activeTurn) deliverQuestion(id string, answers [][]string) bool {
 
 const maxRunStreamEvents = 4096
 
+type runStreamSub struct {
+	ch      chan RunStreamEvent
+	evicted atomic.Bool
+}
+
 type runStreamHub struct {
 	mu             sync.Mutex
 	lastSeq        uint64
 	events         []RunStreamEvent
 	droppedCount   uint64
 	lastEvictedSeq uint64
-	subs           map[chan RunStreamEvent]struct{}
+	subs           map[*runStreamSub]struct{}
 	closed         bool
 	completedAt    time.Time // guarded by Runtime.runStreamsMu
 }
@@ -805,7 +810,7 @@ func (r *Runtime) getOrCreateRunStream(runID string) *runStreamHub {
 	r.pruneCompletedRunStreamsLocked(time.Now())
 	h := r.runStreams[runID]
 	if h == nil {
-		h = &runStreamHub{subs: make(map[chan RunStreamEvent]struct{})}
+		h = &runStreamHub{subs: make(map[*runStreamSub]struct{})}
 		r.runStreams[runID] = h
 	}
 	return h
@@ -851,10 +856,16 @@ func (r *Runtime) publishRunEvent(runID string, ev RunStreamEvent) {
 		}
 	}
 	h.events = append(h.events, ev)
-	for ch := range h.subs {
+	for sub := range h.subs {
 		select {
-		case ch <- ev:
+		case sub.ch <- ev:
 		default:
+			// Subscriber fell behind its channel buffer; evict and close it so
+			// serveRunSSE terminates cleanly with a resync signal and SSE clients
+			// reconnect with Last-Event-ID to replay all missed events.
+			sub.evicted.Store(true)
+			delete(h.subs, sub)
+			close(sub.ch)
 		}
 	}
 	h.mu.Unlock()
@@ -878,9 +889,9 @@ func (r *Runtime) finishRunStream(runID string) {
 	h.mu.Lock()
 	if !h.closed {
 		h.closed = true
-		for ch := range h.subs {
-			close(ch)
-			delete(h.subs, ch)
+		for sub := range h.subs {
+			close(sub.ch)
+			delete(h.subs, sub)
 		}
 	}
 	h.mu.Unlock()
@@ -897,12 +908,17 @@ func (r *Runtime) RunStreamCount() int {
 
 // SubscribeRunEvents subscribes to live Server-Sent Events for runID (used by Headless Run API).
 func (r *Runtime) SubscribeRunEvents(runID string, afterSeq uint64) ([]RunStreamEvent, <-chan RunStreamEvent, func(), bool) {
+	backlog, ch, unsub, closed, _ := r.subscribeRunEventsWithStatus(runID, afterSeq)
+	return backlog, ch, unsub, closed
+}
+
+func (r *Runtime) subscribeRunEventsWithStatus(runID string, afterSeq uint64) ([]RunStreamEvent, <-chan RunStreamEvent, func(), bool, func() bool) {
 	r.runStreamsMu.Lock()
 	r.pruneCompletedRunStreamsLocked(time.Now())
 	h := r.runStreams[runID]
 	r.runStreamsMu.Unlock()
 	if h == nil {
-		return nil, nil, func() {}, true
+		return nil, nil, func() {}, true, func() bool { return false }
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -929,19 +945,19 @@ func (r *Runtime) SubscribeRunEvents(runID string, afterSeq uint64) ([]RunStream
 		}
 	}
 	if h.closed {
-		return backlog, nil, func() {}, true
+		return backlog, nil, func() {}, true, func() bool { return false }
 	}
-	ch := make(chan RunStreamEvent, 128)
-	h.subs[ch] = struct{}{}
+	sub := &runStreamSub{ch: make(chan RunStreamEvent, 128)}
+	h.subs[sub] = struct{}{}
 	unsub := func() {
 		h.mu.Lock()
-		if _, ok := h.subs[ch]; ok {
-			delete(h.subs, ch)
-			close(ch)
+		if _, ok := h.subs[sub]; ok {
+			delete(h.subs, sub)
+			close(sub.ch)
 		}
 		h.mu.Unlock()
 	}
-	return backlog, ch, unsub, false
+	return backlog, sub.ch, unsub, false, sub.evicted.Load
 }
 
 // ============================================================================

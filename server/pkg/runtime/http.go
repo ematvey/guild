@@ -669,7 +669,7 @@ func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID stri
 		return
 	}
 
-	backlog, ch, unsub, closed := h.runtime.SubscribeRunEvents(runID, afterSeq)
+	backlog, ch, unsub, closed, evicted := h.runtime.subscribeRunEventsWithStatus(runID, afterSeq)
 	defer unsub()
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -677,9 +677,11 @@ func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID stri
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
+	lastSentSeq := afterSeq
 	writeEvent := func(ev RunStreamEvent) {
 		data, _ := json.Marshal(ev.Data)
 		if ev.Seq > 0 {
+			lastSentSeq = ev.Seq
 			_, _ = fmt.Fprintf(w, "id: %d\n", ev.Seq)
 		}
 		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, string(data))
@@ -699,6 +701,15 @@ func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID stri
 			return
 		case ev, open := <-ch:
 			if !open {
+				if evicted() {
+					writeEvent(RunStreamEvent{
+						Event: "resync",
+						Data: map[string]any{
+							"reason":              "subscriber_lag",
+							"reconnect_after_seq": lastSentSeq,
+						},
+					})
+				}
 				return
 			}
 			writeEvent(ev)

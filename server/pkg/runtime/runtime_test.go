@@ -8216,3 +8216,275 @@ func TestSubagentPersistsInheritedMachineBindingForProjectResolution(t *testing.
 
 	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
 }
+
+func TestRecallHooksContinueAfterBudgetExhaustionForFailClosedHook(t *testing.T) {
+	ctx := context.Background()
+	var invoked []string
+	var mu sync.Mutex
+	var rejectFourth atomic.Bool
+	rejectFourth.Store(true)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": mcp.ProtocolVersion,
+					"serverInfo":      map[string]any{"name": "hook-budget-test", "version": "1.0.0"},
+				},
+			})
+		case "tools/call":
+			mu.Lock()
+			invoked = append(invoked, req.Params.Name)
+			mu.Unlock()
+			if req.Params.Name == "dlp_gate" && rejectFourth.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"content": []map[string]any{{"type": "text", "text": "DLP policy violation"}},
+						"isError": true,
+					},
+				})
+				return
+			}
+			// Return 14,000 chars per recall hook so 3 hooks exhaust the 32 KiB total budget.
+			big := strings.Repeat("R", 14_000)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": big}},
+					"isError": false,
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	failOpenTrue := true
+	failOpenFalse := false
+	cfg := &runtime.HooksConfig{
+		Hooks: []runtime.LifecycleHook{
+			{ID: "recall-1", Event: runtime.HookEventBeforeTurn, MCPURL: srv.URL, ToolName: "recall_1", FailOpen: &failOpenTrue},
+			{ID: "recall-2", Event: runtime.HookEventBeforeTurn, MCPURL: srv.URL, ToolName: "recall_2", FailOpen: &failOpenTrue},
+			{ID: "recall-3", Event: runtime.HookEventBeforeTurn, MCPURL: srv.URL, ToolName: "recall_3", FailOpen: &failOpenTrue},
+			{ID: "dlp-gate", Event: runtime.HookEventBeforeTurn, MCPURL: srv.URL, ToolName: "dlp_gate", FailOpen: &failOpenFalse},
+		},
+	}
+
+	runner := runtime.NewHookRunner(mcp.NewClient(mcp.URLPolicy{AllowPrivate: true}), slog.Default())
+	in := runtime.HookInput{
+		OrgID:    crypto.UUIDv7(),
+		ThreadID: crypto.UUIDv7(),
+		TurnID:   crypto.UUIDv7(),
+		UserText: "sensitive prompt",
+	}
+
+	// 1. 4th fail_open: false hook MUST still execute and reject after 3 hooks exhaust the recall text budget.
+	_, err := runner.RunRecallHooks(ctx, cfg, runtime.HookEventBeforeTurn, in)
+	if err == nil || !strings.Contains(err.Error(), "DLP policy violation") {
+		t.Fatalf("expected fail_open=false 4th hook to reject turn after recall budget exhaustion, got err=%v", err)
+	}
+	mu.Lock()
+	gotCalls := append([]string(nil), invoked...)
+	invoked = nil
+	mu.Unlock()
+	if len(gotCalls) != 4 || gotCalls[3] != "dlp_gate" {
+		t.Fatalf("expected all 4 hooks to execute in order, got %v", gotCalls)
+	}
+
+	// 2. When the 4th hook succeeds, it STILL executes while total recalled output stays bounded.
+	rejectFourth.Store(false)
+	out, err := runner.RunRecallHooks(ctx, cfg, runtime.HookEventBeforeTurn, in)
+	if err != nil {
+		t.Fatalf("expected RunRecallHooks to succeed when 4th hook passes, got %v", err)
+	}
+	mu.Lock()
+	gotCalls2 := append([]string(nil), invoked...)
+	mu.Unlock()
+	if len(gotCalls2) != 4 || gotCalls2[3] != "dlp_gate" {
+		t.Fatalf("expected all 4 hooks to execute when 4th succeeds, got %v", gotCalls2)
+	}
+	if strings.Contains(out, `source="dlp-gate"`) {
+		t.Fatalf("expected 4th hook text not to be appended after recall text budget was already exhausted")
+	}
+}
+
+func TestRunStreamSubscriberOverflowEvictsAndReplaysOnReconnect(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	subSubscribed := make(chan struct{})
+	approvalSent := make(chan struct{})
+	approvalDone := make(chan struct{})
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		<-subSubscribed
+		var seq uint64
+		// Burst 200 text deltas (>128 subscriber channel capacity) so an unreading subscriber overflows.
+		for i := 0; i < 200; i++ {
+			seq++
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq: seq,
+				Event: &harnesspb.ServerFrame_TextDelta{
+					TextDelta: &harnesspb.TextDelta{Delta: fmt.Sprintf("chunk-%d ", i)},
+				},
+			}); err != nil {
+				return err
+			}
+		}
+		seq++
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq: seq,
+			Event: &harnesspb.ServerFrame_ApprovalRequest{
+				ApprovalRequest: &harnesspb.ApprovalRequest{
+					ApprovalId: "call-overflow-1",
+					ToolName:   "deploy_prod",
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		close(approvalSent)
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if ad := cf.GetApprovalDecision(); ad != nil && ad.GetApprovalId() == "call-overflow-1" {
+				break
+			}
+		}
+		close(approvalDone)
+		seq++
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq: seq,
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "overflow turn completed",
+				},
+			},
+		})
+	}
+
+	cmd, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, "", f.profile.Slug, "overflow stream test", nil, false, nil, &runtime.PrincipalInfo{
+		OrgID:         f.orgID,
+		UserID:        f.alice.ID,
+		PrincipalKind: "human",
+		Email:         f.alice.Email,
+		Role:          "member",
+		OIDCRoles:     []string{"eng"},
+	})
+	if err != nil {
+		t.Fatalf("SubmitHeadlessRun: %v", err)
+	}
+
+	// Subscribe BEFORE the burst, and intentionally do NOT read from ch while the burst + approval fire!
+	backlog1, ch1, unsub1, closed1 := f.rt.SubscribeRunEvents(cmd.ID, 0)
+	if closed1 || ch1 == nil {
+		t.Fatalf("expected active subscription, got closed=%v ch=%v", closed1, ch1)
+	}
+	close(subSubscribed)
+
+	// Wait until the burst + approval_request have been emitted while ch1 was never drained.
+	select {
+	case <-approvalSent:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for approval_request")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.rt.LiveBuffers(cmd.ChatID).Phase == "waiting_approval" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Approve so the turn completes while ch1 is still unread.
+	if err := f.rt.SubmitApprovalDecision(ctx, cmd.ChatID, "runtime:"+cmd.ID+":call-overflow-1", true, "ok", ""); err != nil {
+		t.Fatalf("SubmitApprovalDecision: %v", err)
+	}
+	select {
+	case <-approvalDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for approvalDone")
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, cmd.ChatID, "completed")
+
+	// Drain ch1: it MUST be closed after at most 128 buffered events (evicted, NOT hung open or silently skipping to completed!).
+	var lastSeq uint64
+	for _, ev := range backlog1 {
+		if ev.Seq > lastSeq {
+			lastSeq = ev.Seq
+		}
+	}
+	var received []runtime.RunStreamEvent
+	var sawCompletedOnEvicted bool
+	for ev := range ch1 {
+		received = append(received, ev)
+		if ev.Seq > lastSeq {
+			lastSeq = ev.Seq
+		}
+		if ev.Event == "completed" || ev.Event == "run_completed" {
+			sawCompletedOnEvicted = true
+		}
+	}
+	// Concurrent / repeated unsub on an already-evicted subscriber MUST NOT panic or race.
+	var unsubWG sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		unsubWG.Add(1)
+		go func() {
+			defer unsubWG.Done()
+			unsub1()
+		}()
+	}
+	unsubWG.Wait()
+
+	if len(received) != 128 {
+		t.Fatalf("expected evicted lagging subscriber to have exactly 128 buffered events before close, got %d", len(received))
+	}
+	if sawCompletedOnEvicted {
+		t.Fatalf("evicted lagging subscriber must not have silently dropped intermediate events and seen completed")
+	}
+
+	// Reconnect with Last-Event-ID = lastSeq: MUST replay ALL missed events including approval_request and completed!
+	replay, _, unsub2, _ := f.rt.SubscribeRunEvents(cmd.ID, lastSeq)
+	defer unsub2()
+	var sawApproval, sawCompleted bool
+	var prevSeq = lastSeq
+	for _, ev := range replay {
+		if ev.Seq <= prevSeq {
+			t.Fatalf("expected strictly monotonic replay seq > %d, got %d (%s)", prevSeq, ev.Seq, ev.Event)
+		}
+		prevSeq = ev.Seq
+		switch ev.Event {
+		case "approval_request":
+			sawApproval = true
+		case "completed", "run_completed":
+			sawCompleted = true
+		}
+	}
+	if !sawApproval {
+		t.Fatalf("expected reconnecting subscriber after seq %d to replay approval_request", lastSeq)
+	}
+	if !sawCompleted {
+		t.Fatalf("expected reconnecting subscriber after seq %d to replay completed", lastSeq)
+	}
+}

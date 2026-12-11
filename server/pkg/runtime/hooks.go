@@ -222,7 +222,9 @@ func (r *HookRunner) RunRecallHooks(
 		text = truncateRunes(text, maxSingleHookRecallRunes)
 		rem := maxTotalHookRecallRunes - totalRunes
 		if rem <= 0 {
-			break
+			// Recall text budget is exhausted, but continue executing remaining hooks
+			// so fail_open: false compliance/DLP or admission-rejecting hooks still run.
+			continue
 		}
 		if utf8.RuneCountInString(text) > rem {
 			text = truncateRunes(text, rem)
