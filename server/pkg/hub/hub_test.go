@@ -1454,7 +1454,8 @@ func TestFeedForwarderTreeProjectionsAndReconnectResync(t *testing.T) {
 		for _, it := range func() []hub.SocketOutput { x, _, _, _, _, _ := bobWorkSink.Drain(); return x }() {
 			bobSeen[it.Frame.Type] = true
 		}
-		if allPresent(workSeen, wantWork) && allPresent(ctrlSeen, wantCtrl) {
+		bobView, _ := bobWorkSink.CurrentView()
+		if allPresent(workSeen, wantWork) && allPresent(ctrlSeen, wantCtrl) && bobView == "" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)

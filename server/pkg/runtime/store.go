@@ -1753,6 +1753,7 @@ type runtimeTurnPayload struct {
 	PrincipalRole  string                  `json:"principal_role,omitempty"`
 	PrincipalEmail string                  `json:"principal_email,omitempty"`
 	OIDCRoles      []string                `json:"oidc_roles,omitempty"`
+	HooksAdmitted  bool                    `json:"hooks_admitted,omitempty"`
 }
 
 // AcceptRuntimeTurnCommand durably inserts a pending Turn command into turn_commands with v0.9 columns.
@@ -2049,6 +2050,7 @@ func (s *Store) AdmitNextTurn(ctx context.Context, chatID string) (*AdmittedTurn
 		cmd.PrincipalRole = p.PrincipalRole
 		cmd.PrincipalEmail = p.PrincipalEmail
 		cmd.OIDCRoles = p.OIDCRoles
+		cmd.HooksAdmitted = p.HooksAdmitted
 
 		if len(projectCtxBytes) > 0 {
 			var pctx threads.ProjectContext
@@ -2093,6 +2095,19 @@ func (s *Store) UpdateLastHarnessSeq(ctx context.Context, commandID string, seq 
 		SET last_harness_seq = GREATEST(last_harness_seq, $2)
 		WHERE id = $1::uuid
 	`, commandID, int64(seq))
+	return err
+}
+
+// MarkTurnHooksAdmitted durably records that recall/admission hooks have succeeded for commandID.
+func (s *Store) MarkTurnHooksAdmitted(ctx context.Context, commandID string) error {
+	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE turn_commands
+		SET payload = COALESCE(payload, '{}'::jsonb) || '{"hooks_admitted": true}'::jsonb
+		WHERE id = $1::uuid
+	`, commandID)
 	return err
 }
 
@@ -2264,6 +2279,7 @@ func (s *Store) ActiveRunningTurns(ctx context.Context, chatID string) ([]Admitt
 		cmd.PrincipalRole = p.PrincipalRole
 		cmd.PrincipalEmail = p.PrincipalEmail
 		cmd.OIDCRoles = p.OIDCRoles
+		cmd.HooksAdmitted = p.HooksAdmitted
 		out = append(out, cmd)
 	}
 	return out, rows.Err()

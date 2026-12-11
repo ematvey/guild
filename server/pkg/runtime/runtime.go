@@ -601,6 +601,12 @@ type pendingQuestion struct {
 	ch         chan [][]string
 }
 
+type pendingAsyncWakeup struct {
+	subagentRunID string
+	parentChatID  string
+	input         RuntimeTurnInput
+}
+
 type activeTurn struct {
 	cmd              *AdmittedTurn
 	profile          *ProfileRow
@@ -624,10 +630,12 @@ type activeTurn struct {
 	sendMu sync.Mutex
 	stream harnesspb.HarnessService_RunTurnClient
 
-	pendingMu        sync.Mutex
-	pendingApprovals map[string]*pendingApproval
-	pendingQuestions map[string]*pendingQuestion
-	waitersWG        sync.WaitGroup
+	pendingMu           sync.Mutex
+	pendingApprovals    map[string]*pendingApproval
+	pendingQuestions    map[string]*pendingQuestion
+	pendingAsyncWakeups map[string]pendingAsyncWakeup
+	asyncClosed         bool
+	waitersWG           sync.WaitGroup
 }
 
 func (t *activeTurn) setStream(s harnesspb.HarnessService_RunTurnClient) {
@@ -742,6 +750,44 @@ func (t *activeTurn) deliverQuestion(id string, answers [][]string) bool {
 	default:
 		return false
 	}
+}
+
+func (t *activeTurn) trackAsyncWakeup(w pendingAsyncWakeup) bool {
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	if t.asyncClosed || t.ctx.Err() != nil {
+		return false
+	}
+	if t.pendingAsyncWakeups == nil {
+		t.pendingAsyncWakeups = make(map[string]pendingAsyncWakeup)
+	}
+	t.pendingAsyncWakeups[w.subagentRunID] = w
+	return true
+}
+
+func (t *activeTurn) untrackAsyncWakeup(subagentRunID string) bool {
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	if _, ok := t.pendingAsyncWakeups[subagentRunID]; !ok {
+		return false
+	}
+	delete(t.pendingAsyncWakeups, subagentRunID)
+	return true
+}
+
+func (t *activeTurn) closeAndDrainAsyncWakeups() []pendingAsyncWakeup {
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	t.asyncClosed = true
+	if len(t.pendingAsyncWakeups) == 0 {
+		return nil
+	}
+	out := make([]pendingAsyncWakeup, 0, len(t.pendingAsyncWakeups))
+	for id, w := range t.pendingAsyncWakeups {
+		out = append(out, w)
+		delete(t.pendingAsyncWakeups, id)
+	}
+	return out
 }
 
 const maxRunStreamEvents = 4096
@@ -1908,6 +1954,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		r.activeMu.Unlock()
 		close(turn.doneCh)
 		r.finishRunStream(cmd.ID)
+		r.flushUnconsumedAsyncWakeups(turn)
 		if idleSuspendActor != "" && idleSuspendDelay > 0 {
 			r.scheduleIdleSuspend(cmd.ChatID, idleSuspendActor, idleSuspendDelay)
 		}
@@ -2031,35 +2078,44 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	}
 
 	// 6. Execute Recall MCP Lifecycle Hooks & Assemble Dynamic Per-Turn Instructions.
+	// On recovery, only skip recall/admission hooks if a prior run durably completed
+	// hook admission (or already streamed harness frames); a crash between AdmitNextTurn
+	// and RunRecallHooks must still run hooks and enforce fail_open: false gates.
 	hooksCfg := r.effectiveHooksConfig(turnCtx, cmd.OrgID, profile)
 	hookEvent := HookEventBeforeTurn
 	if !hadHistory || restoredFromTranscript {
 		hookEvent = HookEventSessionStart
 	}
 
+	alreadyAdmitted := isRecovery && (cmd.HooksAdmitted || cmd.LastHarnessSeq > 0)
 	var memoryContext string
-	if !isRecovery && hooksCfg != nil && len(hooksCfg.HooksForEvent(hookEvent)) > 0 {
-		r.setLivePhase(cmd.ChatID, cmd.ID, "recalling_memory")
-		r.publishRunEvent(cmd.ID, RunStreamEvent{
-			Event: "phase",
-			Data:  map[string]any{"phase": "recalling_memory"},
-		})
-		memoryContext, err = r.hookRunner.RunRecallHooks(turnCtx, hooksCfg, hookEvent, HookInput{
-			OrgID:       cmd.OrgID,
-			ThreadID:    cmd.ChatID,
-			TurnID:      cmd.ID,
-			ProfileSlug: profile.Slug,
-			Principal:   principal,
-			UserText:    cmd.MemberText,
-			Metadata:    cmd.Metadata,
-		})
-		if err != nil {
-			// Fail-closed hook rejected turn admission.
-			r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
-				Status: "failed", RunStatus: "failed", Failed: true,
-				ErrorMessage: err.Error(),
-			}, usageAccumulator{})
-			return
+	if !alreadyAdmitted {
+		if hooksCfg != nil && len(hooksCfg.HooksForEvent(hookEvent)) > 0 {
+			r.setLivePhase(cmd.ChatID, cmd.ID, "recalling_memory")
+			r.publishRunEvent(cmd.ID, RunStreamEvent{
+				Event: "phase",
+				Data:  map[string]any{"phase": "recalling_memory"},
+			})
+			memoryContext, err = r.hookRunner.RunRecallHooks(turnCtx, hooksCfg, hookEvent, HookInput{
+				OrgID:       cmd.OrgID,
+				ThreadID:    cmd.ChatID,
+				TurnID:      cmd.ID,
+				ProfileSlug: profile.Slug,
+				Principal:   principal,
+				UserText:    cmd.MemberText,
+				Metadata:    cmd.Metadata,
+			})
+			if err != nil {
+				// Fail-closed hook rejected turn admission.
+				r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
+					Status: "failed", RunStatus: "failed", Failed: true,
+					ErrorMessage: err.Error(),
+				}, usageAccumulator{})
+				return
+			}
+		}
+		if r.store != nil {
+			_ = r.store.MarkTurnHooksAdmitted(turnCtx, cmd.ID)
 		}
 	}
 
@@ -2272,13 +2328,15 @@ func (r *Runtime) runTurnStream(
 
 		switch ev := frame.GetEvent().(type) {
 		case *harnesspb.ServerFrame_PhaseChanged:
+			detail := ev.PhaseChanged.GetDetail()
+			r.handleSubagentConsumedDetail(turn, detail)
 			phase := TurnPhaseString(ev.PhaseChanged.GetPhase())
 			if phase != "" {
 				r.setLivePhase(turn.cmd.ChatID, turn.cmd.ID, phase)
 				r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
 					Seq:   seq,
 					Event: "phase",
-					Data:  map[string]any{"phase": phase, "detail": ev.PhaseChanged.GetDetail()},
+					Data:  map[string]any{"phase": phase, "detail": detail},
 				})
 			}
 
@@ -2385,16 +2443,19 @@ func (r *Runtime) runTurnStream(
 			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
 
 		case *harnesspb.ServerFrame_ApprovalRequest:
-			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
-			r.handleApprovalRequest(turn, ev.ApprovalRequest, turn.cmd.ChatID, "")
+			if r.handleApprovalRequest(turn, ev.ApprovalRequest, turn.cmd.ChatID, "") {
+				r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			}
 
 		case *harnesspb.ServerFrame_AskUserRequest:
-			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
-			r.handleAskUserRequest(turn, ev.AskUserRequest)
+			if r.handleAskUserRequest(turn, ev.AskUserRequest) {
+				r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			}
 
 		case *harnesspb.ServerFrame_SpawnSubagentRequest:
-			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
-			r.handleSpawnSubagent(turn, ev.SpawnSubagentRequest)
+			if r.handleSpawnSubagent(turn, ev.SpawnSubagentRequest) {
+				r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			}
 
 		case *harnesspb.ServerFrame_SteerSubagentRequest:
 			r.handleHarnessSteerSubagent(turn.ctx, turn, ev.SteerSubagentRequest)
@@ -2546,9 +2607,9 @@ func (r *Runtime) handleApprovalRequest(
 	req *harnesspb.ApprovalRequest,
 	surfaceChatID string,
 	subagentRole string,
-) {
+) bool {
 	if req == nil {
-		return
+		return true
 	}
 	approvalID := req.GetApprovalId()
 	rawCallID := req.GetCallId()
@@ -2563,7 +2624,7 @@ func (r *Runtime) handleApprovalRequest(
 	// with earlier settled decisions in thread_events / dispatch_approvals.
 	callID := scopedApprovalCallID(turn.cmd, rawCallID)
 	if turn.hasPendingApproval(callID) || turn.hasPendingApproval(approvalID) {
-		return
+		return true
 	}
 	toolName := req.GetToolName()
 	argsJSON, argsHash := canonicalApprovalArgs(req.GetArgumentsJson())
@@ -2665,7 +2726,7 @@ func (r *Runtime) handleApprovalRequest(
 					reason = "forbidden by exec policy"
 				}
 				sendDecision(false, reason, "")
-				return
+				return true
 			}
 		}
 	}
@@ -2678,9 +2739,12 @@ func (r *Runtime) handleApprovalRequest(
 	mode := strings.ToLower(strings.TrimSpace(EffectiveApprovalMode(policy, toolName)))
 	if mode == "never" || mode == "deny" {
 		reason := "denied by approval policy"
-		_ = persistApprovalReceipt(false, reason)
+		if err := persistApprovalReceipt(false, reason); err != nil {
+			r.logger.Warn("failed to persist deny approval receipt", "chat_id", surfaceChatID, "tool", toolName, "err", err)
+			return false
+		}
 		sendDecision(false, reason, "")
-		return
+		return true
 	}
 
 	// 3. App read-only auto-allow classifier.
@@ -2692,7 +2756,7 @@ func (r *Runtime) handleApprovalRequest(
 			if appID != "" && fnName != "" {
 				if info, err := r.appClassifier(turn.ctx, turn.cmd.OrgID, turn.cmd.UserID, appID, fnName); err == nil && info.ReadOnlyAutoAllow && !info.AlwaysAsk {
 					sendDecision(true, "read-only app function auto-approved", "")
-					return
+					return true
 				}
 			}
 		}
@@ -2705,10 +2769,10 @@ func (r *Runtime) handleApprovalRequest(
 		if err := persistApprovalReceipt(true, reason); err != nil {
 			r.logger.Warn("failed to persist auto-approval receipt; denying fail-closed", "chat_id", surfaceChatID, "tool", toolName, "err", err)
 			sendDecision(false, "failed to persist approval receipt", "")
-			return
+			return true
 		}
 		sendDecision(true, reason, "")
-		return
+		return true
 
 	case "approve_for_me":
 		var verdict *JudgeVerdict
@@ -2731,17 +2795,17 @@ func (r *Runtime) handleApprovalRequest(
 			if err := persistApprovalReceipt(true, verdict.Reason); err != nil {
 				r.logger.Warn("failed to persist judge approval receipt; denying fail-closed", "chat_id", surfaceChatID, "tool", toolName, "err", err)
 				sendDecision(false, "failed to persist approval receipt", "")
-				return
+				return true
 			}
 			sendDecision(true, verdict.Reason, "")
-			return
+			return true
 		}
 	}
 
 	// 5. Unattended execution (routines, async subagents, client_credentials runs): never block!
 	if turn.cmd.Unattended {
 		sendDecision(false, "unattended_execution_requires_human_approval", "")
-		return
+		return true
 	}
 
 	// 6. Interactive HITL pause: register waiter BEFORE persisting/publishing so an immediate
@@ -2777,7 +2841,11 @@ func (r *Runtime) handleApprovalRequest(
 		payload["subagent_role"] = subagentRole
 	}
 	if r.threadsStore != nil {
-		_, _, _ = r.threadsStore.AppendEvent(turn.ctx, surfaceChatID, reqEventID, "approval_request", payload)
+		if _, _, err := r.threadsStore.AppendEvent(turn.ctx, surfaceChatID, reqEventID, "approval_request", payload); err != nil {
+			turn.unregisterApproval(pending)
+			r.logger.Warn("failed to persist approval_request event; deferring replay cursor", "chat_id", surfaceChatID, "call_id", callID, "err", err)
+			return false
+		}
 	}
 	orgID := turn.cmd.OrgID
 	chatID := surfaceChatID
@@ -2791,7 +2859,7 @@ func (r *Runtime) handleApprovalRequest(
 		s := turn.subagentRunID
 		subPtr = &s
 	}
-	_, _ = r.store.CreateDispatchApproval(turn.ctx, DispatchApprovalRow{
+	if _, err := r.store.CreateDispatchApproval(turn.ctx, DispatchApprovalRow{
 		RequestEventID: reqEventID,
 		OrgID:          &orgID,
 		ChatID:         &chatID,
@@ -2802,7 +2870,11 @@ func (r *Runtime) handleApprovalRequest(
 		ArgumentsHash:  argsHash,
 		Approved:       false,
 		Reason:         req.GetReason(),
-	})
+	}); err != nil {
+		turn.unregisterApproval(pending)
+		r.logger.Warn("failed to persist dispatch_approvals row; deferring replay cursor", "chat_id", surfaceChatID, "call_id", callID, "err", err)
+		return false
+	}
 
 	r.publishRunEvent(turn.cmd.ID, RunStreamEvent{
 		Event: "approval_request",
@@ -2840,11 +2912,12 @@ func (r *Runtime) handleApprovalRequest(
 			sendDecision(false, "turn_cancelled", "")
 		}
 	}()
+	return true
 }
 
-func (r *Runtime) handleAskUserRequest(turn *activeTurn, req *harnesspb.AskUserRequest) {
+func (r *Runtime) handleAskUserRequest(turn *activeTurn, req *harnesspb.AskUserRequest) bool {
 	if req == nil {
-		return
+		return true
 	}
 	qID := req.GetQuestionId()
 	if qID == "" {
@@ -2859,12 +2932,12 @@ func (r *Runtime) handleAskUserRequest(turn *activeTurn, req *harnesspb.AskUserR
 				},
 			},
 		})
-		return
+		return true
 	}
 
 	reqID := RuntimeEventID("question:" + turn.cmd.ID + ":" + qID)
 	if turn.hasPendingQuestion(qID) || turn.hasPendingQuestion(reqID) {
-		return
+		return true
 	}
 	pending := &pendingQuestion{
 		questionID: qID,
@@ -2899,12 +2972,16 @@ func (r *Runtime) handleAskUserRequest(turn *activeTurn, req *harnesspb.AskUserR
 		})
 	}
 	if r.threadsStore != nil {
-		_, _, _ = r.threadsStore.AppendEvent(turn.ctx, turn.cmd.ChatID, reqID, "question_request", map[string]any{
+		if _, _, err := r.threadsStore.AppendEvent(turn.ctx, turn.cmd.ChatID, reqID, "question_request", map[string]any{
 			"type":        "question_request",
 			"request_id":  reqID,
 			"question_id": qID,
 			"questions":   questions,
-		})
+		}); err != nil {
+			turn.unregisterQuestion(pending)
+			r.logger.Warn("failed to persist question_request event; deferring replay cursor", "chat_id", turn.cmd.ChatID, "question_id", qID, "err", err)
+			return false
+		}
 	}
 	r.setLivePhase(turn.cmd.ChatID, turn.cmd.ID, "waiting_user")
 
@@ -2942,6 +3019,7 @@ func (r *Runtime) handleAskUserRequest(turn *activeTurn, req *harnesspb.AskUserR
 			})
 		}
 	}()
+	return true
 }
 
 // ============================================================================
@@ -3327,14 +3405,10 @@ func (r *Runtime) buildConfigureSessionRequest(
 	for _, d := range effectiveDenied {
 		denyHints = append(denyHints, "!"+d)
 	}
-	gatewayAllowed := append([]string(nil), effectiveAllowed...)
-	gatewayAllowed = append(gatewayAllowed, denyHints...)
-
-	var extraServerAllowed []string
-	if isDenyAllToolAllowlist(effectiveAllowed) {
-		extraServerAllowed = []string{DenyAllToolAllowlistSentinel}
-	}
-	extraServerAllowed = append(extraServerAllowed, denyHints...)
+	// Apply the effective positive tool allowlist AND explicit denials consistently
+	// across Guild Gateway and all internal Actor MCP servers.
+	serverAllowed := append([]string(nil), effectiveAllowed...)
+	serverAllowed = append(serverAllowed, denyHints...)
 
 	approvalRequired := mergeUniqueStrings(profile.MCPPolicy.ApprovalRequiredTools)
 	if r.store != nil {
@@ -3349,7 +3423,7 @@ func (r *Runtime) buildConfigureSessionRequest(
 			Url:                   r.cfg.GatewayMCPURL,
 			Headers:               map[string]string{"Authorization": "actor"},
 			ApprovalRequiredTools: approvalRequired,
-			AllowedTools:          gatewayAllowed,
+			AllowedTools:          append([]string(nil), serverAllowed...),
 		},
 	}
 	includeHistory := profile.MCPPolicy.IncludeGuildHistoryTools == nil || *profile.MCPPolicy.IncludeGuildHistoryTools
@@ -3359,7 +3433,7 @@ func (r *Runtime) buildConfigureSessionRequest(
 			Name:         "guild-tools",
 			Url:          buildGuildToolsMCPURL(r.cfg.GuildToolsMCPURL, includeHistory, includeApps),
 			Headers:      map[string]string{"Authorization": "actor"},
-			AllowedTools: append([]string(nil), extraServerAllowed...),
+			AllowedTools: append([]string(nil), serverAllowed...),
 		})
 	}
 	includeMachine := profile.MCPPolicy.IncludeMachineTools == nil || *profile.MCPPolicy.IncludeMachineTools
@@ -3368,7 +3442,7 @@ func (r *Runtime) buildConfigureSessionRequest(
 			Name:         "guild-machine",
 			Url:          r.cfg.MachineToolsMCPURL,
 			Headers:      map[string]string{"Authorization": "actor"},
-			AllowedTools: append([]string(nil), extraServerAllowed...),
+			AllowedTools: append([]string(nil), serverAllowed...),
 		})
 	}
 	if includeMachine && r.cfg.MachineWriteToolsMCPURL != "" {
@@ -3376,7 +3450,7 @@ func (r *Runtime) buildConfigureSessionRequest(
 			Name:         "guild-machine-write",
 			Url:          r.cfg.MachineWriteToolsMCPURL,
 			Headers:      map[string]string{"Authorization": "actor"},
-			AllowedTools: append([]string(nil), extraServerAllowed...),
+			AllowedTools: append([]string(nil), serverAllowed...),
 		})
 	}
 	if r.cfg.PersonalMCPURL != "" {
@@ -3384,7 +3458,7 @@ func (r *Runtime) buildConfigureSessionRequest(
 			Name:         "guild-personal",
 			Url:          r.cfg.PersonalMCPURL,
 			Headers:      map[string]string{"Authorization": "actor"},
-			AllowedTools: append([]string(nil), extraServerAllowed...),
+			AllowedTools: append([]string(nil), serverAllowed...),
 		})
 	}
 

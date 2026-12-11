@@ -66,10 +66,12 @@ type toolRoute struct {
 
 // ActorIdentity identifies the authenticated Member on whose behalf an MCP request runs.
 type ActorIdentity struct {
-	OrgID  string
-	UserID string
-	ChatID string
-	Role   string
+	OrgID         string
+	UserID        string
+	ChatID        string
+	Role          string
+	ToolAllowlist []string
+	ToolDenylist  []string
 }
 
 // ActorResolver authenticates an inbound personal-MCP request and returns its Member identity.
@@ -352,6 +354,9 @@ func (a *Aggregator) listMemberTools(ctx context.Context, actor *ActorIdentity) 
 		if _, dup := routes[e.name]; dup {
 			continue
 		}
+		if !personalToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, e.srv.Name, e.upstream.Name, e.name) {
+			continue
+		}
 		schema := e.upstream.InputSchema
 		if len(schema) == 0 {
 			schema = json.RawMessage(`{"type":"object","properties":{}}`)
@@ -406,8 +411,16 @@ func (a *Aggregator) callMemberTool(
 	namespacedName string,
 	args map[string]any,
 ) (map[string]any, *rpcError) {
+	if !personalToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "", "", namespacedName) {
+		if slug, raw, ok := SplitNamespacedTool(namespacedName); !ok || !personalToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, slug, raw, namespacedName) {
+			return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("tool %q is not permitted by actor tool policy", namespacedName)}
+		}
+	}
 	// Step 1: Resolve through the Member's cached route table when available.
 	if route, ok := a.lookupMemberRoute(actor, namespacedName); ok {
+		if !personalToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, route.serverName, route.upstreamTool, namespacedName) {
+			return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("tool %q is not permitted by actor tool policy", namespacedName)}
+		}
 		// Re-fetch strictly scoped to (actor.OrgID, actor.UserID); revoked or disabled
 		// connections immediately fail closed.
 		srv, err := a.store.Get(ctx, actor.OrgID, actor.UserID, route.serverID)

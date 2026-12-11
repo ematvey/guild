@@ -11,6 +11,7 @@ import (
 
 	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/apps"
+	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/skills"
 )
 
@@ -31,6 +32,8 @@ type ActorIdentity struct {
 	Label               string
 	DisableHistoryTools bool
 	DisableAppTools     bool
+	ToolAllowlist       []string
+	ToolDenylist        []string
 }
 
 // ActorResolver authenticates an inbound guild-tools HTTP request and returns its ActorIdentity.
@@ -182,7 +185,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		writeRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
-		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps)})
+		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps, actor.ToolAllowlist, actor.ToolDenylist)})
 	case "tools/call":
 		var params struct {
 			Name      string         `json:"name"`
@@ -200,6 +203,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if (!includeHistory && isHistoryTool(params.Name)) || (!includeApps && isAppTool(params.Name)) {
 			writeRPCError(w, req.ID, -32602, fmt.Sprintf("tool %q is disabled by profile policy", params.Name))
+			return
+		}
+		if !mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "guild-tools", params.Name) {
+			writeRPCError(w, req.ID, -32602, fmt.Sprintf("tool %q is not permitted by actor tool policy", params.Name))
 			return
 		}
 		if params.Arguments == nil {
@@ -237,7 +244,7 @@ func isAppTool(name string) bool {
 	return strings.HasPrefix(name, "app_")
 }
 
-func (h *Handler) toolDefinitions(includeHistory, includeApps bool) []toolDefinition {
+func (h *Handler) toolDefinitions(includeHistory, includeApps bool, allowlist, denylist []string) []toolDefinition {
 	all := []toolDefinition{
 		{
 			Name:        "thread_history",
@@ -389,6 +396,9 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps bool) []toolDefini
 			continue
 		}
 		if !includeApps && isAppTool(d.Name) {
+			continue
+		}
+		if !mcp.ToolPermitted(allowlist, denylist, "guild-tools", d.Name) {
 			continue
 		}
 		defs = append(defs, d)

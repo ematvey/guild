@@ -429,6 +429,7 @@ type AdmittedTurn struct {
 	PrincipalRole  string
 	PrincipalEmail string
 	OIDCRoles      []string
+	HooksAdmitted  bool
 }
 
 // TurnInstructionInput carries per-Turn context for dynamic system instruction assembly.

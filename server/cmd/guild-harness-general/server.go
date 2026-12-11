@@ -1081,8 +1081,22 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 			steerMsg := s.buildUserMessage(turnCtx, st.GetText(), st.GetAttachments(), traceHeaders)
 			history = append(history, steerMsg)
 		}
-		for _, upd := range asyncUpdates {
-			history = append(history, formatAsyncSubagentMessage(upd))
+		if len(asyncUpdates) > 0 {
+			consumedIDs := make([]string, 0, len(asyncUpdates))
+			for _, upd := range asyncUpdates {
+				history = append(history, formatAsyncSubagentMessage(upd))
+				if id := strings.TrimSpace(upd.GetSubagentRunId()); id != "" {
+					consumedIDs = append(consumedIDs, id)
+				}
+			}
+			if len(consumedIDs) > 0 {
+				turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
+					PhaseChanged: &harnesspb.PhaseChanged{
+						Phase:  harnesspb.TurnPhase_TURN_PHASE_WORKING,
+						Detail: "subagent_consumed:" + strings.Join(consumedIDs, ","),
+					},
+				}})
+			}
 		}
 
 		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{

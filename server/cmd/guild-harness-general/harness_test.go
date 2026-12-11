@@ -3718,3 +3718,90 @@ func TestSandboxReadFileBoundedLargeAndOversizedLine(t *testing.T) {
 		t.Fatalf("expected oversized single line output capped near %d bytes, got %d", maxSandboxOutputBytes, len(out2))
 	}
 }
+
+func TestAsyncSubagentConsumptionEmitsAck(t *testing.T) {
+	firstStepReleased := make(chan struct{})
+	firstStepStarted := make(chan struct{})
+
+	llm := newMockLLMServer(t,
+		// Step 1: hold briefly so async SubagentUpdate arrives before pendingInjectionReason check.
+		func(w http.ResponseWriter, _ *http.Request, _ capturedLLMReq) {
+			close(firstStepStarted)
+			<-firstStepReleased
+			sseTextResponse("test-model", "", "waiting on background", 10, 5, 0)(w, nil, capturedLLMReq{})
+		},
+		// Step 2: consumes the async SubagentUpdate!
+		sseTextResponse("test-model", "", "incorporated async result", 20, 8, 0),
+	)
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:      "sess-async-ack",
+		ThreadId:       "thread-async-ack",
+		OrgId:          "org-1",
+		ModelRoute:     "test-model",
+		GatewayBaseUrl: llm.srv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	stream, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:    "turn-async-ack-1",
+				MessageId: "turn-async-ack-1",
+				UserText:  "start work",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send StartTurn: %v", err)
+	}
+
+	<-firstStepStarted
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_SubagentUpdate{
+			SubagentUpdate: &harnesspb.SubagentUpdate{
+				SubagentRunId: "sub-ack-999",
+				Role:          "researcher",
+				Status:        harnesspb.SubagentStatus_SUBAGENT_STATUS_COMPLETED,
+				Terminal:      true,
+				FinalOutput:   "found answer",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send SubagentUpdate: %v", err)
+	}
+	// Give recv loop a brief moment to enqueue the async update before releasing step 1.
+	time.Sleep(30 * time.Millisecond)
+	close(firstStepReleased)
+
+	var sawConsumedAck bool
+	var completed *harnesspb.TurnCompleted
+	for {
+		f, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
+		if pc := f.GetPhaseChanged(); pc != nil && pc.GetDetail() == "subagent_consumed:sub-ack-999" {
+			sawConsumedAck = true
+		}
+		if tc := f.GetTurnCompleted(); tc != nil {
+			completed = tc
+		}
+	}
+	if !sawConsumedAck {
+		t.Fatalf("expected harness to emit PhaseChanged(subagent_consumed:sub-ack-999) when consuming async update")
+	}
+	if completed == nil || completed.GetFinalText() != "incorporated async result" {
+		t.Fatalf("unexpected TurnCompleted: %+v", completed)
+	}
+}

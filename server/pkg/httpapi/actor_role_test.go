@@ -182,3 +182,148 @@ func TestActorToolsUseLiveMemberRoleAfterAdminDemotion(t *testing.T) {
 		t.Fatalf("expected maintainer/permission error after demotion, got: %s", msg)
 	}
 }
+
+func TestInternalMCPServersEnforceActorToolAllowlist(t *testing.T) {
+	ctx := context.Background()
+	pool, connStr := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	fakeIDP := subtest.NewFakeIDP()
+	t.Cleanup(fakeIDP.Close)
+	actorVerifier, err := fakeIDP.NewVerifier("guild-control")
+	if err != nil {
+		t.Fatalf("fakeIDP.NewVerifier: %v", err)
+	}
+
+	masterKeyHex, _ := guildcrypto.RandomToken()
+	masterKey, _ := guildcrypto.MasterKeyBytes(masterKeyHex)
+	mockSub := subtest.NewMockManager()
+
+	cfg := &config.Config{
+		DatabaseURL: connStr,
+		DevMode:     true,
+		OrgName:     "Example Org",
+		Substrate: config.SubstrateConfig{
+			Atespace:         "guild",
+			ActorJWTAudience: "guild-control",
+		},
+	}
+
+	app := httpapi.NewApp(
+		cfg,
+		httpapi.BuildInfo{Version: "test", Commit: "abc"},
+		pool,
+		s3.NewMemoryStore(),
+		masterKey,
+		nil,
+		httpapi.WithSubstrateManager(mockSub),
+		httpapi.WithActorJWTVerifier(actorVerifier),
+	)
+	t.Cleanup(func() { app.Close(context.Background()) })
+
+	srv := httptest.NewServer(app)
+	t.Cleanup(srv.Close)
+
+	orgID := guildcrypto.UUIDv7()
+	aliceID := guildcrypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1::uuid, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, org_id, email, password_hash, role, display_name)
+		VALUES ($1::uuid, $2::uuid, 'alice@example.com', '', 'member', 'Alice')
+	`, aliceID, orgID); err != nil {
+		t.Fatalf("insert alice: %v", err)
+	}
+
+	chat, err := app.ThreadsStore.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	actorUID := "actor-uid-restricted-allowlist"
+	actorName := "sub-restricted-allowlist"
+	if _, err := app.RuntimeStore.CreateActorBinding(ctx, runtime.ActorBindingRow{
+		ActorUID:      actorUID,
+		Atespace:      "guild",
+		ActorName:     actorName,
+		OrgID:         orgID,
+		UserID:        &aliceID,
+		PrincipalKind: "human",
+		Email:         "alice@example.com",
+		Role:          "member",
+		ChatID:        &chat.ID,
+		ToolAllowlist: []string{"thread_history"},
+	}); err != nil {
+		t.Fatalf("CreateActorBinding: %v", err)
+	}
+
+	actorJWT, err := fakeIDP.MintActorJWT("guild", actorName, actorUID, []string{"guild-control"}, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("MintActorJWT: %v", err)
+	}
+
+	postRPC := func(path string, payload map[string]any) map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(payload)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+actorJWT)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST %s HTTP %d", path, resp.StatusCode)
+		}
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return out
+	}
+
+	// 1. guild-tools tools/list must expose ONLY thread_history (not app_publish or skill_publish).
+	listGuild := postRPC("/api/v1/internal/guild-tools", map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+	})
+	guildTools, _ := listGuild["result"].(map[string]any)["tools"].([]any)
+	if len(guildTools) != 1 || guildTools[0].(map[string]any)["name"] != "thread_history" {
+		t.Fatalf("expected guild-tools tools/list to contain only [thread_history], got %+v", guildTools)
+	}
+
+	// 2. guild-tools tools/call for app_publish must be rejected server-side; thread_history succeeds.
+	callBlocked := postRPC("/api/v1/internal/guild-tools", map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "app_publish", "arguments": map[string]any{}},
+	})
+	if callBlocked["error"] == nil {
+		t.Fatalf("expected app_publish to be rejected by actor tool allowlist, got %+v", callBlocked)
+	}
+	callAllowed := postRPC("/api/v1/internal/guild-tools", map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{"name": "thread_history", "arguments": map[string]any{}},
+	})
+	if callAllowed["error"] != nil {
+		t.Fatalf("expected thread_history to succeed under allowlist, got %+v", callAllowed)
+	}
+
+	// 3. machine-tools-write tools/list must return 0 tools and project_write call must be rejected.
+	listMachine := postRPC("/api/v1/internal/machine-tools-write", map[string]any{
+		"jsonrpc": "2.0", "id": 4, "method": "tools/list",
+	})
+	machineTools, _ := listMachine["result"].(map[string]any)["tools"].([]any)
+	if len(machineTools) != 0 {
+		t.Fatalf("expected machine-tools-write tools/list to be empty under [thread_history] allowlist, got %+v", machineTools)
+	}
+	callMachineWrite := postRPC("/api/v1/internal/machine-tools-write", map[string]any{
+		"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+		"params": map[string]any{"name": "project_write", "arguments": map[string]any{"path": "x.txt", "content": "hi"}},
+	})
+	resMap, _ := callMachineWrite["result"].(map[string]any)
+	if isErr, _ := resMap["isError"].(bool); !isErr {
+		t.Fatalf("expected project_write to be rejected under [thread_history] allowlist, got %+v", callMachineWrite)
+	}
+}

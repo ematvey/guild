@@ -27,9 +27,9 @@ func (r *Runtime) emitSubagentEvent(ev SubagentEvent) {
 	}
 }
 
-func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.SpawnSubagentRequest) {
+func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.SpawnSubagentRequest) bool {
 	if parentTurn == nil || req == nil {
-		return
+		return true
 	}
 	reqID := strings.TrimSpace(req.GetRequestId())
 	if reqID == "" {
@@ -50,18 +50,18 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 
 	if parentTurn.profile == nil {
 		reject("parent profile is unavailable")
-		return
+		return true
 	}
 	policy := parentTurn.profile.SubagentPolicy.Normalized()
 	if !policy.Enabled {
 		reject("subagents are disabled by profile policy")
-		return
+		return true
 	}
 
 	nextDepth := parentTurn.depth + 1
 	if nextDepth > policy.MaxDepth || nextDepth > HardMaxSubagentDepth {
 		reject(fmt.Sprintf("subagent max depth %d exceeded", policy.MaxDepth))
-		return
+		return true
 	}
 
 	rootChatID := parentTurn.rootParentChatID
@@ -76,8 +76,11 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	if rootTurnID == "" && parentTurn.subagentRunID != "" {
 		resolved, rerr := r.store.ResolveRootParentTurnID(parentTurn.ctx, parentTurn.subagentRunID)
 		if rerr != nil {
+			if parentTurn.ctx.Err() != nil {
+				return false
+			}
 			reject(fmt.Sprintf("resolve root parent turn: %v", rerr))
-			return
+			return true
 		}
 		rootTurnID = resolved
 	}
@@ -92,24 +95,30 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	if override := strings.TrimSpace(req.GetProfileOverride()); override != "" && override != parentTurn.profile.Slug {
 		if len(policy.AllowedProfiles) > 0 && !slices.Contains(policy.AllowedProfiles, override) {
 			reject(fmt.Sprintf("profile_override %q is not permitted by subagent_policy", override))
-			return
+			return true
 		}
 		p, perr := r.store.GetProfileBySlug(parentTurn.ctx, parentTurn.cmd.OrgID, override)
 		if perr != nil || p == nil {
+			if parentTurn.ctx.Err() != nil {
+				return false
+			}
 			reject(fmt.Sprintf("profile_override %q not found", override))
-			return
+			return true
 		}
 		if !principalSatisfiesRoles(parentTurn.principal, p.AllowedRoles) {
 			reject(fmt.Sprintf("caller is not authorized for profile %q", override))
-			return
+			return true
 		}
 		targetProfile = p
 	}
 
 	targetHarness, err := r.store.GetHarnessByID(parentTurn.ctx, targetProfile.HarnessID)
 	if err != nil {
+		if parentTurn.ctx.Err() != nil {
+			return false
+		}
 		reject(fmt.Sprintf("resolve subagent harness: %v", err))
-		return
+		return true
 	}
 
 	// Strict narrowing of tool_allowlist and union of tool_denylist:
@@ -164,8 +173,11 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		ToolDenylist:     effectiveDenylist,
 	}, rootTurnID, policy.MaxConcurrent, effectiveMaxTotal)
 	if err != nil {
+		if parentTurn.ctx.Err() != nil {
+			return false
+		}
 		reject(err.Error())
-		return
+		return true
 	}
 	if !inserted {
 		// Reconnected parent stream replayed an already-accepted SpawnSubagentRequest.
@@ -183,7 +195,7 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 				},
 			},
 		})
-		return
+		return true
 	}
 
 	// 2. Create linked child Thread row in chats so child events use the standard thread_events pipeline.
@@ -199,27 +211,27 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	if err != nil {
 		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
 		reject(fmt.Sprintf("create child thread: %v", err))
-		return
+		return true
 	}
 
 	// 3. Provision dedicated ephemeral Substrate Actor ("sub-<uuid>", DisableGoldenSnapshot=true).
 	if err := r.ensureAtespace(parentTurn.ctx); err != nil {
 		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
 		reject(fmt.Sprintf("ensure subagent atespace: %v", err))
-		return
+		return true
 	}
 	tmplSpec := r.buildTemplateSpec(targetHarness, targetProfile, true)
 	tmplName, err := r.subMgr.EnsureActorTemplate(parentTurn.ctx, tmplSpec)
 	if err != nil {
 		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
 		reject(fmt.Sprintf("ensure subagent template: %v", err))
-		return
+		return true
 	}
 	egressPolicy, err := r.buildEgressPolicy(targetProfile)
 	if err != nil {
 		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
 		reject(fmt.Sprintf("build subagent egress policy: %v", err))
-		return
+		return true
 	}
 	subEgressHash := egressPolicyHash(egressPolicy)
 
@@ -278,7 +290,7 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		}
 		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
 		reject(fmt.Sprintf("provision subagent actor: %v", err))
-		return
+		return true
 	}
 
 	// 4. Acknowledge SpawnSubagentRequest immediately back to parent stream!
@@ -340,6 +352,7 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 			effectiveMaxTotal,
 		)
 	})
+	return true
 }
 
 func (r *Runtime) persistRunningSubagentCommand(
@@ -547,6 +560,7 @@ func (r *Runtime) runSubagentExecution(
 		}
 		r.activeMu.Unlock()
 		close(childTurn.doneCh)
+		r.flushUnconsumedAsyncWakeups(childTurn)
 	}()
 
 	// Persist a running turn_commands row on childChatID so ActiveMemberForSession and
@@ -692,6 +706,7 @@ func (r *Runtime) runSubagentExecution(
 
 		switch ev := frame.GetEvent().(type) {
 		case *harnesspb.ServerFrame_PhaseChanged:
+			r.handleSubagentConsumedDetail(childTurn, ev.PhaseChanged.GetDetail())
 			phase := TurnPhaseString(ev.PhaseChanged.GetPhase())
 			if phase != "" {
 				r.setLivePhase(childChatID, childCmdID, phase)
@@ -1068,29 +1083,33 @@ func (r *Runtime) finalizeSubagent(
 	}
 
 	// Check whether the immediate parent Turn is still actively streaming.
-	deliveredLive := false
-	if parentTurn != nil && parentTurn.ctx.Err() == nil {
-		select {
-		case <-parentTurn.doneCh:
-		default:
-			if err := parentTurn.sendFrame(&harnesspb.ClientFrame{
-				Frame: &harnesspb.ClientFrame_SubagentUpdate{
-					SubagentUpdate: update,
-				},
-			}); err == nil {
-				deliveredLive = true
-				_, _ = r.store.MarkSubagentDelivered(ctx, subRun.ID)
+	if subRun.Mode != "async" {
+		if parentTurn != nil && parentTurn.ctx.Err() == nil {
+			select {
+			case <-parentTurn.doneCh:
+			default:
+				if err := parentTurn.sendFrame(&harnesspb.ClientFrame{
+					Frame: &harnesspb.ClientFrame_SubagentUpdate{
+						SubagentUpdate: update,
+					},
+				}); err == nil {
+					_, _ = r.store.MarkSubagentDelivered(ctx, subRun.ID)
+				}
 			}
 		}
+		return
 	}
 
-	// If ASYNC child finished after the parent Turn already settled (idle parent Thread),
-	// enqueue an exactly-once wakeup TurnCommand atomically with marking delivered_at in
-	// a single transaction so a crash or admission error never strands delivered_at.
-	if !deliveredLive && subRun.Mode == "async" && finalStatus != "cancelled" {
-		wakeupText := formatSubagentWakeupMessage(subRun.Role, subRun.ID, finalStatus, finalOutput, errText)
-		subIDCopy := subRun.ID
-		_, delivered, err := r.store.DeliverAsyncSubagentWakeup(ctx, subRun.ID, RuntimeTurnInput{
+	if finalStatus == "cancelled" {
+		return
+	}
+
+	wakeupText := formatSubagentWakeupMessage(subRun.Role, subRun.ID, finalStatus, finalOutput, errText)
+	subIDCopy := subRun.ID
+	wakeup := pendingAsyncWakeup{
+		subagentRunID: subRun.ID,
+		parentChatID:  subRun.ParentChatID,
+		input: RuntimeTurnInput{
 			CommandID:     RuntimeEventID("subagent-wakeup:" + subRun.ID),
 			OrgID:         subRun.OrgID,
 			UserID:        parentTurn.cmd.UserID,
@@ -1106,12 +1125,66 @@ func (r *Runtime) finalizeSubagent(
 				"role":            subRun.Role,
 				"status":          finalStatus,
 			},
-		})
-		if err != nil {
-			r.logger.Warn("atomic async subagent wakeup delivery failed", "subagent_run_id", subRun.ID, "parent_chat_id", subRun.ParentChatID, "err", err)
-		} else if delivered {
-			r.drainAsync(subRun.ParentChatID)
+		},
+	}
+
+	// For ASYNC children, do NOT mark delivered_at merely because stream.Send succeeded:
+	// the parent harness may already be past its final pendingInjectionReason check.
+	// Track the wakeup on parentTurn until the harness emits a subagent_consumed ack;
+	// if parentTurn settles without consuming it, flushUnconsumedAsyncWakeups enqueues
+	// the durable wakeup TurnCommand automatically.
+	if parentTurn != nil && parentTurn.trackAsyncWakeup(wakeup) {
+		if err := parentTurn.sendFrame(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_SubagentUpdate{
+				SubagentUpdate: update,
+			},
+		}); err == nil {
+			return
 		}
+		// Send failed before parent closed; if still tracked (not yet flushed), deliver durably now.
+		if !parentTurn.untrackAsyncWakeup(subRun.ID) {
+			return
+		}
+	}
+
+	r.deliverAsyncSubagentWakeup(ctx, wakeup)
+}
+
+func (r *Runtime) handleSubagentConsumedDetail(turn *activeTurn, detail string) {
+	if !strings.HasPrefix(detail, "subagent_consumed:") {
+		return
+	}
+	raw := strings.TrimPrefix(detail, "subagent_consumed:")
+	for _, part := range strings.Split(raw, ",") {
+		subID := strings.TrimSpace(part)
+		if subID == "" {
+			continue
+		}
+		if turn != nil {
+			turn.untrackAsyncWakeup(subID)
+		}
+		if r.store != nil {
+			_, _ = r.store.MarkSubagentDelivered(context.Background(), subID)
+		}
+	}
+}
+
+func (r *Runtime) flushUnconsumedAsyncWakeups(turn *activeTurn) {
+	if turn == nil {
+		return
+	}
+	pending := turn.closeAndDrainAsyncWakeups()
+	for _, w := range pending {
+		r.deliverAsyncSubagentWakeup(context.Background(), w)
+	}
+}
+
+func (r *Runtime) deliverAsyncSubagentWakeup(ctx context.Context, w pendingAsyncWakeup) {
+	_, delivered, err := r.store.DeliverAsyncSubagentWakeup(ctx, w.subagentRunID, w.input)
+	if err != nil {
+		r.logger.Warn("atomic async subagent wakeup delivery failed", "subagent_run_id", w.subagentRunID, "parent_chat_id", w.parentChatID, "err", err)
+	} else if delivered {
+		r.drainAsync(w.parentChatID)
 	}
 }
 

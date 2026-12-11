@@ -672,10 +672,12 @@ func NewApp(
 			return nil, err
 		}
 		return &mcp.ActorIdentity{
-			OrgID:  scope.OrgID,
-			UserID: scope.UserID,
-			ChatID: scope.ChatID,
-			Role:   scope.Role,
+			OrgID:         scope.OrgID,
+			UserID:        scope.UserID,
+			ChatID:        scope.ChatID,
+			Role:          scope.Role,
+			ToolAllowlist: scope.ToolAllowlist,
+			ToolDenylist:  scope.ToolDenylist,
 		}, nil
 	})
 	mcpAgg := mcp.NewAggregator(mcpStore, mcpClient, mcpPolicy, personalMCPResolver)
@@ -688,12 +690,14 @@ func NewApp(
 			return nil, err
 		}
 		id := &mcptools.ActorIdentity{
-			OrgID:  scope.OrgID,
-			UserID: scope.UserID,
-			ChatID: scope.ChatID,
-			Role:   scope.Role,
-			Email:  scope.Email,
-			Label:  scope.Label,
+			OrgID:         scope.OrgID,
+			UserID:        scope.UserID,
+			ChatID:        scope.ChatID,
+			Role:          scope.Role,
+			Email:         scope.Email,
+			Label:         scope.Label,
+			ToolAllowlist: scope.ToolAllowlist,
+			ToolDenylist:  scope.ToolDenylist,
 		}
 		if scope.ProfileID != "" {
 			if prof, perr := rtStore.GetProfileByID(r.Context(), scope.ProfileID); perr == nil && prof != nil {

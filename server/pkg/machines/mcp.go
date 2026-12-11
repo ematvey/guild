@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/mcp"
 )
 
 const (
@@ -35,6 +36,8 @@ type ActorIdentity struct {
 	SessionID      string
 	AgentNamespace string
 	AgentName      string
+	ToolAllowlist  []string
+	ToolDenylist   []string
 }
 
 // ActorResolver verifies an Actor bearer token for a given audience.
@@ -251,7 +254,7 @@ func (h *MCPHandler) serveMCP(w http.ResponseWriter, r *http.Request, audience, 
 		writeJSON(w, http.StatusOK, jsonRPCResponse{
 			JSONRPC: "2.0",
 			ID:      id,
-			Result:  map[string]any{"tools": h.toolDefinitions(writeSurface)},
+			Result:  map[string]any{"tools": h.filterToolDefinitions(writeSurface, actor.ToolAllowlist, actor.ToolDenylist)},
 		})
 	case "tools/call":
 		var params struct {
@@ -279,6 +282,25 @@ func (h *MCPHandler) serveMCP(w http.ResponseWriter, r *http.Request, audience, 
 			Error:   &jsonRPCError{Code: -32601, Message: "method not found: " + rpc.Method},
 		})
 	}
+}
+
+func (h *MCPHandler) filterToolDefinitions(writeSurface bool, allowlist, denylist []string) []map[string]any {
+	all := h.toolDefinitions(writeSurface)
+	if len(allowlist) == 0 && len(denylist) == 0 {
+		return all
+	}
+	serverSlug := "guild-machine"
+	if writeSurface {
+		serverSlug = "guild-machine-write"
+	}
+	out := make([]map[string]any, 0, len(all))
+	for _, def := range all {
+		name, _ := def["name"].(string)
+		if mcp.ToolPermitted(allowlist, denylist, serverSlug, name) {
+			out = append(out, def)
+		}
+	}
+	return out
 }
 
 func (h *MCPHandler) toolDefinitions(writeSurface bool) []map[string]any {
@@ -507,6 +529,14 @@ func (h *MCPHandler) callTool(ctx context.Context, actor *ActorIdentity, writeSu
 		default:
 			return mcpText("Tool not available on write machine-tools endpoint: "+tool, true)
 		}
+	}
+
+	serverSlug := "guild-machine"
+	if writeSurface {
+		serverSlug = "guild-machine-write"
+	}
+	if !mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, serverSlug, tool) {
+		return mcpText("Tool not permitted by actor tool policy: "+tool, true)
 	}
 
 	binding, err := h.resolveActiveProject(ctx, actor)
