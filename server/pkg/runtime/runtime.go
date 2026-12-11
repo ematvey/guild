@@ -1025,8 +1025,8 @@ func (r *Runtime) Submit(ctx context.Context, orgID, userID, chatID string, req 
 	if err != nil {
 		return nil, err
 	}
-	if !req.Unattended && profile != nil {
-		if !profile.AvailableInWork {
+	if profile != nil {
+		if !req.Unattended && !profile.AvailableInWork {
 			return nil, threads.ErrForbidden(fmt.Sprintf("profile %q is not available in Work", profile.Slug))
 		}
 		if len(profile.AllowedRoles) > 0 {
@@ -1293,39 +1293,63 @@ func (r *Runtime) StopAndSend(ctx context.Context, orgID, userID, chatID, messag
 	return nil
 }
 
-// RecordApproval records the Member's approval decision prior to ResolveApproval.
+// RecordApproval records a pending approval decision prior to ResolveApproval.
+// Durable settlement in thread_events always takes precedence over this cache,
+// and dispatch_approvals is never mutated until the authoritative decision is resolved.
 // Implements threads.TurnRuntime.
 func (r *Runtime) RecordApproval(ctx context.Context, chatID, callID string, approved bool) error {
+	if r.threadsStore != nil {
+		if latest, err := r.threadsStore.LatestApprovalDecision(ctx, chatID, callID); err == nil && latest != nil {
+			// A durable decision already won settlement; do not overwrite it in cache.
+			return nil
+		}
+	}
 	r.recordedApprovalsMu.Lock()
-	r.recordedApprovals[chatID+":"+callID] = recordedApprovalDecision{Approved: approved}
+	if _, exists := r.recordedApprovals[chatID+":"+callID]; !exists {
+		r.recordedApprovals[chatID+":"+callID] = recordedApprovalDecision{Approved: approved}
+	}
 	r.recordedApprovalsMu.Unlock()
-
-	evID := RuntimeEventID("approval-request:" + chatID + ":" + callID)
-	_, _ = r.store.ResolveDispatchApproval(ctx, evID, approved, nil, "")
 	return nil
 }
 
-// ResolveApproval delivers a settled approval decision to the paused Harness Turn
-// (or SYNC child subagent whose approval bubbled to chatID).
+// ResolveApproval delivers the authoritative settled approval decision to the paused
+// Harness Turn (or SYNC child subagent whose approval bubbled to chatID).
 // Implements threads.TurnRuntime.
 func (r *Runtime) ResolveApproval(ctx context.Context, chatID, callID string) error {
 	r.recordedApprovalsMu.Lock()
-	dec, hasRecorded := r.recordedApprovals[chatID+":"+callID]
+	cached, hasCached := r.recordedApprovals[chatID+":"+callID]
 	delete(r.recordedApprovals, chatID+":"+callID)
 	r.recordedApprovalsMu.Unlock()
 
-	if !hasRecorded && r.threadsStore != nil {
+	var (
+		dec         recordedApprovalDecision
+		hasRecorded bool
+	)
+	// Always prefer the authoritative durable approval_decision committed in Postgres
+	// over any pre-settlement cached request so concurrent Allow/Deny races cannot
+	// diverge between the transcript, dispatch_approvals, and the harness stream.
+	if r.threadsStore != nil {
 		if latest, err := r.threadsStore.LatestApprovalDecision(ctx, chatID, callID); err == nil && latest != nil {
 			dec.Approved = latest.Approved && !latest.Expired
 			if latest.Reason != nil {
 				dec.Reason = *latest.Reason
 			}
+			if hasCached && cached.Approved == dec.Approved {
+				dec.ModifiedArgsJSON = cached.ModifiedArgsJSON
+			}
 			hasRecorded = true
 		}
+	}
+	if !hasRecorded && hasCached {
+		dec = cached
+		hasRecorded = true
 	}
 	if !hasRecorded {
 		return ErrNotFound("no approval decision recorded for call")
 	}
+
+	evID := RuntimeEventID("approval-request:" + chatID + ":" + callID)
+	_, _ = r.store.ResolveDispatchApproval(ctx, evID, dec.Approved, nil, dec.Reason)
 
 	r.activeMu.RLock()
 	turn := r.activeByChat[chatID]
@@ -1350,27 +1374,24 @@ func (r *Runtime) ResolveApproval(ctx context.Context, chatID, callID string) er
 }
 
 // SubmitApprovalDecision is a direct v0.9 helper that persists the durable approval_decision
-// event, updates dispatch_approvals, and delivers ApprovalDecision to the waiting Harness stream.
+// event, updates dispatch_approvals from the authoritative settled decision, and delivers
+// ApprovalDecision to the waiting Harness stream.
 func (r *Runtime) SubmitApprovalDecision(
 	ctx context.Context,
 	chatID, callID string,
 	approved bool,
 	reason, modifiedArgsJSON string,
 ) error {
-	r.recordedApprovalsMu.Lock()
-	r.recordedApprovals[chatID+":"+callID] = recordedApprovalDecision{
-		Approved:         approved,
-		Reason:           reason,
-		ModifiedArgsJSON: modifiedArgsJSON,
-	}
-	r.recordedApprovalsMu.Unlock()
+	settledApproved := approved
+	settledReason := reason
+	wonSettlement := true
 
 	if r.threadsStore != nil {
 		var reasonPtr *string
 		if reason != "" {
 			reasonPtr = &reason
 		}
-		_, _, _ = r.threadsStore.SettleApproval(ctx, chatID, callID, func(_ bool) threads.ApprovalDecision {
+		dec, appended, err := r.threadsStore.SettleApproval(ctx, chatID, callID, func(_ bool) threads.ApprovalDecision {
 			return threads.ApprovalDecision{
 				CallID:   callID,
 				Approved: approved,
@@ -1378,9 +1399,32 @@ func (r *Runtime) SubmitApprovalDecision(
 				Expired:  false,
 			}
 		})
+		if err != nil {
+			return err
+		}
+		if dec != nil {
+			settledApproved = dec.Approved && !dec.Expired
+			if dec.Reason != nil {
+				settledReason = *dec.Reason
+			} else {
+				settledReason = ""
+			}
+		}
+		wonSettlement = appended
 	}
+
+	if wonSettlement {
+		r.recordedApprovalsMu.Lock()
+		r.recordedApprovals[chatID+":"+callID] = recordedApprovalDecision{
+			Approved:         settledApproved,
+			Reason:           settledReason,
+			ModifiedArgsJSON: modifiedArgsJSON,
+		}
+		r.recordedApprovalsMu.Unlock()
+	}
+
 	evID := RuntimeEventID("approval-request:" + chatID + ":" + callID)
-	_, _ = r.store.ResolveDispatchApproval(ctx, evID, approved, nil, reason)
+	_, _ = r.store.ResolveDispatchApproval(ctx, evID, settledApproved, nil, settledReason)
 	return r.ResolveApproval(ctx, chatID, callID)
 }
 

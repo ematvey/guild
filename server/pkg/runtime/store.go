@@ -1500,16 +1500,24 @@ func (s *Store) CreateDispatchApproval(ctx context.Context, in DispatchApprovalR
 
 // ResolveDispatchApproval records the Member's or judge's allow/deny decision on a dispatch approval.
 func (s *Store) ResolveDispatchApproval(ctx context.Context, requestEventID string, approved bool, decidedByUserID *string, reason string) (*DispatchApprovalRow, error) {
+	// Guard with consumed_at IS NULL so once an approval receipt has been claimed,
+	// subsequent calls cannot alter it; callers pass the authoritative durable decision.
 	d, err := scanDispatchApprovalRow(s.pool.QueryRow(ctx, fmt.Sprintf(`
 		UPDATE dispatch_approvals
 		SET approved = $2,
 		    decided_by_user_id = COALESCE($3::uuid, decided_by_user_id),
 		    reason = CASE WHEN $4 <> '' THEN $4 ELSE reason END
-		WHERE request_event_id = $1::uuid
+		WHERE request_event_id = $1::uuid AND consumed_at IS NULL
 		RETURNING %s
 	`, dispatchApprovalSelectCols), requestEventID, approved, decidedByUserID, reason))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound("no such dispatch approval")
+		existing, selErr := scanDispatchApprovalRow(s.pool.QueryRow(ctx, fmt.Sprintf(`
+			SELECT %s FROM dispatch_approvals WHERE request_event_id = $1::uuid
+		`, dispatchApprovalSelectCols), requestEventID))
+		if errors.Is(selErr, pgx.ErrNoRows) {
+			return nil, ErrNotFound("no such dispatch approval")
+		}
+		return existing, selErr
 	}
 	return d, err
 }

@@ -339,3 +339,74 @@ func TestRoutineDispatchHonorsRoutineSpecificProfile(t *testing.T) {
 		t.Fatalf("scheduled routineB expected KagentAgent=default-routine, got %+v", reqB)
 	}
 }
+
+func TestCreateRoutineEnforcesDefaultProfileAllowedRoles(t *testing.T) {
+	pool, _, orgID, aliceID := setupRoutineEnv(t)
+	ctx := context.Background()
+
+	bobID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role, oidc_roles)
+		 VALUES ($1, $3, 'bob-def@example.com', '', 'member', '{}'),
+		        ($2, $3, 'admin-def@example.com', '', 'admin', '{}')`,
+		bobID, adminID, orgID,
+	); err != nil {
+		t.Fatalf("insert extra users: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = ARRAY['routine-runner'] WHERE id = $1`, aliceID); err != nil {
+		t.Fatalf("update alice oidc_roles: %v", err)
+	}
+
+	harnessID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO harnesses (id, org_id, slug, label, image_ref)
+		 VALUES ($1, NULL, 'general', 'General', 'registry.example.com/guild/harness@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef')`,
+		harnessID,
+	); err != nil {
+		t.Fatalf("insert harness: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO profiles (id, org_id, slug, label, harness_id, allowed_roles, available_in_work, is_default_routine)
+		 VALUES ($1, $2, 'restricted-default', 'Restricted Default', $3, ARRAY['routine-runner'], false, true)`,
+		crypto.UUIDv7(), orgID, harnessID,
+	); err != nil {
+		t.Fatalf("insert restricted default routine profile: %v", err)
+	}
+
+	store := routines.NewStore(pool)
+	// Bob lacks 'routine-runner' -> creating a routine omitting profile MUST fail with 403.
+	if _, err := store.Create(ctx, orgID, bobID, routines.CreateInput{
+		Name:            "Unauthorized default",
+		Schedule:        "0 9 * * *",
+		Prompt:          "run daily",
+		CallerAuthKnown: true,
+		CallerIsAdmin:   false,
+		CallerOIDCRoles: []string{},
+	}); err == nil {
+		t.Fatal("expected routine creation without profile to fail when caller lacks default routine profile's allowed_roles")
+	}
+
+	// Alice has 'routine-runner' -> creating a routine omitting profile succeeds.
+	if _, err := store.Create(ctx, orgID, aliceID, routines.CreateInput{
+		Name:            "Authorized default",
+		Schedule:        "0 9 * * *",
+		Prompt:          "run daily",
+		CallerAuthKnown: true,
+		CallerIsAdmin:   false,
+		CallerOIDCRoles: []string{"routine-runner"},
+	}); err != nil {
+		t.Fatalf("expected authorized routine creation without profile to succeed, got %v", err)
+	}
+
+	// Admin succeeds without OIDC role.
+	if _, err := store.Create(ctx, orgID, adminID, routines.CreateInput{
+		Name:            "Admin default",
+		Schedule:        "0 9 * * *",
+		Prompt:          "run daily",
+		CallerAuthKnown: true,
+		CallerIsAdmin:   true,
+	}); err != nil {
+		t.Fatalf("expected admin routine creation without profile to succeed, got %v", err)
+	}
+}

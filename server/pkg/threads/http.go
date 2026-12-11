@@ -915,17 +915,9 @@ func (h *Handler) handleResolveApproval(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	hosted := exists || strings.HasPrefix(callID, "kagent:")
-	if hosted {
-		if !exists {
-			writeErr(w, ErrNotFound("no such approval"))
-			return
-		}
-		if h.runtime != nil {
-			if err := h.runtime.RecordApproval(r.Context(), chatID, callID, *body.Approved); err != nil {
-				writeErr(w, err)
-				return
-			}
-		}
+	if hosted && !exists {
+		writeErr(w, ErrNotFound("no such approval"))
+		return
 	}
 
 	expiredReason := "expired — no turn was waiting for this approval"
@@ -940,6 +932,10 @@ func (h *Handler) handleResolveApproval(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !dec.Expired && hosted && h.runtime != nil {
+		if err := h.runtime.RecordApproval(r.Context(), chatID, callID, dec.Approved); err != nil {
+			writeErr(w, err)
+			return
+		}
 		if err := h.runtime.ResolveApproval(r.Context(), chatID, callID); err != nil {
 			writeErr(w, err)
 			return

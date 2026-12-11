@@ -10799,3 +10799,209 @@ func TestDelayedGatewayUsageBindsToIssuingRunWhenNextTurnRunning(t *testing.T) {
 		t.Fatalf("spoofed X-Guild-Run-Id must not touch otherChat run: fallback=%d gw=%d", otherSubCount, otherGwCount)
 	}
 }
+
+func TestApprovalSettlementPrefersDurableDecisionOverRacedCache(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	gotDecision := make(chan *harnesspb.ApprovalDecision, 1)
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_ApprovalRequest{
+				ApprovalRequest: &harnesspb.ApprovalRequest{
+					ApprovalId:    "appr-race-1",
+					CallId:        "call-race-1",
+					ServerName:    "guild-gateway",
+					ToolName:      "github_delete_repo",
+					ArgumentsJson: `{"repo":"example/app"}`,
+				},
+			},
+		})
+		frame, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		if dec := frame.GetApprovalDecision(); dec != nil {
+			gotDecision <- dec
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "handled decision",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "trigger concurrent approval race",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	scopedCallID := "runtime:" + cmd.ID + ":call-race-1"
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok, _ := f.threadsStore.HasApprovalRequest(ctx, chat.ID, scopedCallID); ok {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Simulate the concurrent Allow/Deny race:
+	// 1. Client B (Allow) calls RecordApproval BEFORE Client A settles, AND
+	// 2. Client A (Deny) wins durable SettleApproval in Postgres, AND
+	// 3. Client B (Allow) also races RecordApproval AFTER Client A settles!
+	if err := f.rt.RecordApproval(ctx, chat.ID, scopedCallID, true); err != nil {
+		t.Fatalf("RecordApproval(pre-settle allow): %v", err)
+	}
+	denyReason := "denied by reviewer 1"
+	settled, appended, err := f.threadsStore.SettleApproval(ctx, chat.ID, scopedCallID, func(_ bool) threads.ApprovalDecision {
+		return threads.ApprovalDecision{
+			CallID:   scopedCallID,
+			Approved: false,
+			Reason:   &denyReason,
+			Expired:  false,
+		}
+	})
+	if err != nil || !appended || settled.Approved {
+		t.Fatalf("expected Deny to win SettleApproval, got dec=%+v appended=%v err=%v", settled, appended, err)
+	}
+	if err := f.rt.RecordApproval(ctx, chat.ID, scopedCallID, true); err != nil {
+		t.Fatalf("RecordApproval(post-settle allow): %v", err)
+	}
+	// ResolveApproval MUST deliver the durable Deny decision rather than the cached Allow.
+	if err := f.rt.ResolveApproval(ctx, chat.ID, scopedCallID); err != nil {
+		t.Fatalf("ResolveApproval: %v", err)
+	}
+
+	select {
+	case dec := <-gotDecision:
+		if dec.GetApproved() {
+			t.Fatalf("expected harness to receive durable Deny (approved=false), got approved=true: %+v", dec)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ApprovalDecision on harness stream")
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Verify dispatch_approvals never recorded approved=true (no approved receipt minted).
+	reqEvID := runtime.RuntimeEventID("approval-request:" + chat.ID + ":" + scopedCallID)
+	var approvedVal *bool
+	if err := f.pool.QueryRow(ctx,
+		`SELECT approved FROM dispatch_approvals WHERE request_event_id = $1::uuid`,
+		reqEvID,
+	).Scan(&approvedVal); err != nil {
+		t.Fatalf("query dispatch_approvals: %v", err)
+	}
+	if approvedVal == nil || *approvedVal {
+		t.Fatalf("expected dispatch_approvals.approved=false, got %v", approvedVal)
+	}
+}
+
+func TestUnattendedRoutineSubmitEnforcesProfileAllowedRoles(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Configure the org default routine profile as routine-only (available_in_work=false)
+	// restricted to allowed_roles=["ops-runner"].
+	defProf := *f.profile
+	defProf.AvailableInWork = false
+	defProf.IsDefaultRoutine = true
+	defProf.AllowedRoles = []string{"ops-runner"}
+	if _, err := f.store.UpsertProfile(ctx, defProf); err != nil {
+		t.Fatalf("UpsertProfile(default routine): %v", err)
+	}
+	if _, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           f.orgID,
+		Slug:            "sec-routine",
+		Label:           "Security Routine",
+		HarnessID:       f.harness.ID,
+		ModelRoute:      "gpt-5",
+		AvailableInWork: false,
+		AllowedRoles:    []string{"sec-only"},
+	}); err != nil {
+		t.Fatalf("UpsertProfile(sec-routine): %v", err)
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// 1. Alice has no OIDC roles: omitted profile (org default routine) MUST be rejected with 403.
+	if _, err := f.pool.Exec(ctx, `UPDATE users SET oidc_roles = '{}' WHERE id = $1::uuid`, f.alice.ID); err != nil {
+		t.Fatalf("clear alice roles: %v", err)
+	}
+	if _, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID:  crypto.UUIDv7(),
+		Content:    "unattended default routine",
+		Unattended: true,
+	}); err == nil {
+		t.Fatal("expected unattended submit against restricted default routine profile to be rejected")
+	} else {
+		var apiErr *threads.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden, got %v", err)
+		}
+	}
+
+	// 2. Explicit restricted profile MUST also be rejected when owner lacks role.
+	if _, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID:   crypto.UUIDv7(),
+		Content:     "unattended explicit routine",
+		KagentAgent: "sec-routine",
+		Unattended:  true,
+	}); err == nil {
+		t.Fatal("expected unattended submit against explicit restricted profile to be rejected")
+	} else {
+		var apiErr *threads.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden for explicit routine profile, got %v", err)
+		}
+	}
+
+	// 3. Grant Alice "ops-runner": unattended submit against default routine profile (even with
+	// available_in_work=false) MUST succeed!
+	if _, err := f.pool.Exec(ctx, `UPDATE users SET oidc_roles = ARRAY['ops-runner'] WHERE id = $1::uuid`, f.alice.ID); err != nil {
+		t.Fatalf("grant alice ops-runner: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID:  crypto.UUIDv7(),
+		Content:    "authorized unattended routine",
+		Unattended: true,
+	})
+	if err != nil {
+		t.Fatalf("expected authorized unattended routine submit to succeed, got %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// 4. Revoke Alice's "ops-runner" role: subsequent unattended run on the same delivery thread MUST be rejected!
+	if _, err := f.pool.Exec(ctx, `UPDATE users SET oidc_roles = '{}' WHERE id = $1::uuid`, f.alice.ID); err != nil {
+		t.Fatalf("revoke alice ops-runner: %v", err)
+	}
+	if _, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID:  crypto.UUIDv7(),
+		Content:    "post-revocation unattended routine",
+		Unattended: true,
+	}); err == nil {
+		t.Fatal("expected unattended routine submit after role revocation to be rejected")
+	} else {
+		var apiErr *threads.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden after role revocation, got %v", err)
+		}
+	}
+}

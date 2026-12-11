@@ -290,8 +290,64 @@ func resolveRoutineProfileTx(
 	callerAuthKnown, callerIsAdmin bool,
 	callerOIDCRoles []string,
 	profileIDPtr, profileSlugPtr *string,
+	validateDefault bool,
 ) (*string, bool, error) {
+	authorizeRoles := func(allowedRoles []string) error {
+		if len(allowedRoles) == 0 {
+			return nil
+		}
+		isAdmin := callerIsAdmin
+		oidcRoles := callerOIDCRoles
+		if !callerAuthKnown {
+			var dbRole string
+			var dbRoles []string
+			uErr := tx.QueryRow(ctx,
+				`SELECT COALESCE(role, ''), COALESCE(oidc_roles, '{}')
+				 FROM users
+				 WHERE id = $1::uuid AND org_id = $2::uuid`,
+				userID, orgID,
+			).Scan(&dbRole, &dbRoles)
+			if uErr == nil {
+				isAdmin = isAdmin || dbRole == "admin"
+				oidcRoles = dbRoles
+			}
+		}
+		if isAdmin {
+			return nil
+		}
+		for _, req := range allowedRoles {
+			if slices.Contains(oidcRoles, req) {
+				return nil
+			}
+		}
+		return errForbidden("caller is not authorized for this profile")
+	}
+
+	authorizeDefaultRoutineProfile := func() error {
+		var defaultAllowed []string
+		dErr := tx.QueryRow(ctx,
+			`SELECT COALESCE(allowed_roles, '{}')
+			 FROM profiles
+			 WHERE org_id = $1::uuid
+			 ORDER BY is_default_routine DESC, is_default_thread DESC, created_at ASC
+			 LIMIT 1`,
+			orgID,
+		).Scan(&defaultAllowed)
+		if errors.Is(dErr, pgx.ErrNoRows) {
+			return nil
+		}
+		if dErr != nil {
+			return dErr
+		}
+		return authorizeRoles(defaultAllowed)
+	}
+
 	if profileIDPtr == nil && profileSlugPtr == nil {
+		if validateDefault {
+			if err := authorizeDefaultRoutineProfile(); err != nil {
+				return nil, false, err
+			}
+		}
 		return nil, false, nil
 	}
 	var pid, slug string
@@ -302,6 +358,9 @@ func resolveRoutineProfileTx(
 		slug = strings.TrimSpace(*profileSlugPtr)
 	}
 	if pid == "" && slug == "" {
+		if err := authorizeDefaultRoutineProfile(); err != nil {
+			return nil, false, err
+		}
 		return nil, true, nil
 	}
 	if pid != "" && !crypto.IsUUID(pid) {
@@ -338,36 +397,8 @@ func resolveRoutineProfileTx(
 	if pid != "" && slug != "" && foundSlug != slug {
 		return nil, false, errBadRequest("profile_id and profile do not match")
 	}
-
-	if len(allowedRoles) > 0 {
-		isAdmin := callerIsAdmin
-		oidcRoles := callerOIDCRoles
-		if !callerAuthKnown {
-			var dbRole string
-			var dbRoles []string
-			uErr := tx.QueryRow(ctx,
-				`SELECT COALESCE(role, ''), COALESCE(oidc_roles, '{}')
-				 FROM users
-				 WHERE id = $1::uuid AND org_id = $2::uuid`,
-				userID, orgID,
-			).Scan(&dbRole, &dbRoles)
-			if uErr == nil {
-				isAdmin = isAdmin || dbRole == "admin"
-				oidcRoles = dbRoles
-			}
-		}
-		if !isAdmin {
-			authorized := false
-			for _, req := range allowedRoles {
-				if slices.Contains(oidcRoles, req) {
-					authorized = true
-					break
-				}
-			}
-			if !authorized {
-				return nil, false, errForbidden("caller is not authorized for this profile")
-			}
-		}
+	if err := authorizeRoles(allowedRoles); err != nil {
+		return nil, false, err
 	}
 	return &foundID, true, nil
 }
@@ -454,7 +485,7 @@ func (s *Store) Create(ctx context.Context, orgID, userID string, in CreateInput
 		profileID, _, err := resolveRoutineProfileTx(
 			ctx, tx, orgID, userID,
 			in.CallerAuthKnown, in.CallerIsAdmin, in.CallerOIDCRoles,
-			in.ProfileID, in.Profile,
+			in.ProfileID, in.Profile, true,
 		)
 		if err != nil {
 			return err
@@ -617,7 +648,7 @@ func (s *Store) Update(ctx context.Context, orgID, userID, routineID string, pat
 		resolvedProfileID, setProfile, err := resolveRoutineProfileTx(
 			ctx, tx, orgID, userID,
 			patch.CallerAuthKnown, patch.CallerIsAdmin, patch.CallerOIDCRoles,
-			patch.ProfileID, patch.Profile,
+			patch.ProfileID, patch.Profile, false,
 		)
 		if err != nil {
 			return err
