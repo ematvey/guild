@@ -497,7 +497,8 @@ func NewApp(
 	}
 
 	rtStore := runtime.NewStore(pool)
-	hookRunner := runtime.NewHookRunner(mcpClient, logger)
+	hookMCPClient := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
+	hookRunner := runtime.NewHookRunner(hookMCPClient, logger)
 	rtActorAuth := runtime.NewActorAuthenticator(actorVerifier, rtStore)
 	actorAuth := opt.actorAuth
 	if actorAuth == nil {
